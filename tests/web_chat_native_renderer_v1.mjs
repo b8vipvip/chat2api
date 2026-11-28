@@ -503,3 +503,33 @@ assert.equal(wideRoot.childNodes[3].style.gridTemplateColumns,"120px 120px");
 assert.equal(wideRoot.childNodes[3].style.width,"240px");
 assert.match(wideHost.childNodes[0].textContent,/终态快照已校验/);
 assert.doesNotMatch(wideHost.childNodes[0].textContent,/视觉.*已验证/);
+
+const typographySnapshot={version:1,revision:11,finality:"verified-final",assets:[],files:[],root:{tag:"div",children:[
+  {tag:"p",style:{fontSize:"22px",lineHeight:"40px",marginBottom:"50px"},children:[
+    {tag:"strong",text:"Bold",style:{fontWeight:"700",fontSize:"22px"}}]},
+  {tag:"pre",style:{width:"1400px",height:"80px",whiteSpace:"pre-wrap"},children:[{tag:"code",text:"const value = 1;"}]}
+]}};
+const typographyHost=new FakeElement("div");
+assert(renderer.renderNativeSnapshot(typographyHost,typographySnapshot));
+assert.equal(findTag(typographyHost,"p").style.fontSize,undefined);
+assert.equal(findTag(typographyHost,"p").style.marginBottom,undefined);
+assert.equal(findTag(typographyHost,"strong").style.fontWeight,"700");
+assert.equal(findTag(typographyHost,"pre").className,"native-code-pre");
+assert.equal(findTag(typographyHost,"pre").style.width,undefined);
+assert.equal(findTag(typographyHost,"pre").style.whiteSpace,undefined);
+
+const components={version:1,revision:12,finality:"verified-final",assets:[],files:[],root:{tag:"div",children:[
+  {tag:"a",href:"https://docs.python.org/3/",text:"Python"},
+  {tag:"math",math_attrs:{display:"block"},children:[{tag:"mi",text:"x"}]},
+  {tag:"pre",children:[{tag:"code",children:[{tag:"span",text:"const x = 42; // comment\nreturn x;"}]}]}
+]}};
+const componentHost=new FakeElement("div");
+assert(renderer.renderNativeSnapshot(componentHost,components,[{url:"https://docs.python.org/3/",title:"Python",snippet:"Docs"}]));
+const nativeCitation=findTag(componentHost,"a");
+assert.equal(nativeCitation.className,"native-inline-reference");
+assert.match(nativeCitation.attributes.title,/docs.python.org/);
+assert.equal(findAll(componentHost,n=>n.className==="native-math-scroll").length,1);
+const highlightedCode=findTag(componentHost,"code");
+assert(findAll(highlightedCode,n=>n.className==="native-code-keyword").length>=1);
+function exactText(node){return node.nodeType===3?node.textContent:(node.childNodes||[]).map(exactText).join("");}
+assert.equal(exactText(highlightedCode),"const x = 42; // comment\nreturn x;");

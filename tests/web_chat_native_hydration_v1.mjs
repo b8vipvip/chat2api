@@ -85,8 +85,9 @@ await new Promise(resolve=>setImmediate(resolve));
 assert.equal(rendered,1);
 assert.equal(state.activeConversationId,older.id);
 assert.equal(lastRequestedConversation,older.id);
-assert.deepEqual(fetched,Array.from({length:24},(_,index)=>"older-" + (index + 7)),
-  "switching to an older synchronized conversation must fetch its most recent 24 native snapshots");
+assert.deepEqual(fetched,[...Array.from({length:24},(_,index)=>"older-" + (index + 7)),
+  ...Array.from({length:6},(_,index)=>"older-" + (index + 1))],
+  "switching must restore all retained native snapshots, newest batch first");
 assert.deepEqual(streams,["older-30"],
   "pending native content must restart its sidecar stream when the conversation is selected");
 
@@ -100,8 +101,8 @@ const targetConversation = {id:"race-conversation",messages:[target]};
 const raceState = {conversations:[targetConversation],nativeSnapshots:new Map()};
 let finishFetch;
 let raceRenders = 0;
-const {applyNativeSnapshot,refreshNativeSnapshot} = vm.runInNewContext(
-  source.slice(snapshotStart,snapshotEnd) + "\n({applyNativeSnapshot,refreshNativeSnapshot})",
+const {applyNativeSnapshot,refreshNativeSnapshot,nativeSnapshotForMessage} = vm.runInNewContext(
+  source.slice(snapshotStart,snapshotEnd) + "\n({applyNativeSnapshot,refreshNativeSnapshot,nativeSnapshotForMessage})",
   {
     state:raceState,
     window:{Chat2APINativeRendererV1:{validateSnapshot:s=>Boolean(s && Number.isInteger(s.revision))}},
@@ -209,6 +210,8 @@ pollState.streaming = true;
 await poll();
 assert.equal(polled.length,3);
 pollState.streaming=false;
+await poll();
+assert.deepEqual(polled.slice(3),["poll-2","poll-1","poll-0"],"older native controls must not starve");
 for(const message of pollMessages) pollState.nativeSnapshots.set(message.requestId,{
   finality:"verified-final",revision:1,root:{tag:"canvas_raster"}});
 await poll();
@@ -225,3 +228,33 @@ assert.equal(canvasPolled[1][1].action,"refresh_media");
 assert.equal(canvasPolled[1][1].revision,2);
 
 console.log("web-chat-native-hydration-v1-passed");
+
+
+
+target.content="authoritative final answer";
+target.pending=false;
+target.recoveryStatus="completed";
+assert.equal(applyNativeSnapshot("native-race",snapshot(3)),false,"provisional revisions cannot hide verified-final content");
+assert.equal(nativeSnapshotForMessage(target).finality,"verified-final");
+assert.equal(applyNativeSnapshot("native-race",snapshot(3,"verified-final")),true);
+raceState.nativeSnapshots.set("native-race",snapshot(4));
+assert.equal(nativeSnapshotForMessage(target),null,"completed authoritative text must remain visible during native archive lag");
+target.pending=true;
+assert.equal(nativeSnapshotForMessage(target).revision,4);
+target.pending=false;
+target.content="";
+assert.equal(nativeSnapshotForMessage(target).revision,4,"native-only answers remain visible while final archive catches up");
+
+targetConversation.messages=Array.from({length:50},(_,i)=>({role:"assistant",requestId:"long-"+i}));
+for(let i=0;i<50;i++) assert.equal(applyNativeSnapshot("long-"+i,snapshot(1,"verified-final")),true);
+for(let i=0;i<50;i++) assert(raceState.nativeSnapshots.has("long-"+i),"active long conversation cannot evict its own native history");
+for(let i=0;i<40;i++) applyNativeSnapshot("inactive-"+i,snapshot(1));
+assert.equal([...raceState.nativeSnapshots.keys()].filter(id=>id.startsWith("inactive-")).length,24);
+
+const largeNativeSnapshot=snapshot(1);
+largeNativeSnapshot.root.text="a".repeat(1024*1024);
+for(let i=0;i<10;i++) applyNativeSnapshot("large-inactive-"+i,largeNativeSnapshot);
+const inactiveBytes=[...raceState.nativeSnapshots].filter(([id])=>!id.startsWith("long-"))
+  .reduce((sum,[,item])=>sum+JSON.stringify(item).length*2,0);
+assert(inactiveBytes<=12*1024*1024,"inactive cache must respect the byte budget");
+for(let i=0;i<50;i++) assert(raceState.nativeSnapshots.has("long-"+i));

@@ -368,7 +368,12 @@
       if (style.display==="none" || style.visibility==="hidden" || style.opacity==="0") return null;
       try {
         const output = document.createElement("canvas");
-        const scale = Math.min(1,1024/width,1024/height);
+        const maxScale=Math.min(1,1024/width,1024/height);
+        // Try the highest supported resolution first. Dense WebGL frames
+        // can exceed the existing PNG transport limit even at 1024px.
+        // Retry smaller lossless rasters instead of dropping the frame.
+        for(const factor of [1,0.75,0.5,0.375]){
+        const scale=maxScale*factor;
         output.width = Math.max(1,Math.round(width*scale));
         output.height = Math.max(1,Math.round(height*scale));
         const ctx = output.getContext("2d",{willReadFrequently:true});
@@ -387,9 +392,12 @@
         if (!visible || !varied) return null;
         const uri = output.toDataURL("image/png");
         const png = uri.startsWith("data:image/png;base64,") ? uri.slice(22) : "";
-        if (!png || png.length > 699052 || !/^[A-Za-z0-9+/]+={0,2}$/.test(png)) return null;
+        if (!png || !/^[A-Za-z0-9+/]+={0,2}$/.test(png)) return null;
+        if(png.length>699052) continue;
         canvasRasters++;
         return {tag:"canvas_raster",png,width:output.width,height:output.height};
+        }
+        return null;
       } catch (_) { return null; } // tainted canvas, inaccessible or lost context
     };
     let truncated = false;
