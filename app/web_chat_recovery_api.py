@@ -55,6 +55,133 @@ def _completed_delivery_text(row: dict, snapshot: dict) -> str:
     return canonical
 
 
+async def cancel_owned_chat_request(app, accounts, owner: str, request_id: str, *,
+                                    expected_key_id: str | None = None, wait_for_admission: bool = True) -> dict:
+    """Internal shared cancellation. Ownership and exact Worker socket remain mandatory."""
+    telemetry = getattr(app.state, "telemetry", None)
+    broker = getattr(app.state, "broker", None)
+    registry = getattr(app.state, "registry", None)
+    if telemetry is None or broker is None or registry is None:
+        _http_error(503, "request cancellation unavailable")
+
+    row = telemetry.get(request_id)
+    if row is None:
+        _http_error(404, "request not found")
+    key_id = str(row.get("api_key_id") or "")
+    if not key_id or (expected_key_id is not None and expected_key_id != key_id) or not accounts.owns_key(owner, key_id):
+        _http_error(404, "request not found")
+
+    lock = getattr(app.state, "web_chat_cancel_lock", None)
+    if lock is None:
+        _http_error(503, "request cancellation unavailable")
+    queued_signal = None
+    async with lock:
+        row = telemetry.get(request_id)
+        if row is None:
+            _http_error(404, "request not found")
+        key_id = str(row.get("api_key_id") or "")
+        if not key_id or (expected_key_id is not None and expected_key_id != key_id) or not accounts.owns_key(owner, key_id):
+            _http_error(404, "request not found")
+
+        status = str(row.get("status") or "unknown").lower()
+        if status in _TERMINAL:
+            return {
+                "request_id": request_id,
+                "status": status,
+                "terminal": True,
+                "active": False,
+                "cancel_requested": False,
+                "already_terminal": True,
+            }
+        if status == "queued":
+            signal = getattr(app.state, "web_chat_cancel_events", {}).get(request_id)
+            if signal is None:
+                _http_error(409, "request is not awaiting cancellable Web Chat admission")
+            already_requested = signal.requested.is_set()
+            signal.requested.set()
+            queued_signal = (signal, already_requested)
+        elif status != "running":
+            _http_error(409, "request is not currently dispatched to a Worker")
+        else:
+            state = broker.requests.get(request_id)
+            if state is None:
+                _http_error(409, "active request state is unavailable")
+            if getattr(state, "terminal_event_type", None):
+                return {
+                    "request_id": request_id,
+                    "status": "finalizing",
+                    "terminal": False,
+                    "active": True,
+                    "cancel_requested": False,
+                    "already_terminal": True,
+                }
+
+            client_id = str(getattr(state, "client_id", "") or "")
+            if not client_id:
+                _http_error(409, "request Worker assignment is unavailable")
+            diagnostics = getattr(state, "diagnostics", None)
+            if not isinstance(diagnostics, dict):
+                diagnostics = {}
+                state.diagnostics = diagnostics
+            if diagnostics.get("web_chat_cancel_requested") is True:
+                return {
+                    "request_id": request_id,
+                    "status": "cancellation_requested",
+                    "terminal": False,
+                    "active": True,
+                    "cancel_requested": True,
+                    "already_requested": True,
+                }
+
+            # This is only a signal to the assigned Worker. The Worker emits
+            # the terminal event and RequestBroker remains the sole owner.
+            diagnostics["web_chat_cancel_requested"] = True
+            try:
+                await registry.send(
+                    client_id, {"type": "chat.cancel", "request_id": request_id}
+                )
+            except Exception:
+                diagnostics.pop("web_chat_cancel_requested", None)
+                _http_error(409, "request cancellation could not be delivered to its Worker")
+            return {
+                "request_id": request_id,
+                "status": "cancellation_requested",
+                "terminal": False,
+                "active": True,
+                "cancel_requested": True,
+                "already_requested": False,
+            }
+
+    if queued_signal is not None:
+        signal, already_requested = queued_signal
+        if not wait_for_admission:
+            return {"request_id":request_id,"status":"cancellation_requested","terminal":False,"active":True,"cancel_requested":True,"queued":True}
+        try:
+            await asyncio.wait_for(signal.finalized.wait(), timeout=5.0)
+        except asyncio.TimeoutError:
+            pass
+        latest = telemetry.get(request_id) or {}
+        latest_status = str(latest.get("status") or "queued").lower()
+        if latest_status in _TERMINAL:
+            return {
+                "request_id": request_id,
+                "status": latest_status,
+                "terminal": True,
+                "active": False,
+                "cancel_requested": False,
+                "already_requested": already_requested,
+                "queued": True,
+            }
+        return {
+            "request_id": request_id,
+            "status": "cancellation_requested",
+            "terminal": False,
+            "active": True,
+            "cancel_requested": True,
+            "already_requested": already_requested,
+            "queued": True,
+        }
+
 def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
     if getattr(app.state, "web_chat_recovery_api_installed", False):
         return app
@@ -659,127 +786,7 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
         if not same_origin_admin_request(request):
             _http_error(403, "same-origin request required")
 
-        telemetry = getattr(request.app.state, "telemetry", None)
-        broker = getattr(request.app.state, "broker", None)
-        registry = getattr(request.app.state, "registry", None)
-        if telemetry is None or broker is None or registry is None:
-            _http_error(503, "request cancellation unavailable")
-
-        row = telemetry.get(request_id)
-        if row is None:
-            _http_error(404, "request not found")
-        key_id = str(row.get("api_key_id") or "")
-        if not key_id or not accounts.owns_key(str(user["user_id"]), key_id):
-            _http_error(404, "request not found")
-
-        lock = getattr(request.app.state, "web_chat_cancel_lock", None)
-        if lock is None:
-            _http_error(503, "request cancellation unavailable")
-        queued_signal = None
-        async with lock:
-            row = telemetry.get(request_id)
-            if row is None:
-                _http_error(404, "request not found")
-            key_id = str(row.get("api_key_id") or "")
-            if not key_id or not accounts.owns_key(str(user["user_id"]), key_id):
-                _http_error(404, "request not found")
-
-            status = str(row.get("status") or "unknown").lower()
-            if status in _TERMINAL:
-                return {
-                    "request_id": request_id,
-                    "status": status,
-                    "terminal": True,
-                    "active": False,
-                    "cancel_requested": False,
-                    "already_terminal": True,
-                }
-            if status == "queued":
-                signal = getattr(request.app.state, "web_chat_cancel_events", {}).get(request_id)
-                if signal is None:
-                    _http_error(409, "request is not awaiting cancellable Web Chat admission")
-                already_requested = signal.requested.is_set()
-                signal.requested.set()
-                queued_signal = (signal, already_requested)
-            elif status != "running":
-                _http_error(409, "request is not currently dispatched to a Worker")
-            else:
-                state = broker.requests.get(request_id)
-                if state is None:
-                    _http_error(409, "active request state is unavailable")
-                if getattr(state, "terminal_event_type", None):
-                    return {
-                        "request_id": request_id,
-                        "status": "finalizing",
-                        "terminal": False,
-                        "active": True,
-                        "cancel_requested": False,
-                        "already_terminal": True,
-                    }
-
-                client_id = str(getattr(state, "client_id", "") or "")
-                if not client_id:
-                    _http_error(409, "request Worker assignment is unavailable")
-                diagnostics = getattr(state, "diagnostics", None)
-                if not isinstance(diagnostics, dict):
-                    diagnostics = {}
-                    state.diagnostics = diagnostics
-                if diagnostics.get("web_chat_cancel_requested") is True:
-                    return {
-                        "request_id": request_id,
-                        "status": "cancellation_requested",
-                        "terminal": False,
-                        "active": True,
-                        "cancel_requested": True,
-                        "already_requested": True,
-                    }
-
-                # This is only a signal to the assigned Worker. The Worker emits
-                # the terminal event and RequestBroker remains the sole owner.
-                diagnostics["web_chat_cancel_requested"] = True
-                try:
-                    await registry.send(
-                        client_id, {"type": "chat.cancel", "request_id": request_id}
-                    )
-                except Exception:
-                    diagnostics.pop("web_chat_cancel_requested", None)
-                    _http_error(409, "request cancellation could not be delivered to its Worker")
-                return {
-                    "request_id": request_id,
-                    "status": "cancellation_requested",
-                    "terminal": False,
-                    "active": True,
-                    "cancel_requested": True,
-                    "already_requested": False,
-                }
-
-        if queued_signal is not None:
-            signal, already_requested = queued_signal
-            try:
-                await asyncio.wait_for(signal.finalized.wait(), timeout=5.0)
-            except asyncio.TimeoutError:
-                pass
-            latest = telemetry.get(request_id) or {}
-            latest_status = str(latest.get("status") or "queued").lower()
-            if latest_status in _TERMINAL:
-                return {
-                    "request_id": request_id,
-                    "status": latest_status,
-                    "terminal": True,
-                    "active": False,
-                    "cancel_requested": False,
-                    "already_requested": already_requested,
-                    "queued": True,
-                }
-            return {
-                "request_id": request_id,
-                "status": "cancellation_requested",
-                "terminal": False,
-                "active": True,
-                "cancel_requested": True,
-                "already_requested": already_requested,
-                "queued": True,
-            }
+        return await cancel_owned_chat_request(request.app,accounts,str(user["user_id"]),request_id)
 
 
     return app

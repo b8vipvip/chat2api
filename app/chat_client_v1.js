@@ -561,8 +561,10 @@
       if (state.voiceStartEpoch !== startEpoch || (state.voiceClient && state.voiceClient !== client)) return;
       setVoiceUi("closed","实时语音启动失败：" + String(error?.message || error));
       toast("无法启动实时语音：" + String(error?.message || error));
-      if (reconnect && !["NotAllowedError","NotFoundError","SecurityError"].includes(error?.name)) {
-        scheduleVoiceReconnect(ownerId,voiceConversation.id,startEpoch,reconnect.attempt+1);
+      if ((reconnect || error?.retryable===true || retryableLoss) &&
+          !["NotAllowedError","NotFoundError","SecurityError"].includes(error?.name) &&
+          ![401,403].includes(error?.status)) {
+        scheduleVoiceReconnect(ownerId,voiceConversation.id,startEpoch,(reconnect?.attempt || 0)+1);
       }
     }
   }
@@ -609,8 +611,9 @@
         if (!current() || String(session.user?.user_id || "") !== owner) return;
         state.voiceReconnectTicket = null;
         await startVoiceCall(ticket);
-      } catch {
-        if (current()) scheduleVoiceReconnect(owner,conversationId,epoch,attempt+1);
+      } catch (error) {
+        if (current() && ![401,403].includes(error?.status))
+          scheduleVoiceReconnect(owner,conversationId,epoch,attempt+1);
       } finally {
         if (state.voiceReconnectTicket === ticket) state.voiceReconnectTicket = null;
         updateVoiceControls();
@@ -5085,17 +5088,18 @@
         if (sampledCanvas || !snapshot || snapshot.finality!=="verified-final" ||
             state.streaming || state.voiceActive || document.hidden) continue;
         const stack=[snapshot.root];
-        let hasCanvas=false;
+        let hasCanvas=false,hasImage=false;
         while(stack.length){
           const node=stack.pop();
-          if(node?.tag==="canvas_raster"){hasCanvas=true;break;}
+          if(node?.tag==="canvas_raster")hasCanvas=true;
+          if(node?.tag==="img")hasImage=true;
           if(Array.isArray(node?.children))stack.push(...node.children);
         }
-        if (hasCanvas) {
+        if (hasCanvas || hasImage) {
           sampledCanvas=true;
           try {
             await submitNativeInteraction(requestId,{revision:snapshot.revision,
-              interaction_id:"native_refresh",action:"refresh_canvas",value:null});
+              interaction_id:"native_refresh",action:hasCanvas?"refresh_canvas":"refresh_media",value:null});
           } catch (_) {
             // A closed/restarted Worker tab or a blank WebGL buffer does
             // not invalidate the last verified raster. Do not replay.

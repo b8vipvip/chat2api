@@ -170,7 +170,7 @@
                       bytes:bytes.byteLength};
         // Only the new interaction relay can return bounded original bytes.
         // The existing hash-v2 contract still returns digest/size only.
-        if(captureOriginal && bytes.byteLength<=256*1024){
+        if(captureOriginal && bytes.byteLength<=4*1024*1024){
           const chunks=[];
           for(let index=0;index<bytes.length;index+=16384)
             chunks.push(String.fromCharCode(...bytes.subarray(index,index+16384)));

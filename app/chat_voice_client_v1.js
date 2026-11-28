@@ -548,7 +548,9 @@
         readyResolve = resolve;
         readyReject = reject;
         readyTimeoutId = timers.setTimeout(() => {
-          readyReject?.(new Error("等待 GPT-Live 就绪超时"));
+          const error=new Error("等待 GPT-Live 就绪超时");
+          error.code="GPT_LIVE_TRANSPORT_LOST";error.retryable=true;
+          readyReject?.(error);
           readyReject = null;
         },SESSION_READY_TIMEOUT_MS);
         currentSocket.onopen = () => {
@@ -568,7 +570,9 @@
         currentSocket.onerror = () => {
           if (!isCurrentSocket()) return;
           if (readyReject) {
-            readyReject(new Error("GPT-Live WebSocket 连接失败"));
+            const error=new Error("GPT-Live WebSocket 连接失败");
+            error.code="GPT_LIVE_TRANSPORT_LOST";error.retryable=true;
+            readyReject(error);
             readyReject = null;
           }
         };
@@ -579,7 +583,9 @@
               message:"实时语音连接意外关闭。"});
           }
           if (readyReject) {
-            readyReject(new Error("GPT-Live 连接在就绪前关闭"));
+            const error=new Error("GPT-Live 连接在就绪前关闭");
+            error.code="GPT_LIVE_TRANSPORT_LOST";error.retryable=true;
+            readyReject(error);
             readyReject = null;
           }
           if (closeResolve) closeResolve();
