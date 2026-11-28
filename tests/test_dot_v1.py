@@ -319,3 +319,75 @@ def test_agent_runtime_tool_result_restarts_from_checkpoint(tmp_path, monkeypatc
     asyncio.run(run_step())
     assert store.list("a")[0]["status"] == "failed"
     assert [kind for kind,_ in calls] == ["model","tool","model","model"]
+
+
+def test_combined_provider_pins_both_accounts(monkeypatch):
+    from app import dot_agent_v1 as agent
+    from fastapi import HTTPException
+    from types import SimpleNamespace
+    import json
+    values = {"github":"g", "gmail":"m"}
+    monkeypatch.setattr(agent, "binding", lambda app, owner, provider: values[provider])
+    app = SimpleNamespace()
+    task = {"owner":"a","provider":"github,gmail","steps":"[]","goal":"review","instructions":"",
+            "binding":agent.selection_binding(app,"a","github,gmail")}
+    agent.verify_binding(app,task)
+    for name,args in [("github.get_repository",{"repository":"a/b"}),("gmail.search_messages",{"query":"test"})]:
+        assert agent.parse_plan(json.dumps({"action":"tool","name":name,"arguments":args}),task)["name"] == name
+    values["gmail"] = "different"
+    with pytest.raises(HTTPException):
+        agent.verify_binding(app,task)
+
+
+def test_tool_retry_budget_and_lease_fencing(tmp_path,monkeypatch):
+    import app.dot_v1 as module
+    now = [1000]
+    monkeypatch.setattr(module.time,"time",lambda:now[0])
+    store = DotStore(tmp_path)
+    task = store.create("a",DotGoal(goal="test",model="default",idempotency_key=uuid.uuid4(),provider="github"),"g")
+    store.schedule("a",task["id"])
+    model = store.claim("a",task["id"],scheduled=True)
+    store.checkpoint(model,phase="tool",pending_call='{"action":"tool","name":"github.get_repository","arguments":{"repository":"a/b"}}')
+    for attempt in range(1,4):
+        running = DotStore(tmp_path).claim("a",task["id"],scheduled=True)
+        assert running["tool_attempt"] == attempt
+        assert store.retry_tool(running,"expired",expired=True) is False
+        now[0] = running["lease_until"]+1
+        assert store.retry_tool(running,"expired",expired=True) is True
+        assert store.retry_tool(running,"stale") is False
+        now[0] += 60
+    assert store.list("a")[0]["status"] == "interrupted"
+    assert store.due() == []
+
+
+def test_recurrence_atomic_and_skips_missed_slots(tmp_path,monkeypatch):
+    import app.dot_v1 as module
+    now = [1000]
+    monkeypatch.setattr(module.time,"time",lambda:now[0])
+    store = DotStore(tmp_path)
+    task = store.create("a",goal())
+    store.schedule("a",task["id"],0,86400)
+    running = store.claim("a",task["id"],scheduled=True)
+    now[0] += 86400*3+5
+    done = store.finish("a",task["id"],running["request_id"],"completed","result")
+    assert done["successor_id"]
+    rows = store.list("a")
+    child = next(row for row in rows if row["id"] == done["successor_id"])
+    assert child["run_at"] == 1000+86400*4
+    assert child["status"] == "scheduled"
+    with pytest.raises(ValueError):
+        store.finish("a",task["id"],running["request_id"],"completed","duplicate")
+    assert len(store.list("a")) == 2
+    store.control("a",child["id"],"stop")
+    now[0] += 86400*2
+    assert store.due() == []
+
+
+def test_memory_is_explicit_private_and_clearable(tmp_path):
+    store = DotStore(tmp_path)
+    assert store.memory("a","project notes") == "project notes"
+    assert DotStore(tmp_path).memory("a") == "project notes"
+    assert store.memory("b") == ""
+    assert not store.create("a",goal())["use_memory"]
+    assert store.memory("a","") == ""
+    assert DotStore(tmp_path).memory("a") == ""
