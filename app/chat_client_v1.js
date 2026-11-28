@@ -561,8 +561,10 @@
       if (state.voiceStartEpoch !== startEpoch || (state.voiceClient && state.voiceClient !== client)) return;
       setVoiceUi("closed","实时语音启动失败：" + String(error?.message || error));
       toast("无法启动实时语音：" + String(error?.message || error));
-      if (reconnect && !["NotAllowedError","NotFoundError","SecurityError"].includes(error?.name)) {
-        scheduleVoiceReconnect(ownerId,voiceConversation.id,startEpoch,reconnect.attempt+1);
+      if ((reconnect || error?.retryable===true || retryableLoss) &&
+          !["NotAllowedError","NotFoundError","SecurityError"].includes(error?.name) &&
+          ![401,403].includes(error?.status)) {
+        scheduleVoiceReconnect(ownerId,voiceConversation.id,startEpoch,(reconnect?.attempt || 0)+1);
       }
     }
   }
@@ -609,8 +611,9 @@
         if (!current() || String(session.user?.user_id || "") !== owner) return;
         state.voiceReconnectTicket = null;
         await startVoiceCall(ticket);
-      } catch {
-        if (current()) scheduleVoiceReconnect(owner,conversationId,epoch,attempt+1);
+      } catch (error) {
+        if (current() && ![401,403].includes(error?.status))
+          scheduleVoiceReconnect(owner,conversationId,epoch,attempt+1);
       } finally {
         if (state.voiceReconnectTicket === ticket) state.voiceReconnectTicket = null;
         updateVoiceControls();

@@ -417,7 +417,7 @@ async def recover_one(app, key):
                 elif claimed["state"]=="claimed":
                     try:
                         response = await run_cancellable_provider(
-                            store,key,holder,app.state.execute_plugin_provider_tool(_account(app,uid),provider,name,args))
+                            store,key,holder,lambda:app.state.execute_plugin_provider_tool(_account(app,uid),provider,name,args))
                         result = {"status":response.status_code,"body":json.loads(response.body)}
                     except HTTPException as error:
                         result = {"status":error.status_code,"body":{"detail":str(error.detail)[:1000]}}
@@ -507,7 +507,9 @@ async def recover_one(app, key):
 
 async def run_cancellable_provider(store,key,holder,operation):
     """Stop waiting for read-only provider I/O as soon as its durable lease is revoked."""
-    task=asyncio.create_task(operation)
+    if not await asyncio.to_thread(store.plugin_execution_allowed,key,holder):
+        raise PermissionError("plugin provider lease revoked")
+    task=asyncio.create_task(operation())
     try:
         while not task.done():
             done,_=await asyncio.wait({task},timeout=0.5)
