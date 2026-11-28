@@ -227,19 +227,25 @@ def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists
         async def send_json(self, payload):
             self.sent.append(dict(payload))
             if payload.get("type") == "chat.native.interaction":
+                import json
+                from app.native_dynamic_media_v1 import INTERACTION_MEDIA_CHUNK
+                scope={"type":"chat.native.interaction.ack","request_id":payload["request_id"],
+                       "action_id":payload["action_id"],"revision":payload["revision"],
+                       "interaction_id":payload["interaction_id"]}
+                encoded=json.dumps(self.media,separators=(",",":"))
+                transport={"media":self.media}
+                if len(encoded)>768*1024:
+                    parts=[encoded[i:i+INTERACTION_MEDIA_CHUNK] for i in range(0,len(encoded),INTERACTION_MEDIA_CHUNK)]
+                    for index,part in enumerate(parts):
+                        chunk={**scope,"media_chunk":{"index":index,"count":len(parts),"data":part}}
+                        await app.state.native_interaction_ack_receiver(
+                            "worker-native-action",object(),{**chunk,"media_chunk":{**chunk["media_chunk"],"data":"wrong"}})
+                        await app.state.native_interaction_ack_receiver("worker-native-action",self,chunk)
+                    transport={"media_chunk_count":len(parts)}
                 await app.state.native_interaction_ack_receiver(
-                    "worker-native-action", self, {
-                        "type": "chat.native.interaction.ack",
-                        "request_id": payload["request_id"],
-                        "action_id": payload["action_id"],
-                        "revision": payload["revision"],
-                        "interaction_id": payload["interaction_id"],
-                        "ok": True,
-                        **({"recapture_status": "verified", "snapshot": self.recapture,
-                            "media":self.media}
-                           if self.recapture is not None else {}),
-                    },
-                )
+                    "worker-native-action",self,{**scope,"ok":True,
+                    **({"recapture_status":"verified","snapshot":self.recapture,**transport}
+                       if self.recapture is not None else {})})
 
     with TestClient(app) as client:
         registered = client.post(
@@ -387,15 +393,17 @@ def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists
         # publishing revision 6; a second device can hydrate the same image.
         import base64, hashlib, io
         from PIL import Image
-        image=Image.new("RGB",(8,8),(20,40,60))
+        import random
+        image=Image.frombytes("RGB",(600,600),random.Random(124).randbytes(600*600*3))
         buffer=io.BytesIO()
         image.save(buffer,"PNG")
         png=buffer.getvalue()
+        assert len(png)>768*1024
         digest=hashlib.sha256(png).hexdigest()
         socket.recapture={"version":1,"revision":6,"root":{"tag":"div","children":[
             {"tag":"input","interaction_id":"nc_6_1",
              "control":{"kind":"range","label":"Opacity","disabled":False,"min":0,"max":100,"step":5,"value":75}},
-            {"tag":"img","media_index":0,"source_sha256":digest,"intrinsic_width":8,"intrinsic_height":8},
+            {"tag":"img","media_index":0,"source_sha256":digest,"intrinsic_width":600,"intrinsic_height":600},
         ]}}
         socket.media=[{"sha256":digest,"mime":"image/png","base64":base64.b64encode(png).decode()}]
         response=client.post(f"/api/user/chat/requests/{request_id}/native-content/interactions",
