@@ -5057,7 +5057,7 @@
   }
 
   async function refreshInteractiveNativeSnapshots() {
-    if (!state.user || state.streaming || state.voiceActive || state.nativeInteractionRefreshInFlight) return;
+    if (!state.user || state.streaming || state.voiceActive || document.hidden || state.nativeInteractionRefreshInFlight) return;
     const conversation = currentConversation();
     if (!conversation) return;
     const owner = String(state.user.user_id || "");
@@ -5075,15 +5075,25 @@
         if (Array.isArray(node.children)) stack.push(...node.children);
       }
       if (interactive && !candidates.includes(message.requestId)) candidates.push(message.requestId);
-      if (candidates.length >= 3) break;
     }
+    if (!candidates.length) return;
+    // Rotate the bounded polling window instead of repeatedly starving older
+    // interactive replies. Keep the cursor scoped to the account/conversation.
+    const cursor = state.nativeInteractionRefreshCursor;
+    const previous = cursor?.owner === owner && cursor?.conversationId === conversation.id
+      ? candidates.indexOf(cursor.requestId) : -1;
+    const offset = (previous + 1) % candidates.length;
+    const batch = candidates.slice(offset).concat(candidates.slice(0,offset)).slice(0,3);
+    state.nativeInteractionRefreshCursor = {owner,conversationId:conversation.id,requestId:batch[0]};
     state.nativeInteractionRefreshInFlight = true;
     try {
       let sampledCanvas = false;
-      for (const requestId of candidates) {
-        if (String(state.user?.user_id || "") !== owner || currentConversation()?.id !== conversation.id) return;
+      const stillActive = () => String(state.user?.user_id || "") === owner &&
+        currentConversation()?.id === conversation.id && !state.streaming && !state.voiceActive && !document.hidden;
+      for (const requestId of batch) {
+        if (!stillActive()) return;
         await refreshNativeSnapshot(requestId);
-        if (String(state.user?.user_id || "") !== owner || currentConversation()?.id !== conversation.id) return;
+        if (!stillActive()) return;
         const snapshot=state.nativeSnapshots.get(requestId);
         if (sampledCanvas || !snapshot || snapshot.finality!=="verified-final" ||
             state.streaming || state.voiceActive || document.hidden) continue;

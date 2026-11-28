@@ -198,8 +198,9 @@ const pollState = {user:{user_id:"owner"},nativeSnapshots:new Map(pollMessages.m
   message.requestId,{finality:"verified-final",root:{tag:"input",interaction_id:"nc_1_1"}}
 ]))};
 const polled = [],canvasPolled=[];
+const pollDocument = {hidden:false};
 const poll = vm.runInNewContext(source.slice(pollStart,pollEnd)+"\nrefreshInteractiveNativeSnapshots",{
-  state:pollState,currentConversation:()=>pollConversation,document:{hidden:false},
+  state:pollState,currentConversation:()=>pollConversation,document:pollDocument,
   refreshNativeSnapshot:async id=>{polled.push(id);},
   submitNativeInteraction:async (id,action)=>{canvasPolled.push([id,action]);},
 });
@@ -213,7 +214,7 @@ for(const message of pollMessages) pollState.nativeSnapshots.set(message.request
   finality:"verified-final",revision:1,root:{tag:"canvas_raster"}});
 await poll();
 assert.equal(canvasPolled.length,1);
-assert.equal(canvasPolled[0][0],"poll-5");
+assert.equal(canvasPolled[0][0],"poll-4");
 assert.equal(canvasPolled[0][1].action,"refresh_canvas");
 for(const message of pollMessages) pollState.nativeSnapshots.set(message.requestId,{
   finality:"verified-final",revision:2,root:{tag:"div",children:[
@@ -223,5 +224,18 @@ await poll();
 assert.equal(canvasPolled.length,2);
 assert.equal(canvasPolled[1][1].action,"refresh_media");
 assert.equal(canvasPolled[1][1].revision,2);
+assert.equal(canvasPolled[1][0],"poll-3");
+// Even with the newest media still present, every older reply gets a turn.
+for(let i=0;i<4;i++) await poll();
+assert.deepEqual(canvasPolled.map(row=>row[0]),["poll-4","poll-3","poll-2","poll-1","poll-0","poll-5"]);
+const beforeHidden=polled.length;
+pollDocument.hidden=true;
+await poll();
+assert.equal(polled.length,beforeHidden,"hidden tab must not poll snapshots or frames");
+assert.equal(canvasPolled.length,6);
+pollDocument.hidden=false;
+pollState.user={user_id:"another-owner"};
+await poll();
+assert.equal(canvasPolled.at(-1)[0],"poll-5","account change resets the rotation");
 
 console.log("web-chat-native-hydration-v1-passed");

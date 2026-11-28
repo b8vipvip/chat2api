@@ -203,10 +203,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
+          SOURCE_SHA: ${{ steps.candidate.outputs.sha }}
         shell: bash
         run: |
           set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
+            # A version label alone is not proof that this source was released.
+            # Resolve the actual tag (including annotated tags) to its commit.
+            released_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq '.sha')"
+            if [[ "$released_sha" != "$SOURCE_SHA" ]]; then
+              echo "Release $TAG points to $released_sha, not validated source $SOURCE_SHA; bump the release contract instead of reusing the tag." >&2
+              exit 1
+            fi
             echo "exists=true" >> "$GITHUB_OUTPUT"
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
