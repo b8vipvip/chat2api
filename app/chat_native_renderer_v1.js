@@ -147,6 +147,7 @@
       link.removeAttribute("aria-describedby");
     };
     const show=()=>{
+      if(overlay && !overlay.isConnected) overlay=null;
       if(overlay || !link.isConnected) return;
       document.querySelector(".native-reference-overlay")?.remove();
       overlay=document.createElement("div");

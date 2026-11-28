@@ -128,3 +128,42 @@ def test_scroll_strip_boundaries_do_not_change_pixel_comparison(tmp_path):
     assert compare(original,native)["status"]=="passed"
     native["images"][2]=Image.new("RGB",(64,32),(0,0,0))
     assert compare(original,native)["reason"]=="pixel-diff-exceeds-limit"
+
+
+def test_scroll_capture_restores_position_and_rejects_changed_revision(monkeypatch, tmp_path):
+    import asyncio
+    from scripts import native_visual_capture_candidate_v299 as capture
+    import pytest
+
+    restored=[]
+    class FakeCDP:
+        async def call(self, method, args):
+            assert method=="Page.captureScreenshot"
+            image=Image.new("RGB",(64,32),(200,200,200))
+            data=io.BytesIO()
+            image.save(data,format="PNG")
+            import base64
+            return {"data":base64.b64encode(data.getvalue()).decode()}
+
+    state={"change":False}
+    async def probe(cdp, request_id, offset=None, restore=None):
+        if restore is not None:
+            restored.append(restore)
+            return {"ok":True}
+        row={"ok":True,"revision":"1","width":64,"height":64,"scrollTop":7}
+        if offset is not None:
+            row.update(offset=offset,clip={"x":0,"y":0,"width":64,"height":32,"scale":1})
+            if state["change"]:
+                row["revision"]="2"
+        return row
+    monkeypatch.setattr(capture,"_scroll_probe",probe)
+    report={"revision":"1","rect":{"w":64,"h":64}}
+    path=tmp_path/"scroll.zip"
+    with zipfile.ZipFile(path,"w") as archive:
+        assert asyncio.run(capture._capture_web_chat_strips(FakeCDP(),RID,report,archive))==(2,{"width":64,"height":64})
+        assert archive.namelist()==["screenshots/native_00.png","screenshots/native_01.png"]
+    state["change"]=True
+    with zipfile.ZipFile(path,"w") as archive:
+        with pytest.raises(ValueError,match="revision-or-geometry-changed"):
+            asyncio.run(capture._capture_web_chat_strips(FakeCDP(),RID,report,archive))
+    assert restored==[7,7]
