@@ -2000,20 +2000,52 @@
     return !Number.isFinite(remaining) || remaining <= threshold;
   }
 
+  // Remove obsolete articles before inserting replacements. Unchanged
+  // native articles stay attached, preserving focus, local disclosure
+  // state, media playback and horizontal scroll during unrelated updates.
+  function reconcileMessageArticles(root,articles) {
+    const retained=new Set(articles);
+    for(const child of Array.from(root.children)) {
+      if(!retained.has(child)) child.remove();
+    }
+    articles.forEach((article,index)=>{
+      const current=root.children[index] || null;
+      if(current!==article) root.insertBefore(article,current);
+    });
+  }
+
   function renderMessages() {
     const screen = $("chatScreen");
     const previousScrollTop = screen.scrollTop;
     const stickToBottom = Boolean(state.forceScrollToBottom) || shouldAutoScroll(screen);
     state.forceScrollToBottom = false;
     const root = $("messages");
-    root.replaceChildren();
     const conversation = currentConversation();
     if (!conversation || !conversation.messages.length) {
+      root.replaceChildren();
       showOnly("welcomeScreen");
       return;
     }
+    const reusable=new Map();
+    for(const child of root.children){
+      const identity=child.chat2apiNativeIdentity;
+      if(identity && identity.conversation===conversation && identity.owner===state.storageKey)
+        reusable.set(identity.message.id,child);
+    }
+    const articles=[];
     showOnly("chatScreen");
     conversation.messages.forEach((message) => {
+      const snapshot=message.role==="assistant" ? nativeSnapshotForMessage(message) : null;
+      const cacheable=Boolean(snapshot?.finality==="verified-final" && !message.pending &&
+        message.recoveryStatus==="completed" && message.id!==state.streamingMessageId);
+      const fingerprint=cacheable?JSON.stringify([message.content,message.createdAt,message.references,
+        message.toolEvents,message.recoveryStatus,referencesForMessage(message)]):"";
+      const existing=cacheable?reusable.get(message.id):null;
+      const previous=existing?.chat2apiNativeIdentity;
+      if(previous?.message===message && previous.snapshot===snapshot && previous.fingerprint===fingerprint){
+        articles.push(existing);
+        return;
+      }
       const article = document.createElement("article");
       article.className = "message " + message.role;
       const avatar = document.createElement("div");
@@ -2115,7 +2147,7 @@
         }
       } else {
         const nativeRenderer = window.Chat2APINativeRendererV1;
-        const nativeSnapshot = nativeSnapshotForMessage(message);
+        const nativeSnapshot = snapshot;
         const messageReferences = referencesForMessage(message);
         nativeRendered = Boolean(nativeRenderer && typeof nativeRenderer.renderNativeSnapshot === "function" &&
           nativeSnapshot && nativeRenderer.renderNativeSnapshot(
@@ -2202,8 +2234,12 @@
       actions.appendChild(copy);
       content.append(header, body, actions);
       article.append(avatar, content);
-      root.appendChild(article);
+      if(cacheable && nativeRendered) article.chat2apiNativeIdentity={
+        conversation,message,snapshot,fingerprint,owner:state.storageKey,
+      };
+      articles.push(article);
     });
+    reconcileMessageArticles(root,articles);
     if (stickToBottom) screen.scrollTop = screen.scrollHeight;
     else screen.scrollTop = previousScrollTop;
   }
@@ -6010,7 +6046,13 @@
     $("accountSettingsButton").hidden = false;
     $("guestLoginButton")?.classList.toggle("hidden", !state.user.is_guest);
     $("accountAvatar").textContent = String(state.user.display_name || state.user.email || "U").trim().slice(0,1).toUpperCase();
-    state.storageKey = historyKey(state.user.user_id);
+    const nextStorageKey=historyKey(state.user.user_id);
+    if(state.storageKey!==nextStorageKey){
+      state.nativeStreams.forEach(controller=>controller.abort());
+      state.nativeStreams.clear();
+      state.nativeSnapshots.clear();
+    }
+    state.storageKey = nextStorageKey;
     state.conversations = loadHistory();
     if (state.conversations.length) state.activeConversationId = state.conversations[0].id;
     let ready = false;

@@ -340,3 +340,34 @@ def test_web_chat_native_snapshot_adapts_to_client_theme() -> None:
                     assert rects["afterY"] >= rects["tableBottom"]
         finally:
             browser.close()
+
+
+def test_web_chat_reconcile_preserves_live_native_article_focus() -> None:
+    source = (Path(__file__).resolve().parents[1] / "app" / "chat_client_v1.js").read_text()
+    start = source.index("  function reconcileMessageArticles(")
+    end = source.index("  function renderMessages(", start)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True, args=["--no-sandbox"])
+        try:
+            page = browser.new_page()
+            page.set_content("""<div id="messages"><article id="old">Old text</article>
+              <article id="native"><input id="slider" type="range" value="30"></article>
+              <article id="stream">Partial</article></div>""")
+            page.add_script_tag(content=source[start:end])
+            result = page.evaluate("""() => {
+              const root=document.querySelector('#messages');
+              const native=document.querySelector('#native');
+              const input=native.querySelector('input');
+              input.value='75';
+              input.focus();
+              const before=document.createElement('article');
+              before.textContent='Updated';
+              const after=document.createElement('article');
+              after.textContent='Final';
+              reconcileMessageArticles(root,[before,native,after]);
+              return {same:root.children[1]===native,focus:document.activeElement===input,
+                value:input.value,children:root.children.length,oldRemoved:!document.querySelector('#old')};
+            }""")
+            assert result == {"same": True, "focus": True, "value": "75", "children": 3, "oldRemoved": True}
+        finally:
+            browser.close()
