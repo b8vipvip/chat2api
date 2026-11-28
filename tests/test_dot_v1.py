@@ -252,3 +252,70 @@ def test_agent_plan_rejects_unselected_write_and_duplicate():
     with pytest.raises(ValueError):
         parse_plan(json.dumps(valid), task)
     assert "untrusted_tool_evidence" in planner_messages(task)[1]["content"]
+
+
+@pytest.mark.parametrize("provider,tool,args", [
+    ("github","get_repository",{"repository":"owner/repo"}),
+    ("gmail","search_messages",{"query":"subject:invoice"}),
+])
+def test_agent_runtime_tool_result_restarts_from_checkpoint(tmp_path, monkeypatch, provider, tool, args):
+    import asyncio
+    import json
+    from types import SimpleNamespace
+    from fastapi.responses import JSONResponse
+    import app.dot_v1 as module
+    import app.dot_agent_v1 as agent
+
+    current = {"binding":"connection-a"}
+    monkeypatch.setattr(agent, "binding", lambda app, owner, provider: current["binding"])
+    async def identity(app, owner):
+        assert owner == "a"
+        return {"user_id":owner}, SimpleNamespace(key_id="a")
+    monkeypatch.setattr(module, "resolve_dot_task_principal", identity)
+    monkeypatch.setattr(module, "web_chat_model_decision", lambda *args: {"allowed":True})
+    calls = []
+
+    async def adapter(body, request, client, rid, principal):
+        payload = json.loads(body.messages[-1].content)
+        calls.append(("model", rid))
+        if not payload["untrusted_tool_evidence"]:
+            content = json.dumps({"action":"tool","name":provider+"."+tool,"arguments":args})
+        else:
+            assert payload["untrusted_tool_evidence"][0]["result"]["data"][0]["proof"] == "source evidence"
+            content = '{"action":"final","answer":"verified result"}'
+        return JSONResponse({"choices":[{"message":{"content":content}}]})
+
+    async def execute(user, selected, name, arguments):
+        assert user["user_id"] == "a"
+        assert (selected,name,arguments) == (provider,tool,args)
+        calls.append(("tool",name))
+        return JSONResponse({"data":[{"proof":"source evidence"}]})
+
+    app = SimpleNamespace(state=SimpleNamespace(chat_completions_adapter=adapter,
+                                                 execute_plugin_provider_tool=execute))
+    store = DotStore(tmp_path)
+    body = DotGoal(goal="review",model="default",idempotency_key=uuid.uuid4(),provider=provider)
+    task = store.create("a",body,"connection-a")
+    store.schedule("a",task["id"])
+    # Recreate the runtime and store at each checkpoint, without replaying prior calls.
+    async def run_step():
+        runtime = module.DotRuntime(app,DotStore(tmp_path))
+        await runtime.tick()
+        await asyncio.gather(*runtime.jobs.values())
+    asyncio.run(run_step())
+    assert store.list("a")[0]["phase"] == "tool"
+    asyncio.run(run_step())
+    assert store.list("a")[0]["phase"] == "model"
+    assert len(json.loads(store.list("a")[0]["steps"])) == 1
+    asyncio.run(run_step())
+    assert store.list("a")[0]["result"] == "verified result"
+    assert [kind for kind,_ in calls] == ["model","tool","model"]
+    assert calls[0][1] != calls[2][1]
+
+    task = store.create("a",body.model_copy(update={"idempotency_key":uuid.uuid4()}),"connection-a")
+    store.schedule("a",task["id"])
+    asyncio.run(run_step())
+    current["binding"] = "connection-b"
+    asyncio.run(run_step())
+    assert store.list("a")[0]["status"] == "failed"
+    assert [kind for kind,_ in calls] == ["model","tool","model","model"]

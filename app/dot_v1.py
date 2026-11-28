@@ -1,7 +1,8 @@
 """D-01/D-02: user-owned Dot profiles and explicit, durable model runs.
 
 Durable explicit submissions run independently of the HTTP connection. No stored
-session credentials, automatic replay of ambiguous requests or external tools.
+session credentials or automatic replay of ambiguous requests. Explicitly
+selected OAuth tools are read-only and checkpointed.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from .admin_auth import same_origin_admin_request
+from .private_storage import secure_private_sqlite_files
 from .models import ChatCompletionRequest
 from .web_chat_identity_v1 import (
     resolve_dot_task_principal, resolve_web_chat_principal, web_chat_model_decision,
@@ -56,6 +58,7 @@ class DotStore:
     def __init__(self, data_dir: Path):
         data_dir.mkdir(parents=True, exist_ok=True)
         self.path = data_dir / "dot_v1.sqlite3"
+        secure_private_sqlite_files(self.path, create_database=True)
         with self.tx() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS dot_profiles (
                 owner TEXT PRIMARY KEY, name TEXT NOT NULL, instructions TEXT NOT NULL)""")
@@ -78,6 +81,7 @@ class DotStore:
                 "steps": "TEXT NOT NULL DEFAULT '[]'",
                 "pending_call": "TEXT NOT NULL DEFAULT ''",
                 "pause_requested": "INTEGER NOT NULL DEFAULT 0",
+                "planner_request_id": "TEXT NOT NULL DEFAULT ''",
             }.items():
                 if name not in columns:
                     db.execute(f"ALTER TABLE dot_tasks ADD COLUMN {name} {definition}")
@@ -86,9 +90,11 @@ class DotStore:
 
     @contextmanager
     def tx(self):
+        secure_private_sqlite_files(self.path)
         db = sqlite3.connect(self.path, timeout=5)
         db.row_factory = sqlite3.Row
         try:
+            db.execute("PRAGMA secure_delete=ON")
             db.execute("BEGIN IMMEDIATE")
             yield db
             db.commit()
@@ -227,9 +233,10 @@ class DotStore:
             status = "cancelled" if row["stop_requested"] else ("paused" if row["pause_requested"] else "scheduled")
             history = row["steps"] if steps is None else json.dumps(steps, ensure_ascii=False)
             db.execute("""UPDATE dot_tasks SET status=?,phase=?,pending_call=?,steps=?,
-                run_at=?,updated=?,lease_until=0,pause_requested=0
+                run_at=?,updated=?,lease_until=0,pause_requested=0,planner_request_id=?
                 WHERE owner=? AND id=?""",
-                (status, phase, pending_call, history, time.time(), time.time(), task["owner"], task["id"]))
+                (status, phase, pending_call, history, time.time(), time.time(),
+                 task["request_id"] if phase == "tool" else row["planner_request_id"], task["owner"], task["id"]))
             return status
 
     def remove(self, owner, task_id):
@@ -287,6 +294,8 @@ class DotRuntime:
             await self.finish(task, "completed", text)
             return
         try:
+            _, principal = await resolve_dot_task_principal(self.app, task["owner"])
+            check_dot_model(self.app, principal, task["model"])
             verify_binding(self.app, task)
             plan = parse_plan(text, task)
         except (HTTPException, ValueError, TypeError):
@@ -315,9 +324,11 @@ class DotRuntime:
             evidence = {"error":"Plugin call failed","status":error.status_code}
         except asyncio.TimeoutError:
             evidence = {"error":"Plugin read timed out"}
+        _, principal = await resolve_dot_task_principal(self.app, task["owner"])
+        check_dot_model(self.app, principal, task["model"])
         verify_binding(self.app, task)
         steps = json.loads(task["steps"])
-        steps.append({"call":plan,"result":evidence,"step_id":task["request_id"]})
+        steps.append({"call":plan,"result":evidence,"step_id":task["request_id"],"planner_request_id":task["planner_request_id"]})
         await self.checkpoint(task, phase="model", steps=steps)
 
     async def run(self, task):
@@ -380,6 +391,11 @@ class DotRuntime:
 
     async def reconcile(self, task):
         rid = task["request_id"]
+        if task["phase"] == "tool":
+            if task["lease_until"] <= time.time():
+                await self.finish(task, "interrupted", error="Tool result unavailable; not replayed")
+                return True
+            return False
         telemetry = getattr(self.app.state, "telemetry", None)
         accounts = getattr(self.app.state, "user_accounts", None)
         row = telemetry.get(rid) if telemetry else None
