@@ -298,7 +298,7 @@ class PendingOriginal(Exception):
     """A reserved model request is not yet terminal; do not dispatch again."""
 
 
-async def _model(app, uid, conversation, model, reservation, messages, *, planner):
+async def _model(app, uid, conversation, model, reservation, messages, *, planner, key=None, holder=None):
     if not reservation:
         raise ValueError("plugin lease lost")
     user = _account(app,uid)
@@ -325,7 +325,17 @@ async def _model(app, uid, conversation, model, reservation, messages, *, planne
     body = ChatCompletionRequest(model=model,messages=messages,stream=False,timeout=120,
                                  **({"max_tokens":600} if planner else {}))
     adapter = app.state.chat_completions_adapter
-    response = await adapter(body,_request(app,uid),None,rid,principal)
+    request = _request(app,uid)
+    if key is not None:
+        # Internal-only callback, not an HTTP header or client-provided owner.
+        async def dispatch_allowed():
+            return await asyncio.to_thread(app.state.web_chat_conversations.plugin_model_dispatch_allowed,
+                                           key,holder,rid)
+        if not await dispatch_allowed():
+            raise PermissionError("plugin task stopped before model dispatch")
+        if request is not None:
+            request.scope["chat2api_plugin_dispatch_allowed"]=dispatch_allowed
+    response = await adapter(body,request,None,rid,principal)
     if response.status_code != 200:
         raise RuntimeError("model failed")
     text = json.loads(response.body)["choices"][0]["message"]["content"]
@@ -406,7 +416,8 @@ async def recover_one(app, key):
                     result = claimed["result"]
                 elif claimed["state"]=="claimed":
                     try:
-                        response = await app.state.execute_plugin_provider_tool(_account(app,uid),provider,name,args)
+                        response = await run_cancellable_provider(
+                            store,key,holder,app.state.execute_plugin_provider_tool(_account(app,uid),provider,name,args))
                         result = {"status":response.status_code,"body":json.loads(response.body)}
                     except HTTPException as error:
                         result = {"status":error.status_code,"body":{"detail":str(error.detail)[:1000]}}
@@ -454,7 +465,7 @@ async def recover_one(app, key):
                       '{"tool_calls":[{"name":"provider.tool","arguments":{}}]}，无需更多工具则返回空数组。'
                       "可用工具与参数："+json.dumps(planner_tools,ensure_ascii=False))
             text,rid = await _model(app,uid,conversation,model,
-                reservation,messages+_tool_messages(journal)+[{"role":"system","content":prompt}],planner=True)
+                reservation,messages+_tool_messages(journal)+[{"role":"system","content":prompt}],planner=True,key=key,holder=holder)
             rounds=next_round
             plan={"request_id":rid,"model":model,"start_tool_calls":calls,
                   "calls":_parse_plan(text,user_text,journal,bindings,6-calls,original=rounds==1)}
@@ -471,7 +482,7 @@ async def recover_one(app, key):
         if incomplete:
             instruction += _NO_MORE
         text,rid=await _model(app,uid,conversation,model,reservation,
-            messages+_tool_messages(journal)+[{"role":"system","content":instruction}],planner=False)
+            messages+_tool_messages(journal)+[{"role":"system","content":instruction}],planner=False,key=key,holder=holder)
         await fence()
         check_bindings()
         if len(text)>32000:
@@ -492,6 +503,74 @@ async def recover_one(app, key):
         stop.set()
         pulse.cancel()
         await asyncio.gather(pulse,return_exceptions=True)
+
+
+async def run_cancellable_provider(store,key,holder,operation):
+    """Stop waiting for read-only provider I/O as soon as its durable lease is revoked."""
+    task=asyncio.create_task(operation)
+    try:
+        while not task.done():
+            done,_=await asyncio.wait({task},timeout=0.5)
+            if not await asyncio.to_thread(store.plugin_execution_allowed,key,holder):
+                raise PermissionError("plugin provider lease revoked")
+            if done:
+                break
+        if not await asyncio.to_thread(store.plugin_execution_allowed,key,holder):
+            raise PermissionError("plugin provider lease revoked")
+        return await task
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task,return_exceptions=True)
+
+
+async def drain_plugin_cancellations(app):
+    from .web_chat_recovery_api import cancel_owned_chat_request
+    import time
+    store=app.state.web_chat_conversations
+    accounts=getattr(app.state,"user_accounts",None)
+    if accounts is None:
+        return
+    for row in await asyncio.to_thread(store.due_plugin_cancellations):
+        uid,rid,owner=row["user_id"],row["request_id"],row["owner_key_id"]
+        terminal=False
+        try:
+            telemetry=app.state.telemetry
+            record=telemetry.get(rid)
+            if not record:
+                record=(await asyncio.to_thread(telemetry.get_many_persisted,{rid})).get(rid)
+            if record and (record.get("api_key_id")!=owner or record.get("web_chat_mode") is not True):
+                # Never send a cancellation to a different request namespace.
+                terminal=True
+            elif record and record.get("status") in {"completed","cancelled","error","stalled"}:
+                terminal=True
+            elif not accounts.owns_key(uid,owner):
+                terminal=True
+            elif record:
+                result=await cancel_owned_chat_request(app,accounts,uid,rid,
+                    expected_key_id=owner,wait_for_admission=False)
+                terminal=result.get("terminal") is True
+            elif time.time()-row["created_at"]>86400:
+                # An undispatched reservation cannot start after its lease is revoked.
+                terminal=True
+        except HTTPException:
+            # Offline Worker or lost Broker: retain until replay/watchdog reaches
+            # a real terminal, never forge a cancellation or rebind a socket.
+            pass
+        except Exception as error:
+            logger.warning("Plugin cancellation deferred: %s",type(error).__name__)
+        await asyncio.to_thread(store.settle_plugin_cancellation,uid,rid,terminal=terminal)
+
+
+async def run_plugin_cancellation_scheduler(app):
+    while True:
+        try:
+            await drain_plugin_cancellations(app)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            logger.warning("Plugin cancellation scan deferred: %s",type(error).__name__)
+        await asyncio.sleep(1)
 
 
 async def run_plugin_recovery_scheduler(app):

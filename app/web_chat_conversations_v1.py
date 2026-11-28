@@ -578,6 +578,17 @@ class WebChatConversationStoreV1:
                         WHERE user_id={owner}.user_id AND conversation_id={owner}.conversation_id;
                     END
                 """)
+            # Cancellation intent survives process restart and conversation
+            # deletion. Only server-reserved request IDs enter this journal.
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS web_chat_plugin_cancellations (
+                    user_id TEXT NOT NULL, request_id TEXT NOT NULL,
+                    owner_key_id TEXT NOT NULL, created_at REAL NOT NULL,
+                    next_attempt_at REAL NOT NULL,
+                    PRIMARY KEY(user_id,request_id)
+                )
+            """)
+            connection.execute("CREATE INDEX IF NOT EXISTS web_chat_plugin_cancel_due ON web_chat_plugin_cancellations(next_attempt_at)")
             # Conversation deletion/retention and evidence removal are atomic.
             for operation, owner, condition in (
                 ("UPDATE", "NEW", "WHEN NEW.deleted=1"),
@@ -852,6 +863,41 @@ class WebChatConversationStoreV1:
             conn.commit()
             return True
 
+    def plugin_model_dispatch_allowed(self, key, holder, request_id):
+        with self.lock, closing(self._connect()) as conn:
+            if not self._plugin_server_pending(conn,key,holder):
+                return False
+            return bool(conn.execute("""
+                SELECT request_id FROM web_chat_plugin_planner_requests
+                WHERE user_id=? AND conversation_id=? AND message_id=? AND request_id=?
+                UNION ALL
+                SELECT request_id FROM web_chat_plugin_finals
+                WHERE user_id=? AND conversation_id=? AND message_id=? AND request_id=?
+            """,(*key,request_id,*key,request_id)).fetchone())
+
+    def plugin_execution_allowed(self,key,holder):
+        with self.lock, closing(self._connect()) as conn:
+            return self._plugin_server_pending(conn,key,holder) is not None
+
+    def due_plugin_cancellations(self, limit=32):
+        now=time.time()
+        with self.lock, closing(self._connect()) as conn:
+            return [dict(row) for row in conn.execute("""
+                SELECT user_id,request_id,owner_key_id,created_at
+                FROM web_chat_plugin_cancellations WHERE next_attempt_at<=?
+                ORDER BY next_attempt_at LIMIT ?
+            """,(now,max(1,min(128,limit)))).fetchall()]
+
+    def settle_plugin_cancellation(self,user_id,request_id,*,terminal=False):
+        with self.lock, closing(self._connect()) as conn:
+            if terminal:
+                conn.execute("DELETE FROM web_chat_plugin_cancellations WHERE user_id=? AND request_id=?",
+                             (user_id,request_id))
+            else:
+                conn.execute("UPDATE web_chat_plugin_cancellations SET next_attempt_at=? WHERE user_id=? AND request_id=?",
+                             (time.time()+5,user_id,request_id))
+            conn.commit()
+
     def cancel_server_plugin_turn(self, user_id: str, cid: str, mid: str) -> dict:
         key = (user_id,cid,mid)
         with self.lock, closing(self._connect()) as conn:
@@ -873,7 +919,18 @@ class WebChatConversationStoreV1:
                 events = json.loads(checkpoint["payload"]).get("tool_events",[])
                 if events:
                     message["toolEvents"] = events
-            message.update(content="已停止插件任务。已开始的请求可能仍在服务端结束。",pending=False,
+            owner_key_id=payload.get("apiKeyId")
+            if isinstance(owner_key_id,str) and owner_key_id:
+                now=time.time()
+                conn.execute("""
+                    INSERT OR IGNORE INTO web_chat_plugin_cancellations
+                    SELECT user_id,request_id,?,?,? FROM web_chat_plugin_planner_requests
+                    WHERE user_id=? AND conversation_id=? AND message_id=?
+                    UNION
+                    SELECT user_id,request_id,?,?,? FROM web_chat_plugin_finals
+                    WHERE user_id=? AND conversation_id=? AND message_id=?
+                """,(owner_key_id,now,now,*key,owner_key_id,now,now,*key))
+            message.update(content="已停止插件任务；正在核对已派发请求的停止状态。",pending=False,
                            recoveryStatus="cancelled",requestId="",lastEventId=0)
             payload["updatedAt"] = _now()
             conn.execute("UPDATE web_chat_conversations SET revision=?,updated_at=?,payload=? "

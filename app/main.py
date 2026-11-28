@@ -478,18 +478,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         recovery_watchdog = asyncio.create_task(expire_lost_web_chat_leases())
         file_retention_task = asyncio.create_task(expire_web_chat_orphan_files())
-        plugin_recovery_task = None
+        plugin_recovery_task = plugin_cancel_task = None
         if getattr(app.state,"web_chat_conversations",None) is not None:
-            from .web_chat_plugin_recovery_v1 import run_plugin_recovery_scheduler
+            from .web_chat_plugin_recovery_v1 import run_plugin_recovery_scheduler, run_plugin_cancellation_scheduler
             plugin_recovery_task = asyncio.create_task(run_plugin_recovery_scheduler(app))
+            plugin_cancel_task = asyncio.create_task(run_plugin_cancellation_scheduler(app))
         try:
             yield
         finally:
             recovery_watchdog.cancel()
             file_retention_task.cancel()
-            if plugin_recovery_task is not None:
-                plugin_recovery_task.cancel()
-                await asyncio.gather(plugin_recovery_task,return_exceptions=True)
+            for plugin_task in (plugin_recovery_task,plugin_cancel_task):
+                if plugin_task is not None:
+                    plugin_task.cancel()
+                    await asyncio.gather(plugin_task,return_exceptions=True)
             try:
                 await recovery_watchdog
             except asyncio.CancelledError:
@@ -3417,6 +3419,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 async with app.state.web_chat_cancel_lock:
                     if web_chat_cancel_signal.requested.is_set():
                         raise WebChatAdmissionCancelled()
+                    guard = request.scope.get("chat2api_plugin_dispatch_allowed")
+                    if guard is not None and not await guard():
+                        raise WebChatAdmissionCancelled()
                     await record_request_running(
                         state,
                         body.model,
@@ -3432,6 +3437,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     await asyncio.to_thread(
                         authorize_wallet_dispatch, app, request_id, principal,
                     )
+                    if guard is not None and not await guard():
+                        raise WebChatAdmissionCancelled()
                     await chat_request_service.dispatch(
                         client_id,
                         request_id=request_id,
