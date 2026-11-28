@@ -20,3 +20,12 @@ def test_existing_release_must_resolve_to_validated_source():
     assert 'repos/$GITHUB_REPOSITORY/commits/$TAG' in check
     assert '[[ "$released_sha" != "$SOURCE_SHA" ]]' in check
     assert check.index("exit 1") < check.index('echo "exists=true"')
+
+
+def test_bare_release_tag_is_fenced_before_publication():
+    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    assert 'git show-ref --verify --quiet "refs/tags/$TAG"' in workflow
+    assert 'git rev-parse "refs/tags/$TAG^{commit}"' in workflow
+    assert '[[ "$tag_sha" != "$SOURCE_SHA" ]]' in workflow
+    assert 'git push origin "$SOURCE_SHA:refs/tags/$TAG"' in workflow
+    assert "--verify-tag" in workflow
