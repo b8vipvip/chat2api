@@ -137,6 +137,41 @@
     link.setAttribute("title",preview);
     link.setAttribute("data-preview",preview);
     link.setAttribute("aria-label", "["+(index+1)+"] "+reference.title+" · "+host);
+    // Use an inert, text-only overlay. No third-party favicon fetch,
+    // external HTML, hover navigation, or embedded website is permitted.
+    if(!document.body || !link.getBoundingClientRect) return;
+    let overlay=null;
+    const hide=()=>{
+      if(overlay) overlay.remove();
+      overlay=null;
+      link.removeAttribute("aria-describedby");
+    };
+    const show=()=>{
+      if(overlay || !link.isConnected) return;
+      document.querySelector(".native-reference-overlay")?.remove();
+      overlay=document.createElement("div");
+      overlay.className="native-reference-overlay";
+      overlay.id="native-source-preview-"+(++renderSequence);
+      overlay.setAttribute("role","tooltip");
+      for(const [tag,content] of [["small",host],["strong",reference.title],["span",reference.snippet]]){
+        if(!content) continue;
+        const field=document.createElement(tag);
+        field.textContent=content;
+        overlay.appendChild(field);
+      }
+      document.body.appendChild(overlay);
+      const rect=link.getBoundingClientRect(), box=overlay.getBoundingClientRect();
+      overlay.style.left=Math.max(8,Math.min(rect.left,window.innerWidth-box.width-8))+"px";
+      overlay.style.top=Math.max(8,rect.top-box.height-8>=8?rect.top-box.height-8:
+        Math.min(rect.bottom+8,window.innerHeight-box.height-8))+"px";
+      link.setAttribute("aria-describedby",overlay.id);
+    };
+    link.addEventListener("mouseenter",show);
+    link.addEventListener("mouseleave",hide);
+    link.addEventListener("focus",show);
+    link.addEventListener("blur",hide);
+    link.addEventListener("click",hide);
+    link.addEventListener("keydown",event=>{if(event.key==="Escape")hide();});
   }
 
   // Bounded language-neutral highlighting for canonical plain-text code.

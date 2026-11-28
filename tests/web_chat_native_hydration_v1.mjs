@@ -210,6 +210,8 @@ pollState.streaming = true;
 await poll();
 assert.equal(polled.length,3);
 pollState.streaming=false;
+await poll();
+assert.deepEqual(polled.slice(3),["poll-2","poll-1","poll-0"],"older native controls must not starve");
 for(const message of pollMessages) pollState.nativeSnapshots.set(message.requestId,{
   finality:"verified-final",revision:1,root:{tag:"canvas_raster"}});
 await poll();
@@ -248,3 +250,11 @@ for(let i=0;i<50;i++) assert.equal(applyNativeSnapshot("long-"+i,snapshot(1,"ver
 for(let i=0;i<50;i++) assert(raceState.nativeSnapshots.has("long-"+i),"active long conversation cannot evict its own native history");
 for(let i=0;i<40;i++) applyNativeSnapshot("inactive-"+i,snapshot(1));
 assert.equal([...raceState.nativeSnapshots.keys()].filter(id=>id.startsWith("inactive-")).length,24);
+
+const largeNativeSnapshot=snapshot(1);
+largeNativeSnapshot.root.text="a".repeat(1024*1024);
+for(let i=0;i<10;i++) applyNativeSnapshot("large-inactive-"+i,largeNativeSnapshot);
+const inactiveBytes=[...raceState.nativeSnapshots].filter(([id])=>!id.startsWith("long-"))
+  .reduce((sum,[,item])=>sum+JSON.stringify(item).length*2,0);
+assert(inactiveBytes<=12*1024*1024,"inactive cache must respect the byte budget");
+for(let i=0;i<50;i++) assert(raceState.nativeSnapshots.has("long-"+i));

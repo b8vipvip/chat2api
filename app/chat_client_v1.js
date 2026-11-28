@@ -2242,6 +2242,7 @@
       };
       articles.push(article);
     });
+    document.querySelector(".native-reference-overlay")?.remove();
     reconcileMessageArticles(root,articles);
     if (stickToBottom) screen.scrollTop = screen.scrollHeight;
     else screen.scrollTop = previousScrollTop;
@@ -4985,7 +4986,14 @@
     const activeRequests = new Set((currentConversation()?.messages || [])
       .filter(item=>item.role==="assistant" && item.requestId).map(item=>item.requestId));
     const inactive = [...state.nativeSnapshots.keys()].filter(id=>!activeRequests.has(id));
-    while (inactive.length > 24) state.nativeSnapshots.delete(inactive.shift());
+    // Bound inactive serialized payloads as well as entry count. Canvas
+    // rasters can be far larger than text snapshots.
+    let inactiveBytes=inactive.reduce((sum,id)=>sum+JSON.stringify(state.nativeSnapshots.get(id)).length*2,0);
+    while(inactive.length>24 || inactiveBytes>12*1024*1024){
+      const id=inactive.shift();
+      inactiveBytes-=JSON.stringify(state.nativeSnapshots.get(id)).length*2;
+      state.nativeSnapshots.delete(id);
+    }
     const found = assistantMessageForRequest(requestId);
     if (found) found.message.nativeFinality = accepted.finality;
     if (found && currentConversation()?.id === found.conversation.id) renderMessages();
@@ -5143,12 +5151,18 @@
         if (Array.isArray(node.children)) stack.push(...node.children);
       }
       if (interactive && !candidates.includes(message.requestId)) candidates.push(message.requestId);
-      if (candidates.length >= 3) break;
     }
+    if(!candidates.length) return;
+    // Round-robin completed cards, rather than starving every older card
+    // whenever the newest three contain interactive content.
+    const previousCursor=state.nativeRefreshCursor;
+    const offset=previousCursor?.conversationId===conversation.id?previousCursor.offset % candidates.length:0;
+    const selected=[...candidates.slice(offset),...candidates.slice(0,offset)].slice(0,3);
+    state.nativeRefreshCursor={conversationId:conversation.id,offset:(offset+selected.length)%candidates.length};
     state.nativeInteractionRefreshInFlight = true;
     try {
       let sampledCanvas = false;
-      for (const requestId of candidates) {
+      for (const requestId of selected) {
         if (String(state.user?.user_id || "") !== owner || currentConversation()?.id !== conversation.id) return;
         await refreshNativeSnapshot(requestId);
         if (String(state.user?.user_id || "") !== owner || currentConversation()?.id !== conversation.id) return;
