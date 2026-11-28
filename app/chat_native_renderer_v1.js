@@ -131,6 +131,43 @@
     return rows;
   }
 
+  function decorateReference(link,reference,index) {
+    const host=new URL(reference.url).hostname;
+    const preview=[reference.title,host,reference.snippet].filter(Boolean).join("\n");
+    link.setAttribute("title",preview);
+    link.setAttribute("data-preview",preview);
+    link.setAttribute("aria-label", "["+(index+1)+"] "+reference.title+" · "+host);
+  }
+
+  // Bounded language-neutral highlighting for canonical plain-text code.
+  // Never interpret code as HTML or change its exact copyable text.
+  function highlightPlainCode(element,value) {
+    const children=value.children || [];
+    const simple=typeof value.text==="string" && children.length===0;
+    const single=typeof value.text!=="string" && children.length===1 &&
+      children[0].tag==="span" && typeof children[0].text==="string" &&
+      !(children[0].children || []).length && !children[0].style;
+    if(!simple && !single) return false;
+    const text=simple?value.text:children[0].text;
+    if(text.length>30000) return false;
+    const pattern=/(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|\b(\d+(?:\.\d+)?)\b|\b(const|let|var|function|return|if|else|for|while|class|import|export|from|def|async|await|try|catch|except|throw|raise|true|false|null|None|True|False|print|new)\b/g;
+    let offset=0,count=0,match;
+    const parts=[];
+    while((match=pattern.exec(text))){
+      if(++count>2000) return false;
+      if(match.index>offset) parts.push(document.createTextNode(text.slice(offset,match.index)));
+      const token=document.createElement("span");
+      token.className="native-code-"+(match[1]?"comment":match[2]?"string":match[3]?"number":"keyword");
+      token.appendChild(document.createTextNode(match[0]));
+      parts.push(token);
+      offset=pattern.lastIndex;
+    }
+    if(!count) return false;
+    if(offset<text.length) parts.push(document.createTextNode(text.slice(offset)));
+    for(const part of parts) element.appendChild(part);
+    return true;
+  }
+
   function validSvgAttribute(key,value) {
     if (!SVG_ATTRS.has(key) || typeof value !== "string" || !value || value !== value.trim() ||
         value.length > (key === "d" ? 16000 : key === "points" ? 4096 : 240)) return false;
@@ -685,6 +722,11 @@
         element.target = "_blank";
         element.rel = "noopener noreferrer nofollow";
         element.referrerPolicy = "no-referrer";
+        const referenceIndex=context.references.findIndex(reference=>reference.url===href);
+        if(referenceIndex>=0){
+          element.className="native-inline-reference";
+          decorateReference(element,context.references[referenceIndex],referenceIndex);
+        }
       }
     } else element = document.createElement(tag);
     applyCapturedStyle(element,value,depth,context);
@@ -706,10 +748,14 @@
       element.decoding = "async"; element.referrerPolicy = "no-referrer";
       if (value.intrinsic_width && value.intrinsic_height) { element.width = value.intrinsic_width; element.height = value.intrinsic_height; }
     }
-    if (typeof value.text === "string") element.appendChild(document.createTextNode(value.text));
-    for (const child of value.children || []) {
-      if (context.layouts.get(value)?.tableShell && context.layouts.get(child)?.empty) continue;
-      element.appendChild(createNode(child,snapshot,depth+1,context));
+    const highlighted=tag==="code" && context.inPre && highlightPlainCode(element,value);
+    if(!highlighted){
+      if (typeof value.text === "string") element.appendChild(document.createTextNode(value.text));
+      const childContext=tag==="pre" ? {...context,inPre:true} : context;
+      for (const child of value.children || []) {
+        if (context.layouts.get(value)?.tableShell && context.layouts.get(child)?.empty) continue;
+        element.appendChild(createNode(child,snapshot,depth+1,childContext));
+      }
     }
     if (tag==="select") {
       element.value=value.control.selected;
@@ -722,6 +768,13 @@
     if (tag==="pre") {
       element.className="native-code-pre";
       element.setAttribute("tabindex","0");
+    }
+    if(tag==="math" && value.math_attrs?.display==="block"){
+      const wrapper=document.createElement("div");
+      wrapper.className="native-math-scroll";
+      wrapper.setAttribute("tabindex","0");
+      wrapper.appendChild(element);
+      return wrapper;
     }
     if (tag==="table") {
       const wrapper=document.createElement("div");
@@ -751,8 +804,9 @@
       state.className = "native-delivery-state";
       state.textContent = (snapshot.finality === "verified-final" ? "ChatGPT 原生内容 · 终态快照已校验" : "ChatGPT 原生内容 · 实时更新，最终校验中") +
         (hasLocalOnlyControls(snapshot.root,onInteraction) ? " · 部分控件仅在本地预览" : "");
+      const references = normalizeSourceReferences(sourceReferences);
       const root = document.createElement("div"); root.className = "native-rich-root";
-      root.appendChild(createNode(snapshot.root,snapshot,0,{layouts:classifyLayout(snapshot.root),radioGroups:new Map(),radioSelection:new Map(),radioIndex:0,tabSelection:new Map(),pendingTabGroups:new Set(),prefix:"native-"+(++renderSequence),onInteraction,revision:snapshot.revision}));
+      root.appendChild(createNode(snapshot.root,snapshot,0,{references,layouts:classifyLayout(snapshot.root),radioGroups:new Map(),radioSelection:new Map(),radioIndex:0,tabSelection:new Map(),pendingTabGroups:new Set(),prefix:"native-"+(++renderSequence),onInteraction,revision:snapshot.revision}));
       const files = document.createElement("div"); files.className = "native-generated-files";
       for (const item of snapshot.files) {
         if (!item || typeof item !== "object" || typeof item.filename !== "string") continue;
@@ -785,7 +839,6 @@
       }
       host.replaceChildren(state,root);
       if (files.childNodes.length) host.appendChild(files);
-      const references = normalizeSourceReferences(sourceReferences);
       if (references.length) {
         const section = document.createElement("section");
         section.className = "native-source-references";
@@ -800,6 +853,7 @@
           link.target = "_blank";
           link.rel = "noopener noreferrer nofollow";
           link.referrerPolicy = "no-referrer";
+          decorateReference(link,reference,index);
           const title = document.createElement("strong");
           title.textContent = "[" + (index + 1) + "] " + reference.title;
           link.appendChild(title);

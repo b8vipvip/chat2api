@@ -517,3 +517,19 @@ assert.equal(findTag(typographyHost,"strong").style.fontWeight,"700");
 assert.equal(findTag(typographyHost,"pre").className,"native-code-pre");
 assert.equal(findTag(typographyHost,"pre").style.width,undefined);
 assert.equal(findTag(typographyHost,"pre").style.whiteSpace,undefined);
+
+const components={version:1,revision:12,finality:"verified-final",assets:[],files:[],root:{tag:"div",children:[
+  {tag:"a",href:"https://docs.python.org/3/",text:"Python"},
+  {tag:"math",math_attrs:{display:"block"},children:[{tag:"mi",text:"x"}]},
+  {tag:"pre",children:[{tag:"code",children:[{tag:"span",text:"const x = 42; // comment\nreturn x;"}]}]}
+]}};
+const componentHost=new FakeElement("div");
+assert(renderer.renderNativeSnapshot(componentHost,components,[{url:"https://docs.python.org/3/",title:"Python",snippet:"Docs"}]));
+const nativeCitation=findTag(componentHost,"a");
+assert.equal(nativeCitation.className,"native-inline-reference");
+assert.match(nativeCitation.attributes.title,/docs.python.org/);
+assert.equal(findAll(componentHost,n=>n.className==="native-math-scroll").length,1);
+const highlightedCode=findTag(componentHost,"code");
+assert(findAll(highlightedCode,n=>n.className==="native-code-keyword").length>=1);
+function exactText(node){return node.nodeType===3?node.textContent:(node.childNodes||[]).map(exactText).join("");}
+assert.equal(exactText(highlightedCode),"const x = 42; // comment\nreturn x;");
