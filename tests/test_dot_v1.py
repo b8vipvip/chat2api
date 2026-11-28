@@ -332,8 +332,22 @@ def test_combined_provider_pins_both_accounts(monkeypatch):
     task = {"owner":"a","provider":"github,gmail","steps":"[]","goal":"review","instructions":"",
             "binding":agent.selection_binding(app,"a","github,gmail")}
     agent.verify_binding(app,task)
-    for name,args in [("github.get_repository",{"repository":"a/b"}),("gmail.search_messages",{"query":"test"})]:
-        assert agent.parse_plan(json.dumps({"action":"tool","name":name,"arguments":args}),task)["name"] == name
+    gmail = {"action":"tool","name":"gmail.search_messages","arguments":{"query":"test"}}
+    github = {"action":"tool","name":"github.get_repository","arguments":{"repository":"a/b"}}
+    assert agent.parse_plan(json.dumps(github),task) == github
+    with pytest.raises(ValueError):
+        agent.parse_plan(json.dumps(gmail),task)
+    task["steps"] = json.dumps([{"call":github,"result":{"private":"github-only"}}])
+    task["finished_providers"] = '["github"]'
+    assert agent.parse_plan(json.dumps(gmail),task) == gmail
+    payload = json.loads(agent.planner_messages(task,"private notes")[-1]["content"])
+    assert payload["untrusted_tool_evidence"] == [] and payload["user_memory"] == ""
+    task["finished_providers"] = '["github","gmail"]'
+    payload = json.loads(agent.planner_messages(task,"private notes")[-1]["content"])
+    assert payload["untrusted_tool_evidence"][0]["result"]["private"] == "github-only"
+    assert payload["user_memory"] == "private notes"
+    with pytest.raises(ValueError):
+        agent.parse_plan(json.dumps(github),task)
     values["gmail"] = "different"
     with pytest.raises(HTTPException):
         agent.verify_binding(app,task)
@@ -391,3 +405,34 @@ def test_memory_is_explicit_private_and_clearable(tmp_path):
     assert not store.create("a",goal())["use_memory"]
     assert store.memory("a","") == ""
     assert DotStore(tmp_path).memory("a") == ""
+
+
+def test_running_read_can_pause_without_losing_pending_call(tmp_path,monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    import app.dot_v1 as module
+    store = DotStore(tmp_path)
+    body = DotGoal(goal="review",model="default",idempotency_key=uuid.uuid4(),provider="github")
+    task = store.create("a",body,"g")
+    tid = task["id"]
+    store.schedule("a",tid)
+    first = store.claim("a",tid,scheduled=True)
+    plan = '{"action":"tool","name":"github.get_repository","arguments":{"repository":"a/b"}}'
+    store.checkpoint(first,phase="tool",pending_call=plan)
+    running = store.claim("a",tid,scheduled=True)
+    async def scenario():
+        runtime = module.DotRuntime(SimpleNamespace(state=SimpleNamespace()),store)
+        started = asyncio.Event()
+        async def read():
+            started.set()
+            await asyncio.Event().wait()
+        job = asyncio.create_task(read())
+        runtime.jobs[running["request_id"]] = job
+        await started.wait()
+        store.control("a",tid,"pause")
+        await runtime.tick()
+        assert job.cancelled()
+        assert store.list("a")[0]["status"] == "paused"
+        assert store.list("a")[0]["pending_call"] == plan
+        assert store.list("a")[0]["tool_attempt"] == 1
+    asyncio.run(scenario())

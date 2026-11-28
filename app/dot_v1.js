@@ -49,7 +49,7 @@
       if (task.successor_id) card.append(node("p", "下一轮任务：" + task.successor_id));
       if (task.tool_attempt && task.phase === "tool") card.append(node("p", "当前工具尝试：" + task.tool_attempt + "/3"));
       if (task.provider) card.append(node("p", "自主工具：" + task.provider + " · " + task.phase));
-      if (task.pause_requested && task.status === "running") card.append(node("p", "将在当前步骤结束后暂停"));
+      if (task.pause_requested && task.status === "running") card.append(node("p", task.phase === "tool" ? "正在请求暂停读取" : "将在当前步骤结束后暂停"));
       if (task.stop_requested && task.status === "running") card.append(node("p", "已请求停止，等待 Worker 终态"));
       if (task.status === "scheduled" || task.status === "paused") card.append(node("p", "计划执行：" + new Date(task.run_at * 1000).toLocaleString()));
       if (task.request_id) card.append(node("p", "请求：" + task.request_id));
@@ -67,7 +67,7 @@
         }));
       }
       if (task.status === "scheduled") card.append(button("暂停", () => api(path + "/control/pause", "POST")));
-      if (task.status === "running" && task.provider && !task.stop_requested) card.append(button(task.pause_requested ? "撤销暂停" : "步骤结束后暂停", () => api(path + "/control/" + (task.pause_requested ? "resume" : "pause"), "POST")));
+      if (task.status === "running" && task.provider && !task.stop_requested) card.append(button(task.pause_requested ? "撤销暂停" : (task.phase === "tool" ? "暂停读取" : "步骤结束后暂停"), () => api(path + "/control/" + (task.pause_requested ? "resume" : "pause"), "POST")));
       if (task.status === "paused") card.append(button("恢复", () => api(path + "/control/resume", "POST")));
       if (["queued","scheduled","paused","running"].includes(task.status) && !task.stop_requested)
         card.append(button("停止", () => api(path + "/control/stop", "POST")));

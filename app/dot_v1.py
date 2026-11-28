@@ -29,6 +29,7 @@ from .web_chat_identity_v1 import (
 from .web_chat_recovery_api import _completed_delivery_text
 from .dot_agent_v1 import (
     MAX_TOOL_ATTEMPTS, selection_binding, verify_binding, planner_messages, parse_plan, bounded_evidence,
+    selected_providers, planning_provider,
 )
 from typing import Literal
 
@@ -98,6 +99,7 @@ class DotStore:
                 "repeat_anchor": "REAL NOT NULL DEFAULT 0",
                 "successor_id": "TEXT NOT NULL DEFAULT ''",
                 "use_memory": "INTEGER NOT NULL DEFAULT 0",
+                "finished_providers": "TEXT NOT NULL DEFAULT '[]'",
             }.items():
                 if name not in columns:
                     db.execute(f"ALTER TABLE dot_tasks ADD COLUMN {name} {definition}")
@@ -273,7 +275,7 @@ class DotStore:
                              (owner, task_id, rid)).fetchone()
             return not row or bool(row[0])
 
-    def checkpoint(self, task, *, phase, pending_call="", steps=None):
+    def checkpoint(self, task, *, phase, pending_call="", steps=None, finished_provider=""):
         """CAS exact step lease; pause/stop intent wins before next dispatch."""
         with self.tx() as db:
             row = db.execute("""SELECT * FROM dot_tasks WHERE owner=? AND id=?
@@ -283,11 +285,15 @@ class DotStore:
                 raise ValueError("stale step lease")
             status = "cancelled" if row["stop_requested"] else ("paused" if row["pause_requested"] else "scheduled")
             history = row["steps"] if steps is None else json.dumps(steps, ensure_ascii=False)
+            finished = set(json.loads(row["finished_providers"]))
+            if finished_provider:
+                finished.add(finished_provider)
             db.execute("""UPDATE dot_tasks SET status=?,phase=?,pending_call=?,steps=?,
-                run_at=?,updated=?,lease_until=0,pause_requested=0,tool_attempt=0,planner_request_id=?
+                run_at=?,updated=?,lease_until=0,pause_requested=0,tool_attempt=0,planner_request_id=?,finished_providers=?,error=''
                 WHERE owner=? AND id=?""",
                 (status, phase, pending_call, history, time.time(), time.time(),
-                 task["request_id"] if phase == "tool" else row["planner_request_id"], task["owner"], task["id"]))
+                 task["request_id"] if phase == "tool" else row["planner_request_id"],
+                 json.dumps(sorted(finished)), task["owner"], task["id"]))
             return status
 
     def retry_tool(self, task, reason, *, expired=False):
@@ -376,7 +382,11 @@ class DotRuntime:
             await self.finish(task, "failed", error="Invalid planner output or plugin authorization changed")
             return
         if plan["action"] == "final":
-            await self.finish(task, "completed", plan["answer"])
+            provider = planning_provider(task)
+            if len(selected_providers(task["provider"])) > 1 and provider:
+                await self.checkpoint(task, phase="model", finished_provider=provider)
+            else:
+                await self.finish(task, "completed", plan["answer"])
         else:
             await self.checkpoint(task, phase="tool", pending_call=json.dumps(plan, ensure_ascii=False))
 
@@ -550,6 +560,14 @@ class DotRuntime:
                     job.exception()
         for task in await asyncio.to_thread(self.store.active):
             rid = task["request_id"]
+            if task["phase"] == "tool" and (task["stop_requested"] or task["pause_requested"]) and rid in self.jobs:
+                job = self.jobs[rid]
+                if not job.done():
+                    job.cancel()
+                    await asyncio.gather(job, return_exceptions=True)
+                self.jobs.pop(rid, None)
+                await asyncio.to_thread(self.store.retry_tool, task, "Read interrupted at user request")
+                continue
             if task["stop_requested"]:
                 await self.signal_stop(task)
             if rid not in self.jobs:

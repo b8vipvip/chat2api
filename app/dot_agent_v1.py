@@ -46,10 +46,38 @@ def verify_binding(app, task):
         raise HTTPException(409, "Dot plugin authorization changed; create a new task")
 
 
+def planning_provider(task):
+    """Combined reads use independent provider-specific model contexts.
+
+    Only a tool-free synthesis step sees both providers' evidence.
+    """
+    selected = selected_providers(task["provider"])
+    history = json.loads(task["steps"])
+    if len(selected) <= 1:
+        return next(iter(selected), "") if len(history) < MAX_CALLS else ""
+    done = set(json.loads(task.get("finished_providers", "[]")))
+    for provider in sorted(selected):
+        used = sum(item["call"]["name"].split(".", 1)[0] == provider for item in history)
+        if provider not in done and used < MAX_CALLS // len(selected):
+            return provider
+    return ""
+
+
 def planner_messages(task, memory=""):
     history = json.loads(task["steps"])
+    selected = selected_providers(task["provider"])
+    provider = planning_provider(task)
+    combined = len(selected) > 1
+    # Do not expose one provider's data or saved memory to the other provider's
+    # tool-planning context. The final synthesis has no external tools.
+    if combined and provider:
+        history = [item for item in history if item["call"]["name"].startswith(provider+".")]
+        memory = ""
     allowed = {name: fields for name, fields in TOOLS.items()
-               if name.split(".", 1)[0] in selected_providers(task["provider"])} if len(history) < MAX_CALLS else {}
+               if provider and name.startswith(provider + ".")}
+    remaining = (MAX_CALLS // len(selected) if combined and provider else MAX_CALLS) - len(history)
+    if combined and not provider:
+        remaining = 0
     system = (
         'Return exactly one JSON object: {"action":"final","answer":"..."} or '
         '{"action":"tool","name":"provider.tool","arguments":{...}}. '
@@ -62,7 +90,7 @@ def planner_messages(task, memory=""):
         + json.dumps(allowed)
     )
     payload = {"goal": task["goal"], "profile": task["instructions"],
-               "untrusted_tool_evidence": history, "user_memory": memory, "remaining_calls": MAX_CALLS-len(history)}
+               "untrusted_tool_evidence": history, "user_memory": memory, "remaining_calls": max(0,remaining), "planning_provider": provider}
     return [{"role":"system","content":system},
             {"role":"user","content":json.dumps(payload, ensure_ascii=False)}]
 
@@ -84,7 +112,7 @@ def parse_plan(text, task):
         raise ValueError("Invalid action")
     name, args = plan["name"], plan["arguments"]
     if (not isinstance(name, str) or name not in TOOLS
-            or name.split(".", 1)[0] not in selected_providers(task["provider"])
+            or name.split(".", 1)[0] != planning_provider(task)
             or not isinstance(args, dict) or set(args) - set(TOOLS[name])
             or len(json.dumps(args, ensure_ascii=False)) > 4096
             or any(type(v) not in (str, int) for v in args.values())):
