@@ -85,8 +85,9 @@ await new Promise(resolve=>setImmediate(resolve));
 assert.equal(rendered,1);
 assert.equal(state.activeConversationId,older.id);
 assert.equal(lastRequestedConversation,older.id);
-assert.deepEqual(fetched,Array.from({length:24},(_,index)=>"older-" + (index + 7)),
-  "switching to an older synchronized conversation must fetch its most recent 24 native snapshots");
+assert.deepEqual(fetched,[...Array.from({length:24},(_,index)=>"older-" + (index + 7)),
+  ...Array.from({length:6},(_,index)=>"older-" + (index + 1))],
+  "switching must restore all retained native snapshots, newest batch first");
 assert.deepEqual(streams,["older-30"],
   "pending native content must restart its sidecar stream when the conversation is selected");
 
@@ -180,7 +181,44 @@ assert.equal(target.nativeFinality,"verified-final");
 assert.equal(applyNativeSnapshot("native-race",v2WithMedia),false,"same-revision provisional replay cannot downgrade finality");
 assert.equal(JSON.stringify(raceState.nativeSnapshots.get("native-race")),JSON.stringify(v2Final));
 
+// A fetch from the old account must not populate the new account's cache.
+raceState.user = {user_id:"old-owner"};
+raceState.storageKey = "old-storage";
+hydration = refreshNativeSnapshot("native-race");
+raceState.user = {user_id:"new-owner"};
+raceState.storageKey = "new-storage";
+finishFetch({ok:true,status:200,json:async()=>snapshot(99)});
+assert.equal(await hydration,false);
+assert.equal(raceState.nativeSnapshots.get("native-race").revision,2);
+
+const pollStart = source.indexOf("  async function refreshInteractiveNativeSnapshots(");
+const pollEnd = source.indexOf("  async function hydrateNativeSnapshots(",pollStart);
+const pollMessages = Array.from({length:6},(_,index)=>({role:"assistant",requestId:"poll-"+index}));
+const pollConversation = {id:"poll-chat",messages:pollMessages};
+const pollState = {user:{user_id:"owner"},nativeSnapshots:new Map(pollMessages.map(message=>[
+  message.requestId,{finality:"verified-final",root:{tag:"input",interaction_id:"nc_1_1"}}
+]))};
+const polled = [],canvasPolled=[];
+const poll = vm.runInNewContext(source.slice(pollStart,pollEnd)+"\nrefreshInteractiveNativeSnapshots",{
+  state:pollState,currentConversation:()=>pollConversation,document:{hidden:false},
+  refreshNativeSnapshot:async id=>{polled.push(id);},
+  submitNativeInteraction:async (id,action)=>{canvasPolled.push([id,action]);},
+});
+await poll();
+assert.deepEqual(polled,["poll-5","poll-4","poll-3"]);
+pollState.streaming = true;
+await poll();
+assert.equal(polled.length,3);
+pollState.streaming=false;
+for(const message of pollMessages) pollState.nativeSnapshots.set(message.requestId,{
+  finality:"verified-final",revision:1,root:{tag:"canvas_raster"}});
+await poll();
+assert.equal(canvasPolled.length,1);
+assert.equal(canvasPolled[0][0],"poll-5");
+assert.equal(canvasPolled[0][1].action,"refresh_canvas");
+
 console.log("web-chat-native-hydration-v1-passed");
+
 
 target.content="authoritative final answer";
 target.pending=false;
@@ -195,3 +233,9 @@ assert.equal(nativeSnapshotForMessage(target).revision,4);
 target.pending=false;
 target.content="";
 assert.equal(nativeSnapshotForMessage(target).revision,4,"native-only answers remain visible while final archive catches up");
+
+targetConversation.messages=Array.from({length:50},(_,i)=>({role:"assistant",requestId:"long-"+i}));
+for(let i=0;i<50;i++) assert.equal(applyNativeSnapshot("long-"+i,snapshot(1,"verified-final")),true);
+for(let i=0;i<50;i++) assert(raceState.nativeSnapshots.has("long-"+i),"active long conversation cannot evict its own native history");
+for(let i=0;i<40;i++) applyNativeSnapshot("inactive-"+i,snapshot(1));
+assert.equal([...raceState.nativeSnapshots.keys()].filter(id=>id.startsWith("inactive-")).length,24);
