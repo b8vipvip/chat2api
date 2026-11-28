@@ -216,3 +216,39 @@ def test_runtime_rejects_other_owner_terminal(tmp_path, monkeypatch):
     assert asyncio.run(runtime.reconcile(running)) is True
     assert store.list("a")[0]["status"] == "interrupted"
     assert store.list("a")[0]["result"] == ""
+
+
+def test_agent_checkpoint_pause_resume(tmp_path):
+    store = DotStore(tmp_path)
+    body = DotGoal(goal="review", model="default", idempotency_key=uuid.uuid4(), provider="github")
+    task = store.create("a", body, "binding")
+    store.schedule("a", task["id"])
+    running = store.claim("a", task["id"], scheduled=True)
+    plan = '{"action":"tool","name":"github.get_repository","arguments":{"repository":"a/b"}}'
+    store.control("a", task["id"], "pause")
+    assert store.checkpoint(running, phase="tool", pending_call=plan) == "paused"
+    assert DotStore(tmp_path).due() == []
+    store.control("a", task["id"], "resume")
+    tool = store.claim("a", task["id"], scheduled=True)
+    assert tool["request_id"].startswith("tool_")
+    assert tool["pending_call"] == plan
+    with pytest.raises(ValueError):
+        store.checkpoint(running, phase="model")
+    store.control("a", task["id"], "stop")
+    assert store.checkpoint(tool, phase="model", steps=[]) == "cancelled"
+
+
+def test_agent_plan_rejects_unselected_write_and_duplicate():
+    import json
+    from app.dot_agent_v1 import parse_plan, planner_messages
+    task = {"provider":"github","steps":"[]","goal":"review","instructions":""}
+    valid = {"action":"tool","name":"github.get_repository","arguments":{"repository":"a/b"}}
+    assert parse_plan(json.dumps(valid), task) == valid
+    with pytest.raises(ValueError):
+        parse_plan('{"action":"tool","name":"gmail.get_message","arguments":{"message_id":"x"}}', task)
+    with pytest.raises(ValueError):
+        parse_plan('{"action":"tool","name":"github.create_issue","arguments":{}}', task)
+    task["steps"] = json.dumps([{"call":valid,"result":{"data":[]}}])
+    with pytest.raises(ValueError):
+        parse_plan(json.dumps(valid), task)
+    assert "untrusted_tool_evidence" in planner_messages(task)[1]["content"]

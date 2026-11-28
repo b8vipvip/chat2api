@@ -42,6 +42,9 @@
       card.append(node("h3", task.goal), node("p", task.model + " · " + ({
         queued:"待提交", scheduled:"等待调度", paused:"已暂停", running:"执行中", completed:"已完成", failed:"失败", interrupted:"已中断", cancelled:"已取消"
       }[task.status] || task.status)));
+      for (const step of task.tool_steps || []) card.append(node("p", "工具检查点：" + step.name));
+      if (task.provider) card.append(node("p", "自主工具：" + task.provider + " · " + task.phase));
+      if (task.pause_requested && task.status === "running") card.append(node("p", "将在当前步骤结束后暂停"));
       if (task.stop_requested && task.status === "running") card.append(node("p", "已请求停止，等待 Worker 终态"));
       if (task.status === "scheduled" || task.status === "paused") card.append(node("p", "计划执行：" + new Date(task.run_at * 1000).toLocaleString()));
       if (task.request_id) card.append(node("p", "请求：" + task.request_id));
@@ -59,6 +62,7 @@
         }));
       }
       if (task.status === "scheduled") card.append(button("暂停", () => api(path + "/control/pause", "POST")));
+      if (task.status === "running" && task.provider && !task.stop_requested) card.append(button(task.pause_requested ? "撤销暂停" : "步骤结束后暂停", () => api(path + "/control/" + (task.pause_requested ? "resume" : "pause"), "POST")));
       if (task.status === "paused") card.append(button("恢复", () => api(path + "/control/resume", "POST")));
       if (["queued","scheduled","paused","running"].includes(task.status) && !task.stop_requested)
         card.append(button("停止", () => api(path + "/control/stop", "POST")));
@@ -79,8 +83,8 @@
   });
   byId("dotGoalForm").addEventListener("submit", e => {
     e.preventDefault(); execute(async () => {
-      const goal = byId("dotGoal").value, model = byId("dotModel").value;
-      if (!pending || pending.goal !== goal || pending.model !== model) pending = {goal, model, idempotency_key: crypto.randomUUID()};
+      const goal = byId("dotGoal").value, model = byId("dotModel").value, provider = byId("dotProvider").value;
+      if (!pending || pending.goal !== goal || pending.model !== model || pending.provider !== provider) pending = {goal, model, provider, idempotency_key: crypto.randomUUID()};
       await api(base + "/tasks", "POST", pending); pending = null; byId("dotGoal").value = "";
     });
   });
