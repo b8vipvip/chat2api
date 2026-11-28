@@ -260,7 +260,7 @@
       && /^[a-f0-9]{32}$/.test(actionId)
       && Number.isInteger(revision) && revision >= 1
       && (/^nc_[1-9][0-9]{0,6}_[1-9][0-9]{0,3}$/.test(interactionId) ||
-          (interactionId==="native_refresh" && message.action==="refresh_canvas" && message.value===null))
+          (interactionId==="native_refresh" && ["refresh_canvas","refresh_media"].includes(message.action) && message.value===null))
     ) {
       try {
         const tab = await chrome.tabs.get(target.tabId);
@@ -286,18 +286,34 @@
         result = {ok:false,error:"original-Worker-tab-no-longer-available"};
       }
     }
+    const ackScope={type:"chat.native.interaction.ack",request_id:requestId,
+      action_id:actionId,revision,interaction_id:interactionId};
+    let mediaChunkCount=0;
+    if(result?.ok===true && Array.isArray(result.media) && result.media.length){
+      const serialized=JSON.stringify(result.media),chunkSize=128*1024;
+      if(serialized.length>768*1024){
+        if(serialized.length>8*1024*1024+8192) {
+          result={ok:false,error:"interaction-media-size-limit"};
+        }else{
+          mediaChunkCount=Math.ceil(serialized.length/chunkSize);
+          for(let index=0;index<mediaChunkCount;index++){
+            const sent=await trySendSocket({...ackScope,media_chunk:{
+              index,count:mediaChunkCount,data:serialized.slice(index*chunkSize,(index+1)*chunkSize)}});
+            // Retry uses the same action ID and the exact cached chunks.
+            if(!sent)return result;
+          }
+        }
+      }
+    }
     await trySendSocket({
-      type:"chat.native.interaction.ack",
-      request_id:requestId,
-      action_id:actionId,
-      revision,
-      interaction_id:interactionId,
+      ...ackScope,
       ok:result?.ok===true,
       error:String(result?.error || "").slice(0,120),
       ...(result?.ok===true && result?.recapture_status ? {
         recapture_status:result.recapture_status,
         ...(result.snapshot ? {snapshot:result.snapshot} : {}),
-        ...(Array.isArray(result.media) && result.media.length ? {media:result.media} : {}),
+        ...(mediaChunkCount ? {media_chunk_count:mediaChunkCount} :
+          Array.isArray(result.media) && result.media.length ? {media:result.media} : {}),
       } : {}),
     });
     return result;

@@ -5088,17 +5088,18 @@
         if (sampledCanvas || !snapshot || snapshot.finality!=="verified-final" ||
             state.streaming || state.voiceActive || document.hidden) continue;
         const stack=[snapshot.root];
-        let hasCanvas=false;
+        let hasCanvas=false,hasImage=false;
         while(stack.length){
           const node=stack.pop();
-          if(node?.tag==="canvas_raster"){hasCanvas=true;break;}
+          if(node?.tag==="canvas_raster")hasCanvas=true;
+          if(node?.tag==="img")hasImage=true;
           if(Array.isArray(node?.children))stack.push(...node.children);
         }
-        if (hasCanvas) {
+        if (hasCanvas || hasImage) {
           sampledCanvas=true;
           try {
             await submitNativeInteraction(requestId,{revision:snapshot.revision,
-              interaction_id:"native_refresh",action:"refresh_canvas",value:null});
+              interaction_id:"native_refresh",action:hasCanvas?"refresh_canvas":"refresh_media",value:null});
           } catch (_) {
             // A closed/restarted Worker tab or a blank WebGL buffer does
             // not invalidate the last verified raster. Do not replay.

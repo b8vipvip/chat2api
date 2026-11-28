@@ -18,7 +18,7 @@ from .admin_auth import same_origin_admin_request
 from .models import FileUploadRequest
 from .native_content_v1 import native_delivery_fingerprint, validate_native_snapshot
 from .native_snapshot_finality_v282 import native_interaction_digest
-from .native_dynamic_media_v1 import archive_interaction_images
+from .native_dynamic_media_v1 import archive_interaction_images, InteractionMediaChunks, MAX_INTERACTION_MEDIA_JSON
 from .user_commerce import USER_SESSION_COOKIE
 
 
@@ -296,6 +296,29 @@ def install_web_chat_features_v1(app: Any) -> Any:
         ):
             return
         future = pending.get("future")
+        if not isinstance(future,asyncio.Future) or future.done():
+            return
+        if "media_chunk" in message:
+            try:
+                chunks=pending.setdefault("media_chunks",InteractionMediaChunks())
+                occupied=sum(getattr(item.get("media_chunks"),"size",0)
+                             for item in pending_native_interactions.values())
+                chunks.add(message["media_chunk"],24*1024*1024-occupied)
+            except ValueError:
+                future.set_result({"ok":False,"error":"invalid-interaction-media-chunk"})
+            return
+        media=message.get("media",[])
+        if "media_chunk_count" in message:
+            try:
+                if "media" in message:
+                    raise ValueError("mixed media transport")
+                media=pending["media_chunks"].finish(message["media_chunk_count"])
+            except (ValueError,KeyError,TypeError):
+                future.set_result({"ok":False,"error":"incomplete-interaction-media-transfer"})
+                return
+        elif len(json.dumps(media,ensure_ascii=False).encode("utf-8"))>768*1024:
+            future.set_result({"ok":False,"error":"inline-interaction-media-too-large"})
+            return
         if isinstance(future, asyncio.Future) and not future.done():
             future.set_result({
                 "ok": message.get("ok") is True,
@@ -303,7 +326,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
                 "error": str(message.get("error") or "")[:120],
                 "recapture_status": message.get("recapture_status"),
                 "snapshot": message.get("snapshot"),
-                "media": message.get("media",[]),
+                "media": media,
             })
 
     app.state.native_interaction_ack_receiver = receive_native_interaction_ack
@@ -437,7 +460,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
         interaction_id = body.get("interaction_id")
         action = body.get("action")
         value = body.get("value")
-        canvas_refresh = interaction_id == "native_refresh" and action == "refresh_canvas" and value is None
+        canvas_refresh = interaction_id == "native_refresh" and action in ("refresh_canvas","refresh_media") and value is None
         if (
             type(revision) is not int or not 1 <= revision < 1000000
             or not isinstance(interaction_id, str)
@@ -465,19 +488,20 @@ def install_web_chat_features_v1(app: Any) -> Any:
                 raise HTTPException(status_code=409, detail="verified native snapshot is not ready", headers=_PRIVATE_HEADERS)
             if snapshot.get("revision") != revision:
                 raise HTTPException(status_code=409, detail="native snapshot revision changed; refresh and retry", headers=_PRIVATE_HEADERS)
-            def canvas_count(root):
+            def canvas_count(root,tag="canvas_raster"):
                 stack, count = [root], 0
                 while stack:
                     node = stack.pop()
                     if not isinstance(node,dict):
                         continue
-                    count += int(node.get("tag") == "canvas_raster")
+                    count += int(node.get("tag") == tag)
                     stack.extend(node.get("children") or [])
                 return count
             target = find_native_interaction(snapshot.get("root"), interaction_id)
             if canvas_refresh:
-                if not canvas_count(snapshot.get("root")):
-                    raise HTTPException(status_code=404, detail="native canvas not found", headers=_PRIVATE_HEADERS)
+                if not canvas_count(snapshot.get("root")) and not (
+                    action=="refresh_media" and canvas_count(snapshot.get("root"),"img")):
+                    raise HTTPException(status_code=404, detail="native dynamic media not found", headers=_PRIVATE_HEADERS)
                 now = asyncio.get_running_loop().time()
                 if now - native_canvas_refresh_at.get(request_id, -1000) < 15:
                     raise HTTPException(status_code=429, detail="canvas refresh rate limit", headers=_PRIVATE_HEADERS)
@@ -536,7 +560,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
                 except (RuntimeError, KeyError) as error:
                     raise HTTPException(status_code=503, detail="original Worker is unavailable", headers=_PRIVATE_HEADERS) from error
                 try:
-                    acknowledgement = await asyncio.wait_for(future, timeout=3.0)
+                    acknowledgement = await asyncio.wait_for(future, timeout=10.0)
                 except asyncio.TimeoutError:
                     # The Worker may have applied the action while its first
                     # ACK was lost. Re-send the same server-generated action
@@ -550,7 +574,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
                         raise HTTPException(status_code=503, detail="original Worker route was lost during retry",
                                             headers=_PRIVATE_HEADERS) from error
                     try:
-                        acknowledgement = await asyncio.wait_for(retry_future, timeout=2.0)
+                        acknowledgement = await asyncio.wait_for(retry_future, timeout=5.0)
                     except asyncio.TimeoutError as error:
                         raise HTTPException(status_code=504, detail="Worker native control acknowledgement timed out",
                                             headers=_PRIVATE_HEADERS) from error
@@ -576,7 +600,8 @@ def install_web_chat_features_v1(app: Any) -> Any:
                 try:
                     raw = acknowledgement.get("snapshot")
                     media = acknowledgement.get("media",[])
-                    if len(json.dumps({"snapshot":raw,"media":media},ensure_ascii=False).encode("utf-8")) > 768 * 1024:
+                    if (len(json.dumps(raw,ensure_ascii=False).encode("utf-8"))>768*1024
+                            or len(json.dumps(media,ensure_ascii=False).encode("utf-8"))>MAX_INTERACTION_MEDIA_JSON):
                         raise ValueError("interaction snapshot is too large")
                     updated = validate_native_snapshot(raw)
                     if updated["revision"] != revision + 1:

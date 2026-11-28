@@ -10,6 +10,17 @@
   const nativeControlTargetsByRequest = new Map();
   const nativeControlLatestRevision = new Map();
   const nativeControlAppliedActions = new Map();
+  const MAX_INTERACTION_ORIGINAL=4*1024*1024, MAX_INTERACTION_ORIGINALS=6*1024*1024;
+  function trimInteractionMediaCache(actionId){
+    // The duplicate action ACK needs the exact original payload until the
+    // server commits. Bound the sum of retained large media across actions.
+    let total=0;
+    for(const [key,entry] of [...nativeControlAppliedActions].reverse()){
+      const size=(entry.response?.media || []).reduce((n,item)=>n+(item.base64?.length || 0),0);
+      if(total+size>16*1024*1024 && key!==actionId) nativeControlAppliedActions.delete(key);
+      else total+=size;
+    }
+  }
   const nativeControlCaptureContexts = new Map();
   const tags = new Set("div p span strong em h1 h2 h3 h4 ul ol li blockquote pre code table thead tbody tr td th figure figcaption img hr br a details summary input select option button".split(" "));
   // Do not serialize MathML as HTML div/span descendants; its parent structure
@@ -1450,7 +1461,7 @@
           const bytes=new Uint8Array(await blob.arrayBuffer());
           const hash=new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));
           result={ok:true,sha256:[...hash].map(x=>x.toString(16).padStart(2,"0")).join(""),bytes:bytes.length};
-          if(bytes.length<=256*1024 && globalThis.btoa){
+          if(bytes.length<=MAX_INTERACTION_ORIGINAL && globalThis.btoa){
             const parts=[];
             for(let i=0;i<bytes.length;i+=16384)parts.push(String.fromCharCode(...bytes.subarray(i,i+16384)));
             result.mime=mime;result.base64=btoa(parts.join(""));
@@ -1460,8 +1471,8 @@
             source!==String(image.currentSrc || image.getAttribute?.("src") || ""))return false;
         digests.set(image,result.sha256);
         if(!prior.has(result.sha256) && typeof result.base64==="string" && IDENTITY_MIMES.has(result.mime) &&
-            Number.isInteger(result.bytes) && result.bytes<=256*1024 &&
-            total+result.bytes<=384*1024 && !media.some(m=>m.sha256===result.sha256)){
+            Number.isInteger(result.bytes) && result.bytes<=MAX_INTERACTION_ORIGINAL &&
+            total+result.bytes<=MAX_INTERACTION_ORIGINALS && !media.some(m=>m.sha256===result.sha256)){
           total+=result.bytes;
           media.push({sha256:result.sha256,mime:result.mime,base64:result.base64});
         }
@@ -1469,7 +1480,7 @@
       }catch(_){return false;}
     }));
     try{
-      const results=await Promise.race([work,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),1800);})]);
+      const results=await Promise.race([work,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),6500);})]);
       accepting=false;
       if(!results || results.some(ok=>!ok) || digests.size!==images.length)return null;
       active.nativeImageDigests=digests;
@@ -1506,7 +1517,7 @@
     } catch (_) {}
     if (!tree || tree.revision!==revision+1 || media===null ||
         replay.nativeGraphicsUnsupported ||
-        new TextEncoder().encode(JSON.stringify({snapshot:tree,media})).length>768*1024) {
+        new TextEncoder().encode(JSON.stringify(tree)).length>768*1024) {
       if (fallbackTargets) revisions?.set(revision+1,fallbackTargets);
       nativeControlLatestRevision.set(requestId,revision+1);
       nativeControlCaptureContexts.set(requestId,{...context,revision:revision+1});
@@ -1515,6 +1526,7 @@
     response.snapshot=tree;
     if(media.length)response.media=media;
     response.recapture_status="verified";
+    trimInteractionMediaCache(String(message.action_id));
   }
 
   async function refreshCanvasSnapshot(message) {
@@ -1523,14 +1535,14 @@
     if (!/^req_[A-Za-z0-9_-]{8,120}$/.test(requestId) ||
         !Number.isInteger(revision) || revision<1 || revision>=1000000 ||
         !/^[a-f0-9]{32}$/.test(actionId) ||
-        message.interaction_id!=="native_refresh" || message.value!==null)
+        message.interaction_id!=="native_refresh" || !["refresh_canvas","refresh_media"].includes(message.action) || message.value!==null)
       return {ok:false,error:"invalid-native-refresh"};
     const previous=nativeControlAppliedActions.get(actionId);
     if (previous) return previous.requestId===requestId && previous.revision===revision &&
-      previous.action==="refresh_canvas" ? {...previous.response,duplicate:true} :
+      previous.action===message.action ? {...previous.response,duplicate:true} :
       {ok:false,error:"native-interaction-action-id-reused"};
     const context=nativeControlCaptureContexts.get(requestId);
-    if (!context?.canvasRasters || context.revision!==revision ||
+    if (!(context?.canvasRasters || (message.action==="refresh_media" && context?.imageCount)) || context.revision!==revision ||
         nativeControlLatestRevision.get(requestId)!==revision)
       return {ok:false,error:"canvas-refresh-context-unavailable"};
     const sameRoots=()=>{
@@ -1567,7 +1579,7 @@
     const next=nativeControlCaptureContexts.get(requestId);
     if (!tree || tree.revision!==revision+1 || replay.nativeGraphicsUnsupported ||
         !next || next.canvasRasters!==context.canvasRasters || media===null ||
-        new TextEncoder().encode(JSON.stringify({snapshot:tree,media})).length>768*1024) {
+        new TextEncoder().encode(JSON.stringify(tree)).length>768*1024) {
       restore();
       return {ok:false,error:"canvas-refresh-pixels-unavailable"};
     }
@@ -1581,7 +1593,8 @@
       response={ok:true,revision,recapture_status:"unchanged"};
     }else response={ok:true,revision:revision+1,recapture_status:"verified",snapshot:tree,
       ...(media.length?{media}:{})};
-    nativeControlAppliedActions.set(actionId,{requestId,revision,action:"refresh_canvas",response});
+    nativeControlAppliedActions.set(actionId,{requestId,revision,action:message.action,response});
+    trimInteractionMediaCache(actionId);
     while(nativeControlAppliedActions.size>64)
       nativeControlAppliedActions.delete(nativeControlAppliedActions.keys().next().value);
     return response;
@@ -1589,7 +1602,7 @@
 
   chrome.runtime.onMessage?.addListener?.((message, _sender, sendResponse) => {
     if (message?.type !== "chat2api.native.interaction") return false;
-    if (message.action==="refresh_canvas") {
+    if (["refresh_canvas","refresh_media"].includes(message.action)) {
       void refreshCanvasSnapshot(message).then(sendResponse,()=>sendResponse({ok:false,error:"canvas-refresh-failed"}));
       return true;
     }
