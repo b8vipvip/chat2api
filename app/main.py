@@ -177,6 +177,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     generated_files.staging = generated_staging
     deferred_generated_files = DeferredGeneratedFiles(generated_files)
     test_runs = TestRunStore(config.data_dir)
+    replay_finalizing: set[str] = set()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -467,6 +468,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 try:
                     expired = await telemetry.expire_recovering_after_restart(
                         event_journal if journal_ready else None,
+                        protected_request_ids=replay_finalizing,
                     )
                     if expired:
                         logger.warning(
@@ -4345,6 +4347,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     ):
                         replay_owner = str(recovered_row.get("api_key_id") or "")
                         if message_type == "chat.completed" and str(recovered_row.get("status") or "").lower() == "recovering":
+                            if request_id in replay_finalizing:
+                                await websocket.send_json({
+                                    "type":"chat.terminal.ack","request_id":request_id,
+                                    "terminal_type":message_type,"accepted":False,
+                                    "reason":"terminal_finalization_retryable",
+                                })
+                                continue
+                            replay_finalizing.add(request_id)
                             try:
                                 # The journal intentionally keeps only a bounded
                                 # terminal summary, never the potentially multi-MiB
@@ -4389,6 +4399,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                     "reason": "terminal_finalization_retryable",
                                 })
                                 continue
+                            finally:
+                                replay_finalizing.discard(request_id)
                             if finalized:
                                 logger.info(
                                     "Fully finalized replayed Worker completion request_id=%s",
