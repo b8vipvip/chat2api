@@ -216,8 +216,17 @@ await poll();
 assert.equal(canvasPolled.length,1);
 assert.equal(canvasPolled[0][0],"poll-5");
 assert.equal(canvasPolled[0][1].action,"refresh_canvas");
+for(const message of pollMessages) pollState.nativeSnapshots.set(message.requestId,{
+  finality:"verified-final",revision:2,root:{tag:"div",children:[
+    {tag:"input",interaction_id:"nc_2_1"},{tag:"img",media_index:0}
+  ]}});
+await poll();
+assert.equal(canvasPolled.length,2);
+assert.equal(canvasPolled[1][1].action,"refresh_media");
+assert.equal(canvasPolled[1][1].revision,2);
 
 console.log("web-chat-native-hydration-v1-passed");
+
 
 
 target.content="authoritative final answer";

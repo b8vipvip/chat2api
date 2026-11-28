@@ -9,7 +9,7 @@
 <body>
 <main class="utility-page">
 <div class="utility-page-header"><h1>我的 Dot</h1><a href="/chat">返回聊天</a></div>
-<p>后台任务：配置职责、保存目标并提交执行，关闭网页不影响已提交任务。可定时执行、暂停待执行任务及请求停止。暂不支持自主插件循环或云电脑。</p>
+<p>后台任务：配置职责、保存目标并提交执行，关闭网页不影响已提交任务。可定时执行、暂停待执行任务及请求停止。可选 GitHub 或 Gmail 只读自主工具（每任务最多4次），插件内容会交给 Worker 模型分析。暂不支持云电脑。</p>
 <p id="dotStatus" role="status" aria-live="polite"></p>
 <section><h2>助手配置</h2>
 <form id="dotProfile"><label>名称 <input id="dotName" maxlength="80" required></label>
@@ -17,6 +17,7 @@
 <button class="attach-button" type="submit" disabled>保存配置</button></form></section>
 <section><h2>新建任务</h2>
 <form id="dotGoalForm"><label>目标 <textarea id="dotGoal" maxlength="8000" rows="4" required></textarea></label>
+<label>自主插件（可选，需先在插件页连接） <select id="dotProvider"><option value="">不使用</option><option value="github">GitHub 只读</option><option value="gmail">Gmail 只读</option></select></label>
 <label>模型 <select id="dotModel" required></select></label>
 <button class="attach-button" type="submit" disabled>保存任务</button></form></section>
 <section><h2>任务记录</h2><button id="dotRefresh" class="attach-button" type="button">刷新</button>

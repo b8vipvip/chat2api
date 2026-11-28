@@ -1,7 +1,8 @@
 """D-01/D-02: user-owned Dot profiles and explicit, durable model runs.
 
 Durable explicit submissions run independently of the HTTP connection. No stored
-session credentials, automatic replay of ambiguous requests or external tools.
+session credentials or automatic replay of ambiguous requests. Explicitly
+selected OAuth tools are read-only and checkpointed.
 """
 from __future__ import annotations
 
@@ -19,11 +20,14 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from .admin_auth import same_origin_admin_request
+from .private_storage import secure_private_sqlite_files
 from .models import ChatCompletionRequest
 from .web_chat_identity_v1 import (
     resolve_dot_task_principal, resolve_web_chat_principal, web_chat_model_decision,
 )
 from .web_chat_recovery_api import _completed_delivery_text
+from .dot_agent_v1 import binding, verify_binding, planner_messages, parse_plan, bounded_evidence
+from typing import Literal
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +46,7 @@ class DotGoal(BaseModel):
     goal: str = Field(min_length=1, max_length=8000)
     model: str = Field(min_length=1, max_length=120)
     idempotency_key: uuid.UUID
+    provider: Literal["", "github", "gmail"] = ""
 
 
 class DotSchedule(BaseModel):
@@ -53,6 +58,7 @@ class DotStore:
     def __init__(self, data_dir: Path):
         data_dir.mkdir(parents=True, exist_ok=True)
         self.path = data_dir / "dot_v1.sqlite3"
+        secure_private_sqlite_files(self.path, create_database=True)
         with self.tx() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS dot_profiles (
                 owner TEXT PRIMARY KEY, name TEXT NOT NULL, instructions TEXT NOT NULL)""")
@@ -68,14 +74,27 @@ class DotStore:
                 db.execute("ALTER TABLE dot_tasks ADD COLUMN run_at REAL NOT NULL DEFAULT 0")
             if "stop_requested" not in columns:
                 db.execute("ALTER TABLE dot_tasks ADD COLUMN stop_requested INTEGER NOT NULL DEFAULT 0")
+            for name, definition in {
+                "provider": "TEXT NOT NULL DEFAULT ''",
+                "binding": "TEXT NOT NULL DEFAULT ''",
+                "phase": "TEXT NOT NULL DEFAULT 'model'",
+                "steps": "TEXT NOT NULL DEFAULT '[]'",
+                "pending_call": "TEXT NOT NULL DEFAULT ''",
+                "pause_requested": "INTEGER NOT NULL DEFAULT 0",
+                "planner_request_id": "TEXT NOT NULL DEFAULT ''",
+            }.items():
+                if name not in columns:
+                    db.execute(f"ALTER TABLE dot_tasks ADD COLUMN {name} {definition}")
             db.execute("CREATE INDEX IF NOT EXISTS dot_owner_created ON dot_tasks(owner,created)")
             db.execute("CREATE INDEX IF NOT EXISTS dot_due ON dot_tasks(status,run_at,created)")
 
     @contextmanager
     def tx(self):
+        secure_private_sqlite_files(self.path)
         db = sqlite3.connect(self.path, timeout=5)
         db.row_factory = sqlite3.Row
         try:
+            db.execute("PRAGMA secure_delete=ON")
             db.execute("BEGIN IMMEDIATE")
             yield db
             db.commit()
@@ -99,13 +118,13 @@ class DotStore:
             return [dict(row) for row in db.execute(
                 "SELECT * FROM dot_tasks WHERE owner=? ORDER BY created DESC LIMIT 100", (owner,))]
 
-    def create(self, owner, body):
+    def create(self, owner, body, connection_binding=""):
         now = time.time()
         task_id = str(body.idempotency_key)
         with self.tx() as db:
             old = db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone()
             if old:
-                if old["goal"] != body.goal or old["model"] != body.model:
+                if old["goal"] != body.goal or old["model"] != body.model or old["provider"] != body.provider or old["binding"] != connection_binding:
                     raise ValueError("idempotency key already used")
                 return dict(old)
             if db.execute("SELECT count(*) FROM dot_tasks WHERE owner=?", (owner,)).fetchone()[0] >= 100:
@@ -114,6 +133,8 @@ class DotStore:
             db.execute("""INSERT INTO dot_tasks(owner,id,goal,model,instructions,status,created,updated)
                 VALUES(?,?,?,?,?,'queued',?,?)""",
                 (owner, task_id, body.goal, body.model, profile[0] if profile else "", now, now))
+            db.execute("UPDATE dot_tasks SET provider=?,binding=? WHERE owner=? AND id=?",
+                       (body.provider, connection_binding, owner, task_id))
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone())
 
     def claim(self, owner, task_id, *, scheduled=False):
@@ -128,7 +149,7 @@ class DotStore:
                 raise ValueError("another task is running")
             if scheduled and db.execute("SELECT 1 FROM dot_tasks WHERE status=\'running\' LIMIT 1").fetchone():
                 raise ValueError("Dot executor capacity reached")
-            request_id = "req_" + uuid.uuid4().hex
+            request_id = ("tool_" if row["phase"] == "tool" else "req_") + uuid.uuid4().hex
             db.execute("""UPDATE dot_tasks SET status='running', request_id=?, updated=?, lease_until=?
                 WHERE owner=? AND id=?""", (request_id, now, now + LEASE_SECONDS, owner, task_id))
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone())
@@ -163,18 +184,24 @@ class DotStore:
                 raise KeyError(task_id)
             status = row["status"]
             stop = row["stop_requested"]
+            pause = row["pause_requested"]
             if action == "pause" and status == "scheduled":
                 status = "paused"
+            elif action == "pause" and status == "running" and row["provider"] and not stop:
+                pause = 1
+            elif action == "resume" and status == "running" and pause and not stop:
+                pause = 0
             elif action == "resume" and status == "paused":
                 status = "scheduled"
+                pause = 0
             elif action == "stop" and status in {"queued", "scheduled", "paused"}:
                 status = "cancelled"
             elif action == "stop" and status == "running":
                 stop = 1
             else:
                 raise ValueError("invalid task transition")
-            db.execute("UPDATE dot_tasks SET status=?,stop_requested=?,updated=? WHERE owner=? AND id=?",
-                       (status, stop, time.time(), owner, task_id))
+            db.execute("UPDATE dot_tasks SET status=?,stop_requested=?,pause_requested=?,updated=? WHERE owner=? AND id=?",
+                       (status, stop, pause, time.time(), owner, task_id))
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone())
 
     def due(self):
@@ -194,6 +221,23 @@ class DotStore:
             row = db.execute("SELECT stop_requested FROM dot_tasks WHERE owner=? AND id=? AND request_id=? AND status='running'",
                              (owner, task_id, rid)).fetchone()
             return not row or bool(row[0])
+
+    def checkpoint(self, task, *, phase, pending_call="", steps=None):
+        """CAS exact step lease; pause/stop intent wins before next dispatch."""
+        with self.tx() as db:
+            row = db.execute("""SELECT * FROM dot_tasks WHERE owner=? AND id=?
+                AND request_id=? AND status='running'""",
+                (task["owner"], task["id"], task["request_id"])).fetchone()
+            if not row:
+                raise ValueError("stale step lease")
+            status = "cancelled" if row["stop_requested"] else ("paused" if row["pause_requested"] else "scheduled")
+            history = row["steps"] if steps is None else json.dumps(steps, ensure_ascii=False)
+            db.execute("""UPDATE dot_tasks SET status=?,phase=?,pending_call=?,steps=?,
+                run_at=?,updated=?,lease_until=0,pause_requested=0,planner_request_id=?
+                WHERE owner=? AND id=?""",
+                (status, phase, pending_call, history, time.time(), time.time(),
+                 task["request_id"] if phase == "tool" else row["planner_request_id"], task["owner"], task["id"]))
+            return status
 
     def remove(self, owner, task_id):
         with self.tx() as db:
@@ -239,14 +283,69 @@ class DotRuntime:
             # Another reconciler has committed a terminal state.
             return None
 
+    async def checkpoint(self, task, **kwargs):
+        try:
+            await asyncio.to_thread(self.store.checkpoint, task, **kwargs)
+        except ValueError:
+            pass  # another executor committed this exact step
+
+    async def model_result(self, task, text):
+        if not task["provider"]:
+            await self.finish(task, "completed", text)
+            return
+        try:
+            _, principal = await resolve_dot_task_principal(self.app, task["owner"])
+            check_dot_model(self.app, principal, task["model"])
+            verify_binding(self.app, task)
+            plan = parse_plan(text, task)
+        except (HTTPException, ValueError, TypeError):
+            await self.finish(task, "failed", error="Invalid planner output or plugin authorization changed")
+            return
+        if plan["action"] == "final":
+            await self.finish(task, "completed", plan["answer"])
+        else:
+            await self.checkpoint(task, phase="tool", pending_call=json.dumps(plan, ensure_ascii=False))
+
+    async def tool_step(self, task, user):
+        verify_binding(self.app, task)
+        plan = parse_plan(task["pending_call"], task)
+        if plan["action"] != "tool":
+            raise ValueError("Expected tool action")
+        executor = getattr(self.app.state, "execute_plugin_provider_tool", None)
+        if not callable(executor):
+            raise HTTPException(503, "Plugin executor unavailable")
+        provider, tool = plan["name"].split(".", 1)
+        try:
+            response = await asyncio.wait_for(executor(user, provider, tool, plan["arguments"]), timeout=180)
+            if not isinstance(response, JSONResponse) or response.status_code != 200:
+                raise HTTPException(502)
+            evidence = bounded_evidence(json.loads(response.body))
+        except HTTPException as error:
+            evidence = {"error":"Plugin call failed","status":error.status_code}
+        except asyncio.TimeoutError:
+            evidence = {"error":"Plugin read timed out"}
+        _, principal = await resolve_dot_task_principal(self.app, task["owner"])
+        check_dot_model(self.app, principal, task["model"])
+        verify_binding(self.app, task)
+        steps = json.loads(task["steps"])
+        steps.append({"call":plan,"result":evidence,"step_id":task["request_id"],"planner_request_id":task["planner_request_id"]})
+        await self.checkpoint(task, phase="model", steps=steps)
+
     async def run(self, task):
         owner, rid = task["owner"], task["request_id"]
         try:
             if await asyncio.to_thread(self.store.stopped, owner, task["id"], rid):
                 await self.finish(task, "cancelled")
                 return
-            _, principal = await resolve_dot_task_principal(self.app, owner)
+            user, principal = await resolve_dot_task_principal(self.app, owner)
+            verify_binding(self.app, task)
             check_dot_model(self.app, principal, task["model"])
+            if task["phase"] == "tool":
+                if await asyncio.to_thread(self.store.stopped, owner, task["id"], rid):
+                    await self.finish(task, "cancelled")
+                    return
+                await self.tool_step(task, user)
+                return
             adapter = getattr(self.app.state, "chat_completions_adapter", None)
             if not callable(adapter):
                 raise HTTPException(503)
@@ -254,6 +353,8 @@ class DotRuntime:
             if task["instructions"]:
                 messages.append({"role": "system", "content": task["instructions"]})
             messages.append({"role": "user", "content": task["goal"]})
+            if task["provider"]:
+                messages = planner_messages(task)
             body = ChatCompletionRequest(model=task["model"], messages=messages, stream=False, timeout=120)
             # No client headers, cookies or request receive channel survive.
             request = Request({"type": "http", "method": "POST", "scheme": "http",
@@ -270,7 +371,7 @@ class DotRuntime:
             content = json.loads(result.body)["choices"][0]["message"]["content"]
             if not isinstance(content, str) or not content.strip():
                 raise RuntimeError("Empty model response")
-            await self.finish(task, "completed", content)
+            await self.model_result(task, content)
         except asyncio.CancelledError:
             # The adapter may have detached an in-flight Worker. Keep the
             # durable request ID for next startup's terminal reconciliation.
@@ -282,11 +383,19 @@ class DotRuntime:
                 if telemetry is None or telemetry.get(rid) is None:
                     await self.finish(task, "failed", error=f"Model request failed (HTTP {error.status_code})")
         except Exception:
-            logger.exception("Dot model execution failed request_id=%s", rid)
-            await self.reconcile(task)
+            logger.exception("Dot step execution failed request_id=%s", rid)
+            if task["phase"] == "tool":
+                await self.finish(task, "interrupted", error="Tool result uncertain; not replayed")
+            else:
+                await self.reconcile(task)
 
     async def reconcile(self, task):
         rid = task["request_id"]
+        if task["phase"] == "tool":
+            if task["lease_until"] <= time.time():
+                await self.finish(task, "interrupted", error="Tool result unavailable; not replayed")
+                return True
+            return False
         telemetry = getattr(self.app.state, "telemetry", None)
         accounts = getattr(self.app.state, "user_accounts", None)
         row = telemetry.get(rid) if telemetry else None
@@ -299,7 +408,7 @@ class DotRuntime:
                 snapshot = await journal.snapshot(rid, row["api_key_id"]) if journal else {}
                 text = _completed_delivery_text(row, snapshot)
                 if text:
-                    await self.finish(task, "completed", text)
+                    await self.model_result(task, text)
                     return True
             elif status in {"cancelled", "error", "stalled"}:
                 await self.finish(task, {"cancelled":"cancelled", "error":"failed", "stalled":"interrupted"}[status],
@@ -315,6 +424,8 @@ class DotRuntime:
 
     async def signal_stop(self, task):
         """Signal the existing admission/Worker cancellation path, not a fake terminal."""
+        if task["phase"] == "tool":
+            return  # bounded read finishes before checkpoint applies stop intent
         rid = task["request_id"]
         lock = getattr(self.app.state, "web_chat_cancel_lock", None)
         if lock is None:
@@ -410,10 +521,13 @@ def install_dot_v1(app: FastAPI):
             raise HTTPException(409, "Account changed; reload Dot", headers=PRIVATE)
         return owner, principal
 
+    def clean(row):
+        result = {k:v for k,v in row.items() if k not in {"owner","lease_until","binding","steps","pending_call"}}
+        if "steps" in row:
+            result["tool_steps"] = [{"name":s["call"]["name"],"step_id":s["step_id"]} for s in json.loads(row["steps"])]
+        return result
+
     def response(data):
-        # Never expose the internal ownership namespace or lease credentials.
-        def clean(row):
-            return {k: v for k, v in row.items() if k not in {"owner", "lease_until"}}
         return JSONResponse({"data": [clean(x) for x in data] if isinstance(data, list) else clean(data)}, headers=PRIVATE)
 
     def conflict(error):
@@ -440,7 +554,7 @@ def install_dot_v1(app: FastAPI):
         profile = await asyncio.to_thread(store.profile, owner)
         tasks = await asyncio.to_thread(store.list, owner)
         return JSONResponse({"user_id": owner, "profile": profile,
-                             "tasks": [{k: v for k, v in row.items() if k not in {"owner", "lease_until"}} for row in tasks]}, headers=PRIVATE)
+                             "tasks": [clean(row) for row in tasks]}, headers=PRIVATE)
 
     @app.put("/api/user/chat/dot/profile")
     async def dot_profile(body: DotProfile, request: Request):
@@ -451,8 +565,11 @@ def install_dot_v1(app: FastAPI):
     async def dot_create(body: DotGoal, request: Request):
         owner, principal = await identity(request, True)
         check_dot_model(request.app, principal, body.model)
+        connection_binding = binding(app, owner, body.provider) if body.provider else ""
+        if body.provider and not connection_binding:
+            raise HTTPException(409, "Connect and authorize the selected plugin first", headers=PRIVATE)
         try:
-            return response(await asyncio.to_thread(store.create, owner, body))
+            return response(await asyncio.to_thread(store.create, owner, body, connection_binding))
         except ValueError as error:
             raise conflict(error) from error
 

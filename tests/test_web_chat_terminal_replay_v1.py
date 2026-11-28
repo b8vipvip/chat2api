@@ -198,3 +198,32 @@ def test_duplicate_replayed_terminal_after_lost_ack_is_same_worker_and_same_type
                                "web_chat_terminal_replay_type": "image.completed"}},
         "worker-a", "image.completed",
     )
+
+
+def test_restart_watchdog_does_not_race_worker_terminal_replay(tmp_path):
+    async def scenario():
+        telemetry=TelemetryStore(tmp_path)
+        rid="req_replay_race_123"
+        await telemetry.upsert({"request_id":rid,"api_key_id":"key-mode1",
+            "client_id":"worker-a","web_chat_mode":True,"status":"recovering",
+            "diagnostics":{"web_chat_recovery_deadline_at":10}})
+        protected=set()
+        terminals=[]
+        class Journal:
+            async def snapshot(self,request_id,owner):
+                assert request_id==rid and owner=="key-mode1"
+                protected.add(rid)
+                return {"last_event_id":7,"delivered_text":"partial"}
+            async def append_terminal(self,*args):
+                terminals.append(args)
+        journal=Journal()
+        assert await telemetry.expire_recovering_after_restart(
+            journal,now=11,protected_request_ids=protected)==0
+        assert telemetry.get(rid)["status"]=="recovering"
+        await telemetry.upsert({"request_id":rid,"status":"completed","response_text":"verified"})
+        protected.clear()
+        assert await telemetry.expire_recovering_after_restart(
+            journal,now=12,protected_request_ids=protected)==0
+        assert telemetry.get(rid)["response_text"]=="verified"
+        assert not terminals
+    asyncio.run(scenario())

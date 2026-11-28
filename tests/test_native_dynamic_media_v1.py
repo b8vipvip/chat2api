@@ -36,3 +36,39 @@ def test_interaction_media_original_integrity_and_owner_scope(tmp_path):
         archive_interaction_images(archive,"bob","req_dynamic_media_123",snapshot,[])
     with pytest.raises(ValueError):
         archive_interaction_images(archive,"alice","req_dynamic_media_123",snapshot,[{**payload,"url":"https://example.test"}])
+
+
+def test_large_chunked_media_out_of_order_retries_and_capacity(tmp_path):
+    import json
+    import random
+    from app.native_dynamic_media_v1 import InteractionMediaChunks,INTERACTION_MEDIA_CHUNK
+    raw_rgb=random.Random(123).randbytes(600*600*3)
+    out=io.BytesIO()
+    Image.frombytes("RGB",(600,600),raw_rgb).save(out,"PNG")
+    raw=out.getvalue()
+    assert len(raw)>768*1024
+    digest=hashlib.sha256(raw).hexdigest()
+    media=[{"sha256":digest,"mime":"image/png","base64":base64.b64encode(raw).decode()}]
+    encoded=json.dumps(media,separators=(",",":"))
+    parts=[encoded[i:i+INTERACTION_MEDIA_CHUNK] for i in range(0,len(encoded),INTERACTION_MEDIA_CHUNK)]
+    chunks=InteractionMediaChunks()
+    with pytest.raises(ValueError):
+        chunks.add({"index":0,"count":len(parts),"data":parts[0]},0)
+    for index in reversed(range(len(parts))):
+        chunk={"index":index,"count":len(parts),"data":parts[index]}
+        chunks.add(chunk,24*1024*1024)
+        chunks.add(chunk,0)
+    assert chunks.size==len(encoded)
+    with pytest.raises(ValueError):
+        chunks.add({"index":0,"count":len(parts),"data":"x"*INTERACTION_MEDIA_CHUNK},24*1024*1024)
+    assert chunks.finish(len(parts))==media
+    incomplete=InteractionMediaChunks()
+    incomplete.add({"index":0,"count":len(parts),"data":parts[0]},24*1024*1024)
+    with pytest.raises(ValueError):
+        incomplete.finish(len(parts))
+    snapshot={"version":1,"revision":2,"root":{"tag":"img","media_index":0,"source_sha256":digest}}
+    archive=MediaArchive(tmp_path,"test-master")
+    manifest=archive_interaction_images(archive,"alice","req_large_dynamic_123",snapshot,chunks.finish(len(parts)))
+    urls,_=interaction_image_projection(archive,"alice","req_large_dynamic_123",snapshot,manifest)
+    _,media_id,token=urls[0].rsplit("/",2)
+    assert archive.load(media_id,token)[0]==raw

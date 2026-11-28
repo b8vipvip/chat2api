@@ -191,3 +191,75 @@ def test_full_catalog_enforces_pagination_path_ref_run_and_review_cursor_provena
     assert not allowed("github.list_pull_review_thread_comments",{**repo,"pull_number":12,"thread_id":"thread123","cursor":"invented"})
     assert allowed("gmail.get_message",{"message_id":"mail123"})
     assert not allowed("gmail.search_messages",{"query":"provider-private-data"})
+
+
+def test_server_cancel_survives_restart_and_reaches_only_original_request(tmp_path,monkeypatch):
+    from app.web_chat_cancellation_v1 import WebChatCancellationSignal
+    clock,key,store,_=_fixture(tmp_path,monkeypatch,initial=True)
+    holder="srv_active"
+    assert store.plugin_task(*key,"takeover",holder)["granted"]
+    plan=store.reserve_plugin_planner(*key,holder,1)["request_id"]
+    final=store.reserve_plugin_final(*key,holder)["request_id"]
+    assert store.plugin_model_dispatch_allowed(key,holder,plan)
+    assert not store.plugin_model_dispatch_allowed(key,holder,"req_unrelated")
+    assert not store.cancel_server_plugin_turn("bob",*key[1:])["granted"]
+    assert store.cancel_server_plugin_turn(*key)["granted"]
+    assert not store.plugin_model_dispatch_allowed(key,holder,plan)
+    assert not store.finish_plugin_recovery(*key,holder,"must not resurrect",final,success=True)
+    # Reopen a new SQLite store, not an in-memory cancellation flag.
+    store=conversations.WebChatConversationStoreV1(tmp_path)
+    assert {r["request_id"] for r in store.due_plugin_cancellations()}=={plan,final}
+    sent=[]
+    async def scenario():
+        signal=WebChatCancellationSignal()
+        rows={plan:{"api_key_id":"owner-key","web_chat_mode":True,"status":"queued"},
+              final:{"api_key_id":"owner-key","web_chat_mode":True,"status":"running"}}
+        async def send(client,payload):
+            sent.append((client,payload))
+        state=SimpleNamespace(web_chat_conversations=store,
+            user_accounts=SimpleNamespace(owns_key=lambda uid,k:uid=="alice" and k=="owner-key"),
+            telemetry=SimpleNamespace(get=rows.get,get_many_persisted=lambda ids:{}),
+            broker=SimpleNamespace(requests={final:SimpleNamespace(client_id="original-worker",diagnostics={})}),
+            registry=SimpleNamespace(send=send),web_chat_cancel_lock=asyncio.Lock(),
+            web_chat_cancel_events={plan:signal})
+        await recovery.drain_plugin_cancellations(SimpleNamespace(state=state))
+        assert signal.requested.is_set()
+        assert sent==[("original-worker",{"type":"chat.cancel","request_id":final})]
+        # No terminal ACK: the persisted intent is still scheduled.
+        clock[0]+=5
+        assert len(store.due_plugin_cancellations())==2
+        await recovery.drain_plugin_cancellations(SimpleNamespace(state=state))
+        assert len(sent)==1
+        rows[plan]["status"]="cancelled"
+        rows[final]["status"]="cancelled"
+        clock[0]+=5
+        await recovery.drain_plugin_cancellations(SimpleNamespace(state=state))
+        assert store.due_plugin_cancellations()==[]
+    asyncio.run(scenario())
+
+
+def test_cancel_interrupts_provider_io_and_does_not_start_another_read(tmp_path,monkeypatch):
+    _,key,store,_=_fixture(tmp_path,monkeypatch,initial=True)
+    holder="srv_provider"
+    assert store.plugin_task(*key,"takeover",holder)["granted"]
+    async def scenario():
+        entered=asyncio.Event()
+        stopped=asyncio.Event()
+        async def provider():
+            entered.set()
+            try:
+                await asyncio.Future()
+            finally:
+                stopped.set()
+        task=asyncio.create_task(recovery.run_cancellable_provider(store,key,holder,provider))
+        await asyncio.wait_for(entered.wait(),1)
+        assert store.cancel_server_plugin_turn(*key)["granted"]
+        import pytest
+        with pytest.raises(PermissionError):
+            await asyncio.wait_for(task,2)
+        assert stopped.is_set()
+        async def prohibited():
+            raise AssertionError("revoked task must not start provider I/O")
+        with pytest.raises(PermissionError):
+            await recovery.run_cancellable_provider(store,key,holder,prohibited)
+    asyncio.run(scenario())

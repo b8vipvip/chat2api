@@ -270,8 +270,9 @@ class TelemetryStore:
         event_journal: Any | None = None,
         *,
         now: float | None = None,
+        protected_request_ids: set[str] | None = None,
     ) -> int:
-        """Fail closed after the Worker terminal-outbox reconnect grace expires."""
+        """Fail closed after grace, excluding in-flight verified replay finalizers."""
         current = float(now if now is not None else time.time())
         expired = 0
         for row in self.recent(self.items.maxlen or 500):
@@ -280,7 +281,8 @@ class TelemetryStore:
             diagnostics = diagnostics if isinstance(diagnostics, dict) else {}
             deadline = diagnostics.get("web_chat_recovery_deadline_at")
             if (
-                not request_id
+                (protected_request_ids is not None and request_id in protected_request_ids)
+                or not request_id
                 or row.get("web_chat_mode") is not True
                 or str(row.get("status") or "").lower() != "recovering"
                 or not isinstance(deadline, (int, float))
@@ -307,14 +309,23 @@ class TelemetryStore:
                 "web_chat_partial_text_unverified": bool(partial),
             })
             try:
-                await self.upsert({
-                    **row,
+                # snapshot() awaited disk I/O; a replay may have begun or
+                # committed in the meantime. Never publish a stale terminal.
+                if protected_request_ids is not None and request_id in protected_request_ids:
+                    continue
+                latest=self.get(request_id)
+                if not latest or latest.get("status")!="recovering":
+                    continue
+                saved = await self.upsert({
+                    **latest,
                     "status": "stalled",
                     "response_text": partial,
                     "response_text_available": False,
                     "error": "Worker did not replay a terminal event before the Broker restart recovery deadline",
                     "diagnostics": next_diagnostics,
-                })
+                }, protected_request_ids=protected_request_ids)
+                if saved.get("status")!="stalled":
+                    continue
                 if event_journal is not None and key_id:
                     await event_journal.append_terminal(
                         request_id, key_id, "stalled",
@@ -332,6 +343,7 @@ class TelemetryStore:
         self, item: dict[str, Any], *,
         merge_diagnostics: bool = False,
         create_only: bool = False,
+        protected_request_ids: set[str] | None = None,
     ) -> dict[str, Any]:
         record = dict(item)
         trace_id = current_trace_id.get()
@@ -342,6 +354,9 @@ class TelemetryStore:
             if create_only and not request_id:
                 raise ValueError("create-only telemetry requires a request_id")
             existing = self.get(request_id) if request_id else None
+            # Check the live finalizer fence inside the write lock as well.
+            if protected_request_ids is not None and request_id in protected_request_ids:
+                return dict(existing or {})
             if existing:
                 existing_response_id = str(existing.get("response_id") or "")
                 incoming_response_id = str(record.get("response_id") or "")
