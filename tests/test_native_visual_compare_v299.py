@@ -120,3 +120,11 @@ def test_native_capture_requires_message_binding(tmp_path):
             archive.writestr(key,value)
     with pytest.raises(ValueError,match="native-message-identity-unverified"):
         load_capture(path,"native")
+
+
+def test_scroll_strip_boundaries_do_not_change_pixel_comparison(tmp_path):
+    original=load_capture(_bundle(tmp_path,"original",count=2,size=(64,64)),"original")
+    native=load_capture(_bundle(tmp_path,"native",count=4,size=(64,32)),"native")
+    assert compare(original,native)["status"]=="passed"
+    native["images"][2]=Image.new("RGB",(64,32),(0,0,0))
+    assert compare(original,native)["reason"]=="pixel-diff-exceeds-limit"

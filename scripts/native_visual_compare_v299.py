@@ -19,7 +19,7 @@ from PIL import Image, ImageChops, ImageStat, UnidentifiedImageError
 
 REQUEST_ID = re.compile(r"^req_(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$")
 STRIP = re.compile(r"^screenshots/(?:assistant|native)_[0-9]{2}\.png$")
-MAX_SCREENS = 24
+MAX_SCREENS = 96
 MAX_PIXELS = 10_000_000
 MAX_COMPRESSED = 40 * 1024 * 1024
 MAX_RAW = 120 * 1024 * 1024
@@ -113,10 +113,29 @@ def compare(original: dict, native: dict, *, max_mae: float = 1.0,
     if request_id != dst["request_id"]:
         result["reason"] = "request-id-mismatch"
         return result
-    if len(original["images"]) != len(native["images"]):
-        result["reason"] = "screenshot-strip-count-mismatch"
+    # Scroll captures have different strip boundaries than document captures.
+    # Compare identical absolute reply rows, not arbitrary capture boundaries.
+    left_frames,right_frames=original["images"],native["images"]
+    if (not left_frames or not right_frames or
+            sum(frame.height for frame in left_frames)!=sum(frame.height for frame in right_frames) or
+            any(frame.width!=left_frames[0].width for frame in [*left_frames,*right_frames])):
+        result["reason"]="viewport-or-screenshot-geometry-mismatch"
         return result
-    for index, (left, right) in enumerate(zip(original["images"], native["images"])):
+    def aligned_pairs():
+        li=ri=ly=ry=0
+        while li<len(left_frames) and ri<len(right_frames):
+            left,right=left_frames[li],right_frames[ri]
+            height=min(left.height-ly,right.height-ry)
+            yield left.crop((0,ly,left.width,ly+height)),right.crop((0,ry,right.width,ry+height))
+            ly+=height
+            ry+=height
+            if ly==left.height:
+                li+=1
+                ly=0
+            if ry==right.height:
+                ri+=1
+                ry=0
+    for index, (left, right) in enumerate(aligned_pairs()):
         if left.size != right.size:
             result["reason"] = "viewport-or-screenshot-geometry-mismatch"
             result["strips"].append({"index": index, "expected": left.size, "actual": right.size})

@@ -27,7 +27,7 @@ except ModuleNotFoundError:
 
 ALLOWED_HOSTS = frozenset({"chat2api.mv3.cn"})
 REQUEST = re.compile(r"^req_(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$")
-PROBE = r"""(function(requestId,surface){
+PROBE = r"""(function(requestId,surface,scrollMode=false){
   "use strict";
   const node=surface==="web-chat"
     ? [...document.querySelectorAll("#messages .message.assistant .message-body[data-chat2api-native-render-request-id]")].find(el=>el.getAttribute("data-chat2api-native-render-request-id")===requestId)
@@ -61,11 +61,11 @@ PROBE = r"""(function(requestId,surface){
     const a=ancestor.getBoundingClientRect(), s=getComputedStyle(ancestor);
     if((["auto","scroll","hidden","clip"].includes(s.overflowX) &&
         (r.left<a.left-2 || r.right>a.right+2)) ||
-       (["auto","scroll","hidden","clip"].includes(s.overflowY) &&
+       ((!scrollMode || ancestor.id!=="chatScreen") && ["auto","scroll","hidden","clip"].includes(s.overflowY) &&
         (r.top<a.top-2 || r.bottom>a.bottom+2)))
       return {ok:false,reason:"native-preview-ancestor-clipped"};
   }
-  if(surface==="web-chat"){
+  if(surface==="web-chat" && !scrollMode){
     if(r.left<0 || r.top<0 || r.right>innerWidth || r.bottom>innerHeight)
       return {ok:false,reason:"web-chat-reply-not-fully-in-viewport"};
     for(const fx of [0.02,0.5,0.98]) for(const fy of [0.02,0.5,0.98]){
@@ -83,6 +83,101 @@ PROBE = r"""(function(requestId,surface){
     code_blocks:content.querySelectorAll("pre code").length,
     revision:node.getAttribute("data-chat2api-native-render-revision")||""};
 })"""
+
+
+# Scroll only the authenticated chat's own message pane, never the
+# original reply DOM or its style. Each strip must be fully visible and
+# request/revision-bound. Restore the user's original scroll position.
+SCROLL_PROBE = r"""(async function(requestId,offset,restore){
+  const nodes=[...document.querySelectorAll("#messages .message.assistant .message-body[data-chat2api-native-render-request-id]")]
+    .filter(el=>el.getAttribute("data-chat2api-native-render-request-id")===requestId);
+  if(nodes.length!==1) return {ok:false,reason:"ambiguous-native-reply"};
+  const node=nodes[0], content=node.querySelector(".native-rich-root"), pane=document.getElementById("chatScreen");
+  if(!content || !pane || !pane.contains(content) ||
+     node.getAttribute("data-chat2api-native-render-finality")!=="verified-final")
+    return {ok:false,reason:"native-scroll-scope-unverified"};
+  if(restore!==null){
+    pane.scrollTo({top:restore,behavior:"instant"});
+    return {ok:true};
+  }
+  const before=content.getBoundingClientRect(), bounds=pane.getBoundingClientRect();
+  const composer=document.querySelector(".composer-area");
+  const top=Math.max(0,Math.ceil(bounds.top))+4;
+  const bottom=Math.min(innerHeight,Math.floor(bounds.bottom),
+    composer ? Math.floor(composer.getBoundingClientRect().top) : innerHeight)-4;
+  if(bottom-top<32) return {ok:false,reason:"native-scroll-viewport-too-small"};
+  if(offset!==null){
+    pane.scrollTo({top:pane.scrollTop+Math.round(before.top)+offset-top,behavior:"instant"});
+    await new Promise(resolve=>setTimeout(resolve,80));
+  }
+  const r=content.getBoundingClientRect();
+  const x=Math.round(r.left), y=Math.round(r.top), width=Math.round(r.width), height=Math.round(r.height);
+  const report={ok:true,revision:node.getAttribute("data-chat2api-native-render-revision")||"",
+    width,height,scrollTop:pane.scrollTop};
+  if(offset===null) return report;
+  const start=y+offset, end=Math.min(y+height,bottom,start+1600);
+  if(x<0 || x+width>innerWidth || start<top || end<=start)
+    return {ok:false,reason:"native-scroll-strip-not-visible"};
+  for(const fx of [0.01,0.25,0.5,0.75,0.99])
+    for(const fy of [0.01,0.25,0.5,0.75,0.99]){
+      const hit=document.elementFromPoint(x+width*fx,start+(end-start)*fy);
+      if(!hit || !content.contains(hit)) return {ok:false,reason:"native-scroll-strip-obscured"};
+    }
+  return {...report,offset,clip:{x:window.scrollX+x,y:window.scrollY+start,
+    width,height:end-start,scale:1}};
+})"""
+
+
+async def _scroll_probe(cdp, request_id, offset=None, restore=None):
+    raw=await cdp.call("Runtime.evaluate",{
+        "expression":SCROLL_PROBE+"("+json.dumps(request_id)+","+json.dumps(offset)+","+json.dumps(restore)+")",
+        "returnByValue":True,"silent":True,"awaitPromise":True,
+    })
+    value=(raw.get("result") or {}).get("value")
+    if not isinstance(value,dict) or not value.get("ok"):
+        raise ValueError(str((value or {}).get("reason","native-scroll-probe-failed"))[:100])
+    return value
+
+
+async def _capture_web_chat_strips(cdp, request_id, report, archive):
+    initial=await _scroll_probe(cdp,request_id)
+    width,height=initial["width"],initial["height"]
+    if (initial["revision"]!=report["revision"] or abs(width-report["rect"]["w"])>1
+            or abs(height-report["rect"]["h"])>1):
+        raise ValueError("native-scroll-initial-geometry-changed")
+    offset=0
+    count=0
+    total_bytes=0
+    try:
+        while offset<height:
+            if count>=96:
+                raise ValueError("native-scroll-strip-limit")
+            strip=await _scroll_probe(cdp,request_id,offset)
+            if any(strip[key]!=initial[key] for key in ("revision","width","height")):
+                raise ValueError("native-scroll-revision-or-geometry-changed")
+            clip=strip["clip"]
+            payload=await cdp.call("Page.captureScreenshot",{
+                "format":"png","fromSurface":True,"captureBeyondViewport":False,"clip":clip,
+            })
+            data=base64.b64decode(payload.get("data") or "")
+            total_bytes+=len(data)
+            if total_bytes>40*1024*1024:
+                raise ValueError("native-scroll-byte-limit")
+            with Image.open(io.BytesIO(data)) as screenshot:
+                screenshot.load()
+                if screenshot.size!=(width,clip["height"]):
+                    raise ValueError("native-scroll-pixel-geometry-mismatch")
+            after=await _scroll_probe(cdp,request_id,offset)
+            if strip!=after:
+                raise ValueError("native-scroll-strip-changed")
+            archive.writestr(f"screenshots/native_{count:02d}.png",data)
+            offset+=clip["height"]
+            count+=1
+    finally:
+        await _scroll_probe(cdp,request_id,restore=initial["scrollTop"])
+    if offset!=height:
+        raise ValueError("native-scroll-incomplete")
+    return count,{"width":width,"height":height}
 
 
 async def capture(request_id: str, path: Path, port: int, *, surface: str = "admin",
@@ -116,7 +211,7 @@ async def capture(request_id: str, path: Path, port: int, *, surface: str = "adm
             cdp=CDP(connection)
             await cdp.call("Runtime.enable")
             raw=await cdp.call("Runtime.evaluate",{
-                "expression":PROBE+"("+json.dumps(request_id)+","+json.dumps(surface)+")",
+                "expression":PROBE+"("+json.dumps(request_id)+","+json.dumps(surface)+","+json.dumps(surface=="web-chat")+")",
                 "returnByValue":True,"silent":True,
             })
             value=(raw.get("result") or {}).get("value")
@@ -141,7 +236,7 @@ async def capture(request_id: str, path: Path, port: int, *, surface: str = "adm
         # Recheck the live request after reconnecting and after every strip.
         async def check_binding():
             raw = await cdp.call("Runtime.evaluate",{
-                "expression":PROBE+"("+json.dumps(request_id)+","+json.dumps(surface)+")",
+                "expression":PROBE+"("+json.dumps(request_id)+","+json.dumps(surface)+","+json.dumps(surface=="web-chat")+")",
                 "returnByValue":True,"silent":True,
             })
             value = (raw.get("result") or {}).get("value")
@@ -149,7 +244,12 @@ async def capture(request_id: str, path: Path, port: int, *, surface: str = "adm
                 raise ValueError("native-capture-changed-during-screenshot")
         await check_binding()
         with ZipFile(path,"w",ZIP_DEFLATED,compresslevel=6) as archive:
-            for index in range(clips):
+            if surface=="web-chat":
+                screenshot_count,capture_rect=await _capture_web_chat_strips(cdp,request_id,report,archive)
+                clips=screenshot_count
+            else:
+                capture_rect={"width":rect["w"],"height":rect["h"]}
+            for index in range(clips if surface=="admin" else 0):
                 y=rect["y"]+index*1600
                 clip={"x":rect["x"],"y":y,"width":rect["w"],
                       "height":min(1600,rect["y"]+rect["h"]-y),"scale":1}
@@ -171,7 +271,8 @@ async def capture(request_id: str, path: Path, port: int, *, surface: str = "adm
                 "native_finality":"verified-final",
                 "media_sha256_status":"verified-sha256",
                 "media_assets":report["images"],
-                "capture_rect":{"width":rect["w"],"height":rect["h"]},
+                "capture_rect":capture_rect,
+                "capture_method":"scroll-strips" if surface=="web-chat" else "document-strips",
                 "native_tables":report["tables"],
                 "native_code_blocks":report["code_blocks"],
                 "screenshot_count":screenshot_count,
