@@ -620,7 +620,7 @@
       if (element.closest?.("form")) return null;
       const controlStyle=getComputedStyle(element);
       if(controlStyle.display==="none" || controlStyle.visibility==="hidden") return null;
-      if (["checkbox","switch"].includes(semanticRole)) {
+      if (tag!=="input" && ["checkbox","switch"].includes(semanticRole)) {
         const checkedRaw=element.getAttribute?.("aria-checked");
         const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
         if (!["true","false"].includes(checkedRaw) || !label || label.length>160 ||
@@ -639,7 +639,7 @@
         return {tag:"button",interaction_id:interactionId,style:safeStyle(element),
           control:{kind:"toggle",label,disabled,pressed:checkedRaw==="true",role:semanticRole}};
       }
-      if (semanticRole==="button") {
+      if (tag!=="input" && semanticRole==="button") {
         const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
         if(!label || label.length>160 ||
             element.closest?.("nav,aside,footer,header,[role='menu'],[role='dialog']")) return null;
