@@ -3,17 +3,33 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const source=readFileSync("app/chat_client_v1.js","utf8");
+const channelStart=source.indexOf("  function nativeVideoChannelListValid(");
+const channelEnd=source.indexOf("\n  function nativeVideoPresentationOrigin",channelStart);
+assert.ok(channelStart>=0 && channelEnd>channelStart,"native video channel validator must exist");
 const start=source.indexOf("  function nativeVideoPresentationOrigin(");
 const end=source.indexOf("  const nativeVideoSessions",start);
 assert.ok(start>=0 && end>start,"native video clock mapper must exist");
 const keyframeStart=source.indexOf("  function nativeVideoKeyframeRequestAllowed(");
 const keyframeEnd=source.indexOf("  async function requestNativeVideoKeyframe(",keyframeStart);
 assert.ok(keyframeStart>=0 && keyframeEnd>keyframeStart,"per-channel keyframe limiter must exist");
-const helpers=source.slice(start,end)+source.slice(keyframeStart,keyframeEnd);
-const {nativeVideoPresentationOrigin,nativeVideoKeyframeRequestAllowed}=vm.runInNewContext(
-  helpers+"\n({nativeVideoPresentationOrigin,nativeVideoKeyframeRequestAllowed})",
+const helpers=source.slice(channelStart,channelEnd)+source.slice(start,end)+source.slice(keyframeStart,keyframeEnd);
+const {nativeVideoChannelListValid,nativeVideoPresentationOrigin,nativeVideoKeyframeRequestAllowed}=vm.runInNewContext(
+  helpers+"\n({nativeVideoChannelListValid,nativeVideoPresentationOrigin,nativeVideoKeyframeRequestAllowed})",
   {Number,Math,Date,Map},
 );
+
+assert.equal(nativeVideoChannelListValid([{index:0,width:3840,height:2160}]),true,
+  "a single 4K UHD canvas must be accepted");
+assert.equal(nativeVideoChannelListValid([{index:0,width:4096,height:2160}]),true,
+  "the bounded 4096x2160 surface must be accepted");
+assert.equal(nativeVideoChannelListValid([{index:0,width:4096,height:2161}]),false,
+  "canvas dimensions above the 4K envelope must be rejected");
+assert.equal(nativeVideoChannelListValid([
+  {index:0,width:3840,height:2160},{index:1,width:3840,height:2160},
+]),false,"multiple 4K surfaces must respect the aggregate 12MP budget");
+assert.equal(nativeVideoChannelListValid(Array.from({length:4},(_,index)=>({
+  index,width:3072,height:960,
+}))),true,"four channels within the aggregate pixel budget remain valid");
 
 const opened={
   server_received_at_ms:1000030,
