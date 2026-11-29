@@ -358,6 +358,7 @@
       || candidate;
     if (reply.matches?.("[data-message-author-role='user']") || reply.closest?.("nav,aside")) return null;
     let nodes = 0, chars = 0, images = 0, canvasRasters = 0, canvasPixels = 0;
+    const canvasElements = [];
     // Sample only the already-proven reply subtree. Never request a context
     // from the original canvas (which could mutate WebGL/2D state).
     const captureCanvas = element => {
@@ -401,6 +402,7 @@
         if(png.length>933336) continue;
         canvasRasters++;
         canvasPixels+=output.width*output.height;
+        canvasElements.push(element);
         return {tag:"canvas_raster",png,width:output.width,height:output.height};
         }
         return null;
@@ -894,7 +896,7 @@
     nativeControlTargetsByRequest.set(active.requestId, revisions);
     nativeControlLatestRevision.set(active.requestId, revision);
     if (scopedRoots?.length && (controlTargets.size || canvasRasters) && !active.nativeGraphicsUnsupported) {
-      nativeControlCaptureContexts.set(active.requestId,{active,revision,roots:[...scopedRoots],root,canvasRasters,imageCount:images,controlCount:controlTargets.size});
+      nativeControlCaptureContexts.set(active.requestId,{active,revision,roots:[...scopedRoots],root,canvasRasters,imageCount:images,canvasElements:[...canvasElements],controlCount:controlTargets.size});
     } else nativeControlCaptureContexts.delete(active.requestId);
     while (nativeControlTargetsByRequest.size > 24) {
       const oldest = nativeControlTargetsByRequest.keys().next().value;
@@ -1522,7 +1524,8 @@
     const replay = {...context.active,nativeRevision:revision,nativeSentRevision:revision};
     let tree,media=null;
     try {
-      media=await interactionImageEvidence(replay,context);
+      media=message.action==="refresh_media"
+        ? await interactionImageEvidence(replay,context) : [];
       const latest=globalThis.__CHAT2API_NATIVE_DOM_EVIDENCE_V1__?.replyRoots?.(context.active);
       if(media!==null && Array.isArray(latest?.roots) && latest.roots.length===context.roots.length &&
           latest.roots.every((root,index)=>root===context.roots[index] && root.isConnected) &&
@@ -1579,10 +1582,7 @@
     for(let attempt=0;attempt<3;attempt++){
       if (!sameRoots()) return {ok:false,error:"native-interaction-reply-scope-changed"};
       try {
-        // Canvas frames do not change the archived image set. Avoid fetching
-        // and hashing every original image on each animation-frame refresh.
-        media=message.action==="refresh_media"
-          ? await interactionImageEvidence(replay,context) : [];
+        media=await interactionImageEvidence(replay,context);
         if(!sameRoots() || nativeControlLatestRevision.get(requestId)!==revision ||
             nativeControlCaptureContexts.get(requestId)!==context)
           return {ok:false,error:"native-refresh-superseded"};
@@ -1623,7 +1623,239 @@
     return response;
   }
 
+  // Continuous dynamic Canvas delivery uses WebCodecs (VP8) rather than
+  // repeated PNG screenshots. Encoders run only on the original verified
+  // reply canvases and send bounded, acknowledged batches to the Worker socket.
+  const nativeVideoStreams = new Map();
+  function nativeVideoRootsValid(context,requestId,revision,canvas){
+    const region=globalThis.__CHAT2API_NATIVE_DOM_EVIDENCE_V1__?.replyRoots?.(context.active);
+    return nativeControlCaptureContexts.get(requestId)===context &&
+      nativeControlLatestRevision.get(requestId)===revision && canvas?.isConnected &&
+      Array.isArray(region?.roots) && region.roots.length===context.roots.length &&
+      region.roots.every((root,index)=>root===context.roots[index] && root.isConnected) &&
+      context.roots.some(root=>root===canvas || root.contains?.(canvas));
+  }
+  function nativeVideoFrameHasContent(state){
+    try{
+      state.probeContext.drawImage(state.output,0,0,32,18);
+      const pixels=state.probeContext.getImageData(0,0,32,18).data;
+      let first=-1,variation=false;
+      for(let i=0;i<pixels.length;i+=4){
+        const value=(pixels[i]<<16)|(pixels[i+1]<<8)|pixels[i+2];
+        if(first<0)first=value;
+        else if(value!==first){variation=true;break;}
+      }
+      return variation;
+    }catch(_){return false;}
+  }
+  function nativeVideoBase64(bytes){
+    let binary="";
+    for(let offset=0;offset<bytes.length;offset+=0x8000)
+      binary+=String.fromCharCode(...bytes.subarray(offset,offset+0x8000));
+    return btoa(binary);
+  }
+  async function flushNativeVideoBatch(state){
+    if(state.flushInFlight || !state.pending.length || state.stopping && state.stopped)return;
+    if(state.waitingKeyframe){
+      const key=state.pending.findIndex(frame=>frame.keyframe);
+      if(key<0){state.pending.length=0;return;}
+      state.pending.splice(0,key);
+      state.waitingKeyframe=false;
+    }
+    const frames=state.pending.splice(0,6);
+    if(!frames.length)return;
+    if(!frames[0].keyframe && state.lastAckSequence<0){
+      state.waitingKeyframe=true;state.forceKeyframe=true;return;
+    }
+    state.flushInFlight=true;
+    try{
+      const result=await chrome.runtime.sendMessage({type:"chat2api.native.video.batch",event:{
+        type:"chat.native.video.chunk",request_id:state.requestId,stream_id:state.streamId,
+        revision:state.revision,codec:"vp8",canvas_index:state.index,width:state.width,
+        height:state.height,batch_id:crypto.randomUUID().replace(/-/g,""),frames,
+      }});
+      if(result?.ok===true){
+        state.lastAckSequence=Number.isInteger(result.last_sequence)?result.last_sequence:frames[frames.length-1].sequence;
+        state.successBatches++;
+        const now=performance.now();
+        if(now-state.lastAdaptAt>=5000 && state.currentFps<state.fps){state.currentFps=Math.min(state.fps,state.currentFps+2);state.lastAdaptAt=now;}
+      }else{
+        const terminalErrors=new Set(["stream-owner-or-socket-mismatch","request-or-socket-not-active",
+          "invalid-video-envelope","invalid-video-batch","invalid-video-frame","invalid-video-frame-metadata",
+          "invalid-video-frame-base64","video-frame-size-limit","video-batch-size-limit","video-channel-mismatch"]);
+        if(terminalErrors.has(result?.error)){state.failed=true;void stopNativeVideoStream(state.streamId);return;}
+        state.currentFps=Math.max(10,state.currentFps-5);state.lastAdaptAt=performance.now();
+        state.waitingKeyframe=true;state.forceKeyframe=true;state.pending.length=0;
+      }
+    }catch(_){
+      state.currentFps=Math.max(10,state.currentFps-5);state.lastAdaptAt=performance.now();
+      state.waitingKeyframe=true;state.forceKeyframe=true;state.pending.length=0;
+    }finally{state.flushInFlight=false;}
+  }
+  function scheduleNativeVideoFlush(state){
+    if(state.flushTimer!==null || state.stopped || state.stopping)return;
+    state.flushTimer=setTimeout(async()=>{
+      state.flushTimer=null;
+      await flushNativeVideoBatch(state);
+      if(!state.stopped && !state.stopping)scheduleNativeVideoFlush(state);
+    },100);
+  }
+  async function startNativeVideoStream(message,workerReceivedAtMs){
+    const requestId=String(message.request_id||""),streamId=String(message.stream_id||"");
+    const revision=Number(message.revision),fps=Number(message.fps);
+    if(!/^req_[A-Za-z0-9_-]{8,120}$/.test(requestId) || !/^[a-f0-9]{32}$/.test(streamId) ||
+        !Number.isInteger(revision) || revision<1 || fps!==30 || message.codec!=="vp8" ||
+        !Array.isArray(message.canvases) || !message.canvases.length || message.canvases.length>4 ||
+        typeof VideoEncoder!=="function" || typeof VideoFrame!=="function")
+      return {ok:false,error:"webcodecs-video-encoder-unavailable"};
+    const context=nativeControlCaptureContexts.get(requestId);
+    if(!context || context.revision!==revision || nativeControlLatestRevision.get(requestId)!==revision ||
+        !Array.isArray(context.canvasElements))return {ok:false,error:"native-video-capture-context-unavailable"};
+    if(nativeVideoStreams.has(streamId))await stopNativeVideoStream(streamId);
+    const stream={streamId,requestId,revision,context,channels:[],stopped:false,
+      startedAt:performance.now(),startedWallAt:Date.now(),workerReceivedAtMs};
+    try{
+      for(const target of message.canvases){
+        const index=target?.index,width=target?.width,height=target?.height;
+        const source=context.canvasElements[index];
+        if(!Number.isInteger(index) || index<0 || index>=context.canvasElements.length ||
+            !Number.isInteger(width) || !Number.isInteger(height) || width<2 || height<2 ||
+            width>1280 || height>720 || width*height>1280*720 ||
+            !nativeVideoRootsValid(context,requestId,revision,source))
+          throw new Error("native-video-canvas-scope-invalid");
+        const output=document.createElement("canvas");
+        output.width=width;output.height=height;
+        const outputContext=output.getContext("2d",{alpha:false,desynchronized:true});
+        if(!outputContext)throw new Error("native-video-frame-surface-unavailable");
+        const probe=document.createElement("canvas");probe.width=32;probe.height=18;
+        const probeContext=probe.getContext("2d",{alpha:false,willReadFrequently:true});
+        if(!probeContext)throw new Error("native-video-probe-surface-unavailable");
+        const config={codec:"vp8",width,height,bitrate:Math.min(1200000,Math.max(180000,width*height*1.2)),
+          framerate:fps,latencyMode:"realtime"};
+        const support=await VideoEncoder.isConfigSupported(config);
+        if(!support?.supported)throw new Error("vp8-encoder-config-unsupported");
+        const state={streamId,requestId,revision,context,index,width,height,source,output,outputContext,
+          fps,currentFps:fps,successBatches:0,lastAdaptAt:performance.now(),
+          encoder:null,pending:[],sequence:0,lastAckSequence:-1,lastTimestamp:-1,
+          probe,probeContext,blankRetries:0,retryAfter:0,
+          lastCapture:0,lastKeyframeAt:-Infinity,startedAt:stream.startedAt,
+          forceKeyframe:true,waitingKeyframe:true,flushInFlight:false,flushTimer:null,
+          raf:0,stopping:false,stopped:false};
+        state.encoder=new VideoEncoder({
+          output(chunk){
+            if(state.stopped)return;
+            const bytes=new Uint8Array(chunk.byteLength);chunk.copyTo(bytes);
+            const keyframe=chunk.type==="key";
+            if(state.waitingKeyframe && !keyframe)return;
+            if(keyframe)state.waitingKeyframe=false;
+            state.pending.push({sequence:state.sequence++,timestamp_us:chunk.timestamp,
+              keyframe,data:nativeVideoBase64(bytes)});
+            if(state.pending.length>12){
+              const lastKey=state.pending.map(frame=>frame.keyframe).lastIndexOf(true);
+              if(lastKey>=0)state.pending.splice(0,lastKey);
+              else state.pending.length=0;
+              state.waitingKeyframe=true;state.forceKeyframe=true;
+            }
+            if(state.pending.length>=6)void flushNativeVideoBatch(state);
+          },
+          error(){state.waitingKeyframe=true;state.forceKeyframe=true;},
+        });
+        state.encoder.configure(support.config||config);
+        stream.channels.push(state);
+      }
+    }catch(error){
+      for(const channel of stream.channels)try{channel.encoder.close();}catch(_){}
+      return {ok:false,error:String(error?.message||error).slice(0,120)};
+    }
+    nativeVideoStreams.set(streamId,stream);
+    for(const state of stream.channels){
+      const tick=now=>{
+        if(state.stopped || stream.stopped)return;
+        if(!nativeVideoRootsValid(context,requestId,revision,state.source) || document.visibilityState==="hidden"){
+          void stopNativeVideoStream(streamId);return;
+        }
+        const interval=1000/state.currentFps;
+        if(now-state.lastCapture>=interval){
+          state.lastCapture=now;
+          if(now<state.retryAfter){
+            // A non-preserved WebGL drawing buffer may be cleared between paints.
+            // Retry on the next animation frame, then back off to 10Hz while blank.
+          }else if(state.encoder.encodeQueueSize<3){
+            try{
+              state.outputContext.clearRect(0,0,state.width,state.height);
+              state.outputContext.drawImage(state.source,0,0,state.width,state.height);
+              if(!nativeVideoFrameHasContent(state)){
+                state.blankRetries++;state.forceKeyframe=true;
+                if(state.blankRetries>=2)state.retryAfter=now+100;
+              }else{
+                state.blankRetries=0;state.retryAfter=0;
+              const timestamp=Math.max(state.lastTimestamp+1,Math.round((now-state.startedAt)*1000));
+              const frame=new VideoFrame(state.output,{timestamp,duration:Math.round(1000000/state.currentFps)});
+              const keyFrame=state.forceKeyframe || state.sequence===0 || now-state.lastKeyframeAt>=1000;
+              state.encoder.encode(frame,{keyFrame});
+              frame.close();
+              state.lastTimestamp=timestamp;
+              if(keyFrame){state.lastKeyframeAt=now;state.forceKeyframe=false;}
+              }
+            }catch(_){state.forceKeyframe=true;state.waitingKeyframe=true;state.blankRetries++;state.retryAfter=now+100;}
+          }else{state.currentFps=Math.max(10,state.currentFps-5);state.lastAdaptAt=now;state.forceKeyframe=true;}
+        }
+        state.raf=requestAnimationFrame(tick);
+      };
+      state.raf=requestAnimationFrame(tick);
+      scheduleNativeVideoFlush(state);
+    }
+    return {ok:true,stream_id:streamId,codec:"vp8",fps:30,channels:stream.channels.length,
+      worker_received_at_ms:stream.workerReceivedAtMs,worker_wall_start_ms:stream.startedWallAt,
+      worker_monotonic_start_ms:stream.startedAt};
+  }
+  async function stopNativeVideoStream(streamId){
+    const stream=nativeVideoStreams.get(streamId);
+    if(!stream)return {ok:true};
+    nativeVideoStreams.delete(streamId);stream.stopped=true;
+    for(const state of stream.channels){
+      state.stopping=true;
+      if(state.raf)cancelAnimationFrame(state.raf);
+      if(state.flushTimer!==null){clearTimeout(state.flushTimer);state.flushTimer=null;}
+      if(!state.failed){
+        try{await Promise.race([state.encoder.flush(),new Promise(resolve=>setTimeout(resolve,700))]);}catch(_){}
+        await flushNativeVideoBatch(state);
+      }
+      state.stopped=true;
+      try{state.encoder.close();}catch(_){}
+      state.output.width=0;state.output.height=0;
+      state.probe.width=0;state.probe.height=0;
+      state.pending.length=0;
+    }
+    return {ok:true};
+  }
+  function controlNativeVideoStream(message,workerReceivedAtMs){
+    const streamId=String(message.stream_id||"");
+    if(message.action==="keyframe"){
+      const stream=nativeVideoStreams.get(streamId);
+      const state=stream?.channels.find(channel=>channel.index===message.canvas_index);
+      if(!state)return {ok:false,error:"native-video-channel-unavailable"};
+      state.waitingKeyframe=true;state.forceKeyframe=true;state.pending.length=0;
+      return {ok:true};
+    }
+    if(message.action==="stop")return stopNativeVideoStream(streamId);
+    if(message.action==="start")return startNativeVideoStream(message,workerReceivedAtMs);
+    return {ok:false,error:"unknown-native-video-action"};
+  }
+  window.addEventListener("pagehide",()=>{
+    for(const streamId of [...nativeVideoStreams.keys()])void stopNativeVideoStream(streamId);
+  });
+
   chrome.runtime.onMessage?.addListener?.((message, _sender, sendResponse) => {
+    if(message?.type==="chat2api.native.video.stop-all"){
+      Promise.all([...nativeVideoStreams.keys()].map(id=>stopNativeVideoStream(id))).then(()=>sendResponse({ok:true}));
+      return true;
+    }
+    if(message?.type==="chat2api.native.video.control"){
+      const workerReceivedAtMs=Date.now();
+      Promise.resolve(controlNativeVideoStream(message,workerReceivedAtMs)).then(sendResponse,()=>sendResponse({ok:false,error:"native-video-control-failed"}));
+      return true;
+    }
     if (message?.type !== "chat2api.native.interaction") return false;
     if (["refresh_canvas","refresh_media","refresh_controls"].includes(message.action)) {
       void refreshCanvasSnapshot(message).then(sendResponse,()=>sendResponse({ok:false,error:"canvas-refresh-failed"}));

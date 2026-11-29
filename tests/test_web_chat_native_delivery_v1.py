@@ -547,3 +547,99 @@ def test_native_canvas_refresh_allows_bounded_live_frame_cadence(tmp_path: Path)
         assert next_frame.status_code == 200, next_frame.text
         assert next_frame.json()["unchanged"] is True
         assert len(socket.sent) == 2
+
+def test_native_video_api_is_owner_bound_and_relays_verified_worker_frames(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    import base64
+    import time
+
+    settings=Settings(CHAT2API_API_KEY="web-chat-native-video-master-key",CHAT2API_DATA_DIR=str(tmp_path))
+    app=create_app(settings)
+    shared_key=_install_shared_web_chat(app)
+
+    class VideoSocket:
+        def __init__(self): self.sent=[]
+        async def send_json(self,payload):
+            self.sent.append(dict(payload))
+            if payload.get("type")=="chat.native.video.control" and payload.get("action")=="start":
+                now=time.time_ns()//1_000_000
+                await app.state.native_video_control_ack_receiver("worker-native-video",self,{
+                    "type":"chat.native.video.control.ack","request_id":payload["request_id"],
+                    "stream_id":payload["stream_id"],"action":"start","ok":True,
+                    "worker_received_at_ms":now,"worker_sent_at_ms":now+1,
+                    "worker_wall_start_ms":now+1,"worker_monotonic_start_ms":1000.0})
+
+    with TestClient(app) as client:
+        registered=client.post("/api/user/register",headers={"Origin":"http://testserver"},
+            json={"email":"native-video-owner@example.test","password":"native-video-owner-password"})
+        assert registered.status_code==200,registered.text
+        owner_cookie=client.cookies.get(USER_SESSION_COOKIE)
+        session=client.get("/api/user/chat/session")
+        owner_key=session.json()["key_id"]
+        request_id="req_native_video_api123"
+        asyncio.run(app.state.telemetry.upsert({
+            "request_id":request_id,"api_key_id":owner_key,"shared_api_key_id":shared_key["key_id"],
+            "web_chat_mode":True,"client_id":"worker-native-video","status":"completed",
+            "diagnostics":{"native_snapshot_terminal_complete":True,
+                "native_capture_revision":1,"native_snapshot_received_revision":1,
+                "native_layout_summary":{"revision":1,"images":0,"archived_assets":0}},
+            "response_media":[],"response_generated_files":[],
+        }))
+        png="iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAGElEQVR4nAXBAQEAAAjDIG7/zhMWKafAA0LzBf5cKv1OAAAAAElFTkSuQmCC"
+        initial={"version":1,"revision":1,"root":{"tag":"div","children":[
+            {"tag":"canvas_raster","width":2,"height":2,"png":png}]}}
+        assert app.state.native_content.publish(request_id,owner_key,initial)
+        assert app.state.native_content.persist(request_id,owner_key)
+        socket=VideoSocket()
+        registry=app.state.registry
+        registry.clients["worker-native-video"]=SimpleNamespace(connection_enabled=True)
+        registry.sockets["worker-native-video"]=socket
+        registry.native_interaction_routes[request_id]={
+            "client_id":"worker-native-video","websocket":socket,
+            "expires_mono":time.monotonic()+300,
+        }
+        client.cookies.set(USER_SESSION_COOKIE,owner_cookie)
+        headers={"Origin":"http://testserver"}
+        start_url=f"/api/user/chat/requests/{request_id}/native-content/video/start"
+        assert client.post(start_url,json={"revision":2,"client_sent_at_ms":100.0},headers=headers).status_code==409
+        started=client.post(start_url,json={"revision":1,"client_sent_at_ms":100.0},headers=headers)
+        assert started.status_code==200,started.text
+        opened=started.json()
+        assert opened["codec"]=="vp8" and opened["fps"]==30
+        assert opened["timebase"]=="worker-monotonic-us"
+        assert opened["server_received_at_ms"]>0 and opened["server_sent_at_ms"]>=opened["server_received_at_ms"]
+        assert "worker_clock" in opened
+        assert opened["canvases"]==[{"index":0,"width":2,"height":2}]
+        assert socket.sent[-1]["type"]=="chat.native.video.control"
+        assert socket.sent[-1]["action"]=="start"
+
+        event={"type":"chat.native.video.chunk","request_id":request_id,
+            "stream_id":opened["stream_id"],"revision":1,"codec":"vp8",
+            "canvas_index":0,"width":2,"height":2,"batch_id":"a"*32,
+            "frames":[{"sequence":0,"timestamp_us":1000,"keyframe":True,
+                "data":base64.b64encode(b"encoded-vp8").decode("ascii")}]}
+        ack=asyncio.run(app.state.native_video_chunk_receiver("worker-native-video",socket,event))
+        assert ack["accepted"] is True
+        poll_url=f"/api/user/chat/requests/{request_id}/native-content/video/next"
+        query={"stream_id":opened["stream_id"],"canvas_index":0,"after":-1}
+        next_frame=client.get(poll_url,params=query)
+        assert next_frame.status_code==200,next_frame.text
+        assert next_frame.json()["frames"][0]["sequence"]==0
+
+        client.cookies.clear()
+        other=client.post("/api/user/register",headers={"Origin":"http://testserver"},
+            json={"email":"native-video-other@example.test","password":"native-video-other-password"})
+        assert other.status_code==200
+        hidden=client.get(poll_url,params=query)
+        assert hidden.status_code==404
+        client.cookies.set(USER_SESSION_COOKIE,owner_cookie)
+
+        keyframe=client.post(f"/api/user/chat/requests/{request_id}/native-content/video/keyframe",
+            headers=headers,json={"stream_id":opened["stream_id"],"canvas_index":0})
+        assert keyframe.status_code==200,keyframe.text
+        stopped=client.post(f"/api/user/chat/requests/{request_id}/native-content/video/stop",
+            headers=headers,json={"stream_id":opened["stream_id"]})
+        assert stopped.status_code==200,stopped.text
+        assert not app.state.native_video_streams.sessions
+        assert [item.get("action") for item in socket.sent if item.get("type")=="chat.native.video.control"]==[
+            "start","keyframe","stop"]
