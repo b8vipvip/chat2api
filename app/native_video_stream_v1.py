@@ -25,7 +25,7 @@ _MAX_SESSION_BYTES = 8 * 1024 * 1024
 _MAX_GLOBAL_BYTES = 32 * 1024 * 1024
 _MAX_CHANNEL_FRAMES = 90
 _MAX_BATCH_FRAMES = 8
-_SESSION_IDLE_SECONDS = 20.0
+_SESSION_IDLE_SECONDS = 90.0  # tolerate Chrome background-tab timer throttling
 
 
 @dataclass

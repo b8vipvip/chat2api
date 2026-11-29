@@ -106,7 +106,7 @@ def test_video_stream_close_and_idle_expiry():
     assert store.total_bytes==0
     again=store.create(request_id="req_native_video123",owner_key_id="owner",
         client_id="worker",websocket=socket,revision=1,canvases=[{"index":0,"width":320,"height":240}])
-    now[0]=21.0
+    now[0]=91.0
     assert store.poll(stream_id=again["stream_id"],owner_key_id="owner",
         request_id=again["request_id"],canvas_index=0,after=-1) is None
     assert again["stream_id"] not in store.sessions
@@ -144,7 +144,7 @@ def test_worker_heartbeat_keeps_static_stream_alive_and_expires_dead_worker():
     now[0]=36.0
     assert store.poll(stream_id=opened["stream_id"],owner_key_id="owner",
         request_id=opened["request_id"],canvas_index=0,after=-1) is not None
-    now[0]=46.0
+    now[0]=116.0
     assert store.poll(stream_id=opened["stream_id"],owner_key_id="owner",
         request_id=opened["request_id"],canvas_index=0,after=-1) is None
     assert opened["stream_id"] not in store.sessions
@@ -276,7 +276,7 @@ def test_idle_expiry_and_replaced_streams_notify_original_worker_for_cleanup():
         client_id="worker-a",websocket=socket,revision=2,
         canvases=[{"index":0,"width":320,"height":240}])
     assert store.take_retired_streams()==[("worker-a","req_native_video123",first["stream_id"])]
-    now[0]=21.0
+    now[0]=91.0
     assert store.poll(stream_id=second["stream_id"],owner_key_id="owner",
         request_id=second["request_id"],canvas_index=0,after=-1) is None
     assert store.take_retired_streams()==[("worker-a","req_native_video123",second["stream_id"])]
