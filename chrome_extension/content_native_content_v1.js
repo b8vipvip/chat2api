@@ -1844,11 +1844,24 @@
     if(message.action==="start")return startNativeVideoStream(message,workerReceivedAtMs);
     return {ok:false,error:"unknown-native-video-action"};
   }
+  async function stopNativeVideoStreamsBefore(cutoffWallMs){
+    const cutoff=Number(cutoffWallMs);
+    if(!Number.isFinite(cutoff) || cutoff<0)return {ok:false,stopped:0};
+    const ids=[...nativeVideoStreams.values()]
+      .filter(stream=>Number(stream.workerReceivedAtMs ?? stream.startedWallAt)<=cutoff)
+      .map(stream=>stream.streamId);
+    await Promise.all(ids.map(id=>stopNativeVideoStream(id)));
+    return {ok:true,stopped:ids.length};
+  }
   if(typeof window!=="undefined")window.addEventListener("pagehide",()=>{
     for(const streamId of [...nativeVideoStreams.keys()])void stopNativeVideoStream(streamId);
   });
 
   chrome.runtime.onMessage?.addListener?.((message, _sender, sendResponse) => {
+    if(message?.type==="chat2api.native.video.stop-before"){
+      Promise.resolve(stopNativeVideoStreamsBefore(message.cutoff_wall_ms)).then(sendResponse,()=>sendResponse({ok:false}));
+      return true;
+    }
     if(message?.type==="chat2api.native.video.stop-all"){
       Promise.all([...nativeVideoStreams.keys()].map(id=>stopNativeVideoStream(id))).then(()=>sendResponse({ok:true}));
       return true;

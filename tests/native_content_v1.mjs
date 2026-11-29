@@ -1489,3 +1489,26 @@ assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
   const unreadable={output:{},probeContext:{drawImage(){},getImageData(){throw new Error("tainted");}}};
   assert.equal(sample(unreadable),null,"unreadable source falls back to encoding instead of dropping frames");
 }
+
+
+// A delayed close from a replaced Worker socket only stops streams created
+// before the replacement socket existed; newer streams remain active.
+{
+  const start=code.indexOf("  async function stopNativeVideoStreamsBefore(");
+  const end=code.indexOf("  if(typeof window!==",start);
+  assert.ok(start>=0 && end>start);
+  const streams=new Map([
+    ["old",{streamId:"old",workerReceivedAtMs:100}],
+    ["new",{streamId:"new",workerReceivedAtMs:200}],
+  ]);
+  const stopped=[];
+  const stop=runInNewContext(code.slice(start,end)+"\nstopNativeVideoStreamsBefore",{
+    nativeVideoStreams:streams,
+    stopNativeVideoStream:async id=>{stopped.push(id);streams.delete(id);},
+    Number,Promise,
+  });
+  assert.deepEqual(await stop(150),{ok:true,stopped:1});
+  assert.deepEqual(stopped,["old"]);
+  assert.ok(streams.has("new"));
+  assert.deepEqual(await stop(Number.NaN),{ok:false,stopped:0});
+}

@@ -536,6 +536,7 @@ async function connectSocket() {
   let connection;
   try {
     connection = new WebSocket(wsUrl(settings.serverUrl, settings.clientId, settings.clientToken));
+    connection.chat2apiCreatedAt = Date.now();
     socket = connection;
   } catch (error) {
     await updateState("error", `${String(error?.message || error)} · server=${serverHost(settings.serverUrl)}`);
@@ -611,8 +612,10 @@ async function connectSocket() {
   connection.onclose = event => {
     rejectPendingNativeVideoAcks("socket-closed-before-video-ack",connection);
     rejectPendingVoiceEventAcks("socket-closed-before-broker-ack",connection);
-    if (socket !== connection) return;
-    void stopNativeVideoStreamsOnDisconnect();
+    const isCurrentConnection = socket === connection;
+    const cutoffWallMs = isCurrentConnection ? Date.now() : Number(socket?.chat2apiCreatedAt || Date.now());
+    void stopNativeVideoStreamsOnDisconnect(cutoffWallMs);
+    if (!isCurrentConnection) return;
     socket = null;
     rejectPendingFileChunks("socket-closed-before-server-ack");
     rejectPendingNativeAcks("socket-closed-before-native-ack");
@@ -622,11 +625,12 @@ async function connectSocket() {
     scheduleReconnect();
   };
 }
-async function stopNativeVideoStreamsOnDisconnect(){
+async function stopNativeVideoStreamsOnDisconnect(cutoffWallMs){
   try{
     const tabs=await chrome.tabs.query({url:["https://chatgpt.com/*","https://www.chatgpt.com/*","https://chat.openai.com/*"]});
     await Promise.all(tabs.filter(tab=>Number.isInteger(tab.id)).map(tab=>
-      chrome.tabs.sendMessage(tab.id,{type:"chat2api.native.video.stop-all"}).catch(()=>null)));
+      chrome.tabs.sendMessage(tab.id,{type:"chat2api.native.video.stop-before",
+        cutoff_wall_ms:Number(cutoffWallMs)}).catch(()=>null)));
   }catch(_){}
 }
 function scheduleReconnect() {
