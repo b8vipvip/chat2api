@@ -1754,7 +1754,18 @@
     const duplicate=sampleHash!==null && sampleHash===state.lastSampleHash;
     if(sampleHash!==null)state.lastSampleHash=sampleHash;
     if(duplicate)return;
-    const timestamp=Math.max(state.lastTimestamp+1,Math.round((now-state.startedAt)*1000));
+    let timestamp=Math.round((now-state.startedAt)*1000);
+    const sourceTimestamp=Number(sourceFrame?.timestamp);
+    if(Number.isSafeInteger(sourceTimestamp) && sourceTimestamp>=0){
+      if(!Number.isSafeInteger(state.captureTimestampOrigin) || sourceTimestamp<state.captureTimestampOrigin){
+        state.captureTimestampOrigin=sourceTimestamp;
+        state.captureMonotonicOrigin=now;
+      }
+      const sourceDelta=sourceTimestamp-state.captureTimestampOrigin;
+      if(sourceDelta>=0 && Number.isFinite(state.captureMonotonicOrigin))
+        timestamp=Math.round((state.captureMonotonicOrigin-state.startedAt)*1000)+sourceDelta;
+    }
+    timestamp=Math.max(state.lastTimestamp+1,timestamp);
     const frame=new VideoFrame(state.output,{timestamp,duration:Math.round(1000000/state.currentFps)});
     const keyFrame=state.forceKeyframe || state.sequence===0 || now-state.lastKeyframeAt>=1000;
     state.encoder.encode(frame,{keyFrame});
@@ -1768,10 +1779,13 @@
       let result;
       try{result=await state.frameReader.read();}
       catch(_){
-        if(!state.stopped){state.failed=true;void stopNativeVideoStream(stream.streamId);}
+        if(!state.stopped && !stream.stopped){state.failed=true;void stopNativeVideoStream(stream.streamId);}
         break;
       }
-      if(result.done)break;
+      if(result.done){
+        if(!state.stopped && !stream.stopped)void stopNativeVideoStream(stream.streamId);
+        break;
+      }
       const sourceFrame=result.value;
       try{
         if(!nativeVideoRootsValid(state.context,state.requestId,state.revision,state.source) ||
@@ -1837,6 +1851,7 @@
           pendingBitrate:0,oversizedFrames:0,
           probe:null,probeContext:null,lastSampleHash:null,
           lastCapture:0,lastKeyframeAt:-Infinity,startedAt:stream.startedAt,
+          captureTimestampOrigin:null,captureMonotonicOrigin:null,
           forceKeyframe:true,waitingKeyframe:true,flushInFlight:false,flushTimer:null,
           captureStream:null,captureTrack:null,frameReader:null,frameReadTask:null,
           raf:0,stopping:false,stopped:false};

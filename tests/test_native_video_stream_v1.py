@@ -143,7 +143,7 @@ def test_video_stream_rejects_malformed_data_types_without_raising():
     assert result=={"accepted":False,"reason":"invalid-video-batch"}
 
 
-def test_four_canvas_channels_sustain_30fps_for_five_minutes_without_buffer_growth():
+def test_four_canvas_channels_sustain_30fps_for_thirty_minutes_without_buffer_growth():
     now=[0.0]
     store=NativeVideoStreamStore(clock=lambda:now[0])
     socket=object()
@@ -152,7 +152,7 @@ def test_four_canvas_channels_sustain_30fps_for_five_minutes_without_buffer_grow
         canvases=[{"index":i,"width":640,"height":360} for i in range(4)])
     cursors={i:-1 for i in range(4)}
     payload=b"v"*2048  # modest encoded VP8 payload; the store keeps only a bounded keyframe ring
-    for batch in range(3000):  # 10 batches/sec x 3 frames = 30fps for 5 minutes
+    for batch in range(18000):  # 10 batches/sec x 3 frames = 30fps for 30 minutes
         for index in range(4):
             frames=[]
             for offset in range(3):
@@ -167,7 +167,7 @@ def test_four_canvas_channels_sustain_30fps_for_five_minutes_without_buffer_grow
             assert len(polled["frames"])==3
             cursors[index]=polled["next_sequence"]
         now[0]+=0.1
-    assert cursors=={i:8999 for i in range(4)}
+    assert cursors=={i:53999 for i in range(4)}
     assert 0 < store.total_bytes <= 4*90*len(base64.b64encode(payload))
     assert len(store.sessions)==1
     assert store.close_socket(socket)==1
