@@ -75,6 +75,28 @@ def install_web_chat_features_v1(app: Any) -> Any:
         raise RuntimeError("Web Chat native delivery requires the production native snapshot authority")
     video_streams = NativeVideoStreamStore()
     app.state.native_video_streams = video_streams
+    async def native_video_cleanup_loop():
+        while True:
+            await asyncio.sleep(5)
+            video_streams.cleanup()
+
+    async def start_native_video_cleanup():
+        task = getattr(app.state, "native_video_cleanup_task", None)
+        if task is None or task.done():
+            app.state.native_video_cleanup_task = asyncio.create_task(native_video_cleanup_loop())
+
+    async def stop_native_video_cleanup():
+        task = getattr(app.state, "native_video_cleanup_task", None)
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            app.state.native_video_cleanup_task = None
+
+    app.add_event_handler("startup", start_native_video_cleanup)
+    app.add_event_handler("shutdown", stop_native_video_cleanup)
     pending_native_video_controls: dict[tuple[str, str, str, str], asyncio.Future] = {}
 
     def current_user(request: Request):

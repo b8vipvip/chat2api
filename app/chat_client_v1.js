@@ -5075,7 +5075,7 @@
         await fetch("/api/user/chat/requests/"+encodeURIComponent(requestId)+"/native-content/video/stop",{
           method:"POST",credentials:"same-origin",cache:"no-store",
           headers:{"Content-Type":"application/json"},
-          body:JSON.stringify({stream_id:session.streamId}),
+          body:JSON.stringify({stream_id:session.streamId}),keepalive:true,
         });
       }catch(_){}
     }
@@ -5257,6 +5257,9 @@
     if(document.hidden){
       for(const [requestId] of nativeVideoSessions)void stopNativeVideoPreview(requestId);
     }else resumeVisibleNativeVideo();
+  });
+  window.addEventListener("pagehide",()=>{
+    for(const [requestId] of nativeVideoSessions)void stopNativeVideoPreview(requestId);
   });
   window.addEventListener("scroll",()=>resumeVisibleNativeVideo(),true);
 
