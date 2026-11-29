@@ -30,7 +30,7 @@ assert.deepEqual(JSON.parse(JSON.stringify(origin)),{
 },"Worker monotonic PTS must map to the client monotonic clock with measured offsets");
 assert.equal(nativeVideoPresentationOrigin({...opened,worker_clock:{...opened.worker_clock,uncertainty_ms:101}},
   1000000,1000050,5000,5050),null,"uncertain clock estimates must use arrival-time fallback");
-assert.equal(nativeVideoPresentationOrigin(opened,1000000,1000200,5000,5050),null,
+assert.equal(nativeVideoPresentationOrigin(opened,1000000,1000200,5000,5200),null,
   "wall-clock discontinuities must reject the cross-device estimate");
 
 const session={lastKeyframeRequestAt:new Map()};
