@@ -388,7 +388,7 @@ class ClientRegistry:
                         state.dispatch_socket = websocket
                     elif dispatch_socket is not websocket:
                         raise RuntimeError("Request Worker connection changed")
-            elif request_type == "chat.native.interaction":
+            elif request_type in {"chat.native.interaction", "chat.native.video.control"}:
                 route = self.native_interaction_routes.get(request_id)
                 if route is None or float(route.get("expires_mono") or 0) <= time.monotonic():
                     self.native_interaction_routes.pop(request_id, None)

@@ -707,6 +707,35 @@ assert.ok(sources[0]<sources[1] && sources[1]<sources[2], "PCM frames in same or
 assert.ok(Math.abs(sources[0]-0.16)<1e-6, "the first timestamped PCM frame must start at the shared-clock jitter-buffer origin");
 assert.equal(currentVoiceState.liveAVClock.clientOriginMs,100);
 assert.equal(currentVoiceState.liveAVClock.lastAudioSequence,0);
+
+// Duplicate/out-of-order PCM must not alter the shared A/V clock.
+const beforeDuplicate = sources.length;
+send("voice.live.audio.push",{pcm_base64:encoded,sample_rate:16000,sequence:0,timestamp_ms:100});
+await flush();
+assert.equal(sources.length,beforeDuplicate);
+assert.equal(currentVoiceState.liveAVClock.rebaseCount||0,0);
+
+// A late audio block rebases the shared origin once; the matching video frame
+// must then wait for that same AudioContext presentation time.
+currentVoiceState.micContext.currentTime=1.0;
+send("voice.live.audio.push",{pcm_base64:encoded,sample_rate:16000,sequence:1,timestamp_ms:110});
+await flush();
+assert.equal(sources.length,beforeDuplicate+1);
+assert.equal(currentVoiceState.liveAVClock.rebaseCount,1);
+const rebasedAVState={
+  requestId:"live-v194",
+  liveAVClock:currentVoiceState.liveAVClock,
+  micContext:currentVoiceState.micContext,
+};
+const waitAfterRebase=vm.runInNewContext(
+  voiceMain.slice(avClockStart,avClockEnd)+"\nwaitForLiveAVFrameClock",
+  {state:rebasedAVState,delay:async ms=>{rebasedAVState.micContext.currentTime+=ms/1000;}},
+);
+const alignedAfterRebase=JSON.parse(JSON.stringify(await waitAfterRebase("live-v194",110)));
+assert.equal(alignedAfterRebase.mode,"shared_audio_context");
+assert.equal(alignedAfterRebase.syncSkewMs,0,
+  "video and late-arriving audio must share the rebased presentation timeline");
+
 assert.equal(currentVoiceState.recorder,null, "live mode must not start batch recorder");
 assert.deepEqual(currentVoiceState.recorderChunks,[], "live stream must not touch recorder chunks");
 const stopEventStart = posted.length;

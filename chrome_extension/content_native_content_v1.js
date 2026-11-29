@@ -359,6 +359,7 @@
       || candidate;
     if (reply.matches?.("[data-message-author-role='user']") || reply.closest?.("nav,aside")) return null;
     let nodes = 0, chars = 0, images = 0, canvasRasters = 0, canvasPixels = 0;
+    const canvasElements = [];
     // Sample only the already-proven reply subtree. Never request a context
     // from the original canvas (which could mutate WebGL/2D state).
     const captureCanvas = element => {
@@ -370,39 +371,55 @@
           !Number.isInteger(height) || width < 1 || height < 1 || width > 16384 || height > 16384) return null;
       const style = getComputedStyle(element);
       if (style.display==="none" || style.visibility==="hidden" || style.opacity==="0") return null;
+      const remaining=12*1024*1024-canvasPixels;
+      if(remaining<1)return null;
+      const maxScale=Math.min(1,4096/width,4096/height,Math.sqrt(remaining/(width*height)));
+      const surfaceWidth=Math.max(1,Math.floor(width*maxScale));
+      const surfaceHeight=Math.max(1,Math.floor(height*maxScale));
+      if(surfaceWidth*surfaceHeight>remaining)return null;
       try {
         const output = document.createElement("canvas");
-        const remaining=12*1024*1024-canvasPixels;
-        if(remaining<1) return null;
-        const maxScale=Math.min(1,4096/width,4096/height,Math.sqrt(remaining/(width*height)));
-        // Prefer HD pixels but bound total decoded area and encoded bytes.
-        // Keep the old smaller fallback resolutions for dense frames.
+        let sourcePixelsVerified=false;
+        // Never inspect or mutate the source WebGL/2D context. A successful
+        // readback from this detached 2D copy proves the source is origin-clean.
+        // If it is clean but between paints, retain a live-only surface so
+        // WebCodecs can sample the next normal browser paint.
         for(const factor of [1,0.75,0.5,0.375,0.25,0.1875]){
-        const scale=maxScale*factor;
-        output.width = Math.max(1,Math.round(width*scale));
-        output.height = Math.max(1,Math.round(height*scale));
-        if(output.width*output.height>remaining) continue;
-        const ctx = output.getContext("2d",{willReadFrequently:true});
-        if (!ctx) return null;
-        ctx.drawImage(element,0,0,output.width,output.height);
-        // A cleared WebGL drawing buffer can produce transparent/blank
-        // pixels. Never certify a uniform image as captured content.
-        const pixels = ctx.getImageData(0,0,output.width,output.height).data;
-        let visible = false, varied = false;
-        for (let i=0;i<pixels.length;i+=4) {
-          if (pixels[i+3]) visible=true;
-          if (pixels[i]!==pixels[0] || pixels[i+1]!==pixels[1] ||
-              pixels[i+2]!==pixels[2] || pixels[i+3]!==pixels[3]) varied=true;
-          if (visible && varied) break;
+          output.width = Math.max(1,Math.floor(surfaceWidth*factor));
+          output.height = Math.max(1,Math.floor(surfaceHeight*factor));
+          if(output.width*output.height>remaining)continue;
+          const ctx = output.getContext("2d",{willReadFrequently:true});
+          if (!ctx) return null;
+          ctx.drawImage(element,0,0,output.width,output.height);
+          let pixels;
+          try{pixels=ctx.getImageData(0,0,output.width,output.height).data;}
+          catch(_){return null;} // tainted/inaccessible buffers fail closed
+          sourcePixelsVerified=true;
+          let visible = false, varied = false;
+          for (let i=0;i<pixels.length;i+=4) {
+            if (pixels[i+3]) visible=true;
+            if (pixels[i]!==pixels[0] || pixels[i+1]!==pixels[1] ||
+                pixels[i+2]!==pixels[2] || pixels[i+3]!==pixels[3]) varied=true;
+            if (visible && varied) break;
+          }
+          if (!visible || !varied) break;
+          let uri="";
+          try{uri=output.toDataURL("image/png");}catch(_){return null;}
+          const png = uri.startsWith("data:image/png;base64,") ? uri.slice(22) : "";
+          if (!png || !/^[A-Za-z0-9+/]+={0,2}$/.test(png)) return null;
+          if(png.length>933336)continue;
+          const surfaceId=canvasElements.length;
+          canvasElements.push(element);
+          canvasRasters++;
+          canvasPixels+=output.width*output.height;
+          return {tag:"canvas_raster",png,width:output.width,height:output.height,surface_id:surfaceId};
         }
-        if (!visible || !varied) return null;
-        const uri = output.toDataURL("image/png");
-        const png = uri.startsWith("data:image/png;base64,") ? uri.slice(22) : "";
-        if (!png || !/^[A-Za-z0-9+/]+={0,2}$/.test(png)) return null;
-        if(png.length>933336) continue;
-        canvasRasters++;
-        canvasPixels+=output.width*output.height;
-        return {tag:"canvas_raster",png,width:output.width,height:output.height};
+        if(sourcePixelsVerified && surfaceWidth>=2 && surfaceHeight>=2){
+          const surfaceId=canvasElements.length;
+          canvasElements.push(element);
+          canvasRasters++;
+          canvasPixels+=surfaceWidth*surfaceHeight;
+          return {tag:"canvas_surface",width:surfaceWidth,height:surfaceHeight,surface_id:surfaceId};
         }
         return null;
       } catch (_) { return null; } // tainted canvas, inaccessible or lost context
@@ -972,7 +989,7 @@
     nativeControlTargetsByRequest.set(active.requestId, revisions);
     nativeControlLatestRevision.set(active.requestId, revision);
     if (scopedRoots?.length && (controlTargets.size || canvasRasters) && !active.nativeGraphicsUnsupported) {
-      nativeControlCaptureContexts.set(active.requestId,{active,revision,roots:[...scopedRoots],root,canvasRasters,imageCount:images,controlCount:controlTargets.size});
+      nativeControlCaptureContexts.set(active.requestId,{active,revision,roots:[...scopedRoots],root,canvasRasters,imageCount:images,canvasElements:[...canvasElements],controlCount:controlTargets.size});
     } else nativeControlCaptureContexts.delete(active.requestId);
     while (nativeControlTargetsByRequest.size > 24) {
       const oldest = nativeControlTargetsByRequest.keys().next().value;
@@ -1618,7 +1635,8 @@
     const replay = {...context.active,nativeRevision:revision,nativeSentRevision:revision};
     let tree,media=null;
     try {
-      media=await interactionImageEvidence(replay,context);
+      media=message.action==="refresh_media"
+        ? await interactionImageEvidence(replay,context) : [];
       const latest=globalThis.__CHAT2API_NATIVE_DOM_EVIDENCE_V1__?.replyRoots?.(context.active);
       if(media!==null && Array.isArray(latest?.roots) && latest.roots.length===context.roots.length &&
           latest.roots.every((root,index)=>root===context.roots[index] && root.isConnected) &&
@@ -1675,10 +1693,7 @@
     for(let attempt=0;attempt<3;attempt++){
       if (!sameRoots()) return {ok:false,error:"native-interaction-reply-scope-changed"};
       try {
-        // Canvas frames do not change the archived image set. Avoid fetching
-        // and hashing every original image on each animation-frame refresh.
-        media=message.action==="refresh_media"
-          ? await interactionImageEvidence(replay,context) : [];
+        media=await interactionImageEvidence(replay,context);
         if(!sameRoots() || nativeControlLatestRevision.get(requestId)!==revision ||
             nativeControlCaptureContexts.get(requestId)!==context)
           return {ok:false,error:"native-refresh-superseded"};
@@ -1695,7 +1710,10 @@
         return {ok:false,error:"native-refresh-superseded"};
     }
     const next=nativeControlCaptureContexts.get(requestId);
+    const hasLiveCanvasSurface=node=>Boolean(node && typeof node==="object" &&
+      (node.tag==="canvas_surface" || (Array.isArray(node.children) && node.children.some(hasLiveCanvasSurface))));
     if (!tree || tree.revision!==revision+1 || replay.nativeGraphicsUnsupported ||
+        (message.action==="refresh_canvas" && hasLiveCanvasSurface(tree.root)) ||
         (!next && !(message.action==="refresh_controls" && context.canvasRasters===0)) ||
         (next?.canvasRasters || 0)!==context.canvasRasters || media===null ||
         new TextEncoder().encode(JSON.stringify(tree)).length>6*1024*1024) {
@@ -1719,7 +1737,428 @@
     return response;
   }
 
+  // Continuous dynamic Canvas delivery uses WebCodecs (VP8) rather than
+  // repeated PNG screenshots. Encoders run only on the original verified
+  // reply canvases and send bounded, acknowledged batches to the Worker socket.
+  const nativeVideoStreams = new Map();
+  const nativeVideoStartingStreams = new Map();
+  const nativeVideoCancelledStarts = new Set();
+  const MAX_NATIVE_VIDEO_STREAMS = 2;
+  const MAX_NATIVE_VIDEO_CHANNELS = 4;
+  function nativeVideoRootsValid(context,requestId,revision,canvas){
+    const region=globalThis.__CHAT2API_NATIVE_DOM_EVIDENCE_V1__?.replyRoots?.(context.active);
+    return nativeControlCaptureContexts.get(requestId)===context &&
+      nativeControlLatestRevision.get(requestId)===revision && canvas?.isConnected &&
+      Array.isArray(region?.roots) && region.roots.length===context.roots.length &&
+      region.roots.every((root,index)=>root===context.roots[index] && root.isConnected) &&
+      context.roots.some(root=>root===canvas || root.contains?.(canvas));
+  }
+  function nativeVideoFrameSampleHash(state){
+    try{
+      state.probeContext.drawImage(state.output,0,0,96,54);
+      const pixels=state.probeContext.getImageData(0,0,96,54).data;
+      let hash=2166136261;
+      for(let i=0;i<pixels.length;i++)hash=Math.imul(hash^pixels[i],16777619);
+      return hash>>>0;
+    }catch(_){return null;}
+  }
+  function nativeVideoBase64(bytes){
+    let binary="";
+    for(let offset=0;offset<bytes.length;offset+=0x8000)
+      binary+=String.fromCharCode(...bytes.subarray(offset,offset+0x8000));
+    return btoa(binary);
+  }
+  function takeNativeVideoBatch(state){
+    const frames=[];
+    let encodedBytes=0;
+    while(state.pending.length && frames.length<6){
+      const next=state.pending[0];
+      if(!next || typeof next.data!=="string" || next.data.length>699052){
+        state.pending.length=0;state.waitingKeyframe=true;state.forceKeyframe=true;
+        return frames;
+      }
+      if(frames.length && encodedBytes+next.data.length>1400*1024)break;
+      frames.push(state.pending.shift());
+      encodedBytes+=next.data.length;
+    }
+    return frames;
+  }
+  async function flushNativeVideoBatch(state){
+    if(state.flushInFlight || !state.pending.length || state.stopping && state.stopped)return;
+    if(state.waitingKeyframe){
+      const key=state.pending.findIndex(frame=>frame.keyframe);
+      if(key<0){state.pending.length=0;return;}
+      state.pending.splice(0,key);
+      state.waitingKeyframe=false;
+    }
+    const frames=takeNativeVideoBatch(state);
+    if(!frames.length)return;
+    if(!frames[0].keyframe && state.lastAckSequence<0){
+      state.waitingKeyframe=true;state.forceKeyframe=true;return;
+    }
+    state.flushInFlight=true;
+    try{
+      const result=await chrome.runtime.sendMessage({type:"chat2api.native.video.batch",event:{
+        type:"chat.native.video.chunk",request_id:state.requestId,stream_id:state.streamId,
+        revision:state.revision,codec:"vp8",canvas_index:state.index,width:state.width,
+        height:state.height,batch_id:crypto.randomUUID().replace(/-/g,""),frames,
+      }});
+      if(result?.ok===true){
+        state.lastAckSequence=Number.isInteger(result.last_sequence)?result.last_sequence:frames[frames.length-1].sequence;
+        state.successBatches++;
+        const now=performance.now();
+        if(now-state.lastAdaptAt>=5000 && state.currentFps<state.fps){state.currentFps=Math.min(state.fps,state.currentFps+2);state.lastAdaptAt=now;}
+      }else{
+        const terminalErrors=new Set(["stream-owner-or-socket-mismatch","request-or-socket-not-active",
+          "invalid-video-envelope","invalid-video-batch","invalid-video-frame","invalid-video-frame-metadata",
+          "invalid-video-frame-base64","video-frame-size-limit","video-batch-size-limit","video-channel-mismatch"]);
+        if(terminalErrors.has(result?.error)){state.failed=true;void stopNativeVideoStream(state.streamId);return;}
+        state.currentFps=Math.max(5,state.currentFps-5);state.lastAdaptAt=performance.now();
+        state.waitingKeyframe=true;state.forceKeyframe=true;state.pending.length=0;
+      }
+    }catch(_){
+      state.currentFps=Math.max(5,state.currentFps-5);state.lastAdaptAt=performance.now();
+      state.waitingKeyframe=true;state.forceKeyframe=true;state.pending.length=0;
+    }finally{state.flushInFlight=false;}
+  }
+  function scheduleNativeVideoFlush(state){
+    if(state.flushTimer!==null || state.stopped || state.stopping)return;
+    state.flushTimer=setTimeout(async()=>{
+      state.flushTimer=null;
+      await flushNativeVideoBatch(state);
+      if(!state.stopped && !state.stopping)scheduleNativeVideoFlush(state);
+    },100);
+  }
+  function encodeNativeVideoSourceFrame(state,sourceFrame,now){
+    if(state.stopped || state.failed)return;
+    if(state.pendingBitrate && state.encoder.encodeQueueSize===0){
+      try{
+        state.encoderConfig={...state.encoderConfig,bitrate:state.pendingBitrate,framerate:state.currentFps};
+        state.encoder.configure(state.encoderConfig);
+        state.bitrate=state.pendingBitrate;state.pendingBitrate=0;
+        state.forceKeyframe=true;state.waitingKeyframe=true;
+      }catch(_){state.failed=true;void stopNativeVideoStream(state.streamId);return;}
+    }
+    const interval=1000/state.currentFps;
+    if(now-state.lastCapture<interval)return;
+    state.lastCapture=now;
+    if(state.encoder.encodeQueueSize>=3){
+      state.currentFps=Math.max(5,state.currentFps-5);
+      state.lastAdaptAt=now;state.forceKeyframe=true;
+      return;
+    }
+    state.outputContext.clearRect(0,0,state.width,state.height);
+    state.outputContext.drawImage(sourceFrame,0,0,state.width,state.height);
+    const sampleHash=nativeVideoFrameSampleHash(state);
+    const duplicate=sampleHash!==null && sampleHash===state.lastSampleHash;
+    if(sampleHash!==null)state.lastSampleHash=sampleHash;
+    if(duplicate)return;
+    let timestamp=Math.round((now-state.startedAt)*1000);
+    const sourceTimestamp=Number(sourceFrame?.timestamp);
+    if(Number.isSafeInteger(sourceTimestamp) && sourceTimestamp>=0){
+      if(!Number.isSafeInteger(state.captureTimestampOrigin) || sourceTimestamp<state.captureTimestampOrigin){
+        state.captureTimestampOrigin=sourceTimestamp;
+        state.captureMonotonicOrigin=now;
+      }
+      const sourceDelta=sourceTimestamp-state.captureTimestampOrigin;
+      if(sourceDelta>=0 && Number.isFinite(state.captureMonotonicOrigin))
+        timestamp=Math.round((state.captureMonotonicOrigin-state.startedAt)*1000)+sourceDelta;
+    }
+    timestamp=Math.max(state.lastTimestamp+1,timestamp);
+    const keyFrame=state.forceKeyframe || state.sequence===0 || now-state.lastKeyframeAt>=1000;
+    let frame=null;
+    try{
+      frame=new VideoFrame(state.output,{timestamp,duration:Math.round(1000000/state.currentFps)});
+      state.encoder.encode(frame,{keyFrame});
+    }catch(_){
+      state.failed=true;state.waitingKeyframe=true;state.pending.length=0;
+      void stopNativeVideoStream(state.streamId);
+      return;
+    }finally{
+      try{frame?.close();}catch(_){}
+    }
+    state.lastTimestamp=timestamp;
+    if(keyFrame){state.lastKeyframeAt=now;state.forceKeyframe=false;}
+  }
+
+  async function consumeNativeVideoTrack(state,stream){
+    while(!state.stopped && !stream.stopped){
+      let result;
+      try{result=await state.frameReader.read();}
+      catch(_){
+        if(!state.stopped && !stream.stopped){state.failed=true;void stopNativeVideoStream(stream.streamId);}
+        break;
+      }
+      if(result.done){
+        if(!state.stopped && !stream.stopped)void stopNativeVideoStream(stream.streamId);
+        break;
+      }
+      const sourceFrame=result.value;
+      try{
+        // The original ChatGPT Worker tab is normally backgrounded while the
+        // user views Web Chat. Visibility alone must not terminate its stream.
+        if(!nativeVideoRootsValid(state.context,state.requestId,state.revision,state.source)){
+          void stopNativeVideoStream(stream.streamId);
+          break;
+        }
+        encodeNativeVideoSourceFrame(state,sourceFrame,performance.now());
+      }catch(_){
+        state.forceKeyframe=true;state.waitingKeyframe=true;
+      }finally{
+        try{sourceFrame?.close?.();}catch(_){}
+      }
+    }
+  }
+
+  async function startNativeVideoStream(message,workerReceivedAtMs){
+    const requestId=String(message.request_id||""),streamId=String(message.stream_id||"");
+    const revision=Number(message.revision),fps=Number(message.fps);
+    if(!/^req_[A-Za-z0-9_-]{8,120}$/.test(requestId) || !/^[a-f0-9]{32}$/.test(streamId) ||
+        !Number.isInteger(revision) || revision<1 || !Number.isInteger(fps) || fps<5 || fps>30 || message.codec!=="vp8" ||
+        !Array.isArray(message.canvases) || !message.canvases.length || message.canvases.length>4 ||
+        typeof VideoEncoder!=="function" || typeof VideoFrame!=="function")
+      return {ok:false,error:"webcodecs-video-encoder-unavailable"};
+    const context=nativeControlCaptureContexts.get(requestId);
+    if(!context || context.revision!==revision || nativeControlLatestRevision.get(requestId)!==revision ||
+        !Array.isArray(context.canvasElements))return {ok:false,error:"native-video-capture-context-unavailable"};
+    if(nativeVideoStreams.has(streamId))await stopNativeVideoStream(streamId);
+    if(nativeVideoStartingStreams.has(streamId))
+      return {ok:false,error:"native-video-start-in-progress"};
+    const reservedChannels=[...nativeVideoStreams.values()].reduce((sum,item)=>sum+item.channels.length,0)+
+      [...nativeVideoStartingStreams.values()].reduce((sum,item)=>sum+item.channelCount,0);
+    if(nativeVideoStreams.size+nativeVideoStartingStreams.size>=MAX_NATIVE_VIDEO_STREAMS ||
+        reservedChannels+message.canvases.length>MAX_NATIVE_VIDEO_CHANNELS)
+      return {ok:false,error:"native-video-stream-capacity"};
+    nativeVideoStartingStreams.set(streamId,{
+      workerReceivedAtMs:Number.isFinite(workerReceivedAtMs)?workerReceivedAtMs:Date.now(),
+      channelCount:message.canvases.length,
+    });
+    const startedAt=performance.now();
+    const startedWallAt=Number.isFinite(performance.timeOrigin)?performance.timeOrigin+startedAt:Date.now();
+    const stream={streamId,requestId,revision,context,channels:[],stopped:false,
+      startedAt,startedWallAt,workerReceivedAtMs,heartbeatTimer:null};
+    let totalPixels=0;
+    try{
+      for(const target of message.canvases){
+        const index=target?.index,width=target?.width,height=target?.height;
+        const source=context.canvasElements[index];
+        if(!Number.isInteger(index) || index<0 || index>=context.canvasElements.length ||
+            !Number.isInteger(width) || !Number.isInteger(height) || width<2 || height<2 ||
+            width>4096 || height>2160 || width*height>12*1024*1024 ||
+            !nativeVideoRootsValid(context,requestId,revision,source))
+          throw new Error("native-video-canvas-scope-invalid");
+        totalPixels+=width*height;
+        if(totalPixels>12*1024*1024)throw new Error("native-video-pixel-budget-exceeded");
+        const config={codec:"vp8",width,height,bitrate:Math.min(8000000,Math.max(300000,width*height*1.2)),
+          framerate:fps,latencyMode:"realtime"};
+        const support=await VideoEncoder.isConfigSupported(config);
+        if(!support?.supported)throw new Error("vp8-encoder-config-unsupported");
+        const output=document.createElement("canvas");
+        output.width=width;output.height=height;
+        const state={streamId,requestId,revision,context,index,width,height,source,output,outputContext:null,
+          fps,currentFps:fps,successBatches:0,lastAdaptAt:performance.now(),
+          encoder:null,pending:[],sequence:0,lastAckSequence:-1,lastTimestamp:-1,
+          encoderConfig:support.config||config,bitrate:(support.config||config).bitrate,
+          pendingBitrate:0,oversizedFrames:0,
+          probe:null,probeContext:null,lastSampleHash:null,
+          lastCapture:0,lastKeyframeAt:-Infinity,startedAt:stream.startedAt,
+          captureTimestampOrigin:null,captureMonotonicOrigin:null,
+          forceKeyframe:true,waitingKeyframe:true,flushInFlight:false,flushTimer:null,
+          captureStream:null,captureTrack:null,frameReader:null,frameReadTask:null,
+          raf:0,stopping:false,stopped:false};
+        stream.channels.push(state);
+        state.outputContext=output.getContext("2d",{alpha:false,desynchronized:true});
+        if(!state.outputContext)throw new Error("native-video-frame-surface-unavailable");
+        const probe=document.createElement("canvas");
+        state.probe=probe;probe.width=96;probe.height=54;
+        state.probeContext=probe.getContext("2d",{alpha:false,willReadFrequently:true});
+        if(!state.probeContext)throw new Error("native-video-probe-surface-unavailable");
+        state.encoder=new VideoEncoder({
+          output(chunk){
+            if(state.stopped)return;
+            if(chunk.byteLength>512*1024){
+              state.oversizedFrames++;state.waitingKeyframe=true;state.forceKeyframe=true;
+              state.pending.length=0;
+              state.currentFps=Math.max(5,state.currentFps-5);state.lastAdaptAt=performance.now();
+              const nextBitrate=Math.max(200000,Math.floor((state.pendingBitrate||state.bitrate)*0.75));
+              if(nextBitrate>=state.bitrate){state.failed=true;void stopNativeVideoStream(streamId);return;}
+              state.pendingBitrate=nextBitrate;
+              return;
+            }
+            const bytes=new Uint8Array(chunk.byteLength);chunk.copyTo(bytes);
+            const keyframe=chunk.type==="key";
+            if(state.waitingKeyframe && !keyframe)return;
+            if(keyframe)state.waitingKeyframe=false;
+            state.pending.push({sequence:state.sequence++,timestamp_us:chunk.timestamp,
+              keyframe,data:nativeVideoBase64(bytes)});
+            if(state.pending.length>12){
+              const lastKey=state.pending.map(frame=>frame.keyframe).lastIndexOf(true);
+              if(lastKey>=0)state.pending.splice(0,lastKey);
+              else state.pending.length=0;
+              state.waitingKeyframe=true;state.forceKeyframe=true;
+            }
+            if(state.pending.length>=6)void flushNativeVideoBatch(state);
+          },
+          error(){
+            state.failed=true;state.waitingKeyframe=true;state.forceKeyframe=true;
+            state.pending.length=0;
+            void stopNativeVideoStream(streamId);
+          },
+        });
+        state.encoder.configure(state.encoderConfig);
+        if(typeof source.captureStream==="function" && typeof MediaStreamTrackProcessor==="function"){
+          let capture=null;
+          try{
+            capture=source.captureStream(fps);
+            const track=capture?.getVideoTracks?.()[0];
+            if(track){
+              const processor=new MediaStreamTrackProcessor({track});
+              state.captureStream=capture;
+              state.captureTrack=track;
+              state.frameReader=processor.readable.getReader();
+            }else{
+              for(const item of capture?.getTracks?.()||[])try{item.stop();}catch(_){}
+            }
+          }catch(error){
+            for(const item of capture?.getTracks?.()||[])try{item.stop();}catch(_){}
+            if(error?.name==="SecurityError")throw error;
+            // Browsers without the track processor use the bounded rAF fallback.
+          }
+        }
+      }
+    }catch(error){
+      nativeVideoStartingStreams.delete(streamId);
+      nativeVideoCancelledStarts.delete(streamId);
+      for(const channel of stream.channels){
+        try{await channel.frameReader?.cancel();}catch(_){}
+        for(const track of channel.captureStream?.getTracks?.()||[])try{track.stop();}catch(_){}
+        try{channel.encoder?.close();}catch(_){}
+        for(const surface of [channel.output,channel.probe]){
+          try{if(surface){surface.width=0;surface.height=0;}}catch(_){}
+        }
+        channel.pending.length=0;
+      }
+      return {ok:false,error:String(error?.message||error).slice(0,120)};
+    }
+    if(nativeVideoCancelledStarts.delete(streamId) || !nativeVideoStartingStreams.has(streamId)){
+      nativeVideoStartingStreams.delete(streamId);
+      for(const channel of stream.channels){
+        try{await channel.frameReader?.cancel();}catch(_){}
+        for(const track of channel.captureStream?.getTracks?.()||[])try{track.stop();}catch(_){}
+        try{channel.encoder?.close();}catch(_){}
+        for(const surface of [channel.output,channel.probe]){
+          try{if(surface){surface.width=0;surface.height=0;}}catch(_){}
+        }
+        channel.pending.length=0;
+      }
+      return {ok:false,error:"native-video-start-cancelled"};
+    }
+    nativeVideoStartingStreams.delete(streamId);
+    nativeVideoStreams.set(streamId,stream);
+    stream.heartbeatTimer=setInterval(()=>{
+      if(stream.stopped)return;
+      try{
+        const pending=chrome.runtime.sendMessage({type:"chat2api.native.video.heartbeat",event:{
+          type:"chat.native.video.heartbeat",request_id:requestId,stream_id:streamId,revision,
+        }});
+        pending?.catch?.(()=>{});
+      }catch(_){}
+    },5000);
+    for(const state of stream.channels){
+      const tick=now=>{
+        if(state.stopped || stream.stopped)return;
+        // Do not stop just because the Worker tab is backgrounded; Chrome may
+        // throttle fallback rAF, while the captureStream track can keep flowing.
+        if(!nativeVideoRootsValid(context,requestId,revision,state.source)){
+          void stopNativeVideoStream(streamId);return;
+        }
+        try{encodeNativeVideoSourceFrame(state,state.source,now);}
+        catch(_){state.forceKeyframe=true;state.waitingKeyframe=true;}
+        state.raf=requestAnimationFrame(tick);
+      };
+      if(state.frameReader)state.frameReadTask=consumeNativeVideoTrack(state,stream);
+      else state.raf=requestAnimationFrame(tick);
+      scheduleNativeVideoFlush(state);
+    }
+    return {ok:true,stream_id:streamId,codec:"vp8",fps,channels:stream.channels.length,
+      worker_received_at_ms:stream.workerReceivedAtMs,worker_wall_start_ms:stream.startedWallAt,
+      worker_monotonic_start_ms:stream.startedAt};
+  }
+  async function stopNativeVideoStream(streamId){
+    const stream=nativeVideoStreams.get(streamId);
+    if(!stream){
+      if(nativeVideoStartingStreams.has(streamId))nativeVideoCancelledStarts.add(streamId);
+      return {ok:true};
+    }
+    nativeVideoStreams.delete(streamId);stream.stopped=true;
+    if(stream.heartbeatTimer!==null){clearInterval(stream.heartbeatTimer);stream.heartbeatTimer=null;}
+    for(const state of stream.channels){
+      state.stopping=true;
+      if(state.raf)cancelAnimationFrame(state.raf);
+      if(state.flushTimer!==null){clearTimeout(state.flushTimer);state.flushTimer=null;}
+      try{await state.frameReader?.cancel();}catch(_){}
+      for(const track of state.captureStream?.getTracks?.()||[])try{track.stop();}catch(_){}
+      if(state.frameReadTask){
+        try{await Promise.race([state.frameReadTask,new Promise(resolve=>setTimeout(resolve,250))]);}catch(_){}
+      }
+      if(!state.failed){
+        try{await Promise.race([state.encoder.flush(),new Promise(resolve=>setTimeout(resolve,700))]);}catch(_){}
+        await flushNativeVideoBatch(state);
+      }
+      state.stopped=true;
+      try{state.encoder.close();}catch(_){}
+      state.output.width=0;state.output.height=0;
+      state.probe.width=0;state.probe.height=0;
+      state.pending.length=0;
+    }
+    return {ok:true};
+  }
+  function controlNativeVideoStream(message,workerReceivedAtMs){
+    const streamId=String(message.stream_id||"");
+    if(message.action==="keyframe"){
+      const stream=nativeVideoStreams.get(streamId);
+      const state=stream?.channels.find(channel=>channel.index===message.canvas_index);
+      if(!state)return {ok:false,error:"native-video-channel-unavailable"};
+      state.waitingKeyframe=true;state.forceKeyframe=true;state.pending.length=0;
+      return {ok:true};
+    }
+    if(message.action==="stop")return stopNativeVideoStream(streamId);
+    if(message.action==="start")return startNativeVideoStream(message,workerReceivedAtMs);
+    return {ok:false,error:"unknown-native-video-action"};
+  }
+  async function stopNativeVideoStreamsBefore(cutoffWallMs){
+    const cutoff=Number(cutoffWallMs);
+    if(!Number.isFinite(cutoff) || cutoff<0)return {ok:false,stopped:0};
+    const activeIds=[...nativeVideoStreams.values()]
+      .filter(stream=>Number(stream.workerReceivedAtMs ?? stream.startedWallAt)<=cutoff)
+      .map(stream=>stream.streamId);
+    const startingIds=[...nativeVideoStartingStreams.entries()]
+      .filter(([,row])=>Number(row.workerReceivedAtMs)<=cutoff)
+      .map(([id])=>id);
+    const ids=[...new Set([...activeIds,...startingIds])];
+    await Promise.all(ids.map(id=>stopNativeVideoStream(id)));
+    return {ok:true,stopped:ids.length};
+  }
+  if(typeof window!=="undefined")window.addEventListener("pagehide",()=>{
+    for(const streamId of new Set([...nativeVideoStreams.keys(),...nativeVideoStartingStreams.keys()]))
+      void stopNativeVideoStream(streamId);
+  });
+
   chrome.runtime.onMessage?.addListener?.((message, _sender, sendResponse) => {
+    if(message?.type==="chat2api.native.video.stop-before"){
+      Promise.resolve(stopNativeVideoStreamsBefore(message.cutoff_wall_ms)).then(sendResponse,()=>sendResponse({ok:false}));
+      return true;
+    }
+    if(message?.type==="chat2api.native.video.stop-all"){
+      Promise.all([...new Set([...nativeVideoStreams.keys(),...nativeVideoStartingStreams.keys()])]
+        .map(id=>stopNativeVideoStream(id))).then(()=>sendResponse({ok:true}));
+      return true;
+    }
+    if(message?.type==="chat2api.native.video.control"){
+      const workerReceivedAtMs=Date.now();
+      Promise.resolve(controlNativeVideoStream(message,workerReceivedAtMs)).then(sendResponse,()=>sendResponse({ok:false,error:"native-video-control-failed"}));
+      return true;
+    }
     if (message?.type !== "chat2api.native.interaction") return false;
     if (["refresh_canvas","refresh_media","refresh_controls"].includes(message.action)) {
       void refreshCanvasSnapshot(message).then(sendResponse,()=>sendResponse({ok:false,error:"canvas-refresh-failed"}));

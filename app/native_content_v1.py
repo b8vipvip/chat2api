@@ -445,9 +445,14 @@ def _validate_native_control(tag: str, control: object) -> dict:
 
 
 def _validate_canvas_raster(value: dict) -> dict:
-    if set(value) != {"tag", "png", "width", "height"}:
+    keys = set(value)
+    if keys not in ({"tag", "png", "width", "height"},
+                    {"tag", "png", "width", "height", "surface_id"}):
         raise ValueError("Invalid canvas raster envelope")
     png, width, height = value["png"], value["width"], value["height"]
+    surface_id = value.get("surface_id")
+    if "surface_id" in value and (type(surface_id) is not int or not 0 <= surface_id < 4):
+        raise ValueError("Invalid canvas surface identity")
     if (not isinstance(png, str) or len(png) > 933336
             or type(width) is not int or type(height) is not int
             or not 1 <= width <= 4096 or not 1 <= height <= 4096):
@@ -491,8 +496,11 @@ def _validate_canvas_raster(value: dict) -> dict:
                 raise ValueError("Canvas raster exceeds archive budget")
     except (OSError, SyntaxError, ValueError, OverflowError, Image.DecompressionBombError) as exc:
         raise ValueError("Invalid canvas raster") from exc
-    return {"tag": "canvas_raster", "png": base64.b64encode(encoded).decode("ascii"),
-            "width": width, "height": height}
+    result = {"tag": "canvas_raster", "png": base64.b64encode(encoded).decode("ascii"),
+              "width": width, "height": height}
+    if "surface_id" in value:
+        result["surface_id"] = surface_id
+    return result
 
 
 def validate_native_snapshot(payload: object) -> dict:
@@ -508,6 +516,7 @@ def validate_native_snapshot(payload: object) -> dict:
     tablist_groups: set[str] = set()
     tab_control_groups: set[str] = set()
     selected_tabs: dict[str, int] = {}
+    canvas_surface_ids: set[int] = set()
 
     def node(value: object, depth: int, parent_tag: str | None = None,
              parent_tab_group: str | None = None) -> dict:
@@ -516,6 +525,22 @@ def validate_native_snapshot(payload: object) -> dict:
             raise ValueError("Native tree exceeds limit")
         count += 1
         tag = value.get("tag")
+        if tag == "canvas_surface":
+            raster_count += 1
+            width, height, surface_id = value.get("width"), value.get("height"), value.get("surface_id")
+            if (raster_count > 4 or parent_tag in MATH_TAGS | SVG_TAGS | {"select", "option", "input", "button", "img"}
+                    or type(width) is not int or type(height) is not int
+                    or not 2 <= width <= 4096 or not 2 <= height <= 4096
+                    or type(surface_id) is not int or not 0 <= surface_id < 4
+                    or surface_id in canvas_surface_ids
+                    or set(value) != {"tag", "width", "height", "surface_id"}):
+                raise ValueError("Invalid live canvas surface")
+            canvas_surface_ids.add(surface_id)
+            raster_pixels += width * height
+            if raster_pixels > 12 * 1024 * 1024:
+                raise ValueError("Canvas decoded pixel budget exceeded")
+            return {"tag": "canvas_surface", "width": width, "height": height,
+                    "surface_id": surface_id}
         if tag == "canvas_raster":
             raster_count += 1
             if raster_count > 4 or parent_tag in MATH_TAGS | SVG_TAGS | {"select", "option", "input", "button", "img"}:
@@ -526,7 +551,15 @@ def validate_native_snapshot(payload: object) -> dict:
             raster_pixels+=width*height
             if raster_pixels>12*1024*1024:
                 raise ValueError("Canvas decoded pixel budget exceeded")
-            return _validate_canvas_raster(value)
+            raster = _validate_canvas_raster(value)
+            # Legacy snapshots did not carry explicit surface IDs. Assign
+            # their stable tree-order index before the renderer/video path.
+            surface_id = raster.get("surface_id", raster_count - 1)
+            if surface_id in canvas_surface_ids:
+                raise ValueError("Duplicate canvas surface identity")
+            canvas_surface_ids.add(surface_id)
+            raster["surface_id"] = surface_id
+            return raster
         if not isinstance(tag, str) or tag not in SAFE_TAGS:
             raise ValueError("Unsupported native element")
         # Rolling-upgrade compatibility: older Worker builds and durable
@@ -1342,7 +1375,7 @@ def native_public_v1_tree(root: dict) -> dict:
     Private admin layout evidence retains dimension hints for candidate
     display; old MV3C clients accept only the original five safe node keys.
     """
-    if root.get("tag") == "canvas_raster":
+    if root.get("tag") in {"canvas_raster", "canvas_surface"}:
         return {"tag": "span", "text": "[Canvas preview available in Web Chat]"}
     result = {key: value for key,value in root.items()
               if key not in ("intrinsic_width", "intrinsic_height", "source_sha256",
