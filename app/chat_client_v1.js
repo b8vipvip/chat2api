@@ -5588,6 +5588,8 @@
     for (const message of [...(conversation.messages || [])].reverse()) {
       if (message.role !== "assistant" || message.pending || !message.requestId || seen.has(message.requestId)) continue;
       seen.add(message.requestId);
+      if ((typeof nativeVideoSessions!=="undefined" && nativeVideoSessions.has(message.requestId)) ||
+          (typeof nativeVideoStartTasks!=="undefined" && nativeVideoStartTasks.has(message.requestId))) continue;
       const flags = inspect(state.nativeSnapshots.get(message.requestId));
       if (!flags?.interactive) continue;
       candidates.push(message.requestId);

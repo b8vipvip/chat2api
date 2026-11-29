@@ -433,3 +433,31 @@ assert.equal(actions.length,beforeBackoff,"do not poll during Voice");
   assert.equal(guardedActions.length,0,
     "active and starting video streams are excluded from periodic PNG recapture");
 }
+
+
+// Interactive/media refresh must also leave a live Canvas capture context alone.
+{
+  const start=source.indexOf("  async function refreshInteractiveNativeSnapshots()");
+  const end=source.indexOf("  async function hydrateNativeSnapshots(",start);
+  assert.ok(start>=0 && end>start);
+  const interactiveSource=source.slice(start,end);
+  const requestId="req_canvas_live_123456";
+  const interactiveState={user:{user_id:"owner"},storageKey:"owner-key",streaming:false,voiceActive:false,
+    nativeInteractionRefreshInFlight:false,nativeSnapshots:new Map([[requestId,{
+      revision:1,finality:"verified-final",root:{tag:"div",children:[
+        {tag:"canvas_raster"},{tag:"button",interaction_id:"native_control_1"},
+      ]},
+    }]])};
+  const conversationWithCanvas={id:"canvas-live",messages:[{role:"assistant",requestId}]};
+  const active=new Map([[requestId,{}]]);
+  const calls=[];
+  const refreshInteractive=vm.runInNewContext(interactiveSource+"\nrefreshInteractiveNativeSnapshots",{
+    state:interactiveState,document:{hidden:false},currentConversation:()=>conversationWithCanvas,
+    nativeVideoSessions:active,nativeVideoStartTasks:new Map(),
+    refreshNativeSnapshot:async id=>calls.push(["snapshot",id]),
+    submitNativeInteraction:async(id,value)=>calls.push(["interaction",id,value]),
+    Date,Set,Promise,
+  });
+  await refreshInteractive();
+  assert.equal(calls.length,0,"periodic control/media recapture is skipped for active video streams");
+}
