@@ -29,6 +29,7 @@ from .web_chat_identity_v1 import (
     resolve_dot_task_principal, resolve_web_chat_principal, web_chat_model_decision,
 )
 from .web_chat_recovery_api import _completed_delivery_text
+from .dot_calendar_v1 import initial_calendar, next_calendar
 from .dot_compute_v1 import execute_compute
 from .dot_agent_v1 import (
     MAX_TOOL_ATTEMPTS, selection_binding, verify_binding, planner_messages, parse_plan, bounded_evidence,
@@ -61,6 +62,8 @@ class DotSchedule(BaseModel):
     model_config = ConfigDict(extra="forbid")
     delay_seconds: int = Field(default=0, ge=0, le=30 * 86400)
     repeat_seconds: Literal[0, 86400, 604800] = 0
+    timezone: str = Field(default="", max_length=100)
+    local_start: str = Field(default="", max_length=16)
 
 
 class DotMemory(BaseModel):
@@ -104,6 +107,8 @@ class DotStore:
                 "use_memory": "INTEGER NOT NULL DEFAULT 0",
                 "finished_providers": "TEXT NOT NULL DEFAULT '[]'",
                 "browser_frame": "TEXT NOT NULL DEFAULT ''",
+                "calendar_zone": "TEXT NOT NULL DEFAULT ''",
+                "calendar_start": "TEXT NOT NULL DEFAULT ''",
             }.items():
                 if name not in columns:
                     db.execute(f"ALTER TABLE dot_tasks ADD COLUMN {name} {definition}")
@@ -206,21 +211,26 @@ class DotStore:
                 if db.execute("SELECT count(*) FROM dot_tasks WHERE owner=?", (owner,)).fetchone()[0] < 100:
                     interval = row["repeat_seconds"]
                     now = time.time()
-                    next_at = row["repeat_anchor"] + max(1, math.floor((now-row["repeat_anchor"])/interval)+1)*interval
+                    if row["calendar_zone"]:
+                        next_at = next_calendar(row["calendar_zone"],row["calendar_start"],interval,
+                                                max(now,row["repeat_anchor"]))
+                    else:
+                        next_at = row["repeat_anchor"] + max(1, math.floor((now-row["repeat_anchor"])/interval)+1)*interval
                     successor = str(uuid.uuid4())
                     db.execute("""INSERT INTO dot_tasks(owner,id,goal,model,instructions,status,created,updated,
-                        provider,binding,run_at,repeat_seconds,repeat_anchor,use_memory)
-                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        provider,binding,run_at,repeat_seconds,repeat_anchor,use_memory,calendar_zone,calendar_start)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                         (owner, successor, row["goal"], row["model"], row["instructions"],
                          "paused" if row["pause_requested"] else "scheduled", now, now,
-                         row["provider"], row["binding"], next_at, interval, next_at, row["use_memory"]))
+                         row["provider"], row["binding"], next_at, interval, next_at, row["use_memory"],
+                         row["calendar_zone"],row["calendar_start"]))
                     db.execute("UPDATE dot_tasks SET successor_id=? WHERE owner=? AND id=?", (successor, owner, task_id))
                 else:
                     db.execute("UPDATE dot_tasks SET error=? WHERE owner=? AND id=?",
                                ("Repeat stopped: task history limit reached", owner, task_id))
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone())
 
-    def schedule(self, owner, task_id, delay_seconds=0, repeat_seconds=0):
+    def schedule(self, owner, task_id, delay_seconds=0, repeat_seconds=0, timezone="", local_start=""):
         with self.tx() as db:
             row = db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone()
             if not row:
@@ -230,8 +240,12 @@ class DotStore:
             now = time.time()
             if repeat_seconds not in (0,86400,604800):
                 raise ValueError("invalid repeat interval")
-            db.execute("UPDATE dot_tasks SET status='scheduled',run_at=?,updated=?,repeat_seconds=?,repeat_anchor=? WHERE owner=? AND id=?",
-                       (now + delay_seconds, now, repeat_seconds, now + delay_seconds, owner, task_id))
+            if bool(timezone) != bool(local_start) or (timezone and delay_seconds):
+                raise ValueError("Calendar requires timezone and local start, not relative delay")
+            first = initial_calendar(timezone,local_start,repeat_seconds,now) if timezone else now+delay_seconds
+            db.execute("""UPDATE dot_tasks SET status='scheduled',run_at=?,updated=?,repeat_seconds=?,repeat_anchor=?,
+                calendar_zone=?,calendar_start=? WHERE owner=? AND id=?""",
+                (first,now,repeat_seconds,first,timezone,local_start,owner,task_id))
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone())
 
     def control(self, owner, task_id, action):
@@ -754,7 +768,9 @@ def install_dot_v1(app: FastAPI):
         try:
             return response(await asyncio.to_thread(store.schedule, owner, str(task_id),
                                                      body.delay_seconds if body else 0,
-                                                     body.repeat_seconds if body else 0))
+                                                     body.repeat_seconds if body else 0,
+                                                     body.timezone if body else "",
+                                                     body.local_start if body else ""))
         except (KeyError, ValueError) as error:
             raise conflict(error) from error
 

@@ -61,12 +61,21 @@
       const path = base + "/tasks/" + task.id;
       if (task.status === "queued") {
         card.append(button("后台执行", () => api(path + "/run", "POST")));
-        for (const [label, interval] of [["定时执行",0],["每日重复",86400],["每周重复",604800]]) card.append(button(label, async () => {
+        for (const [label, interval] of [["定时执行",0],["每24小时",86400],["每7天",604800]]) card.append(button(label, async () => {
           const value = prompt("多少分钟后执行？（0–43200）", "60");
           if (value === null) return;
           const minutes = Number(value);
           if (!value.trim() || !Number.isInteger(minutes) || minutes < 0 || minutes > 43200) throw new Error("请输入有效分钟数");
           await api(path + "/run", "POST", {delay_seconds: minutes * 60, repeat_seconds: interval});
+        }));
+        for (const [label,interval] of [["每日本地时间",86400],["每周本地时间",604800]]) card.append(button(label,async () => {
+          const zone = prompt("IANA 时区，例如 Asia/Shanghai",Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+          if (zone === null) return;
+          const first = new Date(Date.now()+3600000);
+          const local = new Date(first.getTime()-first.getTimezoneOffset()*60000).toISOString().slice(0,16);
+          const start = prompt("首次执行当地日期和时间（YYYY-MM-DDTHH:MM）",local);
+          if (start === null) return;
+          await api(path+"/run","POST",{repeat_seconds:interval,timezone:zone.trim(),local_start:start.trim()});
         }));
       }
       if (task.status === "scheduled") card.append(button("暂停", () => api(path + "/control/pause", "POST")));

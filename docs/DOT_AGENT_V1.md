@@ -30,3 +30,7 @@
 
 
 D-06/D-07 浏览器配置加密持久化：runner 使用 AES-256-GCM、账户 SHA-256 作为 AAD，将 Cookie/localStorage/可用的 IndexedDB storage_state 加密原子写入 0700 目录及 0600 文件；每次成功动作后检查点，runner 重启后新 Chromium 会话恢复上次成功状态。运行器专用账户执行 `bash scripts/init-dot-browser-state.sh`，并配置 DOT_BROWSER_STATE_DIR、DOT_BROWSER_STATE_KEY_FILE；启用 browser_session 时配置错误 fail closed。登录状态清除 API 仅作用于当前账户，拒绝清除运行中浏览器任务。POST 登录提交仍待后续人工一次性授权功能。
+
+
+## D-04 日历周期
+额外提供 IANA 时区和首个当地日期时间（未来30天）的每日/每周调度，保留当地时刻和星期，夏令时重复小时仅运行一次（较早瞬间），不存在的当地时刻跳过；首次若不存在则拒绝。服务端以 UTC 时间戳领取，后续根据原始当地时间重新计算，跳过离线错过的次数。原固定24小时/7天模式继续兼容。时区数据库由 tzdata 提供；用户指定时区，不依赖服务端时区。失败/取消仍终止循环。
