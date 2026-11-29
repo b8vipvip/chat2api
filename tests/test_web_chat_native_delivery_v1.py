@@ -456,9 +456,12 @@ def test_native_video_api_is_owner_bound_and_relays_verified_worker_frames(tmp_p
         async def send_json(self,payload):
             self.sent.append(dict(payload))
             if payload.get("type")=="chat.native.video.control" and payload.get("action")=="start":
+                now=time.time_ns()//1_000_000
                 await app.state.native_video_control_ack_receiver("worker-native-video",self,{
                     "type":"chat.native.video.control.ack","request_id":payload["request_id"],
-                    "stream_id":payload["stream_id"],"action":"start","ok":True})
+                    "stream_id":payload["stream_id"],"action":"start","ok":True,
+                    "worker_received_at_ms":now,"worker_sent_at_ms":now+1,
+                    "worker_wall_start_ms":now+1,"worker_monotonic_start_ms":1000.0})
 
     with TestClient(app) as client:
         registered=client.post("/api/user/register",headers={"Origin":"http://testserver"},
@@ -492,12 +495,14 @@ def test_native_video_api_is_owner_bound_and_relays_verified_worker_frames(tmp_p
         client.cookies.set(USER_SESSION_COOKIE,owner_cookie)
         headers={"Origin":"http://testserver"}
         start_url=f"/api/user/chat/requests/{request_id}/native-content/video/start"
-        assert client.post(start_url,json={"revision":2},headers=headers).status_code==409
-        started=client.post(start_url,json={"revision":1},headers=headers)
+        assert client.post(start_url,json={"revision":2,"client_sent_at_ms":100.0},headers=headers).status_code==409
+        started=client.post(start_url,json={"revision":1,"client_sent_at_ms":100.0},headers=headers)
         assert started.status_code==200,started.text
         opened=started.json()
         assert opened["codec"]=="vp8" and opened["fps"]==30
         assert opened["timebase"]=="worker-monotonic-us"
+        assert opened["server_received_at_ms"]>0 and opened["server_sent_at_ms"]>=opened["server_received_at_ms"]
+        assert "worker_clock" in opened
         assert opened["canvases"]==[{"index":0,"width":2,"height":2}]
         assert socket.sent[-1]["type"]=="chat.native.video.control"
         assert socket.sent[-1]["action"]=="start"
