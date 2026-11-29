@@ -588,11 +588,11 @@ def test_native_video_api_is_owner_bound_and_relays_verified_worker_frames(tmp_p
         def __init__(self): self.sent=[]
         async def send_json(self,payload):
             self.sent.append(dict(payload))
-            if payload.get("type")=="chat.native.video.control" and payload.get("action")=="start":
+            if payload.get("type")=="chat.native.video.control" and payload.get("action") in {"start","stop"}:
                 now=time.time_ns()//1_000_000
                 await app.state.native_video_control_ack_receiver("worker-native-video",self,{
                     "type":"chat.native.video.control.ack","request_id":payload["request_id"],
-                    "stream_id":payload["stream_id"],"action":"start","ok":True,
+                    "stream_id":payload["stream_id"],"action":payload["action"],"ok":True,
                     "worker_received_at_ms":now,"worker_sent_at_ms":now+1,
                     "worker_wall_start_ms":now+1,"worker_monotonic_start_ms":1000.0})
 
@@ -675,6 +675,7 @@ def test_native_video_api_is_owner_bound_and_relays_verified_worker_frames(tmp_p
         stopped=client.post(f"/api/user/chat/requests/{request_id}/native-content/video/stop",
             headers=headers,json={"stream_id":opened["stream_id"]})
         assert stopped.status_code==200,stopped.text
+        assert stopped.json()["worker_stopped"] is True
         assert not app.state.native_video_streams.sessions
         assert [item.get("action") for item in socket.sent if item.get("type")=="chat.native.video.control"]==[
             "start","keyframe","stop"]

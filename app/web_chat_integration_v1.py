@@ -505,15 +505,29 @@ def install_web_chat_features_v1(app: Any) -> Any:
                 or not isinstance(body["stream_id"], str) or not re.fullmatch(r"[a-f0-9]{32}", body["stream_id"])):
             raise HTTPException(status_code=422, detail="invalid video stop envelope", headers=_PRIVATE_HEADERS)
         row = app.state.telemetry.get(request_id) or {}
+        client_id = str(row.get("client_id") or "")
+        control_key = (client_id, request_id, body["stream_id"], "stop")
+        control_future = asyncio.get_running_loop().create_future()
+        pending_native_video_controls[control_key] = {
+            "future": control_future, "server_sent_at_ms": time.time_ns() // 1_000_000,
+        }
+        worker_stopped = False
         try:
-            await app.state.registry.send(str(row.get("client_id") or ""), {
+            await app.state.registry.send(client_id, {
                 "type": "chat.native.video.control", "action": "stop",
                 "request_id": request_id, "stream_id": body["stream_id"],
             })
+            stop_ack = await asyncio.wait_for(control_future, timeout=2.0)
+            worker_stopped = stop_ack.get("ok") is True
         except Exception:
-            pass
-        video_streams.close(stream_id=body["stream_id"], owner_key_id=owner, request_id=request_id)
-        return JSONResponse({"ok": True}, headers=_PRIVATE_HEADERS)
+            worker_stopped = False
+        finally:
+            pending_native_video_controls.pop(control_key, None)
+        video_streams.close(
+            stream_id=body["stream_id"], owner_key_id=owner, request_id=request_id,
+            notify_worker=not worker_stopped,
+        )
+        return JSONResponse({"ok": True, "worker_stopped": worker_stopped}, headers=_PRIVATE_HEADERS)
 
     async def receive_native_video_chunk(client_id: str, websocket: Any, message: dict[str, Any]) -> dict[str, Any]:
         request_id = str(message.get("request_id") or "") if isinstance(message, dict) else ""
@@ -546,30 +560,33 @@ def install_web_chat_features_v1(app: Any) -> Any:
     app.state.native_video_chunk_receiver = receive_native_video_chunk
 
     async def receive_native_video_control_ack(client_id: str, websocket: Any, message: dict[str, Any]) -> bool:
+        action = str(message.get("action") or "") if isinstance(message, dict) else ""
         if (not isinstance(message, dict) or message.get("type") != "chat.native.video.control.ack"
-                or message.get("action") != "start" or type(message.get("ok")) is not bool):
+                or action not in {"start", "stop"} or type(message.get("ok")) is not bool):
             return False
         request_id = str(message.get("request_id") or "")
         stream_id = str(message.get("stream_id") or "")
-        key = (client_id, request_id, stream_id, "start")
+        key = (client_id, request_id, stream_id, action)
         pending = pending_native_video_controls.get(key)
         future = pending.get("future") if pending else None
         if (not future or future.done() or app.state.registry.sockets.get(client_id) is not websocket
                 or not re.fullmatch(r"[a-f0-9]{32}", stream_id)):
             return False
-        server_received_at_ms = time.time_ns() // 1_000_000
-        worker_clock = estimate_ntp_offset(
-            pending.get("server_sent_at_ms"), message.get("worker_received_at_ms"),
-            message.get("worker_sent_at_ms"), server_received_at_ms,
-        )
-        if worker_clock and type(message.get("worker_wall_start_ms")) in (int, float):
-            worker_clock = {**worker_clock,
-                "worker_wall_start_ms": float(message["worker_wall_start_ms"]),
-                "worker_monotonic_start_ms": float(message.get("worker_monotonic_start_ms") or 0),
-                "server_received_at_ms": server_received_at_ms,
-            }
-        else:
-            worker_clock = None
+        worker_clock = None
+        if action == "start":
+            server_received_at_ms = time.time_ns() // 1_000_000
+            worker_clock = estimate_ntp_offset(
+                pending.get("server_sent_at_ms"), message.get("worker_received_at_ms"),
+                message.get("worker_sent_at_ms"), server_received_at_ms,
+            )
+            if worker_clock and type(message.get("worker_wall_start_ms")) in (int, float):
+                worker_clock = {**worker_clock,
+                    "worker_wall_start_ms": float(message["worker_wall_start_ms"]),
+                    "worker_monotonic_start_ms": float(message.get("worker_monotonic_start_ms") or 0),
+                    "server_received_at_ms": server_received_at_ms,
+                }
+            else:
+                worker_clock = None
         future.set_result({"ok": message["ok"], "error": str(message.get("error") or "")[:120],
                            "worker_clock": worker_clock})
         return True
