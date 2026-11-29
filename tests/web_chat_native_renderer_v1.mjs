@@ -109,6 +109,14 @@ function findTag(node,tag) {
   }
   return null;
 }
+function findClass(node,className) {
+  if (node && String(node.className||"").split(/\s+/).includes(className)) return node;
+  for (const child of node?.childNodes || []) {
+    const found=findClass(child,className);
+    if(found)return found;
+  }
+  return null;
+}
 
 // Dynamic Canvas snapshots render a stable PNG fallback with a dedicated
 // overlaid video canvas; the video layer must not affect static layout.
@@ -116,7 +124,7 @@ const liveCanvasHost=new FakeElement("host");
 const liveCanvasSnapshot={version:1,revision:19,finality:"verified-final",assets:[],files:[],
   root:{tag:"canvas_raster",png:"iVBORw0KGgo"+"A".repeat(128),width:1920,height:1080}};
 assert.equal(renderer.renderNativeSnapshot(liveCanvasHost,liveCanvasSnapshot),true);
-const liveCanvasWrapper=findTag(liveCanvasHost,"div");
+const liveCanvasWrapper=findClass(liveCanvasHost,"native-canvas-frame");
 const staticCanvasImage=findTag(liveCanvasHost,"img");
 const liveVideoCanvas=findTag(liveCanvasHost,"canvas");
 assert.equal(liveCanvasWrapper.className,"native-canvas-frame");
