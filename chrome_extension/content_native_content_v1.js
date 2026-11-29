@@ -1773,7 +1773,7 @@
     let encodedBytes=0;
     while(state.pending.length && frames.length<6){
       const next=state.pending[0];
-      if(!next || typeof next.data!=="string" || next.data.length>700000){
+      if(!next || typeof next.data!=="string" || next.data.length>699052){
         state.pending.length=0;state.waitingKeyframe=true;state.forceKeyframe=true;
         return frames;
       }
