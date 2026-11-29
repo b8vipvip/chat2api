@@ -27,6 +27,8 @@ _MAX_GLOBAL_BYTES = 64 * 1024 * 1024
 _MAX_CHANNEL_FRAMES = 90
 
 def scale_native_video_channels(sources: list[tuple[int, int, int]]) -> list[dict[str, int]]:
+    # Negotiated dimensions are repeated by the stream store and Worker so no
+    # layer can accidentally allocate beyond the shared aggregate pixel budget.
     """Scale live Canvas surfaces to 4K each and a bounded aggregate 12MP budget."""
     prepared: list[tuple[int, int, int]] = []
     for index, width, height in sources:
