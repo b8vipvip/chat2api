@@ -728,7 +728,7 @@ const rebasedAVState={
   micContext:currentVoiceState.micContext,
 };
 const waitAfterRebase=vm.runInNewContext(
-  voiceMain.slice(avClockStart,avClockEnd)+"\\nwaitForLiveAVFrameClock",
+  voiceMain.slice(avClockStart,avClockEnd)+"\nwaitForLiveAVFrameClock",
   {state:rebasedAVState,delay:async ms=>{rebasedAVState.micContext.currentTime+=ms/1000;}},
 );
 const alignedAfterRebase=JSON.parse(JSON.stringify(await waitAfterRebase("live-v194",110)));

@@ -11,7 +11,7 @@ const keyframeEnd=source.indexOf("  async function requestNativeVideoKeyframe(",
 assert.ok(keyframeStart>=0 && keyframeEnd>keyframeStart,"per-channel keyframe limiter must exist");
 const helpers=source.slice(start,end)+source.slice(keyframeStart,keyframeEnd);
 const {nativeVideoPresentationOrigin,nativeVideoKeyframeRequestAllowed}=vm.runInNewContext(
-  helpers+"\\n({nativeVideoPresentationOrigin,nativeVideoKeyframeRequestAllowed})",
+  helpers+"\n({nativeVideoPresentationOrigin,nativeVideoKeyframeRequestAllowed})",
   {Number,Math,Date,Map},
 );
 
