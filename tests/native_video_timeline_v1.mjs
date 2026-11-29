@@ -56,4 +56,13 @@ assert.equal(nativeVideoKeyframeRequestAllowed(session,0,1200),false,
 assert.equal(nativeVideoKeyframeRequestAllowed(session,1,1200),true,
   "a stalled channel must not block keyframe recovery on another channel");
 assert.equal(nativeVideoKeyframeRequestAllowed(session,0,1500),true);
-console.log("Native video cross-device clock mapping and per-channel keyframe fairness passed");
+assert.ok(source.includes("function recoverNativeVideoPreview(session)"),
+  "polling must recover a lost Worker stream instead of permanently stopping the preview");
+assert.ok(source.includes("response.status===404 || response.status===410"),
+  "expired server streams must enter the reconnect path");
+assert.ok(source.includes("nativeVideoRecoveryScopeActive(session)"),
+  "reconnect must remain scoped to the same user, conversation, revision and visible host");
+assert.ok(source.includes("const delays=[250,500,1000,2000,4000,8000,15000,30000,30000]"),
+  "reconnect attempts must use bounded backoff");
+
+console.log("Native video 4K limits, cross-device clock mapping, reconnect and keyframe fairness passed");
