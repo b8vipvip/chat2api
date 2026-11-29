@@ -655,21 +655,57 @@
     visit(root);
     return layouts;
   }
+  // Computed grid tracks are Worker-viewport pixels, not responsive CSS.
+  // Preserve the column count and relative proportions at client width.
+  function responsiveGridColumns(value) {
+    const tracks=value.match(/minmax\([^)]*\)|[^\s]+/g) || [];
+    return tracks.map(track => {
+      const fixed=track.match(/^(\d+(?:\.\d+)?)(px|%)$/);
+      return fixed ? "minmax(0,"+Math.max(0.01,Number(fixed[1]))+"fr)" : "minmax(0,1fr)";
+    }).join(" ");
+  }
+  function responsivePadding(value) {
+    const parts=value.split(/\s+/);
+    const [top,right=top,bottom=top,left=right]=parts;
+    // Full-bleed Worker wrappers may have hundreds of pixels of inset.
+    // Limit horizontal insets without changing ordinary card padding.
+    return [top,"min("+right+", 5%)",bottom,"min("+left+", 5%)"]
+      .map(item=>item.replace(/min\(0, 5%\)/g,"0")).join(" ");
+  }
   function applyCapturedStyle(element,value,depth,context) {
     const tag=value.tag;
     const graphic=SVG_TAGS.has(tag);
     const layout=context.layouts.get(value);
     const shell=layout?.tableShell;
+    // The reply root is a transport envelope, not an authored card. Never
+    // replay its Worker dimensions, flex/grid alignment, borders or padding.
+    const envelope=depth===0 && tag==="div" && !value.control && !value.interaction_id;
+    const layoutContainer=tag==="div" && !shell && !envelope;
     const flow=TEXT_FLOW_TAGS.has(tag) || (tag==="div" && (depth===0 || layout?.prose));
-    const inlineText=["span","strong","em","a"].includes(tag) && layout?.prose &&
-      (!value.style?.display || value.style.display==="inline");
-    if (shell) element.className="native-table-shell";
-    else if (tag==="div" && layout?.prose) element.className="native-prose-flow";
+    // Inline-block citation/text fragments also inherit measured Worker
+    // widths. Treat plain text spans as flow, regardless of their display.
+    const inlineText=["span","strong","em","a"].includes(tag) && layout?.prose;
+    if (envelope) element.className="native-reply-flow";
+    else if (shell) element.className="native-table-shell";
+    else if (layoutContainer) element.className=layout?.prose ? "native-prose-flow native-layout-container" : "native-layout-container";
     for (const [key,item] of Object.entries(value.style || {})) {
       if (!validStyle(key,item,tag)) continue;
       if (!graphic && COLOR_STYLES.has(key)) continue;
+      if (envelope) continue;
       if (shell && SHELL_GEOMETRY.has(key)) continue;
+      // Card contents must grow with wrapping and fonts. Retain the card's
+      // real border and layout, never its frozen Worker viewport height.
+      if (layoutContainer && ["height","minHeight","maxHeight","minWidth","maxWidth","marginLeft","marginRight","boxSizing"].includes(key)) continue;
+      if (layoutContainer && key==="gridTemplateColumns") {
+        element.style[key]=responsiveGridColumns(item);
+        continue;
+      }
+      if (layoutContainer && key==="padding" && !layout?.prose) {
+        element.style[key]=responsivePadding(item);
+        continue;
+      }
       if ((flow || inlineText) && FLOW_DIMENSIONS.has(key)) continue;
+      if ((flow || inlineText) && tag!=="pre" && key==="whiteSpace" && item==="nowrap") continue;
       // Normal text should reflow at the client's type scale. Preserve
       // emphasis and component-specific typography, not Worker zoom pixels.
       if (layout?.prose && ["fontSize","lineHeight"].includes(key)) continue;

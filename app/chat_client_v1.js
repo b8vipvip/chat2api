@@ -917,6 +917,12 @@
     }).filter(Boolean);
   }
 
+  function hasPersistableMessageContent(role, content, pending, requestId, toolEvents, references) {
+    if (content && (role !== "assistant" || String(content).trim())) return true;
+    return role === "assistant" && (pending || toolEvents.length > 0 || references.length > 0
+      || /^req_[A-Za-z0-9_-]{8,120}$/.test(requestId));
+  }
+
   function normalizeConversationRow(row, maxMessages = MAX_MESSAGES) {
     if (!row || typeof row !== "object" || typeof row.id !== "string") return null;
     const messages = Array.isArray(row.messages) ? row.messages.slice(-maxMessages).map((message) => {
@@ -928,18 +934,14 @@
         ...(Array.isArray(message.references) ? message.references : []),
         ...toolEvents.flatMap(item => Array.isArray(item.references) ? item.references : []),
       ]) : [];
-      const emptyPendingAssistant = message.role === "assistant" && pending && content === "";
-      const nativeOnlyAssistant=message.role==="assistant" && !pending &&
-        message.recoveryStatus==="completed" && typeof message.requestId==="string" &&
-        /^req_[A-Za-z0-9_-]{8,120}$/.test(message.requestId);
-      if ((!content && !emptyPendingAssistant && !nativeOnlyAssistant && !toolEvents.length)
-          || (message.role === "assistant" && !String(content).trim() && !pending && !nativeOnlyAssistant && !toolEvents.length)) return null;
+      const requestId = typeof message.requestId === "string" ? message.requestId.slice(0,140) : "";
+      if (!hasPersistableMessageContent(message.role, content, pending, requestId, toolEvents, references)) return null;
       const normalized = {
         id: String(message.id || id()),
         role: message.role,
         content,
         createdAt: String(message.createdAt || ""),
-        requestId: typeof message.requestId === "string" ? message.requestId.slice(0, 140) : "",
+        requestId,
         pending,
         recoveryStatus: typeof message.recoveryStatus === "string" ? message.recoveryStatus.slice(0, 40) : "",
         lastEventId: Number.isSafeInteger(message.lastEventId) && message.lastEventId >= 0
@@ -1003,16 +1005,21 @@
       createdAt: String(conversation.createdAt || new Date().toISOString()),
       updatedAt: String(conversation.updatedAt || new Date().toISOString()),
       messages: (conversation.messages || []).slice(-MAX_MESSAGES).map((message) => {
+        if (!message || (message.role !== "user" && message.role !== "assistant")) return null;
         const toolEvents = normalizeToolEvents(message.toolEvents,message.role);
         const references = message.role === "assistant"
           ? normalizeToolReferences(message.references) : [];
+        const content = normalizeMessageContent(message.content, message.role);
+        const requestId = typeof message.requestId === "string" ? message.requestId : "";
+        const pending = message.pending === true;
+        if (!hasPersistableMessageContent(message.role, content, pending, requestId, toolEvents, references)) return null;
         return {
           id: String(message.id || id()),
           role: message.role,
-          content: normalizeMessageContent(message.content, message.role),
+          content,
           createdAt: String(message.createdAt || ""),
-          requestId: typeof message.requestId === "string" ? message.requestId : "",
-          pending: message.pending === true,
+          requestId,
+          pending,
           recoveryStatus: typeof message.recoveryStatus === "string" ? message.recoveryStatus : "",
           lastEventId: Number.isSafeInteger(message.lastEventId) && message.lastEventId >= 0
             ? Math.min(message.lastEventId, Number.MAX_SAFE_INTEGER) : 0,
@@ -1021,7 +1028,7 @@
           ...(message.role==="assistant" && message.requestId && normalizeMediaPlayback(message.mediaPlayback).length
             ? {mediaPlayback:normalizeMediaPlayback(message.mediaPlayback)} : {}),
         };
-      }),
+      }).filter(Boolean),
     };
   }
 

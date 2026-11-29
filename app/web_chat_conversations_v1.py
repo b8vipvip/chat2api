@@ -317,14 +317,14 @@ def normalize_conversation(
                 if not owner_key_id or not accounts.owns_key(user_id, owner_key_id):
                     raise LookupError("message request does not belong to this user")
         recovery_status = _bounded_string(message.get("recoveryStatus", ""), "message recovery status", 40)
-        # A completed reply may consist entirely of archived native media or
-        # controls. Retain its request identity, but never permit a blank
-        # completed turn to fabricate an unowned/nonexistent request.
-        native_only = (
-            role == "assistant" and not pending and recovery_status == "completed"
-            and bool(request_id) and bool(telemetry_row)
-        )
-        if not content and not (role == "assistant" and pending) and not native_only and not tool_events:
+        # A terminal reply may consist entirely of archived native media,
+        # citations or a cancellation/error status. Keep request-bound turns
+        # only if server telemetry already passed the ownership check above.
+        native_only = role == "assistant" and bool(request_id) and bool(telemetry_row)
+        has_body = bool(content) and (role != "assistant" or bool(content.strip()))
+        if not has_body and not (
+            role == "assistant" and (pending or native_only or tool_events or message_references)
+        ):
             raise ValueError("conversation message content is empty")
         last_event_id = message.get("lastEventId", 0)
         if type(last_event_id) is not int or last_event_id < 0 or last_event_id > 9_007_199_254_740_991:

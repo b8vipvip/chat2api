@@ -1091,3 +1091,30 @@ def test_native_media_playback_is_owner_scoped_and_normalized():
     assert row["messages"][1]["mediaPlayback"]==[{"fileId":"file_1234","positionMs":1000,"updatedAt":300}]
     row=normalize_conversation(conversation["id"],conversation,accounts=accounts,telemetry={},user_id="owner")
     assert "mediaPlayback" not in row["messages"][1]
+
+
+def test_owned_empty_terminal_status_and_reference_only_reply_do_not_block_sync():
+    from types import SimpleNamespace
+    from app.web_chat_conversations_v1 import normalize_conversation
+    import pytest
+
+    conversation = _conversation("c2a_terminal_status_001")
+    rid = "req_cancelled_123456"
+    message = conversation["messages"][1]
+    message.update(content="", requestId=rid, recoveryStatus="cancelled")
+    accounts = SimpleNamespace(owns_key=lambda user,key: user=="owner" and key=="native-key")
+    telemetry = {rid: {"api_key_id":"native-key"}}
+    def normalize(user="owner", records=telemetry):
+        return normalize_conversation(conversation["id"],conversation,accounts=accounts,
+                                      telemetry=records,user_id=user)
+    assert normalize()["messages"][1]["requestId"] == rid
+    with pytest.raises(LookupError):
+        normalize("other")
+    with pytest.raises(ValueError,match="content is empty"):
+        normalize(records={})
+    message.update(requestId="",recoveryStatus="completed",references=[
+        {"url":"https://docs.python.org/3/","title":"Python"}])
+    assert normalize()["messages"][1]["references"][0]["url"] == "https://docs.python.org/3/"
+    message.update(references=[],content="   ")
+    with pytest.raises(ValueError,match="content is empty"):
+        normalize()
