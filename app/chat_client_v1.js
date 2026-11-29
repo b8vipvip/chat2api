@@ -5141,7 +5141,6 @@
         if(result.reset_required){
           try{channel.decoder.reset();channel.decoder.configure(channel.config);}catch(_){}
           channel.cursor=-1;channel.lastPresented=-1;channel.presentationEpoch++;
-          session.presentationOrigin=session.presentationOriginSeed?{...session.presentationOriginSeed}:null;
         }
         if(result.need_keyframe && !result.frames.length)void requestNativeVideoKeyframe(session,index);
         for(const item of result.frames){
@@ -5202,7 +5201,8 @@
       opened,clientSentAtMs,clientReceivedAtMs,clientSentPerfAtMs,clientReceivedPerfAtMs);
     const session={requestId,streamId:opened.stream_id,revision:snapshot.revision,owner,scope,
       conversationId,controller,channels:new Map(),stopped:false,lastKeyframeRequestAt:0,
-      presentationOriginSeed,presentationOrigin:presentationOriginSeed?{...presentationOriginSeed}:null};
+      presentationOriginSeed,presentationOrigin:presentationOriginSeed?{...presentationOriginSeed}:null,
+      presentationEpoch:0};
     nativeVideoSessions.set(requestId,session);
     try{
       for(const target of opened.canvases){
@@ -5217,17 +5217,20 @@
         channel.decoder=new VideoDecoder({
           output(frame){
             const timestamp=Number(frame.timestamp),epoch=channel.presentationEpoch;
+            let timelineEpoch=session.presentationEpoch;
             const now=performance.now();
             if(!Number.isFinite(timestamp)){frame.close();return;}
             if(channel.lastPresented>=timestamp){frame.close();return;}
             if(!session.presentationOrigin)session.presentationOrigin={timestamp,wall:now+35};
             let target=session.presentationOrigin.wall+(timestamp-session.presentationOrigin.timestamp)/1000;
             if(target-now>250 || target-now < -100){
-              session.presentationOrigin={timestamp,wall:now+35};target=now+35;
+              session.presentationOrigin={timestamp,wall:now+35};
+              session.presentationEpoch++;timelineEpoch=session.presentationEpoch;target=now+35;
             }
             const draw=()=>{
               try{
-                if(session.stopped || epoch!==channel.presentationEpoch || timestamp<=channel.lastPresented)return;
+                if(session.stopped || epoch!==channel.presentationEpoch ||
+                    timelineEpoch!==session.presentationEpoch || timestamp<=channel.lastPresented)return;
                 const canvas=nativeVideoCanvas(requestId,index);
                 if(!canvas?.isConnected)return;
                 if(canvas.width!==width)canvas.width=width;

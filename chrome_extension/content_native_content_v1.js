@@ -1708,8 +1708,10 @@
     if(!context || context.revision!==revision || nativeControlLatestRevision.get(requestId)!==revision ||
         !Array.isArray(context.canvasElements))return {ok:false,error:"native-video-capture-context-unavailable"};
     if(nativeVideoStreams.has(streamId))await stopNativeVideoStream(streamId);
+    const startedAt=performance.now();
+    const startedWallAt=Number.isFinite(performance.timeOrigin)?performance.timeOrigin+startedAt:Date.now();
     const stream={streamId,requestId,revision,context,channels:[],stopped:false,
-      startedAt:performance.now(),startedWallAt:Date.now(),workerReceivedAtMs};
+      startedAt,startedWallAt,workerReceivedAtMs};
     try{
       for(const target of message.canvases){
         const index=target?.index,width=target?.width,height=target?.height;
