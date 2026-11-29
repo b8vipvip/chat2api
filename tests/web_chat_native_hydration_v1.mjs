@@ -495,7 +495,7 @@ assert.equal(actions.length,beforeBackoff,"do not poll during Voice");
   const syncEnd=source.indexOf("  const nativeVideoSessions",syncStart);
   assert.ok(syncStart>=0 && syncEnd>syncStart);
   const estimate=vm.runInNewContext(
-    source.slice(syncStart,syncEnd)+"\\nnativeVideoPresentationOrigin",
+    source.slice(syncStart,syncEnd)+"\nnativeVideoPresentationOrigin",
     {Number,Math},
   );
   const opened={
