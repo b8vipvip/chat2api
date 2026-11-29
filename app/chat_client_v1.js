@@ -5180,37 +5180,34 @@
     const owner=state.storageKey, userId=String(state.user?.user_id || ""), requestId=message.requestId;
     return {
       playback:normalizeMediaPlayback(message.mediaPlayback),
-      onPlayback(fileId,positionMs,force){
-        if(!owner || state.storageKey!==owner || !requestId) return;
+      onPlayback(fileId,positionMs,force,checkpointAt){
+        if(!owner || state.storageKey!==owner || String(state.user?.user_id || "")!==userId || !requestId) return;
         const current=state.conversations.find(row=>row.id===conversation.id);
         const live=current?.messages.find(row=>row.id===message.id && row.requestId===requestId);
         if(!live) return;
-        const updatedAt=Date.now();
-        const next=normalizeMediaPlayback([{fileId,positionMs,updatedAt},
-          ...normalizeMediaPlayback(live.mediaPlayback).filter(row=>row.fileId!==fileId)]);
-        if(!next.length || JSON.stringify(next)===JSON.stringify(live.mediaPlayback || [])) return;
-        live.mediaPlayback=next;
-        persistHistorySnapshot();
+        const updatedAt=Number.isSafeInteger(checkpointAt)?checkpointAt:Date.now();
+        const checkpoint=normalizeMediaPlayback([{fileId,positionMs,updatedAt}])[0];
+        if(!checkpoint)return;
+        const next=normalizeMediaPlayback([checkpoint,...normalizeMediaPlayback(live.mediaPlayback)]);
+        const selected=next.find(row=>row.fileId===fileId);
+        if(!selected || selected.updatedAt!==updatedAt || selected.positionMs!==positionMs)return;
+        const changed=JSON.stringify(next)!==JSON.stringify(live.mediaPlayback || []);
+        if(changed){
+          live.mediaPlayback=next;
+          persistHistorySnapshot();
+        }
         if(force===true && userId){
-          // Keepalive is deliberately a tiny, request-owned metadata write.
-          // The full conversation PUT remains the normal sync/reconciliation path.
+          // A metadata ACK does not prove that this tab has seen the complete
+          // conversation at that revision. Never advance the full-row CAS here.
+          // A later PUT must reconcile against the actual server row.
           void fetch("/api/user/chat/conversations/"+encodeURIComponent(current.id)+"/media-playback",{
             method:"POST",credentials:"same-origin",keepalive:true,
             headers:{"Content-Type":"application/json","Accept":"application/json","X-Chat2API-User-ID":userId},
             body:JSON.stringify({message_id:message.id,request_id:requestId,file_id:fileId,
               position_ms:positionMs,updated_at:updatedAt}),
-          }).then(async response=>{
-            if(!response.ok)return;
-            let result={};
-            try{result=await response.json();}catch{}
-            const latest=state.conversations.find(row=>row.id===conversation.id);
-            if(state.storageKey===owner && String(state.user?.user_id || "")===userId &&
-                latest && Number.isSafeInteger(result.revision)){
-              latest.serverRevision=Math.max(Number(latest.serverRevision || 0),result.revision);
-            }
           }).catch(()=>{});
         }
-        if(state.remoteSyncReady) scheduleConversationSync(current.id);
+        if(state.remoteSyncReady && (changed || force===true)) scheduleConversationSync(current.id);
       },
     };
   }
