@@ -440,3 +440,6 @@ body.sidebar-collapsed .sidebar{display:none}
 }
 
 .native-live-canvas-frame{display:block;max-width:100%;height:auto;object-fit:contain}
+
+.message-virtual-spacer{display:block;width:100%;min-height:1px;overflow:hidden;contain:strict;pointer-events:none}
+.chat-screen.virtualized-messages{scroll-behavior:auto}

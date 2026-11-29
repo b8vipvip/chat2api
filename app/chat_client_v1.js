@@ -30,7 +30,14 @@
     activeRequestRecord: null,
     recoveryInFlight: new Set(),
     nativeSnapshots: new Map(),
+    nativeSnapshotFetches: new Set(),
+    nativeSnapshotRetryAt: new Map(),
     nativeStreams: new Map(),
+    messageHeightCache: new Map(),
+    messageResizeObserver: null,
+    messageVirtualScrollPending: false,
+    messageScrollHandlerInstalled: false,
+    pinnedMessageKeys: new Set(),
     nativeFrameUrls: new Map(),
     nativeFrameSequences: new Map(),
     nativeFramePendingSequences: new Map(),
@@ -69,6 +76,12 @@
   const MAX_CONVERSATIONS = 15;
   const MAX_MESSAGES = 100;
   const MAX_LOCAL_MESSAGES = 30;
+  const MESSAGE_VIRTUALIZE_THRESHOLD = 48;
+  const MESSAGE_VIRTUAL_OVERSCAN = 900;
+  const MESSAGE_VIRTUAL_KEEP_RECENT = 8;
+  const MAX_MESSAGE_HEIGHT_CACHE = 512;
+  const MAX_CURRENT_NATIVE_SNAPSHOTS = 32;
+  const MAX_CURRENT_NATIVE_SNAPSHOT_BYTES = 16 * 1024 * 1024;
   const MAX_USER_MESSAGE_CHARS = 8000;
   const MAX_ASSISTANT_MESSAGE_CHARS = 32000;
   const MAX_LOCAL_MESSAGE_CHARS = 8000;
@@ -2031,6 +2044,142 @@
     }
   }
 
+  function calculateMessageVirtualization(heights,virtualizable,scrollTop,viewportHeight,overscan,stickToBottom,pinnedIndices=[]) {
+    const count=heights.length;
+    const prefix=new Array(count+1).fill(0);
+    for(let index=0;index<count;index++)
+      prefix[index+1]=prefix[index]+Math.max(1,Number(heights[index])||1);
+    const totalHeight=prefix[count];
+    if(count<=MESSAGE_VIRTUALIZE_THRESHOLD)
+      return {indices:Array.from({length:count},(_,index)=>index),prefix,totalHeight,virtualized:false};
+    const viewport=Math.max(1,Number(viewportHeight)||600);
+    const extra=Math.max(0,Number(overscan)||0);
+    let start=0,end=count;
+    if(stickToBottom){
+      start=count;
+      let covered=0;
+      while(start>0 && (covered<viewport+extra*2 || count-start<MESSAGE_VIRTUAL_KEEP_RECENT)){
+        start--;
+        covered+=Math.max(1,Number(heights[start])||1);
+      }
+    }else{
+      const top=Math.max(0,(Number(scrollTop)||0)-extra);
+      const bottom=Math.max(top+viewport,(Number(scrollTop)||0)+viewport+extra);
+      start=0;
+      while(start<count && prefix[start+1]<top)start++;
+      end=start;
+      while(end<count && prefix[end]<bottom)end++;
+      if(end===start && start<count)end++;
+    }
+    const selected=new Set();
+    for(let index=start;index<end;index++)selected.add(index);
+    for(let index=0;index<count;index++)if(virtualizable[index]===false)selected.add(index);
+    for(const index of pinnedIndices||[])
+      if(Number.isInteger(index) && index>=0 && index<count)selected.add(index);
+    for(let index=Math.max(0,count-MESSAGE_VIRTUAL_KEEP_RECENT);index<count;index++)selected.add(index);
+    const indices=[...selected].sort((a,b)=>a-b);
+    return {indices,prefix,totalHeight,virtualized:indices.length<count};
+  }
+
+  function messageCacheKey(conversation,message,index){
+    return String(conversation?.id||"conversation")+":"+String(message?.id||index);
+  }
+
+  function estimateNativeTreeHeight(root){
+    const stack=[root];
+    let height=0,nodes=0;
+    while(stack.length && nodes<600){
+      const node=stack.pop();
+      if(!node || typeof node!=="object")continue;
+      nodes++;
+      switch(node.tag){
+        case "p": height+=44;break;
+        case "h1":case "h2":case "h3":case "h4": height+=48;break;
+        case "pre":case "code":case "code_block": height+=160;break;
+        case "table": height+=190;break;
+        case "img":case "canvas_raster":case "video":case "audio": height+=230;break;
+        case "svg": height+=180;break;
+        case "ul":case "ol": height+=88;break;
+        case "blockquote": height+=72;break;
+        case "input":case "select":case "button":case "details": height+=58;break;
+        case "math":case "math_block": height+=96;break;
+      }
+      if(Array.isArray(node.children))for(const child of node.children)stack.push(child);
+    }
+    return Math.min(3200,Math.max(0,height));
+  }
+
+  function estimateMessageHeight(message,snapshot){
+    const text=message?.role==="user"?messageText(message):String(message?.content||"");
+    let height=message?.role==="user"?86:116;
+    height+=Math.min(2200,Math.ceil(text.length/90)*21);
+    height+=Math.min(520,(Array.isArray(message?.references)?message.references.length:0)*46);
+    height+=Math.min(520,(Array.isArray(message?.toolEvents)?message.toolEvents.length:0)*54);
+    height+=Math.min(720,messageImageIds(message).length*180);
+    height+=Math.min(420,messageFileAttachments(message).length*72);
+    if(snapshot?.root)height=Math.max(height,estimateNativeTreeHeight(snapshot.root)+80);
+    return Math.max(96,Math.min(3400,height+28));
+  }
+
+  function ensureMessageResizeObserver(){
+    if(state.messageResizeObserver || typeof ResizeObserver!=="function")return;
+    state.messageResizeObserver=new ResizeObserver(entries=>{
+      const screen=$("chatScreen");
+      if(!screen)return;
+      const viewportTop=screen.getBoundingClientRect().top;
+      let scrollAdjustment=0;
+      for(const entry of entries){
+        const key=entry.target?.dataset?.messageCacheKey;
+        if(!key)continue;
+        const rect=entry.target.getBoundingClientRect();
+        const margin=Number.parseFloat(getComputedStyle(entry.target).marginBottom||"0")||0;
+        const measured=rect.height+margin;
+        if(!Number.isFinite(measured) || measured<24)continue;
+        const previous=state.messageHeightCache.get(key);
+        if(previous && Math.abs(previous-measured)>0.5 && rect.bottom<viewportTop)
+          scrollAdjustment+=measured-previous;
+        state.messageHeightCache.set(key,measured);
+      }
+      while(state.messageHeightCache.size>MAX_MESSAGE_HEIGHT_CACHE)
+        state.messageHeightCache.delete(state.messageHeightCache.keys().next().value);
+      if(scrollAdjustment)screen.scrollTop=Math.max(0,screen.scrollTop+scrollAdjustment);
+    });
+  }
+
+  function installMessageVirtualScrollHandler(screen){
+    if(state.messageScrollHandlerInstalled || !screen?.addEventListener)return;
+    screen.addEventListener("scroll",()=>{
+      if(state.messageVirtualScrollPending ||
+          (currentConversation()?.messages?.length||0)<=MESSAGE_VIRTUALIZE_THRESHOLD)return;
+      state.messageVirtualScrollPending=true;
+      const schedule=window.requestAnimationFrame||((callback)=>window.setTimeout(callback,16));
+      schedule(()=>{
+        state.messageVirtualScrollPending=false;
+        if(currentConversation()?.messages?.length>MESSAGE_VIRTUALIZE_THRESHOLD)renderMessages();
+      });
+    },{passive:true});
+    state.messageScrollHandlerInstalled=true;
+  }
+
+  function pinMessageWhileLocallyExpanded(article,key){
+    const update=()=>{
+      const playing=[...article.querySelectorAll("audio,video")].some(media=>!media.paused&&!media.ended);
+      const expanded=[...article.querySelectorAll("details")].some(details=>details.open);
+      if(playing || expanded){
+        state.pinnedMessageKeys.add(key);
+        while(state.pinnedMessageKeys.size>128)
+          state.pinnedMessageKeys.delete(state.pinnedMessageKeys.values().next().value);
+      }else state.pinnedMessageKeys.delete(key);
+    };
+    article.querySelectorAll("audio,video").forEach(media=>{
+      media.addEventListener("play",update);
+      media.addEventListener("pause",update);
+      media.addEventListener("ended",update);
+    });
+    article.querySelectorAll("details").forEach(details=>details.addEventListener("toggle",update));
+    update();
+  }
+
   function shouldAutoScroll(screen, threshold = 96) {
     if (!screen) return true;
     const remaining = Number(screen.scrollHeight || 0) -
@@ -2041,14 +2190,19 @@
   // Remove obsolete articles before inserting replacements. Unchanged
   // native articles stay attached, preserving focus, local disclosure
   // state, media playback and horizontal scroll during unrelated updates.
-  function reconcileMessageArticles(root,articles) {
-    const retained=new Set(articles);
+  function reconcileMessageArticles(root,elements) {
+    const retained=new Set(elements);
     for(const child of Array.from(root.children)) {
-      if(!retained.has(child)) child.remove();
+      if(!retained.has(child)){
+        if(child.classList?.contains("message"))state.messageResizeObserver?.unobserve(child);
+        child.remove();
+      }
     }
-    articles.forEach((article,index)=>{
+    elements.forEach((element,index)=>{
       const current=root.children[index] || null;
-      if(current!==article) root.insertBefore(article,current);
+      if(current!==element)root.insertBefore(element,current);
+      if(element.classList?.contains("message") && element.dataset?.messageCacheKey)
+        state.messageResizeObserver?.observe(element);
     });
   }
 
