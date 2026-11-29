@@ -260,7 +260,8 @@
       && /^[a-f0-9]{32}$/.test(actionId)
       && Number.isInteger(revision) && revision >= 1
       && (/^nc_[1-9][0-9]{0,6}_[1-9][0-9]{0,3}$/.test(interactionId) ||
-          (interactionId==="native_refresh" && ["refresh_canvas","refresh_media"].includes(message.action) && message.value===null))
+          (interactionId==="native_refresh" && ["refresh_canvas","refresh_media"].includes(message.action) && message.value===null) ||
+          (interactionId==="native_frame" && message.action==="sample_canvas" && Number.isInteger(message.value) && message.value>=0 && message.value<4))
     ) {
       try {
         const tab = await chrome.tabs.get(target.tabId);
@@ -309,6 +310,7 @@
       ...ackScope,
       ok:result?.ok===true,
       error:String(result?.error || "").slice(0,120),
+      ...(result?.ok===true && message.action==="sample_canvas" && result.frame ? {frame:result.frame,frame_index:result.frame_index,captured_at_ms:result.captured_at_ms} : {}),
       ...(result?.ok===true && result?.recapture_status ? {
         recapture_status:result.recapture_status,
         ...(result.snapshot ? {snapshot:result.snapshot} : {}),

@@ -357,48 +357,12 @@
     let nodes = 0, chars = 0, images = 0, canvasRasters = 0;
     // Sample only the already-proven reply subtree. Never request a context
     // from the original canvas (which could mutate WebGL/2D state).
+    const canvasElements=new Map();
     const captureCanvas = element => {
-      if (!scopedRoots?.length || canvasRasters >= 4 || typeof document === "undefined" ||
-          element.closest?.("form,nav,aside,header,footer,[data-message-author-role='user']")) return null;
-      const rect = element.getBoundingClientRect?.();
-      const width = Number(element.width), height = Number(element.height);
-      if (!rect || rect.width < 40 || rect.height < 40 || !Number.isInteger(width) ||
-          !Number.isInteger(height) || width < 1 || height < 1 || width > 16384 || height > 16384) return null;
-      const style = getComputedStyle(element);
-      if (style.display==="none" || style.visibility==="hidden" || style.opacity==="0") return null;
-      try {
-        const output = document.createElement("canvas");
-        const maxScale=Math.min(1,1024/width,1024/height);
-        // Try the highest supported resolution first. Dense WebGL frames
-        // can exceed the existing PNG transport limit even at 1024px.
-        // Retry smaller lossless rasters instead of dropping the frame.
-        for(const factor of [1,0.75,0.5,0.375]){
-        const scale=maxScale*factor;
-        output.width = Math.max(1,Math.round(width*scale));
-        output.height = Math.max(1,Math.round(height*scale));
-        const ctx = output.getContext("2d",{willReadFrequently:true});
-        if (!ctx) return null;
-        ctx.drawImage(element,0,0,output.width,output.height);
-        // A cleared WebGL drawing buffer can produce transparent/blank
-        // pixels. Never certify a uniform image as captured content.
-        const pixels = ctx.getImageData(0,0,output.width,output.height).data;
-        let visible = false, varied = false;
-        for (let i=0;i<pixels.length;i+=4) {
-          if (pixels[i+3]) visible=true;
-          if (pixels[i]!==pixels[0] || pixels[i+1]!==pixels[1] ||
-              pixels[i+2]!==pixels[2] || pixels[i+3]!==pixels[3]) varied=true;
-          if (visible && varied) break;
-        }
-        if (!visible || !varied) return null;
-        const uri = output.toDataURL("image/png");
-        const png = uri.startsWith("data:image/png;base64,") ? uri.slice(22) : "";
-        if (!png || !/^[A-Za-z0-9+/]+={0,2}$/.test(png)) return null;
-        if(png.length>699052) continue;
-        canvasRasters++;
-        return {tag:"canvas_raster",png,width:output.width,height:output.height};
-        }
-        return null;
-      } catch (_) { return null; } // tainted canvas, inaccessible or lost context
+      if(!scopedRoots?.length || canvasRasters>=4) return null;
+      const raster=captureCanvasRaster(element);
+      if(raster){canvasRasters++;canvasElements.set(raster,element);}
+      return raster;
     };
     let truncated = false;
     const revision = Math.max(active.nativeRevision || 0, active.nativeSentRevision || 0) + 1;
@@ -888,7 +852,14 @@
     nativeControlTargetsByRequest.set(active.requestId, revisions);
     nativeControlLatestRevision.set(active.requestId, revision);
     if (scopedRoots?.length && (controlTargets.size || canvasRasters) && !active.nativeGraphicsUnsupported) {
-      nativeControlCaptureContexts.set(active.requestId,{active,revision,roots:[...scopedRoots],root,canvasRasters,imageCount:images});
+      // Derive frame indices from the emitted tree, not an unrelated DOM query.
+      const ordered=[],pending=[root];
+      while(pending.length){
+        const node=pending.pop();
+        if(node.tag==="canvas_raster")ordered.push(canvasElements.get(node));
+        if(Array.isArray(node.children))pending.push(...[...node.children].reverse());
+      }
+      nativeControlCaptureContexts.set(active.requestId,{active,revision,roots:[...scopedRoots],root,canvasRasters,imageCount:images,canvasElements:ordered});
     } else nativeControlCaptureContexts.delete(active.requestId);
     while (nativeControlTargetsByRequest.size > 24) {
       const oldest = nativeControlTargetsByRequest.keys().next().value;
@@ -1537,6 +1508,69 @@
     trimInteractionMediaCache(String(message.action_id));
   }
 
+  function captureCanvasRaster(element) {
+      if (typeof document === "undefined" ||
+          element.closest?.("form,nav,aside,header,footer,[data-message-author-role='user']")) return null;
+      const rect = element.getBoundingClientRect?.();
+      const width = Number(element.width), height = Number(element.height);
+      if (!rect || rect.width < 40 || rect.height < 40 || !Number.isInteger(width) ||
+          !Number.isInteger(height) || width < 1 || height < 1 || width > 16384 || height > 16384) return null;
+      const style = getComputedStyle(element);
+      if (style.display==="none" || style.visibility==="hidden" || style.opacity==="0") return null;
+      try {
+        const output = document.createElement("canvas");
+        const maxScale=Math.min(1,1024/width,1024/height);
+        // Try the highest supported resolution first. Dense WebGL frames
+        // can exceed the existing PNG transport limit even at 1024px.
+        // Retry smaller lossless rasters instead of dropping the frame.
+        for(const factor of [1,0.75,0.5,0.375]){
+        const scale=maxScale*factor;
+        output.width = Math.max(1,Math.round(width*scale));
+        output.height = Math.max(1,Math.round(height*scale));
+        const ctx = output.getContext("2d",{willReadFrequently:true});
+        if (!ctx) return null;
+        ctx.drawImage(element,0,0,output.width,output.height);
+        // A cleared WebGL drawing buffer can produce transparent/blank
+        // pixels. Never certify a uniform image as captured content.
+        const pixels = ctx.getImageData(0,0,output.width,output.height).data;
+        let visible = false, varied = false;
+        for (let i=0;i<pixels.length;i+=4) {
+          if (pixels[i+3]) visible=true;
+          if (pixels[i]!==pixels[0] || pixels[i+1]!==pixels[1] ||
+              pixels[i+2]!==pixels[2] || pixels[i+3]!==pixels[3]) varied=true;
+          if (visible && varied) break;
+        }
+        if (!visible || !varied) return null;
+        const uri = output.toDataURL("image/png");
+        const png = uri.startsWith("data:image/png;base64,") ? uri.slice(22) : "";
+        if (!png || !/^[A-Za-z0-9+/]+={0,2}$/.test(png)) return null;
+        if(png.length>699052) continue;
+        return {tag:"canvas_raster",png,width:output.width,height:output.height};
+        }
+        return null;
+      } catch (_) { return null; } // tainted canvas, inaccessible or lost context
+  }
+
+  function sampleCanvasFrame(message) {
+    const requestId=String(message.request_id || ""),revision=Number(message.revision),index=message.value;
+    if (!/^req_[A-Za-z0-9_-]{8,120}$/.test(requestId) || !/^[a-f0-9]{32}$/.test(String(message.action_id || "")) ||
+        message.interaction_id!=="native_frame" || !Number.isInteger(revision) ||
+        !Number.isInteger(index) || index<0 || index>=4)
+      return {ok:false,error:"invalid-native-frame"};
+    const context=nativeControlCaptureContexts.get(requestId);
+    if(!context || context.revision!==revision || nativeControlLatestRevision.get(requestId)!==revision)
+      return {ok:false,error:"native-frame-revision-unavailable"};
+    const region=globalThis.__CHAT2API_NATIVE_DOM_EVIDENCE_V1__?.replyRoots?.(context.active);
+    const canvas=context.canvasElements?.[index];
+    if(!canvas?.isConnected || !Array.isArray(region?.roots) || region.roots.length!==context.roots.length ||
+        region.roots.some((root,i)=>root!==context.roots[i] || !root.isConnected) ||
+        !context.roots.some(root=>root===canvas || root.contains?.(canvas)))
+      return {ok:false,error:"native-frame-scope-changed"};
+    const frame=captureCanvasRaster(canvas);
+    if(!frame)return {ok:false,error:"native-frame-pixels-unavailable"};
+    return {ok:true,frame,frame_index:index,captured_at_ms:Date.now()};
+  }
+
   async function refreshCanvasSnapshot(message) {
     const requestId=String(message.request_id || ""), revision=Number(message.revision);
     const actionId=String(message.action_id || "");
@@ -1610,6 +1644,7 @@
 
   chrome.runtime.onMessage?.addListener?.((message, _sender, sendResponse) => {
     if (message?.type !== "chat2api.native.interaction") return false;
+    if (message.action==="sample_canvas") {sendResponse(sampleCanvasFrame(message));return false;}
     if (["refresh_canvas","refresh_media"].includes(message.action)) {
       void refreshCanvasSnapshot(message).then(sendResponse,()=>sendResponse({ok:false,error:"canvas-refresh-failed"}));
       return true;
