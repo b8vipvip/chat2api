@@ -77,7 +77,7 @@ const failingContext=vm.createContext({
   nativeVideoFrameSampleHash(){return 99;},
   stopNativeVideoStream(){stopCalls++;},
 });
-const failingHelpers=vm.runInContext(code+"\\n({encodeNativeVideoSourceFrame})",failingContext);
+const failingHelpers=vm.runInContext(code+"\n({encodeNativeVideoSourceFrame})",failingContext);
 const failingState={
   stopped:false,failed:false,streamId:"failing-stream",pendingBitrate:0,bitrate:300000,
   encoderConfig:{bitrate:300000,framerate:30},currentFps:30,fps:30,
