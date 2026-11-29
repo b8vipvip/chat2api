@@ -33,6 +33,7 @@
     nativeStreams: new Map(),
     nativeFrameUrls: new Map(),
     nativeFrameSequences: new Map(),
+    nativeFramePendingSequences: new Map(),
     nativeFrameRequests: new Set(),
     pendingImages: [],
     pendingImagesConversationId: "",
@@ -5149,10 +5150,10 @@
         !Number.isInteger(surface) || surface<0 || surface>3 ||
         !Number.isInteger(sequence) || sequence<1)return;
     const key=requestId+":"+surface;
-    if(sequence<=(state.nativeFrameSequences.get(key)||0))return;
-    const hosts=[...document.querySelectorAll("[data-chat2api-native-render-request-id]")];
-    const host=hosts.find(item=>item.getAttribute("data-chat2api-native-render-request-id")===requestId);
-    if(!host)return;
+    const accepted=state.nativeFrameSequences.get(key)||0;
+    const pending=state.nativeFramePendingSequences.get(key)||0;
+    if(sequence<=Math.max(accepted,pending))return;
+    state.nativeFramePendingSequences.set(key,sequence);
     const url="/api/user/chat/requests/"+encodeURIComponent(requestId)+
       "/native-frames/"+surface+"?sequence="+sequence;
     let objectUrl="";
@@ -5162,7 +5163,15 @@
       if(!response.ok || !String(response.headers.get("content-type")||"").toLowerCase().startsWith("image/jpeg"))return;
       const blob=await response.blob();
       if(!blob.size || blob.size>1024*1024 ||
+          state.nativeFramePendingSequences.get(key)!==sequence ||
           sequence<=(state.nativeFrameSequences.get(key)||0))return;
+      let host=null;
+      for(let attempt=0;attempt<10 && !host;attempt++){
+        const hosts=[...document.querySelectorAll("[data-chat2api-native-render-request-id]")];
+        host=hosts.find(item=>item.getAttribute("data-chat2api-native-render-request-id")===requestId)||null;
+        if(!host)await new Promise(resolve=>window.setTimeout(resolve,50));
+      }
+      if(!host || state.nativeFramePendingSequences.get(key)!==sequence)return;
       objectUrl=URL.createObjectURL(blob);
       let image=host.querySelector('img[data-native-surface-id="'+surface+'"]');
       if(!image){
@@ -5175,7 +5184,8 @@
         host.appendChild(image);
       }
       host.closest(".message")?.classList.remove("native-layout-deferred");
-      if(sequence<=(state.nativeFrameSequences.get(key)||0)){
+      if(state.nativeFramePendingSequences.get(key)!==sequence ||
+          sequence<=(state.nativeFrameSequences.get(key)||0)){
         URL.revokeObjectURL(objectUrl);objectUrl="";return;
       }
       const previous=state.nativeFrameUrls.get(key);
@@ -5185,7 +5195,11 @@
       if(previous)URL.revokeObjectURL(previous);
       objectUrl="";
     }catch(_){}
-    finally{if(objectUrl)URL.revokeObjectURL(objectUrl);}
+    finally{
+      if(objectUrl)URL.revokeObjectURL(objectUrl);
+      if(state.nativeFramePendingSequences.get(key)===sequence)
+        state.nativeFramePendingSequences.delete(key);
+    }
   }
 
   function rememberNativeFrameRequest(requestId){
@@ -5197,6 +5211,7 @@
           try{URL.revokeObjectURL(state.nativeFrameUrls.get(key));}catch(_){}
           state.nativeFrameUrls.delete(key);
           state.nativeFrameSequences.delete(key);
+          state.nativeFramePendingSequences.delete(key);
         }
       }
     }
@@ -6320,6 +6335,7 @@
       for(const url of state.nativeFrameUrls.values())try{URL.revokeObjectURL(url);}catch(_){}
       state.nativeFrameUrls.clear();
       state.nativeFrameSequences.clear();
+      state.nativeFramePendingSequences.clear();
       state.nativeFrameRequests.clear();
     }
     state.storageKey = nextStorageKey;
@@ -6647,6 +6663,7 @@
     for(const url of state.nativeFrameUrls.values())try{URL.revokeObjectURL(url);}catch(_){}
     state.nativeFrameUrls.clear();
     state.nativeFrameSequences.clear();
+    state.nativeFramePendingSequences.clear();
     state.nativeFrameRequests.clear();
     void flushClientDiagnostics(true);
     if (state.voiceAuthTimer !== null) window.clearInterval(state.voiceAuthTimer);
