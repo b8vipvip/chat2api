@@ -1727,17 +1727,18 @@
         if(!support?.supported)throw new Error("vp8-encoder-config-unsupported");
         const output=document.createElement("canvas");
         output.width=width;output.height=height;
-        const probe=document.createElement("canvas");probe.width=96;probe.height=54;
         const state={streamId,requestId,revision,context,index,width,height,source,output,outputContext:null,
           fps,currentFps:fps,successBatches:0,lastAdaptAt:performance.now(),
           encoder:null,pending:[],sequence:0,lastAckSequence:-1,lastTimestamp:-1,
-          probe,probeContext:null,lastSampleHash:null,
+          probe:null,probeContext:null,lastSampleHash:null,
           lastCapture:0,lastKeyframeAt:-Infinity,startedAt:stream.startedAt,
           forceKeyframe:true,waitingKeyframe:true,flushInFlight:false,flushTimer:null,
           raf:0,stopping:false,stopped:false};
         stream.channels.push(state);
         state.outputContext=output.getContext("2d",{alpha:false,desynchronized:true});
         if(!state.outputContext)throw new Error("native-video-frame-surface-unavailable");
+        const probe=document.createElement("canvas");
+        state.probe=probe;probe.width=96;probe.height=54;
         state.probeContext=probe.getContext("2d",{alpha:false,willReadFrequently:true});
         if(!state.probeContext)throw new Error("native-video-probe-surface-unavailable");
         state.encoder=new VideoEncoder({
