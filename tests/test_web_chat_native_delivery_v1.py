@@ -382,7 +382,7 @@ def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists
         recaptured = client.post(
             f"/api/user/chat/requests/{request_id}/native-content/interactions",
             headers=headers,
-            json={"revision": 8, "interaction_id": "nc_8_1", "action": "set_value", "value": 50},
+            json={"revision": 4, "interaction_id": "nc_1_2", "action": "set_value", "value": 50},
         )
         assert recaptured.status_code == 200, recaptured.text
         assert recaptured.json() == {"ok": True, "revision": 5, "persisted": True, "recaptured": True}
@@ -417,7 +417,7 @@ def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists
 
         # An interaction may reveal a new original image which was not part
         # of the immutable terminal Markdown. Archive its actual bytes before
-        # publishing revision 6; a second device can hydrate the same image.
+        # publishing revision 8; a second device can hydrate the same image.
         import base64, hashlib, io
         from PIL import Image
         import random
