@@ -1817,7 +1817,7 @@
         state.waitingKeyframe=true;state.forceKeyframe=true;state.pending.length=0;
       }
     }catch(_){
-      state.currentFps=Math.max(10,state.currentFps-5);state.lastAdaptAt=performance.now();
+      state.currentFps=Math.max(5,state.currentFps-5);state.lastAdaptAt=performance.now();
       state.waitingKeyframe=true;state.forceKeyframe=true;state.pending.length=0;
     }finally{state.flushInFlight=false;}
   }
@@ -1843,7 +1843,7 @@
     if(now-state.lastCapture<interval)return;
     state.lastCapture=now;
     if(state.encoder.encodeQueueSize>=3){
-      state.currentFps=Math.max(10,state.currentFps-5);
+      state.currentFps=Math.max(5,state.currentFps-5);
       state.lastAdaptAt=now;state.forceKeyframe=true;
       return;
     }
@@ -1979,7 +1979,7 @@
             if(chunk.byteLength>512*1024){
               state.oversizedFrames++;state.waitingKeyframe=true;state.forceKeyframe=true;
               state.pending.length=0;
-              state.currentFps=Math.max(10,state.currentFps-5);state.lastAdaptAt=performance.now();
+              state.currentFps=Math.max(5,state.currentFps-5);state.lastAdaptAt=performance.now();
               const nextBitrate=Math.max(200000,Math.floor((state.pendingBitrate||state.bitrate)*0.75));
               if(nextBitrate>=state.bitrate){state.failed=true;void stopNativeVideoStream(streamId);return;}
               state.pendingBitrate=nextBitrate;
