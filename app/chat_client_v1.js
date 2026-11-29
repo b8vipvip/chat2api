@@ -2003,20 +2003,52 @@
     return !Number.isFinite(remaining) || remaining <= threshold;
   }
 
+  // Remove obsolete articles before inserting replacements. Unchanged
+  // native articles stay attached, preserving focus, local disclosure
+  // state, media playback and horizontal scroll during unrelated updates.
+  function reconcileMessageArticles(root,articles) {
+    const retained=new Set(articles);
+    for(const child of Array.from(root.children)) {
+      if(!retained.has(child)) child.remove();
+    }
+    articles.forEach((article,index)=>{
+      const current=root.children[index] || null;
+      if(current!==article) root.insertBefore(article,current);
+    });
+  }
+
   function renderMessages() {
     const screen = $("chatScreen");
     const previousScrollTop = screen.scrollTop;
     const stickToBottom = Boolean(state.forceScrollToBottom) || shouldAutoScroll(screen);
     state.forceScrollToBottom = false;
     const root = $("messages");
-    root.replaceChildren();
     const conversation = currentConversation();
     if (!conversation || !conversation.messages.length) {
+      root.replaceChildren();
       showOnly("welcomeScreen");
       return;
     }
+    const reusable=new Map();
+    for(const child of root.children){
+      const identity=child.chat2apiNativeIdentity;
+      if(identity && identity.conversation===conversation && identity.owner===state.storageKey)
+        reusable.set(identity.message.id,child);
+    }
+    const articles=[];
     showOnly("chatScreen");
     conversation.messages.forEach((message) => {
+      const snapshot=message.role==="assistant" ? nativeSnapshotForMessage(message) : null;
+      const cacheable=Boolean(snapshot?.finality==="verified-final" && !message.pending &&
+        message.recoveryStatus==="completed" && message.id!==state.streamingMessageId);
+      const fingerprint=cacheable?JSON.stringify([message.content,message.createdAt,message.references,
+        message.toolEvents,message.recoveryStatus,referencesForMessage(message)]):"";
+      const existing=cacheable?reusable.get(message.id):null;
+      const previous=existing?.chat2apiNativeIdentity;
+      if(previous?.message===message && previous.snapshot===snapshot && previous.fingerprint===fingerprint){
+        articles.push(existing);
+        return;
+      }
       const article = document.createElement("article");
       article.className = "message " + message.role;
       const avatar = document.createElement("div");
@@ -2118,7 +2150,7 @@
         }
       } else {
         const nativeRenderer = window.Chat2APINativeRendererV1;
-        const nativeSnapshot = message.requestId ? state.nativeSnapshots.get(message.requestId) : null;
+        const nativeSnapshot = snapshot;
         const messageReferences = referencesForMessage(message);
         nativeRendered = Boolean(nativeRenderer && typeof nativeRenderer.renderNativeSnapshot === "function" &&
           nativeSnapshot && nativeRenderer.renderNativeSnapshot(
@@ -2127,12 +2159,26 @@
               ? interaction => submitNativeInteraction(message.requestId,interaction)
               : null,
           ));
+        if (nativeRendered) {
+          // Only the successfully rendered, request-owned snapshot can be
+          // selected by the local visual acceptance capture tool.
+          body.setAttribute("data-chat2api-native-render-request-id",message.requestId);
+          body.setAttribute("data-chat2api-native-render-finality",nativeSnapshot.finality);
+          body.setAttribute("data-chat2api-native-render-revision",String(nativeSnapshot.revision));
+        }
         if (!nativeRendered) {
           const renderer = window.Chat2APISafeRenderer;
           if (renderer && typeof renderer.renderMarkdown === "function") {
             renderer.renderMarkdown(body,message.content,messageReferences);
           }
           else body.textContent = message.content;
+          if (!message.pending && message.recoveryStatus === "completed" &&
+              message.requestId && !String(message.content || "").trim() && !message.toolEvents?.length) {
+            const status = document.createElement("div");
+            status.className = "native-delivery-state";
+            status.textContent = "没有可显示的文本 · 原生内容尚未到达";
+            body.appendChild(status);
+          }
         }
       }
       if (message.role === "assistant") {
@@ -2191,8 +2237,13 @@
       actions.appendChild(copy);
       content.append(header, body, actions);
       article.append(avatar, content);
-      root.appendChild(article);
+      if(cacheable && nativeRendered) article.chat2apiNativeIdentity={
+        conversation,message,snapshot,fingerprint,owner:state.storageKey,
+      };
+      articles.push(article);
     });
+    document.querySelector(".native-reference-overlay")?.remove();
+    reconcileMessageArticles(root,articles);
     if (stickToBottom) screen.scrollTop = screen.scrollHeight;
     else screen.scrollTop = previousScrollTop;
   }
@@ -4890,9 +4941,22 @@
     });
     return rows;
   }
+  function nativeSnapshotForMessage(message) {
+    const snapshot = message.requestId ? state.nativeSnapshots.get(message.requestId) : null;
+    if (!snapshot) return null;
+    // After a text completion, an older partial native tree must not hide
+    // the authoritative final text while the final native sidecar catches up.
+    if (!message.pending && message.recoveryStatus === "completed" &&
+        snapshot.finality !== "verified-final" && String(message.content || "").trim()) return null;
+    return snapshot;
+  }
   function mergeNativeSnapshot(previous,snapshot) {
     if (!previous) return snapshot;
     if (snapshot.revision < previous.revision) return null;
+    // A newer provisional interaction/progress capture cannot replace a
+    // verified final reply until the new revision is itself verified.
+    if (previous.finality === "verified-final" && snapshot.finality !== "verified-final" &&
+        snapshot.revision > previous.revision) return null;
     if (snapshot.revision > previous.revision) return snapshot;
     // A DOM revision identifies one immutable tree. Only its archive envelope
     // (media URLs, generated-file readiness and finality) may be enriched.
@@ -4917,7 +4981,19 @@
     const accepted = mergeNativeSnapshot(previous,snapshot);
     if (!accepted) return false;
     state.nativeSnapshots.set(requestId,accepted);
-    while (state.nativeSnapshots.size > 24) state.nativeSnapshots.delete(state.nativeSnapshots.keys().next().value);
+    // Protect the active conversation's retained native turns; bound
+    // inactive snapshots separately instead of evicting older visible turns.
+    const activeRequests = new Set((currentConversation()?.messages || [])
+      .filter(item=>item.role==="assistant" && item.requestId).map(item=>item.requestId));
+    const inactive = [...state.nativeSnapshots.keys()].filter(id=>!activeRequests.has(id));
+    // Bound inactive serialized payloads as well as entry count. Canvas
+    // rasters can be far larger than text snapshots.
+    let inactiveBytes=inactive.reduce((sum,id)=>sum+JSON.stringify(state.nativeSnapshots.get(id)).length*2,0);
+    while(inactive.length>24 || inactiveBytes>12*1024*1024){
+      const id=inactive.shift();
+      inactiveBytes-=JSON.stringify(state.nativeSnapshots.get(id)).length*2;
+      state.nativeSnapshots.delete(id);
+    }
     const found = assistantMessageForRequest(requestId);
     if (found) found.message.nativeFinality = accepted.finality;
     if (found && currentConversation()?.id === found.conversation.id) renderMessages();
@@ -5061,60 +5137,65 @@
     const conversation = currentConversation();
     if (!conversation) return;
     const owner = String(state.user.user_id || "");
-    const candidates = [];
-    for (const message of [...(conversation.messages || [])].reverse()) {
-      if (message.role !== "assistant" || message.pending || !message.requestId) continue;
-      const snapshot = state.nativeSnapshots.get(message.requestId);
-      if (!snapshot || snapshot.finality !== "verified-final") continue;
+    const scope = String(state.storageKey || "");
+    const stillActive = () => String(state.user?.user_id || "") === owner &&
+      String(state.storageKey || "") === scope && currentConversation()?.id === conversation.id &&
+      !state.streaming && !state.voiceActive && !document.hidden;
+    const inspect = snapshot => {
+      if (!snapshot || snapshot.finality !== "verified-final") return null;
       const stack = [snapshot.root];
-      let interactive = false;
+      let interactive = false, canvas = false, image = false;
       while (stack.length) {
         const node = stack.pop();
         if (!node || typeof node !== "object") continue;
-        if (node.interaction_id || node.tag === "canvas_raster") { interactive = true; break; }
-        if (Array.isArray(node.children)) stack.push(...node.children);
+        if (node.interaction_id) interactive = true;
+        if (node.tag === "canvas_raster") canvas = true;
+        if (node.tag === "img") image = true;
+        if (Array.isArray(node.children)) for (const child of node.children) stack.push(child);
       }
-      if (interactive && !candidates.includes(message.requestId)) candidates.push(message.requestId);
+      return {interactive:interactive || canvas,canvas,image};
+    };
+    const candidates = [], media = [], seen = new Set();
+    for (const message of [...(conversation.messages || [])].reverse()) {
+      if (message.role !== "assistant" || message.pending || !message.requestId || seen.has(message.requestId)) continue;
+      seen.add(message.requestId);
+      const flags = inspect(state.nativeSnapshots.get(message.requestId));
+      if (!flags?.interactive) continue;
+      candidates.push(message.requestId);
+      if (flags.canvas || flags.image) media.push(message.requestId);
     }
     if (!candidates.length) return;
-    // Rotate the bounded polling window instead of repeatedly starving older
-    // interactive replies. Keep the cursor scoped to the account/conversation.
-    const cursor = state.nativeInteractionRefreshCursor;
-    const previous = cursor?.owner === owner && cursor?.conversationId === conversation.id
-      ? candidates.indexOf(cursor.requestId) : -1;
-    const offset = (previous + 1) % candidates.length;
-    const batch = candidates.slice(offset).concat(candidates.slice(0,offset)).slice(0,3);
-    state.nativeInteractionRefreshCursor = {owner,conversationId:conversation.id,requestId:batch[0]};
+    const rotation = state.nativeRefreshCursor;
+    const sameScope = rotation?.owner === owner && rotation?.scope === scope && rotation?.conversationId === conversation.id;
+    const offset = sameScope ? (candidates.indexOf(rotation.lastControl)+1)%candidates.length : 0;
+    const selected = candidates.slice(offset).concat(candidates.slice(0,offset)).slice(0,3);
+    const next = {owner,scope,conversationId:conversation.id,lastControl:rotation?.lastControl,lastMedia:sameScope?rotation.lastMedia:null};
+    state.nativeRefreshCursor = next;
     state.nativeInteractionRefreshInFlight = true;
     try {
-      let sampledCanvas = false;
-      const stillActive = () => String(state.user?.user_id || "") === owner &&
-        currentConversation()?.id === conversation.id && !state.streaming && !state.voiceActive && !document.hidden;
-      for (const requestId of batch) {
+      for (const requestId of selected) {
         if (!stillActive()) return;
         await refreshNativeSnapshot(requestId);
         if (!stillActive()) return;
-        const snapshot=state.nativeSnapshots.get(requestId);
-        if (sampledCanvas || !snapshot || snapshot.finality!=="verified-final" ||
-            state.streaming || state.voiceActive || document.hidden) continue;
-        const stack=[snapshot.root];
-        let hasCanvas=false,hasImage=false;
-        while(stack.length){
-          const node=stack.pop();
-          if(node?.tag==="canvas_raster")hasCanvas=true;
-          if(node?.tag==="img")hasImage=true;
-          if(Array.isArray(node?.children))stack.push(...node.children);
-        }
-        if (hasCanvas || hasImage) {
-          sampledCanvas=true;
-          try {
-            await submitNativeInteraction(requestId,{revision:snapshot.revision,
-              interaction_id:"native_refresh",action:hasCanvas?"refresh_canvas":"refresh_media",value:null});
-          } catch (_) {
-            // A closed/restarted Worker tab or a blank WebGL buffer does
-            // not invalidate the last verified raster. Do not replay.
-          }
-        }
+        next.lastControl = requestId;
+      }
+      // Separate media cursor: a three-card batch must not starve its second
+      // and third canvases when there are six (or another multiple of three).
+      if (!media.length || !stillActive()) return;
+      const mediaId = media[(media.indexOf(next.lastMedia)+1)%media.length];
+      next.lastMedia = mediaId;
+      if (!selected.includes(mediaId)) {
+        await refreshNativeSnapshot(mediaId);
+        if (!stillActive()) return;
+      }
+      const snapshot = state.nativeSnapshots.get(mediaId), flags = inspect(snapshot);
+      if (!flags?.interactive || !(flags.canvas || flags.image) || !stillActive()) return;
+      try {
+        await submitNativeInteraction(mediaId,{revision:snapshot.revision,
+          interaction_id:"native_refresh",action:flags.canvas?"refresh_canvas":"refresh_media",value:null});
+      } catch (_) {
+        // Preserve the last verified frame when the Worker is unavailable.
+        // A later bounded turn uses the authoritative revision, not a replay.
       }
     } finally {
       state.nativeInteractionRefreshInFlight = false;
@@ -5134,10 +5215,20 @@
       seen.add(message.requestId);
       candidates.push({requestId:message.requestId,pending:message.pending === true});
     }
-    await Promise.all(candidates.slice(-24).map(async item => {
-      if (item.pending) void streamNativeContent(item.requestId);
-      await refreshNativeSnapshot(item.requestId);
-    }));
+    const owner=String(state.user?.user_id || ""), storageKey=state.storageKey;
+    const active=()=>state.activeConversationId===conversationId &&
+      String(state.user?.user_id || "")===owner && state.storageKey===storageKey;
+    const ordered=[];
+    for(let end=candidates.length;end>0;end-=24) {
+      ordered.push(...candidates.slice(Math.max(0,end-24),end));
+    }
+    for(let index=0;index<ordered.length;index+=6) {
+      if(!active()) return;
+      await Promise.all(ordered.slice(index,index+6).map(async item=>{
+        if(item.pending) void streamNativeContent(item.requestId);
+        await refreshNativeSnapshot(item.requestId);
+      }));
+    }
   }
   async function pluginTaskOperation(conversation, message, operation, holder = "", checkpoint = null) {
     const owner = String(state.user?.user_id || "");
@@ -5642,8 +5733,16 @@
         assistant.pending = false;
         assistant.recoveryStatus = "completed";
         if (!assistant.content.trim() && !assistant.toolEvents?.length) {
-          conversation.messages = conversation.messages.filter((message) => message.id !== assistant.id);
-          toast("模型没有返回文本内容。");
+          // Native-only answers may finish before their snapshot arrives.
+          // Retain the request-bound message so SSE/GET can hydrate its
+          // images, controls or generated files instead of losing the turn.
+          if (assistant.requestId) {
+            void refreshNativeSnapshot(assistant.requestId).catch(()=>{});
+            if (!nativeSnapshotForMessage(assistant)) toast("文本为空，正在等待原生内容归档。");
+          } else {
+            conversation.messages = conversation.messages.filter((message) => message.id !== assistant.id);
+            toast("模型没有返回文本内容。");
+          }
         }
       } else {
         diagnosticOutcome = "recovery_pending";
@@ -5974,7 +6073,13 @@
     $("accountSettingsButton").hidden = false;
     $("guestLoginButton")?.classList.toggle("hidden", !state.user.is_guest);
     $("accountAvatar").textContent = String(state.user.display_name || state.user.email || "U").trim().slice(0,1).toUpperCase();
-    state.storageKey = historyKey(state.user.user_id);
+    const nextStorageKey=historyKey(state.user.user_id);
+    if(state.storageKey!==nextStorageKey){
+      state.nativeStreams.forEach(controller=>controller.abort());
+      state.nativeStreams.clear();
+      state.nativeSnapshots.clear();
+    }
+    state.storageKey = nextStorageKey;
     state.conversations = loadHistory();
     if (state.conversations.length) state.activeConversationId = state.conversations[0].id;
     let ready = false;

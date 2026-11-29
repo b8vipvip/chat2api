@@ -42,6 +42,7 @@ async function send(chunks, close = true, onCancel = () => {}, scenario = {}) {
       remoteSyncReady:pluginScenario,storageKey:"user-a",
       remoteSyncInFlight:new Map(),remoteSyncTimers:new Map(),remoteSyncFingerprints:new Map(),
       recoveryInFlight: new Set(),
+      nativeSnapshots: new Map(),
       pendingImages: [],
       pendingImagesConversationId: "",
       pendingFiles: [],
@@ -163,7 +164,7 @@ test("reports truncation even without content or with an unframed DONE marker", 
   assert.deepEqual(await send([delta("partial") + "\n\n" + terminal]),
     {messages: [warning], replies: ["partial"], locked: false});
   assert.deepEqual(await send([terminal + "\n\n"]),
-    {messages: ["模型没有返回文本内容。"], replies: [], locked: false});
+    {messages: ["文本为空，正在等待原生内容归档。"], replies: [""], locked: false});
 });
 
 
