@@ -65,7 +65,7 @@ def test_video_stream_rejects_invalid_base64_and_bounded_payloads():
         canvases=[{"index":0,"width":320,"height":240}])
     invalid=event(opened,frames=[{**frame(0,1000),"data":"not-base64!"}])
     assert store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",message=invalid)["reason"]=="invalid-video-frame-base64"
-    huge=event(opened,frames=[{**frame(0,1000),"data":base64.b64encode(b"x"*300000).decode()}])
+    huge=event(opened,frames=[{**frame(0,1000),"data":base64.b64encode(b"x"*600000).decode()}])
     assert store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",message=huge)["reason"]=="invalid-video-frame-metadata"
     assert store.total_bytes==0
 
@@ -76,7 +76,7 @@ def test_video_stream_channel_memory_cap_applies_backpressure():
     opened=store.create(request_id="req_native_video123",owner_key_id="owner",
         client_id="worker",websocket=socket,revision=1,
         canvases=[{"index":0,"width":320,"height":240}])
-    payload=b"x"*96*1024
+    payload=b"x"*192*1024
     sequence=0
     for batch in range(8):
         frames=[]
@@ -87,10 +87,10 @@ def test_video_stream_channel_memory_cap_applies_backpressure():
             message=event(opened,batch=f"{batch+1:032x}",frames=frames))
         assert result["accepted"],result
     assert store.total_bytes==32*len(base64.b64encode(payload))
-    overflow=event(opened,batch="f"*32,frames=[frame(sequence,sequence+1,False,payload.encode("ascii"))])
+    overflow=event(opened,batch="f"*32,frames=[frame(sequence,sequence+1,False,payload)])
     result=store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",message=overflow)
     assert result["accepted"] is False and result["reason"]=="video-backpressure"
-    assert store.total_bytes<=4*1024*1024
+    assert store.total_bytes<=8*1024*1024
 
 
 def test_video_stream_close_and_idle_expiry():
@@ -252,17 +252,23 @@ def test_ntp_clock_offset_and_uncertainty_estimate():
     assert estimate_ntp_offset(1000,None,1140,1070) is None
 
 
-def test_single_canvas_1080p_stream_dimensions_are_supported():
+def test_single_canvas_4k_stream_dimensions_are_supported():
     store=NativeVideoStreamStore()
     opened=store.create(request_id="req_native_video123",owner_key_id="owner",
         client_id="worker",websocket=object(),revision=1,
-        canvases=[{"index":0,"width":1920,"height":1080}])
-    assert opened["canvases"][0]["width"]==1920
-    assert opened["canvases"][0]["height"]==1080
+        canvases=[{"index":0,"width":3840,"height":2160}])
+    assert opened["canvases"][0]["width"]==3840
+    assert opened["canvases"][0]["height"]==2160
+    assert opened["fps"]==7
     with pytest.raises(ValueError):
         store.create(request_id="req_native_video456",owner_key_id="owner",
             client_id="worker",websocket=object(),revision=1,
-            canvases=[{"index":0,"width":1921,"height":1080}])
+            canvases=[{"index":0,"width":4097,"height":2160}])
+    with pytest.raises(ValueError):
+        store.create(request_id="req_native_video789",owner_key_id="owner",
+            client_id="worker",websocket=object(),revision=1,
+            canvases=[{"index":0,"width":3840,"height":2160},
+                      {"index":1,"width":3840,"height":2160}])
 
 
 def test_idle_expiry_and_replaced_streams_notify_original_worker_for_cleanup():
@@ -292,7 +298,7 @@ def test_video_stream_initial_fps_scales_with_total_pixel_load():
     four=store.create(request_id="req_native_video_four",owner_key_id="owner",
         client_id="worker",websocket=object(),revision=1,
         canvases=[{"index":i,"width":1280,"height":720} for i in range(4)])
-    assert 10<=four["fps"]<30
+    assert 5<=four["fps"]<30
     assert four["fps"]==17
 
 
@@ -326,9 +332,9 @@ def test_video_rate_limit_isolated_per_canvas_channel():
     assert polled["frames"][0]["keyframe"] is True
 
 
-def test_video_fps_floor_is_ten_for_extreme_aggregate_pixel_load():
+def test_video_fps_floor_is_five_for_extreme_aggregate_pixel_load():
     store=NativeVideoStreamStore()
     opened=store.create(request_id="req_native_video_minfps",owner_key_id="owner",
         client_id="worker",websocket=object(),revision=1,
-        canvases=[{"index":i,"width":1920,"height":1080} for i in range(4)])
-    assert opened["fps"]==10
+        canvases=[{"index":i,"width":3072,"height":960} for i in range(4)])
+    assert opened["fps"]==5
