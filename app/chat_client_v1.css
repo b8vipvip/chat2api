@@ -162,7 +162,13 @@ a{color:inherit}
 
 /* Mode 1 native Web Chat content */
 .native-delivery-state{margin:2px 0 9px;color:var(--muted);font-size:10px;letter-spacing:.01em}
-.native-rich-root{width:100%;min-width:0;max-width:100%;color:var(--text);overflow-x:auto;overflow-wrap:anywhere;font-size:16px;line-height:1.625}
+/* Reply content participates in the chat screen's normal scroll flow.
+   Only intrinsically wide code, math and tables own scroll containers. */
+.native-rich-root{display:block;width:100%;min-width:0;max-width:100%;height:auto;max-height:none;overflow:visible;color:var(--text);overflow-wrap:anywhere;font-size:16px;line-height:1.625;border:0;border-radius:0;padding:0;margin:0;background:transparent;box-shadow:none}
+.native-rich-root .native-reply-flow{display:block;min-width:0;max-width:100%;height:auto;max-height:none;overflow:visible;border:0;border-radius:0;background:transparent;padding:0;margin:0;box-shadow:none}
+.native-rich-root .native-layout-container{min-width:0;max-width:100%;height:auto;max-height:none;box-sizing:border-box}
+.native-rich-root .native-layout-container>*{min-width:0;max-width:100%}
+.native-rich-root .native-layout-container :is(button,select,input){max-width:100%}
 .native-rich-root .native-prose-flow{min-width:0;max-width:100%}
 .message.assistant .message-body .native-rich-root p{margin:0 0 16px}
 .message.assistant .message-body .native-rich-root p:last-child{margin-bottom:0}
