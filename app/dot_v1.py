@@ -7,6 +7,8 @@ selected OAuth tools are read-only and checkpointed.
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import json
 import sqlite3
 import time
@@ -51,7 +53,7 @@ class DotGoal(BaseModel):
     goal: str = Field(min_length=1, max_length=8000)
     model: str = Field(min_length=1, max_length=120)
     idempotency_key: uuid.UUID
-    provider: Literal["", "github", "gmail", "github,gmail", "browser", "code"] = ""
+    provider: Literal["", "github", "gmail", "github,gmail", "browser", "code", "browser_session"] = ""
     use_memory: bool = False
 
 
@@ -101,6 +103,7 @@ class DotStore:
                 "successor_id": "TEXT NOT NULL DEFAULT ''",
                 "use_memory": "INTEGER NOT NULL DEFAULT 0",
                 "finished_providers": "TEXT NOT NULL DEFAULT '[]'",
+                "browser_frame": "TEXT NOT NULL DEFAULT ''",
             }.items():
                 if name not in columns:
                     db.execute(f"ALTER TABLE dot_tasks ADD COLUMN {name} {definition}")
@@ -276,7 +279,7 @@ class DotStore:
                              (owner, task_id, rid)).fetchone()
             return not row or bool(row[0])
 
-    def checkpoint(self, task, *, phase, pending_call="", steps=None, finished_provider=""):
+    def checkpoint(self, task, *, phase, pending_call="", steps=None, finished_provider="", frame=None):
         """CAS exact step lease; pause/stop intent wins before next dispatch."""
         with self.tx() as db:
             row = db.execute("""SELECT * FROM dot_tasks WHERE owner=? AND id=?
@@ -295,7 +298,15 @@ class DotStore:
                 (status, phase, pending_call, history, time.time(), time.time(),
                  task["request_id"] if phase == "tool" else row["planner_request_id"],
                  json.dumps(sorted(finished)), task["owner"], task["id"]))
+            if frame is not None:
+                db.execute("UPDATE dot_tasks SET browser_frame=? WHERE owner=? AND id=?",
+                           (frame,task["owner"],task["id"]))
             return status
+
+    def frame(self, owner, task_id):
+        with self.tx() as db:
+            row = db.execute("SELECT browser_frame FROM dot_tasks WHERE owner=? AND id=?",(owner,task_id)).fetchone()
+            return row[0] if row else ""
 
     def retry_tool(self, task, reason, *, expired=False):
         """Read-only steps alone may retry. Claim attempts survive crashes."""
@@ -397,21 +408,38 @@ class DotRuntime:
         if plan["action"] != "tool":
             raise ValueError("Expected tool action")
         provider, tool = plan["name"].split(".", 1)
-        executor = execute_compute if provider in {"browser","code"} else getattr(self.app.state, "execute_plugin_provider_tool", None)
+        executor = execute_compute if provider in {"browser","code","browser_session"} else getattr(self.app.state, "execute_plugin_provider_tool", None)
         if not callable(executor):
             raise HTTPException(503, "Plugin executor unavailable")
+        frame = None
         try:
-            response = await asyncio.wait_for(executor(user, provider, tool, plan["arguments"]), timeout=180)
+            invocation = executor(user,provider,tool,plan["arguments"],task_id=task["id"]) if provider=="browser_session" else executor(user,provider,tool,plan["arguments"])
+            response = await asyncio.wait_for(invocation,timeout=180)
             if not isinstance(response, JSONResponse) or response.status_code != 200:
                 raise HTTPException(502)
-            evidence = bounded_evidence(json.loads(response.body))
+            payload = json.loads(response.body)
+            frame = payload.pop("frame",None)
+            if frame:
+                try:
+                    decoded = base64.b64decode(frame,validate=True)
+                    if len(decoded)>30000 or not decoded.startswith(b"\xff\xd8"):
+                        frame = ""
+                except (ValueError,TypeError,binascii.Error):
+                    frame = ""
+            evidence = bounded_evidence(payload)
         except HTTPException as error:
+            if provider == "browser_session":
+                await self.finish(task,"interrupted",error="Browser action failed or uncertain; not replayed")
+                return
             if error.status_code in {429, 502, 503, 504} and task["tool_attempt"] < MAX_TOOL_ATTEMPTS:
                 verify_binding(self.app, task)
                 await asyncio.to_thread(self.store.retry_tool, task, "Temporary plugin failure; retry scheduled")
                 return
             evidence = {"error":"Plugin call failed","status":error.status_code}
         except asyncio.TimeoutError:
+            if provider == "browser_session":
+                await self.finish(task,"interrupted",error="Browser action timed out; not replayed")
+                return
             if task["tool_attempt"] < MAX_TOOL_ATTEMPTS:
                 verify_binding(self.app, task)
                 await asyncio.to_thread(self.store.retry_tool, task, "Plugin timeout; retry scheduled")
@@ -422,7 +450,7 @@ class DotRuntime:
         verify_binding(self.app, task)
         steps = json.loads(task["steps"])
         steps.append({"call":plan,"result":evidence,"step_id":task["request_id"],"planner_request_id":task["planner_request_id"]})
-        await self.checkpoint(task, phase="model", steps=steps)
+        await self.checkpoint(task, phase="model", steps=steps, frame=frame)
 
     async def run(self, task):
         owner, rid = task["owner"], task["request_id"]
@@ -481,7 +509,10 @@ class DotRuntime:
         except Exception:
             logger.exception("Dot step execution failed request_id=%s", rid)
             if task["phase"] == "tool":
-                await asyncio.to_thread(self.store.retry_tool, task, "Read-only tool failed; bounded recovery")
+                if task["provider"] == "browser_session":
+                    await self.finish(task,"interrupted",error="Uncertain browser action; not replayed")
+                else:
+                    await asyncio.to_thread(self.store.retry_tool, task, "Read-only tool failed; bounded recovery")
             else:
                 await self.reconcile(task)
 
@@ -489,6 +520,9 @@ class DotRuntime:
         rid = task["request_id"]
         if task["phase"] == "tool":
             if task["lease_until"] <= time.time():
+                if task["provider"] == "browser_session":
+                    await self.finish(task,"interrupted",error="Browser action lease expired; not replayed")
+                    return True
                 try:
                     verify_binding(self.app, task)
                     parse_plan(task["pending_call"], task)
@@ -567,7 +601,10 @@ class DotRuntime:
                     job.cancel()
                     await asyncio.gather(job, return_exceptions=True)
                 self.jobs.pop(rid, None)
-                await asyncio.to_thread(self.store.retry_tool, task, "Read interrupted at user request")
+                if task["provider"] == "browser_session":
+                    await self.finish(task,"cancelled" if task["stop_requested"] else "interrupted",error="Browser session action interrupted; state uncertain")
+                else:
+                    await asyncio.to_thread(self.store.retry_tool, task, "Read interrupted at user request")
                 continue
             if task["stop_requested"]:
                 await self.signal_stop(task)
@@ -631,7 +668,9 @@ def install_dot_v1(app: FastAPI):
         return owner, principal
 
     def clean(row):
-        result = {k:v for k,v in row.items() if k not in {"owner","lease_until","binding","steps","pending_call"}}
+        result = {k:v for k,v in row.items() if k not in {"owner","lease_until","binding","steps","pending_call","browser_frame"}}
+        if "browser_frame" in row:
+            result["has_frame"] = bool(row["browser_frame"])
         if "steps" in row:
             result["tool_steps"] = [{"name":s["call"]["name"],"step_id":s["step_id"]} for s in json.loads(row["steps"])]
         return result
@@ -649,7 +688,7 @@ def install_dot_v1(app: FastAPI):
         await identity(request)
         return HTMLResponse(Path(__file__).with_name("dot_v1.html").read_text(encoding="utf-8"),
                             headers={**PRIVATE, "X-Content-Type-Options": "nosniff",
-                                     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"})
+                                     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"})
 
     @app.get("/assets/chat2api-dot-v1.js", include_in_schema=False)
     async def dot_asset():
@@ -665,6 +704,15 @@ def install_dot_v1(app: FastAPI):
         return JSONResponse({"user_id": owner, "profile": profile,
                              "memory": await asyncio.to_thread(store.memory, owner),
                              "tasks": [clean(row) for row in tasks]}, headers=PRIVATE)
+
+    @app.get("/api/user/chat/dot/tasks/{task_id}/frame")
+    async def dot_frame(task_id: uuid.UUID, request: Request):
+        owner, _ = await identity(request)
+        frame = await asyncio.to_thread(store.frame,owner,str(task_id))
+        if not frame:
+            raise HTTPException(404,"No browser frame",headers=PRIVATE)
+        return Response(base64.b64decode(frame),media_type="image/jpeg",
+                        headers={**PRIVATE,"X-Content-Type-Options":"nosniff"})
 
     @app.put("/api/user/chat/dot/profile")
     async def dot_profile(body: DotProfile, request: Request):

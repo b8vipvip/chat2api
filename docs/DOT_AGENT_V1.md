@@ -16,3 +16,6 @@
 每次调用新建独立无网络容器，gVisor 强制、固定镜像、无宿主机挂载、非 root、只读根文件系统、512MiB、1 CPU、128 PID、35秒及输出上限；进程结束后清理容器。浏览器仅取明确允许的 HTTPS 主机，拒绝非公开 DNS 地址、重定向、非 HTML 和超大内容，固定解析 IP 验证 TLS，再在网络隔离 Chromium 中渲染静态快照；没有登录、Cookie、外部子资源或持久化浏览器会话。Python 仅标准库/镜像已有依赖，不允许联网或用户宿主机文件。真实环境还须检查 DNS 及网络出口策略、gVisor兼容性、容器清理和资源压力；不应将首批代码视为生产隔离验收。当前仅允许单独 browser 或 code 任务，禁止与 OAuth 插件混合；无实时画面/远程操作/交互浏览器，未实现 per-user 长期桌面。部署仍须遵守 GPTAuto 手动门禁。
 
 运行器必须独占专用 Docker daemon；启动清理带产品 ephemeral 标签的遗留任务，清理不可验证时拒绝新任务。内部30秒 timeout 与外部35秒 watchdog（仍需隔离验收），网页抓取子进程整体25秒上限。需管理员配置独立网络出口及资源预算。崩溃残留 socket 时，管理员确认旧服务退出后才能清除再启动。单步暂停仅断开 Web Chat 请求，已进入 runner 的容器可能继续至 watchdog 清理，尚无即时远程取消协议。
+
+## D-06/D-07 交互浏览器会话首批
+独立启用 CHAT2API_DOT_COMPUTE_PROVIDERS=browser_session、DOT_BROWSER_SESSION_ENABLED=1、DOT_BROWSER_SESSION_IMAGE=固定 digest（dot_compute/Dockerfile.session）。每账户一个活跃任务会话、全局最多2个，闲置600秒/总寿命1800秒清理。真实 Chromium 进程跨 Agent 步骤保留，支持 navigate/click/type_text/scroll/observe；只执行批准 HTTPS 页面抓取后本地 inline JS，所有浏览器网络请求被拒绝，禁止外部表单提交、登录、外部子资源和文件下载。不是完整在线浏览器。最近 JPEG 画面由任务检查点私有存储，账户认证 GET 帧接口，Web Chat 轮询更新；不是连续视频流。运行器取消通道通过原 Socket 可读/断开检测，停止沙箱/不确定会话并验证清理；浏览器动作不自动重放，暂停正在操作的会话可能标记中断，待执行步骤仍可恢复。会话不会跨运行器重启保存 Cookie 或页面进程；待补真实 gVisor/Chromium smoke、安全压力、远程接管、跨主机持久化和出口代理。

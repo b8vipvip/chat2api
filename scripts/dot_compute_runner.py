@@ -7,6 +7,7 @@ no host mounts. The optional website fetch is independently bounded and pinned.
 """
 from __future__ import annotations
 
+import base64
 import http.client
 import ipaddress
 import json
@@ -29,12 +30,28 @@ from urllib.parse import urlsplit
 MAX_REQUEST = 16384
 MAX_OUTPUT = 12000
 MAX_HTML = 256 * 1024
+MAX_SESSIONS = 2
+SESSION_IDLE = 600
+SESSION_LIFETIME = 1800
+SESSIONS = {}
 POISONED = False
 IMAGE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9./:_-]*@sha256:[0-9a-f]{64}$")
 
 
 class Rejected(ValueError):
     pass
+
+
+class Cancelled(Exception):
+    pass
+
+
+def check_client(client):
+    if client is not None:
+        with selectors.DefaultSelector() as sel:
+            sel.register(client,selectors.EVENT_READ)
+            if sel.select(0):
+                raise Cancelled()
 
 
 def configured_image(name):
@@ -75,7 +92,7 @@ def ensure_removed(name):
         raise RuntimeError("Sandbox cleanup could not be verified") from exc
 
 
-def run_sandbox(payload, image, browser=False):
+def run_sandbox(payload, image, browser=False, client=None):
     name = "dot-" + uuid.uuid4().hex
     cmd = sandbox_command(name,image,browser)
     output = bytearray()
@@ -90,9 +107,14 @@ def run_sandbox(payload, image, browser=False):
             deadline = time.monotonic()+35
             with selectors.DefaultSelector() as sel:
                 sel.register(process.stdout,selectors.EVENT_READ)
+                if client is not None:
+                    sel.register(client,selectors.EVENT_READ)
                 while True:
                     remaining = deadline-time.monotonic()
-                    if remaining <= 0 or not sel.select(remaining):
+                    ready = sel.select(max(0,remaining))
+                    if any(key.fileobj is client for key,_ in ready):
+                        raise Cancelled()
+                    if remaining <= 0 or not ready:
                         timed_out = True
                         break
                     chunk = os.read(process.stdout.fileno(),4096)
@@ -191,10 +213,146 @@ def fetch_html(url):
         conn.close()
 
 
-def handle(value):
+def close_session(owner):
+    session = SESSIONS.pop(owner,None)
+    if session is None:
+        return
+    proc = session["process"]
+    try:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=5)
+    finally:
+        proc.stdin.close()
+        proc.stdout.close()
+        ensure_removed(session["name"])
+
+
+def reap_sessions():
+    now = time.monotonic()
+    for owner,session in list(SESSIONS.items()):
+        if (session["process"].poll() is not None or now-session["last"]>SESSION_IDLE
+                or now-session["created"]>SESSION_LIFETIME):
+            close_session(owner)
+
+
+def session_command(owner, task, tool, args, client=None):
+    if not re.fullmatch(r"[0-9a-f]{64}",owner) or not re.fullmatch(r"[0-9a-f-]{36}",task):
+        raise Rejected("Invalid session identity")
+    if os.environ.get("DOT_BROWSER_SESSION_ENABLED") != "1":
+        raise Rejected("Interactive browser disabled")
+    reap_sessions()
+    session = SESSIONS.get(owner)
+    if session and session["task"] != task:
+        raise Rejected("Owner already has another browser task")
+    if tool == "navigate" and set(args)=={"url"}:
+        html = bounded_fetch(args["url"],client)
+        command = {"action":"navigate","html":base64.b64encode(html).decode()}
+    elif tool == "click" and set(args)=={"x","y"} and all(type(args[k]) is int for k in ("x","y")) and 0<=args["x"]<800 and 0<=args["y"]<450:
+        command = {"action":"click",**args}
+    elif tool == "type_text" and set(args)=={"text"} and isinstance(args["text"],str) and 1<=len(args["text"])<=1000:
+        command = {"action":"type_text",**args}
+    elif tool == "scroll" and set(args)=={"dy"} and type(args["dy"]) is int and -2000<=args["dy"]<=2000:
+        command = {"action":"scroll",**args}
+    elif tool == "observe" and not args:
+        command = {"action":"observe"}
+    else:
+        raise Rejected("Invalid browser action")
+    if session is None:
+        if tool != "navigate":
+            raise Rejected("Browser session missing; navigate first")
+        if len(SESSIONS)>=MAX_SESSIONS:
+            raise Rejected("Browser capacity reached")
+        name = "dot-"+uuid.uuid4().hex
+        cmd = sandbox_command(name,configured_image("DOT_BROWSER_SESSION_IMAGE"),browser=True)
+        idx = cmd.index("30s")
+        cmd[idx:] = ["1800s","python3","-I","-B","/opt/dot/session.py"]
+        proc = subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL,close_fds=True)
+        os.set_blocking(proc.stdin.fileno(),False)
+        os.set_blocking(proc.stdout.fileno(),False)
+        session = {"task":task,"name":name,"process":proc,"last":time.monotonic(),"created":time.monotonic()}
+        SESSIONS[owner] = session
+    proc = session["process"]
+    try:
+        wire = (json.dumps(command,ensure_ascii=True)+"\n").encode()
+        sent = 0
+        output = bytearray()
+        deadline = time.monotonic()+25
+        with selectors.DefaultSelector() as sel:
+            sel.register(proc.stdin,selectors.EVENT_WRITE)
+            sel.register(proc.stdout,selectors.EVENT_READ)
+            if client is not None:
+                sel.register(client,selectors.EVENT_READ)
+            while time.monotonic()<deadline:
+                ready = sel.select(max(0,deadline-time.monotonic()))
+                for key,_ in ready:
+                    if key.fileobj is client:
+                        raise Cancelled()
+                    if key.fileobj is proc.stdin:
+                        sent += os.write(proc.stdin.fileno(),wire[sent:sent+16384])
+                        if sent == len(wire):
+                            sel.unregister(proc.stdin)
+                    else:
+                        chunk = os.read(proc.stdout.fileno(),8192)
+                        if not chunk:
+                            raise RuntimeError("Browser exited")
+                        output.extend(chunk)
+                        if len(output)>64000:
+                            raise RuntimeError("Oversized browser result")
+                        if output.endswith(b"\n"):
+                            if sent != len(wire):
+                                raise RuntimeError("Unexpected browser response")
+                            result = json.loads(output)
+                            if not isinstance(result,dict) or result.get("ok") is not True:
+                                raise RuntimeError("Browser action failed")
+                            session["last"] = time.monotonic()
+                            return result
+        raise TimeoutError("Browser action deadline")
+    except BaseException:
+        # An uncertain action cannot be resumed or replayed against this page.
+        close_session(owner)
+        raise
+
+
+def bounded_fetch(url,client=None):
+    proc = subprocess.Popen([sys.executable,__file__,"--fetch"],stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+    payload = json.dumps(url).encode()
+    deadline = time.monotonic()+25
+    try:
+        while True:
+            check_client(client)
+            remaining = deadline-time.monotonic()
+            if remaining<=0:
+                raise TimeoutError("Fetch deadline")
+            try:
+                out,_ = proc.communicate(input=payload,timeout=min(.2,remaining))
+                break
+            except subprocess.TimeoutExpired:
+                payload = None
+        if proc.returncode == 2:
+            raise Rejected("Website snapshot rejected")
+        if proc.returncode or len(out)>MAX_HTML:
+            raise RuntimeError("Website snapshot failed")
+        return out
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate(timeout=5)
+
+
+def handle(value,client=None):
     if POISONED:
         return {"ok":False,"status":503}
-    if not isinstance(value,dict) or set(value)!={"provider","tool","arguments"}:
+    if not isinstance(value,dict):
+        raise Rejected("Invalid request")
+    fields = {"provider","tool","arguments"}
+    if value.get("provider") == "browser_session":
+        if set(value)!=fields|{"owner","task"} or not isinstance(value["arguments"],dict):
+            raise Rejected("Invalid session request")
+        return session_command(value["owner"],value["task"],value["tool"],value["arguments"],client)
+    if set(value)!=fields:
         raise Rejected("Invalid request")
     args = value["arguments"]
     if not isinstance(args,dict):
@@ -204,19 +362,11 @@ def handle(value):
         code = args["code"]
         if not isinstance(code,str) or not 1<=len(code.encode())<=4096:
             raise Rejected("Invalid code length")
-        row = run_sandbox(code.encode(),configured_image("DOT_CODE_IMAGE"))
+        row = run_sandbox(code.encode(),configured_image("DOT_CODE_IMAGE"),client=client)
     elif key == ("browser","open_url") and set(args)=={"url"}:
         image = configured_image("DOT_BROWSER_IMAGE")
-        # Overall deadline covers DNS and slow response headers.
-        fetched = subprocess.run([sys.executable,__file__,"--fetch"],
-                                 input=json.dumps(args["url"]).encode(),stdout=subprocess.PIPE,
-                                 stderr=subprocess.DEVNULL,timeout=25,check=False)
-        if fetched.returncode == 2:
-            raise Rejected("Website snapshot rejected")
-        if fetched.returncode or len(fetched.stdout)>MAX_HTML:
-            raise RuntimeError("Website snapshot failed")
-        page = fetched.stdout
-        row = run_sandbox(page,image,browser=True)
+        page = bounded_fetch(args["url"],client)
+        row = run_sandbox(page,image,browser=True,client=client)
         row["url"] = args["url"]
         row["mode"] = "offline_static_snapshot"
     else:
@@ -231,7 +381,9 @@ class Handler(socketserver.StreamRequestHandler):
             raw = self.rfile.readline(MAX_REQUEST+1)
             if len(raw)>MAX_REQUEST or not raw.endswith(b"\n"):
                 raise Rejected("Invalid message")
-            result = handle(json.loads(raw))
+            result = handle(json.loads(raw),self.connection)
+        except Cancelled:
+            result = {"ok":False,"status":409,"cancelled":True}
         except (Rejected,ValueError,TypeError):
             result = {"ok":False,"status":422}
         except (TimeoutError,socket.timeout,subprocess.TimeoutExpired):
@@ -242,6 +394,11 @@ class Handler(socketserver.StreamRequestHandler):
             self.wfile.write(json.dumps(result,ensure_ascii=False).encode()+b"\n")
         except OSError:
             pass
+
+
+class RunnerServer(socketserver.UnixStreamServer):
+    def service_actions(self):
+        reap_sessions()
 
 
 def main():
@@ -266,11 +423,13 @@ def main():
             if not re.fullmatch(r"dot-[0-9a-f]{32}",name):
                 raise RuntimeError("Unexpected labeled container")
             ensure_removed(name)
-        with socketserver.UnixStreamServer(str(path),Handler) as server:
+        with RunnerServer(str(path),Handler) as server:
             try:
                 os.chmod(path,0o660)
                 server.serve_forever()
             finally:
+                for owner in list(SESSIONS):
+                    close_session(owner)
                 path.unlink(missing_ok=True)
     finally:
         os.close(fd)
