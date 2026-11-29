@@ -2076,28 +2076,54 @@
     const root = $("messages");
     const conversation = currentConversation();
     if (!conversation || !conversation.messages.length) {
-      root.replaceChildren();
+      reconcileMessageArticles(root,[]);
+      screen.classList.remove("virtualized-messages");
       showOnly("welcomeScreen");
       return;
     }
+    ensureMessageResizeObserver();
+    installMessageVirtualScrollHandler(screen);
+    const messages=conversation.messages;
+    const snapshots=messages.map(message=>
+      message.role==="assistant" ? nativeSnapshotForMessage(message) : null);
+    const keys=messages.map((message,index)=>messageCacheKey(conversation,message,index));
+    const heights=messages.map((message,index)=>
+      state.messageHeightCache.get(keys[index]) || estimateMessageHeight(message,snapshots[index]));
+    const virtualizable=messages.map((message,index)=>
+      !message.pending && message.id!==state.streamingMessageId &&
+      !state.pinnedMessageKeys.has(keys[index]));
+    const focusedArticle=document.activeElement?.closest?.(".message");
+    const focusedKey=focusedArticle?.dataset?.messageCacheKey;
+    const focusedIndex=focusedKey?keys.indexOf(focusedKey):-1;
+    const pinnedIndices=focusedIndex>=0?[focusedIndex]:[];
+    const plan=typeof ResizeObserver==="function"
+      ? calculateMessageVirtualization(heights,virtualizable,screen.scrollTop,
+          screen.clientHeight,MESSAGE_VIRTUAL_OVERSCAN,stickToBottom,pinnedIndices)
+      : {indices:Array.from({length:messages.length},(_,index)=>index),
+         prefix:[0,...heights.reduce((sum,height)=>{sum.push(sum[sum.length-1]+height);return sum;},[0]).slice(1)],
+         virtualized:false};
+    screen.classList.toggle("virtualized-messages",plan.virtualized);
     const reusable=new Map();
     for(const child of root.children){
-      const identity=child.chat2apiNativeIdentity;
+      const identity=child.chat2apiMessageIdentity || child.chat2apiNativeIdentity;
       if(identity && identity.conversation===conversation && identity.owner===state.storageKey)
-        reusable.set(identity.message.id,child);
+        reusable.set(String(identity.messageId || identity.message?.id || ""),child);
     }
-    const articles=[];
+    const articlesByIndex=new Map();
     showOnly("chatScreen");
-    conversation.messages.forEach((message) => {
-      const snapshot=message.role==="assistant" ? nativeSnapshotForMessage(message) : null;
+    plan.indices.forEach((index) => {
+      const message=messages[index];
+      const snapshot=snapshots[index];
+      const messageKey=keys[index];
       const cacheable=Boolean(snapshot?.finality==="verified-final" && !message.pending &&
         message.recoveryStatus==="completed" && message.id!==state.streamingMessageId);
-      const fingerprint=cacheable?JSON.stringify([message.content,message.createdAt,message.references,
-        message.toolEvents,message.recoveryStatus,referencesForMessage(message)]):"";
-      const existing=cacheable?reusable.get(message.id):null;
-      const previous=existing?.chat2apiNativeIdentity;
+      const fingerprint=JSON.stringify([message.role,message.content,message.createdAt,message.pending,
+        message.references,message.toolEvents,message.recoveryStatus,messageImageIds(message),
+        messageFileAttachments(message),referencesForMessage(message)]);
+      const existing=reusable.get(String(message.id||index));
+      const previous=existing?.chat2apiMessageIdentity || existing?.chat2apiNativeIdentity;
       if(previous?.message===message && previous.snapshot===snapshot && previous.fingerprint===fingerprint){
-        articles.push(existing);
+        articlesByIndex.set(index,existing);
         return;
       }
       const article = document.createElement("article");
@@ -2243,6 +2269,12 @@
         caret.setAttribute("aria-label", "正在生成");
         body.appendChild(caret);
       }
+      article.dataset.messageCacheKey=messageKey;
+      article.dataset.messageIndex=String(index);
+      article.dataset.messageRequestId=String(message.requestId||"");
+      article.chat2apiMessageIdentity={conversation,message,messageId:String(message.id||index),
+        snapshot,fingerprint,owner:state.storageKey};
+      pinMessageWhileLocallyExpanded(article,messageKey);
       const actions = document.createElement("div");
       actions.className = "message-actions";
       if (message.role === "assistant" && message.pending && message.requestId) {
@@ -2290,14 +2322,44 @@
       content.append(header, body, actions);
       article.append(avatar, content);
       if(cacheable && nativeRendered) {
-        article.chat2apiNativeIdentity={conversation,message,snapshot,fingerprint,owner:state.storageKey};
+        article.chat2apiNativeIdentity={conversation,message,messageId:String(message.id||index),
+          snapshot,fingerprint,owner:state.storageKey};
         if(nativeSnapshotCanDeferLayout(snapshot) && !state.nativeFrameRequests.has(message.requestId))
           article.classList.add("native-layout-deferred");
       }
-      articles.push(article);
+      articlesByIndex.set(index,article);
     });
     document.querySelector(".native-reference-overlay")?.remove();
-    reconcileMessageArticles(root,articles);
+    const spacerCache=new Map([...root.children]
+      .filter(child=>child.classList?.contains("message-virtual-spacer"))
+      .map(child=>[child.dataset.virtualSpacerKey,child]));
+    const elements=[];
+    let cursor=0;
+    const spacerFor=(start,end)=>{
+      const spacerKey=String(conversation.id||"")+":"+start+"-"+end;
+      const spacer=spacerCache.get(spacerKey)||document.createElement("div");
+      spacer.className="message-virtual-spacer";
+      spacer.dataset.virtualSpacerKey=spacerKey;
+      spacer.setAttribute("aria-hidden","true");
+      spacer.style.height=Math.max(0,plan.prefix[end]-plan.prefix[start])+"px";
+      return spacer;
+    };
+    for(const index of plan.indices){
+      if(index>cursor)elements.push(spacerFor(cursor,index));
+      const article=articlesByIndex.get(index);
+      if(article)elements.push(article);
+      cursor=index+1;
+    }
+    if(cursor<messages.length)elements.push(spacerFor(cursor,messages.length));
+    reconcileMessageArticles(root,elements);
+    for(const index of plan.indices){
+      const message=messages[index];
+      if(message.role==="assistant" && message.requestId){
+        if(!snapshots[index] && !message.pending && message.recoveryStatus==="completed")
+          ensureNativeSnapshotForMessage(message);
+        if(state.nativeFrameRequests.has(message.requestId))void streamNativeContent(message.requestId);
+      }
+    }
     if (stickToBottom) screen.scrollTop = screen.scrollHeight;
     else screen.scrollTop = previousScrollTop;
   }
