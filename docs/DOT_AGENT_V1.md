@@ -76,6 +76,13 @@ Dot 的自动学习默认关闭，用户可在 Dot 长期记忆设置中显式�
 Paused interactive Chromium tasks can expose a same-origin MJPEG stream. The stream uses a dedicated frame-only capture action (no DOM enumeration or profile serialization), renews a fenced lease on every frame, and rechecks account policy and the connected provider binding. The current target is a bounded 5 FPS preview; it remains read-only and does not grant manual login/write permission.
 
 
+## 长期记忆与后台通知
+
+自动学习仍默认关闭，只从用户本人提交的任务目标抽取明确、非敏感的偏好。可识别的回答语言和回答风格使用稳定记忆键；同一键的新偏好会原子更新当前值，并保留可查看的冲突更新记录。删除记忆时同时删除其更新历史。
+
+检索采用中英文词项、中文二元词组、受控同义词扩展、BM25 风格 IDF/长度归一化和轻量时效加权的混合排序。它是本地轻量语义近似，不宣称使用神经向量嵌入。任务完成、失败、中断或取消会在同一数据库事务中写入持久通知，支持未读列表、单条已读和全部已读；通知按账户隔离。
+
+
 ## Slack 只读插件接入
 
 管理员在「插件管理」配置 Slack OAuth Client ID/Client Secret 并启用 Slack；用户从插件目录连接自己的 Slack 账户。OAuth 使用用户令牌，不申请 Bot Token 或写入权限。只请求 `search:read`、`channels:history`、`groups:history`、`im:history`、`mpim:history`。

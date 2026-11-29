@@ -28,11 +28,39 @@
       list.append(row);
     }
     if (!(data.data || []).length) list.append(node("p","暂无自动学习的记忆"));
+    const history = await api(base + "/memory/history");
+    const historyList = byId("dotMemoryHistory"); historyList.replaceChildren();
+    for (const item of history.data || []) {
+      const row = document.createElement("div"); row.className = "utility-item";
+      row.append(node("p", "原记忆："+item.old_content));
+      row.append(node("p", "更新为："+item.new_content));
+      row.append(node("small", new Date(item.changed_at*1000).toLocaleString()));
+      historyList.append(row);
+    }
+    if (!(history.data || []).length) historyList.append(node("p","暂无冲突更新记录"));
+  }
+
+  async function loadNotifications() {
+    const data = await api(base + "/notifications");
+    const list = byId("dotNotifications"); list.replaceChildren();
+    const items = data.data || [];
+    const unread = items.filter(item => !item.read_at).length;
+    byId("dotNotificationCount").textContent = unread ? "（"+unread+" 条未读）" : "（无未读）";
+    for (const item of items) {
+      const row = document.createElement("article"); row.className = "utility-item";
+      row.append(node("h3", item.title));
+      row.append(node("p", item.message));
+      row.append(node("small", new Date(item.created*1000).toLocaleString()));
+      if (!item.read_at) row.append(button("标记已读", () => api(base+"/notifications/"+item.id+"/read","POST")));
+      list.append(row);
+    }
+    if (!items.length) list.append(node("p","暂无后台任务通知"));
   }
   async function refresh(loadProfile = false) {
     const data = await api(base);
     if (owner && owner !== data.user_id) { location.reload(); throw new Error("账户已变化"); }
     owner = data.user_id;
+    await loadNotifications();
     if (loadProfile) {
       byId("dotMemory").value = data.memory || "";
       byId("dotMemoryForm").querySelector("button").disabled = false;
@@ -174,6 +202,8 @@
     });
   });
   byId("dotRefresh").addEventListener("click", () => execute(async () => {}));
+  byId("dotMarkAllRead").addEventListener("click", () => execute(
+    () => api(base+"/notifications/read-all","POST")));
   execute(async () => {}, true);
   setInterval(() => { if (!document.hidden && owner && !busy && !liveTaskId) execute(async () => {}); }, 4000);
   document.addEventListener("visibilitychange", () => {
