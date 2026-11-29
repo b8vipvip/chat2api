@@ -30,6 +30,10 @@ from urllib.parse import urlsplit
 MAX_REQUEST = 16384
 MAX_OUTPUT = 12000
 MAX_HTML = 256 * 1024
+MAX_RESOURCE = 1536 * 1024
+MAX_RESOURCE_COUNT = 48
+MAX_RESOURCE_TOTAL = 8 * 1024 * 1024
+MAX_SESSION_LINE = 2 * 1024 * 1024 + 128 * 1024
 MAX_SESSIONS = 2
 SESSION_IDLE = 600
 SESSION_LIFETIME = 1800
@@ -213,6 +217,88 @@ def fetch_html(url):
         conn.close()
 
 
+def fetch_resource(url, method, headers, budget, client=None):
+    """Fetch allowlisted HTTPS resources through DNS-pinned TLS."""
+    check_client(client)
+    if method not in {"GET","HEAD","OPTIONS"}:
+        raise Rejected("Browser network writes are disabled")
+    allow = {s.strip().lower() for s in os.environ.get("DOT_BROWSER_ALLOWED_HOSTS","").split(",") if s.strip()}
+    parsed = approved_url(url,allow)
+    if budget["count"] >= MAX_RESOURCE_COUNT or budget["bytes"] >= MAX_RESOURCE_TOTAL:
+        raise Rejected("Browser resource budget exceeded")
+    budget["count"] += 1
+    ip = public_addresses(parsed.hostname)[0]
+    conn = PinnedHTTPS(parsed.hostname,ip)
+    conn.timeout = 6
+    safe = {}
+    allowed_headers = {"accept","accept-language","cookie","authorization","referer",
+                       "origin","user-agent","range","x-requested-with",
+                       "access-control-request-method","access-control-request-headers"}
+    for key,value in (headers or {}).items():
+        name = str(key).lower()
+        value = str(value)
+        if name in allowed_headers and len(value)<=4096 and not any(c in value for c in "\r\n"):
+            if name == "referer":
+                source = urlsplit(value).hostname
+                if source and source.lower()!=parsed.hostname.lower():
+                    continue
+            if name == "origin":
+                source = urlsplit(value).hostname
+                if source and source.lower() not in allow:
+                    continue
+            if name == "authorization":
+                referer = urlsplit(headers.get("referer","")).hostname
+                if referer and referer.lower()!=parsed.hostname.lower():
+                    continue
+            safe[name] = value
+    safe["accept-encoding"] = "identity"
+    safe["connection"] = "close"
+    path = parsed.path or "/"
+    if parsed.query:
+        path += "?" + parsed.query
+    try:
+        conn.request(method,path,headers=safe)
+        response = conn.getresponse()
+        encoding = response.getheader("Content-Encoding","identity").lower()
+        if encoding not in {"","identity"}:
+            raise Rejected("Compressed upstream responses are not supported")
+        length = response.getheader("Content-Length")
+        if length and (not length.isdigit() or int(length)>MAX_RESOURCE):
+            raise Rejected("Browser resource exceeds size limit")
+        result = bytearray()
+        deadline = time.monotonic()+8
+        if method != "HEAD":
+            while len(result)<=MAX_RESOURCE:
+                check_client(client)
+                if time.monotonic()>=deadline:
+                    raise TimeoutError("Browser resource deadline")
+                chunk = response.read1(min(16384,MAX_RESOURCE+1-len(result)))
+                if not chunk:
+                    break
+                result.extend(chunk)
+        if len(result)>MAX_RESOURCE or budget["bytes"]+len(result)>MAX_RESOURCE_TOTAL:
+            raise Rejected("Browser resource byte limit")
+        budget["bytes"] += len(result)
+        out_headers = {}
+        cookies = []
+        for name,value in response.getheaders():
+            key = name.lower()
+            if key == "set-cookie":
+                if len(value)<=4096 and len(cookies)<20:
+                    cookies.append(value)
+            elif key in {"content-type","cache-control","expires","last-modified","etag",
+                         "location","content-security-policy","content-security-policy-report-only",
+                         "x-content-type-options","referrer-policy","access-control-allow-origin",
+                         "access-control-allow-credentials","access-control-allow-headers",
+                         "access-control-allow-methods","access-control-expose-headers",
+                         "access-control-max-age"} and len(value)<=4096:
+                out_headers[key] = value
+        return {"status":response.status,"headers":out_headers,"cookies":cookies,
+                "body":base64.b64encode(result).decode("ascii")}
+    finally:
+        conn.close()
+
+
 def close_session(owner):
     session = SESSIONS.pop(owner,None)
     if session is None:
@@ -248,12 +334,9 @@ def session_command(owner, task, tool, args, client=None):
     if tool == "navigate" and set(args)=={"url"}:
         if session is None and len(SESSIONS)>=MAX_SESSIONS:
             raise Rejected("Browser capacity reached")
-        try:
-            html = bounded_fetch(args["url"],client)
-        except Cancelled:
-            close_session(owner)
-            raise
-        command = {"action":"navigate","html":base64.b64encode(html).decode()}
+        allow = {s.strip().lower() for s in os.environ.get("DOT_BROWSER_ALLOWED_HOSTS","").split(",") if s.strip()}
+        approved_url(args["url"],allow)
+        command = {"action":"navigate","url":args["url"]}
     elif tool == "click" and set(args)=={"x","y"} and all(type(args[k]) is int for k in ("x","y")) and 0<=args["x"]<800 and 0<=args["y"]<450:
         command = {"action":"click",**args}
     elif tool == "type_text" and set(args)=={"text"} and isinstance(args["text"],str) and 1<=len(args["text"])<=1000:
@@ -282,39 +365,70 @@ def session_command(owner, task, tool, args, client=None):
     proc = session["process"]
     try:
         wire = (json.dumps(command,ensure_ascii=True)+"\n").encode()
-        sent = 0
         output = bytearray()
-        deadline = time.monotonic()+25
-        with selectors.DefaultSelector() as sel:
-            sel.register(proc.stdin,selectors.EVENT_WRITE)
-            sel.register(proc.stdout,selectors.EVENT_READ)
-            if client is not None:
-                sel.register(client,selectors.EVENT_READ)
-            while time.monotonic()<deadline:
-                ready = sel.select(max(0,deadline-time.monotonic()))
-                for key,_ in ready:
-                    if key.fileobj is client:
-                        raise Cancelled()
-                    if key.fileobj is proc.stdin:
-                        sent += os.write(proc.stdin.fileno(),wire[sent:sent+16384])
-                        if sent == len(wire):
-                            sel.unregister(proc.stdin)
-                    else:
-                        chunk = os.read(proc.stdout.fileno(),8192)
-                        if not chunk:
-                            raise RuntimeError("Browser exited")
-                        output.extend(chunk)
-                        if len(output)>64000:
-                            raise RuntimeError("Oversized browser result")
-                        if output.endswith(b"\n"):
-                            check_client(client)
-                            if sent != len(wire):
-                                raise RuntimeError("Unexpected browser response")
-                            result = json.loads(output)
-                            if not isinstance(result,dict) or result.get("ok") is not True:
-                                raise RuntimeError("Browser action failed")
-                            session["last"] = time.monotonic()
-                            return result
+        budget = {"count":0,"bytes":0}
+        deadline = time.monotonic()+35
+
+        def write_child(data):
+            offset = 0
+            while offset < len(data):
+                check_client(client)
+                if proc.poll() is not None or time.monotonic()>=deadline:
+                    raise TimeoutError("Browser IPC deadline")
+                with selectors.DefaultSelector() as write_sel:
+                    write_sel.register(proc.stdin,selectors.EVENT_WRITE)
+                    if client is not None:
+                        write_sel.register(client,selectors.EVENT_READ)
+                    ready = write_sel.select(min(.5,max(0,deadline-time.monotonic())))
+                if any(key.fileobj is client for key,_ in ready):
+                    raise Cancelled()
+                if not ready:
+                    continue
+                offset += os.write(proc.stdin.fileno(),data[offset:offset+65536])
+
+        write_child(wire)
+        while time.monotonic()<deadline:
+            check_client(client)
+            with selectors.DefaultSelector() as sel:
+                sel.register(proc.stdout,selectors.EVENT_READ)
+                if client is not None:
+                    sel.register(client,selectors.EVENT_READ)
+                ready = sel.select(min(.5,max(0,deadline-time.monotonic())))
+            if any(key.fileobj is client for key,_ in ready):
+                raise Cancelled()
+            if not ready:
+                if proc.poll() is not None:
+                    raise RuntimeError("Browser exited")
+                continue
+            chunk = os.read(proc.stdout.fileno(),8192)
+            if not chunk:
+                raise RuntimeError("Browser exited")
+            output.extend(chunk)
+            if len(output)>MAX_SESSION_LINE:
+                raise RuntimeError("Oversized browser IPC")
+            while b"\n" in output:
+                line,_,rest = output.partition(b"\n")
+                output = bytearray(rest)
+                message = json.loads(line)
+                if isinstance(message,dict) and message.get("event")=="network_request":
+                    try:
+                        response = fetch_resource(message.get("url",""),message.get("method",""),
+                                                  message.get("headers",{}),budget,client)
+                    except Cancelled:
+                        raise
+                    except Exception:
+                        response = {"status":451,"headers":{"content-type":"text/plain"},
+                                    "cookies":[],"body":""}
+                    reply = {"response_to":message.get("id"),**response}
+                    write_child((json.dumps(reply,separators=(",",":"))+"\n").encode())
+                    continue
+                if not isinstance(message,dict) or message.get("ok") is not True:
+                    raise RuntimeError("Browser action failed")
+                session["last"] = time.monotonic()
+                message["data"][0]["mode"] = "online_allowlisted"
+                message["data"][0]["network_requests"] = budget["count"]
+                message["data"][0]["network_bytes"] = budget["bytes"]
+                return message
         raise TimeoutError("Browser action deadline")
     except BaseException:
         # An uncertain action cannot be resumed or replayed against this page.
