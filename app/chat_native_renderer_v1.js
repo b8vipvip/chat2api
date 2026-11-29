@@ -380,12 +380,12 @@
     if (tag === "canvas_raster") {
       counts.rasters = (counts.rasters || 0) + 1;
       if(!Number.isInteger(value.width) || !Number.isInteger(value.height) ||
-        value.width<1 || value.height<1 || value.width>2048 || value.height>2048) return false;
+        value.width<1 || value.height<1 || value.width>4096 || value.height>4096) return false;
       counts.rasterPixels=(counts.rasterPixels || 0)+value.width*value.height;
-      return counts.rasterPixels<=8*1024*1024 && counts.rasters <= 4 && !MATH_TAGS.has(parentTag) && !SVG_TAGS.has(parentTag) &&
+      return counts.rasterPixels<=12*1024*1024 && counts.rasters <= 4 && !MATH_TAGS.has(parentTag) && !SVG_TAGS.has(parentTag) &&
         !["select","option","input","button","img"].includes(parentTag) &&
         Object.keys(value).length === 4 &&
-        typeof value.png === "string" && value.png.length <= 699052 &&
+        typeof value.png === "string" && value.png.length <= 933336 &&
         value.png.startsWith("iVBORw0KGgo") && /^[A-Za-z0-9+/]+={0,2}$/.test(value.png);
     }
     if (typeof tag !== "string" || !SAFE_TAGS.has(tag)) return false;
@@ -979,7 +979,7 @@
         (hasLocalOnlyControls(snapshot.root,onInteraction) ? " · 部分控件仅在本地预览" : "");
       const references = normalizeSourceReferences(sourceReferences);
       const root = document.createElement("div"); root.className = "native-rich-root";
-      root.appendChild(createNode(snapshot.root,snapshot,0,{references,layouts:classifyLayout(snapshot.root),radioGroups:new Map(),radioSelection:new Map(),radioIndex:0,canvasIndex:0,tabSelection:new Map(),pendingTabGroups:new Set(),prefix:"native-"+(++renderSequence),onInteraction,revision:snapshot.revision}));
+      root.appendChild(createNode(snapshot.root,snapshot,0,{references,layouts:classifyLayout(snapshot.root),radioGroups:new Map(),radioSelection:new Map(),radioIndex:0,tabSelection:new Map(),pendingTabGroups:new Set(),prefix:"native-"+(++renderSequence),onInteraction,revision:snapshot.revision}));
       const files = document.createElement("div"); files.className = "native-generated-files";
       for (const item of snapshot.files) {
         if (!item || typeof item !== "object" || typeof item.filename !== "string") continue;

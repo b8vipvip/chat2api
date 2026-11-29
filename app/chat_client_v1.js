@@ -5449,6 +5449,73 @@
     }
   }
 
+  async function refreshDynamicNativeCanvasFrames() {
+    if (!state.user || state.streaming || state.voiceActive || document.hidden ||
+        state.nativeInteractionRefreshInFlight ||
+        Number(state.nativeCanvasRefreshRetryAt || 0) > Date.now()) return;
+    const conversation = currentConversation();
+    if (!conversation) return;
+    const owner = String(state.user.user_id || "");
+    const scope = String(state.storageKey || "");
+    const stillActive = () => String(state.user?.user_id || "") === owner &&
+      String(state.storageKey || "") === scope && currentConversation()?.id === conversation.id &&
+      !state.streaming && !state.voiceActive && !document.hidden;
+    const candidates = [];
+    const seen = new Set();
+    const messages = conversation.messages || [];
+    const canvasFlags = state.nativeCanvasSnapshotFlags ||
+      (state.nativeCanvasSnapshotFlags = new WeakMap());
+    const hasCanvasRaster = snapshot => {
+      if (!snapshot || typeof snapshot !== "object") return false;
+      const cached = canvasFlags.get(snapshot);
+      if (cached !== undefined) return cached;
+      const stack = [snapshot.root];
+      let found = false;
+      while (stack.length) {
+        const node = stack.pop();
+        if (!node || typeof node !== "object") continue;
+        if (node.tag === "canvas_raster") { found = true; break; }
+        if (Array.isArray(node.children)) stack.push(...node.children);
+      }
+      canvasFlags.set(snapshot,found);
+      return found;
+    };
+    for (let index=messages.length-1;index>=0;index--) {
+      const message = messages[index];
+      if (message.role !== "assistant" || message.pending || !message.requestId ||
+          seen.has(message.requestId)) continue;
+      seen.add(message.requestId);
+      const snapshot = state.nativeSnapshots.get(message.requestId);
+      if (snapshot?.finality !== "verified-final" || !hasCanvasRaster(snapshot)) continue;
+      candidates.push(message.requestId);
+      if (candidates.length >= 6) break;
+    }
+    if (!candidates.length) return;
+    const cursor = state.nativeCanvasRefreshCursor;
+    const sameScope = cursor?.owner === owner && cursor?.scope === scope &&
+      cursor?.conversationId === conversation.id;
+    const previousIndex = sameScope ? candidates.indexOf(cursor.lastRequestId) : -1;
+    const requestId = candidates[(previousIndex + 1) % candidates.length];
+    state.nativeCanvasRefreshCursor = {owner,scope,conversationId:conversation.id,lastRequestId:requestId};
+    state.nativeInteractionRefreshInFlight = true;
+    try {
+      await refreshNativeSnapshot(requestId);
+      if (!stillActive()) return;
+      const latest = state.nativeSnapshots.get(requestId);
+      if (!latest || latest.finality !== "verified-final") return;
+      if (!hasCanvasRaster(latest)) return;
+      await submitNativeInteraction(requestId,{revision:latest.revision,
+        interaction_id:"native_refresh",action:"refresh_canvas",value:null});
+      state.nativeCanvasRefreshRetryAt = 0;
+    } catch (_) {
+      // A Worker page can temporarily navigate or lose its original reply DOM.
+      // Back off briefly; the last verified frame remains visible meanwhile.
+      state.nativeCanvasRefreshRetryAt = Date.now() + 3000;
+    } finally {
+      state.nativeInteractionRefreshInFlight = false;
+    }
+  }
+
   async function refreshInteractiveNativeSnapshots() {
     if (!state.user || state.streaming || state.voiceActive || document.hidden || state.nativeInteractionRefreshInFlight) return;
     const conversation = currentConversation();
@@ -6704,6 +6771,12 @@
       void retryInitialConversationSync();
     }
   }, 60_000);
+  // Dynamic Canvas/WebGL snapshots use a separate, bounded round-robin
+  // cadence. One verified assistant reply is sampled per tick; static frames
+  // return an unchanged ACK and do not create a new snapshot revision.
+  window.setInterval(() => {
+    if (document.visibilityState === "visible") void refreshDynamicNativeCanvasFrames();
+  }, 1500);
   // Completed native sidecars close their SSE stream. Recheck a bounded
   // set of visible interactive cards so another device's action converges.
   window.setInterval(() => {

@@ -372,9 +372,9 @@
       if (style.display==="none" || style.visibility==="hidden" || style.opacity==="0") return null;
       try {
         const output = document.createElement("canvas");
-        const remaining=8*1024*1024-canvasPixels;
+        const remaining=12*1024*1024-canvasPixels;
         if(remaining<1) return null;
-        const maxScale=Math.min(1,2048/width,2048/height,Math.sqrt(remaining/(width*height)));
+        const maxScale=Math.min(1,4096/width,4096/height,Math.sqrt(remaining/(width*height)));
         // Prefer HD pixels but bound total decoded area and encoded bytes.
         // Keep the old smaller fallback resolutions for dense frames.
         for(const factor of [1,0.75,0.5,0.375,0.25,0.1875]){
@@ -399,7 +399,7 @@
         const uri = output.toDataURL("image/png");
         const png = uri.startsWith("data:image/png;base64,") ? uri.slice(22) : "";
         if (!png || !/^[A-Za-z0-9+/]+={0,2}$/.test(png)) return null;
-        if(png.length>699052) continue;
+        if(png.length>933336) continue;
         canvasRasters++;
         canvasPixels+=output.width*output.height;
         canvasElements.push(element);
@@ -1524,7 +1524,8 @@
     const replay = {...context.active,nativeRevision:revision,nativeSentRevision:revision};
     let tree,media=null;
     try {
-      media=await interactionImageEvidence(replay,context);
+      media=message.action==="refresh_media"
+        ? await interactionImageEvidence(replay,context) : [];
       const latest=globalThis.__CHAT2API_NATIVE_DOM_EVIDENCE_V1__?.replyRoots?.(context.active);
       if(media!==null && Array.isArray(latest?.roots) && latest.roots.length===context.roots.length &&
           latest.roots.every((root,index)=>root===context.roots[index] && root.isConnected) &&
@@ -1841,7 +1842,7 @@
     if(message.action==="start")return startNativeVideoStream(message,workerReceivedAtMs);
     return {ok:false,error:"unknown-native-video-action"};
   }
-  globalThis.addEventListener?.("pagehide",()=>{
+  window.addEventListener("pagehide",()=>{
     for(const streamId of [...nativeVideoStreams.keys()])void stopNativeVideoStream(streamId);
   });
 
