@@ -585,11 +585,23 @@ def install_web_chat_features_v1(app: Any) -> Any:
                 or app.state.registry.sockets.get(client_id) is not websocket
                 or type(revision) is not int or not re.fullmatch(r"[a-f0-9]{32}", stream_id)):
             return False
-        return video_streams.touch(
+        touched = video_streams.touch(
             client_id=client_id, websocket=websocket,
             owner_key_id=str(row.get("api_key_id") or ""),
             request_id=request_id, stream_id=stream_id, revision=revision,
         )
+        if not touched:
+            # The relay may have expired while the extension socket remained
+            # connected. Stop the orphaned Worker encoder instead of letting a
+            # static Canvas keep resources alive without an active server lease.
+            try:
+                await app.state.registry.send(client_id, {
+                    "type": "chat.native.video.control", "action": "stop",
+                    "request_id": request_id, "stream_id": stream_id,
+                })
+            except Exception:
+                pass
+        return touched
 
     app.state.native_video_heartbeat_receiver = receive_native_video_heartbeat
 
