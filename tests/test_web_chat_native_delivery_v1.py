@@ -643,3 +643,20 @@ def test_native_video_api_is_owner_bound_and_relays_verified_worker_frames(tmp_p
         assert not app.state.native_video_streams.sessions
         assert [item.get("action") for item in socket.sent if item.get("type")=="chat.native.video.control"]==[
             "start","keyframe","stop"]
+
+
+def test_native_video_cleanup_scheduler_is_owned_by_custom_lifespan(tmp_path: Path) -> None:
+    settings = Settings(
+        CHAT2API_API_KEY="native-video-cleanup-master-key",
+        CHAT2API_DATA_DIR=str(tmp_path),
+    )
+    app = create_app(settings)
+    _install_shared_web_chat(app)
+
+    with TestClient(app):
+        task = getattr(app.state, "native_video_cleanup_task", None)
+        assert task is not None and not task.done(), (
+            "native video cleanup must start from the production custom lifespan"
+        )
+
+    assert app.state.native_video_cleanup_task is None
