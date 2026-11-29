@@ -31,6 +31,8 @@
     recoveryInFlight: new Set(),
     nativeSnapshots: new Map(),
     nativeStreams: new Map(),
+    nativeFrameUrls: new Map(),
+    nativeFrameSequences: new Map(),
     pendingImages: [],
     pendingImagesConversationId: "",
     pendingFiles: [],
@@ -5139,6 +5141,47 @@
     return {ok:true,revision:Number(result.revision || 0),persisted:result.persisted === true};
   }
 
+  async function updateNativeFrame(requestId,frame){
+    const surface=Number(frame?.surface_id),sequence=Number(frame?.sequence);
+    if(!/^req_[A-Za-z0-9_-]{8,120}$/.test(String(requestId||"")) ||
+        !Number.isInteger(surface) || surface<0 || surface>3 ||
+        !Number.isInteger(sequence) || sequence<1)return;
+    const key=requestId+":"+surface;
+    if(sequence<=(state.nativeFrameSequences.get(key)||0))return;
+    state.nativeFrameSequences.set(key,sequence);
+    const url="/api/user/chat/requests/"+encodeURIComponent(requestId)+
+      "/native-frames/"+surface+"?sequence="+sequence;
+    let objectUrl="";
+    try{
+      const response=await fetch(url,{method:"GET",credentials:"same-origin",cache:"no-store",
+        headers:{Accept:"image/jpeg"}});
+      if(!response.ok || !String(response.headers.get("content-type")||"").toLowerCase().startsWith("image/jpeg"))return;
+      const blob=await response.blob();
+      if(!blob.size || blob.size>512*1024 || state.nativeFrameSequences.get(key)!==sequence)return;
+      objectUrl=URL.createObjectURL(blob);
+      const hosts=[...document.querySelectorAll("[data-chat2api-native-render-request-id]")];
+      const host=hosts.find(item=>item.getAttribute("data-chat2api-native-render-request-id")===requestId);
+      if(!host){URL.revokeObjectURL(objectUrl);return;}
+      let image=host.querySelector('img[data-native-surface-id="'+surface+'"]');
+      if(!image){
+        image=document.createElement("img");
+        image.className="native-canvas-preview native-live-canvas-frame";
+        image.dataset.nativeSurfaceId=String(surface);
+        image.alt="ChatGPT 原生动态画面";
+        image.loading="eager";
+        image.decoding="async";
+        host.appendChild(image);
+      }
+      if(state.nativeFrameSequences.get(key)!==sequence){URL.revokeObjectURL(objectUrl);return;}
+      const previous=state.nativeFrameUrls.get(key);
+      image.src=objectUrl;
+      state.nativeFrameUrls.set(key,objectUrl);
+      if(previous)URL.revokeObjectURL(previous);
+      objectUrl="";
+    }catch(_){}
+    finally{if(objectUrl)URL.revokeObjectURL(objectUrl);}
+  }
+
   function consumeNativeSseFrame(frame,requestId) {
     const lines = frame.split(/\r?\n/);
     let eventName = "message";
@@ -5148,6 +5191,10 @@
       else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
     }
     if (eventName === "native.end") return true;
+    if (eventName === "native.frame" && data.length) {
+      try { void updateNativeFrame(requestId,JSON.parse(data.join("\n"))); } catch (_) {}
+      return false;
+    }
     if (eventName !== "native.snapshot" || !data.length) return false;
     try { applyNativeSnapshot(requestId,JSON.parse(data.join("\n"))); } catch (_) {}
     return false;
@@ -6469,6 +6516,9 @@
   }, 15000);
   window.addEventListener("beforeunload", () => {
     checkpointVoiceTranscript();
+    for(const url of state.nativeFrameUrls.values())try{URL.revokeObjectURL(url);}catch(_){}
+    state.nativeFrameUrls.clear();
+    state.nativeFrameSequences.clear();
     void flushClientDiagnostics(true);
     if (state.voiceAuthTimer !== null) window.clearInterval(state.voiceAuthTimer);
     if (state.voiceClient) void state.voiceClient.stop();

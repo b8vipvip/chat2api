@@ -1420,6 +1420,7 @@ assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
   const resultCanvas=canvasApi.snapshot(activeCanvas);
   assert.equal(resultCanvas.root.children[0].children[0].tag,"canvas_raster");
   assert.equal(resultCanvas.root.children[0].children[0].png,png);
+  assert.equal(resultCanvas.root.children[0].children[0].surface_id,0);
   assert.equal(activeCanvas.nativeCanvasOmitted,0);
   const refresh={type:"chat2api.native.interaction",request_id:activeCanvas.requestId,
     action:"refresh_canvas",interaction_id:"native_refresh",revision:1,value:null,action_id:"c".repeat(32)};
