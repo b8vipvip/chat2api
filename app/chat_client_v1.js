@@ -5276,25 +5276,69 @@
     return true;
   }
   function pruneInactiveNativeSnapshots(){
-    if(!state.nativeSnapshots) return;
-    const activeRequests = new Set((currentConversation()?.messages || [])
+    if(!state.nativeSnapshots)return;
+    const currentMessages=currentConversation()?.messages||[];
+    const activeRequests=new Set(currentMessages
       .filter(item=>item.role==="assistant" && item.requestId).map(item=>item.requestId));
-    const inactive = [...state.nativeSnapshots.keys()].filter(id=>!activeRequests.has(id));
     const sizes=state.nativeSnapshotSizes || (state.nativeSnapshotSizes=new WeakMap());
-    const bytes=id=>{
-      const snapshot=state.nativeSnapshots.get(id);
-      if(!snapshot) return 0;
+    const bytes=requestId=>{
+      const snapshot=state.nativeSnapshots.get(requestId);
+      if(!snapshot)return 0;
       let size=sizes.get(snapshot);
       if(size===undefined){size=JSON.stringify(snapshot).length*2;sizes.set(snapshot,size);}
       return size;
     };
-    let inactiveBytes=inactive.reduce((sum,id)=>sum+bytes(id),0);
-    while(inactive.length && (inactive.length>24 || inactiveBytes>12*1024*1024)){
-      const id=inactive.shift();
-      inactiveBytes-=bytes(id);
-      state.nativeSnapshots.delete(id);
+    const visibleRequests=new Set([...($("messages")?.children||[])]
+      .map(item=>String(item.dataset?.messageRequestId||"")).filter(Boolean));
+    const protectedRequests=new Set(currentMessages.slice(-12)
+      .map(item=>item.role==="assistant"?item.requestId:"").filter(Boolean));
+    for(const requestId of visibleRequests)protectedRequests.add(requestId);
+    const streaming=currentMessages.find(item=>item.id===state.streamingMessageId);
+    if(streaming?.requestId)protectedRequests.add(streaming.requestId);
+
+    const currentEntries=currentMessages.map((message,index)=>({
+      requestId:message.role==="assistant"?message.requestId:"",
+      index,
+    })).filter(item=>item.requestId && state.nativeSnapshots.has(item.requestId));
+    let currentBytes=currentEntries.reduce((sum,item)=>sum+bytes(item.requestId),0);
+    let currentCount=currentEntries.length;
+    for(const item of currentEntries){
+      if(currentCount<=MAX_CURRENT_NATIVE_SNAPSHOTS &&
+          currentBytes<=MAX_CURRENT_NATIVE_SNAPSHOT_BYTES)break;
+      if(protectedRequests.has(item.requestId))continue;
+      currentBytes-=bytes(item.requestId);
+      currentCount--;
+      state.nativeSnapshots.delete(item.requestId);
     }
+
+    const inactive=[...state.nativeSnapshots.keys()].filter(requestId=>!activeRequests.has(requestId));
+    let inactiveBytes=inactive.reduce((sum,requestId)=>sum+bytes(requestId),0);
+    while(inactive.length && (inactive.length>24 || inactiveBytes>12*1024*1024)){
+      const requestId=inactive.shift();
+      inactiveBytes-=bytes(requestId);
+      state.nativeSnapshots.delete(requestId);
+    }
+    for(const requestId of [...state.nativeSnapshotRetryAt.keys()])
+      if(!activeRequests.has(requestId))state.nativeSnapshotRetryAt.delete(requestId);
+    while(state.nativeSnapshotRetryAt.size>128)
+      state.nativeSnapshotRetryAt.delete(state.nativeSnapshotRetryAt.keys().next().value);
   }
+  function ensureNativeSnapshotForMessage(message){
+    const requestId=String(message?.requestId||"");
+    if(!requestId || message?.role!=="assistant" || message.pending ||
+        message.recoveryStatus!=="completed" || state.nativeSnapshots.has(requestId) ||
+        state.nativeSnapshotFetches.has(requestId))return;
+    const retryAt=state.nativeSnapshotRetryAt.get(requestId)||0;
+    if(retryAt>Date.now())return;
+    state.nativeSnapshotFetches.add(requestId);
+    void refreshNativeSnapshot(requestId).then(ok=>{
+      if(ok)state.nativeSnapshotRetryAt.delete(requestId);
+      else state.nativeSnapshotRetryAt.set(requestId,Date.now()+15000);
+    }).catch(()=>{
+      state.nativeSnapshotRetryAt.set(requestId,Date.now()+15000);
+    }).finally(()=>state.nativeSnapshotFetches.delete(requestId));
+  }
+
   async function refreshNativeSnapshot(requestId) {
     const before = state.nativeSnapshots.get(requestId);
     const owner = String(state.user?.user_id || "");
@@ -6549,6 +6593,8 @@
       state.nativeStreams.forEach(controller=>controller.abort());
       state.nativeStreams.clear();
       state.nativeSnapshots.clear();
+      state.nativeSnapshotFetches.clear();
+      state.nativeSnapshotRetryAt.clear();
       for(const url of state.nativeFrameUrls.values())try{URL.revokeObjectURL(url);}catch(_){}
       state.nativeFrameUrls.clear();
       state.nativeFrameSequences.clear();
