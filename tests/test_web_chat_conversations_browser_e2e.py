@@ -512,7 +512,7 @@ def test_web_chat_long_worker_reply_remains_complete_and_scrollable() -> None:
                 paragraph.style.maxWidth="100%";
                 paragraph.style.overflowWrap="anywhere";
                 paragraph.style.wordBreak="break-word";
-                paragraph.textContent="Worker rich reply block "+i+" "+("content ".repeat(3));
+                paragraph.textContent="Worker reply "+i+" "+("content ".repeat(3));
                 body.appendChild(paragraph);
               }
               document.querySelector("#messages").appendChild(article);
