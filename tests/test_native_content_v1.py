@@ -1200,3 +1200,47 @@ def test_hd_canvas_raster_and_aggregate_pixel_budget():
         validate_native_snapshot({**payload,"root":{"tag":"div","children":[raster,raster]}})
     with pytest.raises(ValueError,match="bounds"):
         validate_native_snapshot({**payload,"root":{**raster,"width":4097}})
+
+
+def test_native_custom_action_and_aria_toggle_control_schema():
+    import pytest
+    from app.native_content_v1 import validate_native_snapshot
+
+    snapshot = {
+        "version": 1, "revision": 1,
+        "root": {"tag": "div", "children": [
+            {"tag": "button", "interaction_id": "nc_1_1",
+             "control": {"kind": "action", "label": "Next month", "disabled": False}},
+            {"tag": "button", "interaction_id": "nc_1_2",
+             "control": {"kind": "toggle", "label": "Show details", "disabled": False,
+                         "pressed": False, "role": "checkbox"}},
+            {"tag": "button", "interaction_id": "nc_1_3",
+             "control": {"kind": "toggle", "label": "Compact view", "disabled": False,
+                         "pressed": True, "role": "switch"}},
+        ]},
+    }
+    validated = validate_native_snapshot(snapshot)
+    assert validated["root"]["children"][0]["control"]["kind"] == "action"
+    assert validated["root"]["children"][1]["control"]["role"] == "checkbox"
+    assert validated["root"]["children"][2]["control"]["role"] == "switch"
+
+    invalid_role = {
+        **snapshot,
+        "root": {"tag": "div", "children": [
+            {"tag": "button", "interaction_id": "nc_1_1",
+             "control": {"kind": "toggle", "label": "Invalid", "disabled": False,
+                         "pressed": False, "role": "button"}}
+        ]},
+    }
+    with pytest.raises(ValueError, match="Invalid native toggle control"):
+        validate_native_snapshot(invalid_role)
+
+    invalid_action = {
+        **snapshot,
+        "root": {"tag": "div", "children": [
+            {"tag": "button", "interaction_id": "nc_1_1",
+             "control": {"kind": "action", "label": "", "disabled": False}}
+        ]},
+    }
+    with pytest.raises(ValueError, match="Invalid native action button"):
+        validate_native_snapshot(invalid_action)
