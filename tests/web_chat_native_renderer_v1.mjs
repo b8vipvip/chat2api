@@ -577,6 +577,16 @@ assert.equal(mathCalls.length,callsBeforeStyledMath,
   "KaTeX must not discard non-default fraction presentation attributes");
 assert.equal(findTag(styledMathHost,"mfrac").attributes.linethickness,"0.08em");
 assert.equal(findTag(styledMathHost,"math").attributes.class,"native-mathml");
+const sizedMath={version:1,revision:17,finality:"verified-final",assets:[],files:[],root:{
+  tag:"math",math_attrs:{display:"block",mathsize:"1.25em"},
+  children:[{tag:"semantics",children:[{tag:"mi",text:"x"},
+    {tag:"annotation",math_attrs:{encoding:"application/x-tex"},text:"x"}]}]
+}};
+const sizedMathHost=new FakeElement("div");
+assert(renderer.renderNativeSnapshot(sizedMathHost,sizedMath));
+assert.equal(mathCalls.length,callsBeforeStyledMath,
+  "explicit MathML mathsize must not be discarded by KaTeX");
+assert.equal(findTag(sizedMathHost,"math").attributes.mathsize,"1.25em");
 const boldMath={version:1,revision:17,finality:"verified-final",assets:[],files:[],root:{
   tag:"math",math_attrs:{display:"block",mathvariant:"bold"},
   children:[{tag:"semantics",children:[{tag:"mi",text:"x"},
