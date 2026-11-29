@@ -1,0 +1,83 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const source=readFileSync("chrome_extension/content_native_content_v1.js","utf8");
+const batchStart=source.indexOf("  function takeNativeVideoBatch(state)");
+const batchEnd=source.indexOf("  async function flushNativeVideoBatch(state)",batchStart);
+const encodeStart=source.indexOf("  function encodeNativeVideoSourceFrame(state,sourceFrame,now)");
+const encodeEnd=source.indexOf("  async function consumeNativeVideoTrack(state,stream)",encodeStart);
+assert.ok(batchStart>=0 && batchEnd>batchStart && encodeStart>=0 && encodeEnd>encodeStart);
+const code=source.slice(batchStart,batchEnd)+source.slice(encodeStart,encodeEnd);
+const hashes=[11,12,12,13,14];
+const encoded=[];
+const configured=[];
+class FakeVideoFrame {
+  constructor(canvas,options){this.canvas=canvas;this.timestamp=options.timestamp;this.duration=options.duration;this.closed=false;}
+  close(){this.closed=true;}
+}
+const context=vm.createContext({
+  Math,Number,Object,Array,Uint8Array,VideoFrame:FakeVideoFrame,
+  nativeVideoFrameSampleHash(){return hashes.shift()??null;},
+  stopNativeVideoStream(){},
+});
+const helpers=vm.runInContext(code+"\\n({takeNativeVideoBatch,encodeNativeVideoSourceFrame})",context);
+const state={
+  stopped:false,failed:false,streamId:"stream",
+  pendingBitrate:0,bitrate:400000,encoderConfig:{bitrate:400000,framerate:30},
+  currentFps:30,fps:30,
+  encoder:{
+    encodeQueueSize:0,
+    encode(frame,options){encoded.push({timestamp:frame.timestamp,duration:frame.duration,keyFrame:options.keyFrame,frame});},
+    configure(config){configured.push({...config});},
+  },
+  output:{},outputContext:{clearRect(){},drawImage(){}},
+  lastCapture:0,lastKeyframeAt:-Infinity,lastTimestamp:-1,startedAt:100,
+  captureTimestampOrigin:null,captureMonotonicOrigin:null,lastSampleHash:null,
+  forceKeyframe:true,waitingKeyframe:true,sequence:0,
+};
+helpers.encodeNativeVideoSourceFrame(state,{timestamp:10000},200);
+helpers.encodeNativeVideoSourceFrame(state,{timestamp:43333},234);
+helpers.encodeNativeVideoSourceFrame(state,{timestamp:76666},268);
+helpers.encodeNativeVideoSourceFrame(state,{timestamp:110000},302);
+assert.deepEqual(encoded.map(frame=>frame.timestamp),[100000,133333,200000],
+  "Worker monotonic timestamps must preserve source-frame deltas and skip duplicate frames");
+assert.equal(encoded[0].keyFrame,true);
+assert.equal(encoded[1].keyFrame,false);
+assert.ok(encoded[0].duration>0 && encoded[1].duration>0);
+assert.ok(encoded.every((frame,index)=>index===0 || frame.timestamp>encoded[index-1].timestamp));
+
+// Capture cadence is bounded by the adaptive FPS, and encoder queue pressure
+// lowers the rate without enqueuing more work.
+const beforeThrottle=encoded.length;
+helpers.encodeNativeVideoSourceFrame(state,{timestamp:120000},312);
+assert.equal(encoded.length,beforeThrottle,"frames inside the current FPS interval are skipped");
+state.encoder.encodeQueueSize=3;
+helpers.encodeNativeVideoSourceFrame(state,{timestamp:143333},336);
+assert.equal(encoded.length,beforeThrottle,"a full encoder queue must apply backpressure");
+assert.equal(state.currentFps,25);
+assert.equal(state.forceKeyframe,true);
+state.encoder.encodeQueueSize=0;
+state.pendingBitrate=250000;
+helpers.encodeNativeVideoSourceFrame(state,{timestamp:166666},380);
+assert.equal(state.bitrate,250000);
+assert.equal(configured.length,1);
+assert.equal(state.forceKeyframe,false,"a reconfigured encoder must resume with a keyframe");
+
+// Batches are bounded by both frame count and encoded byte size.
+const pendingState={pending:Array.from({length:8},(_,i)=>({sequence:i,data:"x".repeat(1000)}))};
+const batch=helpers.takeNativeVideoBatch(pendingState);
+assert.equal(batch.length,6);
+assert.equal(pendingState.pending.length,2);
+const invalidState={pending:[{sequence:1,data:"x".repeat(350001)}],waitingKeyframe:false,forceKeyframe:false};
+assert.deepEqual(helpers.takeNativeVideoBatch(invalidState),[]);
+assert.equal(invalidState.pending.length,0);
+assert.equal(invalidState.waitingKeyframe,true);
+assert.equal(invalidState.forceKeyframe,true);
+
+// WebGL-backed HTMLCanvasElements use a capture-stream track and processor
+// when the browser exposes them; rAF remains the bounded compatibility path.
+assert.ok(source.includes("source.captureStream(fps)"));
+assert.ok(source.includes("new MediaStreamTrackProcessor({track})"));
+assert.ok(source.includes("else state.raf=requestAnimationFrame(tick)"));
+console.log("Native WebCodecs encoder cadence, timestamp, deduplication and backpressure tests passed");
