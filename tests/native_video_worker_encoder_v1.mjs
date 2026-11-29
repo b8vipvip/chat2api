@@ -115,6 +115,8 @@ assert.ok(source.includes("fps<5 || fps>30"),"Worker must accept the adaptive 5f
 assert.ok(source.includes("width>4096 || height>2160"),"Worker must accept 4K canvas dimensions");
 assert.ok(source.includes("totalPixels>12*1024*1024"),"Worker must enforce an aggregate 12MP capture budget");
 assert.ok(source.includes("chunk.byteLength>512*1024"),"Worker must cap encoded frame size at the server's 512KiB limit");
+assert.ok(source.includes("next.data.length>699052"),"base64 frame cap must match the server decoder");
+assert.ok(source.includes("encodedBytes+next.data.length>1400*1024"),"Worker batches must stay within the bounded 1.4MiB envelope");
 assert.ok(source.includes("Math.max(5,state.currentFps-5)"),"backpressure must not lower FPS below 5");
 const trackStart=source.indexOf("async function consumeNativeVideoTrack");
 const trackEnd=source.indexOf("async function startNativeVideoStream",trackStart);
