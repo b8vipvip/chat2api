@@ -1710,7 +1710,10 @@
         return {ok:false,error:"native-refresh-superseded"};
     }
     const next=nativeControlCaptureContexts.get(requestId);
+    const hasLiveCanvasSurface=node=>Boolean(node && typeof node==="object" &&
+      (node.tag==="canvas_surface" || (Array.isArray(node.children) && node.children.some(hasLiveCanvasSurface))));
     if (!tree || tree.revision!==revision+1 || replay.nativeGraphicsUnsupported ||
+        (message.action==="refresh_canvas" && hasLiveCanvasSurface(tree.root)) ||
         (!next && !(message.action==="refresh_controls" && context.canvasRasters===0)) ||
         (next?.canvasRasters || 0)!==context.canvasRasters || media===null ||
         new TextEncoder().encode(JSON.stringify(tree)).length>6*1024*1024) {
