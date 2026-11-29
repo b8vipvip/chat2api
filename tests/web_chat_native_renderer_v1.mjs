@@ -533,3 +533,57 @@ const highlightedCode=findTag(componentHost,"code");
 assert(findAll(highlightedCode,n=>n.className==="native-code-keyword").length>=1);
 function exactText(node){return node.nodeType===3?node.textContent:(node.childNodes||[]).map(exactText).join("");}
 assert.equal(exactText(highlightedCode),"const x = 42; // comment\nreturn x;");
+
+
+const languageHost=new FakeElement("div");
+const languageSnapshot={version:1,revision:13,finality:"verified-final",assets:[],files:[],root:{tag:"div",children:[
+  {tag:"pre",children:[{tag:"code",text:"def ratio(a, b):\n    return a // b # floor"}]},
+  {tag:"pre",children:[{tag:"code",text:"SELECT id FROM users WHERE active = 1; -- filter"}]},
+  {tag:"pre",children:[{tag:"code",text:'{"count":42,"ok":true}'}]},
+  {tag:"pre",children:[{tag:"code",text:"ordinary plain text"}]}
+]}};
+assert(renderer.renderNativeSnapshot(languageHost,languageSnapshot));
+const languageCodes=findAll(languageHost,n=>n.tagName==="code");
+assert.deepEqual(languageCodes.map(n=>n.attributes["data-code-language"]),["python","sql","json","plain"]);
+assert.equal(exactText(languageCodes[0]),"def ratio(a, b):\n    return a // b # floor");
+assert.equal(findAll(languageCodes[0],n=>n.className==="native-code-comment").map(exactText).join(""),"# floor");
+assert.equal(exactText(languageCodes[2]),'{"count":42,"ok":true}');
+let mathCalls=[];
+window.katex={render(tex,node,options){mathCalls.push({tex,options});node.textContent="rendered";}};
+const annotated={version:1,revision:14,finality:"verified-final",assets:[],files:[],root:{tag:"div",children:[
+  {tag:"math",math_attrs:{display:"block"},children:[{tag:"semantics",children:[
+    {tag:"mi",text:"x"},{tag:"annotation",math_attrs:{encoding:"application/x-tex"},text:"x"}
+  ]}]}
+]}};
+const mathHost=new FakeElement("div");
+assert(renderer.renderNativeSnapshot(mathHost,annotated));
+assert.equal(mathCalls.length,1);
+assert.equal(mathCalls[0].tex,"x");
+assert.equal(mathCalls[0].options.trust,false);
+assert.equal(mathCalls[0].options.throwOnError,true);
+window.katex={render(){throw Error("invalid TeX");}};
+assert(renderer.renderNativeSnapshot(mathHost,annotated));
+assert.equal(findTag(mathHost,"math").attributes.display,"block");
+delete window.katex;
+
+
+const playbackHost=new FakeElement("div");
+const playbackSnapshot={version:1,revision:15,finality:"verified-final",assets:[],root:{tag:"p",text:"video"},
+  files:[{status:"ready",filename:"sample.mp4",mime_type:"video/mp4",url:"https://chat.example/api/generated-files/abcdef/token_12345678"}]};
+const savedProgress=[];
+assert(renderer.renderNativeSnapshot(playbackHost,playbackSnapshot,[],null,{
+  playback:[{fileId:"abcdef",positionMs:42000,updatedAt:1}],
+  onPlayback:(id,position)=>savedProgress.push([id,position]),
+}));
+const player=findTag(playbackHost,"video");
+player.isConnected=true;
+player.currentTime=0;
+player.duration=120;
+player.events.loadedmetadata();
+assert.equal(player.currentTime,42);
+assert.equal(player.autoplay,undefined);
+player.events.seeked();
+assert.equal(savedProgress.length,0);
+player.currentTime=15;
+player.events.seeked();
+assert.deepEqual(savedProgress,[["abcdef",15000]]);

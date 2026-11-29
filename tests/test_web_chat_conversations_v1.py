@@ -1047,3 +1047,47 @@ def test_plugin_provider_result_journal_recovers_full_response_and_fences_old_ho
     with sqlite3.connect(reopened.path) as connection:
         assert connection.execute("SELECT COUNT(*) FROM web_chat_plugin_results").fetchone()[0] == 0
     assert reopened.plugin_result(*successor, second)["state"] == "denied"
+
+
+def test_completed_native_only_turn_is_preserved_and_owner_checked(tmp_path: Path):
+    import pytest
+    from types import SimpleNamespace
+    from app.web_chat_conversations_v1 import normalize_conversation
+
+    conversation = _conversation("c2a_native_only_0001")
+    request_id = "req_native_only_123456"
+    conversation["messages"][1].update(content="",requestId=request_id)
+    accounts = SimpleNamespace(owns_key=lambda user,key: user=="owner" and key=="native-key")
+    telemetry = {request_id:{"api_key_id":"native-key"}}
+    row = normalize_conversation(conversation["id"],conversation,accounts=accounts,
+                                 telemetry=telemetry,user_id="owner")
+    assert row["messages"][1]["content"]==""
+    assert row["messages"][1]["requestId"]==request_id
+    store=WebChatConversationStoreV1(tmp_path)
+    assert store.upsert("owner",row,0)[0]
+    reopened=WebChatConversationStoreV1(tmp_path)
+    assert reopened.list_for_user("owner")[0]["messages"][1]["requestId"]==request_id
+    with pytest.raises(LookupError):
+        normalize_conversation(conversation["id"],conversation,accounts=accounts,
+                               telemetry=telemetry,user_id="other")
+    with pytest.raises(ValueError,match="content is empty"):
+        normalize_conversation(conversation["id"],conversation,accounts=accounts,
+                               telemetry={},user_id="owner")
+
+
+def test_native_media_playback_is_owner_scoped_and_normalized():
+    from types import SimpleNamespace
+    from app.web_chat_conversations_v1 import normalize_conversation
+    conversation=_conversation("c2a_native_playback_001")
+    rid="req_native_playback_1234"
+    conversation["messages"][1].update(requestId=rid,mediaPlayback=[
+        {"fileId":"file_1234","positionMs":42000,"updatedAt":200,"url":"https://unsafe.example/token"},
+        {"fileId":"file_1234","positionMs":1000,"updatedAt":300},
+        {"fileId":"../unsafe","positionMs":5,"updatedAt":300},
+    ])
+    accounts=SimpleNamespace(owns_key=lambda user,key: user=="owner" and key=="native-key")
+    row=normalize_conversation(conversation["id"],conversation,accounts=accounts,
+                               telemetry={rid:{"api_key_id":"native-key"}},user_id="owner")
+    assert row["messages"][1]["mediaPlayback"]==[{"fileId":"file_1234","positionMs":1000,"updatedAt":300}]
+    row=normalize_conversation(conversation["id"],conversation,accounts=accounts,telemetry={},user_id="owner")
+    assert "mediaPlayback" not in row["messages"][1]
