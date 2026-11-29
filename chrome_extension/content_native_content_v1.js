@@ -472,7 +472,8 @@
         const step=number("aria-valuestep",number("data-step",1));
         const value=number("aria-valuenow",NaN);
         const units=(value-min)/step;
-        if(!label || ![min,max,step,value,units].every(Number.isFinite) ||
+        if(!label || element.closest?.("nav,aside,footer,header,form,[role='menu'],[role='dialog']") ||
+            ![min,max,step,value,units].every(Number.isFinite) ||
             [min,max,step,value].some(item=>Math.abs(item)>1000000) ||
             min>=max || step<=0 || value<min || value>max ||
             Math.abs(units-Math.round(units))>1e-6)return null;
