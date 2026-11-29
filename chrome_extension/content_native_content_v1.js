@@ -620,7 +620,7 @@
       if (element.closest?.("form")) return null;
       const controlStyle=getComputedStyle(element);
       if(controlStyle.display==="none" || controlStyle.visibility==="hidden") return null;
-      if (tag!=="input" && ["checkbox","switch"].includes(semanticRole)) {
+      if (["div","span"].includes(tag) && ["checkbox","switch"].includes(semanticRole)) {
         const checkedRaw=element.getAttribute?.("aria-checked");
         const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
         if (!["true","false"].includes(checkedRaw) || !label || label.length>160 ||
@@ -639,7 +639,7 @@
         return {tag:"button",interaction_id:interactionId,style:safeStyle(element),
           control:{kind:"toggle",label,disabled,pressed:checkedRaw==="true",role:semanticRole}};
       }
-      if (tag!=="input" && semanticRole==="button") {
+      if (["div","span"].includes(tag) && semanticRole==="button") {
         const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
         if(!label || label.length>160 ||
             element.closest?.("nav,aside,footer,header,[role='menu'],[role='dialog']")) return null;
@@ -1432,8 +1432,8 @@
     if ((["checkbox","radio","range"].includes(target.kind) && (tag!=="input" || liveType!==target.kind))
         || (target.kind==="select" && (tag!=="select" || element.multiple))
         || (target.kind==="disclosure" && tag!=="details")
-        || (target.kind==="action" && !(tag==="button" || element.getAttribute?.("role")==="button"))
-        || (target.kind==="aria-toggle" && !["checkbox","switch"].includes(element.getAttribute?.("role"))))
+        || (target.kind==="action" && !(tag==="button" || (["div","span"].includes(tag) && element.getAttribute?.("role")==="button")))
+        || (target.kind==="aria-toggle" && !(["button","div","span"].includes(tag) && ["checkbox","switch"].includes(element.getAttribute?.("role")))))
       return {ok:false,error:"native-control-kind-changed"};
     try {
       if (target.kind === "disclosure" && action === "set_open" && typeof value === "boolean") {
@@ -1497,7 +1497,7 @@
           element.dispatchEvent(new Event("change",{bubbles:true,composed:true}));
         }
       } else if (target.kind === "action" && action === "activate" && value === null) {
-        if (!(tag==="button" || element.getAttribute?.("role")==="button")) {
+        if (!(tag==="button" || (["div","span"].includes(tag) && element.getAttribute?.("role")==="button"))) {
           return {ok:false,error:"native-action-button-no-longer-valid"};
         }
         element.click();
