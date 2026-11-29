@@ -57,7 +57,7 @@ class DotGoal(BaseModel):
     goal: str = Field(min_length=1, max_length=8000)
     model: str = Field(min_length=1, max_length=120)
     idempotency_key: uuid.UUID
-    provider: Literal["", "github", "gmail", "github,gmail", "browser", "code", "browser_session"] = ""
+    provider: Literal["", "github", "gmail", "github,gmail", "slack", "github,slack", "gmail,slack", "github,gmail,slack", "browser", "code", "browser_session"] = ""
     use_memory: bool = False
     multi_agent: bool = False
 

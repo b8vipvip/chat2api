@@ -1368,3 +1368,104 @@ def test_leased_plugin_tool_response_is_committed_before_http_ack(tmp_path: Path
         assert len(calls) == 1
         oauth.disconnect(uid,"github")
         assert client.post(url,json=args,headers=headers).status_code == 409
+
+
+def test_slack_user_oauth_and_read_only_message_tools(tmp_path: Path, monkeypatch):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider("slack", enabled=True, client_id="slack-client",
+                        client_secret="slack-client-secret", private_repos=False)
+
+    class FakeResponse:
+        headers = {}
+        def __init__(self, payload): self.payload = payload
+        def raise_for_status(self): return None
+        def json(self): return self.payload
+
+    calls = []
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): return False
+        async def post(self, url, **kwargs):
+            calls.append(("POST", url, kwargs))
+            if url == "https://slack.com/api/oauth.v2.user.access":
+                assert kwargs["data"]["code"] == "slack-code"
+                assert "code_verifier" not in kwargs["data"]
+                return FakeResponse({
+                    "ok": True, "access_token": "xoxp-user-token",
+                    "refresh_token": "xoxe-refresh-token", "expires_in": 3600,
+                    "authed_user": {"id": "U12345678", "scope":
+                        "search:read,channels:history,groups:history,im:history,mpim:history"},
+                    "team": {"id": "T12345678", "name": "Example Workspace"},
+                })
+            if url == "https://slack.com/api/auth.test":
+                assert kwargs["headers"]["Authorization"] == "Bearer xoxp-user-token"
+                return FakeResponse({"ok": True, "user_id": "U12345678", "user": "alice",
+                                     "team_id": "T12345678", "team": "Example Workspace"})
+            raise AssertionError(url)
+        async def get(self, url, **kwargs):
+            calls.append(("GET", url, kwargs))
+            assert kwargs["headers"]["Authorization"] == "Bearer xoxp-user-token"
+            if url == "https://slack.com/api/search.messages":
+                assert kwargs["params"]["query"] == "release decision"
+                return FakeResponse({"ok": True, "messages": {
+                    "matches": [{
+                        "channel": {"id": "C12345678", "name": "engineering"},
+                        "text": "Release is approved for Friday", "user": "U87654321",
+                        "username": "bob", "ts": "1730000000.000001",
+                        "thread_ts": "1730000000.000001", "reply_count": 1,
+                        "permalink": "https://example.slack.com/archives/C12345678/p1730000000000001",
+                    }],
+                    "pagination": {"page": 1, "page_count": 1, "total_count": 1},
+                }})
+            if url == "https://slack.com/api/conversations.replies":
+                assert kwargs["params"]["channel"] == "C12345678"
+                assert kwargs["params"]["ts"] == "1730000000.000001"
+                assert kwargs["params"]["cursor"] == "reply-cursor"
+                return FakeResponse({"ok": True, "messages": [
+                    {"user": "U87654321", "text": "Release is approved", "ts": "1730000000.000001",
+                     "thread_ts": "1730000000.000001", "reply_count": 1},
+                    {"user": "U12345678", "text": "Acknowledged", "ts": "1730000001.000002",
+                     "thread_ts": "1730000000.000001"},
+                ], "response_metadata": {"next_cursor": "next-reply-cursor"}})
+            raise AssertionError(url)
+
+    monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+    with TestClient(app) as client:
+        user = register(client, "slack-readonly@example.com")
+        started = client.get("/api/user/plugins/oauth/slack/start", follow_redirects=False)
+        assert started.status_code == 303
+        auth_params = parse_qs(urlsplit(started.headers["location"]).query)
+        requested = auth_params["user_scope"][0].split()
+        assert "search:read" in requested
+        assert "channels:history" in requested and "groups:history" in requested
+        assert "chat:write" not in requested and "channels:write" not in requested
+        assert "code_challenge" not in auth_params
+        callback = client.get("/api/user/plugins/oauth/slack/callback",
+                              params={"state": auth_params["state"][0], "code": "slack-code"},
+                              follow_redirects=False)
+        assert callback.status_code == 303
+        connection = store.connection(user["user_id"], "slack")
+        assert connection["access_token"] == "xoxp-user-token"
+        assert connection["provider_subject"] == "T12345678:U12345678"
+        assert "search:read" in connection["scopes"]
+
+        search = client.post("/api/user/plugins/slack/tools/search_messages",
+                             headers=ORIGIN, json={"query": "release decision", "page": 1})
+        assert search.status_code == 200, search.text
+        assert search.json()["data"][0]["channel"] == "engineering"
+        assert search.json()["pagination"]["total_count"] == 1
+
+        thread = client.post("/api/user/plugins/slack/tools/get_thread",
+                             headers=ORIGIN, json={"channel": "C12345678",
+                                                   "ts": "1730000000.000001",
+                                                   "cursor": "reply-cursor"})
+        assert thread.status_code == 200, thread.text
+        assert thread.json()["data"][1]["text"] == "Acknowledged"
+        assert thread.json()["pagination"]["next_cursor"] == "next-reply-cursor"
+
+        write_attempt = client.post("/api/user/plugins/slack/tools/chat_postMessage",
+                                    headers=ORIGIN, json={"channel": "C12345678", "text": "hello"})
+        assert write_attempt.status_code == 404
+        assert len([call for call in calls if call[0] == "GET"]) == 2
