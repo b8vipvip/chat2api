@@ -585,7 +585,7 @@
             active.nativeGraphicsUnsupported++;
           }
         }
-        if (!graphical.length && label && label.length<=160 && !element.form) {
+        if (!graphical.length && semanticRole==="button" && label && label.length<=160 && !element.form) {
           if(chars+label.length>textBudget) {
             active.nativeStructuralFailure="interactive-action-label-budget";
             truncated=true;
