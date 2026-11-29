@@ -62,7 +62,10 @@ assert.ok(source.includes("response.status===404 || response.status===410"),
   "expired server streams must enter the reconnect path");
 assert.ok(source.includes("nativeVideoRecoveryScopeActive(session)"),
   "reconnect must remain scoped to the same user, conversation, revision and visible host");
-assert.ok(source.includes("const delays=[250,500,1000,2000,4000,8000,15000,30000,30000]"),
-  "reconnect attempts must use bounded backoff");
+assert.ok(source.includes("const delay=Math.min(30000,250*Math.pow(2,attempt++))"),
+  "reconnect attempts must use exponential backoff capped at 30 seconds");
+assert.ok(source.includes('window.addEventListener("pageshow",()=>resumeVisibleNativeVideo())') &&
+  source.includes('window.addEventListener("focus",()=>resumeVisibleNativeVideo())'),
+  "visible previews must resume after browser page restore or focus");
 
 console.log("Native video 4K limits, cross-device clock mapping, reconnect and keyframe fairness passed");
