@@ -2264,14 +2264,10 @@
       }
       const article = document.createElement("article");
       article.className = "message " + message.role;
-      if(message.role==="assistant" && typeof message.content==="string" && message.content.length>50000){
-        article.style.contentVisibility="auto";
-        article.style.containIntrinsicSize="800px";
-        article.style.minWidth="0";
-        article.style.maxWidth="100%";
-        article.style.boxSizing="border-box";
-        article.style.overflowWrap="anywhere";
-        article.style.wordBreak="break-word";
+      if(message.role==="assistant" && !message.pending &&
+          message.id!==state.streamingMessageId &&
+          typeof message.content==="string" && message.content.length>50000){
+        article.classList.add("long-text-layout-deferred");
       }
       if(message.role==="assistant" && message.requestId){
         article.setAttribute("data-chat2api-native-request-id",message.requestId);

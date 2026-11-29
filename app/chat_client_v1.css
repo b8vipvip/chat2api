@@ -462,3 +462,9 @@ body.sidebar-collapsed .sidebar{display:none}
 @supports (content-visibility:auto) and (contain-intrinsic-block-size:auto 480px){
   .message.assistant.native-layout-deferred{content-visibility:auto;contain-intrinsic-block-size:auto 480px}
 }
+
+/* Defer only block-axis layout of completed long text, not inline sizing. */
+.message.assistant.long-text-layout-deferred{min-width:0;max-width:100%;overflow-wrap:anywhere}
+@supports (content-visibility:auto) and (contain-intrinsic-block-size:auto 800px){
+  .message.assistant.long-text-layout-deferred{content-visibility:auto;contain-intrinsic-block-size:auto 800px}
+}
