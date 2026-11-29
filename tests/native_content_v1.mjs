@@ -1507,10 +1507,14 @@ assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
     stopNativeVideoStream:async id=>{stopped.push(id);streams.delete(id);},
     Number,Promise,
   });
-  assert.deepEqual(await stop(150),{ok:true,stopped:1});
+  const stoppedResult=await stop(150);
+  assert.equal(stoppedResult.ok,true);
+  assert.equal(stoppedResult.stopped,1);
   assert.deepEqual(stopped,["old"]);
   assert.ok(streams.has("new"));
-  assert.deepEqual(await stop(Number.NaN),{ok:false,stopped:0});
+  const invalidResult=await stop(Number.NaN);
+  assert.equal(invalidResult.ok,false);
+  assert.equal(invalidResult.stopped,0);
 }
 
 
@@ -1533,7 +1537,7 @@ assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
   assert.equal(take(state).length,1);
   const oversized={pending:[{sequence:3,data:"x".repeat(350001)}],
     waitingKeyframe:false,forceKeyframe:false};
-  assert.deepEqual(take(oversized),[]);
+  assert.equal(take(oversized).length,0);
   assert.equal(oversized.pending.length,0);
   assert.equal(oversized.waitingKeyframe,true);
   assert.equal(oversized.forceKeyframe,true);
