@@ -2454,7 +2454,6 @@
       article.dataset.messageRequestId=String(message.requestId||"");
       article.chat2apiMessageIdentity={conversation,message,messageId:String(message.id||index),
         snapshot,fingerprint,owner:state.storageKey};
-      pinMessageWhileLocallyExpanded(article,messageKey);
       const actions = document.createElement("div");
       actions.className = "message-actions";
       if (message.role === "assistant" && message.pending && message.requestId) {
@@ -2501,6 +2500,7 @@
       actions.appendChild(copy);
       content.append(header, body, actions);
       article.append(avatar, content);
+      pinMessageWhileLocallyExpanded(article,messageKey);
       if(cacheable && nativeRendered) {
         article.chat2apiNativeIdentity={conversation,message,messageId:String(message.id||index),
           snapshot,fingerprint,owner:state.storageKey};
