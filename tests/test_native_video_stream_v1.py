@@ -1,4 +1,5 @@
 import base64
+import pytest
 
 from app.native_video_stream_v1 import NativeVideoStreamStore
 
