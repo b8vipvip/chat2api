@@ -539,10 +539,13 @@ def validate_native_snapshot(payload: object) -> dict:
             if raster_pixels>12*1024*1024:
                 raise ValueError("Canvas decoded pixel budget exceeded")
             raster = _validate_canvas_raster(value)
-            if "surface_id" in raster:
-                if raster["surface_id"] in canvas_surface_ids:
-                    raise ValueError("Duplicate canvas surface identity")
-                canvas_surface_ids.add(raster["surface_id"])
+            # Legacy snapshots did not carry explicit surface IDs. Assign
+            # their stable tree-order index before the renderer/video path.
+            surface_id = raster.get("surface_id", raster_count - 1)
+            if surface_id in canvas_surface_ids:
+                raise ValueError("Duplicate canvas surface identity")
+            canvas_surface_ids.add(surface_id)
+            raster["surface_id"] = surface_id
             return raster
         if not isinstance(tag, str) or tag not in SAFE_TAGS:
             raise ValueError("Unsupported native element")
