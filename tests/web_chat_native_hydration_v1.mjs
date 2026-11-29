@@ -303,6 +303,7 @@ const dynamicStart=source.indexOf("  async function refreshDynamicNativeCanvasFr
 const dynamicEnd=source.indexOf("  async function refreshInteractiveNativeSnapshots(",dynamicStart);
 assert.ok(dynamicStart>=0 && dynamicEnd>dynamicStart);
 const dynamicSource=source.slice(dynamicStart,dynamicEnd);
+assert.match(source,/void refreshDynamicNativeCanvasFrames\(\);\\s*\}, 1500\);/,\n  "visible Web Chat schedules bounded live Canvas/WebGL refreshes"\n);
 const conversation={id:"canvas-conversation",messages:[
   {id:"old",role:"assistant",requestId:"req_canvas_old_123456"},
   {id:"new",role:"assistant",requestId:"req_canvas_new_123456"},
