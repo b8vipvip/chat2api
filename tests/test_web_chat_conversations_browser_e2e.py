@@ -381,7 +381,7 @@ def test_web_chat_native_reply_has_no_outer_scroll_frame_and_cards_reflow() -> N
         try:
             page = browser.new_page(viewport={"width": 390, "height": 600})
             page.set_content("""<html data-theme="light"><body>
-              <main class="main-panel"><div class="chat-screen"><div class="messages">
+              <main class="main-panel" style="height:100%"><div class="chat-screen"><div class="messages">
                 <article class="message assistant"><div class="message-content">
                   <div class="message-body" id="reply"></div>
                 </div></article>
