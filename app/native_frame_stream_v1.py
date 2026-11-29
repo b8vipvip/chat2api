@@ -80,7 +80,7 @@ class NativeFrameStore:
             encoded = output.getvalue()
             if len(encoded) > MAX_FRAME_BYTES:
                 scaled = image.copy()
-                scaled.thumbnail((1280, 720), Image.Resampling.LANCZOS)
+                scaled.thumbnail((1024, 576), Image.Resampling.LANCZOS)
                 output = io.BytesIO()
                 scaled.save(output, format="JPEG", quality=66, optimize=False, progressive=False)
                 encoded = output.getvalue()

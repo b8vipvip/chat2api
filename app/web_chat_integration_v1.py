@@ -793,7 +793,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
                         else:
                             if terminal_since is None:
                                 terminal_since = time.monotonic()
-                            if time.monotonic() - terminal_since >= 2.5:
+                            if time.monotonic() - terminal_since >= 8.0:
                                 yield "event: native.end\ndata: {}\n\n"
                                 return
                 except (ValueError, OSError):

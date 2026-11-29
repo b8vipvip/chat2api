@@ -122,6 +122,18 @@
       });
     } catch (_) {}
   }
+  state.renewNativeRequestRoute = async requestId => {
+    const target=state.nativeRequestTabs.get(String(requestId||""));
+    if(!target || target.expiresAt<=Date.now())return false;
+    if(target.expiresAt-Date.now()<NATIVE_ROUTE_TTL_MS/2){
+      state.nativeRequestTabs.delete(String(requestId));
+      state.nativeRequestTabs.set(String(requestId),{
+        ...target,expiresAt:Date.now()+NATIVE_ROUTE_TTL_MS,
+      });
+      await persistNativeRequestTabs();
+    }
+    return true;
+  };
 
   function terminalTypeFor(message) {
     if (message?.type === "image.request") return "image.error";

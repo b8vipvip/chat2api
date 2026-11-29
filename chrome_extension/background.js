@@ -176,6 +176,8 @@ function awaitNativeFrameAck(event,sender){
       typeof event.data!=="string" || event.data.length<1 || event.data.length>699052 ||
       !/^[A-Za-z0-9+/]+={0,2}$/.test(event.data))
     return Promise.resolve({ok:false,error:"invalid-native-frame-or-worker-tab"});
+  if(pendingNativeFrameAcks.size>=32)
+    return Promise.resolve({ok:false,error:"native-frame-ack-backpressure"});
   const key=nativeFrameAckKey(event);
   if(pendingNativeFrameAcks.has(key))return Promise.resolve({ok:false,error:"native-frame-ack-pending"});
   const sentOn=socket;
@@ -584,6 +586,8 @@ async function connectSocket() {
         if(!pending || pending.socket!==event.target)return;
         clearTimeout(pending.timer);
         pendingNativeFrameAcks.delete(key);
+        if(message.ok===true)
+          void globalThis.__CHAT2API_CONVERSATION_DISPATCH_V1__?.renewNativeRequestRoute?.(message.request_id);
         pending.resolve({ok:message.ok===true,error:String(message.error||"").slice(0,80)});
         return;
       }
