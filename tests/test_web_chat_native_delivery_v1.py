@@ -492,6 +492,7 @@ def test_native_video_api_is_owner_bound_and_relays_verified_worker_frames(tmp_p
         assert started.status_code==200,started.text
         opened=started.json()
         assert opened["codec"]=="vp8" and opened["fps"]==30
+        assert opened["timebase"]=="worker-monotonic-us"
         assert opened["canvases"]==[{"index":0,"width":2,"height":2}]
         assert socket.sent[-1]["type"]=="chat.native.video.control"
         assert socket.sent[-1]["action"]=="start"
