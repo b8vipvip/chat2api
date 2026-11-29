@@ -76,17 +76,17 @@ def test_video_stream_channel_memory_cap_applies_backpressure():
     opened=store.create(request_id="req_native_video123",owner_key_id="owner",
         client_id="worker",websocket=socket,revision=1,
         canvases=[{"index":0,"width":320,"height":240}])
-    payload=base64.b64encode(b"x"*128*1024).decode()
+    payload=b"x"*96*1024
     sequence=0
     for batch in range(8):
         frames=[]
         for offset in range(4):
-            frames.append(frame(sequence,sequence+1,keyframe=(sequence==0),payload=payload.encode("ascii")))
+            frames.append(frame(sequence,sequence+1,keyframe=(sequence==0),payload=payload))
             sequence+=1
         result=store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",
             message=event(opened,batch=f"{batch+1:032x}",frames=frames))
         assert result["accepted"],result
-    assert store.total_bytes==4*1024*1024
+    assert store.total_bytes==32*len(base64.b64encode(payload))
     overflow=event(opened,batch="f"*32,frames=[frame(sequence,sequence+1,False,payload.encode("ascii"))])
     result=store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",message=overflow)
     assert result["accepted"] is False and result["reason"]=="video-backpressure"
@@ -168,7 +168,7 @@ def test_four_canvas_channels_sustain_30fps_for_five_minutes_without_buffer_grow
             cursors[index]=polled["next_sequence"]
         now[0]+=0.1
     assert cursors=={i:8999 for i in range(4)}
-    assert 0 < store.total_bytes <= 4*90*len(payload)
+    assert 0 < store.total_bytes <= 4*90*len(base64.b64encode(payload))
     assert len(store.sessions)==1
     assert store.close_socket(socket)==1
     assert store.total_bytes==0 and not store.sessions
