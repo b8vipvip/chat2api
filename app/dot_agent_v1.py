@@ -29,6 +29,8 @@ TOOLS = {
     "github.get_file_contents": ("repository", "path", "ref"),
     "gmail.search_messages": ("query",),
     "gmail.get_message": ("message_id",),
+    "slack.search_messages": ("query", "page"),
+    "slack.get_thread": ("channel", "ts", "cursor"),
 }
 
 

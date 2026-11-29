@@ -20,7 +20,7 @@
 <h3>自动学习的记忆</h3><div id="dotLearnedMemory" aria-live="polite"></div></section>
 <section><h2>新建任务</h2>
 <form id="dotGoalForm"><label>目标 <textarea id="dotGoal" maxlength="8000" rows="4" required></textarea></label>
-<label>自主插件（可选，需先在插件页连接） <select id="dotProvider"><option value="">不使用</option><option value="github">GitHub 只读</option><option value="gmail">Gmail 只读</option><option value="github,gmail">GitHub + Gmail 联合只读（允许模型综合两者数据）</option><option value="browser">独立 Chromium 网页快照（管理员启用）</option><option value="browser_session">交互式 Chromium（允许站点内动态读取，写入受限）</option><option value="code">Python 隔离执行（管理员启用）</option></select></label>
+<label>自主插件（可选，需先在插件页连接） <select id="dotProvider"><option value="">不使用</option><option value="github">GitHub 只读</option><option value="gmail">Gmail 只读</option><option value="github,gmail">GitHub + Gmail 联合只读（允许模型综合两者数据）</option><option value="slack">Slack 只读</option><option value="github,slack">GitHub + Slack 联合只读</option><option value="gmail,slack">Gmail + Slack 联合只读</option><option value="github,gmail,slack">GitHub + Gmail + Slack 联合只读</option><option value="browser">独立 Chromium 网页快照（管理员启用）</option><option value="browser_session">交互式 Chromium（允许站点内动态读取，写入受限）</option><option value="code">Python 隔离执行（管理员启用）</option></select></label>
 <label><input type="checkbox" id="dotUseMemory"> 允许任务使用当前长期记忆</label>
 <label><input type="checkbox" id="dotMultiAgent"> 多 Agent 协作（3个分析 Agent 并行，额外模型调用）</label>
 <label>模型 <select id="dotModel" required></select></label>

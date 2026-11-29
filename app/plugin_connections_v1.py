@@ -34,6 +34,69 @@ from .user_commerce import USER_SESSION_COOKIE
 _PRIVATE_HEADERS = {"Cache-Control": "private, no-store", "Vary": "Cookie"}
 _GITHUB_REPO = re.compile(r"^(?!\.{1,2}/)[A-Za-z0-9_.-]{1,100}/(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}$")
 _GMAIL_ID = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
+_SLACK_CHANNEL_ID = re.compile(r"^[CDG][A-Z0-9]{8,24}$")
+_SLACK_TIMESTAMP = re.compile(r"^\d{10}\.\d{6}$")
+_SLACK_USER_SCOPES = (
+    "search:read", "channels:history", "groups:history", "im:history", "mpim:history",
+)
+
+
+def _slack_missing_scopes(tool_name: str, granted_scopes: Any, channel: str = "") -> list[str]:
+    scopes = set(_scope_list(granted_scopes))
+    if tool_name == "search_messages":
+        required = {"search:read"}
+    elif tool_name == "get_thread":
+        prefix = channel[:1]
+        if prefix == "C":
+            required = {"channels:history"}
+        elif prefix == "D":
+            required = {"im:history"}
+        elif prefix == "G":
+            return [] if scopes.intersection({"groups:history", "mpim:history"}) else ["groups:history or mpim:history"]
+        else:
+            required = set()
+    else:
+        required = set()
+    return sorted(required - scopes)
+
+
+def _slack_channel_id(value: Any) -> str:
+    channel = value.strip() if isinstance(value, str) else ""
+    if not _SLACK_CHANNEL_ID.fullmatch(channel):
+        raise HTTPException(422, "channel must be a valid Slack conversation ID", headers=_PRIVATE_HEADERS)
+    return channel
+
+
+def _slack_timestamp(value: Any) -> str:
+    timestamp = value.strip() if isinstance(value, str) else ""
+    if not _SLACK_TIMESTAMP.fullmatch(timestamp):
+        raise HTTPException(422, "ts must be a Slack message timestamp", headers=_PRIVATE_HEADERS)
+    return timestamp
+
+
+def _slack_cursor(value: Any) -> str | None:
+    if value is None:
+        return None
+    if (not isinstance(value, str) or not value or len(value) > 1024
+            or any(ord(char) < 32 or ord(char) == 127 for char in value)):
+        raise HTTPException(422, "cursor must be a valid Slack cursor", headers=_PRIVATE_HEADERS)
+    return value
+
+
+def _slack_response(payload: Any, store: Any, user_id: str) -> dict[str, Any]:
+    if isinstance(payload, dict) and payload.get("ok") is True:
+        return payload
+    error = str(payload.get("error") or "unknown_error") if isinstance(payload, dict) else "invalid_response"
+    if error in {"invalid_auth", "not_authed", "token_revoked", "account_inactive"}:
+        store.disconnect(user_id, "slack")
+        raise HTTPException(409, "Slack 授权已失效，请重新连接账户", headers=_PRIVATE_HEADERS)
+    if error == "missing_scope":
+        raise HTTPException(403, "Slack OAuth 缺少所需只读权限，请重新连接并授予权限", headers=_PRIVATE_HEADERS)
+    if error in {"channel_not_found", "message_not_found", "thread_not_found", "no_such_channel"}:
+        raise HTTPException(404, "Slack 未找到该会话或消息，或当前账户无权访问", headers=_PRIVATE_HEADERS)
+    if error in {"ratelimited", "rate_limited"}:
+        raise HTTPException(429, "Slack API 请求过于频繁，请稍后重试", headers=_PRIVATE_HEADERS)
+    raise HTTPException(502, "Slack 服务暂时不可用，请稍后重试", headers=_PRIVATE_HEADERS)
 
 
 def _github_repo_name(value: Any) -> str:
@@ -121,6 +184,13 @@ PROVIDERS: dict[str, dict[str, Any]] = {
         "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
         "token_url": "https://oauth2.googleapis.com/token",
         "api_base": "https://gmail.googleapis.com/gmail/v1",
+    },
+    "slack": {
+        "name": "Slack",
+        "description": "搜索工作区消息并读取会话线程。使用用户 OAuth 只读权限，不发送消息、不修改工作区。",
+        "authorize_url": "https://slack.com/oauth/v2/authorize",
+        "token_url": "https://slack.com/api/oauth.v2.user.access",
+        "api_base": "https://slack.com/api",
     },
 }
 
@@ -273,12 +343,12 @@ class PluginOAuthStore:
     def public_provider(self, provider_id: str, redirect_uri: str) -> dict[str, Any]:
         spec = PROVIDERS[provider_id]
         config = self.provider(provider_id) or {}
-        scopes = (
-            ["read:user", "repo"] if config.get("private_repos")
-            else ["read:user"]
-        ) if provider_id == "github" else [
-            "openid", "email", "profile", "https://www.googleapis.com/auth/gmail.readonly"
-        ]
+        if provider_id == "github":
+            scopes = ["read:user", "repo"] if config.get("private_repos") else ["read:user"]
+        elif provider_id == "slack":
+            scopes = list(_SLACK_USER_SCOPES)
+        else:
+            scopes = ["openid", "email", "profile", "https://www.googleapis.com/auth/gmail.readonly"]
         return {
             "id": provider_id,
             "name": spec["name"],
@@ -655,12 +725,12 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
         ).decode("ascii").rstrip("=")
         state = store.create_state(provider_id, str(user["user_id"]), verifier)
         spec = PROVIDERS[provider_id]
-        scopes = (
-            ["read:user", "repo"] if config.get("private_repos")
-            else ["read:user"]
-        ) if provider_id == "github" else [
-            "openid", "email", "profile", "https://www.googleapis.com/auth/gmail.readonly"
-        ]
+        if provider_id == "github":
+            scopes = ["read:user", "repo"] if config.get("private_repos") else ["read:user"]
+        elif provider_id == "slack":
+            scopes = list(_SLACK_USER_SCOPES)
+        else:
+            scopes = ["openid", "email", "profile", "https://www.googleapis.com/auth/gmail.readonly"]
         params = {
             "client_id": config["client_id"], "redirect_uri": uri,
             "response_type": "code", "scope": " ".join(scopes),
@@ -669,6 +739,13 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
         }
         if provider_id == "gmail":
             params.update({"access_type": "offline", "prompt": "consent", "include_granted_scopes": "true"})
+        elif provider_id == "slack":
+            # User-only OAuth: request no bot scopes and do not use bot credentials.
+            params["scope"] = ""
+            params.pop("response_type", None)
+            params.pop("code_challenge", None)
+            params.pop("code_challenge_method", None)
+            params["user_scope"] = " ".join(_SLACK_USER_SCOPES)
         return RedirectResponse(spec["authorize_url"] + "?" + urlencode(params), status_code=303, headers=_PRIVATE_HEADERS)
 
     async def exchange_oauth_code(
@@ -678,6 +755,49 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
         spec = PROVIDERS[provider_id]
         timeout = httpx.Timeout(15.0, connect=5.0)
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+            if provider_id == "slack":
+                response = await client.post(
+                    spec["token_url"],
+                    data={
+                        "client_id": config["client_id"], "client_secret": config["client_secret"],
+                        "code": code, "redirect_uri": uri, "grant_type": "authorization_code",
+                    },
+                    headers={"Accept": "application/json"},
+                )
+                response.raise_for_status()
+                token_payload = response.json()
+                access_token = str(token_payload.get("access_token") or "")
+                if token_payload.get("ok") is not True or not access_token:
+                    raise PluginConnectionError("Slack OAuth token exchange failed")
+                profile_response = await client.post(
+                    spec["api_base"] + "/auth.test",
+                    headers={"Authorization": "Bearer " + access_token},
+                )
+                profile_response.raise_for_status()
+                profile = profile_response.json()
+                if not isinstance(profile, dict) or profile.get("ok") is not True:
+                    raise PluginConnectionError("Slack account identity lookup failed")
+                authed_user = token_payload.get("authed_user") or {}
+                team = token_payload.get("team") or {}
+                team_id = str(profile.get("team_id") or team.get("id") or "")
+                user_id = str(profile.get("user_id") or authed_user.get("id") or "")
+                if not team_id or not user_id:
+                    raise PluginConnectionError("Slack OAuth response did not identify the workspace user")
+                expires_in = token_payload.get("expires_in")
+                expires_at = int(time.time()) + max(60, int(expires_in)) if expires_in else None
+                return (
+                    {
+                        "access_token": access_token,
+                        "refresh_token": str(token_payload.get("refresh_token") or authed_user.get("refresh_token") or ""),
+                        "expires_at": expires_at,
+                    },
+                    {
+                        "subject": team_id + ":" + user_id,
+                        "label": str(profile.get("team") or team.get("name") or team_id) + "/" +
+                                 str(profile.get("user") or user_id),
+                    },
+                    _scope_list(authed_user.get("scope") or token_payload.get("scope") or ""),
+                )
             if provider_id == "github":
                 response = await client.post(
                     spec["token_url"],
@@ -812,7 +932,20 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                     async with httpx.AsyncClient(
                         timeout=httpx.Timeout(8.0, connect=3.0), follow_redirects=False,
                     ) as client:
-                        if provider_id == "gmail":
+                        if provider_id == "slack":
+                            response = await client.post(
+                                "https://slack.com/api/auth.revoke",
+                                headers={"Authorization": "Bearer " + connection["access_token"]},
+                            )
+                            response.raise_for_status()
+                            payload = response.json()
+                            if payload.get("ok") is True:
+                                revocation_status = "revoked"
+                            elif payload.get("error") in {"token_revoked", "not_authed"}:
+                                revocation_status = "already_revoked"
+                            else:
+                                revocation_status = "failed"
+                        elif provider_id == "gmail":
                             response = await client.post(
                                 "https://oauth2.googleapis.com/revoke",
                                 data={"token": connection["access_token"]},
@@ -936,8 +1069,10 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
         # Cached results are still gated by a currently authorized connection.
         connection = store.connection(user_id, provider_id)
         if not connection or (provider_id == "github" and _github_scope_mismatch(
-                bool(config.get("private_repos")), connection.get("scopes"))):
-            raise HTTPException(409, "请重新连接插件账户", headers=_PRIVATE_HEADERS)
+                bool(config.get("private_repos")), connection.get("scopes"))) or (
+                provider_id == "slack" and _slack_missing_scopes(
+                    tool_name, connection.get("scopes"), str(payload.get("channel") or ""))):
+            raise HTTPException(409, "请重新连接插件账户并授予所需只读权限", headers=_PRIVATE_HEADERS)
         key = (user_id, cid, mid, holder, int(round_text), provider_id + "." + tool_name, payload)
         try:
             claimed = await asyncio.to_thread(conversations.plugin_result, *key)
@@ -974,6 +1109,11 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
         if not config or not config.get("enabled"):
             raise HTTPException(403, "插件当前不可用", headers=_PRIVATE_HEADERS)
         connection = store.connection(user_id, provider_id)
+        if provider_id == "slack" and connection:
+            channel = str(payload.get("channel") or "")
+            missing = _slack_missing_scopes(tool_name, connection.get("scopes"), channel)
+            if missing:
+                raise HTTPException(409, "Slack 授权缺少所需只读权限，请重新连接账户", headers=_PRIVATE_HEADERS)
         if provider_id == "github" and connection:
             scope_transition = _github_scope_mismatch(
                 bool(config.get("private_repos")), connection.get("scopes"),
@@ -1699,6 +1839,68 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         "snippet": str(message.get("snippet") or "")[:1200],
                         "body_text": _gmail_body_text(message_payload),
                     }]
+                elif provider_id == "slack" and tool_name == "search_messages":
+                    query = payload.get("query")
+                    query = query.strip() if isinstance(query, str) else ""
+                    if not query or len(query) > 300:
+                        raise HTTPException(422, "query must contain 1-300 characters", headers=_PRIVATE_HEADERS)
+                    page = _github_page(payload.get("page"))
+                    response = await client.get(
+                        "https://slack.com/api/search.messages",
+                        params={"query": query, "count": 10, "page": page, "sort": "timestamp", "sort_dir": "desc"},
+                        headers={"Authorization": "Bearer " + token},
+                    )
+                    response.raise_for_status()
+                    raw = _slack_response(response.json(), store, user_id)
+                    envelope = raw.get("messages") or {}
+                    matches = envelope.get("matches") or []
+                    data = []
+                    for row in matches[:10]:
+                        if not isinstance(row, dict):
+                            continue
+                        channel = row.get("channel") or {}
+                        data.append({
+                            "channel_id": str(channel.get("id") or ""),
+                            "channel": str(channel.get("name") or ""),
+                            "text": str(row.get("text") or "")[:4000],
+                            "user": str(row.get("user") or ""),
+                            "username": str(row.get("username") or ""),
+                            "ts": str(row.get("ts") or ""),
+                            "thread_ts": str(row.get("thread_ts") or ""),
+                            "reply_count": row.get("reply_count") if type(row.get("reply_count")) is int else 0,
+                            "permalink": str(row.get("permalink") or ""),
+                        })
+                    page_info = envelope.get("pagination") or {}
+                    page_count = page_info.get("page_count") if type(page_info.get("page_count")) is int else page
+                    total_count = page_info.get("total_count") if type(page_info.get("total_count")) is int else None
+                    pagination = {"page": page, "per_page": 10, "has_more": page < page_count,
+                                  "total_count": total_count}
+                elif provider_id == "slack" and tool_name == "get_thread":
+                    channel = _slack_channel_id(payload.get("channel"))
+                    timestamp = _slack_timestamp(payload.get("ts"))
+                    cursor = _slack_cursor(payload.get("cursor"))
+                    params = {"channel": channel, "ts": timestamp, "limit": 100}
+                    if cursor:
+                        params["cursor"] = cursor
+                    response = await client.get(
+                        "https://slack.com/api/conversations.replies",
+                        params=params,
+                        headers={"Authorization": "Bearer " + token},
+                    )
+                    response.raise_for_status()
+                    raw = _slack_response(response.json(), store, user_id)
+                    messages = raw.get("messages") or []
+                    data = [{
+                        "user": str(row.get("user") or ""),
+                        "text": str(row.get("text") or "")[:4000],
+                        "ts": str(row.get("ts") or ""),
+                        "thread_ts": str(row.get("thread_ts") or ""),
+                        "reply_count": row.get("reply_count") if type(row.get("reply_count")) is int else 0,
+                        "subtype": str(row.get("subtype") or ""),
+                    } for row in messages[:100] if isinstance(row, dict)]
+                    next_cursor = str((raw.get("response_metadata") or {}).get("next_cursor") or "")
+                    pagination = {"per_page": 100, "has_more": bool(next_cursor),
+                                  "next_cursor": next_cursor or None}
                 else:
                     raise HTTPException(404, "Unsupported plugin tool", headers=_PRIVATE_HEADERS)
     
@@ -1721,6 +1923,11 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
             elif provider_id == "gmail" and exc.response.status_code == 401:
                 store.disconnect(str(user["user_id"]), provider_id)
                 raise HTTPException(409, "Gmail 授权已失效，请重新连接账户", headers=_PRIVATE_HEADERS) from exc
+            elif provider_id == "slack" and exc.response.status_code == 401:
+                store.disconnect(str(user["user_id"]), provider_id)
+                raise HTTPException(409, "Slack 授权已失效，请重新连接账户", headers=_PRIVATE_HEADERS) from exc
+            elif provider_id == "slack" and exc.response.status_code == 429:
+                raise HTTPException(429, "Slack API 请求过于频繁，请稍后重试", headers=_PRIVATE_HEADERS) from exc
             raise HTTPException(502, "插件服务暂时不可用，请稍后重试", headers=_PRIVATE_HEADERS) from exc
         except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
             raise HTTPException(502, "插件服务暂时不可用，请稍后重试", headers=_PRIVATE_HEADERS) from exc
