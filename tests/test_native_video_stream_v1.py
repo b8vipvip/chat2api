@@ -178,3 +178,16 @@ def test_ntp_clock_offset_and_uncertainty_estimate():
     assert estimate_ntp_offset(1000,1130,1140,1005) is None
     assert estimate_ntp_offset(1000,1140,1130,1070) is None
     assert estimate_ntp_offset(1000,None,1140,1070) is None
+
+
+def test_single_canvas_1080p_stream_dimensions_are_supported():
+    store=NativeVideoStreamStore()
+    opened=store.create(request_id="req_native_video123",owner_key_id="owner",
+        client_id="worker",websocket=object(),revision=1,
+        canvases=[{"index":0,"width":1920,"height":1080}])
+    assert opened["canvases"][0]["width"]==1920
+    assert opened["canvases"][0]["height"]==1080
+    with pytest.raises(ValueError):
+        store.create(request_id="req_native_video456",owner_key_id="owner",
+            client_id="worker",websocket=object(),revision=1,
+            canvases=[{"index":0,"width":1921,"height":1080}])

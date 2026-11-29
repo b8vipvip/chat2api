@@ -307,9 +307,9 @@ def install_web_chat_features_v1(app: Any) -> Any:
 
     def native_video_channels(snapshot: dict[str, Any]) -> list[dict[str, int]]:
         stack = [snapshot.get("root")]
-        result: list[dict[str, int]] = []
+        sources: list[tuple[int, int, int]] = []
         canvas_index = 0
-        while stack and len(result) < 4:
+        while stack and len(sources) < 4:
             node = stack.pop()
             if not isinstance(node, dict):
                 continue
@@ -318,13 +318,19 @@ def install_web_chat_features_v1(app: Any) -> Any:
                 canvas_index += 1
                 width, height = node.get("width"), node.get("height")
                 if type(width) is int and type(height) is int and width > 1 and height > 1:
-                    scale = min(1.0, 1280 / width, 720 / height)
-                    out_width = max(2, int(width * scale) // 2 * 2)
-                    out_height = max(2, int(height * scale) // 2 * 2)
-                    result.append({"index": index, "width": out_width, "height": out_height})
+                    sources.append((index, width, height))
             children = node.get("children")
             if isinstance(children, list):
                 stack.extend(reversed(children))
+        # Reserve 1080p for one active canvas; split bandwidth and decode load
+        # across multiple live surfaces.
+        max_width, max_height = (1920, 1080) if len(sources) == 1 else (1280, 720)
+        result = []
+        for index, width, height in sources:
+            scale = min(1.0, max_width / width, max_height / height)
+            out_width = max(2, int(width * scale) // 2 * 2)
+            out_height = max(2, int(height * scale) // 2 * 2)
+            result.append({"index": index, "width": out_width, "height": out_height})
         return result
 
     @app.post("/api/user/chat/requests/{request_id}/native-content/video/start")

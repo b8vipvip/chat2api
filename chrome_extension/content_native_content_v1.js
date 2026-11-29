@@ -1720,7 +1720,7 @@
         const source=context.canvasElements[index];
         if(!Number.isInteger(index) || index<0 || index>=context.canvasElements.length ||
             !Number.isInteger(width) || !Number.isInteger(height) || width<2 || height<2 ||
-            width>1280 || height>720 || width*height>1280*720 ||
+            width>1920 || height>1080 || width*height>1920*1080 ||
             !nativeVideoRootsValid(context,requestId,revision,source))
           throw new Error("native-video-canvas-scope-invalid");
         const output=document.createElement("canvas");
@@ -1730,7 +1730,7 @@
         const probe=document.createElement("canvas");probe.width=32;probe.height=18;
         const probeContext=probe.getContext("2d",{alpha:false,willReadFrequently:true});
         if(!probeContext)throw new Error("native-video-probe-surface-unavailable");
-        const config={codec:"vp8",width,height,bitrate:Math.min(1200000,Math.max(180000,width*height*1.2)),
+        const config={codec:"vp8",width,height,bitrate:Math.min(2500000,Math.max(300000,width*height*1.2)),
           framerate:fps,latencyMode:"realtime"};
         const support=await VideoEncoder.isConfigSupported(config);
         if(!support?.supported)throw new Error("vp8-encoder-config-unsupported");
