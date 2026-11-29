@@ -6,6 +6,7 @@ import copy
 import json
 import math
 import re
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -704,6 +705,38 @@ def install_web_chat_features_v1(app: Any) -> Any:
                    if acknowledgement.get("recapture_status") == "unavailable" else {}),
             }, headers={**_PRIVATE_HEADERS, "X-Content-Type-Options": "nosniff"})
 
+    @app.get("/api/user/chat/requests/{request_id}/native-frames")
+    async def user_chat_native_frame_index(request_id: str, request: Request) -> Response:
+        _, _, owner = owned_request(request_id, request)
+        store = getattr(request.app.state, "native_frames", None)
+        frames = store.list(request_id, owner) if store is not None else []
+        return JSONResponse(frames, headers={
+            **_PRIVATE_HEADERS, "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        })
+
+    @app.get("/api/user/chat/requests/{request_id}/native-frames/{surface_id}")
+    async def user_chat_native_frame(request_id: str, surface_id: int, request: Request) -> Response:
+        _, _, owner = owned_request(request_id, request)
+        sequence_raw = request.query_params.get("sequence")
+        try:
+            sequence = int(sequence_raw) if sequence_raw is not None else None
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="invalid native frame sequence",
+                                headers=_PRIVATE_HEADERS) from None
+        store = getattr(request.app.state, "native_frames", None)
+        frame = store.get(request_id, owner, surface_id, sequence) if store is not None else None
+        if frame is None:
+            raise HTTPException(status_code=404, detail="native frame unavailable",
+                                headers=_PRIVATE_HEADERS)
+        data, metadata = frame
+        return Response(data, media_type="image/jpeg", headers={
+            **_PRIVATE_HEADERS,
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            "X-Chat2API-Frame-Sequence": str(metadata["sequence"]),
+        })
+
     @app.get("/api/user/chat/requests/{request_id}/native-content/events")
     async def user_chat_native_content_events(request_id: str, request: Request) -> StreamingResponse:
         accounts, user, owner = owned_request(request_id, request)
@@ -712,35 +745,62 @@ def install_web_chat_features_v1(app: Any) -> Any:
 
         async def changes():
             last = None
-            for tick in range(3600):
+            last_frames: dict[int, int] = {}
+            terminal_since = None
+            frame_store = getattr(request.app.state, "native_frames", None)
+            for tick in range(86400):
                 try:
-                    if tick and tick % 40 == 0:
-                        refreshed = accounts.authenticate(request.cookies.get(USER_SESSION_COOKIE))
-                        if not refreshed or str(refreshed.get("user_id") or "") != str(user["user_id"]):
-                            return
-                        if not accounts.owns_key(str(user["user_id"]), owner):
-                            return
-                    current = await loader(
-                        request_id, owner, watch_pending_archive=True,
-                        preserve_native_tree=True,
-                    )
-                    pending_archive_pollable = bool(
-                        current and current.pop("_pending_archive_pollable", False))
-                    signature = (
-                        native_delivery_fingerprint(current),
-                        current.get("finality") if current else None,
-                    )
-                    if current and signature[0] is not None and signature != last:
-                        last = signature
-                        yield "event: native.snapshot\n" + "data: " + json.dumps(
-                            current, ensure_ascii=False, separators=(",", ":")
-                        ) + "\n\n"
                     row = telemetry.get(request_id) or {}
                     status = str(row.get("status") or "").lower()
+                    should_load = tick == 0 or status not in _NATIVE_TERMINAL or tick % 40 == 0
+                    pending_archive_pollable = False
+                    if should_load:
+                        if tick and tick % 40 == 0:
+                            refreshed = accounts.authenticate(request.cookies.get(USER_SESSION_COOKIE))
+                            if not refreshed or str(refreshed.get("user_id") or "") != str(user["user_id"]):
+                                return
+                            if not accounts.owns_key(str(user["user_id"]), owner):
+                                return
+                        current = await loader(
+                            request_id, owner, watch_pending_archive=True,
+                            preserve_native_tree=True,
+                        )
+                        pending_archive_pollable = bool(
+                            current and current.pop("_pending_archive_pollable", False))
+                        signature = (
+                            native_delivery_fingerprint(current),
+                            current.get("finality") if current else None,
+                        )
+                        if current and signature[0] is not None and signature != last:
+                            last = signature
+                            yield "event: native.snapshot\n" + "data: " + json.dumps(
+                                current, ensure_ascii=False, separators=(",", ":")
+                            ) + "\n\n"
+                    if frame_store is not None:
+                        for frame in frame_store.list(request_id, owner):
+                            surface = int(frame["surface_id"])
+                            sequence = int(frame["sequence"])
+                            if sequence <= last_frames.get(surface, 0):
+                                continue
+                            last_frames[surface] = sequence
+                            frame["url"] = (
+                                f"/api/user/chat/requests/{request_id}/native-frames/{surface}"
+                                f"?sequence={sequence}"
+                            )
+                            yield "event: native.frame\n" + "data: " + json.dumps(
+                                frame, ensure_ascii=False, separators=(",", ":")
+                            ) + "\n\n"
                     if status in _NATIVE_TERMINAL:
-                        if not (status == "completed" and pending_archive_pollable and tick < 720):
-                            yield "event: native.end\ndata: {}\n\n"
-                            return
+                        if status == "completed" and pending_archive_pollable and tick < 720:
+                            terminal_since = None
+                        elif frame_store is not None and frame_store.is_recent(request_id, owner, 1800.0):
+                            terminal_since = None
+                        else:
+                            if terminal_since is None:
+                                terminal_since = time.monotonic()
+                            if time.monotonic() - terminal_since >= 8.0:
+                                yield "event: native.end\ndata: {}\n\n"
+                                return
                 except (ValueError, OSError):
                     return
                 if tick % 40 == 0:

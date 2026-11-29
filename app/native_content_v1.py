@@ -432,8 +432,12 @@ def _validate_native_control(tag: str, control: object) -> dict:
 
 
 def _validate_canvas_raster(value: dict) -> dict:
-    if set(value) != {"tag", "png", "width", "height"}:
+    expected={"tag", "png", "width", "height"}
+    if set(value) not in (expected, expected | {"surface_id"}):
         raise ValueError("Invalid canvas raster envelope")
+    surface_id=value.get("surface_id")
+    if "surface_id" in value and (type(surface_id) is not int or not 0 <= surface_id < 4):
+        raise ValueError("Invalid canvas surface identifier")
     png, width, height = value["png"], value["width"], value["height"]
     if (not isinstance(png, str) or len(png) > 933336
             or type(width) is not int or type(height) is not int
@@ -479,7 +483,8 @@ def _validate_canvas_raster(value: dict) -> dict:
     except (OSError, SyntaxError, ValueError, OverflowError, Image.DecompressionBombError) as exc:
         raise ValueError("Invalid canvas raster") from exc
     return {"tag": "canvas_raster", "png": base64.b64encode(encoded).decode("ascii"),
-            "width": width, "height": height}
+            "width": width, "height": height,
+            **({"surface_id":surface_id} if surface_id is not None else {})}
 
 
 def validate_native_snapshot(payload: object) -> dict:

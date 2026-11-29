@@ -438,3 +438,5 @@ body.sidebar-collapsed .sidebar{display:none}
 @supports (content-visibility:auto) and (contain-intrinsic-block-size:auto 480px){
   .message.assistant.native-layout-deferred{content-visibility:auto;contain-intrinsic-block-size:auto 480px}
 }
+
+.native-live-canvas-frame{display:block;max-width:100%;height:auto;object-fit:contain}

@@ -31,6 +31,9 @@
     recoveryInFlight: new Set(),
     nativeSnapshots: new Map(),
     nativeStreams: new Map(),
+    nativeFrameUrls: new Map(),
+    nativeFrameSequences: new Map(),
+    nativeFrameRequests: new Set(),
     pendingImages: [],
     pendingImagesConversationId: "",
     pendingFiles: [],
@@ -2287,7 +2290,8 @@
       article.append(avatar, content);
       if(cacheable && nativeRendered) {
         article.chat2apiNativeIdentity={conversation,message,snapshot,fingerprint,owner:state.storageKey};
-        if(nativeSnapshotCanDeferLayout(snapshot)) article.classList.add("native-layout-deferred");
+        if(nativeSnapshotCanDeferLayout(snapshot) && !state.nativeFrameRequests.has(message.requestId))
+          article.classList.add("native-layout-deferred");
       }
       articles.push(article);
     });
@@ -5139,6 +5143,84 @@
     return {ok:true,revision:Number(result.revision || 0),persisted:result.persisted === true};
   }
 
+  async function updateNativeFrame(requestId,frame){
+    const surface=Number(frame?.surface_id),sequence=Number(frame?.sequence);
+    if(!/^req_[A-Za-z0-9_-]{8,120}$/.test(String(requestId||"")) ||
+        !Number.isInteger(surface) || surface<0 || surface>3 ||
+        !Number.isInteger(sequence) || sequence<1)return;
+    const key=requestId+":"+surface;
+    if(sequence<=(state.nativeFrameSequences.get(key)||0))return;
+    const hosts=[...document.querySelectorAll("[data-chat2api-native-render-request-id]")];
+    const host=hosts.find(item=>item.getAttribute("data-chat2api-native-render-request-id")===requestId);
+    if(!host)return;
+    const url="/api/user/chat/requests/"+encodeURIComponent(requestId)+
+      "/native-frames/"+surface+"?sequence="+sequence;
+    let objectUrl="";
+    try{
+      const response=await fetch(url,{method:"GET",credentials:"same-origin",cache:"no-store",
+        headers:{Accept:"image/jpeg"}});
+      if(!response.ok || !String(response.headers.get("content-type")||"").toLowerCase().startsWith("image/jpeg"))return;
+      const blob=await response.blob();
+      if(!blob.size || blob.size>512*1024 ||
+          sequence<=(state.nativeFrameSequences.get(key)||0))return;
+      objectUrl=URL.createObjectURL(blob);
+      let image=host.querySelector('img[data-native-surface-id="'+surface+'"]');
+      if(!image){
+        image=document.createElement("img");
+        image.className="native-canvas-preview native-live-canvas-frame";
+        image.dataset.nativeSurfaceId=String(surface);
+        image.alt="ChatGPT 原生动态画面";
+        image.loading="eager";
+        image.decoding="async";
+        host.closest(".message")?.classList.remove("native-layout-deferred");
+        host.appendChild(image);
+      }
+      if(sequence<=(state.nativeFrameSequences.get(key)||0)){
+        URL.revokeObjectURL(objectUrl);objectUrl="";return;
+      }
+      const previous=state.nativeFrameUrls.get(key);
+      image.src=objectUrl;
+      state.nativeFrameUrls.set(key,objectUrl);
+      state.nativeFrameSequences.set(key,sequence);
+      if(previous)URL.revokeObjectURL(previous);
+      objectUrl="";
+    }catch(_){}
+    finally{if(objectUrl)URL.revokeObjectURL(objectUrl);}
+  }
+
+  function rememberNativeFrameRequest(requestId){
+    if(!state.nativeFrameRequests.has(requestId) && state.nativeFrameRequests.size>=128){
+      const oldest=state.nativeFrameRequests.values().next().value;
+      state.nativeFrameRequests.delete(oldest);
+      for(const key of [...state.nativeFrameUrls.keys()]){
+        if(key.startsWith(oldest+":")){
+          try{URL.revokeObjectURL(state.nativeFrameUrls.get(key));}catch(_){}
+          state.nativeFrameUrls.delete(key);
+          state.nativeFrameSequences.delete(key);
+        }
+      }
+    }
+    state.nativeFrameRequests.add(requestId);
+  }
+  function resumeNativeFrameStreams(){
+    for(const message of currentConversation()?.messages||[])
+      if(message.requestId && state.nativeFrameRequests.has(message.requestId))
+        void streamNativeContent(message.requestId);
+  }
+  async function hydrateNativeFrameStream(requestId){
+    if(!/^req_[A-Za-z0-9_-]{8,120}$/.test(String(requestId||"")))return;
+    try{
+      const response=await fetch("/api/user/chat/requests/"+encodeURIComponent(requestId)+"/native-frames",
+        {method:"GET",credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"}});
+      if(!response.ok)return;
+      const frames=await response.json().catch(()=>[]);
+      if(Array.isArray(frames) && frames.length){
+        rememberNativeFrameRequest(requestId);
+        void streamNativeContent(requestId);
+      }
+    }catch(_){}
+  }
+
   function consumeNativeSseFrame(frame,requestId) {
     const lines = frame.split(/\r?\n/);
     let eventName = "message";
@@ -5148,6 +5230,11 @@
       else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
     }
     if (eventName === "native.end") return true;
+    if (eventName === "native.frame" && data.length) {
+      rememberNativeFrameRequest(requestId);
+      try { void updateNativeFrame(requestId,JSON.parse(data.join("\n"))); } catch (_) {}
+      return false;
+    }
     if (eventName !== "native.snapshot" || !data.length) return false;
     try { applyNativeSnapshot(requestId,JSON.parse(data.join("\n"))); } catch (_) {}
     return false;
@@ -5241,7 +5328,7 @@
     for (let index=messages.length-1;index>=0;index--) {
       const message = messages[index];
       if (message.role !== "assistant" || message.pending || !message.requestId ||
-          seen.has(message.requestId)) continue;
+          state.nativeFrameRequests.has(message.requestId) || seen.has(message.requestId)) continue;
       seen.add(message.requestId);
       const snapshot = state.nativeSnapshots.get(message.requestId);
       if (snapshot?.finality !== "verified-final" || !hasCanvasRaster(snapshot)) continue;
@@ -5303,8 +5390,10 @@
       seen.add(message.requestId);
       const flags = inspect(state.nativeSnapshots.get(message.requestId));
       if (!flags?.interactive) continue;
+      const liveCanvas=state.nativeFrameRequests.has(message.requestId) && flags.canvas;
+      if(liveCanvas && !flags.controls && !flags.image) continue;
       candidates.push(message.requestId);
-      if (flags.canvas || flags.image) media.push(message.requestId);
+      if ((flags.canvas && !liveCanvas) || flags.image) media.push(message.requestId);
       else if(flags.controls) controls.push(message.requestId);
     }
     if (!candidates.length) return;
@@ -5341,7 +5430,7 @@
       if (!flags?.interactive || !stillActive() || !Number.isInteger(snapshot.revision)) return;
       try {
         await submitNativeInteraction(mediaId,{revision:snapshot.revision,
-          interaction_id:"native_refresh",action:flags.canvas?"refresh_canvas":flags.image?"refresh_media":"refresh_controls",value:null});
+          interaction_id:"native_refresh",action:flags.controls?"refresh_controls":flags.canvas?"refresh_canvas":"refresh_media",value:null});
       } catch (_) {
         // Preserve the last verified frame when the Worker is unavailable.
         // A later bounded turn uses the authoritative revision, not a replay.
@@ -5376,6 +5465,7 @@
       await Promise.all(ordered.slice(index,index+6).map(async item=>{
         if(item.pending) void streamNativeContent(item.requestId);
         await refreshNativeSnapshot(item.requestId);
+        if(!item.pending && index<24) await hydrateNativeFrameStream(item.requestId);
       }));
     }
   }
@@ -6227,6 +6317,10 @@
       state.nativeStreams.forEach(controller=>controller.abort());
       state.nativeStreams.clear();
       state.nativeSnapshots.clear();
+      for(const url of state.nativeFrameUrls.values())try{URL.revokeObjectURL(url);}catch(_){}
+      state.nativeFrameUrls.clear();
+      state.nativeFrameSequences.clear();
+      state.nativeFrameRequests.clear();
     }
     state.storageKey = nextStorageKey;
     state.conversations = loadHistory();
@@ -6502,14 +6596,21 @@
       void pullConversationDelta();
     }
   });
+  window.addEventListener("visibilitychange", () => {
+    if(document.visibilityState==="visible") resumeNativeFrameStreams();
+  });
   window.addEventListener("focus", () => {
     if (state.user) {
       void loadModels();
       void retryInitialConversationSync();
       void pullConversationDelta();
+      resumeNativeFrameStreams();
     }
   });
-  window.addEventListener("pageshow", () => startConversationChangeStream());
+  window.addEventListener("pageshow", () => {
+    startConversationChangeStream();
+    resumeNativeFrameStreams();
+  });
   window.addEventListener("online", () => {
     startConversationChangeStream();
     if (state.user) void loadModels(true);
@@ -6520,6 +6621,7 @@
     if (document.visibilityState === "visible") {
       startConversationChangeStream();
       void pullConversationDelta();
+      resumeNativeFrameStreams();
       void reconcileInterruptedPluginTasks();
     }
   }, 5000);
@@ -6542,6 +6644,10 @@
   }, 15000);
   window.addEventListener("beforeunload", () => {
     checkpointVoiceTranscript();
+    for(const url of state.nativeFrameUrls.values())try{URL.revokeObjectURL(url);}catch(_){}
+    state.nativeFrameUrls.clear();
+    state.nativeFrameSequences.clear();
+    state.nativeFrameRequests.clear();
     void flushClientDiagnostics(true);
     if (state.voiceAuthTimer !== null) window.clearInterval(state.voiceAuthTimer);
     if (state.voiceClient) void state.voiceClient.stop();
