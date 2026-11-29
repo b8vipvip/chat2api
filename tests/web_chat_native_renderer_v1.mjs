@@ -6,6 +6,7 @@ const source = await readFile(new URL("../app/chat_native_renderer_v1.js", impor
 class FakeElement {
   constructor(tagName) { this.tagName=tagName; this.childNodes=[]; this.style={}; this.attributes={}; }
   appendChild(node) { this.childNodes.push(node); return node; }
+  append(...nodes) { this.childNodes.push(...nodes); }
   replaceChildren(...nodes) { this.childNodes=nodes; }
   setAttribute(name,value) { this.attributes[name]=value; }
   getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attributes,name)?this.attributes[name]:null; }
@@ -116,6 +117,51 @@ function findTag(node,tag) {
   }
   return null;
 }
+function findClass(node,className) {
+  if (node && String(node.className||"").split(/\s+/).includes(className)) return node;
+  for (const child of node?.childNodes || []) {
+    const found=findClass(child,className);
+    if(found)return found;
+  }
+  return null;
+}
+
+// Dynamic Canvas snapshots render a stable PNG fallback with a dedicated
+// overlaid video canvas; the video layer must not affect static layout.
+const liveCanvasHost=new FakeElement("host");
+const liveCanvasSnapshot={version:1,revision:19,finality:"verified-final",assets:[],files:[],
+  root:{tag:"canvas_raster",png:"iVBORw0KGgo"+"A".repeat(128),width:1920,height:1080}};
+assert.equal(renderer.renderNativeSnapshot(liveCanvasHost,liveCanvasSnapshot),true);
+const liveCanvasWrapper=findClass(liveCanvasHost,"native-canvas-frame");
+const staticCanvasImage=findTag(liveCanvasHost,"img");
+const liveVideoCanvas=findTag(liveCanvasHost,"canvas");
+assert.equal(liveCanvasWrapper.className,"native-canvas-frame");
+assert.equal(staticCanvasImage.className,"native-canvas-preview");
+assert.equal(staticCanvasImage.width,1920);
+assert.equal(liveVideoCanvas.className,"native-canvas-video-preview");
+assert.equal(liveVideoCanvas.width,1920);
+assert.equal(liveVideoCanvas.height,1080);
+assert.equal(liveVideoCanvas.hidden,true);
+assert.equal(liveVideoCanvas.attributes["data-native-frame-index"],"0");
+
+const liveOnlyHost=new FakeElement("host");
+const liveOnlySnapshot={version:1,revision:20,finality:"verified-final",assets:[],files:[],
+  root:{tag:"canvas_surface",width:1280,height:720,surface_id:2}};
+assert.equal(renderer.renderNativeSnapshot(liveOnlyHost,liveOnlySnapshot),true);
+const liveOnlyWrapper=findClass(liveOnlyHost,"native-canvas-live-only");
+const liveOnlyPlaceholder=findClass(liveOnlyHost,"native-canvas-live-placeholder");
+const liveOnlyVideo=findTag(liveOnlyHost,"canvas");
+assert.equal(liveOnlyWrapper.style.aspectRatio,"1280 / 720");
+assert.equal(liveOnlyPlaceholder.textContent,"Canvas 实时画面正在等待可用帧");
+assert.equal(liveOnlyVideo.className,"native-canvas-video-preview");
+assert.equal(liveOnlyVideo.hidden,true);
+assert.equal(liveOnlyVideo.attributes["data-native-frame-index"],"2");
+const duplicateLiveSurface={...liveOnlySnapshot,root:{tag:"div",children:[
+  {tag:"canvas_surface",width:640,height:360,surface_id:1},
+  {tag:"canvas_raster",png:"iVBORw0KGgo"+"A".repeat(128),width:640,height:360,surface_id:1},
+]}};
+assert.equal(renderer.validateSnapshot(duplicateLiveSurface),false);
+
 const renderedMath = findTag(renderedHost,"math");
 const renderedFraction = findTag(renderedHost,"mfrac");
 const renderedOperator = findTag(renderedHost,"mo");
