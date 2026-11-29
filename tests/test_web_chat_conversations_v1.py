@@ -95,6 +95,14 @@ def test_media_playback_checkpoint_is_owner_bound_persistent_and_non_regressing(
     )
     assert saved and row is not None and row["revision"] == 2
     assert row["messages"][1]["mediaPlayback"][0]["positionMs"] == 42_000
+    # Duplicate and stale equal-timestamp checkpoints must not advance revisions.
+    for position in (42_000, 1_000):
+        saved, row = store.update_media_playback(
+            "usr_owner", conversation["id"], "message_assistant_01",
+            request_id, "gen_media_file_12345678", position, 200,
+        )
+        assert saved and row["revision"] == 2
+        assert row["messages"][1]["mediaPlayback"][0]["positionMs"] == 42_000
     saved, row = store.update_media_playback(
         "usr_owner", conversation["id"], "message_assistant_01",
         request_id, "gen_media_file_12345678", 1_000, 201,
