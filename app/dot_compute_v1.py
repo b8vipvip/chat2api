@@ -33,21 +33,22 @@ def compute_binding(provider: str) -> str | None:
     return "compute-v1:" + revision + ":" + provider
 
 
-async def execute_compute(user, provider, tool, arguments, *, task_id=None):
+async def execute_compute(user, provider, tool, arguments, *, task_id=None, manual=False):
     if not compute_binding(provider):
         raise HTTPException(503, "Dot compute runner disabled")
-    allowed = {("browser", "open_url"), ("code", "run_python")} | {("browser_session",name) for name in ("navigate","click","type_text","scroll","observe","clear_profile")}
+    allowed = {("browser", "open_url"), ("code", "run_python")} | {("browser_session",name) for name in ("navigate","click","type_text","scroll","observe","press_key","clear_profile","grant_login")}
     if (provider, tool) not in allowed:
         raise HTTPException(403, "Unsupported compute tool")
     request = {"provider":provider,"tool":tool,"arguments":arguments}
     if provider == "browser_session":
         if not task_id or not user.get("user_id"):
             raise HTTPException(403, "Missing authenticated session owner")
-        request.update(owner=hashlib.sha256(str(user["user_id"]).encode()).hexdigest(),task=str(task_id))
+        request.update(owner=hashlib.sha256(str(user["user_id"]).encode()).hexdigest(),task=str(task_id),manual=bool(manual))
     payload = json.dumps(request,ensure_ascii=False).encode() + b"\n"
     if len(payload) > 16384:
         raise HTTPException(422, "Compute request too large")
     writer = None
+    cancel_ack = None
     try:
         async with asyncio.timeout(90):
             reader, writer = await asyncio.open_unix_connection(
@@ -62,24 +63,41 @@ async def execute_compute(user, provider, tool, arguments, *, task_id=None):
                 raise ValueError("Invalid compute response")
             if not result["ok"]:
                 status = result.get("status")
+                if status == 409 and result.get("cancelled") is True:
+                    error = HTTPException(409,"Remote compute cancelled")
+                    error.cleanup_confirmed = result.get("cleanup_confirmed") is True
+                    raise error
                 raise HTTPException(status if status in {403,422,429,502,503,504} else 502,
                                     "Isolated compute request failed")
             if not isinstance(result.get("data"), list):
                 raise ValueError("Missing compute result")
             return JSONResponse({"data":result["data"],**({"frame":result.get("frame","")} if provider=="browser_session" else {})})
-    except asyncio.CancelledError:
+    except asyncio.CancelledError as exc:
+        cancel_ack = writer is None
         if writer is not None:
-            # Ask the same runner request to stop; wait briefly for cleanup
-            # acknowledgement, then close even if the runner is unreachable.
             try:
                 writer.write(b"cancel\n")
                 await writer.drain()
-                await asyncio.wait_for(reader.readline(),timeout=20)
+                line = await asyncio.wait_for(reader.readline(),timeout=20)
+                ack = json.loads(line) if line.endswith(b"\n") else {}
+                cancel_ack = ack.get("cancelled") is True and ack.get("cleanup_confirmed") is True
             except Exception:
-                pass
+                cancel_ack = False
+        try:
+            exc.cleanup_confirmed = cancel_ack
+        except Exception:
+            pass
         raise
     except (OSError, ValueError, asyncio.TimeoutError) as exc:
+        if isinstance(exc, asyncio.TimeoutError):
+            error = HTTPException(504,"Isolated compute timed out")
+            error.cleanup_confirmed = bool(cancel_ack)
+            raise error from exc
         raise HTTPException(502, "Isolated compute runner unavailable") from exc
     finally:
         if writer is not None:
             writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
