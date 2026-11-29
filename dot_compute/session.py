@@ -54,7 +54,7 @@ def main():
 
         def bridge(route):
             request = route.request
-            if request.method not in {"GET","HEAD"} or not request.url.startswith("https://"):
+            if request.method not in {"GET","HEAD","OPTIONS"} or not request.url.startswith("https://"):
                 route.abort()
                 return
             sequence["value"] += 1
