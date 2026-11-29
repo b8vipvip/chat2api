@@ -968,7 +968,7 @@
     return reply;
   }
 
-  const NATIVE_FRAME_MAX_BYTES=512*1024;
+  const NATIVE_FRAME_MAX_BYTES=1024*1024;
   const NATIVE_FRAME_INTERVAL_MS=250;
   function nativeFrameId(){
     if(!globalThis.crypto?.getRandomValues)return "";
@@ -1022,21 +1022,22 @@
     const {video,track}=source;
     if(!video || video.readyState<2 || !video.videoWidth || !video.videoHeight)return null;
     if(!await waitForNativeVideoFrame(video,track))return null;
-    const scale=Math.min(1,1280/video.videoWidth,720/video.videoHeight);
+    const scale=Math.min(1,1920/video.videoWidth,1080/video.videoHeight);
     const output=document.createElement("canvas");
     output.width=Math.max(1,Math.round(video.videoWidth*scale));
     output.height=Math.max(1,Math.round(video.videoHeight*scale));
     const ctx=output.getContext("2d");
     if(!ctx)return null;
-    ctx.drawImage(video,0,0,output.width,output.height);
     const toBlob=quality=>new Promise(resolve=>output.toBlob(resolve,"image/jpeg",quality));
-    let blob=await toBlob(0.76);
-    if(!blob)return null;
-    if(blob.size>NATIVE_FRAME_MAX_BYTES){
-      output.width=Math.max(1,Math.round(output.width*0.75));
-      output.height=Math.max(1,Math.round(output.height*0.75));
+    let blob=null;
+    for(let attempt=0;attempt<5;attempt++){
+      if(attempt){
+        output.width=Math.max(1,Math.round(output.width*0.85));
+        output.height=Math.max(1,Math.round(output.height*0.85));
+      }
       ctx.drawImage(video,0,0,output.width,output.height);
-      blob=await toBlob(0.62);
+      blob=await toBlob([0.78,0.68,0.58,0.50,0.42][attempt]);
+      if(blob && blob.size<=NATIVE_FRAME_MAX_BYTES)break;
     }
     if(!blob || !blob.size || blob.size>NATIVE_FRAME_MAX_BYTES)return null;
     const bytes=new Uint8Array(await blob.arrayBuffer());

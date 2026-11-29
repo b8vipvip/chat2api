@@ -12,8 +12,9 @@ from app.native_frame_stream_v1 import NativeFrameStore, _native_frame_file_lock
 
 
 def _frame(sequence: int = 1, surface_id: int = 0, color: str = "red",
-           request_id: str = "req_native_frame_12345") -> dict:
-    image = Image.new("RGB", (64, 48), color)
+           request_id: str = "req_native_frame_12345",
+           width: int = 64, height: int = 48) -> dict:
+    image = Image.new("RGB", (width, height), color)
     output = io.BytesIO()
     image.save(output, "JPEG", quality=85)
     return {
@@ -23,8 +24,8 @@ def _frame(sequence: int = 1, surface_id: int = 0, color: str = "red",
         "sequence": sequence,
         "surface_id": surface_id,
         "revision": 2,
-        "width": 64,
-        "height": 48,
+        "width": width,
+        "height": height,
         "mime_type": "image/jpeg",
         "data": base64.b64encode(output.getvalue()).decode("ascii"),
     }
@@ -134,3 +135,35 @@ def test_native_frame_store_file_lock_blocks_cross_instance_operations(tmp_path)
             assert read_started.wait(timeout=2)
             assert not future.done(), "get must not observe an in-flight image/metadata replacement"
         assert future.result(timeout=2) is not None
+
+
+def test_native_frame_store_keeps_previous_generation_if_pointer_commit_fails(tmp_path, monkeypatch):
+    store = NativeFrameStore(tmp_path)
+    first = store.publish("req_native_frame_12345", "alice", "worker-a", _frame())
+    original = NativeFrameStore._atomic_write
+
+    def fail_metadata(path, data):
+        if path.suffix == ".json":
+            raise OSError("simulated metadata commit failure")
+        return original(path, data)
+
+    monkeypatch.setattr(NativeFrameStore, "_atomic_write", staticmethod(fail_metadata))
+    with pytest.raises(OSError, match="metadata commit"):
+        store.publish("req_native_frame_12345", "alice", "worker-a", _frame(2, color="blue"))
+    monkeypatch.setattr(NativeFrameStore, "_atomic_write", staticmethod(original))
+
+    data, metadata = store.get("req_native_frame_12345", "alice", 0, 1)
+    assert metadata["sequence"] == first["sequence"] == 1
+    assert data[:2] == bytes((255, 216))
+    assert store.get("req_native_frame_12345", "alice", 0, 2) is None
+
+
+def test_native_frame_store_accepts_full_hd_capture(tmp_path):
+    store = NativeFrameStore(tmp_path)
+    frame = store.publish(
+        "req_native_frame_12345", "alice", "worker-a",
+        _frame(width=1920, height=1080),
+    )
+    assert frame["width"] == 1920
+    assert frame["height"] == 1080
+    assert store.get("req_native_frame_12345", "alice", 0, 1) is not None

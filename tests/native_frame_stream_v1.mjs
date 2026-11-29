@@ -26,7 +26,7 @@ const context={
     hidden:false,
     createElement(tag){
       if(tag==="video")return {
-        muted:false,playsInline:false,autoplay:false,readyState:2,videoWidth:64,videoHeight:48,
+        muted:false,playsInline:false,autoplay:false,readyState:2,videoWidth:1920,videoHeight:1080,
         srcObject:null,play:async()=>{},pause(){},
         requestVideoFrameCallback(callback){setTimeout(()=>callback(),0);},
       };
@@ -66,8 +66,8 @@ assert.equal(sent[0].surface_id,0);
 assert.equal(sent[0].sequence,1);
 assert.equal(sent[0].revision,7);
 assert.equal(sent[0].mime_type,"image/jpeg");
-assert.equal(sent[0].width,64);
-assert.equal(sent[0].height,48);
+assert.equal(sent[0].width,1920);
+assert.equal(sent[0].height,1080);
 assert.match(sent[0].frame_id,/^[a-f0-9]{32}$/);
 assert.equal(atob(sent[0].data).length,4);
 assert.equal(stopped.length,1);

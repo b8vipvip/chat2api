@@ -5161,7 +5161,7 @@
         headers:{Accept:"image/jpeg"}});
       if(!response.ok || !String(response.headers.get("content-type")||"").toLowerCase().startsWith("image/jpeg"))return;
       const blob=await response.blob();
-      if(!blob.size || blob.size>512*1024 ||
+      if(!blob.size || blob.size>1024*1024 ||
           sequence<=(state.nativeFrameSequences.get(key)||0))return;
       objectUrl=URL.createObjectURL(blob);
       let image=host.querySelector('img[data-native-surface-id="'+surface+'"]');
