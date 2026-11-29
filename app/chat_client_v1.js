@@ -5529,6 +5529,8 @@
           seen.has(message.requestId)) continue;
       seen.add(message.requestId);
       const snapshot = state.nativeSnapshots.get(message.requestId);
+      if ((typeof nativeVideoSessions!=="undefined" && nativeVideoSessions.has(message.requestId)) ||
+          (typeof nativeVideoStartTasks!=="undefined" && nativeVideoStartTasks.has(message.requestId))) continue;
       if (snapshot?.finality !== "verified-final" || !hasCanvasRaster(snapshot)) continue;
       candidates.push(message.requestId);
       if (candidates.length >= 6) break;

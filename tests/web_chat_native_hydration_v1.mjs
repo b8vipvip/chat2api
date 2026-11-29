@@ -412,3 +412,24 @@ assert.equal(actions.length,beforeBackoff,"do not poll during Voice");
   assert.equal(valid([{index:0,width:1280,height:720},{index:0,width:640,height:360}]),false);
   assert.equal(valid(Array.from({length:4},(_,index)=>({index,width:1920,height:1080}))),false);
 }
+
+
+// The 1.5-second static snapshot refresh must not replace the Worker capture
+// context underneath an active or currently starting continuous video stream.
+{
+  const activeVideos=new Map([["req_canvas_new_123456",{}]]);
+  const startingVideos=new Map([["req_canvas_old_123456",{}]]);
+  const guardedState={...canvasState,nativeInteractionRefreshInFlight:false,
+    nativeCanvasRefreshRetryAt:0,nativeCanvasRefreshCursor:null};
+  const guardedActions=[];
+  const guardedRefresh=vm.runInNewContext(dynamicSource+"\nrefreshDynamicNativeCanvasFrames",{
+    state:guardedState,document:{hidden:false},currentConversation:()=>conversation,
+    refreshNativeSnapshot:async()=>true,
+    submitNativeInteraction:async(id,value)=>{guardedActions.push([id,value]);return {ok:true};},
+    nativeVideoSessions:activeVideos,nativeVideoStartTasks:startingVideos,
+    Date,Set,Promise,WeakMap,
+  });
+  await guardedRefresh();
+  assert.equal(guardedActions.length,0,
+    "active and starting video streams are excluded from periodic PNG recapture");
+}
