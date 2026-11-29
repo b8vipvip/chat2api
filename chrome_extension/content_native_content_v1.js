@@ -1773,11 +1773,11 @@
     let encodedBytes=0;
     while(state.pending.length && frames.length<6){
       const next=state.pending[0];
-      if(!next || typeof next.data!=="string" || next.data.length>350000){
+      if(!next || typeof next.data!=="string" || next.data.length>700000){
         state.pending.length=0;state.waitingKeyframe=true;state.forceKeyframe=true;
         return frames;
       }
-      if(frames.length && encodedBytes+next.data.length>700*1024)break;
+      if(frames.length && encodedBytes+next.data.length>1400*1024)break;
       frames.push(state.pending.shift());
       encodedBytes+=next.data.length;
     }
@@ -1813,7 +1813,7 @@
           "invalid-video-envelope","invalid-video-batch","invalid-video-frame","invalid-video-frame-metadata",
           "invalid-video-frame-base64","video-frame-size-limit","video-batch-size-limit","video-channel-mismatch"]);
         if(terminalErrors.has(result?.error)){state.failed=true;void stopNativeVideoStream(state.streamId);return;}
-        state.currentFps=Math.max(10,state.currentFps-5);state.lastAdaptAt=performance.now();
+        state.currentFps=Math.max(5,state.currentFps-5);state.lastAdaptAt=performance.now();
         state.waitingKeyframe=true;state.forceKeyframe=true;state.pending.length=0;
       }
     }catch(_){
@@ -1914,7 +1914,7 @@
     const requestId=String(message.request_id||""),streamId=String(message.stream_id||"");
     const revision=Number(message.revision),fps=Number(message.fps);
     if(!/^req_[A-Za-z0-9_-]{8,120}$/.test(requestId) || !/^[a-f0-9]{32}$/.test(streamId) ||
-        !Number.isInteger(revision) || revision<1 || !Number.isInteger(fps) || fps<10 || fps>30 || message.codec!=="vp8" ||
+        !Number.isInteger(revision) || revision<1 || !Number.isInteger(fps) || fps<5 || fps>30 || message.codec!=="vp8" ||
         !Array.isArray(message.canvases) || !message.canvases.length || message.canvases.length>4 ||
         typeof VideoEncoder!=="function" || typeof VideoFrame!=="function")
       return {ok:false,error:"webcodecs-video-encoder-unavailable"};
@@ -1937,16 +1937,19 @@
     const startedWallAt=Number.isFinite(performance.timeOrigin)?performance.timeOrigin+startedAt:Date.now();
     const stream={streamId,requestId,revision,context,channels:[],stopped:false,
       startedAt,startedWallAt,workerReceivedAtMs,heartbeatTimer:null};
+    let totalPixels=0;
     try{
       for(const target of message.canvases){
         const index=target?.index,width=target?.width,height=target?.height;
         const source=context.canvasElements[index];
         if(!Number.isInteger(index) || index<0 || index>=context.canvasElements.length ||
             !Number.isInteger(width) || !Number.isInteger(height) || width<2 || height<2 ||
-            width>1920 || height>1080 || width*height>1920*1080 ||
+            width>4096 || height>2160 || width*height>12*1024*1024 ||
             !nativeVideoRootsValid(context,requestId,revision,source))
           throw new Error("native-video-canvas-scope-invalid");
-        const config={codec:"vp8",width,height,bitrate:Math.min(2500000,Math.max(300000,width*height*1.2)),
+        totalPixels+=width*height;
+        if(totalPixels>12*1024*1024)throw new Error("native-video-pixel-budget-exceeded");
+        const config={codec:"vp8",width,height,bitrate:Math.min(8000000,Math.max(300000,width*height*1.2)),
           framerate:fps,latencyMode:"realtime"};
         const support=await VideoEncoder.isConfigSupported(config);
         if(!support?.supported)throw new Error("vp8-encoder-config-unsupported");
@@ -1973,7 +1976,7 @@
         state.encoder=new VideoEncoder({
           output(chunk){
             if(state.stopped)return;
-            if(chunk.byteLength>256*1024){
+            if(chunk.byteLength>512*1024){
               state.oversizedFrames++;state.waitingKeyframe=true;state.forceKeyframe=true;
               state.pending.length=0;
               state.currentFps=Math.max(10,state.currentFps-5);state.lastAdaptAt=performance.now();
