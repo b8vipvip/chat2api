@@ -38,7 +38,7 @@ const good = {
     {tag:"svg",attrs:{viewBox:"0 0 10 10"},children:[
       {tag:"path",attrs:{d:"M0 0 L10 10",stroke:"#123456"}}
     ]},
-    {tag:"math",math_attrs:{display:"block",displaystyle:"true",scriptlevel:"0",mathvariant:"normal"},children:[
+    {tag:"math",math_attrs:{display:"block",displaystyle:"true",scriptlevel:"0",mathvariant:"normal",mathsize:"1.25em"},children:[
       {tag:"mrow",children:[
         {tag:"mfrac",math_attrs:{linethickness:"0.08em",bevelled:"false"},
           children:[{tag:"mi",text:"x"},{tag:"mi",text:"y"}]},
@@ -85,6 +85,9 @@ assert.equal(renderer.validateSnapshot(unsafeHrefOnDiv),false);
 const unsafeMathAttribute = structuredClone(good);
 unsafeMathAttribute.root.children[1].math_attrs = {onclick:"alert(1)"};
 assert.equal(renderer.validateSnapshot(unsafeMathAttribute),false);
+const unsafeMathSize = structuredClone(good);
+unsafeMathSize.root.children[1].math_attrs = {mathsize:"1.25em;position:fixed"};
+assert.equal(renderer.validateSnapshot(unsafeMathSize),false);
 const unsafeMathValue = structuredClone(good);
 unsafeMathValue.root.children[1].children[0].children[0].math_attrs = {
   linethickness:"0.08em;position:fixed"
