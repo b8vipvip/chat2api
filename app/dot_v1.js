@@ -42,7 +42,7 @@
     for (const task of data.tasks) {
       const card = document.createElement("article"); card.className = "utility-item";
       card.append(node("h3", task.goal), node("p", task.model + " · " + ({
-        queued:"待提交", scheduled:"等待调度", paused:"已暂停", running:"执行中", completed:"已完成", failed:"失败", interrupted:"已中断", cancelled:"已取消"
+        queued:"待提交", scheduled:"等待调度", paused:"已暂停", manual:"人工操作中", running:"执行中", completed:"已完成", failed:"失败", interrupted:"已中断", cancelled:"已取消"
       }[task.status] || task.status)));
       for (const step of task.tool_steps || []) card.append(node("p", "工具检查点：" + step.name));
       if (task.repeat_seconds) card.append(node("p", task.repeat_seconds === 86400 ? "每日（24小时）" : "每周（7天）"));
@@ -53,28 +53,59 @@
       if (task.stop_requested && task.status === "running") card.append(node("p", "已请求停止，等待 Worker 终态"));
       if (task.status === "scheduled" || task.status === "paused") card.append(node("p", "计划执行：" + new Date(task.run_at * 1000).toLocaleString()));
       if (task.request_id) card.append(node("p", "请求：" + task.request_id));
+      const manual = task.provider === "browser_session" && task.status === "paused";
+      const action = (name, args) => api(base + "/tasks/" + task.id + "/browser/control","POST",{action:name,arguments:args,expected_updated:task.updated});
       if (task.has_frame) {
         const frame = document.createElement("img"); frame.src = base + "/tasks/" + task.id + "/frame?v=" + encodeURIComponent(task.updated); frame.alt = "最近浏览器画面"; frame.width = 400; frame.loading = "lazy"; card.append(frame);
+        if (manual) frame.addEventListener("click", e => {
+          if (!frame.complete || !frame.naturalWidth) return;
+          const rect = frame.getBoundingClientRect();
+          const x = Math.max(0,Math.min(799,Math.floor((e.clientX-rect.left)*800/rect.width)));
+          const y = Math.max(0,Math.min(449,Math.floor((e.clientY-rect.top)*450/rect.height)));
+          execute(() => action("click",{x,y}));
+        });
+      }
+      if (manual) {
+        card.append(node("p","人工接管：可手动输入账号密码；输入仅经服务端计算通道转发，不进入 Agent 工具历史。仅在信任的网站使用登录授权。"));
+        card.append(button("打开网页",async () => {const url=prompt("管理员允许的 HTTPS 网页"); if(url) await action("navigate",{url});}));
+        card.append(button("输入文字",async () => {const text=prompt("输入到当前焦点"); if(text) await action("type_text",{text});}));
+        card.append(button("键盘",async () => {const key=prompt("按键（Tab / Enter / Escape / ArrowDown 等）","Tab"); if(key) await action("press_key",{key});}));
+        card.append(button("向上滚动",() => action("scroll",{dy:-400})));
+        card.append(button("向下滚动",() => action("scroll",{dy:400})));
+        card.append(button("刷新画面",() => action("observe",{})));
+        card.append(button("允许当前站点一次登录提交",async () => {
+          if (!confirm("仅允许当前页面域名的一次 POST 请求，60秒内有效。请确认你信任该网站，且只用于登录。")) return;
+          await api(base + "/tasks/" + task.id + "/browser/login-grant","POST",{expected_updated:task.updated,confirm:true});
+        }));
       }
       if (task.result) card.append(node("pre", task.result));
       if (task.error) card.append(node("p", task.error));
       const path = base + "/tasks/" + task.id;
       if (task.status === "queued") {
         card.append(button("后台执行", () => api(path + "/run", "POST")));
-        for (const [label, interval] of [["定时执行",0],["每日重复",86400],["每周重复",604800]]) card.append(button(label, async () => {
+        for (const [label, interval] of [["定时执行",0],["每24小时",86400],["每7天",604800]]) card.append(button(label, async () => {
           const value = prompt("多少分钟后执行？（0–43200）", "60");
           if (value === null) return;
           const minutes = Number(value);
           if (!value.trim() || !Number.isInteger(minutes) || minutes < 0 || minutes > 43200) throw new Error("请输入有效分钟数");
           await api(path + "/run", "POST", {delay_seconds: minutes * 60, repeat_seconds: interval});
         }));
+        for (const [label,interval] of [["每日本地时间",86400],["每周本地时间",604800]]) card.append(button(label,async () => {
+          const zone = prompt("IANA 时区，例如 Asia/Shanghai",Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+          if (zone === null) return;
+          const first = new Date(Date.now()+3600000);
+          const local = new Date(first.getTime()-first.getTimezoneOffset()*60000).toISOString().slice(0,16);
+          const start = prompt("首次执行当地日期和时间（YYYY-MM-DDTHH:MM）",local);
+          if (start === null) return;
+          await api(path+"/run","POST",{repeat_seconds:interval,timezone:zone.trim(),local_start:start.trim()});
+        }));
       }
       if (task.status === "scheduled") card.append(button("暂停", () => api(path + "/control/pause", "POST")));
       if (task.status === "running" && task.provider && !task.stop_requested) card.append(button(task.pause_requested ? "撤销暂停" : (task.phase === "tool" ? "暂停读取" : "步骤结束后暂停"), () => api(path + "/control/" + (task.pause_requested ? "resume" : "pause"), "POST")));
       if (task.status === "paused") card.append(button("恢复", () => api(path + "/control/resume", "POST")));
-      if (["queued","scheduled","paused","running"].includes(task.status) && !task.stop_requested)
+      if (["queued","scheduled","paused","running","manual"].includes(task.status) && !task.stop_requested)
         card.append(button("停止", () => api(path + "/control/stop", "POST")));
-      if (!["running","scheduled","paused"].includes(task.status)) card.append(button("删除", async () => {if (confirm("删除该任务及结果？")) await api(base + "/tasks/" + task.id, "DELETE");}));
+      if (!["running","scheduled","paused","manual"].includes(task.status)) card.append(button("删除", async () => {if (confirm("删除该任务及结果？")) await api(base + "/tasks/" + task.id, "DELETE");}));
       list.append(card);
     }
     if (!data.tasks.length) list.append(node("p", "暂无任务"));

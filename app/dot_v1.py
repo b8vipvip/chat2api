@@ -29,12 +29,13 @@ from .web_chat_identity_v1 import (
     resolve_dot_task_principal, resolve_web_chat_principal, web_chat_model_decision,
 )
 from .web_chat_recovery_api import _completed_delivery_text
+from .dot_calendar_v1 import initial_calendar, next_calendar
 from .dot_compute_v1 import execute_compute
 from .dot_agent_v1 import (
     MAX_TOOL_ATTEMPTS, selection_binding, verify_binding, planner_messages, parse_plan, bounded_evidence,
     selected_providers, planning_provider,
 )
-from typing import Literal
+from typing import Any, Literal
 
 logger = logging.getLogger(__name__)
 
@@ -61,11 +62,56 @@ class DotSchedule(BaseModel):
     model_config = ConfigDict(extra="forbid")
     delay_seconds: int = Field(default=0, ge=0, le=30 * 86400)
     repeat_seconds: Literal[0, 86400, 604800] = 0
+    timezone: str = Field(default="", max_length=100)
+    local_start: str = Field(default="", max_length=16)
 
 
 class DotMemory(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     notes: str = Field(default="", max_length=4000)
+
+
+class DotBrowserAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["navigate", "click", "type_text", "scroll", "observe", "press_key"]
+    arguments: dict[str, Any]
+    expected_updated: float = Field(allow_inf_nan=False)
+
+
+def browser_arguments(action, args):
+    """Validate before admission; runner independently enforces its own boundary."""
+    if action == "navigate" and set(args)=={"url"} and isinstance(args["url"],str) and 1<=len(args["url"])<=1800:
+        return
+    if action == "click" and set(args)=={"x","y"} and all(type(args[k]) is int for k in ("x","y")) and 0<=args["x"]<800 and 0<=args["y"]<450:
+        return
+    if action == "type_text" and set(args)=={"text"} and isinstance(args["text"],str) and 1<=len(args["text"])<=1000:
+        return
+    if action == "scroll" and set(args)=={"dy"} and type(args["dy"]) is int and -2000<=args["dy"]<=2000:
+        return
+    if action == "observe" and not args:
+        return
+    if action == "press_key" and set(args)=={"key"} and isinstance(args["key"],str) and args["key"] in {
+        "Tab","Shift+Tab","Enter","Escape","Backspace","Delete","ArrowUp","ArrowDown",
+        "ArrowLeft","ArrowRight","Home","End","PageUp","PageDown","Space"
+    }:
+        return
+    raise ValueError("Invalid browser action")
+
+
+def validated_frame(value):
+    if not value:
+        return ""
+    try:
+        decoded = base64.b64decode(value,validate=True)
+        return value if len(decoded)<=30000 and decoded.startswith(b"\xff\xd8") else ""
+    except (ValueError,TypeError,binascii.Error):
+        return ""
+
+
+class DotBrowserLoginGrant(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_updated: float = Field(allow_inf_nan=False)
+    confirm: bool
 
 
 class DotStore:
@@ -104,6 +150,10 @@ class DotStore:
                 "use_memory": "INTEGER NOT NULL DEFAULT 0",
                 "finished_providers": "TEXT NOT NULL DEFAULT '[]'",
                 "browser_frame": "TEXT NOT NULL DEFAULT ''",
+                "calendar_zone": "TEXT NOT NULL DEFAULT ''",
+                "calendar_start": "TEXT NOT NULL DEFAULT ''",
+                "manual_context": "TEXT NOT NULL DEFAULT '{}'",
+                "manual_count": "INTEGER NOT NULL DEFAULT 0",
             }.items():
                 if name not in columns:
                     db.execute(f"ALTER TABLE dot_tasks ADD COLUMN {name} {definition}")
@@ -178,9 +228,9 @@ class DotStore:
                 raise KeyError(task_id)
             if row["status"] != ("scheduled" if scheduled else "queued") or (scheduled and row["run_at"] > now):
                 raise ValueError("task is not queued")
-            if db.execute("SELECT 1 FROM dot_tasks WHERE owner=? AND status='running'", (owner,)).fetchone():
+            if db.execute("SELECT 1 FROM dot_tasks WHERE owner=? AND status IN ('running','manual')", (owner,)).fetchone():
                 raise ValueError("another task is running")
-            if scheduled and db.execute("SELECT 1 FROM dot_tasks WHERE status=\'running\' LIMIT 1").fetchone():
+            if scheduled and db.execute("SELECT 1 FROM dot_tasks WHERE status IN ('running','manual') LIMIT 1").fetchone():
                 raise ValueError("Dot executor capacity reached")
             if row["phase"] == "tool" and row["tool_attempt"] >= MAX_TOOL_ATTEMPTS:
                 raise ValueError("tool retry budget exhausted")
@@ -206,21 +256,26 @@ class DotStore:
                 if db.execute("SELECT count(*) FROM dot_tasks WHERE owner=?", (owner,)).fetchone()[0] < 100:
                     interval = row["repeat_seconds"]
                     now = time.time()
-                    next_at = row["repeat_anchor"] + max(1, math.floor((now-row["repeat_anchor"])/interval)+1)*interval
+                    if row["calendar_zone"]:
+                        next_at = next_calendar(row["calendar_zone"],row["calendar_start"],interval,
+                                                max(now,row["repeat_anchor"]))
+                    else:
+                        next_at = row["repeat_anchor"] + max(1, math.floor((now-row["repeat_anchor"])/interval)+1)*interval
                     successor = str(uuid.uuid4())
                     db.execute("""INSERT INTO dot_tasks(owner,id,goal,model,instructions,status,created,updated,
-                        provider,binding,run_at,repeat_seconds,repeat_anchor,use_memory)
-                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        provider,binding,run_at,repeat_seconds,repeat_anchor,use_memory,calendar_zone,calendar_start)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                         (owner, successor, row["goal"], row["model"], row["instructions"],
                          "paused" if row["pause_requested"] else "scheduled", now, now,
-                         row["provider"], row["binding"], next_at, interval, next_at, row["use_memory"]))
+                         row["provider"], row["binding"], next_at, interval, next_at, row["use_memory"],
+                         row["calendar_zone"],row["calendar_start"]))
                     db.execute("UPDATE dot_tasks SET successor_id=? WHERE owner=? AND id=?", (successor, owner, task_id))
                 else:
                     db.execute("UPDATE dot_tasks SET error=? WHERE owner=? AND id=?",
                                ("Repeat stopped: task history limit reached", owner, task_id))
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone())
 
-    def schedule(self, owner, task_id, delay_seconds=0, repeat_seconds=0):
+    def schedule(self, owner, task_id, delay_seconds=0, repeat_seconds=0, timezone="", local_start=""):
         with self.tx() as db:
             row = db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone()
             if not row:
@@ -230,8 +285,12 @@ class DotStore:
             now = time.time()
             if repeat_seconds not in (0,86400,604800):
                 raise ValueError("invalid repeat interval")
-            db.execute("UPDATE dot_tasks SET status='scheduled',run_at=?,updated=?,repeat_seconds=?,repeat_anchor=? WHERE owner=? AND id=?",
-                       (now + delay_seconds, now, repeat_seconds, now + delay_seconds, owner, task_id))
+            if bool(timezone) != bool(local_start) or (timezone and delay_seconds):
+                raise ValueError("Calendar requires timezone and local start, not relative delay")
+            first = initial_calendar(timezone,local_start,repeat_seconds,now) if timezone else now+delay_seconds
+            db.execute("""UPDATE dot_tasks SET status='scheduled',run_at=?,updated=?,repeat_seconds=?,repeat_anchor=?,
+                calendar_zone=?,calendar_start=? WHERE owner=? AND id=?""",
+                (first,now,repeat_seconds,first,timezone,local_start,owner,task_id))
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone())
 
     def control(self, owner, task_id, action):
@@ -253,7 +312,7 @@ class DotStore:
                 pause = 0
             elif action == "stop" and status in {"queued", "scheduled", "paused"}:
                 status = "cancelled"
-            elif action == "stop" and status == "running":
+            elif action == "stop" and status in {"running","manual"}:
                 stop = 1
             else:
                 raise ValueError("invalid task transition")
@@ -265,9 +324,27 @@ class DotStore:
         with self.tx() as db:
             rows = db.execute("""SELECT owner,id FROM dot_tasks AS t
                 WHERE status='scheduled' AND run_at<=?
-                AND NOT EXISTS (SELECT 1 FROM dot_tasks AS active WHERE active.owner=t.owner AND active.status='running')
+                AND NOT EXISTS (SELECT 1 FROM dot_tasks AS active WHERE active.owner=t.owner AND active.status IN ('running','manual'))
                 ORDER BY run_at,created LIMIT 16""", (time.time(),)).fetchall()
             return [dict(row) for row in rows]
+
+    def recover_after_restart(self):
+        """Fence browser actions whose HTTP/runner owner disappeared during restart.
+
+        The encrypted profile checkpoint remains available for a fresh task. An
+        action that may have crossed the browser boundary is never replayed.
+        """
+        now=time.time()
+        with self.tx() as db:
+            browser=db.execute("""UPDATE dot_tasks SET status='interrupted',lease_until=0,
+                stop_requested=0,pause_requested=0,error=?,updated=?,browser_frame=''
+                WHERE status='running' AND phase='tool' AND provider='browser_session'""",
+                ("Browser action interrupted by service restart; state not replayed",now)).rowcount
+            manual=db.execute("""UPDATE dot_tasks SET status='interrupted',lease_until=0,
+                stop_requested=0,pause_requested=0,error=?,updated=?,browser_frame=''
+                WHERE status='manual'""",
+                ("Manual browser action interrupted by service restart; state not replayed",now)).rowcount
+            return {"browser_actions":browser,"manual_actions":manual}
 
     def active(self):
         with self.tx() as db:
@@ -303,10 +380,56 @@ class DotStore:
                            (frame,task["owner"],task["id"]))
             return status
 
-    def frame(self, owner, task_id):
+    def manual_claim(self, owner, task_id, expected_updated, action):
         with self.tx() as db:
-            row = db.execute("SELECT browser_frame FROM dot_tasks WHERE owner=? AND id=?",(owner,task_id)).fetchone()
-            return row[0] if row else ""
+            row = db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",(owner,task_id)).fetchone()
+            if not row:
+                raise KeyError(task_id)
+            if row["provider"] != "browser_session" or row["status"] != "paused" or row["stop_requested"]:
+                raise ValueError("Pause the browser task before taking control")
+            if row["updated"] != expected_updated:
+                raise ValueError("Browser state changed; refresh before operating")
+            if row["manual_count"] >= 30:
+                raise ValueError("Manual browser action budget exhausted")
+            if action == "click" and not row["browser_frame"]:
+                raise ValueError("Browser frame unavailable")
+            if db.execute("SELECT 1 FROM dot_tasks WHERE status IN ('running','manual') LIMIT 1").fetchone():
+                raise ValueError("Dot executor capacity reached")
+            now = time.time()
+            rid = "manual_"+uuid.uuid4().hex
+            db.execute("""UPDATE dot_tasks SET status='manual',request_id=?,lease_until=?,
+                updated=?,manual_count=manual_count+1 WHERE owner=? AND id=?""",
+                (rid,now+120,now,owner,task_id))
+            return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",(owner,task_id)).fetchone())
+
+    def manual_finish(self, task, *, evidence=None, frame="", error=""):
+        with self.tx() as db:
+            row = db.execute("""SELECT * FROM dot_tasks WHERE owner=? AND id=? AND
+                request_id=? AND status='manual'""",
+                (task["owner"],task["id"],task["request_id"])).fetchone()
+            if not row:
+                raise ValueError("Manual operation lease lost")
+            status = "cancelled" if row["stop_requested"] else ("interrupted" if error else "paused")
+            # Never resume a stale Agent plan after a human changed the page.
+            db.execute("""UPDATE dot_tasks SET status=?,phase='model',pending_call='',
+                lease_until=0,pause_requested=0,tool_attempt=0,updated=?,error=?,
+                manual_context=?,browser_frame=COALESCE(NULLIF(?,''),browser_frame) WHERE owner=? AND id=?""",
+                (status,time.time(),error[:500],json.dumps(evidence or {},ensure_ascii=False),
+                 frame,task["owner"],task["id"]))
+            return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",
+                                   (task["owner"],task["id"])).fetchone())
+
+    def expire_manual(self):
+        with self.tx() as db:
+            db.execute("""UPDATE dot_tasks SET status='interrupted',lease_until=0,
+                error='Manual operation outcome uncertain; not replayed',updated=?,
+                browser_frame='' WHERE status='manual' AND lease_until<=?""",
+                (time.time(),time.time()))
+
+    def frame(self, owner, task_id, expected_updated=None):
+        with self.tx() as db:
+            row = db.execute("SELECT browser_frame,updated FROM dot_tasks WHERE owner=? AND id=?",(owner,task_id)).fetchone()
+            return row["browser_frame"] if row and (expected_updated is None or expected_updated==row["updated"]) else ""
 
     def retry_tool(self, task, reason, *, expired=False):
         """Read-only steps alone may retry. Claim attempts survive crashes."""
@@ -336,7 +459,7 @@ class DotStore:
             row = db.execute("SELECT status FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone()
             if not row:
                 raise KeyError(task_id)
-            if row["status"] in {"running", "scheduled", "paused"}:
+            if row["status"] in {"running", "scheduled", "paused", "manual"}:
                 raise ValueError("active task cannot be deleted; stop it first")
             db.execute("DELETE FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id))
 
@@ -354,6 +477,9 @@ class DotRuntime:
         self.loop_task = None
 
     async def start(self):
+        # A process restart severs in-flight browser RPC ownership. Keep the
+        # last encrypted profile checkpoint, but never replay uncertain actions.
+        await asyncio.to_thread(self.store.recover_after_restart)
         self.loop_task = asyncio.create_task(self.loop())
 
     async def close(self):
@@ -501,6 +627,13 @@ class DotRuntime:
             # durable request ID for next startup's terminal reconciliation.
             raise
         except HTTPException as error:
+            if task["phase"] == "tool" and task["provider"] == "browser_session" and error.status_code in {409,502,504}:
+                confirmed = getattr(error,"cleanup_confirmed",False) is True
+                stopped = await asyncio.to_thread(self.store.stopped,task["owner"],task["id"],task["request_id"])
+                status = "cancelled" if stopped and confirmed else "interrupted"
+                await self.finish(task,status,error="Remote browser operation stopped; cleanup " +
+                                  ("confirmed" if confirmed else "not confirmed") + "; action was not replayed")
+                return
             # If an actual Worker request exists, use its terminal evidence.
             if not await self.reconcile(task):
                 telemetry = getattr(self.app.state, "telemetry", None)
@@ -588,6 +721,7 @@ class DotRuntime:
                 state.diagnostics.pop("web_chat_cancel_requested", None)
 
     async def tick(self):
+        await asyncio.to_thread(self.store.expire_manual)
         for rid, job in list(self.jobs.items()):
             if job.done():
                 self.jobs.pop(rid)
@@ -597,12 +731,21 @@ class DotRuntime:
             rid = task["request_id"]
             if task["phase"] == "tool" and (task["stop_requested"] or task["pause_requested"]) and rid in self.jobs:
                 job = self.jobs[rid]
+                outcome = None
                 if not job.done():
                     job.cancel()
-                    await asyncio.gather(job, return_exceptions=True)
+                outcome_rows = await asyncio.gather(job, return_exceptions=True)
+                if outcome_rows:
+                    outcome = outcome_rows[0]
                 self.jobs.pop(rid, None)
                 if task["provider"] == "browser_session":
-                    await self.finish(task,"cancelled" if task["stop_requested"] else "interrupted",error="Browser session action interrupted; state uncertain")
+                    confirmed = getattr(outcome,"cleanup_confirmed",False) is True
+                    status = "cancelled" if task["stop_requested"] and confirmed else "interrupted"
+                    try:
+                        await self.finish(task,status,error="Browser action interrupted; runner cleanup " +
+                                          ("confirmed" if confirmed else "not confirmed") + "; action not replayed")
+                    except ValueError:
+                        pass
                 else:
                     await asyncio.to_thread(self.store.retry_tool, task, "Read interrupted at user request")
                 continue
@@ -668,7 +811,7 @@ def install_dot_v1(app: FastAPI):
         return owner, principal
 
     def clean(row):
-        result = {k:v for k,v in row.items() if k not in {"owner","lease_until","binding","steps","pending_call","browser_frame"}}
+        result = {k:v for k,v in row.items() if k not in {"owner","lease_until","binding","steps","pending_call","browser_frame","manual_context"}}
         if "browser_frame" in row:
             result["has_frame"] = bool(row["browser_frame"])
         if "steps" in row:
@@ -706,13 +849,78 @@ def install_dot_v1(app: FastAPI):
                              "tasks": [clean(row) for row in tasks]}, headers=PRIVATE)
 
     @app.get("/api/user/chat/dot/tasks/{task_id}/frame")
-    async def dot_frame(task_id: uuid.UUID, request: Request):
+    async def dot_frame(task_id: uuid.UUID, request: Request, v: float | None = None):
         owner, _ = await identity(request)
-        frame = await asyncio.to_thread(store.frame,owner,str(task_id))
+        frame = await asyncio.to_thread(store.frame,owner,str(task_id),v)
         if not frame:
             raise HTTPException(404,"No browser frame",headers=PRIVATE)
         return Response(base64.b64decode(frame),media_type="image/jpeg",
                         headers={**PRIVATE,"X-Content-Type-Options":"nosniff"})
+
+    @app.post("/api/user/chat/dot/tasks/{task_id}/browser/control")
+    async def dot_browser_control(task_id: uuid.UUID, body: DotBrowserAction, request: Request):
+        owner, principal = await identity(request, True)
+        try:
+            browser_arguments(body.action,body.arguments)
+            task = await asyncio.to_thread(store.manual_claim,owner,str(task_id),body.expected_updated,body.action)
+        except (KeyError,ValueError) as error:
+            raise conflict(error) from error
+        try:
+            check_dot_model(app,principal,task["model"])
+            verify_binding(app,task)
+            user, principal = await resolve_dot_task_principal(app,owner)
+            check_dot_model(app,principal,task["model"])
+            reply = await execute_compute(user,"browser_session",body.action,body.arguments,
+                                          task_id=str(task_id),manual=True)
+            payload = json.loads(reply.body)
+            frame = validated_frame(payload.pop("frame",None))
+            verify_binding(app,task)
+            _, principal = await resolve_dot_task_principal(app,owner)
+            check_dot_model(app,principal,task["model"])
+            result = await asyncio.to_thread(store.manual_finish,task,evidence=bounded_evidence(payload),frame=frame)
+            return response(result)
+        except asyncio.CancelledError:
+            try:
+                await asyncio.shield(asyncio.to_thread(store.manual_finish,task,error="Manual action cancelled; state uncertain"))
+            except ValueError:
+                pass
+            raise
+        except Exception as error:
+            try:
+                await asyncio.to_thread(store.manual_finish,task,error="Manual action failed; state uncertain")
+            except ValueError:
+                pass
+            if isinstance(error,HTTPException):
+                raise
+            raise HTTPException(409,"Browser action failed; refresh task state",headers=PRIVATE) from error
+
+    @app.post("/api/user/chat/dot/tasks/{task_id}/browser/login-grant")
+    async def dot_browser_login_grant(task_id: uuid.UUID, body: DotBrowserLoginGrant, request: Request):
+        owner, principal = await identity(request, True)
+        if not body.confirm:
+            raise HTTPException(400,"Explicit login submission approval required",headers=PRIVATE)
+        try:
+            task = await asyncio.to_thread(store.manual_claim,owner,str(task_id),body.expected_updated,"grant_login")
+        except (KeyError,ValueError) as error:
+            raise conflict(error) from error
+        try:
+            check_dot_model(app,principal,task["model"])
+            verify_binding(app,task)
+            user, principal = await resolve_dot_task_principal(app,owner)
+            check_dot_model(app,principal,task["model"])
+            await execute_compute(user,"browser_session","grant_login",{},
+                                  task_id=str(task_id),manual=True)
+            result = await asyncio.to_thread(store.manual_finish,task,
+                evidence={"data":[{"text":"One same-origin POST login submission authorized for 60 seconds; grant is consumed by one POST."}]})
+            return response(result)
+        except Exception as error:
+            try:
+                await asyncio.to_thread(store.manual_finish,task,error="Login approval failed")
+            except ValueError:
+                pass
+            if isinstance(error,HTTPException):
+                raise
+            raise HTTPException(409,"Could not authorize browser login submission",headers=PRIVATE) from error
 
     @app.delete("/api/user/chat/dot/browser/profile")
     async def dot_browser_profile_clear(request: Request):
@@ -754,7 +962,9 @@ def install_dot_v1(app: FastAPI):
         try:
             return response(await asyncio.to_thread(store.schedule, owner, str(task_id),
                                                      body.delay_seconds if body else 0,
-                                                     body.repeat_seconds if body else 0))
+                                                     body.repeat_seconds if body else 0,
+                                                     body.timezone if body else "",
+                                                     body.local_start if body else ""))
         except (KeyError, ValueError) as error:
             raise conflict(error) from error
 
