@@ -75,9 +75,11 @@
   const NATIVE_SNAPSHOT_OBSERVER_MARGIN_PX = 1200;
   const NATIVE_SNAPSHOT_EVICTION_MARGIN_PX = 1800;
   const MAX_USER_MESSAGE_CHARS = 8000;
-  const MAX_ASSISTANT_MESSAGE_CHARS = 32000;
-  const MAX_LOCAL_MESSAGE_CHARS = 8000;
-  const ASSISTANT_TRUNCATION_NOTICE = "\n\n[回答超过 Web Chat 的 32,000 字符上限，后续内容未保存]";
+  const MAX_ASSISTANT_MESSAGE_CHARS = 256000;
+  const MAX_LOCAL_MESSAGE_CHARS = 256000;
+  const MAX_LOCAL_HISTORY_CHARS = 1200000;
+  const ASSISTANT_TRUNCATION_NOTICE = "\n\n[回答超过 Web Chat 的 256,000 字符上限，后续内容未保存]";
+  const LOCAL_TRUNCATION_NOTICE = "\n\n[本地缓存仅保留部分内容；完整回答会在服务端同步后恢复]";
   const MAX_VOICE_CONTEXT_CHARS = 8000;
   const DEFAULT_VOICE_INSTRUCTIONS = "请用自然、清晰、简洁的中文与用户进行实时语音对话。需要时结合用户提供的摄像头画面回答。";
   const MAX_IMAGES_PER_MESSAGE = 4;
@@ -2240,6 +2242,15 @@
       }
       const article = document.createElement("article");
       article.className = "message " + message.role;
+      if(message.role==="assistant" && typeof message.content==="string" && message.content.length>50000){
+        article.style.contentVisibility="auto";
+        article.style.containIntrinsicSize="800px";
+        article.style.minWidth="0";
+        article.style.maxWidth="100%";
+        article.style.boxSizing="border-box";
+        article.style.overflowWrap="anywhere";
+        article.style.wordBreak="break-word";
+      }
       if(message.role==="assistant" && message.requestId){
         article.setAttribute("data-chat2api-native-request-id",message.requestId);
         article.setAttribute("data-chat2api-native-pending",message.pending?"true":"false");
