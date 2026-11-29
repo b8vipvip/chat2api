@@ -88,6 +88,8 @@ assert.equal(renderer.validateSnapshot(unsafeMathAttribute),false);
 const unsafeMathSize = structuredClone(good);
 unsafeMathSize.root.children[1].math_attrs = {mathsize:"1.25em;position:fixed"};
 assert.equal(renderer.validateSnapshot(unsafeMathSize),false);
+unsafeMathSize.root.children[1].math_attrs = {mathsize:"thinmathspace"};
+assert.equal(renderer.validateSnapshot(unsafeMathSize),false);
 const unsafeMathValue = structuredClone(good);
 unsafeMathValue.root.children[1].children[0].children[0].math_attrs = {
   linethickness:"0.08em;position:fixed"
