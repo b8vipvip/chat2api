@@ -384,3 +384,35 @@ def test_frame_refresh_without_new_frame_never_relabels_old_frame(tmp_path):
     fresh=store.frame_refresh_finish(refreshing)
     assert fresh["status"]=="paused" and not fresh["browser_frame"]
     assert not store.frame("a",task["id"],fresh["updated"])
+
+
+def test_frame_stream_heartbeat_extends_lease_and_obeys_admin_disable(tmp_path):
+    import uuid
+    import pytest
+    import app.dot_v1 as dot
+
+    store = dot.DotStore(tmp_path)
+    owner = "frame-stream-owner"
+    task = store.create(owner, dot.DotGoal(
+        goal="browser", model="default", provider="browser_session",
+        idempotency_key=uuid.uuid4(),
+    ), "binding")
+    store.schedule(owner, task["id"])
+    paused = store.control(owner, task["id"], "pause")
+    frame_task = store.frame_refresh_claim(owner, task["id"], paused["updated"])
+    original_lease = frame_task["lease_until"]
+    store.frame_refresh_heartbeat(frame_task)
+    with store.tx() as db:
+        renewed = db.execute("SELECT lease_until FROM dot_tasks WHERE owner=? AND id=?",
+                              (owner, task["id"])).fetchone()["lease_until"]
+    assert renewed > original_lease
+
+    store.admin_set_policy(store._owner_hash(owner), {
+        "enabled": False, "max_active_tasks": 1, "max_daily_tasks": 10,
+        "max_daily_tool_calls": 10, "max_browser_actions_per_task": 5,
+        "require_approval_for_compute": False,
+    })
+    with pytest.raises(ValueError, match="stopped|disabled"):
+        store.frame_refresh_heartbeat(frame_task)
+    stopped = store.frame_refresh_finish(frame_task, frame="ZmFrZQ==")
+    assert stopped["status"] == "cancelled"

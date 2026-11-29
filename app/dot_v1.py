@@ -22,7 +22,7 @@ import logging
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .admin_auth import same_origin_admin_request
@@ -837,6 +837,25 @@ class DotStore:
                 (request_id,now+120,now,now,owner,task_id))
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",(owner,task_id)).fetchone())
 
+    def frame_refresh_heartbeat(self, task):
+        with self.tx() as db:
+            row=db.execute("""SELECT * FROM dot_tasks WHERE owner=? AND id=?
+                AND request_id=? AND status='manual'""",
+                (task["owner"],task["id"],task["request_id"])).fetchone()
+            if not row or not str(task["request_id"]).startswith("frame_"):
+                raise ValueError("Live frame lease lost")
+            now=time.time()
+            if row["stop_requested"] or row["lease_until"]<=now:
+                raise ValueError("Live frame stream stopped")
+            policy=self._policy(db,task["owner"])
+            if (not policy["enabled"] or row["approval_status"] in {"pending","rejected"}
+                    or (policy["require_approval_for_compute"] and row["approval_status"]!="approved")):
+                raise ValueError("Dot access disabled or approval missing")
+            db.execute("""UPDATE dot_tasks SET lease_until=?
+                WHERE owner=? AND id=? AND request_id=? AND status='manual'""",
+                (now+120,task["owner"],task["id"],task["request_id"]))
+            return now+120
+
     def frame_refresh_finish(self, task, *, frame="", error=""):
         with self.tx() as db:
             row=db.execute("""SELECT * FROM dot_tasks WHERE owner=? AND id=?
@@ -1507,6 +1526,57 @@ def install_dot_v1(app: FastAPI):
             if isinstance(error,HTTPException):
                 raise
             raise HTTPException(409,"Live frame refresh failed; refresh task state",headers=PRIVATE) from error
+
+    @app.get("/api/user/chat/dot/tasks/{task_id}/browser/stream")
+    async def dot_browser_stream(task_id: uuid.UUID, request: Request, v: float):
+        # The MJPEG endpoint is a same-origin read-only image stream.
+        if request.headers.get("sec-fetch-site") != "same-origin":
+            raise HTTPException(403,"Same-origin browser stream required",headers=PRIVATE)
+        owner, _ = await identity(request)
+        try:
+            task=await asyncio.to_thread(store.frame_refresh_claim,owner,str(task_id),v)
+        except (KeyError,ValueError) as error:
+            raise conflict(error) from error
+
+        async def frames():
+            last_frame=""
+            stream_error=""
+            try:
+                while not await request.is_disconnected():
+                    frame_started=time.monotonic()
+                    await asyncio.to_thread(store.frame_refresh_heartbeat,task)
+                    verify_binding(app,task)
+                    user,principal=await resolve_dot_task_principal(app,owner)
+                    check_dot_model(app,principal,task["model"])
+                    reply=await execute_compute(user,"browser_session","frame",{},
+                                                task_id=str(task_id),manual=False)
+                    if not isinstance(reply,JSONResponse) or reply.status_code!=200:
+                        raise RuntimeError("Browser frame capture failed")
+                    payload=json.loads(reply.body)
+                    last_frame=validated_frame(payload.get("frame"))
+                    frame_bytes=base64.b64decode(last_frame,validate=True)
+                    yield (b"--frame\\r\\nContent-Type: image/jpeg\\r\\nContent-Length: "
+                           +str(len(frame_bytes)).encode("ascii")
+                           +b"\\r\\nCache-Control: no-store\\r\\n\\r\\n"
+                           +frame_bytes+b"\\r\\n")
+                    await asyncio.sleep(max(0.0,0.2-(time.monotonic()-frame_started)))
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                stream_error="Live frame stream stopped: "+type(error).__name__
+            finally:
+                try:
+                    await asyncio.shield(asyncio.to_thread(
+                        store.frame_refresh_finish,task,frame=last_frame,error=stream_error))
+                except ValueError:
+                    pass
+
+        return StreamingResponse(
+            frames(),
+            media_type="multipart/x-mixed-replace; boundary=frame",
+            headers={**PRIVATE,"Cache-Control":"no-store, no-cache, must-revalidate",
+                     "Pragma":"no-cache","X-Accel-Buffering":"no"},
+        )
 
     @app.delete("/api/user/chat/dot/browser/profile")
     async def dot_browser_profile_clear(request: Request):

@@ -69,3 +69,8 @@ Dot 的自动学习默认关闭，用户可在 Dot 长期记忆设置中显式�
 连续预览由用户主动开启，仅一个暂停任务；后台 observe 使用非人工授权通道，禁止 POST，并撤销此前尚未消费的登录授权。先关闭预览才能操作或重新授权登录。刷新无有效新帧时清除旧画面，不将旧坐标标记为新版本；租约覆盖 runner RPC 上限。
 
 配额修订：任务创建使用独立滚动24小时入账表（历史删除不会退还配额）；周期后继也计入额度。要求计算审批时每个后继独立审批，批准恢复原计划状态与执行时间；策略收紧时请求停止未获批准的活动计算步骤。禁用账户取消所有非活动任务（包括待审批任务）。
+
+
+### Higher-rate browser preview
+
+Paused interactive Chromium tasks can expose a same-origin MJPEG stream. The stream uses a dedicated frame-only capture action (no DOM enumeration or profile serialization), renews a fenced lease on every frame, and rechecks account policy and the connected provider binding. The current target is a bounded 5 FPS preview; it remains read-only and does not grant manual login/write permission.

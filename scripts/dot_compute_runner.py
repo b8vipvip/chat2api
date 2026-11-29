@@ -488,6 +488,8 @@ def session_command(owner, task, tool, args, client=None, *, manual=False):
         command = {"action":"press_key",**args}
     elif tool == "observe" and not args:
         command = {"action":"observe"}
+    elif tool == "frame" and not args:
+        command = {"action":"frame"}
     else:
         raise Rejected("Invalid browser action")
     if session is None:
@@ -581,15 +583,18 @@ def session_command(owner, task, tool, args, client=None, *, manual=False):
                 current_url = message["data"][0].get("url","")
                 session["current_host"] = (urlsplit(current_url).hostname or "").lower()
                 encoded_profile = message.pop("profile_state",None)
-                if not isinstance(encoded_profile,str):
+                if encoded_profile is not None:
+                    if not isinstance(encoded_profile,str):
+                        raise RuntimeError("Invalid browser profile checkpoint")
+                    profile_raw = base64.b64decode(encoded_profile,validate=True)
+                    if len(profile_raw)>MAX_PROFILE_STATE:
+                        raise Rejected("Browser profile exceeds size limit")
+                    profile_state = json.loads(profile_raw)
+                    if not isinstance(profile_state,dict):
+                        raise Rejected("Invalid browser profile checkpoint")
+                    save_browser_profile(owner,profile_state)
+                elif tool != "frame":
                     raise RuntimeError("Browser profile checkpoint missing")
-                profile_raw = base64.b64decode(encoded_profile,validate=True)
-                if len(profile_raw)>MAX_PROFILE_STATE:
-                    raise Rejected("Browser profile exceeds size limit")
-                profile_state = json.loads(profile_raw)
-                if not isinstance(profile_state,dict):
-                    raise Rejected("Invalid browser profile checkpoint")
-                save_browser_profile(owner,profile_state)
                 message["data"][0]["mode"] = "online_allowlisted"
                 message["data"][0]["network_requests"] = budget["count"]
                 message["data"][0]["network_bytes"] = budget["bytes"]
