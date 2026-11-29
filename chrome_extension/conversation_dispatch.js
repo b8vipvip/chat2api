@@ -93,26 +93,34 @@
     return task;
   }
 
+  let nativeRequestTabsHydration = null;
   async function hydrateNativeRequestTabs() {
     if (state.nativeRequestTabsHydrated) return;
-    state.nativeRequestTabsHydrated = true;
-    try {
-      const stored = await chrome.storage.local.get("nativeRequestTabsV1");
-      const rows = Array.isArray(stored?.nativeRequestTabsV1) ? stored.nativeRequestTabsV1 : [];
-      for (const row of rows) {
-        if (!Array.isArray(row) || row.length !== 2) continue;
-        const [requestId,target] = row;
-        if (!/^req_[A-Za-z0-9_-]{8,120}$/.test(String(requestId || ""))
-            || !target || !Number.isInteger(target.tabId) || !Number.isInteger(target.windowId)
-            || !Number.isFinite(target.expiresAt) || target.expiresAt <= Date.now()) continue;
-        state.nativeRequestTabs.set(String(requestId), {
-          tabId:target.tabId, windowId:target.windowId, expiresAt:target.expiresAt,
-        });
+    if (nativeRequestTabsHydration) return nativeRequestTabsHydration;
+    nativeRequestTabsHydration = (async()=>{
+      try {
+        const stored = await chrome.storage.local.get("nativeRequestTabsV1");
+        const rows = Array.isArray(stored?.nativeRequestTabsV1) ? stored.nativeRequestTabsV1 : [];
+        for (const row of rows) {
+          if (!Array.isArray(row) || row.length !== 2) continue;
+          const [requestId,target] = row;
+          if (!/^req_[A-Za-z0-9_-]{8,120}$/.test(String(requestId || ""))
+              || !target || !Number.isInteger(target.tabId) || !Number.isInteger(target.windowId)
+              || !Number.isFinite(target.expiresAt) || target.expiresAt <= Date.now()) continue;
+          state.nativeRequestTabs.set(String(requestId), {
+            tabId:target.tabId, windowId:target.windowId, expiresAt:target.expiresAt,
+          });
+        }
+        while (state.nativeRequestTabs.size > 64) {
+          state.nativeRequestTabs.delete(state.nativeRequestTabs.keys().next().value);
+        }
+      } catch (_) {}
+      finally {
+        state.nativeRequestTabsHydrated = true;
+        nativeRequestTabsHydration = null;
       }
-      while (state.nativeRequestTabs.size > 64) {
-        state.nativeRequestTabs.delete(state.nativeRequestTabs.keys().next().value);
-      }
-    } catch (_) {}
+    })();
+    return nativeRequestTabsHydration;
   }
 
   async function persistNativeRequestTabs() {
@@ -122,6 +130,13 @@
       });
     } catch (_) {}
   }
+  state.getNativeRequestRoute = async requestId => {
+    await hydrateNativeRequestTabs();
+    const key=String(requestId||"");
+    const target=state.nativeRequestTabs.get(key);
+    if(!target || target.expiresAt<=Date.now())return null;
+    return {...target};
+  };
   state.renewNativeRequestRoute = async requestId => {
     await hydrateNativeRequestTabs();
     const key=String(requestId||"");

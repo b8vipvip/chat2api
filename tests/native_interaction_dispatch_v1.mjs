@@ -86,6 +86,14 @@ vm.createContext(restartedContext);
 vm.runInContext(source,restartedContext,{filename:"conversation_dispatch-restarted.js"});
 const restartedState=restartedContext.__CHAT2API_CONVERSATION_DISPATCH_V1__;
 assert.equal(restartedState.nativeRequestTabs.size,0);
+const [coldRouteA,coldRouteB]=await Promise.all([
+  restartedState.getNativeRequestRoute(requestId),
+  restartedState.getNativeRequestRoute(requestId),
+]);
+assert.equal(coldRouteA.tabId,tab.id);
+assert.equal(coldRouteB.tabId,tab.id);
+assert.equal(restartedState.nativeRequestTabs.size,1,
+  "concurrent cold lookups must share one route hydration instead of racing an empty map");
 const actionId="a".repeat(32);
 const result=await restartedContext.handleServerMessage({
   type:"chat.native.interaction",

@@ -160,12 +160,11 @@ function rejectPendingNativeFrameAcks(reason){
     row.resolve({ok:false,error:reason});
   }
 }
-function awaitNativeFrameAck(event,sender){
-  if(!socketReady())return Promise.resolve({ok:false,error:"socket-disconnected"});
+async function awaitNativeFrameAck(event,sender){
+  if(!socketReady())return {ok:false,error:"socket-disconnected"};
   const requestId=String(event?.request_id||"");
-  const route=globalThis.__CHAT2API_CONVERSATION_DISPATCH_V1__?.nativeRequestTabs?.get(requestId);
   if(event?.type!=="chat.native.frame" || !/^[a-zA-Z0-9_-]{6,120}$/.test(requestId) ||
-      !sender?.tab?.id || !route || route.tabId!==sender.tab.id || route.expiresAt<=Date.now() ||
+      !sender?.tab?.id ||
       !/^[a-f0-9]{32}$/.test(String(event?.frame_id||"")) ||
       !Number.isInteger(event?.sequence) || event.sequence<1 ||
       !Number.isInteger(event?.surface_id) || event.surface_id<0 || event.surface_id>3 ||
@@ -175,7 +174,14 @@ function awaitNativeFrameAck(event,sender){
       event.width*event.height>8*1024*1024 || event.mime_type!=="image/jpeg" ||
       typeof event.data!=="string" || event.data.length<1 || event.data.length>1398104 ||
       !/^[A-Za-z0-9+/]+={0,2}$/.test(event.data))
-    return Promise.resolve({ok:false,error:"invalid-native-frame-or-worker-tab"});
+    return {ok:false,error:"invalid-native-frame-or-worker-tab"};
+  const dispatcher=globalThis.__CHAT2API_CONVERSATION_DISPATCH_V1__;
+  const route=typeof dispatcher?.getNativeRequestRoute==="function"
+    ? await dispatcher.getNativeRequestRoute(requestId)
+    : dispatcher?.nativeRequestTabs?.get(requestId);
+  if(!route || route.tabId!==sender.tab.id || route.expiresAt<=Date.now())
+    return {ok:false,error:"invalid-native-frame-or-worker-tab"};
+  if(!socketReady())return {ok:false,error:"socket-disconnected"};
   if(pendingNativeFrameAcks.size>=32)
     return Promise.resolve({ok:false,error:"native-frame-ack-backpressure"});
   const key=nativeFrameAckKey(event);
