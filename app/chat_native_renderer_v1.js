@@ -310,7 +310,8 @@
     if (typeof value !== "string" || value !== value.trim() || value.length > 160 ||
         /[\u0000-\u001f\u007f]/.test(value)) return false;
     if (MATH_BOOLEAN_ATTRS.has(key)) return value === "true" || value === "false";
-    if (MATH_ENUMS[key]) return MATH_ENUMS[key].includes(value);
+    if (key==="mathsize" && ["small","normal","big"].includes(value)) return true;
+    if (MATH_ENUMS[key] && key!=="mathsize") return MATH_ENUMS[key].includes(value);
     if (key === "scriptlevel") return /^[+-]?\d{1,2}$/.test(value) && Number(value) >= -10 && Number(value) <= 10;
     if (key === "mathcolor" || key === "mathbackground") {
       return /^(?:#[0-9a-f]{3,8}|rgba?\([0-9.,\s%]+\)|black|white|red|green|blue|gray|grey|transparent|currentColor)$/i.test(value)
