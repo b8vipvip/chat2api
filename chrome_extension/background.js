@@ -196,6 +196,53 @@ function awaitNativeAck(event) {
     }
   });
 }
+const pendingNativeVideoAcks = new Map();
+const nativeVideoAckKey = event => [event?.request_id,event?.stream_id,event?.batch_id].join(":");
+function rejectPendingNativeVideoAcks(reason,targetSocket=null){
+  for(const [key,row] of pendingNativeVideoAcks){
+    if(targetSocket && row.socket!==targetSocket)continue;
+    clearTimeout(row.timer);pendingNativeVideoAcks.delete(key);
+    row.resolve({ok:false,error:String(reason||"video-ack-unavailable")});
+  }
+}
+function handleNativeVideoAck(message,sourceSocket){
+  const key=nativeVideoAckKey(message),pending=pendingNativeVideoAcks.get(key);
+  if(!pending || pending.socket!==sourceSocket)return false;
+  clearTimeout(pending.timer);pendingNativeVideoAcks.delete(key);
+  pending.resolve({ok:message.accepted===true,error:String(message.reason||"").slice(0,100),
+    last_sequence:Number.isInteger(message.last_sequence)?message.last_sequence:-1});
+  return true;
+}
+function awaitNativeVideoAck(event){
+  if(!socketReady())return Promise.resolve({ok:false,error:"socket-disconnected"});
+  if(event?.type!=="chat.native.video.chunk" ||
+      !/^[A-Za-z0-9_-]{6,120}$/.test(String(event.request_id||"")) ||
+      !/^[a-f0-9]{32}$/.test(String(event.stream_id||"")) ||
+      !/^[a-f0-9]{32}$/.test(String(event.batch_id||"")) ||
+      !Array.isArray(event.frames) || event.frames.length<1 || event.frames.length>8)
+    return Promise.resolve({ok:false,error:"invalid-video-envelope"});
+  if(pendingNativeVideoAcks.size>=8 || socket.bufferedAmount>2*1024*1024)
+    return Promise.resolve({ok:false,error:"video-transport-backpressure"});
+  const key=nativeVideoAckKey(event);
+  if(pendingNativeVideoAcks.has(key))return Promise.resolve({ok:false,error:"video-batch-pending"});
+  const sentOn=socket;
+  return new Promise(resolve=>{
+    const timer=setTimeout(()=>{
+      pendingNativeVideoAcks.delete(key);
+      resolve({ok:false,error:"video-server-ack-timeout"});
+    },2500);
+    pendingNativeVideoAcks.set(key,{resolve,timer,socket:sentOn});
+    if(sentOn!==socket || !socketReady()){
+      clearTimeout(timer);pendingNativeVideoAcks.delete(key);
+      resolve({ok:false,error:"video-socket-replaced"});return;
+    }
+    try{sentOn.send(JSON.stringify(event));}
+    catch(_){
+      clearTimeout(timer);pendingNativeVideoAcks.delete(key);
+      resolve({ok:false,error:"video-send-failed"});
+    }
+  });
+}
 // Voice event delivery is complete only after the authenticated Worker socket
 // receives the server's broker-publication ACK. WebSocket.send() succeeding is
 // merely a local enqueue and is not evidence that the Broker accepted the event.
@@ -527,6 +574,10 @@ async function connectSocket() {
     if (socket !== connection) return;
     try {
       const message = JSON.parse(event.data);
+      if (message?.type === "chat.native.video.ack") {
+        handleNativeVideoAck(message,event.target);
+        return;
+      }
       if (message?.type === "voice.event.ack") {
         handleVoiceEventAck(message,event.target);
         return;
@@ -558,8 +609,10 @@ async function connectSocket() {
     updateState("error", `WebSocket connection error · server=${serverHost(settings.serverUrl)}`);
   };
   connection.onclose = event => {
+    rejectPendingNativeVideoAcks("socket-closed-before-video-ack",connection);
     rejectPendingVoiceEventAcks("socket-closed-before-broker-ack",connection);
     if (socket !== connection) return;
+    void stopNativeVideoStreamsOnDisconnect();
     socket = null;
     rejectPendingFileChunks("socket-closed-before-server-ack");
     rejectPendingNativeAcks("socket-closed-before-native-ack");
@@ -568,6 +621,13 @@ async function connectSocket() {
     updateState("disconnected", `${detail} · server=${serverHost(settings.serverUrl)}`);
     scheduleReconnect();
   };
+}
+async function stopNativeVideoStreamsOnDisconnect(){
+  try{
+    const tabs=await chrome.tabs.query({url:["https://chatgpt.com/*","https://www.chatgpt.com/*","https://chat.openai.com/*"]});
+    await Promise.all(tabs.filter(tab=>Number.isInteger(tab.id)).map(tab=>
+      chrome.tabs.sendMessage(tab.id,{type:"chat2api.native.video.stop-all"}).catch(()=>null)));
+  }catch(_){}
 }
 function scheduleReconnect() {
   clearTimeout(reconnectTimer);
@@ -608,6 +668,11 @@ async function fetchAttachment(fileId, requestId) {
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message.type === "chat2api.native.video.batch") {
+    awaitNativeVideoAck(message.event).then(sendResponse)
+      .catch(error=>sendResponse({ok:false,error:String(error?.message || error)}));
+    return true;
+  }
   if (message.type === "chat2api.native.ack") {
     awaitNativeAck(message.event).then(sendResponse)
       .catch(error=>sendResponse({ok:false,committed:false,error:String(error?.message || error)}));

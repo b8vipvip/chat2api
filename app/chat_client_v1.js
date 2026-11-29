@@ -5041,6 +5041,226 @@
     const merged = {...snapshot,assets,files,finality};
     return JSON.stringify(merged) === JSON.stringify(previous) ? null : merged;
   }
+  const nativeVideoSessions=new Map();
+  function nativeVideoHost(requestId){
+    for(const host of document.querySelectorAll('[data-chat2api-native-render-request-id]')){
+      if(host.getAttribute("data-chat2api-native-render-request-id")===requestId &&
+          host.getAttribute("data-chat2api-native-render-finality")==="verified-final")return host;
+    }
+    return null;
+  }
+  function nativeVideoCanvas(requestId,index){
+    const host=nativeVideoHost(requestId);
+    if(!host)return null;
+    for(const canvas of host.querySelectorAll("canvas.native-canvas-video-preview[data-native-frame-index]"))
+      if(Number(canvas.getAttribute("data-native-frame-index"))===index)return canvas;
+    return null;
+  }
+  function nativeVideoHostVisible(host){
+    if(!host?.isConnected)return false;
+    const rect=host.getBoundingClientRect();
+    return rect.width>0 && rect.height>0 && rect.bottom>0 && rect.top<window.innerHeight;
+  }
+  async function stopNativeVideoPreview(requestId,sendStop=true){
+    const session=nativeVideoSessions.get(requestId);
+    if(!session)return;
+    session.stopped=true;
+    nativeVideoSessions.delete(requestId);
+    session.controller.abort();
+    for(const channel of session.channels.values()){
+      try{channel.decoder.close();}catch(_){}
+    }
+    if(sendStop){
+      try{
+        await fetch("/api/user/chat/requests/"+encodeURIComponent(requestId)+"/native-content/video/stop",{
+          method:"POST",credentials:"same-origin",cache:"no-store",
+          headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({stream_id:session.streamId}),
+        });
+      }catch(_){}
+    }
+  }
+  async function requestNativeVideoKeyframe(session,index){
+    const now=Date.now();
+    if(now-session.lastKeyframeRequestAt<500)return;
+    session.lastKeyframeRequestAt=now;
+    try{
+      await fetch("/api/user/chat/requests/"+encodeURIComponent(session.requestId)+"/native-content/video/keyframe",{
+        method:"POST",credentials:"same-origin",cache:"no-store",
+        headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({stream_id:session.streamId,canvas_index:index}),
+      });
+    }catch(_){}
+  }
+  async function pollNativeVideoChannel(session,channel){
+    const requestId=session.requestId,index=channel.index;
+    while(!session.stopped){
+      const host=nativeVideoHost(requestId);
+      const active=state.user && String(state.user.user_id||"")===session.owner &&
+        String(state.storageKey||"")===session.scope &&
+        currentConversation()?.id===session.conversationId && !document.hidden &&
+        !state.streaming && !state.voiceActive && nativeVideoHostVisible(host) &&
+        Number(host?.getAttribute("data-chat2api-native-render-revision"))===session.revision;
+      if(!active){void stopNativeVideoPreview(requestId);return;}
+      if(channel.decoder.decodeQueueSize>8){
+        await new Promise(resolve=>window.setTimeout(resolve,40));continue;
+      }
+      try{
+        const url="/api/user/chat/requests/"+encodeURIComponent(requestId)+
+          "/native-content/video/next?stream_id="+encodeURIComponent(session.streamId)+
+          "&canvas_index="+index+"&after="+channel.cursor+"&limit=8";
+        const response=await fetch(url,{credentials:"same-origin",cache:"no-store",signal:session.controller.signal});
+        if(response.status===404 || response.status===401 || response.status===403){
+          void stopNativeVideoPreview(requestId,false);return;
+        }
+        if(!response.ok)throw new Error("native video poll unavailable");
+        const result=await response.json();
+        if(result.stream_id!==session.streamId || result.revision!==session.revision ||
+            result.canvas_index!==index || !Array.isArray(result.frames))throw new Error("invalid native video response");
+        if(result.reset_required){
+          try{channel.decoder.reset();channel.decoder.configure(channel.config);}catch(_){}
+          channel.cursor=-1;channel.presentationOrigin=null;channel.lastPresented=-1;channel.presentationEpoch++;
+        }
+        if(result.need_keyframe && !result.frames.length)void requestNativeVideoKeyframe(session,index);
+        for(const item of result.frames){
+          if(!Number.isInteger(item.sequence) || !Number.isInteger(item.timestamp_us) ||
+              typeof item.keyframe!=="boolean" || typeof item.data!=="string" || item.data.length>350000)
+            throw new Error("invalid encoded video frame");
+          const binary=atob(item.data),bytes=new Uint8Array(binary.length);
+          for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
+          channel.decoder.decode(new EncodedVideoChunk({
+            type:item.keyframe?"key":"delta",timestamp:item.timestamp_us,data:bytes,
+          }));
+          channel.cursor=item.sequence;
+        }
+        await new Promise(resolve=>window.setTimeout(resolve,result.frames.length?8:80));
+      }catch(error){
+        if(session.controller.signal.aborted)return;
+        try{channel.decoder.reset();channel.decoder.configure(channel.config);}catch(_){}
+        void requestNativeVideoKeyframe(session,index);
+        await new Promise(resolve=>window.setTimeout(resolve,250));
+      }
+    }
+  }
+  async function startNativeVideoPreviewInner(requestId,snapshot){
+    if(!requestId || !snapshot || snapshot.finality!=="verified-final" ||
+        typeof VideoDecoder!=="function" || typeof EncodedVideoChunk!=="function" ||
+        !state.user || state.streaming || state.voiceActive || document.hidden)return;
+    const host=nativeVideoHost(requestId);
+    if(!nativeVideoHostVisible(host))return;
+    const existing=nativeVideoSessions.get(requestId);
+    if(existing && existing.revision===snapshot.revision)return;
+    if(existing)await stopNativeVideoPreview(requestId);
+    for(const [otherId] of nativeVideoSessions)await stopNativeVideoPreview(otherId);
+    const owner=String(state.user.user_id||""),scope=String(state.storageKey||"");
+    const conversationId=currentConversation()?.id;
+    if(!owner || !scope || !conversationId)return;
+    const controller=new AbortController();
+    let response;
+    try{
+      response=await fetch("/api/user/chat/requests/"+encodeURIComponent(requestId)+"/native-content/video/start",{
+        method:"POST",credentials:"same-origin",cache:"no-store",signal:controller.signal,
+        headers:{"Content-Type":"application/json","X-Chat2API-User-ID":owner},
+        body:JSON.stringify({revision:snapshot.revision}),
+      });
+    }catch(_){return;}
+    if(!response.ok)return;
+    let opened;
+    try{opened=await response.json();}catch(_){return;}
+    if(!/^[a-f0-9]{32}$/.test(opened.stream_id||"") || opened.codec!=="vp8" ||
+        opened.revision!==snapshot.revision || !Array.isArray(opened.canvases) || !opened.canvases.length || opened.canvases.length>4){
+      if(/^[a-f0-9]{32}$/.test(opened.stream_id||""))try{await fetch("/api/user/chat/requests/"+encodeURIComponent(requestId)+"/native-content/video/stop",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({stream_id:opened.stream_id})});}catch(_){}
+      return;
+    }
+    const session={requestId,streamId:opened.stream_id,revision:snapshot.revision,owner,scope,
+      conversationId,controller,channels:new Map(),stopped:false,lastKeyframeRequestAt:0};
+    nativeVideoSessions.set(requestId,session);
+    try{
+      for(const target of opened.canvases){
+        const index=target.index,width=target.width,height=target.height;
+        if(!Number.isInteger(index) || !Number.isInteger(width) || !Number.isInteger(height) ||
+            width<2 || height<2 || width>1280 || height>720)throw new Error("invalid video channel");
+        const config={codec:"vp8",codedWidth:width,codedHeight:height,optimizeForLatency:true};
+        const supported=await VideoDecoder.isConfigSupported(config);
+        if(!supported?.supported)throw new Error("vp8 decoder unsupported");
+        const channel={index,width,height,cursor:-1,config,decoder:null,
+          presentationOrigin:null,lastPresented:-1,pendingPresentations:0,presentationEpoch:0};
+        channel.decoder=new VideoDecoder({
+          output(frame){
+            const timestamp=Number(frame.timestamp),epoch=channel.presentationEpoch;
+            const now=performance.now();
+            if(!Number.isFinite(timestamp)){frame.close();return;}
+            if(channel.lastPresented>=timestamp){frame.close();return;}
+            if(!channel.presentationOrigin)channel.presentationOrigin={timestamp,wall:now+35};
+            let target=channel.presentationOrigin.wall+(timestamp-channel.presentationOrigin.timestamp)/1000;
+            if(target-now>250){
+              channel.presentationOrigin={timestamp,wall:now+35};target=now+35;
+            }
+            if(target-now < -100){frame.close();return;}
+            const draw=()=>{
+              try{
+                if(session.stopped || epoch!==channel.presentationEpoch || timestamp<=channel.lastPresented)return;
+                const canvas=nativeVideoCanvas(requestId,index);
+                if(!canvas?.isConnected)return;
+                if(canvas.width!==width)canvas.width=width;
+                if(canvas.height!==height)canvas.height=height;
+                const ctx=canvas.getContext("2d",{alpha:false,desynchronized:true});
+                if(ctx){
+                  ctx.drawImage(frame,0,0,width,height);
+                  canvas.hidden=false;
+                  const image=canvas.parentElement?.querySelector("img.native-canvas-preview");
+                  if(image)image.hidden=true;
+                  channel.lastPresented=timestamp;
+                }
+              }catch(_){}finally{frame.close();}
+            };
+            const delay=target-now;
+            if(delay>8 && channel.pendingPresentations<8){
+              channel.pendingPresentations++;
+              window.setTimeout(()=>{channel.pendingPresentations--;draw();},delay);
+            }else if(delay>8){frame.close();}
+            else draw();
+          },
+          error(){if(!session.stopped)void requestNativeVideoKeyframe(session,index);},
+        });
+        channel.decoder.configure(supported.config||config);
+        session.channels.set(index,channel);
+      }
+    }catch(_){
+      await stopNativeVideoPreview(requestId);
+      return;
+    }
+    if(nativeVideoSessions.get(requestId)!==session || session.stopped)return;
+    for(const channel of session.channels.values())void pollNativeVideoChannel(session,channel);
+  }
+  const nativeVideoStartTasks=new Map();
+  function startNativeVideoPreview(requestId,snapshot){
+    if(nativeVideoStartTasks.has(requestId))return nativeVideoStartTasks.get(requestId);
+    const task=startNativeVideoPreviewInner(requestId,snapshot).finally(()=>{
+      if(nativeVideoStartTasks.get(requestId)===task)nativeVideoStartTasks.delete(requestId);
+    });
+    nativeVideoStartTasks.set(requestId,task);
+    return task;
+  }
+  function resumeVisibleNativeVideo(){
+    if(document.hidden || !state.user || state.streaming || state.voiceActive)return;
+    const conversation=currentConversation();
+    if(!conversation)return;
+    for(const message of [...(conversation.messages||[])].reverse()){
+      if(message.role!=="assistant" || !message.requestId)continue;
+      const snapshot=state.nativeSnapshots.get(message.requestId);
+      if(snapshot?.finality==="verified-final" && nativeVideoHostVisible(nativeVideoHost(message.requestId))){
+        void startNativeVideoPreview(message.requestId,snapshot);break;
+      }
+    }
+  }
+  document.addEventListener("visibilitychange",()=>{
+    if(document.hidden){
+      for(const [requestId] of nativeVideoSessions)void stopNativeVideoPreview(requestId);
+    }else resumeVisibleNativeVideo();
+  });
+  window.addEventListener("scroll",()=>resumeVisibleNativeVideo(),true);
+
   function applyNativeSnapshot(requestId,snapshot) {
     const renderer = window.Chat2APINativeRendererV1;
     if (!renderer || typeof renderer.validateSnapshot !== "function" || !renderer.validateSnapshot(snapshot)) return false;
@@ -5052,6 +5272,8 @@
     const found = assistantMessageForRequest(requestId);
     if (found) found.message.nativeFinality = accepted.finality;
     if (found && currentConversation()?.id === found.conversation.id) renderMessages();
+    if(accepted.finality==="verified-final")void startNativeVideoPreview(requestId,accepted);
+    else void stopNativeVideoPreview(requestId);
     return true;
   }
   function pruneInactiveNativeSnapshots(){

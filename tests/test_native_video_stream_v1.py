@@ -1,0 +1,142 @@
+import base64
+
+from app.native_video_stream_v1 import NativeVideoStreamStore
+
+
+def frame(sequence, timestamp, keyframe=True, payload=b"encoded-vp8"):
+    return {"sequence":sequence,"timestamp_us":timestamp,"keyframe":keyframe,
+            "data":base64.b64encode(payload).decode("ascii")}
+
+
+def event(stream, *, batch="a"*32, index=0, frames=None):
+    channel=stream["canvases"][index]
+    return {"type":"chat.native.video.chunk","stream_id":stream["stream_id"],
+            "request_id":stream["request_id"],"revision":stream["revision"],
+            "codec":"vp8","canvas_index":index,"width":channel["width"],
+            "height":channel["height"],"batch_id":batch,
+            "frames":frames or [frame(0,1000)]}
+
+
+def test_video_stream_owner_socket_revision_and_keyframe():
+    store=NativeVideoStreamStore()
+    socket=object()
+    opened=store.create(request_id="req_native_video123",owner_key_id="owner-a",
+        client_id="worker-a",websocket=socket,revision=7,
+        canvases=[{"index":0,"width":640,"height":360}])
+    payload=event(opened)
+    assert store.ingest(client_id="worker-a",websocket=socket,owner_key_id="owner-a",message=payload)["accepted"]
+    assert store.ingest(client_id="worker-a",websocket=socket,owner_key_id="owner-a",message=payload)["duplicate"]
+    assert store.poll(stream_id=opened["stream_id"],owner_key_id="owner-a",
+        request_id=opened["request_id"],canvas_index=0,after=-1)["frames"][0]["keyframe"]
+    assert store.ingest(client_id="worker-b",websocket=socket,owner_key_id="owner-a",message=payload)["accepted"] is False
+    assert store.ingest(client_id="worker-a",websocket=object(),owner_key_id="owner-a",message=payload)["accepted"] is False
+    assert store.ingest(client_id="worker-a",websocket=socket,owner_key_id="owner-b",message=payload)["accepted"] is False
+    stale={**payload,"revision":8,"batch_id":"b"*32}
+    assert store.ingest(client_id="worker-a",websocket=socket,owner_key_id="owner-a",message=stale)["reason"]=="invalid-video-envelope"
+
+
+def test_video_stream_sequence_gap_requires_keyframe_and_poll_resets():
+    store=NativeVideoStreamStore()
+    socket=object()
+    opened=store.create(request_id="req_native_video123",owner_key_id="owner",
+        client_id="worker",websocket=socket,revision=1,
+        canvases=[{"index":0,"width":320,"height":240}])
+    first=event(opened,frames=[frame(0,1000,True)])
+    assert store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",message=first)["accepted"]
+    gap=event(opened,batch="b"*32,frames=[frame(2,3000,False)])
+    result=store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",message=gap)
+    assert result["reason"]=="keyframe-required"
+    delta=event(opened,batch="c"*32,frames=[frame(3,4000,False)])
+    assert store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",message=delta)["reason"]=="keyframe-required"
+    key=event(opened,batch="d"*32,frames=[frame(4,5000,True),frame(5,6000,False)])
+    assert store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",message=key)["accepted"]
+    result=store.poll(stream_id=opened["stream_id"],owner_key_id="owner",
+        request_id=opened["request_id"],canvas_index=0,after=0)
+    assert result["reset_required"] is True
+    assert [item["sequence"] for item in result["frames"]]==[4,5]
+
+
+def test_video_stream_rejects_invalid_base64_and_bounded_payloads():
+    store=NativeVideoStreamStore()
+    socket=object()
+    opened=store.create(request_id="req_native_video123",owner_key_id="owner",
+        client_id="worker",websocket=socket,revision=1,
+        canvases=[{"index":0,"width":320,"height":240}])
+    invalid=event(opened,frames=[{**frame(0,1000),"data":"not-base64!"}])
+    assert store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",message=invalid)["reason"]=="invalid-video-frame-base64"
+    huge=event(opened,frames=[{**frame(0,1000),"data":base64.b64encode(b"x"*300000).decode()}])
+    assert store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",message=huge)["reason"]=="invalid-video-frame-metadata"
+    assert store.total_bytes==0
+
+
+def test_video_stream_channel_memory_cap_applies_backpressure():
+    store=NativeVideoStreamStore()
+    socket=object()
+    opened=store.create(request_id="req_native_video123",owner_key_id="owner",
+        client_id="worker",websocket=socket,revision=1,
+        canvases=[{"index":0,"width":320,"height":240}])
+    payload=base64.b64encode(b"x"*128*1024).decode()
+    sequence=0
+    for batch in range(8):
+        frames=[]
+        for offset in range(4):
+            frames.append(frame(sequence,sequence+1,keyframe=(sequence==0),payload=payload.encode("ascii")))
+            sequence+=1
+        result=store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",
+            message=event(opened,batch=f"{batch+1:032x}",frames=frames))
+        assert result["accepted"],result
+    assert store.total_bytes==4*1024*1024
+    overflow=event(opened,batch="f"*32,frames=[frame(sequence,sequence+1,False,payload.encode("ascii"))])
+    result=store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",message=overflow)
+    assert result["accepted"] is False and result["reason"]=="video-backpressure"
+    assert store.total_bytes<=4*1024*1024
+
+
+def test_video_stream_close_and_idle_expiry():
+    now=[0.0]
+    store=NativeVideoStreamStore(clock=lambda:now[0])
+    socket=object()
+    opened=store.create(request_id="req_native_video123",owner_key_id="owner",
+        client_id="worker",websocket=socket,revision=1,
+        canvases=[{"index":0,"width":320,"height":240}])
+    payload=event(opened)
+    assert store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",message=payload)["accepted"]
+    assert store.close(stream_id=opened["stream_id"],owner_key_id="owner",request_id=opened["request_id"])
+    assert store.total_bytes==0
+    again=store.create(request_id="req_native_video123",owner_key_id="owner",
+        client_id="worker",websocket=socket,revision=1,canvases=[{"index":0,"width":320,"height":240}])
+    now[0]=21.0
+    assert store.poll(stream_id=again["stream_id"],owner_key_id="owner",
+        request_id=again["request_id"],canvas_index=0,after=-1) is None
+    assert again["stream_id"] not in store.sessions
+
+
+def test_video_stream_duplicate_create_replaces_prior_owner_session_and_socket_close_releases():
+    store=NativeVideoStreamStore()
+    socket=object()
+    first=store.create(request_id="req_native_video123",owner_key_id="owner",
+        client_id="worker",websocket=socket,revision=1,
+        canvases=[{"index":0,"width":320,"height":240}])
+    assert store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",
+        message=event(first))["accepted"]
+    second=store.create(request_id="req_native_video123",owner_key_id="owner",
+        client_id="worker",websocket=socket,revision=2,
+        canvases=[{"index":0,"width":320,"height":240}])
+    assert first["stream_id"] not in store.sessions
+    assert second["stream_id"] in store.sessions
+    assert store.total_bytes==0
+    payload=event(second)
+    assert store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",message=payload)["accepted"]
+    assert store.close_socket(socket)==1
+    assert store.total_bytes==0 and not store.sessions
+
+
+def test_video_stream_rejects_malformed_data_types_without_raising():
+    store=NativeVideoStreamStore()
+    socket=object()
+    opened=store.create(request_id="req_native_video123",owner_key_id="owner",
+        client_id="worker",websocket=socket,revision=1,
+        canvases=[{"index":0,"width":320,"height":240}])
+    malformed=event(opened,frames=[{"sequence":0,"timestamp_us":1,"keyframe":True,"data":123}])
+    result=store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",message=malformed)
+    assert result=={"accepted":False,"reason":"invalid-video-batch"}
