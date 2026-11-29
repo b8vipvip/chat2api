@@ -27,6 +27,7 @@ from .web_chat_identity_v1 import (
     resolve_dot_task_principal, resolve_web_chat_principal, web_chat_model_decision,
 )
 from .web_chat_recovery_api import _completed_delivery_text
+from .dot_compute_v1 import execute_compute
 from .dot_agent_v1 import (
     MAX_TOOL_ATTEMPTS, selection_binding, verify_binding, planner_messages, parse_plan, bounded_evidence,
     selected_providers, planning_provider,
@@ -50,7 +51,7 @@ class DotGoal(BaseModel):
     goal: str = Field(min_length=1, max_length=8000)
     model: str = Field(min_length=1, max_length=120)
     idempotency_key: uuid.UUID
-    provider: Literal["", "github", "gmail", "github,gmail"] = ""
+    provider: Literal["", "github", "gmail", "github,gmail", "browser", "code"] = ""
     use_memory: bool = False
 
 
@@ -395,10 +396,10 @@ class DotRuntime:
         plan = parse_plan(task["pending_call"], task)
         if plan["action"] != "tool":
             raise ValueError("Expected tool action")
-        executor = getattr(self.app.state, "execute_plugin_provider_tool", None)
+        provider, tool = plan["name"].split(".", 1)
+        executor = execute_compute if provider in {"browser","code"} else getattr(self.app.state, "execute_plugin_provider_tool", None)
         if not callable(executor):
             raise HTTPException(503, "Plugin executor unavailable")
-        provider, tool = plan["name"].split(".", 1)
         try:
             response = await asyncio.wait_for(executor(user, provider, tool, plan["arguments"]), timeout=180)
             if not isinstance(response, JSONResponse) or response.status_code != 200:
@@ -682,7 +683,7 @@ def install_dot_v1(app: FastAPI):
         check_dot_model(request.app, principal, body.model)
         connection_binding = selection_binding(app, owner, body.provider) if body.provider else ""
         if body.provider and not connection_binding:
-            raise HTTPException(409, "Connect and authorize the selected plugin first", headers=PRIVATE)
+            raise HTTPException(409, "Selected tool is disabled or not authorized", headers=PRIVATE)
         try:
             return response(await asyncio.to_thread(store.create, owner, body, connection_binding))
         except ValueError as error:
