@@ -33,17 +33,17 @@ def compute_binding(provider: str) -> str | None:
     return "compute-v1:" + revision + ":" + provider
 
 
-async def execute_compute(user, provider, tool, arguments, *, task_id=None):
+async def execute_compute(user, provider, tool, arguments, *, task_id=None, manual=False):
     if not compute_binding(provider):
         raise HTTPException(503, "Dot compute runner disabled")
-    allowed = {("browser", "open_url"), ("code", "run_python")} | {("browser_session",name) for name in ("navigate","click","type_text","scroll","observe","clear_profile")}
+    allowed = {("browser", "open_url"), ("code", "run_python")} | {("browser_session",name) for name in ("navigate","click","type_text","scroll","observe","press_key","clear_profile","grant_login")}
     if (provider, tool) not in allowed:
         raise HTTPException(403, "Unsupported compute tool")
     request = {"provider":provider,"tool":tool,"arguments":arguments}
     if provider == "browser_session":
         if not task_id or not user.get("user_id"):
             raise HTTPException(403, "Missing authenticated session owner")
-        request.update(owner=hashlib.sha256(str(user["user_id"]).encode()).hexdigest(),task=str(task_id))
+        request.update(owner=hashlib.sha256(str(user["user_id"]).encode()).hexdigest(),task=str(task_id),manual=bool(manual))
     payload = json.dumps(request,ensure_ascii=False).encode() + b"\n"
     if len(payload) > 16384:
         raise HTTPException(422, "Compute request too large")

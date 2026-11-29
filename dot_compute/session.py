@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 
 MAX_LINE = 2 * 1024 * 1024 + 128 * 1024
-REQUEST_HEADERS = {"accept","accept-language","cookie","authorization","referer","origin","user-agent","range","x-requested-with"}
+REQUEST_HEADERS = {"accept","accept-language","cookie","authorization","referer","origin","user-agent","range","x-requested-with","content-type"}
 
 
 def command(page, request):
@@ -63,7 +63,7 @@ def main():
 
         def bridge(route):
             request = route.request
-            if request.method not in {"GET","HEAD","OPTIONS"} or not request.url.startswith("https://"):
+            if request.method not in {"GET","HEAD","OPTIONS","POST"} or not request.url.startswith("https://"):
                 route.abort()
                 return
             sequence["value"] += 1
@@ -71,8 +71,13 @@ def main():
             for key,value in request.headers.items():
                 if key.lower() in REQUEST_HEADERS and len(value)<=4096:
                     headers[key.lower()] = value
+            post_data = request.post_data_buffer if request.method=="POST" else None
+            if post_data is not None and len(post_data)>65536:
+                route.abort()
+                return
             event = {"event":"network_request","id":sequence["value"],"url":request.url,
-                     "method":request.method,"headers":headers}
+                     "method":request.method,"headers":headers,
+                     "body":base64.b64encode(post_data or b"").decode("ascii") if request.method=="POST" else ""}
             sys.stdout.write(json.dumps(event,separators=(",",":"))+"\n")
             sys.stdout.flush()
             line = sys.stdin.buffer.readline(MAX_LINE+1)

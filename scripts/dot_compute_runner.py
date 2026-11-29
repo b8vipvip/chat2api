@@ -219,10 +219,10 @@ def fetch_html(url):
         conn.close()
 
 
-def fetch_resource(url, method, headers, budget, client=None):
+def fetch_resource(url, method, headers, budget, client=None, *, allow_post=False, body=None):
     """Fetch allowlisted HTTPS resources through DNS-pinned TLS."""
     check_client(client)
-    if method not in {"GET","HEAD","OPTIONS"}:
+    if method not in {"GET","HEAD","OPTIONS"} and not (method=="POST" and allow_post):
         raise Rejected("Browser network writes are disabled")
     allow = {s.strip().lower() for s in os.environ.get("DOT_BROWSER_ALLOWED_HOSTS","").split(",") if s.strip()}
     parsed = approved_url(url,allow)
@@ -235,7 +235,7 @@ def fetch_resource(url, method, headers, budget, client=None):
     safe = {}
     allowed_headers = {"accept","accept-language","cookie","authorization","referer",
                        "origin","user-agent","range","x-requested-with",
-                       "access-control-request-method","access-control-request-headers"}
+                       "access-control-request-method","access-control-request-headers","content-type"}
     for key,value in (headers or {}).items():
         name = str(key).lower()
         value = str(value)
@@ -253,13 +253,19 @@ def fetch_resource(url, method, headers, budget, client=None):
                 if referer and referer.lower()!=parsed.hostname.lower():
                     continue
             safe[name] = value
+    if method == "POST":
+        content_type = (headers or {}).get("content-type","").split(";",1)[0].strip().lower()
+        if not allow_post or not isinstance(body,bytes) or len(body)>65536 or content_type not in {"application/x-www-form-urlencoded","multipart/form-data","application/json"}:
+            raise Rejected("Browser POST requires a one-time human login grant")
+    elif body not in (None,b""):
+        raise Rejected("Unexpected browser request body")
     safe["accept-encoding"] = "identity"
     safe["connection"] = "close"
     path = parsed.path or "/"
     if parsed.query:
         path += "?" + parsed.query
     try:
-        conn.request(method,path,headers=safe)
+        conn.request(method,path,body=body if method=="POST" else None,headers=safe)
         response = conn.getresponse()
         encoding = response.getheader("Content-Encoding","identity").lower()
         if encoding not in {"","identity"}:
@@ -434,7 +440,7 @@ def clear_browser_profile(owner):
         pass
 
 
-def session_command(owner, task, tool, args, client=None):
+def session_command(owner, task, tool, args, client=None, *, manual=False):
     if not re.fullmatch(r"[0-9a-f]{64}",owner) or not re.fullmatch(r"[0-9a-f-]{36}",task):
         raise Rejected("Invalid session identity")
     if os.environ.get("DOT_BROWSER_SESSION_ENABLED") != "1":
@@ -450,12 +456,22 @@ def session_command(owner, task, tool, args, client=None):
             raise Rejected("Owner already has another browser task")
         close_session(owner)
         session = None
+    if session is not None and not manual:
+        session["write_grant_until"] = 0
+    if tool == "grant_login" and not args:
+        if not manual or session is None or not session.get("current_host"):
+            raise Rejected("Login grant requires an active user takeover")
+        session["write_grant_host"] = session["current_host"]
+        session["write_grant_until"] = time.monotonic()+60
+        return {"ok":True,"data":[{"text":"One same-origin POST login submission granted for 60 seconds"}]}
     if tool == "navigate" and set(args)=={"url"}:
         if session is None and len(SESSIONS)>=MAX_SESSIONS:
             raise Rejected("Browser capacity reached")
         allow = {s.strip().lower() for s in os.environ.get("DOT_BROWSER_ALLOWED_HOSTS","").split(",") if s.strip()}
         approved_url(args["url"],allow)
         profile_state = load_browser_profile(owner) if session is None else None
+        if session is not None:
+            session["write_grant_until"] = 0
         command = {"action":"navigate","url":args["url"]}
         if session is None:
             command["profile_state"] = profile_state
@@ -465,6 +481,8 @@ def session_command(owner, task, tool, args, client=None):
         command = {"action":"type_text",**args}
     elif tool == "scroll" and set(args)=={"dy"} and type(args["dy"]) is int and -2000<=args["dy"]<=2000:
         command = {"action":"scroll",**args}
+    elif tool == "press_key" and set(args)=={"key"} and isinstance(args["key"],str) and args["key"] in {"Tab","Shift+Tab","Enter","Escape","Backspace","Delete","ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Home","End","PageUp","PageDown","Space"}:
+        command = {"action":"press_key",**args}
     elif tool == "observe" and not args:
         command = {"action":"observe"}
     else:
@@ -534,8 +552,18 @@ def session_command(owner, task, tool, args, client=None):
                 message = json.loads(line)
                 if isinstance(message,dict) and message.get("event")=="network_request":
                     try:
-                        response = fetch_resource(message.get("url",""),message.get("method",""),
-                                                  message.get("headers",{}),budget,client)
+                        method = message.get("method","")
+                        if method == "POST":
+                            host = urlsplit(message.get("url","")).hostname
+                            if (not manual or session.get("write_grant_until",0)<=time.monotonic()
+                                    or host != session.get("write_grant_host")):
+                                raise Rejected("No active same-origin human login grant")
+                            body = base64.b64decode(message.get("body",""),validate=True)
+                            session["write_grant_until"] = 0
+                            response = fetch_resource(message.get("url",""),method,message.get("headers",{}),
+                                                      budget,client,allow_post=True,body=body)
+                        else:
+                            response = fetch_resource(message.get("url",""),method,message.get("headers",{}),budget,client)
                     except Cancelled:
                         raise
                     except Exception:
@@ -547,6 +575,8 @@ def session_command(owner, task, tool, args, client=None):
                 if not isinstance(message,dict) or message.get("ok") is not True:
                     raise RuntimeError("Browser action failed")
                 session["last"] = time.monotonic()
+                current_url = message["data"][0].get("url","")
+                session["current_host"] = (urlsplit(current_url).hostname or "").lower()
                 encoded_profile = message.pop("profile_state",None)
                 if not isinstance(encoded_profile,str):
                     raise RuntimeError("Browser profile checkpoint missing")
@@ -602,9 +632,13 @@ def handle(value,client=None):
         raise Rejected("Invalid request")
     fields = {"provider","tool","arguments"}
     if value.get("provider") == "browser_session":
-        if set(value)!=fields|{"owner","task"} or not isinstance(value["arguments"],dict):
+        expected = fields|{"owner","task"}
+        if set(value) not in (expected,expected|{"manual"}) or not isinstance(value["arguments"],dict):
             raise Rejected("Invalid session request")
-        return session_command(value["owner"],value["task"],value["tool"],value["arguments"],client)
+        manual = value.get("manual",False)
+        if type(manual) is not bool:
+            raise Rejected("Invalid manual flag")
+        return session_command(value["owner"],value["task"],value["tool"],value["arguments"],client,manual=manual)
     if set(value)!=fields:
         raise Rejected("Invalid request")
     args = value["arguments"]
