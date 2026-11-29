@@ -74,6 +74,13 @@ class NativeVideoStreamStore:
         self.sessions: dict[str, _Session] = {}
         self.total_bytes = 0
 
+    def _clear_channel(self, session: _Session, channel: _Channel) -> None:
+        self.total_bytes = max(0, self.total_bytes - channel.bytes)
+        session.bytes = max(0, session.bytes - channel.bytes)
+        channel.frames.clear()
+        channel.bytes = 0
+        channel.needs_keyframe = True
+
     def _release(self, session: _Session) -> None:
         self.total_bytes = max(0, self.total_bytes - session.bytes)
         session.bytes = 0
@@ -192,7 +199,7 @@ class NativeVideoStreamStore:
         while channel.rate_window and now - channel.rate_window[0] > 1.0:
             channel.rate_window.popleft()
         if len(channel.rate_window) + len(frames) > _MAX_FPS + 6:
-            channel.needs_keyframe = True
+            self._clear_channel(session, channel)
             return {"accepted": False, "reason": "video-rate-limit",
                     "last_sequence": channel.last_sequence}
         parsed: list[_Frame] = []
@@ -223,7 +230,7 @@ class NativeVideoStreamStore:
             if previous_sequence >= 0 and sequence != previous_sequence + 1:
                 needs_keyframe = True
             if needs_keyframe and not keyframe:
-                channel.needs_keyframe = True
+                self._clear_channel(session, channel)
                 channel.last_sequence = sequence
                 channel.last_timestamp_us = timestamp
                 return {"accepted": False, "reason": "keyframe-required",
@@ -243,16 +250,13 @@ class NativeVideoStreamStore:
                 or channel.bytes + batch_bytes > _MAX_CHANNEL_BYTES
                 or session.bytes + batch_bytes > _MAX_SESSION_BYTES
                 or self.total_bytes + batch_bytes > _MAX_GLOBAL_BYTES):
-            channel.needs_keyframe = True
             if not parsed[0].keyframe:
+                self._clear_channel(session, channel)
                 return {"accepted": False, "reason": "video-backpressure",
                         "last_sequence": channel.last_sequence}
             # A keyframe can reset this channel, but may not exceed the global
             # budget after other sessions' bytes are accounted for.
-            self.total_bytes -= channel.bytes
-            session.bytes -= channel.bytes
-            channel.frames.clear()
-            channel.bytes = 0
+            self._clear_channel(session, channel)
             if (session.bytes + batch_bytes > _MAX_SESSION_BYTES
                     or self.total_bytes + batch_bytes > _MAX_GLOBAL_BYTES):
                 return {"accepted": False, "reason": "global-video-backpressure",
@@ -288,12 +292,7 @@ class NativeVideoStreamStore:
         frames = list(channel.frames)
         reset_required = False
         if channel.needs_keyframe:
-            key_index = next((i for i, frame in enumerate(frames) if frame.keyframe), None)
-            if key_index is None:
-                frames = []
-            else:
-                reset_required = True
-                frames = frames[key_index:]
+            frames = []
         elif frames and after < frames[0].sequence - 1:
             reset_required = True
             key_index = next((i for i, frame in enumerate(frames) if frame.keyframe), None)
