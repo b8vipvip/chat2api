@@ -366,8 +366,10 @@ jobs:
                   print(f"{index}: {items[index]}")
           PY
 
-      - name: Install Chromium for Web Chat and delegated-admin browser E2E
-        run: python -m playwright install --with-deps chromium
+      - name: Install Chromium, Firefox and WebKit for browser E2E
+        run: python -m playwright install --with-deps chromium firefox webkit
+      - name: Web Chat MathML and KaTeX cross-browser E2E
+        run: pytest -q tests/test_web_chat_mathml_browser_e2e.py --timeout=240
       - name: Web Chat document attachment browser E2E
         run: pytest -q tests/test_web_chat_document_attachments_e2e.py --timeout=180
       - name: C-track delegated admin browser E2E
