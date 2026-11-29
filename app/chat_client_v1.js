@@ -993,12 +993,33 @@
 
   function persistHistorySnapshot() {
     if (!state.storageKey) return;
-    const payload = state.conversations.map((conversation) => ({
+    const conversations = state.conversations.slice(-MAX_CONVERSATIONS);
+    const priority = [...conversations].sort((a,b) => {
+      const activeA = a.id === state.activeConversationId ? 1 : 0;
+      const activeB = b.id === state.activeConversationId ? 1 : 0;
+      return activeB-activeA || String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
+    });
+    let remaining = MAX_LOCAL_HISTORY_CHARS;
+    const messagesByConversation = new Map();
+    for (const conversation of priority) {
+      const messages = [];
+      for (const message of (conversation.messages || []).slice(-MAX_LOCAL_MESSAGES).reverse()) {
+        const limit = Math.min(MAX_LOCAL_MESSAGE_CHARS, remaining);
+        if (limit <= 0) break;
+        let content = normalizeMessageContent(message.content, message.role, limit);
+        if (message.role === "assistant" && typeof message.content === "string" &&
+            message.content.length > limit && limit > LOCAL_TRUNCATION_NOTICE.length) {
+          content = message.content.slice(0,limit-LOCAL_TRUNCATION_NOTICE.length) + LOCAL_TRUNCATION_NOTICE;
+        }
+        const weight = typeof content === "string" ? content.length : JSON.stringify(content || "").length;
+        remaining = Math.max(0,remaining-weight);
+        messages.push({...message,content});
+      }
+      messagesByConversation.set(conversation.id,messages.reverse());
+    }
+    const payload = conversations.map(conversation => ({
       ...conversation,
-      messages: (conversation.messages || []).slice(-MAX_LOCAL_MESSAGES).map((message) => ({
-        ...message,
-        content: normalizeMessageContent(message.content, message.role, MAX_LOCAL_MESSAGE_CHARS),
-      })),
+      messages: messagesByConversation.get(conversation.id) || [],
     }));
     try {
       localStorage.setItem(state.storageKey, JSON.stringify(payload));
