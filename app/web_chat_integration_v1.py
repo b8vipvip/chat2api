@@ -501,7 +501,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
                                 headers=_PRIVATE_HEADERS)
         lock = native_interaction_locks.setdefault(request_id, asyncio.Lock())
         async with lock:
-            row = request.app.state.telemetry.get(request_id) or {}
+            row = app.state.telemetry.get(request_id) or {}
             if str(row.get("status") or "").lower() != "completed":
                 raise HTTPException(status_code=409, detail="native controls are available after completion", headers=_PRIVATE_HEADERS)
             snapshot = await user_native_snapshot(request_id, request)
@@ -560,7 +560,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
             future = asyncio.get_running_loop().create_future()
             pending_native_interactions[action_id] = {
                 "client_id": client_id,
-                "websocket": request.app.state.registry.sockets.get(client_id),
+                "websocket": app.state.registry.sockets.get(client_id),
                 "request_id": request_id,
                 "revision": revision,
                 "interaction_id": interaction_id,
