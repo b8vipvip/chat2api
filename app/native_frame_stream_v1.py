@@ -17,6 +17,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
+from contextlib import contextmanager
 
 from PIL import Image, ImageOps
 
@@ -32,6 +33,38 @@ MAX_SURFACES = 4
 MAX_AGE_SECONDS = 30 * 60
 MAX_FRAME_STORE_BYTES = 32 * 1024 * 1024
 MAX_FRAME_RECORDS = 128
+
+
+@contextmanager
+def _native_frame_file_lock(root: Path):
+    """Serialize frame reads, writes and pruning across API worker processes."""
+    lock_path = root / ".frames.lock"
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    acquired = False
+    try:
+        if os.name == "nt":
+            import msvcrt
+            if os.fstat(fd).st_size == 0:
+                os.write(fd, b"0")
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        acquired = True
+        yield
+    finally:
+        try:
+            if acquired:
+                if os.name == "nt":
+                    import msvcrt
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
 
 
 class NativeFrameStore:
@@ -142,7 +175,7 @@ class NativeFrameStore:
             "mime_type": "image/jpeg", "sha256": digest,
             "size": len(normalized), "updated_at": now,
         }
-        with self._lock:
+        with self._lock, _native_frame_file_lock(self.root):
             previous = self._read_meta(meta_path)
             if previous:
                 if previous.get("owner") != owner or previous.get("client_id") != client_id:
@@ -204,17 +237,18 @@ class NativeFrameStore:
             return []
         result = []
         now = time.time()
-        for meta_path in self.root.glob(request_id + "-*.json"):
-            meta = self._read_meta(meta_path)
-            if not isinstance(meta, dict) or meta.get("owner") != owner or meta.get("request_id") != request_id:
-                continue
-            updated, surface = meta.get("updated_at"), meta.get("surface_id")
-            if type(updated) not in (int, float) or now - updated > MAX_AGE_SECONDS:
-                continue
-            if type(surface) is not int or not 0 <= surface < MAX_SURFACES:
-                continue
-            result.append({key: value for key, value in meta.items()
-                           if key not in {"owner", "client_id", "sha256", "size"}})
+        with _native_frame_file_lock(self.root):
+            for meta_path in self.root.glob(request_id + "-*.json"):
+                meta = self._read_meta(meta_path)
+                if not isinstance(meta, dict) or meta.get("owner") != owner or meta.get("request_id") != request_id:
+                    continue
+                updated, surface = meta.get("updated_at"), meta.get("surface_id")
+                if type(updated) not in (int, float) or now - updated > MAX_AGE_SECONDS:
+                    continue
+                if type(surface) is not int or not 0 <= surface < MAX_SURFACES:
+                    continue
+                result.append({key: value for key, value in meta.items()
+                               if key not in {"owner", "client_id", "sha256", "size"}})
         return sorted(result, key=lambda item: item["surface_id"])
 
     def get(self, request_id: str, owner: str, surface_id: int, sequence: int | None = None) -> tuple[bytes, dict[str, Any]] | None:
@@ -222,23 +256,24 @@ class NativeFrameStore:
         if not owner or type(surface_id) is not int or not 0 <= surface_id < MAX_SURFACES:
             return None
         image_path, meta_path = self._paths(request_id, surface_id)
-        meta = self._read_meta(meta_path)
-        if not isinstance(meta, dict) or meta.get("owner") != owner or meta.get("request_id") != request_id:
-            return None
-        if sequence is not None and meta.get("sequence") != sequence:
-            return None
-        updated = meta.get("updated_at")
-        if type(updated) not in (int, float) or time.time() - updated > MAX_AGE_SECONDS:
-            return None
-        try:
-            data = image_path.read_bytes()
-        except OSError:
-            return None
-        if len(data) != meta.get("size") or hashlib.sha256(data).hexdigest() != meta.get("sha256"):
-            return None
-        public = {key: value for key, value in meta.items()
-                  if key not in {"owner", "client_id", "sha256", "size"}}
-        return data, public
+        with _native_frame_file_lock(self.root):
+            meta = self._read_meta(meta_path)
+            if not isinstance(meta, dict) or meta.get("owner") != owner or meta.get("request_id") != request_id:
+                return None
+            if sequence is not None and meta.get("sequence") != sequence:
+                return None
+            updated = meta.get("updated_at")
+            if type(updated) not in (int, float) or time.time() - updated > MAX_AGE_SECONDS:
+                return None
+            try:
+                data = image_path.read_bytes()
+            except OSError:
+                return None
+            if len(data) != meta.get("size") or hashlib.sha256(data).hexdigest() != meta.get("sha256"):
+                return None
+            public = {key: value for key, value in meta.items()
+                      if key not in {"owner", "client_id", "sha256", "size"}}
+            return data, public
 
     def is_recent(self, request_id: str, owner: str, max_idle_seconds: float = 15.0) -> bool:
         return any(time.time() - float(item.get("updated_at") or 0) <= max_idle_seconds
