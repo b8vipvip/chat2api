@@ -259,7 +259,7 @@ def test_conversation_mutations_require_same_origin_and_bound_put_body(tmp_path:
             "conversation": {
                 **conversation,
                 "messages": [],
-                "padding": "x" * (5 * 1024 * 1024 + 16 * 1024),
+                "padding": "x" * (16 * 1024 * 1024 + 16 * 1024),
             },
         })
         oversized = client.put(
