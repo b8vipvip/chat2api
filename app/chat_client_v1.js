@@ -5210,9 +5210,10 @@
         if(key.startsWith(oldest+":")){
           try{URL.revokeObjectURL(state.nativeFrameUrls.get(key));}catch(_){}
           state.nativeFrameUrls.delete(key);
-          state.nativeFrameSequences.delete(key);
-          state.nativeFramePendingSequences.delete(key);
         }
+      }
+      for(const map of [state.nativeFrameSequences,state.nativeFramePendingSequences]){
+        for(const key of [...map.keys()])if(key.startsWith(oldest+":"))map.delete(key);
       }
     }
     state.nativeFrameRequests.add(requestId);
