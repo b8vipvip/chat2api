@@ -150,12 +150,13 @@ def test_four_canvas_channels_sustain_30fps_for_five_minutes_without_buffer_grow
         client_id="worker",websocket=socket,revision=1,
         canvases=[{"index":i,"width":640,"height":360} for i in range(4)])
     cursors={i:-1 for i in range(4)}
+    payload=b"v"*2048  # modest encoded VP8 payload; the store keeps only a bounded keyframe ring
     for batch in range(3000):  # 10 batches/sec x 3 frames = 30fps for 5 minutes
         for index in range(4):
             frames=[]
             for offset in range(3):
                 sequence=batch*3+offset
-                frames.append(frame(sequence,sequence*33333+1,keyframe=(sequence%30==0),payload=b"vp8"))
+                frames.append(frame(sequence,sequence*33333+1,keyframe=(sequence%30==0),payload=payload))
             result=store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",
                 message=event(opened,batch=f"{batch+1:032x}" if index==0 else f"{batch+index*3000+1:032x}",
                               index=index,frames=frames))
@@ -166,7 +167,7 @@ def test_four_canvas_channels_sustain_30fps_for_five_minutes_without_buffer_grow
             cursors[index]=polled["next_sequence"]
         now[0]+=0.1
     assert cursors=={i:8999 for i in range(4)}
-    assert store.total_bytes < 10000
+    assert 0 < store.total_bytes <= 4*90*len(payload)
     assert len(store.sessions)==1
     assert store.close_socket(socket)==1
     assert store.total_bytes==0 and not store.sessions
