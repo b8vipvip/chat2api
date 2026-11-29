@@ -407,15 +407,23 @@ def install_web_chat_features_v1(app: Any) -> Any:
         }
 
         async def abort_video_start() -> None:
+            stop_key = (client_id, request_id, opened["stream_id"], "stop")
+            stop_future = asyncio.get_running_loop().create_future()
+            pending_native_video_controls[stop_key] = {
+                "future": stop_future, "server_sent_at_ms": time.time_ns() // 1_000_000,
+            }
             notified = False
             try:
                 await registry.send(client_id, {
                     "type": "chat.native.video.control", "action": "stop",
                     "request_id": request_id, "stream_id": opened["stream_id"],
                 })
-                notified = True
+                stop_ack = await asyncio.wait_for(stop_future, timeout=2.0)
+                notified = stop_ack.get("ok") is True
             except Exception:
                 pass
+            finally:
+                pending_native_video_controls.pop(stop_key, None)
             video_streams.close(
                 stream_id=opened["stream_id"], owner_key_id=owner,
                 request_id=request_id, notify_worker=not notified,
