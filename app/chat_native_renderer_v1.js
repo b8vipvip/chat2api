@@ -180,10 +180,27 @@
   // to the original native MathML rather than a misleading error formula.
   function renderAnnotatedMath(value) {
     if(typeof window.katex?.render!=="function") return null;
-    const annotations=[],stack=[value];
+    const annotations=[],stack=[value],display=value.math_attrs?.display==="block";
     while(stack.length){
       const node=stack.pop();
-      if(node.math_attrs?.mathcolor || node.math_attrs?.mathbackground) return null;
+      for(const [key,item] of Object.entries(node.math_attrs || {})){
+        // KaTeX is a deterministic cross-browser path only when it cannot
+        // discard an explicit MathML presentation override. Keep default
+        // root metadata, but preserve the native MathML tree for styled
+        // fractions/operators/tables, directional math or nested mstyle.
+        const rootDefaults={
+          display:display?"block":"inline",
+          displaystyle:display?"true":"false",
+          scriptlevel:"0",
+          mathvariant:"normal",
+          mathsize:"normal",
+          dir:"ltr",
+        };
+        const allowedRoot=node===value && Object.prototype.hasOwnProperty.call(rootDefaults,key)
+          && rootDefaults[key]===item;
+        const allowedAnnotation=node.tag==="annotation" && key==="encoding" && item==="application/x-tex";
+        if(!allowedRoot && !allowedAnnotation) return null;
+      }
       if(node.tag==="annotation" && node.math_attrs?.encoding==="application/x-tex"){
         if(typeof node.text!=="string" || (node.children || []).length) return null;
         annotations.push(node.text);
@@ -191,7 +208,6 @@
       stack.push(...(node.children || []));
     }
     if(annotations.length!==1 || !annotations[0].trim() || annotations[0].length>8192) return null;
-    const display=value.math_attrs?.display==="block";
     const target=document.createElement(display?"div":"span");
     target.className=display?"native-math-scroll native-katex":"native-katex";
     if(display) target.setAttribute("tabindex","0");
