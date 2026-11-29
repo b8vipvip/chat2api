@@ -1780,6 +1780,7 @@
             // Retry on the next animation frame, then back off to 10Hz while blank.
           }else if(state.encoder.encodeQueueSize<3){
             try{
+              state.outputContext.clearRect(0,0,state.width,state.height);
               state.outputContext.drawImage(state.source,0,0,state.width,state.height);
               if(!nativeVideoFrameHasContent(state)){
                 state.blankRetries++;state.forceKeyframe=true;
@@ -1819,6 +1820,7 @@
       state.stopped=true;
       try{state.encoder.close();}catch(_){}
       state.output.width=0;state.output.height=0;
+      state.probe.width=0;state.probe.height=0;
       state.pending.length=0;
     }
     return {ok:true};
