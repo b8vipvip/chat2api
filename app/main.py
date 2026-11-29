@@ -57,6 +57,7 @@ from .native_content_v1 import (NativeContentStore, NativeChunkAssembler, native
                                 native_image_identity_candidates, native_visible_asset_projection,
                                 native_public_v1_tree)
 from .native_dom_evidence_v1 import NativeDomEvidenceStore
+from .native_frame_stream_v1 import NativeFrameStore
 from .native_capture_audit_v281 import capture_comparison
 from .native_snapshot_finality_v282 import native_snapshot_finality, native_terminal_view, native_interaction_digest
 from .native_dynamic_media_v1 import interaction_image_projection
@@ -168,6 +169,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     native_dom_evidence = NativeDomEvidenceStore(config.data_dir)
     native_content = NativeContentStore(config.data_dir)
     native_chunks = NativeChunkAssembler(native_content)
+    native_frames = NativeFrameStore(config.data_dir)
     api_keys = ApiKeyStore(config.data_dir, config.api_key)
     telemetry.usage_accounting = api_keys.account_completed_usage
     file_store = FileStore(config.data_dir)
@@ -518,6 +520,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.worker_probes = worker_probes
     app.state.native_dom_evidence = native_dom_evidence
     app.state.native_content = native_content
+    app.state.native_frames = native_frames
     app.state.api_keys = api_keys
     app.state.file_store = file_store
     app.state.media_archive = media_archive
@@ -4236,6 +4239,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             native_dom_evidence.save(request_id,owner,message.get("report"))
                         except (ValueError, TypeError, OSError):
                             logger.info("Worker native DOM evidence rejected request=%s", request_id)
+                    continue
+                if message_type == "chat.native.frame":
+                    row = telemetry.get(request_id) or {}
+                    owner = str(row.get("api_key_id") or "")
+                    accepted, reason = False, "request-or-socket-not-owned"
+                    try:
+                        authorized = (
+                            bool(owner)
+                            and str(row.get("client_id") or "") == client_id
+                            and registry.sockets.get(client_id) is websocket
+                            and native_content.get(request_id, owner) is not None
+                        )
+                        if authorized:
+                            native_frames.publish(request_id, owner, client_id, message)
+                            accepted, reason = True, ""
+                    except (ValueError, TypeError, OSError):
+                        reason = "native-frame-validation-rejected"
+                    await websocket.send_json({
+                        "type": "chat.native.frame.ack",
+                        "request_id": request_id,
+                        "frame_id": str(message.get("frame_id") or "")[:32],
+                        "surface_id": message.get("surface_id"),
+                        "sequence": message.get("sequence"),
+                        "ok": accepted,
+                        "error": reason,
+                    })
                     continue
                 if message_type in {"chat.native.chunk", "chat.native.snapshot"} and request_id:
                     # Sidecar-only transport ACK: a local socket.send never

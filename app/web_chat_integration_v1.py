@@ -702,6 +702,28 @@ def install_web_chat_features_v1(app: Any) -> Any:
                    if acknowledgement.get("recapture_status") == "unavailable" else {}),
             }, headers={**_PRIVATE_HEADERS, "X-Content-Type-Options": "nosniff"})
 
+    @app.get("/api/user/chat/requests/{request_id}/native-frames/{surface_id}")
+    async def user_chat_native_frame(request_id: str, surface_id: int, request: Request) -> Response:
+        _, _, owner = owned_request(request_id, request)
+        sequence_raw = request.query_params.get("sequence")
+        try:
+            sequence = int(sequence_raw) if sequence_raw is not None else None
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="invalid native frame sequence",
+                                headers=_PRIVATE_HEADERS) from None
+        store = getattr(request.app.state, "native_frames", None)
+        frame = store.get(request_id, owner, surface_id, sequence) if store is not None else None
+        if frame is None:
+            raise HTTPException(status_code=404, detail="native frame unavailable",
+                                headers=_PRIVATE_HEADERS)
+        data, metadata = frame
+        return Response(data, media_type="image/jpeg", headers={
+            **_PRIVATE_HEADERS,
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            "X-Chat2API-Frame-Sequence": str(metadata["sequence"]),
+        })
+
     @app.get("/api/user/chat/requests/{request_id}/native-content/events")
     async def user_chat_native_content_events(request_id: str, request: Request) -> StreamingResponse:
         accounts, user, owner = owned_request(request_id, request)
@@ -710,6 +732,9 @@ def install_web_chat_features_v1(app: Any) -> Any:
 
         async def changes():
             last = None
+            last_frames: dict[int, int] = {}
+            terminal_since = None
+            frame_store = getattr(request.app.state, "native_frames", None)
             for tick in range(3600):
                 try:
                     if tick and tick % 40 == 0:
@@ -733,12 +758,33 @@ def install_web_chat_features_v1(app: Any) -> Any:
                         yield "event: native.snapshot\n" + "data: " + json.dumps(
                             current, ensure_ascii=False, separators=(",", ":")
                         ) + "\n\n"
+                    if frame_store is not None:
+                        for frame in frame_store.list(request_id, owner):
+                            surface = int(frame["surface_id"])
+                            sequence = int(frame["sequence"])
+                            if sequence <= last_frames.get(surface, 0):
+                                continue
+                            last_frames[surface] = sequence
+                            frame["url"] = (
+                                f"/api/user/chat/requests/{request_id}/native-frames/{surface}"
+                                f"?sequence={sequence}"
+                            )
+                            yield "event: native.frame\n" + "data: " + json.dumps(
+                                frame, ensure_ascii=False, separators=(",", ":")
+                            ) + "\n\n"
                     row = telemetry.get(request_id) or {}
                     status = str(row.get("status") or "").lower()
                     if status in _NATIVE_TERMINAL:
-                        if not (status == "completed" and pending_archive_pollable and tick < 720):
-                            yield "event: native.end\ndata: {}\n\n"
-                            return
+                        if status == "completed" and pending_archive_pollable and tick < 720:
+                            terminal_since = None
+                        elif frame_store is not None and frame_store.is_recent(request_id, owner, 15.0):
+                            terminal_since = None
+                        else:
+                            if terminal_since is None:
+                                terminal_since = time.monotonic()
+                            if time.monotonic() - terminal_since >= 8.0:
+                                yield "event: native.end\ndata: {}\n\n"
+                                return
                 except (ValueError, OSError):
                     return
                 if tick % 40 == 0:
