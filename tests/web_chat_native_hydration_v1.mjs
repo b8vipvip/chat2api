@@ -309,12 +309,14 @@ assert.match(source,/void refreshDynamicNativeCanvasFrames\(\);\s*\}, 1500\);/,
 const conversation={id:"canvas-conversation",messages:[
   {id:"old",role:"assistant",requestId:"req_canvas_old_123456"},
   {id:"new",role:"assistant",requestId:"req_canvas_new_123456"},
+  {id:"live",role:"assistant",requestId:"req_canvas_live_123456"},
   {id:"static",role:"assistant",requestId:"req_text_123456"},
 ]};
-const canvas=(revision)=>({revision,finality:"verified-final",root:{tag:"div",children:[{tag:"canvas_raster"}]}});
+const canvas=(revision,tag="canvas_raster")=>({revision,finality:"verified-final",root:{tag:"div",children:[{tag}]}});
 const canvasState={user:{user_id:"owner"},storageKey:"owner-key",streaming:false,voiceActive:false,
   nativeInteractionRefreshInFlight:false,nativeSnapshots:new Map([
     ["req_canvas_old_123456",canvas(4)],["req_canvas_new_123456",canvas(7)],
+    ["req_canvas_live_123456",canvas(8,"canvas_surface")],
     ["req_text_123456",{revision:1,finality:"verified-final",root:{tag:"p",text:"plain"}}],
   ])};
 const actions=[];
@@ -327,7 +329,7 @@ const refreshDynamic=vm.runInNewContext(dynamicSource+"\nrefreshDynamicNativeCan
 });
 await refreshDynamic();
 await refreshDynamic();
-assert.deepEqual(actions.map(item=>item[0]),["req_canvas_new_123456","req_canvas_old_123456"],
+assert.deepEqual(actions.map(item=>item[0]),["req_canvas_live_123456","req_canvas_new_123456"],
   "dynamic canvas refresh rotates through the latest bounded set of native replies");
 assert.deepEqual(actions.map(item=>item[1].action),["refresh_canvas","refresh_canvas"]);
 assert.ok(actions.every(item=>item[1].interaction_id==="native_refresh" && item[1].value===null));
