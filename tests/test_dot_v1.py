@@ -452,3 +452,39 @@ def test_dot_production_installer_registers_routes(tmp_path):
     paths = {route.path for route in app.routes}
     assert "/chat/dot" in paths
     assert "/api/user/chat/dot" in paths
+
+
+def test_multi_agent_results_persist_and_recover_without_replaying_running_agents(tmp_path):
+    store=DotStore(tmp_path)
+    task=store.create("a",DotGoal(goal="Compare two approaches",model="default",
+        idempotency_key=uuid.uuid4(),multi_agent=True))
+    assert task["multi_agent"]==1 and task["agent_state"]=="pending"
+    running=store.claim("a",task["id"])
+    assert store.start_agents(running) is True
+    store.save_agent_results(running,[{"role":"Investigator","content":"facts"},
+                                      {"role":"Critic","content":"risks"}])
+    recovered=store.recover_after_restart()
+    assert recovered["multi_agent_resumed"]==1
+    resumed=store.list("a")[0]
+    assert resumed["status"]=="scheduled" and resumed["agent_state"]=="ready"
+    claimed=store.claim("a",task["id"],scheduled=True)
+    store.complete_agent_synthesis(claimed)
+    store.finish("a",task["id"],claimed["request_id"],"completed","done")
+    assert store.list("a")[0]["agent_state"]=="completed"
+
+    other=store.create("b",DotGoal(goal="Second task",model="default",
+        idempotency_key=uuid.uuid4(),multi_agent=True))
+    other_running=store.claim("b",other["id"])
+    store.start_agents(other_running)
+    recovered=store.recover_after_restart()
+    assert recovered["multi_agent_interrupted"]==1
+    assert store.list("b")[0]["status"]=="interrupted"
+
+
+def test_multi_agent_idempotency_and_account_isolation(tmp_path):
+    store=DotStore(tmp_path)
+    body=DotGoal(goal="Independent review",model="default",idempotency_key=uuid.uuid4(),multi_agent=True)
+    first=store.create("a",body)
+    assert first==store.create("a",body)
+    with pytest.raises(KeyError):
+        store.claim("b",first["id"])

@@ -49,6 +49,7 @@
       if (task.successor_id) card.append(node("p", "下一轮任务：" + task.successor_id));
       if (task.tool_attempt && task.phase === "tool") card.append(node("p", "当前工具尝试：" + task.tool_attempt + "/3"));
       if (task.provider) card.append(node("p", "自主工具：" + task.provider + " · " + task.phase));
+      if (task.multi_agent) card.append(node("p","多 Agent 协作 · " + task.agent_state));
       if (task.pause_requested && task.status === "running") card.append(node("p", task.phase === "tool" ? "正在请求暂停读取" : "将在当前步骤结束后暂停"));
       if (task.stop_requested && task.status === "running") card.append(node("p", "已请求停止，等待 Worker 终态"));
       if (task.status === "scheduled" || task.status === "paused") card.append(node("p", "计划执行：" + new Date(task.run_at * 1000).toLocaleString()));
@@ -129,8 +130,8 @@
   });
   byId("dotGoalForm").addEventListener("submit", e => {
     e.preventDefault(); execute(async () => {
-      const goal = byId("dotGoal").value, model = byId("dotModel").value, provider = byId("dotProvider").value, use_memory = byId("dotUseMemory").checked;
-      if (!pending || pending.goal !== goal || pending.model !== model || pending.provider !== provider || pending.use_memory !== use_memory) pending = {goal, model, provider, use_memory, idempotency_key: crypto.randomUUID()};
+      const goal = byId("dotGoal").value, model = byId("dotModel").value, provider = byId("dotProvider").value, use_memory = byId("dotUseMemory").checked, multi_agent = byId("dotMultiAgent").checked;
+      if (!pending || pending.goal !== goal || pending.model !== model || pending.provider !== provider || pending.use_memory !== use_memory || pending.multi_agent !== multi_agent) pending = {goal, model, provider, use_memory, multi_agent, idempotency_key: crypto.randomUUID()};
       await api(base + "/tasks", "POST", pending); pending = null; byId("dotGoal").value = "";
     });
   });

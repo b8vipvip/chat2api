@@ -45,3 +45,8 @@ Agent 任务必须先暂停；账户本人可接管私有画面、鼠标点击�
 
 ### 服务重启恢复边界
 API/runner 重启时，仍处于 manual 状态或处于 browser_session 工具步骤的任务被持久化标记为 interrupted，清除旧画面并禁止自动重放；用户可以创建新任务，runner 从最近一次成功动作写入的 AES-GCM 加密 profile checkpoint 恢复 Cookie/localStorage/可用 IndexedDB。模型阶段通过持久化 Worker telemetry 和事件日志对账；无法证明终态的请求最终标记 interrupted，不会盲目重复提交。该恢复保证登录状态与已完成浏览器步骤可恢复，不承诺恢复崩溃瞬间正在执行的动作或旧 Chromium 进程。
+
+
+## D-11 多 Agent 协作
+用户可在任务提交时选择多 Agent 协作。主 Agent 并行调度三个独立分析角色：调查员、批判审查员和执行规划员；每个子 Agent 只接收用户任务目标及可选用户记忆，不拥有浏览器、插件或代码执行工具，最多输出4,000字符。主 Agent 汇总三个结果，识别共识、冲突和证据缺口，再按原任务授权继续执行工具步骤。至少两个子 Agent 成功才进入综合阶段。
+子 Agent 结果与阶段状态写入同一 Dot SQLite 数据库；重启时，已持久化的结果可继续综合，执行中但未持久化的子 Agent 批次标记 interrupted，不自动重放。子 Agent 使用独立 request_id，仍通过用户当前模型和权限执行；额外产生最多三次并行分析调用及一次综合调用。该版本是并行分析协作，不是多个拥有独立外部工具权限的自主执行 Agent。

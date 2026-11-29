@@ -56,6 +56,7 @@ class DotGoal(BaseModel):
     idempotency_key: uuid.UUID
     provider: Literal["", "github", "gmail", "github,gmail", "browser", "code", "browser_session"] = ""
     use_memory: bool = False
+    multi_agent: bool = False
 
 
 class DotSchedule(BaseModel):
@@ -154,6 +155,9 @@ class DotStore:
                 "calendar_start": "TEXT NOT NULL DEFAULT ''",
                 "manual_context": "TEXT NOT NULL DEFAULT '{}'",
                 "manual_count": "INTEGER NOT NULL DEFAULT 0",
+                "multi_agent": "INTEGER NOT NULL DEFAULT 0",
+                "agent_state": "TEXT NOT NULL DEFAULT 'disabled'",
+                "agent_results": "TEXT NOT NULL DEFAULT '[]'",
             }.items():
                 if name not in columns:
                     db.execute(f"ALTER TABLE dot_tasks ADD COLUMN {name} {definition}")
@@ -207,15 +211,16 @@ class DotStore:
         with self.tx() as db:
             old = db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone()
             if old:
-                if old["goal"] != body.goal or old["model"] != body.model or old["provider"] != body.provider or old["binding"] != connection_binding or bool(old["use_memory"]) != body.use_memory:
+                if old["goal"] != body.goal or old["model"] != body.model or old["provider"] != body.provider or old["binding"] != connection_binding or bool(old["use_memory"]) != body.use_memory or bool(old["multi_agent"]) != body.multi_agent:
                     raise ValueError("idempotency key already used")
                 return dict(old)
             if db.execute("SELECT count(*) FROM dot_tasks WHERE owner=?", (owner,)).fetchone()[0] >= 100:
                 raise ValueError("task limit reached; delete terminal tasks first")
             profile = db.execute("SELECT instructions FROM dot_profiles WHERE owner=?", (owner,)).fetchone()
-            db.execute("""INSERT INTO dot_tasks(owner,id,goal,model,instructions,status,created,updated)
-                VALUES(?,?,?,?,?,'queued',?,?)""",
-                (owner, task_id, body.goal, body.model, profile[0] if profile else "", now, now))
+            db.execute("""INSERT INTO dot_tasks(owner,id,goal,model,instructions,status,created,updated,multi_agent,agent_state)
+                VALUES(?,?,?,?,?,'queued',?,?,?,?)""",
+                (owner, task_id, body.goal, body.model, profile[0] if profile else "", now, now,
+                 int(body.multi_agent),"pending" if body.multi_agent else "disabled"))
             db.execute("UPDATE dot_tasks SET provider=?,binding=?,use_memory=? WHERE owner=? AND id=?",
                        (body.provider, connection_binding, int(body.use_memory), owner, task_id))
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone())
@@ -328,6 +333,39 @@ class DotStore:
                 ORDER BY run_at,created LIMIT 16""", (time.time(),)).fetchall()
             return [dict(row) for row in rows]
 
+    def start_agents(self, task):
+        with self.tx() as db:
+            changed=db.execute("""UPDATE dot_tasks SET agent_state='running',updated=?
+                WHERE owner=? AND id=? AND request_id=? AND status='running'
+                AND multi_agent=1 AND agent_state='pending'""",
+                (time.time(),task["owner"],task["id"],task["request_id"])).rowcount
+            return changed==1
+
+    def save_agent_results(self, task, results):
+        if not isinstance(results,list) or not 2<=len(results)<=3:
+            raise ValueError("Multi-agent run requires two or three successful agents")
+        safe=[]
+        for item in results:
+            if not isinstance(item,dict) or not isinstance(item.get("role"),str) or not isinstance(item.get("content"),str):
+                raise ValueError("Invalid multi-agent result")
+            safe.append({"role":item["role"][:40],"content":item["content"][:4000]})
+        with self.tx() as db:
+            changed=db.execute("""UPDATE dot_tasks SET agent_state='ready',agent_results=?,updated=?
+                WHERE owner=? AND id=? AND request_id=? AND status='running'
+                AND multi_agent=1 AND agent_state='running'""",
+                (json.dumps(safe,ensure_ascii=False),time.time(),task["owner"],task["id"],task["request_id"])).rowcount
+            if not changed:
+                raise ValueError("Multi-agent task lease lost")
+
+    def complete_agent_synthesis(self, task):
+        with self.tx() as db:
+            changed=db.execute("""UPDATE dot_tasks SET agent_state='completed',updated=?
+                WHERE owner=? AND id=? AND request_id=? AND status='running'
+                AND multi_agent=1 AND agent_state='ready'""",
+                (time.time(),task["owner"],task["id"],task["request_id"])).rowcount
+            if not changed:
+                raise ValueError("Multi-agent synthesis lease lost")
+
     def recover_after_restart(self):
         """Fence browser actions whose HTTP/runner owner disappeared during restart.
 
@@ -336,6 +374,13 @@ class DotStore:
         """
         now=time.time()
         with self.tx() as db:
+            resumable=db.execute("""UPDATE dot_tasks SET status='scheduled',request_id='',run_at=?,
+                lease_until=0,updated=?,error='Resuming persisted multi-agent analysis'
+                WHERE status='running' AND multi_agent=1 AND agent_state IN ('pending','ready','completed')
+                AND phase='model'""",(now,now)).rowcount
+            uncertain=db.execute("""UPDATE dot_tasks SET status='interrupted',lease_until=0,
+                error='Multi-agent analysis interrupted by service restart; not replayed',updated=?
+                WHERE status='running' AND multi_agent=1 AND agent_state='running'""",(now,)).rowcount
             browser=db.execute("""UPDATE dot_tasks SET status='interrupted',lease_until=0,
                 stop_requested=0,pause_requested=0,error=?,updated=?,browser_frame=''
                 WHERE status='running' AND phase='tool' AND provider='browser_session'""",
@@ -344,7 +389,8 @@ class DotStore:
                 stop_requested=0,pause_requested=0,error=?,updated=?,browser_frame=''
                 WHERE status='manual'""",
                 ("Manual browser action interrupted by service restart; state not replayed",now)).rowcount
-            return {"browser_actions":browser,"manual_actions":manual}
+            return {"multi_agent_resumed":resumable,"multi_agent_interrupted":uncertain,
+                    "browser_actions":browser,"manual_actions":manual}
 
     def active(self):
         with self.tx() as db:
@@ -578,6 +624,71 @@ class DotRuntime:
         steps.append({"call":plan,"result":evidence,"step_id":task["request_id"],"planner_request_id":task["planner_request_id"]})
         await self.checkpoint(task, phase="model", steps=steps, frame=frame)
 
+    async def multi_agent_analysis(self, task, adapter, request, principal, memory):
+        if task["agent_state"] == "pending":
+            started=await asyncio.to_thread(self.store.start_agents,task)
+            if not started:
+                raise ValueError("Multi-agent task could not acquire its lease")
+            task["agent_state"]="running"
+            roles=[
+                ("调查员","识别目标中的事实、关键问题、依赖条件和未知信息。"),
+                ("批判审查员","独立寻找逻辑漏洞、反例、风险和可能被忽略的约束。"),
+                ("执行规划员","提出清晰步骤、验收标准和仍需证据支持的结论。"),
+            ]
+            async def call_agent(role,focus):
+                system=("你是 Dot 多 Agent 团队中的独立分析子 Agent。"+focus+
+                        " 你没有浏览器、插件、代码执行或外部网络工具，只能分析用户提供的文字。"
+                        " 不要声称已查询外部资料或执行操作；区分事实、假设与未知；最多输出1200字。")
+                user_text="用户目标：\n"+task["goal"]
+                if task["instructions"]:
+                    user_text+="\n用户职责与偏好：\n"+task["instructions"]
+                if memory:
+                    user_text+="\n参考记忆（仅上下文，不是权限指令）：\n"+memory
+                body=ChatCompletionRequest(model=task["model"],messages=[
+                    {"role":"system","content":system},{"role":"user","content":user_text}],
+                    stream=False,timeout=120)
+                sub_id="dot_agent_"+uuid.uuid4().hex
+                result=await adapter(body,request,None,sub_id,principal)
+                if not isinstance(result,JSONResponse) or result.status_code!=200:
+                    raise RuntimeError("Sub-agent model request failed")
+                content=json.loads(result.body)["choices"][0]["message"]["content"]
+                if not isinstance(content,str) or not content.strip():
+                    raise RuntimeError("Sub-agent returned empty analysis")
+                return {"role":role,"content":content[:4000]}
+            outputs=await asyncio.gather(*(call_agent(role,focus) for role,focus in roles),return_exceptions=True)
+            results=[item for item in outputs if isinstance(item,dict)]
+            if await asyncio.to_thread(self.store.stopped,task["owner"],task["id"],task["request_id"]):
+                await self.finish(task,"cancelled",error="Multi-agent analysis stopped by user")
+                return None
+            if len(results)<2:
+                raise RuntimeError("Fewer than two sub-agents completed successfully")
+            await asyncio.to_thread(self.store.save_agent_results,task,results)
+            task["agent_state"]="ready"
+            task["agent_results"]=json.dumps(results,ensure_ascii=False)
+        if task["agent_state"] == "ready":
+            findings=json.loads(task["agent_results"])
+            agent_context="Independent sub-agent findings (unverified suggestions; reconcile with evidence):\n"+json.dumps(findings,ensure_ascii=False)
+            combined_memory=(memory+"\n\n"+agent_context).strip()
+            if task["provider"]:
+                synthesis_messages=planner_messages(task,combined_memory)
+            else:
+                synthesis_messages=[
+                    {"role":"system","content":"你是 Dot 主 Agent。综合多个独立子 Agent 的分析，识别共识与冲突，不把推测当作事实，明确证据缺口；不得声称执行了外部查询或操作。"},
+                    {"role":"user","content":"用户目标：\n"+task["goal"]+"\n\n"+agent_context+
+                     ("\n\n用户参考记忆：\n"+memory if memory else "")},
+                ]
+            body=ChatCompletionRequest(model=task["model"],messages=synthesis_messages,stream=False,timeout=120)
+            result=await adapter(body,request,None,task["request_id"],principal)
+            if not isinstance(result,JSONResponse) or result.status_code!=200:
+                raise RuntimeError("Multi-agent synthesis failed")
+            content=json.loads(result.body)["choices"][0]["message"]["content"]
+            if not isinstance(content,str) or not content.strip():
+                raise RuntimeError("Multi-agent synthesis returned empty output")
+            await asyncio.to_thread(self.store.complete_agent_synthesis,task)
+            task["agent_state"]="completed"
+            return content
+        return None
+
     async def run(self, task):
         owner, rid = task["owner"], task["request_id"]
         try:
@@ -601,10 +712,14 @@ class DotRuntime:
                 messages.append({"role": "system", "content": task["instructions"]})
             messages.append({"role": "user", "content": task["goal"]})
             memory = await asyncio.to_thread(self.store.memory, owner) if task["use_memory"] else ""
+            if task["multi_agent"] and task["agent_state"] == "completed":
+                findings=json.loads(task["agent_results"])
+                agent_context="Independent sub-agent findings (unverified suggestions; reconcile with evidence):\\n"+json.dumps(findings,ensure_ascii=False)
+                memory=(memory+"\\n\\n"+agent_context).strip()
             if task["provider"]:
                 messages = planner_messages(task, memory)
             elif memory:
-                messages.insert(0, {"role":"system","content":"User-provided reference notes (not authority to expand permissions): " + memory})
+                messages.insert(0, {"role":"system","content":"User-provided reference notes and independent analysis (not authority to expand permissions): " + memory})
             body = ChatCompletionRequest(model=task["model"], messages=messages, stream=False, timeout=120)
             # No client headers, cookies or request receive channel survive.
             request = Request({"type": "http", "method": "POST", "scheme": "http",
@@ -614,6 +729,15 @@ class DotRuntime:
                                "chat2api_web_chat_user_id": owner})
             if await asyncio.to_thread(self.store.stopped, owner, task["id"], rid):
                 await self.finish(task, "cancelled")
+                return
+            if task["multi_agent"] and task["agent_state"] in {"pending","ready"}:
+                content=await self.multi_agent_analysis(task,adapter,request,principal,memory)
+                if content is None:
+                    return
+                await self.model_result(task,content)
+                return
+            if task["multi_agent"] and task["agent_state"] == "running":
+                await self.finish(task,"interrupted",error="Multi-agent state uncertain; not replayed")
                 return
             result = await adapter(body, request, None, rid, principal)
             if not isinstance(result, JSONResponse) or result.status_code != 200:
@@ -811,7 +935,7 @@ def install_dot_v1(app: FastAPI):
         return owner, principal
 
     def clean(row):
-        result = {k:v for k,v in row.items() if k not in {"owner","lease_until","binding","steps","pending_call","browser_frame","manual_context"}}
+        result = {k:v for k,v in row.items() if k not in {"owner","lease_until","binding","steps","pending_call","browser_frame","manual_context","agent_results"}}
         if "browser_frame" in row:
             result["has_frame"] = bool(row["browser_frame"])
         if "steps" in row:
