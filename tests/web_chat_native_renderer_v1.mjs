@@ -136,6 +136,24 @@ assert.equal(liveVideoCanvas.height,1080);
 assert.equal(liveVideoCanvas.hidden,true);
 assert.equal(liveVideoCanvas.attributes["data-native-frame-index"],"0");
 
+const liveOnlyHost=new FakeElement("host");
+const liveOnlySnapshot={version:1,revision:20,finality:"verified-final",assets:[],files:[],
+  root:{tag:"canvas_surface",width:1280,height:720,surface_id:2}};
+assert.equal(renderer.renderNativeSnapshot(liveOnlyHost,liveOnlySnapshot),true);
+const liveOnlyWrapper=findClass(liveOnlyHost,"native-canvas-live-only");
+const liveOnlyPlaceholder=findClass(liveOnlyHost,"native-canvas-live-placeholder");
+const liveOnlyVideo=findTag(liveOnlyHost,"canvas");
+assert.equal(liveOnlyWrapper.style.aspectRatio,"1280 / 720");
+assert.equal(liveOnlyPlaceholder.textContent,"Canvas 实时画面正在等待可用帧");
+assert.equal(liveOnlyVideo.className,"native-canvas-video-preview");
+assert.equal(liveOnlyVideo.hidden,true);
+assert.equal(liveOnlyVideo.attributes["data-native-frame-index"],"2");
+const duplicateLiveSurface={...liveOnlySnapshot,root:{tag:"div",children:[
+  {tag:"canvas_surface",width:640,height:360,surface_id:1},
+  {tag:"canvas_raster",png:"iVBORw0KGgo"+"A".repeat(128),width:640,height:360,surface_id:1},
+]}};
+assert.equal(renderer.validateSnapshot(duplicateLiveSurface),false);
+
 const renderedMath = findTag(renderedHost,"math");
 const renderedFraction = findTag(renderedHost,"mfrac");
 const renderedOperator = findTag(renderedHost,"mo");
