@@ -5145,19 +5145,39 @@
     return rows;
   }
   function nativePlaybackOptions(conversation,message) {
-    const owner=state.storageKey, requestId=message.requestId;
+    const owner=state.storageKey, userId=String(state.user?.user_id || ""), requestId=message.requestId;
     return {
       playback:normalizeMediaPlayback(message.mediaPlayback),
-      onPlayback(fileId,positionMs){
+      onPlayback(fileId,positionMs,force){
         if(!owner || state.storageKey!==owner || !requestId) return;
         const current=state.conversations.find(row=>row.id===conversation.id);
         const live=current?.messages.find(row=>row.id===message.id && row.requestId===requestId);
         if(!live) return;
-        const next=normalizeMediaPlayback([{fileId,positionMs,updatedAt:Date.now()},
+        const updatedAt=Date.now();
+        const next=normalizeMediaPlayback([{fileId,positionMs,updatedAt},
           ...normalizeMediaPlayback(live.mediaPlayback).filter(row=>row.fileId!==fileId)]);
         if(!next.length || JSON.stringify(next)===JSON.stringify(live.mediaPlayback || [])) return;
         live.mediaPlayback=next;
         persistHistorySnapshot();
+        if(force===true && userId){
+          // Keepalive is deliberately a tiny, request-owned metadata write.
+          // The full conversation PUT remains the normal sync/reconciliation path.
+          void fetch("/api/user/chat/conversations/"+encodeURIComponent(current.id)+"/media-playback",{
+            method:"POST",credentials:"same-origin",keepalive:true,
+            headers:{"Content-Type":"application/json","Accept":"application/json","X-Chat2API-User-ID":userId},
+            body:JSON.stringify({message_id:message.id,request_id:requestId,file_id:fileId,
+              position_ms:positionMs,updated_at:updatedAt}),
+          }).then(async response=>{
+            if(!response.ok)return;
+            let result={};
+            try{result=await response.json();}catch{}
+            const latest=state.conversations.find(row=>row.id===conversation.id);
+            if(state.storageKey===owner && String(state.user?.user_id || "")===userId &&
+                latest && Number.isSafeInteger(result.revision)){
+              latest.serverRevision=Math.max(Number(latest.serverRevision || 0),result.revision);
+            }
+          }).catch(()=>{});
+        }
         if(state.remoteSyncReady) scheduleConversationSync(current.id);
       },
     };
