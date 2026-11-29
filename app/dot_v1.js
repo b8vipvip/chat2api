@@ -2,7 +2,7 @@
 (() => {
   const byId = id => document.getElementById(id);
   const base = "/api/user/chat/dot";
-  let owner = "", busy = false, pending = null, frameTimer = null;
+  let owner = "", busy = false, pending = null, frameTimer = null, liveTaskId = "";
   const status = text => { byId("dotStatus").textContent = text; };
   async function api(path, method = "GET", payload) {
     const headers = { "Accept": "application/json" };
@@ -55,10 +55,11 @@
       if (task.status === "scheduled" || task.status === "paused") card.append(node("p", "计划执行：" + new Date(task.run_at * 1000).toLocaleString()));
       if (task.request_id) card.append(node("p", "请求：" + task.request_id));
       const manual = task.provider === "browser_session" && task.status === "paused";
+      const preview = manual && liveTaskId === task.id;
       const action = (name, args) => api(base + "/tasks/" + task.id + "/browser/control","POST",{action:name,arguments:args,expected_updated:task.updated});
       if (task.has_frame) {
         const frame = document.createElement("img"); frame.src = base + "/tasks/" + task.id + "/frame?v=" + encodeURIComponent(task.updated); frame.alt = "浏览器实时预览"; frame.width = 400; frame.loading = "lazy"; frame.dataset.dotFrame = task.id; card.append(frame);
-        if (manual) frame.addEventListener("click", e => {
+        if (manual && !preview) frame.addEventListener("click", e => {
           if (!frame.complete || !frame.naturalWidth) return;
           const rect = frame.getBoundingClientRect();
           const x = Math.max(0,Math.min(799,Math.floor((e.clientX-rect.left)*800/rect.width)));
@@ -66,7 +67,11 @@
           execute(() => action("click",{x,y}));
         });
       }
-      if (manual) {
+      if (manual && task.has_frame) card.append(button(preview ? "停止连续预览" : "开启连续预览（只读）", async () => {
+        liveTaskId = preview ? "" : task.id;
+      }));
+      if (preview) card.append(node("p","连续预览不授予网站写权限；请先停止预览再操作或授权登录。"));
+      if (manual && !preview) {
         card.append(node("p","人工接管：可手动输入账号密码；输入仅经服务端计算通道转发，不进入 Agent 工具历史。仅在信任的网站使用登录授权。"));
         card.append(button("打开网页",async () => {const url=prompt("管理员允许的 HTTPS 网页"); if(url) await action("navigate",{url});}));
         card.append(button("输入文字",async () => {const text=prompt("输入到当前焦点"); if(text) await action("type_text",{text});}));
@@ -109,7 +114,8 @@
       if (!["running","scheduled","paused","manual"].includes(task.status)) card.append(button("删除", async () => {if (confirm("删除该任务及结果？")) await api(base + "/tasks/" + task.id, "DELETE");}));
       list.append(card);
     }
-    const liveFrames = data.tasks.filter(task => task.provider === "browser_session" && task.status === "paused" && task.has_frame);
+    const liveFrames = data.tasks.filter(task => task.id === liveTaskId && task.provider === "browser_session" && task.status === "paused" && task.has_frame);
+    if (!liveFrames.length) liveTaskId = "";
     if (liveFrames.length) frameTimer = setInterval(async () => {
       if (document.hidden || busy) return;
       busy = true;
@@ -120,8 +126,11 @@
             task.updated = refreshed.updated;
             const frame = Array.from(document.querySelectorAll("img[data-dot-frame]")).find(img => img.dataset.dotFrame === task.id);
             if (frame && refreshed.has_frame) frame.src = base + "/tasks/" + task.id + "/frame?v=" + encodeURIComponent(task.updated) + "&r=" + Date.now();
+            else { liveTaskId = ""; await refresh(); break; }
           } catch (_) {
-            // A stale task version or a concurrent user action is reconciled by the next task refresh.
+            liveTaskId = "";
+            status("连续预览已停止，请重新获取任务状态");
+            break;
           }
         }
       } finally { busy = false; }
@@ -129,7 +138,7 @@
     if (!data.tasks.length) list.append(node("p", "暂无任务"));
   }
   async function execute(action, loadProfile = false) {
-    if (busy) return;
+    if (busy) { status("正在处理浏览器请求，请在当前请求结束后重试"); return; }
     busy = true;
     try { await action(); await refresh(loadProfile); status("已更新"); }
     catch (err) { status(err.message); }

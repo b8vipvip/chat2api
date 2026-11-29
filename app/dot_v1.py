@@ -449,7 +449,7 @@ class DotStore:
             request_id="frame_"+uuid.uuid4().hex
             db.execute("""UPDATE dot_tasks SET status='manual',request_id=?,lease_until=?,
                 frame_refreshed=?,updated=? WHERE owner=? AND id=?""",
-                (request_id,now+25,now,now,owner,task_id))
+                (request_id,now+120,now,now,owner,task_id))
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",(owner,task_id)).fetchone())
 
     def frame_refresh_finish(self, task, *, frame="", error=""):
@@ -461,9 +461,9 @@ class DotStore:
                 raise ValueError("Live frame lease lost")
             status="cancelled" if row["stop_requested"] else ("interrupted" if error else "paused")
             db.execute("""UPDATE dot_tasks SET status=?,lease_until=0,updated=?,error=?,
-                browser_frame=COALESCE(NULLIF(?,''),browser_frame)
+                browser_frame=?
                 WHERE owner=? AND id=? AND request_id=?""",
-                (status,time.time(),error[:500],frame,task["owner"],task["id"],task["request_id"]))
+                (status,time.time(),error[:500],frame if not error and status=="paused" else "",task["owner"],task["id"],task["request_id"]))
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",
                                    (task["owner"],task["id"])).fetchone())
 
@@ -975,8 +975,9 @@ def install_dot_v1(app: FastAPI):
             verify_binding(app,task)
             user,principal=await resolve_dot_task_principal(app,owner)
             check_dot_model(app,principal,task["model"])
+            # A timer must never consume a user's one-time login/write grant.
             reply=await execute_compute(user,"browser_session","observe",{},
-                                        task_id=str(task_id),manual=True)
+                                        task_id=str(task_id),manual=False)
             if not isinstance(reply,JSONResponse) or reply.status_code!=200:
                 raise HTTPException(502,"Browser frame refresh failed",headers=PRIVATE)
             payload=json.loads(reply.body)

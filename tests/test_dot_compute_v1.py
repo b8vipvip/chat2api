@@ -367,4 +367,20 @@ def test_live_frame_refresh_is_leased_rate_limited_and_read_only(tmp_path,monkey
     monkeypatch.setattr(dot.time,"time",lambda:now[0])
     second=store.frame_refresh_claim("a",task["id"],done["updated"])
     interrupted=store.frame_refresh_finish(second,error="runner disconnected")
-    assert interrupted["status"]=="interrupted"
+    assert interrupted["status"]=="interrupted" and not interrupted["browser_frame"]
+
+
+def test_frame_refresh_without_new_frame_never_relabels_old_frame(tmp_path):
+    import uuid
+    from app.dot_v1 import DotGoal,DotStore
+    store=DotStore(tmp_path)
+    task=store.create("a",DotGoal(goal="browser",model="default",provider="browser_session",
+                                 idempotency_key=uuid.uuid4()),"binding")
+    store.schedule("a",task["id"])
+    paused=store.control("a",task["id"],"pause")
+    claimed=store.manual_claim("a",task["id"],paused["updated"],"observe")
+    done=store.manual_finish(claimed,frame="ZmFrZQ==")
+    refreshing=store.frame_refresh_claim("a",task["id"],done["updated"])
+    fresh=store.frame_refresh_finish(refreshing)
+    assert fresh["status"]=="paused" and not fresh["browser_frame"]
+    assert not store.frame("a",task["id"],fresh["updated"])
