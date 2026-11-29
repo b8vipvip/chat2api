@@ -684,8 +684,11 @@ def test_native_video_api_is_owner_bound_and_relays_verified_worker_frames(tmp_p
         assert stopped.status_code==200,stopped.text
         assert stopped.json()["worker_stopped"] is True
         assert not app.state.native_video_streams.sessions
+        stale_heartbeat={**heartbeat,"stream_id":"f"*32}
+        assert asyncio.run(app.state.native_video_heartbeat_receiver(
+            "worker-native-video",socket,stale_heartbeat)) is False
         assert [item.get("action") for item in socket.sent if item.get("type")=="chat.native.video.control"]==[
-            "start","keyframe","stop"]
+            "start","keyframe","stop","stop"]
 
 
 def test_native_video_cleanup_scheduler_is_owned_by_custom_lifespan(tmp_path: Path) -> None:
