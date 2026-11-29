@@ -140,3 +140,33 @@ def test_video_stream_rejects_malformed_data_types_without_raising():
     malformed=event(opened,frames=[{"sequence":0,"timestamp_us":1,"keyframe":True,"data":123}])
     result=store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",message=malformed)
     assert result=={"accepted":False,"reason":"invalid-video-batch"}
+
+
+def test_four_canvas_channels_sustain_30fps_for_five_minutes_without_buffer_growth():
+    now=[0.0]
+    store=NativeVideoStreamStore(clock=lambda:now[0])
+    socket=object()
+    opened=store.create(request_id="req_native_video123",owner_key_id="owner",
+        client_id="worker",websocket=socket,revision=1,
+        canvases=[{"index":i,"width":640,"height":360} for i in range(4)])
+    cursors={i:-1 for i in range(4)}
+    for batch in range(3000):  # 10 batches/sec x 3 frames = 30fps for 5 minutes
+        for index in range(4):
+            frames=[]
+            for offset in range(3):
+                sequence=batch*3+offset
+                frames.append(frame(sequence,sequence*33333+1,keyframe=(sequence%30==0),payload=b"vp8"))
+            result=store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",
+                message=event(opened,batch=f"{batch+1:032x}" if index==0 else f"{batch+index*3000+1:032x}",
+                              index=index,frames=frames))
+            assert result["accepted"],(batch,index,result)
+            polled=store.poll(stream_id=opened["stream_id"],owner_key_id="owner",
+                request_id=opened["request_id"],canvas_index=index,after=cursors[index],limit=8)
+            assert len(polled["frames"])==3
+            cursors[index]=polled["next_sequence"]
+        now[0]+=0.1
+    assert cursors=={i:8999 for i in range(4)}
+    assert store.total_bytes < 10000
+    assert len(store.sessions)==1
+    assert store.close_socket(socket)==1
+    assert store.total_bytes==0 and not store.sessions

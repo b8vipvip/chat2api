@@ -1694,7 +1694,7 @@
     if(!context || context.revision!==revision || nativeControlLatestRevision.get(requestId)!==revision ||
         !Array.isArray(context.canvasElements))return {ok:false,error:"native-video-capture-context-unavailable"};
     if(nativeVideoStreams.has(streamId))await stopNativeVideoStream(streamId);
-    const stream={streamId,requestId,revision,context,channels:[],stopped:false};
+    const stream={streamId,requestId,revision,context,channels:[],stopped:false,startedAt:performance.now()};
     try{
       for(const target of message.canvases){
         const index=target?.index,width=target?.width,height=target?.height;
@@ -1715,7 +1715,7 @@
         const state={streamId,requestId,revision,context,index,width,height,source,output,outputContext,
           fps,currentFps:fps,successBatches:0,lastAdaptAt:performance.now(),
           encoder:null,pending:[],sequence:0,lastAckSequence:-1,lastTimestamp:-1,
-          lastCapture:0,lastKeyframeAt:-Infinity,startedAt:performance.now(),
+          lastCapture:0,lastKeyframeAt:-Infinity,startedAt:stream.startedAt,
           forceKeyframe:true,waitingKeyframe:true,flushInFlight:false,flushTimer:null,
           raf:0,stopping:false,stopped:false};
         state.encoder=new VideoEncoder({
