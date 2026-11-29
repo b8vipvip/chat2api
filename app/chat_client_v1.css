@@ -425,3 +425,10 @@ body.sidebar-collapsed .sidebar{display:none}
 
 .native-katex{max-width:100%;color:var(--text)}
 .native-katex.native-math-scroll .katex-display{margin:0;padding:4px 0;overflow:visible}
+
+/* Defer layout/paint of offscreen static native replies without discarding
+   their DOM, citations or archived request identity. Media and controls
+   are deliberately excluded, and unsupported browsers keep normal layout. */
+@supports (content-visibility:auto) and (contain-intrinsic-block-size:auto 480px){
+  .message.assistant.native-layout-deferred{content-visibility:auto;contain-intrinsic-block-size:auto 480px}
+}

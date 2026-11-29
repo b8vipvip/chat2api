@@ -1635,6 +1635,7 @@
     if (searchRow && !hydrateSearchConversation(searchRow)) return;
     if (!state.conversations.some(row => row.id === conversationId)) return;
     state.activeConversationId = conversationId;
+    pruneInactiveNativeSnapshots();
     state.sidebarPage = "";
     state.forceScrollToBottom = true;
     const conversation = currentConversation();
@@ -2040,6 +2041,22 @@
     });
   }
 
+  // Keep media and interactive replies fully laid out. Static final
+  // articles may use browser-managed offscreen layout deferral, without
+  // removing content or its request-bound native DOM from the conversation.
+  function nativeSnapshotCanDeferLayout(snapshot) {
+    if(!snapshot || snapshot.finality!=="verified-final" || snapshot.files?.length) return false;
+    const stack=[snapshot.root];
+    while(stack.length){
+      const node=stack.pop();
+      if(!node || typeof node!=="object") continue;
+      if(node.interaction_id || ["img","canvas_raster","input","select","details"].includes(node.tag) ||
+        (node.tag==="button" && node.control?.kind!=="copy")) return false;
+      if(Array.isArray(node.children)) for(const child of node.children) stack.push(child);
+    }
+    return true;
+  }
+
   function renderMessages() {
     const screen = $("chatScreen");
     const previousScrollTop = screen.scrollTop;
@@ -2261,9 +2278,10 @@
       actions.appendChild(copy);
       content.append(header, body, actions);
       article.append(avatar, content);
-      if(cacheable && nativeRendered) article.chat2apiNativeIdentity={
-        conversation,message,snapshot,fingerprint,owner:state.storageKey,
-      };
+      if(cacheable && nativeRendered) {
+        article.chat2apiNativeIdentity={conversation,message,snapshot,fingerprint,owner:state.storageKey};
+        if(nativeSnapshotCanDeferLayout(snapshot)) article.classList.add("native-layout-deferred");
+      }
       articles.push(article);
     });
     document.querySelector(".native-reference-overlay")?.remove();
@@ -5023,6 +5041,14 @@
     const accepted = mergeNativeSnapshot(previous,snapshot);
     if (!accepted) return false;
     state.nativeSnapshots.set(requestId,accepted);
+    pruneInactiveNativeSnapshots();
+    const found = assistantMessageForRequest(requestId);
+    if (found) found.message.nativeFinality = accepted.finality;
+    if (found && currentConversation()?.id === found.conversation.id) renderMessages();
+    return true;
+  }
+  function pruneInactiveNativeSnapshots(){
+    if(!state.nativeSnapshots) return;
     // Protect the active conversation's retained native turns; bound
     // inactive snapshots separately instead of evicting older visible turns.
     const activeRequests = new Set((currentConversation()?.messages || [])
@@ -5030,16 +5056,22 @@
     const inactive = [...state.nativeSnapshots.keys()].filter(id=>!activeRequests.has(id));
     // Bound inactive serialized payloads as well as entry count. Canvas
     // rasters can be far larger than text snapshots.
-    let inactiveBytes=inactive.reduce((sum,id)=>sum+JSON.stringify(state.nativeSnapshots.get(id)).length*2,0);
-    while(inactive.length>24 || inactiveBytes>12*1024*1024){
+    // Native trees are immutable after validation. Weakly memoize serialized
+    // size to avoid repeatedly stringifying large raster snapshots.
+    const sizes=state.nativeSnapshotSizes || (state.nativeSnapshotSizes=new WeakMap());
+    const bytes=id=>{
+      const snapshot=state.nativeSnapshots.get(id);
+      if(!snapshot) return 0;
+      let size=sizes.get(snapshot);
+      if(size===undefined){size=JSON.stringify(snapshot).length*2;sizes.set(snapshot,size);}
+      return size;
+    };
+    let inactiveBytes=inactive.reduce((sum,id)=>sum+bytes(id),0);
+    while(inactive.length && (inactive.length>24 || inactiveBytes>12*1024*1024)){
       const id=inactive.shift();
-      inactiveBytes-=JSON.stringify(state.nativeSnapshots.get(id)).length*2;
+      inactiveBytes-=bytes(id);
       state.nativeSnapshots.delete(id);
     }
-    const found = assistantMessageForRequest(requestId);
-    if (found) found.message.nativeFinality = accepted.finality;
-    if (found && currentConversation()?.id === found.conversation.id) renderMessages();
-    return true;
   }
   async function refreshNativeSnapshot(requestId) {
     const before = state.nativeSnapshots.get(requestId);

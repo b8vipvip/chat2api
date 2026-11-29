@@ -72,6 +72,7 @@ const switchConversation = vm.runInNewContext(
     $:()=>({value:""}),
     loadModels(){},
     renderAll(){rendered+=1;},
+    pruneInactiveNativeSnapshots(){},
     hydrateNativeSnapshots:async conversationId=>{
       lastRequestedConversation=conversationId;
       return hydrateNativeSnapshots(conversationId);
@@ -101,8 +102,8 @@ const targetConversation = {id:"race-conversation",messages:[target]};
 const raceState = {conversations:[targetConversation],nativeSnapshots:new Map()};
 let finishFetch;
 let raceRenders = 0;
-const {applyNativeSnapshot,refreshNativeSnapshot,nativeSnapshotForMessage} = vm.runInNewContext(
-  source.slice(snapshotStart,snapshotEnd) + "\n({applyNativeSnapshot,refreshNativeSnapshot,nativeSnapshotForMessage})",
+const {applyNativeSnapshot,refreshNativeSnapshot,nativeSnapshotForMessage,pruneInactiveNativeSnapshots} = vm.runInNewContext(
+  source.slice(snapshotStart,snapshotEnd) + "\n({applyNativeSnapshot,refreshNativeSnapshot,nativeSnapshotForMessage,pruneInactiveNativeSnapshots})",
   {
     state:raceState,
     window:{Chat2APINativeRendererV1:{validateSnapshot:s=>Boolean(s && Number.isInteger(s.revision))}},
@@ -282,3 +283,20 @@ const inactiveBytes=[...raceState.nativeSnapshots].filter(([id])=>!id.startsWith
   .reduce((sum,[,item])=>sum+JSON.stringify(item).length*2,0);
 assert(inactiveBytes<=12*1024*1024,"inactive cache must respect the byte budget");
 for(let i=0;i<50;i++) assert(raceState.nativeSnapshots.has("long-"+i));
+
+
+// Switching away from a large active conversation must trim its inactive
+// snapshots even if the new conversation has no native replies to hydrate.
+targetConversation.messages=[];
+pruneInactiveNativeSnapshots();
+assert(raceState.nativeSnapshots.size<=24);
+assert([...raceState.nativeSnapshots.values()].reduce((sum,item)=>sum+JSON.stringify(item).length*2,0)<=12*1024*1024);
+const deferStart=source.indexOf("  function nativeSnapshotCanDeferLayout(");
+const deferEnd=source.indexOf("  function renderMessages(",deferStart);
+const canDefer=vm.runInNewContext(source.slice(deferStart,deferEnd)+"\nnativeSnapshotCanDeferLayout",{});
+assert.equal(canDefer(snapshot(1,"verified-final")),true);
+for(const tag of ["canvas_raster","img","input","select","details"]){
+  assert.equal(canDefer({...snapshot(1,"verified-final"),root:{tag}}),false);
+}
+assert.equal(canDefer({...snapshot(1,"verified-final"),files:[{filename:"a.mp4"}]}),false);
+assert.equal(canDefer(snapshot(1,"live-provisional")),false);
