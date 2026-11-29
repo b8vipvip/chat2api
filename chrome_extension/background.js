@@ -173,7 +173,7 @@ function awaitNativeFrameAck(event,sender){
       !Number.isInteger(event?.width) || event.width<1 || event.width>2048 ||
       !Number.isInteger(event?.height) || event.height<1 || event.height>2048 ||
       event.width*event.height>8*1024*1024 || event.mime_type!=="image/jpeg" ||
-      typeof event.data!=="string" || event.data.length<1 || event.data.length>699052 ||
+      typeof event.data!=="string" || event.data.length<1 || event.data.length>1398104 ||
       !/^[A-Za-z0-9+/]+={0,2}$/.test(event.data))
     return Promise.resolve({ok:false,error:"invalid-native-frame-or-worker-tab"});
   if(pendingNativeFrameAcks.size>=32)
