@@ -36,12 +36,12 @@ def test_native_frame_store_owner_scope_atomic_latest_and_sequence(tmp_path):
     assert store.get("req_native_frame_12345", "bob", 0, 1) is None
     assert store.get("req_native_frame_12345", "alice", 1, 1) is None
     assert store.publish("req_native_frame_12345", "alice", "worker-a", _frame())["sequence"] == 1
-    with pytest.raises(ValueError, match="stale"):
-        store.publish("req_native_frame_12345", "alice", "worker-a", _frame(0))
     with pytest.raises(ValueError, match="conflicting"):
         store.publish("req_native_frame_12345", "alice", "worker-a", _frame(1, color="blue"))
     second = store.publish("req_native_frame_12345", "alice", "worker-a", _frame(2, color="blue"))
     assert second["sequence"] == 2
+    with pytest.raises(ValueError, match="stale"):
+        store.publish("req_native_frame_12345", "alice", "worker-a", _frame(1))
     assert store.get("req_native_frame_12345", "alice", 0, 1) is None
     assert store.get("req_native_frame_12345", "alice", 0, 2) is not None
     assert store.is_recent("req_native_frame_12345", "alice")
