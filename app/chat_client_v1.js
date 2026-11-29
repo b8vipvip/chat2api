@@ -5101,7 +5101,7 @@
             result.canvas_index!==index || !Array.isArray(result.frames))throw new Error("invalid native video response");
         if(result.reset_required){
           try{channel.decoder.reset();channel.decoder.configure(channel.config);}catch(_){}
-          channel.cursor=-1;channel.presentationOrigin=null;channel.lastPresented=-1;
+          channel.cursor=-1;channel.presentationOrigin=null;channel.lastPresented=-1;channel.presentationEpoch++;
         }
         if(result.need_keyframe && !result.frames.length)void requestNativeVideoKeyframe(session,index);
         for(const item of result.frames){
@@ -5166,10 +5166,10 @@
         const supported=await VideoDecoder.isConfigSupported(config);
         if(!supported?.supported)throw new Error("vp8 decoder unsupported");
         const channel={index,width,height,cursor:-1,config,decoder:null,
-          presentationOrigin:null,lastPresented:-1,pendingPresentations:0};
+          presentationOrigin:null,lastPresented:-1,pendingPresentations:0,presentationEpoch:0};
         channel.decoder=new VideoDecoder({
           output(frame){
-            const timestamp=Number(frame.timestamp);
+            const timestamp=Number(frame.timestamp),epoch=channel.presentationEpoch;
             const now=performance.now();
             if(!Number.isFinite(timestamp)){frame.close();return;}
             if(channel.lastPresented>=timestamp){frame.close();return;}
@@ -5181,7 +5181,7 @@
             if(target-now < -100){frame.close();return;}
             const draw=()=>{
               try{
-                if(session.stopped || timestamp<=channel.lastPresented)return;
+                if(session.stopped || epoch!==channel.presentationEpoch || timestamp<=channel.lastPresented)return;
                 const canvas=nativeVideoCanvas(requestId,index);
                 if(!canvas?.isConnected)return;
                 if(canvas.width!==width)canvas.width=width;
