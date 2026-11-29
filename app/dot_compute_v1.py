@@ -6,6 +6,7 @@ configuration are accepted from users. The runner is separately installed.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import stat
@@ -17,7 +18,7 @@ MAX_REPLY = 65536
 
 
 def compute_binding(provider: str) -> str | None:
-    if provider not in {"browser", "code"}:
+    if provider not in {"browser", "code", "browser_session"}:
         return None
     path = os.environ.get("CHAT2API_DOT_COMPUTE_SOCKET", "")
     revision = os.environ.get("CHAT2API_DOT_COMPUTE_REVISION", "")
@@ -32,14 +33,18 @@ def compute_binding(provider: str) -> str | None:
     return "compute-v1:" + revision + ":" + provider
 
 
-async def execute_compute(user, provider, tool, arguments):
+async def execute_compute(user, provider, tool, arguments, *, task_id=None):
     if not compute_binding(provider):
         raise HTTPException(503, "Dot compute runner disabled")
-    allowed = {("browser", "open_url"), ("code", "run_python")}
+    allowed = {("browser", "open_url"), ("code", "run_python")} | {("browser_session",name) for name in ("navigate","click","type_text","scroll","observe")}
     if (provider, tool) not in allowed:
         raise HTTPException(403, "Unsupported compute tool")
-    payload = json.dumps({"provider":provider,"tool":tool,"arguments":arguments},
-                         ensure_ascii=False).encode() + b"\n"
+    request = {"provider":provider,"tool":tool,"arguments":arguments}
+    if provider == "browser_session":
+        if not task_id or not user.get("user_id"):
+            raise HTTPException(403, "Missing authenticated session owner")
+        request.update(owner=hashlib.sha256(str(user["user_id"]).encode()).hexdigest(),task=str(task_id))
+    payload = json.dumps(request,ensure_ascii=False).encode() + b"\n"
     if len(payload) > 16384:
         raise HTTPException(422, "Compute request too large")
     writer = None
@@ -61,7 +66,18 @@ async def execute_compute(user, provider, tool, arguments):
                                     "Isolated compute request failed")
             if not isinstance(result.get("data"), list):
                 raise ValueError("Missing compute result")
-            return JSONResponse({"data":result["data"]})
+            return JSONResponse({"data":result["data"],**({"frame":result.get("frame","")} if provider=="browser_session" else {})})
+    except asyncio.CancelledError:
+        if writer is not None:
+            # Ask the same runner request to stop; wait briefly for cleanup
+            # acknowledgement, then close even if the runner is unreachable.
+            try:
+                writer.write(b"cancel\n")
+                await writer.drain()
+                await asyncio.wait_for(reader.readline(),timeout=20)
+            except Exception:
+                pass
+        raise
     except (OSError, ValueError, asyncio.TimeoutError) as exc:
         raise HTTPException(502, "Isolated compute runner unavailable") from exc
     finally:
