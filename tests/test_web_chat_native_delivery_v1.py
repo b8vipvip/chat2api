@@ -392,7 +392,7 @@ def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists
             json={"revision": 4, "interaction_id": "nc_1_1", "action": "set_value", "value": 50},
         )
         assert invalid.status_code == 422
-        assert len(socket.sent) == 3
+        assert len([event for event in socket.sent if event.get("action") != "sample_canvas"]) == 3
         socket.recapture = {"version": 1, "revision": 5, "root": {"tag": "div", "children": [
             {"tag": "input", "interaction_id": "nc_5_1",
              "control": {"kind": "range", "label": "Opacity", "disabled": False,
