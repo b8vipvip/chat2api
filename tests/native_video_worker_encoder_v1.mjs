@@ -99,7 +99,7 @@ const batch=helpers.takeNativeVideoBatch(pendingState);
 assert.equal(batch.length,6);
 assert.equal(pendingState.pending.length,2);
 const invalidState={pending:[{sequence:1,data:"x".repeat(350001)}],waitingKeyframe:false,forceKeyframe:false};
-assert.deepEqual(helpers.takeNativeVideoBatch(invalidState),[]);
+assert.equal(helpers.takeNativeVideoBatch(invalidState).length,0);
 assert.equal(invalidState.pending.length,0);
 assert.equal(invalidState.waitingKeyframe,true);
 assert.equal(invalidState.forceKeyframe,true);
