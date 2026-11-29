@@ -405,6 +405,22 @@ def install_web_chat_features_v1(app: Any) -> Any:
         pending_native_video_controls[control_key] = {
             "future": control_future, "server_sent_at_ms": server_control_sent_at_ms,
         }
+
+        async def abort_video_start() -> None:
+            notified = False
+            try:
+                await registry.send(client_id, {
+                    "type": "chat.native.video.control", "action": "stop",
+                    "request_id": request_id, "stream_id": opened["stream_id"],
+                })
+                notified = True
+            except Exception:
+                pass
+            video_streams.close(
+                stream_id=opened["stream_id"], owner_key_id=owner,
+                request_id=request_id, notify_worker=not notified,
+            )
+
         try:
             await registry.send(client_id, {
                 "type": "chat.native.video.control", "action": "start",
@@ -416,12 +432,10 @@ def install_web_chat_features_v1(app: Any) -> Any:
             if control_ack.get("ok") is not True:
                 raise RuntimeError(str(control_ack.get("error") or "Worker rejected native video start"))
         except asyncio.CancelledError:
-            video_streams.close(stream_id=opened["stream_id"], owner_key_id=owner,
-                                 request_id=request_id, notify_worker=True)
+            asyncio.create_task(abort_video_start())
             raise
         except Exception as error:
-            video_streams.close(stream_id=opened["stream_id"], owner_key_id=owner,
-                                 request_id=request_id, notify_worker=True)
+            await abort_video_start()
             raise HTTPException(status_code=503, detail=str(error)[:120] or "Worker native video start timed out", headers=_PRIVATE_HEADERS) from None
         finally:
             pending_native_video_controls.pop(control_key, None)
