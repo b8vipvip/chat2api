@@ -613,3 +613,14 @@ assert.equal(innerCard.style.minHeight,undefined);
 assert.equal(innerCard.style.gridTemplateColumns,"minmax(0,384fr) minmax(0,384fr)");
 assert.equal(innerCard.childNodes[0].style.height,undefined);
 assert.equal(innerCard.childNodes[1].style.height,undefined);
+
+const shortFlowHost=new FakeElement("div");
+const shortFlowSnapshot={version:1,revision:17,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:[{tag:"p",style:{whiteSpace:"nowrap"},children:[
+    {tag:"span",style:{display:"inline-block",width:"1558px",minWidth:"1558px",height:"24px",whiteSpace:"nowrap"},text:"Short reply"}
+  ]}]}};
+assert(renderer.renderNativeSnapshot(shortFlowHost,shortFlowSnapshot));
+assert.equal(findTag(shortFlowHost,"p").style.whiteSpace,undefined);
+assert.equal(findTag(shortFlowHost,"span").style.width,undefined);
+assert.equal(findTag(shortFlowHost,"span").style.minWidth,undefined);
+assert.equal(findTag(shortFlowHost,"span").style.whiteSpace,undefined);

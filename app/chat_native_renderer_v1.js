@@ -680,8 +680,9 @@
     const envelope=depth===0 && tag==="div" && !value.control && !value.interaction_id;
     const layoutContainer=tag==="div" && !shell && !envelope;
     const flow=TEXT_FLOW_TAGS.has(tag) || (tag==="div" && (depth===0 || layout?.prose));
-    const inlineText=["span","strong","em","a"].includes(tag) && layout?.prose &&
-      (!value.style?.display || value.style.display==="inline");
+    // Inline-block citation/text fragments also inherit measured Worker
+    // widths. Treat plain text spans as flow, regardless of their display.
+    const inlineText=["span","strong","em","a"].includes(tag) && layout?.prose;
     if (envelope) element.className="native-reply-flow";
     else if (shell) element.className="native-table-shell";
     else if (layoutContainer) element.className=layout?.prose ? "native-prose-flow native-layout-container" : "native-layout-container";
@@ -702,6 +703,7 @@
         continue;
       }
       if ((flow || inlineText) && FLOW_DIMENSIONS.has(key)) continue;
+      if ((flow || inlineText) && tag!=="pre" && key==="whiteSpace" && item==="nowrap") continue;
       // Normal text should reflow at the client's type scale. Preserve
       // emphasis and component-specific typography, not Worker zoom pixels.
       if (layout?.prose && ["fontSize","lineHeight"].includes(key)) continue;
