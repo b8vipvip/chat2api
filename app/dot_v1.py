@@ -268,12 +268,13 @@ class DotStore:
                         next_at = row["repeat_anchor"] + max(1, math.floor((now-row["repeat_anchor"])/interval)+1)*interval
                     successor = str(uuid.uuid4())
                     db.execute("""INSERT INTO dot_tasks(owner,id,goal,model,instructions,status,created,updated,
-                        provider,binding,run_at,repeat_seconds,repeat_anchor,use_memory,calendar_zone,calendar_start)
-                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        provider,binding,run_at,repeat_seconds,repeat_anchor,use_memory,calendar_zone,calendar_start,multi_agent,agent_state)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                         (owner, successor, row["goal"], row["model"], row["instructions"],
                          "paused" if row["pause_requested"] else "scheduled", now, now,
                          row["provider"], row["binding"], next_at, interval, next_at, row["use_memory"],
-                         row["calendar_zone"],row["calendar_start"]))
+                         row["calendar_zone"],row["calendar_start"],row["multi_agent"],
+                         "pending" if row["multi_agent"] else "disabled"))
                     db.execute("UPDATE dot_tasks SET successor_id=? WHERE owner=? AND id=?", (successor, owner, task_id))
                 else:
                     db.execute("UPDATE dot_tasks SET error=? WHERE owner=? AND id=?",
@@ -357,11 +358,20 @@ class DotStore:
             if not changed:
                 raise ValueError("Multi-agent task lease lost")
 
+    def begin_agent_synthesis(self, task):
+        # Persist intent before the first synthesis dispatch; an uncertain
+        # upstream model request keeps its original request ID after restart.
+        with self.tx() as db:
+            return db.execute("""UPDATE dot_tasks SET agent_state='synthesizing',updated=?
+                WHERE owner=? AND id=? AND request_id=? AND status='running'
+                AND multi_agent=1 AND agent_state='ready' AND stop_requested=0""",
+                (time.time(),task["owner"],task["id"],task["request_id"])).rowcount==1
+
     def complete_agent_synthesis(self, task):
         with self.tx() as db:
             changed=db.execute("""UPDATE dot_tasks SET agent_state='completed',updated=?
                 WHERE owner=? AND id=? AND request_id=? AND status='running'
-                AND multi_agent=1 AND agent_state='ready'""",
+                AND multi_agent=1 AND agent_state='synthesizing'""",
                 (time.time(),task["owner"],task["id"],task["request_id"])).rowcount
             if not changed:
                 raise ValueError("Multi-agent synthesis lease lost")
@@ -374,9 +384,9 @@ class DotStore:
         """
         now=time.time()
         with self.tx() as db:
-            resumable=db.execute("""UPDATE dot_tasks SET status='scheduled',request_id='',run_at=?,
-                lease_until=0,updated=?,error='Resuming persisted multi-agent analysis'
-                WHERE status='running' AND multi_agent=1 AND agent_state IN ('pending','ready','completed')
+            resumable=db.execute("""UPDATE dot_tasks SET status=CASE WHEN stop_requested THEN 'cancelled' ELSE 'scheduled' END,
+                request_id='',run_at=?,lease_until=0,updated=?,error='Resuming persisted multi-agent analysis'
+                WHERE status='running' AND multi_agent=1 AND agent_state IN ('pending','ready')
                 AND phase='model'""",(now,now)).rowcount
             uncertain=db.execute("""UPDATE dot_tasks SET status='interrupted',lease_until=0,
                 error='Multi-agent analysis interrupted by service restart; not replayed',updated=?
@@ -624,6 +634,11 @@ class DotRuntime:
         steps.append({"call":plan,"result":evidence,"step_id":task["request_id"],"planner_request_id":task["planner_request_id"]})
         await self.checkpoint(task, phase="model", steps=steps, frame=frame)
 
+    @staticmethod
+    def agent_request_ids(task):
+        # Derive the same IDs for cancellation from the persisted parent lease.
+        return ["req_"+uuid.uuid5(uuid.NAMESPACE_URL,task["request_id"]+":"+str(i)).hex for i in range(3)]
+
     async def multi_agent_analysis(self, task, adapter, request, principal, memory):
         if task["agent_state"] == "pending":
             started=await asyncio.to_thread(self.store.start_agents,task)
@@ -635,7 +650,9 @@ class DotRuntime:
                 ("批判审查员","独立寻找逻辑漏洞、反例、风险和可能被忽略的约束。"),
                 ("执行规划员","提出清晰步骤、验收标准和仍需证据支持的结论。"),
             ]
-            async def call_agent(role,focus):
+            async def call_agent(index,role,focus):
+                if await asyncio.to_thread(self.store.stopped,task["owner"],task["id"],task["request_id"]):
+                    raise RuntimeError("Agent task stopped before dispatch")
                 system=("你是 Dot 多 Agent 团队中的独立分析子 Agent。"+focus+
                         " 你没有浏览器、插件、代码执行或外部网络工具，只能分析用户提供的文字。"
                         " 不要声称已查询外部资料或执行操作；区分事实、假设与未知；最多输出1200字。")
@@ -647,15 +664,18 @@ class DotRuntime:
                 body=ChatCompletionRequest(model=task["model"],messages=[
                     {"role":"system","content":system},{"role":"user","content":user_text}],
                     stream=False,timeout=120)
-                sub_id="dot_agent_"+uuid.uuid4().hex
-                result=await adapter(body,request,None,sub_id,principal)
+                sub_id=self.agent_request_ids(task)[index]
+                # ASGI scope is mutable inside the adapter. Do not share one
+                # Request across simultaneous sub-agents.
+                sub_request=Request(dict(request.scope, headers=list(request.scope["headers"]))) if request is not None else None
+                result=await adapter(body,sub_request,None,sub_id,principal)
                 if not isinstance(result,JSONResponse) or result.status_code!=200:
                     raise RuntimeError("Sub-agent model request failed")
                 content=json.loads(result.body)["choices"][0]["message"]["content"]
                 if not isinstance(content,str) or not content.strip():
                     raise RuntimeError("Sub-agent returned empty analysis")
                 return {"role":role,"content":content[:4000]}
-            outputs=await asyncio.gather(*(call_agent(role,focus) for role,focus in roles),return_exceptions=True)
+            outputs=await asyncio.gather(*(call_agent(i,role,focus) for i,(role,focus) in enumerate(roles)),return_exceptions=True)
             results=[item for item in outputs if isinstance(item,dict)]
             if await asyncio.to_thread(self.store.stopped,task["owner"],task["id"],task["request_id"]):
                 await self.finish(task,"cancelled",error="Multi-agent analysis stopped by user")
@@ -682,13 +702,20 @@ class DotRuntime:
                      ("\n\n用户参考记忆：\n"+memory if memory else "")},
                 ]
             body=ChatCompletionRequest(model=task["model"],messages=synthesis_messages,stream=False,timeout=120)
+            if request is not None:
+                _,principal=await resolve_dot_task_principal(self.app,task["owner"])
+                check_dot_model(self.app,principal,task["model"])
+                verify_binding(self.app,task)
+            if not await asyncio.to_thread(self.store.begin_agent_synthesis,task):
+                await self.finish(task,"cancelled",error="Synthesis stopped before dispatch")
+                return None
+            task["agent_state"]="synthesizing"
             try:
                 result=await adapter(body,request,None,task["request_id"],principal)
             except asyncio.CancelledError:
                 raise
             except Exception:
-                if not await self.reconcile(task):
-                    await self.finish(task,"interrupted",error="Multi-agent synthesis outcome uncertain; not replayed")
+                await self.reconcile(task)
                 return None
             if not isinstance(result,JSONResponse) or result.status_code!=200:
                 await self.finish(task,"failed",error="Multi-agent synthesis request failed")
@@ -727,8 +754,8 @@ class DotRuntime:
             memory = await asyncio.to_thread(self.store.memory, owner) if task["use_memory"] else ""
             if task["multi_agent"] and task["agent_state"] == "completed":
                 findings=json.loads(task["agent_results"])
-                agent_context="Independent sub-agent findings (unverified suggestions; reconcile with evidence):\\n"+json.dumps(findings,ensure_ascii=False)
-                memory=(memory+"\\n\\n"+agent_context).strip()
+                agent_context="Independent sub-agent findings (unverified suggestions; reconcile with evidence):\n"+json.dumps(findings,ensure_ascii=False)
+                memory=(memory+"\n\n"+agent_context).strip()
             if task["provider"]:
                 messages = planner_messages(task, memory)
             elif memory:
@@ -813,6 +840,12 @@ class DotRuntime:
                 snapshot = await journal.snapshot(rid, row["api_key_id"]) if journal else {}
                 text = _completed_delivery_text(row, snapshot)
                 if text:
+                    if task.get("agent_state")=="synthesizing":
+                        try:
+                            await asyncio.to_thread(self.store.complete_agent_synthesis,task)
+                        except ValueError:
+                            return False
+                        task["agent_state"]="completed"
                     await self.model_result(task, text)
                     return True
             elif status in {"cancelled", "error", "stalled"}:
@@ -831,7 +864,11 @@ class DotRuntime:
         """Signal the existing admission/Worker cancellation path, not a fake terminal."""
         if task["phase"] == "tool":
             return  # bounded read finishes before checkpoint applies stop intent
-        rid = task["request_id"]
+        rids=self.agent_request_ids(task) if task.get("agent_state")=="running" else [task["request_id"]]
+        for rid in rids:
+            await self._signal_request_stop(task,rid)
+
+    async def _signal_request_stop(self,task,rid):
         lock = getattr(self.app.state, "web_chat_cancel_lock", None)
         if lock is None:
             return

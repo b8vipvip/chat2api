@@ -468,6 +468,7 @@ def test_multi_agent_results_persist_and_recover_without_replaying_running_agent
     resumed=store.list("a")[0]
     assert resumed["status"]=="scheduled" and resumed["agent_state"]=="ready"
     claimed=store.claim("a",task["id"],scheduled=True)
+    assert store.begin_agent_synthesis(claimed)
     store.complete_agent_synthesis(claimed)
     store.finish("a",task["id"],claimed["request_id"],"completed","done")
     assert store.list("a")[0]["agent_state"]=="completed"
@@ -526,10 +527,58 @@ def test_multi_agent_requires_two_successful_subagents(tmp_path):
     task=store.claim("a",task["id"])
     runtime=DotRuntime(SimpleNamespace(state=SimpleNamespace()),store)
     async def adapter(body,request,receive,request_id,principal):
-        if request_id.startswith("dot_agent_"):
+        if request_id in runtime.agent_request_ids(task):
             return JSONResponse({"error":"failed"},status_code=503)
         raise AssertionError("Synthesis must not run with fewer than two agents")
     async def scenario():
         assert await runtime.multi_agent_analysis(task,adapter,None,None,"") is None
     asyncio.run(scenario())
     assert store.list("a")[0]["status"]=="failed"
+
+
+def test_multi_agent_restart_keeps_dispatched_synthesis_request_id(tmp_path):
+    store=DotStore(tmp_path)
+    task=store.create("a",DotGoal(goal="test",model="default",multi_agent=True,idempotency_key=uuid.uuid4()))
+    running=store.claim("a",task["id"])
+    assert store.start_agents(running)
+    store.save_agent_results(running,[{"role":"a","content":"a"},{"role":"b","content":"b"}])
+    assert store.begin_agent_synthesis(running)
+    assert not store.begin_agent_synthesis(running)
+    recovered=DotStore(tmp_path)
+    assert recovered.recover_after_restart()["multi_agent_resumed"]==0
+    current=recovered.list("a")[0]
+    assert current["status"]=="running" and current["agent_state"]=="synthesizing"
+    assert current["request_id"]==running["request_id"]
+    assert recovered.due()==[]
+    recovered.complete_agent_synthesis(current)
+    assert recovered.recover_after_restart()["multi_agent_resumed"]==0
+    assert recovered.list("a")[0]["request_id"]==running["request_id"]
+
+
+def test_multi_agent_repeat_preserves_mode(tmp_path):
+    store=DotStore(tmp_path)
+    task=store.create("a",DotGoal(goal="repeat",model="default",multi_agent=True,idempotency_key=uuid.uuid4()))
+    store.schedule("a",task["id"],0,86400)
+    running=store.claim("a",task["id"],scheduled=True)
+    result=store.finish("a",task["id"],running["request_id"],"completed","ok")
+    successor=next(row for row in store.list("a") if row["id"]==result["successor_id"])
+    assert successor["multi_agent"]==1 and successor["agent_state"]=="pending"
+
+
+def test_multi_agent_stop_targets_each_subrequest(tmp_path,monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from app.dot_v1 import DotRuntime
+    store=DotStore(tmp_path)
+    task=store.create("a",DotGoal(goal="review",model="default",multi_agent=True,idempotency_key=uuid.uuid4()))
+    running=store.claim("a",task["id"])
+    assert store.start_agents(running)
+    active=store.list("a")[0]
+    runtime=DotRuntime(SimpleNamespace(state=SimpleNamespace()),store)
+    called=[]
+    async def signal(task,rid):
+        called.append(rid)
+    monkeypatch.setattr(runtime,"_signal_request_stop",signal)
+    asyncio.run(runtime.signal_stop(active))
+    assert called==runtime.agent_request_ids(active)
+    assert len(set(called))==3 and all(x.startswith("req_") for x in called)
