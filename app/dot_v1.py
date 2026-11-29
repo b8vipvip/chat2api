@@ -80,6 +80,21 @@ class DotMemory(BaseModel):
     notes: str = Field(default="", max_length=4000)
 
 
+class DotProactiveRule(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    goal: str = Field(min_length=1, max_length=3000)
+    model: str = Field(min_length=1, max_length=120)
+    provider: Literal["", "github", "gmail", "github,gmail", "slack", "github,slack", "gmail,slack", "github,gmail,slack"] = ""
+    interval_seconds: Literal[3600, 21600, 86400, 604800] = 86400
+    auto_execute: bool = False
+    use_memory: bool = False
+
+
+class DotProactiveControl(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["pause", "resume"]
+
+
 class DotBrowserAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["navigate", "click", "type_text", "scroll", "observe", "press_key"]
@@ -174,6 +189,8 @@ class DotStore:
                 "multi_agent": "INTEGER NOT NULL DEFAULT 0",
                 "agent_state": "TEXT NOT NULL DEFAULT 'disabled'",
                 "agent_results": "TEXT NOT NULL DEFAULT '[]'",
+                "origin": "TEXT NOT NULL DEFAULT 'manual'",
+                "proactive_rule_id": "TEXT NOT NULL DEFAULT ''",
             }.items():
                 if name not in columns:
                     db.execute(f"ALTER TABLE dot_tasks ADD COLUMN {name} {definition}")
@@ -202,6 +219,15 @@ class DotStore:
                 title TEXT NOT NULL, message TEXT NOT NULL, created REAL NOT NULL,
                 read_at REAL NOT NULL DEFAULT 0, PRIMARY KEY(owner,id), UNIQUE(owner,task_id,status))""")
             db.execute("CREATE INDEX IF NOT EXISTS dot_notifications_owner_time ON dot_notifications(owner,created DESC)")
+            db.execute("""CREATE TABLE IF NOT EXISTS dot_proactive_rules (
+                owner TEXT NOT NULL, id TEXT NOT NULL, goal TEXT NOT NULL, model TEXT NOT NULL,
+                provider TEXT NOT NULL DEFAULT '', binding TEXT NOT NULL DEFAULT '',
+                interval_seconds INTEGER NOT NULL, auto_execute INTEGER NOT NULL DEFAULT 0,
+                use_memory INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1,
+                next_run REAL NOT NULL, last_triggered REAL NOT NULL DEFAULT 0,
+                last_task_id TEXT NOT NULL DEFAULT '', last_error TEXT NOT NULL DEFAULT '',
+                created REAL NOT NULL, updated REAL NOT NULL, PRIMARY KEY(owner,id))""")
+            db.execute("CREATE INDEX IF NOT EXISTS dot_proactive_due ON dot_proactive_rules(enabled,next_run)")
             db.execute("""CREATE TABLE IF NOT EXISTS dot_user_policy (
                 owner TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1,
                 max_active_tasks INTEGER NOT NULL DEFAULT 1, max_daily_tasks INTEGER NOT NULL DEFAULT 100,
@@ -647,6 +673,110 @@ class DotStore:
         with self.tx() as db:
             return db.execute("UPDATE dot_notifications SET read_at=? WHERE owner=? AND read_at=0",
                               (time.time(),owner)).rowcount
+
+    def create_proactive_rule(self, owner, body, connection_binding=""):
+        now=time.time()
+        allowed={"","github","gmail","github,gmail","slack","github,slack","gmail,slack","github,gmail,slack"}
+        if body.provider not in allowed:
+            raise ValueError("Proactive rules only support read-only plugin providers")
+        if body.provider and not connection_binding:
+            raise ValueError("Selected plugin account is not connected")
+        with self.tx() as db:
+            policy=self._policy(db,owner)
+            if not policy["enabled"]:
+                raise ValueError("Dot access disabled by administrator")
+            count=db.execute("SELECT count(*) FROM dot_proactive_rules WHERE owner=?",(owner,)).fetchone()[0]
+            if count>=20:
+                raise ValueError("Proactive rule limit reached")
+            rule_id=str(uuid.uuid4())
+            db.execute("""INSERT INTO dot_proactive_rules(owner,id,goal,model,provider,binding,
+                interval_seconds,auto_execute,use_memory,enabled,next_run,created,updated)
+                VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?)""",
+                (owner,rule_id,body.goal,body.model,body.provider,connection_binding,
+                 body.interval_seconds,int(body.auto_execute),int(body.use_memory),
+                 now+body.interval_seconds,now,now))
+            return dict(db.execute("SELECT * FROM dot_proactive_rules WHERE owner=? AND id=?",
+                                   (owner,rule_id)).fetchone())
+
+    def proactive_rules(self, owner):
+        with self.tx() as db:
+            return [dict(row) for row in db.execute("""SELECT id,goal,model,provider,interval_seconds,
+                auto_execute,use_memory,enabled,next_run,last_triggered,last_task_id,last_error,created,updated
+                FROM dot_proactive_rules WHERE owner=? ORDER BY created DESC""",(owner,))]
+
+    def control_proactive_rule(self, owner, rule_id, action):
+        if action not in {"pause","resume"}:
+            raise ValueError("Invalid proactive rule action")
+        now=time.time()
+        with self.tx() as db:
+            row=db.execute("SELECT * FROM dot_proactive_rules WHERE owner=? AND id=?",
+                           (owner,rule_id)).fetchone()
+            if not row:
+                raise KeyError(rule_id)
+            enabled=0 if action=="pause" else 1
+            next_run=row["next_run"] if action=="pause" else now+row["interval_seconds"]
+            db.execute("""UPDATE dot_proactive_rules SET enabled=?,next_run=?,last_error='',updated=?
+                WHERE owner=? AND id=?""",(enabled,next_run,now,owner,rule_id))
+            return dict(db.execute("""SELECT id,goal,model,provider,interval_seconds,auto_execute,use_memory,
+                enabled,next_run,last_triggered,last_task_id,last_error,created,updated
+                FROM dot_proactive_rules WHERE owner=? AND id=?""",(owner,rule_id)).fetchone())
+
+    def delete_proactive_rule(self, owner, rule_id):
+        with self.tx() as db:
+            changed=db.execute("DELETE FROM dot_proactive_rules WHERE owner=? AND id=?",
+                               (owner,rule_id)).rowcount
+            if not changed:
+                raise KeyError(rule_id)
+            return True
+
+    def due_proactive_rules(self, limit=10):
+        limit=max(1,min(int(limit),25))
+        with self.tx() as db:
+            return [dict(row) for row in db.execute("""SELECT owner,id,provider FROM dot_proactive_rules
+                WHERE enabled=1 AND next_run<=? ORDER BY next_run LIMIT ?""",(time.time(),limit))]
+
+    def materialize_proactive_rule(self, owner, rule_id, current_binding=""):
+        now=time.time()
+        with self.tx() as db:
+            rule=db.execute("SELECT * FROM dot_proactive_rules WHERE owner=? AND id=?",
+                            (owner,rule_id)).fetchone()
+            if not rule or not rule["enabled"] or rule["next_run"]>now:
+                return None
+            next_run=now+rule["interval_seconds"]
+            def defer(reason):
+                db.execute("""UPDATE dot_proactive_rules SET next_run=?,last_error=?,updated=?
+                    WHERE owner=? AND id=?""",(next_run,reason[:300],now,owner,rule_id))
+                return None
+            policy=self._policy(db,owner)
+            if not policy["enabled"]:
+                return defer("Dot access disabled by administrator")
+            if rule["provider"] and (not current_binding or current_binding!=rule["binding"]):
+                return defer("Plugin authorization changed; reconnect and recreate this rule")
+            active=db.execute("""SELECT id,status FROM dot_tasks WHERE owner=? AND proactive_rule_id=?
+                AND status IN ('queued','scheduled','pending_approval','paused','running','manual')
+                LIMIT 1""",(owner,rule_id)).fetchone()
+            if active:
+                return defer("Previous proactive task is still awaiting execution or completion")
+            if self._daily_task_count(db,owner,now)>=policy["max_daily_tasks"]:
+                return defer("Daily Dot task quota reached")
+            if db.execute("SELECT count(*) FROM dot_tasks WHERE owner=?",(owner,)).fetchone()[0]>=100:
+                return defer("Task history limit reached")
+            task_id=str(uuid.uuid4())
+            profile=db.execute("SELECT instructions FROM dot_profiles WHERE owner=?",(owner,)).fetchone()
+            status="scheduled" if rule["auto_execute"] else "queued"
+            run_at=now if rule["auto_execute"] else 0
+            self._admit_task(db,owner,task_id,now)
+            db.execute("""INSERT INTO dot_tasks(owner,id,goal,model,instructions,status,created,updated,
+                provider,binding,run_at,use_memory,approval_status,multi_agent,agent_state,origin,proactive_rule_id)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (owner,task_id,rule["goal"],rule["model"],profile[0] if profile else "",status,now,now,
+                 rule["provider"],rule["binding"],run_at,rule["use_memory"],"not_required",0,"disabled",
+                 "proactive",rule_id))
+            db.execute("""UPDATE dot_proactive_rules SET next_run=?,last_triggered=?,last_task_id=?,
+                last_error='',updated=? WHERE owner=? AND id=?""",
+                (next_run,now,task_id,now,owner,rule_id))
+            return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",
+                                   (owner,task_id)).fetchone())
 
     def list(self, owner):
         with self.tx() as db:
@@ -1448,6 +1578,10 @@ class DotRuntime:
 
     async def tick(self):
         await asyncio.to_thread(self.store.expire_manual)
+        for rule in await asyncio.to_thread(self.store.due_proactive_rules):
+            current_binding=selection_binding(self.app,rule["owner"],rule["provider"]) if rule["provider"] else ""
+            await asyncio.to_thread(self.store.materialize_proactive_rule,
+                                    rule["owner"],rule["id"],current_binding)
         for rid, job in list(self.jobs.items()):
             if job.done():
                 self.jobs.pop(rid)
@@ -1782,6 +1916,43 @@ def install_dot_v1(app: FastAPI):
     async def dot_memory_history(request: Request):
         owner, _ = await identity(request)
         return JSONResponse({"data":await asyncio.to_thread(store.memory_history,owner)},headers=PRIVATE)
+
+    @app.get("/api/user/chat/dot/proactive/rules")
+    async def dot_proactive_rules(request: Request):
+        owner, _ = await identity(request)
+        return JSONResponse({"data":await asyncio.to_thread(store.proactive_rules,owner)},headers=PRIVATE)
+
+    @app.post("/api/user/chat/dot/proactive/rules")
+    async def dot_proactive_rule_create(body: DotProactiveRule,request: Request):
+        owner, principal = await identity(request,True)
+        check_dot_model(app,principal,body.model)
+        connection_binding=selection_binding(app,owner,body.provider) if body.provider else ""
+        if body.provider and not connection_binding:
+            raise HTTPException(409,"所选只读插件尚未连接或已失效",headers=PRIVATE)
+        try:
+            rule=await asyncio.to_thread(store.create_proactive_rule,owner,body,connection_binding)
+            rule.pop("binding",None)
+            return JSONResponse({"data":rule},headers=PRIVATE)
+        except ValueError as error:
+            raise conflict(error) from error
+
+    @app.post("/api/user/chat/dot/proactive/rules/{rule_id}/control")
+    async def dot_proactive_rule_control(rule_id: uuid.UUID,body: DotProactiveControl,request: Request):
+        owner, _ = await identity(request,True)
+        try:
+            return JSONResponse({"data":await asyncio.to_thread(
+                store.control_proactive_rule,owner,str(rule_id),body.action)},headers=PRIVATE)
+        except (KeyError,ValueError) as error:
+            raise conflict(error) from error
+
+    @app.delete("/api/user/chat/dot/proactive/rules/{rule_id}")
+    async def dot_proactive_rule_delete(rule_id: uuid.UUID,request: Request):
+        owner, _ = await identity(request,True)
+        try:
+            await asyncio.to_thread(store.delete_proactive_rule,owner,str(rule_id))
+        except KeyError as error:
+            raise conflict(error) from error
+        return JSONResponse({"deleted":True},headers=PRIVATE)
 
     @app.get("/api/user/chat/dot/notifications")
     async def dot_notifications(request: Request):

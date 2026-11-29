@@ -40,6 +40,28 @@
     if (!(history.data || []).length) historyList.append(node("p","暂无冲突更新记录"));
   }
 
+  async function loadProactiveRules() {
+    const data = await api(base + "/proactive/rules");
+    const list = byId("dotProactiveRules"); list.replaceChildren();
+    for (const rule of data.data || []) {
+      const row = document.createElement("article"); row.className = "utility-item";
+      row.append(node("h3", rule.goal));
+      row.append(node("p", (rule.provider || "仅模型分析") + " · " +
+        ({3600:"每小时",21600:"每6小时",86400:"每天",604800:"每周"}[rule.interval_seconds] || "周期任务")));
+      row.append(node("p", rule.auto_execute ? "自动执行已启用" : "只生成待执行任务"));
+      row.append(node("p", rule.enabled ? "监测中 · 下次检查：" + new Date(rule.next_run*1000).toLocaleString() : "已暂停"));
+      if (rule.last_error) row.append(node("p", "最近状态：" + rule.last_error));
+      row.append(button(rule.enabled ? "暂停监测" : "恢复监测", () =>
+        api(base+"/proactive/rules/"+rule.id+"/control","POST",{action:rule.enabled?"pause":"resume"})));
+      row.append(button("删除规则", async () => {
+        if (confirm("删除此主动监测规则？已创建的任务不会被删除。"))
+          await api(base+"/proactive/rules/"+rule.id,"DELETE");
+      }));
+      list.append(row);
+    }
+    if (!(data.data || []).length) list.append(node("p","尚未创建主动监测规则"));
+  }
+
   async function loadNotifications() {
     const data = await api(base + "/notifications");
     const list = byId("dotNotifications"); list.replaceChildren();
@@ -61,6 +83,7 @@
     if (owner && owner !== data.user_id) { location.reload(); throw new Error("账户已变化"); }
     owner = data.user_id;
     await loadNotifications();
+    await loadProactiveRules();
     if (loadProfile) {
       byId("dotMemory").value = data.memory || "";
       byId("dotMemoryForm").querySelector("button").disabled = false;
@@ -79,6 +102,7 @@
       }
       byId("dotProfile").querySelector("button").disabled = false;
       byId("dotGoalForm").querySelector("button").disabled = !select.options.length;
+      byId("dotProactiveForm").querySelector("button").disabled = !select.options.length;
     }
     if (frameTimer) { clearInterval(frameTimer); frameTimer = null; }
     const list = byId("dotTasks"); list.replaceChildren();
@@ -93,6 +117,7 @@
       if (task.tool_attempt && task.phase === "tool") card.append(node("p", "当前工具尝试：" + task.tool_attempt + "/3"));
       if (task.provider) card.append(node("p", "自主工具：" + task.provider + " · " + task.phase));
       if (task.multi_agent) card.append(node("p","多 Agent 协作 · " + task.agent_state));
+      if (task.origin === "proactive") card.append(node("p","主动监测触发的任务"));
       if (task.pause_requested && task.status === "running") card.append(node("p", task.phase === "tool" ? "正在请求暂停读取" : "将在当前步骤结束后暂停"));
       if (task.stop_requested && task.status === "running") card.append(node("p", "已请求停止，等待 Worker 终态"));
       if (task.status === "scheduled" || task.status === "paused") card.append(node("p", "计划执行：" + new Date(task.run_at * 1000).toLocaleString()));
@@ -204,6 +229,22 @@
   byId("dotRefresh").addEventListener("click", () => execute(async () => {}));
   byId("dotMarkAllRead").addEventListener("click", () => execute(
     () => api(base+"/notifications/read-all","POST")));
+  byId("dotProactiveForm").addEventListener("submit", e => {
+    e.preventDefault();
+    execute(async () => {
+      const model = byId("dotModel").value;
+      if (!model) throw new Error("请先选择一个可用模型");
+      await api(base+"/proactive/rules","POST",{
+        goal:byId("dotProactiveGoal").value,
+        model,
+        provider:byId("dotProactiveProvider").value,
+        interval_seconds:Number(byId("dotProactiveInterval").value),
+        auto_execute:byId("dotProactiveAutoExecute").checked,
+        use_memory:byId("dotProactiveUseMemory").checked
+      });
+      byId("dotProactiveGoal").value = "";
+    });
+  });
   execute(async () => {}, true);
   setInterval(() => { if (!document.hidden && owner && !busy && !liveTaskId) execute(async () => {}); }, 4000);
   document.addEventListener("visibilitychange", () => {

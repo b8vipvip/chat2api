@@ -867,3 +867,60 @@ def test_dot_slack_provider_modes_and_tools_are_read_only():
     assert TOOLS["slack.get_thread"] == ("channel", "ts", "cursor")
     assert not any(name.startswith("slack.") and any(word in name for word in ("send", "post", "write", "delete"))
                    for name in TOOLS)
+
+
+def test_dot_proactive_rule_materializes_scheduled_readonly_task_once(tmp_path):
+    from app.dot_v1 import DotProactiveRule, DotStore
+
+    store=DotStore(tmp_path)
+    owner="proactive-owner"
+    rule=store.create_proactive_rule(owner,DotProactiveRule(
+        goal="Review new repository issues and summarize urgent changes",
+        model="default",provider="github",interval_seconds=3600,
+        auto_execute=True,use_memory=True,
+    ),"github-binding")
+    with store.tx() as db:
+        db.execute("UPDATE dot_proactive_rules SET next_run=0 WHERE owner=? AND id=?",(owner,rule["id"]))
+    due=store.due_proactive_rules()
+    assert len(due)==1
+    task=store.materialize_proactive_rule(owner,rule["id"],"github-binding")
+    assert task["status"]=="scheduled"
+    assert task["provider"]=="github"
+    assert task["binding"]=="github-binding"
+    assert task["origin"]=="proactive"
+    assert task["proactive_rule_id"]==rule["id"]
+    assert task["use_memory"]==1
+    assert store.due_proactive_rules()==[]
+
+
+def test_dot_proactive_rule_rejects_changed_plugin_binding(tmp_path):
+    from app.dot_v1 import DotProactiveRule, DotStore
+
+    store=DotStore(tmp_path)
+    owner="proactive-stale-owner"
+    rule=store.create_proactive_rule(owner,DotProactiveRule(
+        goal="Check new project messages",model="default",provider="slack",
+        interval_seconds=86400,auto_execute=True,
+    ),"old-slack-binding")
+    with store.tx() as db:
+        db.execute("UPDATE dot_proactive_rules SET next_run=0 WHERE owner=? AND id=?",(owner,rule["id"]))
+    assert store.materialize_proactive_rule(owner,rule["id"],"new-slack-binding") is None
+    updated=store.proactive_rules(owner)[0]
+    assert "authorization changed" in updated["last_error"].lower()
+    assert not store.list(owner)
+
+
+def test_dot_proactive_suggestions_do_not_auto_execute_by_default(tmp_path):
+    from app.dot_v1 import DotProactiveRule, DotStore
+
+    store=DotStore(tmp_path)
+    owner="proactive-suggestion-owner"
+    rule=store.create_proactive_rule(owner,DotProactiveRule(
+        goal="Summarize recent Gmail messages",model="default",provider="gmail",
+        interval_seconds=86400,auto_execute=False,
+    ),"gmail-binding")
+    with store.tx() as db:
+        db.execute("UPDATE dot_proactive_rules SET next_run=0 WHERE owner=? AND id=?",(owner,rule["id"]))
+    task=store.materialize_proactive_rule(owner,rule["id"],"gmail-binding")
+    assert task["status"]=="queued"
+    assert task["origin"]=="proactive"
