@@ -1593,16 +1593,16 @@ console.log("native-custom-aria-actions-and-switches-passed");
   assert.ok(start>=0 && end>start);
   const take=runInNewContext(code.slice(start,end)+"\ntakeNativeVideoBatch",{});
   const state={pending:[
-    {sequence:0,data:"a".repeat(350000)},
-    {sequence:1,data:"b".repeat(350000)},
-    {sequence:2,data:"c".repeat(20000)},
+    {sequence:0,data:"a".repeat(699052)},
+    {sequence:1,data:"b".repeat(699052)},
+    {sequence:2,data:"c".repeat(50000)},
   ],waitingKeyframe:false,forceKeyframe:false};
   const first=take(state);
   assert.equal(first.length,2);
-  assert.ok(first.reduce((n,x)=>n+x.data.length,0)<=700*1024);
+  assert.ok(first.reduce((n,x)=>n+x.data.length,0)<=1400*1024);
   assert.equal(state.pending.length,1);
   assert.equal(take(state).length,1);
-  const oversized={pending:[{sequence:3,data:"x".repeat(350001)}],
+  const oversized={pending:[{sequence:3,data:"x".repeat(699053)}],
     waitingKeyframe:false,forceKeyframe:false};
   assert.equal(take(oversized).length,0);
   assert.equal(oversized.pending.length,0);
