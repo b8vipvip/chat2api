@@ -72,3 +72,27 @@ def test_large_chunked_media_out_of_order_retries_and_capacity(tmp_path):
     urls,_=interaction_image_projection(archive,"alice","req_large_dynamic_123",snapshot,manifest)
     _,media_id,token=urls[0].rsplit("/",2)
     assert archive.load(media_id,token)[0]==raw
+
+
+def test_interaction_snapshot_chunk_reassembly_and_limits():
+    import json
+    from app.native_dynamic_media_v1 import InteractionSnapshotChunks, INTERACTION_MEDIA_CHUNK
+    snapshot={"version":1,"revision":2,"root":{"tag":"div","text":"中文🙂"*70000}}
+    data=json.dumps(snapshot,ensure_ascii=True,separators=(",",":"))
+    parts=[data[i:i+INTERACTION_MEDIA_CHUNK] for i in range(0,len(data),INTERACTION_MEDIA_CHUNK)]
+    chunks=InteractionSnapshotChunks()
+    with pytest.raises(ValueError):
+        chunks.add({"index":0,"count":len(parts),"data":parts[0]},0)
+    for index in reversed(range(len(parts))):
+        part={"index":index,"count":len(parts),"data":parts[index]}
+        chunks.add(part,24*1024*1024)
+        chunks.add(part,0)
+    assert chunks.finish(len(parts))==snapshot
+    with pytest.raises(ValueError):
+        chunks.finish(len(parts)+1)
+    with pytest.raises(ValueError):
+        chunks.add({"index":0,"count":len(parts),"data":"x"*INTERACTION_MEDIA_CHUNK},24*1024*1024)
+    invalid=InteractionSnapshotChunks()
+    invalid.add({"index":0,"count":1,"data":"[]"},1024)
+    with pytest.raises(ValueError):
+        invalid.finish(1)

@@ -1182,3 +1182,21 @@ def test_canvas_raster_is_pixel_only_bounded_and_private_to_web_chat(tmp_path):
             validate_native_snapshot({**payload, "root": bad})
     with pytest.raises(ValueError):
         validate_native_snapshot({**payload, "root": {"tag": "div", "children": [raster]*5}})
+
+
+def test_hd_canvas_raster_and_aggregate_pixel_budget():
+    import base64
+    import io
+    from PIL import Image
+    image=Image.new("RGBA",(2048,2048),"white")
+    image.putpixel((0,0),(255,0,0,255))
+    stream=io.BytesIO()
+    image.save(stream,"PNG")
+    raster={"tag":"canvas_raster","width":2048,"height":2048,
+            "png":base64.b64encode(stream.getvalue()).decode()}
+    payload={"version":1,"revision":1,"root":{"tag":"div","children":[raster,raster]}}
+    assert validate_native_snapshot(payload)["root"]["children"][0]["width"]==2048
+    with pytest.raises(ValueError,match="pixel budget"):
+        validate_native_snapshot({**payload,"root":{"tag":"div","children":[raster,raster,raster]}})
+    with pytest.raises(ValueError,match="bounds"):
+        validate_native_snapshot({**payload,"root":{**raster,"width":2049}})

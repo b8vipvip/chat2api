@@ -124,6 +124,19 @@ restartedState.nativeRequestTabs.get(requestId).expiresAt=Date.now()+1000;
 await restartedContext.handleServerMessage({type:"chat.native.interaction",request_id:requestId,
   action_id:"b".repeat(32),revision:4,interaction_id:"nc_4_1",action:"set_checked",value:true});
 assert.ok(restartedState.nativeRequestTabs.get(requestId).expiresAt>Date.now()+1700000);
+// The complete post-action DOM can exceed the old 768 KiB ACK limit.
+const largeSnapshot={version:1,revision:5,root:{tag:"div",text:"中文🙂".repeat(70000)}};
+restartedContext.chrome.tabs.sendMessage=async()=>({ok:true,recapture_status:"verified",snapshot:largeSnapshot});
+socketEventsAfterRestart.length=0;
+await restartedContext.handleServerMessage({type:"chat.native.interaction",request_id:requestId,
+  action_id:"c".repeat(32),revision:4,interaction_id:"nc_4_1",action:"set_checked",value:true});
+const parts=socketEventsAfterRestart.filter(event=>event.snapshot_chunk).map(event=>event.snapshot_chunk);
+const ack=socketEventsAfterRestart.at(-1);
+assert(parts.length>1);
+assert.equal(ack.snapshot_chunk_count,parts.length);
+assert.equal(ack.snapshot,undefined);
+assert.deepEqual(JSON.parse(parts.map(part=>part.data).join("")),largeSnapshot);
+assert(parts.every(part=>part.data.length<=128*1024));
 removedAfterRestart[0](tab.id);
 assert.equal(restartedState.nativeRequestTabs.has(requestId),false);
 assert.equal(storageData.nativeRequestTabsV1.length,0);
