@@ -220,60 +220,176 @@
     } catch (_) { return null; }
   }
 
-  // Infer only from characteristic syntax, never from isolated identifiers.
-  // This is a small bounded lexer, not a complete parser.
-  function codeLanguage(text) {
-    if(/^\s*[\[{]/.test(text)){
-      try { const parsed=JSON.parse(text); if(parsed && typeof parsed==="object")return "json"; } catch (_) {}
+  // A bounded language-aware lexer. It never parses code as HTML and always
+  // preserves the exact source text for selection and copy operations.
+  const CODE_LANGUAGE_ALIASES = Object.freeze({
+    js:"javascript",mjs:"javascript",cjs:"javascript",node:"javascript",nodejs:"javascript",
+    ts:"typescript",mts:"typescript",cts:"typescript",typescriptreact:"tsx",javascriptreact:"jsx",
+    py:"python",python3:"python",sh:"shell",bash:"shell",zsh:"shell",fish:"shell",
+    yml:"yaml",htm:"html",xhtml:"html",svg:"xml",scss:"css",less:"css",
+    c:"cpp",h:"cpp",cc:"cpp",cxx:"cpp",hpp:"cpp",cs:"csharp",
+    "c#":"csharp",golang:"go",rs:"rust",rb:"ruby",kt:"kotlin",
+    ps1:"powershell",psm1:"powershell",patch:"diff",
+    txt:"plain",text:"plain",plaintext:"plain",none:"plain",plain:"plain",
+  });
+  function normalizeCodeLanguage(hint) {
+    const raw=String(hint||"").trim().toLowerCase().replace(/^language-/,"").split(/[\s,{]/,1)[0];
+    if(!raw || raw==="code" || raw==="unknown")return "";
+    return CODE_LANGUAGE_ALIASES[raw] || (
+      ["javascript","typescript","tsx","jsx","python","shell","sql","json","yaml","toml",
+       "html","xml","css","diff","go","rust","java","csharp","cpp","php","ruby",
+       "kotlin","swift","powershell","plain"].includes(raw) ? raw : ""
+    );
+  }
+  function codeLanguage(text,hint) {
+    const hinted=normalizeCodeLanguage(hint);
+    if(hinted)return hinted;
+    const source=String(text||"").slice(0,30000);
+    if(!source.trim())return "plain";
+    if(/^\s*(?:diff --git\b|index [\da-f]{7,}\.\.[\da-f]{7,}|@@\s+-\d)/mi.test(source) &&
+       /^(?:\+(?!\+\+)|-(?!--))/m.test(source))return "diff";
+    if(/^\s*[{\[]/.test(source)){
+      try { const parsed=JSON.parse(source); if(parsed && typeof parsed==="object")return "json"; } catch (_) {}
     }
-    if(/^\s*#![^\n]*(?:python|python3)\b/m.test(text) ||
-       /^\s*(?:async\s+)?def\s+\w+\s*\([^)]*\)\s*:/m.test(text) ||
-       /^\s*from\s+[\w.]+\s+import\s+/m.test(text)) return "python";
-    if(/^\s*#![^\n]*(?:\/bash|\/sh|env\s+bash)\b/m.test(text)) return "shell";
-    if(/^\s*(?:SELECT\s+[\s\S]+?\s+FROM\s+|CREATE\s+TABLE\s+|INSERT\s+INTO\s+|UPDATE\s+\w+\s+SET\s+)/i.test(text)) return "sql";
-    if(/^\s*(?:export\s+)?(?:const|let|var)\s+[\w$]+\s*=/m.test(text) ||
-       /^\s*(?:async\s+)?function\s+[\w$]+\s*\(/m.test(text) ||
-       /^\s*import\s+.+\s+from\s+["']/m.test(text)) return "javascript";
+    if(/^\s*#![^\n]*\bpython(?:3)?\b/m.test(source) ||
+       /^\s*(?:async\s+)?def\s+\w+\s*\([^)]*\)\s*:\s*$/m.test(source) ||
+       /^\s*from\s+[\w.]+\s+import\s+/m.test(source))return "python";
+    if(/^\s*#![^\n]*(?:\/bash|\/sh|env\s+(?:bash|sh))\b/m.test(source) ||
+       /^\s*set\s+-[euo]+\b/m.test(source) || /\b(?:then\s+fi|do\s+done)\b/.test(source) ||
+       /^\s*(?:export\s+[A-Z_]\w*=|echo\s+["'$])/m.test(source))return "shell";
+    if(/^\s*(?:SELECT\s+[\s\S]+?\s+FROM\s+|CREATE\s+TABLE\s+|INSERT\s+INTO\s+|UPDATE\s+\w+\s+SET\s+)/i.test(source))return "sql";
+    if(/^\s*<\?php\b/i.test(source) || /\$\w+\s*=\s*[^=]/.test(source) && /\b(?:echo|function)\b/.test(source))return "php";
+    if(/^\s*package\s+main\s*$/m.test(source) && /^\s*func\s+(?:main|\w+)\s*\(/m.test(source))return "go";
+    if(/^\s*(?:use\s+std::|pub\s+)?fn\s+(?:main|\w+)\s*\(/m.test(source) ||
+       /\blet\s+mut\s+\w+/.test(source) || /\bimpl\s+\w+/.test(source))return "rust";
+    if(/^\s*#include\s*[<"]/m.test(source) || /\bstd::(?:cout|cin|string|vector)\b/.test(source))return "cpp";
+    if(/\busing\s+System\s*;/.test(source) || /\bConsole\.WriteLine\s*\(/.test(source) ||
+       /^\s*namespace\s+[\w.]+\s*[{;]/m.test(source))return "csharp";
+    if(/^\s*public\s+(?:abstract\s+|final\s+)?class\s+\w+/m.test(source) ||
+       /\bpublic\s+static\s+void\s+main\s*\(/.test(source) || /^\s*package\s+[\w.]+;/m.test(source))return "java";
+    if(/^\s*(?:export\s+)?(?:interface|type|enum|namespace)\s+\w+/m.test(source) ||
+       /^\s*(?:const|let|var)\s+\w+\s*:\s*(?:string|number|boolean|[A-Z]\w*(?:<[^>]+>)?|\w+\[\])\s*=/m.test(source) ||
+       /\b(?:implements|keyof|satisfies|readonly)\b/.test(source))return "typescript";
+    if(/^\s*(?:export\s+)?(?:const|let|var)\s+[\w$]+\s*=/m.test(source) ||
+       /^\s*(?:async\s+)?function\s+[\w$]+\s*\(/m.test(source) ||
+       /^\s*import\s+.+\s+from\s+["']/m.test(source) ||
+       /\bconsole\.(?:log|warn|error)\s*\(/.test(source) || /=>/.test(source))return "javascript";
+    if(/^\s*(?:fun\s+main|val\s+\w+\s*=|var\s+\w+\s*:)/m.test(source) ||
+       /^\s*import\s+kotlin\./m.test(source))return "kotlin";
+    if(/^\s*import\s+Foundation\b/m.test(source) || /^\s*func\s+\w+\s*\([^)]*\)\s*(?:->|{)/m.test(source))return "swift";
+    if(/^\s*def\s+\w+\s*(?:\([^)]*\))?\s*$/m.test(source) && /^\s*end\s*$/m.test(source) ||
+       /^\s*(?:puts|require)\s+["']/m.test(source))return "ruby";
+    if(/^\s*(?:Write-Host|Get-[A-Z]\w*|Set-[A-Z]\w*|param\s*\()/mi.test(source) ||
+       /^\s*\$env:[A-Za-z_]\w*\s*=/mi.test(source))return "powershell";
+    if(/<!doctype\s+html|<html\b|<svg\b|<\/?[A-Za-z][\w:-]*(?:\s|\/?>)/i.test(source))return "html";
+    if(/(?:^|\n)\s*[@.#]?[A-Za-z][\w.#\s>:+-]*\s*\{[^}]*:[^}]*;?[^}]*\}/s.test(source))return "css";
+    const yamlKeys=(source.match(/(?:^|\n)\s*(?:-\s*)?[A-Za-z_][\w.-]*\s*:\s*(?:\S|$)/g)||[]).length;
+    if(yamlKeys>=2 || /^\s*---\s*$/m.test(source))return "yaml";
+    if(/^\s*\[[\w.-]+\]\s*$/m.test(source) && /^\s*[\w.-]+\s*=/m.test(source))return "toml";
     return "plain";
   }
-  // Bounded highlighting for canonical plain-text code.
-  // Never interpret code as HTML or change its exact copyable text.
+
+  const CODE_NUMBER_SOURCE="\\b(?:0[xX][\\da-fA-F]+|0[bB][01]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)(?:n)?\\b";
+  const CODE_STRING_SOURCE="\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'|\\x60(?:\\\\.|[^\\x60\\\\\\n])*\\x60";
+  function codePattern(commentSource,keywordSource,stringSource=CODE_STRING_SOURCE) {
+    return {pattern:new RegExp("(" + commentSource + ")|(" + stringSource + ")|(" +
+      CODE_NUMBER_SOURCE + ")|\\b(" + keywordSource + ")\\b","g"),
+      types:["comment","string","number","keyword"]};
+  }
+  const CODE_HIGHLIGHTERS = {
+    json:{pattern:/("(?:\\.|[^"\\])*"(?=\s*:))|("(?:\\.|[^"\\])*")|(-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|(true|false|null)\b/gi,
+      types:["key","string","number","keyword"]},
+    python:codePattern("#[^\\n]*",
+      "def|class|import|from|as|return|yield|if|elif|else|for|while|in|is|not|and|or|with|try|except|finally|raise|pass|lambda|async|await|True|False|None|match|case|global|nonlocal|assert|del",
+      "\"\"\"[\\s\\S]*?\"\"\"|'''[\\s\\S]*?'''|\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'"),
+    javascript:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "const|let|var|function|return|if|else|for|while|class|import|export|from|async|await|try|catch|finally|throw|true|false|null|undefined|new|typeof|instanceof|of|in|do|switch|case|break|continue|default|delete|void|extends|super|this|constructor|static|public|private|protected|get|set"),
+    typescript:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "const|let|var|function|return|if|else|for|while|class|import|export|from|async|await|try|catch|finally|throw|true|false|null|undefined|new|typeof|instanceof|of|in|do|switch|case|break|continue|default|delete|void|extends|super|this|constructor|static|public|private|protected|get|set|interface|type|enum|implements|readonly|keyof|unknown|never|any|string|number|boolean|as|satisfies|declare|namespace|abstract"),
+    jsx:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "const|let|var|function|return|if|else|for|while|class|import|export|from|async|await|try|catch|finally|throw|true|false|null|undefined|new|typeof|of|in|switch|case|default|extends|this"),
+    tsx:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "const|let|var|function|return|if|else|for|while|class|import|export|from|async|await|try|catch|finally|throw|true|false|null|undefined|new|typeof|of|in|switch|case|default|extends|this|interface|type|enum|implements|readonly|keyof|unknown|never|any|string|number|boolean|as|satisfies|declare|namespace"),
+    shell:codePattern("#[^\\n]*",
+      "if|then|fi|for|do|done|case|esac|while|function|export|local|echo|return|exit|elif|else|readonly|shift|source|trap|set|unset|select|in"),
+    sql:codePattern("--[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "select|from|where|join|inner|outer|left|right|group|by|order|having|limit|offset|insert|into|values|update|set|delete|create|table|alter|drop|and|or|not|as|null|distinct|union|on|case|when|then|end|with|recursive|returning|primary|key|foreign|references|index|view|constraint|exists|between|like|is|in",
+      "'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\""),
+    go:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "package|import|func|return|if|else|for|range|switch|case|default|break|continue|go|defer|select|chan|var|const|type|struct|interface|map|make|new|nil|true|false|iota|fallthrough"),
+    rust:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "as|async|await|break|const|continue|crate|dyn|else|enum|extern|false|fn|for|if|impl|in|let|loop|match|mod|move|mut|pub|ref|return|self|Self|static|struct|super|trait|true|type|unsafe|use|where|while|Some|None|Ok|Err"),
+    java:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "abstract|assert|boolean|break|byte|case|catch|char|class|const|continue|default|do|double|else|enum|extends|final|finally|float|for|if|implements|import|instanceof|int|interface|long|native|new|null|package|private|protected|public|return|short|static|strictfp|super|switch|synchronized|this|throw|throws|transient|try|void|volatile|while|true|false"),
+    csharp:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "abstract|as|base|bool|break|byte|case|catch|char|checked|class|const|continue|decimal|default|delegate|do|double|else|enum|event|explicit|extern|false|finally|fixed|float|for|foreach|goto|if|implicit|in|int|interface|internal|is|lock|long|namespace|new|null|object|operator|out|override|params|private|protected|public|readonly|ref|return|sbyte|sealed|short|sizeof|stackalloc|static|string|struct|switch|this|throw|true|try|typeof|uint|ulong|unchecked|unsafe|ushort|using|virtual|void|volatile|while"),
+    cpp:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "alignas|alignof|asm|auto|bool|break|case|catch|char|class|const|constexpr|continue|decltype|default|delete|do|double|else|enum|explicit|extern|false|float|for|friend|goto|if|inline|int|long|mutable|namespace|new|noexcept|nullptr|operator|private|protected|public|register|return|short|signed|sizeof|static|struct|switch|template|this|throw|true|try|typedef|typename|union|unsigned|using|virtual|void|volatile|while|include|std"),
+    kotlin:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "as|break|class|continue|do|else|false|for|fun|if|in|interface|is|null|object|package|return|super|this|throw|true|try|typealias|typeof|val|var|when|while|by|catch|constructor|finally|import|init|where|suspend|inline|data|sealed|open|override|private|protected|public"),
+    swift:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "associatedtype|class|deinit|enum|extension|fileprivate|func|import|init|inout|internal|let|open|operator|private|protocol|public|static|struct|subscript|typealias|var|break|case|continue|default|defer|do|else|fallthrough|for|guard|if|in|repeat|return|switch|where|while|as|catch|false|is|nil|rethrows|super|self|Self|throw|throws|true|try"),
+    php:codePattern("\\/\\/[^\\n]*|#[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "abstract|and|array|as|break|callable|case|catch|class|clone|const|continue|declare|default|do|else|elseif|empty|endfor|endforeach|endif|endswitch|endwhile|enum|eval|exit|extends|final|finally|fn|for|foreach|function|global|if|implements|include|instanceof|insteadof|interface|isset|list|match|namespace|new|or|print|private|protected|public|readonly|require|return|static|switch|throw|trait|try|unset|use|var|while|xor|yield|true|false|null"),
+    ruby:codePattern("#[^\\n]*",
+      "alias|and|begin|break|case|class|def|defined|do|else|elsif|end|ensure|false|for|if|in|module|next|nil|not|or|redo|rescue|retry|return|self|super|then|true|undef|unless|until|when|while|yield|require"),
+    powershell:codePattern("#[^\\n]*",
+      "begin|break|catch|class|continue|data|define|do|dynamicparam|else|elseif|end|enum|exit|filter|finally|for|foreach|from|function|if|in|inlinescript|parallel|param|process|return|sequence|switch|throw|trap|try|until|using|var|while|workflow"),
+    yaml:{pattern:/(#[^\n]*)|("(?:\\.|[^"\\])*"|'(?:''|[^'])*')|(\b-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|\b(true|false|null|yes|no|on|off)\b|(^\s*(?:-\s*)?[A-Za-z_][\w.-]*(?=\s*:))/gim,
+      types:["comment","string","number","keyword","key"]},
+    toml:{pattern:/(#[^\n]*)|("(?:\\.|[^"\\])*"|'(?:[^'])*')|(\b-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|\b(true|false)\b|(^\s*\[[^\]\n]+\]|^\s*[A-Za-z_][\w.-]*(?=\s*=))/gim,
+      types:["comment","string","number","keyword","key"]},
+    html:{pattern:/(<!--[\s\S]*?-->)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(&(?:#\d+|#x[\da-f]+|[a-z][\w]+);)|(<\/?[A-Za-z][\w:-]*)|(\b\d+\b)|([A-Za-z_:][\w:.-]*(?=\s*=))/gi,
+      types:["comment","string","entity","tag","number","attribute"]},
+    xml:{pattern:/(<!--[\s\S]*?-->)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(&(?:#\d+|#x[\da-f]+|[a-z][\w]+);)|(<\/?[A-Za-z][\w:-]*)|(\b\d+\b)|([A-Za-z_:][\w:.-]*(?=\s*=))/gi,
+      types:["comment","string","entity","tag","number","attribute"]},
+    css:{pattern:/(\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(-?\b\d+(?:\.\d+)?(?:px|rem|em|vh|vw|vmin|vmax|%|s|ms)?\b)|(@[a-z-]+|[a-z-]+(?=\s*:))/gi,
+      types:["comment","string","number","property"]},
+    diff:{pattern:/(^@@[^\n]*@@?.*$)|(^\+(?!\+\+)[^\n]*)|(^-(?!--)[^\n]*)/gm,
+      types:["diff-hunk","added","removed"]},
+  };
+
+  function highlightCodeElement(element,text,hint) {
+    if(!element || typeof text!=="string" || text.length>30000)return false;
+    const language=codeLanguage(text,hint);
+    element.setAttribute("data-code-language",language);
+    const entry=CODE_HIGHLIGHTERS[language];
+    if(!entry)return false;
+    entry.pattern.lastIndex=0;
+    let offset=0,count=0,match;
+    const parts=[];
+    while((match=entry.pattern.exec(text))){
+      if(++count>2000)return false;
+      if(match.index>offset)parts.push(document.createTextNode(text.slice(offset,match.index)));
+      const groupIndex=entry.types.findIndex((_,index)=>Boolean(match[index+1]));
+      if(groupIndex<0){parts.push(document.createTextNode(match[0]));offset=entry.pattern.lastIndex;continue;}
+      const token=document.createElement("span");
+      token.className="native-code-"+entry.types[groupIndex];
+      token.appendChild(document.createTextNode(match[0]));
+      parts.push(token);
+      offset=entry.pattern.lastIndex;
+    }
+    if(!count)return false;
+    if(offset<text.length)parts.push(document.createTextNode(text.slice(offset)));
+    for(const part of parts)element.appendChild(part);
+    return true;
+  }
+
+  // Only highlight a canonical, plain-text code child. Rich nested code
+  // markup is retained as captured rather than flattened or reinterpreted.
   function highlightPlainCode(element,value) {
     const children=value.children || [];
     const simple=typeof value.text==="string" && children.length===0;
     const single=typeof value.text!=="string" && children.length===1 &&
       children[0].tag==="span" && typeof children[0].text==="string" &&
       !(children[0].children || []).length && !children[0].style;
-    if(!simple && !single) return false;
+    if(!simple && !single)return false;
     const text=simple?value.text:children[0].text;
-    if(text.length>30000) return false;
-    const language=codeLanguage(text);
-    element.setAttribute("data-code-language",language);
-    const patterns={
-      python:/(#[^\n]*)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|\b(\d+(?:\.\d+)?)\b|\b(def|class|import|from|as|return|yield|if|elif|else|for|while|in|is|not|and|or|with|try|except|finally|raise|pass|lambda|async|await|True|False|None)\b/g,
-      javascript:/(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|\b(\d+(?:\.\d+)?)\b|\b(const|let|var|function|return|if|else|for|while|class|import|export|from|async|await|try|catch|finally|throw|true|false|null|undefined|new|typeof|interface|type)\b/g,
-      sql:/(--[^\n]*|\/\*[\s\S]*?\*\/)|('(?:''|[^'])*'|"(?:\"\"|[^"])*")|\b(\d+(?:\.\d+)?)\b|\b(select|from|where|join|inner|outer|left|right|group|by|order|having|limit|offset|insert|into|values|update|set|delete|create|table|alter|drop|and|or|not|as|null|distinct|union|on|case|when|then|end)\b/gi,
-      shell:/(#[^\n]*)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|\b(\d+(?:\.\d+)?)\b|\b(if|then|fi|for|do|done|case|esac|while|function|export|local|echo|return|exit)\b/g,
-    };
-    // JSON requires consistent capture group numbering, without empty
-    // alternative matches; use a separate expression with inert group 1.
-    const pattern=language==="json" ? /((?!))|("(?:\\.|[^"\\\n])*")|\b(-?\d+(?:\.\d+)?)\b|\b(true|false|null)\b/g : patterns[language];
-    if(!pattern) return false;
-    let offset=0,count=0,match;
-    const parts=[];
-    while((match=pattern.exec(text))){
-      if(++count>2000) return false;
-      if(match.index>offset) parts.push(document.createTextNode(text.slice(offset,match.index)));
-      const token=document.createElement("span");
-      token.className="native-code-"+(match[1]?"comment":match[2]?"string":match[3]?"number":"keyword");
-      token.appendChild(document.createTextNode(match[0]));
-      parts.push(token);
-      offset=pattern.lastIndex;
-    }
-    if(!count) return false;
-    if(offset<text.length) parts.push(document.createTextNode(text.slice(offset)));
-    for(const part of parts) element.appendChild(part);
-    return true;
+    return highlightCodeElement(element,text,"");
+  }
+
+  function detectCodeLanguage(text,hint) {
+    return codeLanguage(text,hint);
   }
 
   function validSvgAttribute(key,value) {
@@ -1129,5 +1245,5 @@
       return true;
     } catch (_) { return false; }
   }
-  window.Chat2APINativeRendererV1 = Object.freeze({validateSnapshot,renderNativeSnapshot,safeMediaUrl,safeGeneratedFileUrl,safeExternalLinkUrl});
+  window.Chat2APINativeRendererV1 = Object.freeze({validateSnapshot,renderNativeSnapshot,safeMediaUrl,safeGeneratedFileUrl,safeExternalLinkUrl,highlightCodeElement,normalizeCodeLanguage,detectCodeLanguage});
 })();

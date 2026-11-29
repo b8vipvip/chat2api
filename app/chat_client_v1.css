@@ -419,14 +419,28 @@ body.sidebar-collapsed .sidebar{display:none}
 .native-rich-root math.native-mathml:not([display="block"]){display:inline-block;max-width:100%;vertical-align:middle}
 .native-rich-root math.native-mathml mtext:not([mathsize]){font-size:.94em}
 .native-math-scroll math.native-mathml{margin-inline:auto}
-.native-rich-root pre.native-code-pre .native-code-comment{color:#a3a3a3}
-.native-rich-root pre.native-code-pre .native-code-string{color:#a9dc76}
-.native-rich-root pre.native-code-pre .native-code-number{color:#f6bd78}
-.native-rich-root pre.native-code-pre .native-code-keyword{color:#c3a7ff}
-:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-comment{color:#626262}
-:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-string{color:#286a2d}
-:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-number{color:#955313}
-:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-keyword{color:#7041a6}
+.native-rich-root pre.native-code-pre .native-code-comment,.code-block code .native-code-comment{color:#a3a3a3}
+.native-rich-root pre.native-code-pre .native-code-string,.code-block code .native-code-string{color:#a9dc76}
+.native-rich-root pre.native-code-pre .native-code-number,.code-block code .native-code-number{color:#f6bd78}
+.native-rich-root pre.native-code-pre .native-code-keyword,.code-block code .native-code-keyword{color:#c3a7ff}
+.native-rich-root pre.native-code-pre .native-code-key,.code-block code .native-code-key{color:#8cc8ff}
+.native-rich-root pre.native-code-pre .native-code-tag,.code-block code .native-code-tag{color:#80c7e8}
+.native-rich-root pre.native-code-pre .native-code-attribute,.code-block code .native-code-attribute{color:#d7a6ff}
+.native-rich-root pre.native-code-pre .native-code-property,.code-block code .native-code-property{color:#8cc8ff}
+.native-rich-root pre.native-code-pre .native-code-entity,.code-block code .native-code-entity{color:#f6bd78}
+.native-rich-root pre.native-code-pre .native-code-added,.code-block code .native-code-added{color:#8fd19e}
+.native-rich-root pre.native-code-pre .native-code-removed,.code-block code .native-code-removed{color:#f08b8b}
+.native-rich-root pre.native-code-pre .native-code-diff-hunk,.code-block code .native-code-diff-hunk{color:#9c9cff}
+:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-comment,:root[data-theme="light"] .code-block code .native-code-comment{color:#626262}
+:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-string,:root[data-theme="light"] .code-block code .native-code-string{color:#286a2d}
+:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-number,:root[data-theme="light"] .code-block code .native-code-number{color:#955313}
+:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-keyword,:root[data-theme="light"] .code-block code .native-code-keyword{color:#7041a6}
+:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-key,:root[data-theme="light"] .code-block code .native-code-key{color:#175b9a}
+:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-tag,:root[data-theme="light"] .code-block code .native-code-tag{color:#17647f}
+:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-attribute,:root[data-theme="light"] .code-block code .native-code-attribute{color:#75428e}
+:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-property,:root[data-theme="light"] .code-block code .native-code-property{color:#175b9a}
+:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-added,:root[data-theme="light"] .code-block code .native-code-added{color:#176b37}
+:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-removed,:root[data-theme="light"] .code-block code .native-code-removed{color:#a12c2c}
 .native-canvas-preview{display:block;max-width:100%;height:auto}
 
 .native-reference-overlay{position:fixed;z-index:1000;width:min(320px,calc(100vw - 16px));padding:12px;display:grid;gap:6px;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--text);box-shadow:0 8px 30px rgba(0,0,0,.24);font-size:13px;line-height:1.45;overflow-wrap:anywhere;pointer-events:none}
