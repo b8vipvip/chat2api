@@ -686,9 +686,10 @@ const playbackSnapshot={version:1,revision:15,finality:"verified-final",assets:[
   files:[{status:"ready",filename:"sample.mp4",mime_type:"video/mp4",url:"https://chat.example/api/generated-files/abcdef/token_12345678"}]};
 const savedProgress=[];
 const forcedProgress=[];
+const checkpointTimes=[];
 assert(renderer.renderNativeSnapshot(playbackHost,playbackSnapshot,[],null,{
   playback:[{fileId:"abcdef",positionMs:42000,updatedAt:1}],
-  onPlayback:(id,position,force)=>{savedProgress.push([id,position]);forcedProgress.push(force);},
+  onPlayback:(id,position,force,at)=>{savedProgress.push([id,position]);forcedProgress.push(force);checkpointTimes.push(at);},
 }));
 const player=findTag(playbackHost,"video");
 player.isConnected=true;
@@ -699,6 +700,19 @@ assert.equal(player.currentTime,42);
 assert.equal(player.autoplay,undefined);
 player.events.seeked();
 assert.equal(savedProgress.length,0);
+player.currentTime=12;
+player.events.timeupdate();
+assert.deepEqual(savedProgress.at(-1),["abcdef",12000]);
+assert.equal(forcedProgress.at(-1),false);
+const periodicTime=checkpointTimes.at(-1);
+player.events.pause();
+assert.equal(forcedProgress.at(-1),true);
+assert.equal(checkpointTimes.at(-1),periodicTime,"pause must preserve the time of an already captured checkpoint");
+const afterPromotion=savedProgress.length;
+player.events.pause();
+assert.equal(savedProgress.length,afterPromotion);
+savedProgress.length=0;
+
 player.currentTime=15;
 player.events.seeked();
 assert.deepEqual(savedProgress,[["abcdef",15000]]);
