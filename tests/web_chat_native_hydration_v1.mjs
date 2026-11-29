@@ -99,6 +99,9 @@ assert.deepEqual(streams,["older-30"],
 
 // GET hydration and the SSE sidecar race independently. A delayed GET (or
 // 404) must never overwrite the revision or archive state received meanwhile.
+const byteSizeStart = source.indexOf("  function nativeSnapshotByteSize(");
+const byteSizeEnd = source.indexOf("\n  function selectNativeSnapshotEvictions(",byteSizeStart);
+assert.ok(byteSizeStart >= 0 && byteSizeEnd > byteSizeStart);
 const snapshotStart = source.indexOf("  function assistantMessageForRequest(");
 const snapshotEnd = source.indexOf("  function consumeNativeSseFrame(",snapshotStart);
 assert.ok(snapshotStart >= 0 && snapshotEnd > snapshotStart);
@@ -108,7 +111,7 @@ const raceState = {conversations:[targetConversation],nativeSnapshots:new Map(),
 let finishFetch;
 let raceRenders = 0;
 const {applyNativeSnapshot,refreshNativeSnapshot,nativeSnapshotForMessage,pruneInactiveNativeSnapshots} = vm.runInNewContext(
-  source.slice(snapshotStart,snapshotEnd) + "\n({applyNativeSnapshot,refreshNativeSnapshot,nativeSnapshotForMessage,pruneInactiveNativeSnapshots})",
+  source.slice(byteSizeStart,byteSizeEnd) + "\n" + source.slice(snapshotStart,snapshotEnd) + "\n({applyNativeSnapshot,refreshNativeSnapshot,nativeSnapshotForMessage,pruneInactiveNativeSnapshots})",
   {
     state:raceState,
     window:{Chat2APINativeRendererV1:{validateSnapshot:s=>Boolean(s && Number.isInteger(s.revision))}},
