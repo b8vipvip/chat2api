@@ -224,3 +224,41 @@ def test_video_stream_initial_fps_scales_with_total_pixel_load():
         canvases=[{"index":i,"width":1280,"height":720} for i in range(4)])
     assert 10<=four["fps"]<30
     assert four["fps"]==17
+
+
+def test_video_rate_limit_isolated_per_canvas_channel():
+    now=[0.0]
+    store=NativeVideoStreamStore(clock=lambda:now[0])
+    socket=object()
+    opened=store.create(request_id="req_native_video_fair",owner_key_id="owner",
+        client_id="worker",websocket=socket,revision=1,
+        canvases=[{"index":0,"width":320,"height":240},{"index":1,"width":320,"height":240}])
+    for batch in range(5):
+        frames=[frame(batch*8+offset,batch*8+offset+1,
+            keyframe=(batch*8+offset)%30==0) for offset in range(8)]
+        result=store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",
+            message=event(opened,batch=f"{batch+1:032x}",index=0,frames=frames))
+        if batch<4:
+            assert result["accepted"],result
+        else:
+            assert result["reason"]=="video-rate-limit"
+    sequence=0
+    for batch,size in enumerate([8,8,8,8,4]):
+        frames=[frame(sequence+offset,sequence+offset+1,
+            keyframe=(sequence+offset)%30==0) for offset in range(size)]
+        result=store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",
+            message=event(opened,batch=f"{batch+20:032x}",index=1,frames=frames))
+        assert result["accepted"],result
+        sequence+=size
+    polled=store.poll(stream_id=opened["stream_id"],owner_key_id="owner",
+        request_id=opened["request_id"],canvas_index=1,after=-1,limit=8)
+    assert len(polled["frames"])==8
+    assert polled["frames"][0]["keyframe"] is True
+
+
+def test_video_fps_floor_is_ten_for_extreme_aggregate_pixel_load():
+    store=NativeVideoStreamStore()
+    opened=store.create(request_id="req_native_video_minfps",owner_key_id="owner",
+        client_id="worker",websocket=object(),revision=1,
+        canvases=[{"index":i,"width":1920,"height":1080} for i in range(4)])
+    assert opened["fps"]==10
