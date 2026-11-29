@@ -815,6 +815,46 @@ def test_dot_live_frame_refresh_rechecks_account_policy(tmp_path):
         store.frame_refresh_claim(owner, task["id"], paused["updated"])
 
 
+def test_dot_memory_conflict_updates_are_audited_and_semantically_retrievable(tmp_path):
+    import uuid
+    from app.dot_v1 import DotGoal, DotStore
+
+    store=DotStore(tmp_path)
+    owner="memory-conflict-owner"
+    store.memory_settings(owner,True)
+    store.create(owner,DotGoal(goal="以后请用中文回答我",model="default",idempotency_key=uuid.uuid4()))
+    store.create(owner,DotGoal(goal="以后请用英文回答我",model="default",idempotency_key=uuid.uuid4()))
+
+    items=store.memory_items(owner)
+    assert len(items)==1
+    assert items[0]["content"]=="回答语言偏好：英文"
+    history=store.memory_history(owner)
+    assert len(history)==1
+    assert history[0]["old_content"]=="回答语言偏好：中文"
+    assert "英文" in store.retrieve_memory(owner,"我应该用什么语言回复你")
+    assert "中文" not in store.retrieve_memory(owner,"我应该用什么语言回复你")
+
+
+def test_dot_background_terminal_notifications_are_durable_and_user_scoped(tmp_path):
+    import uuid
+    from app.dot_v1 import DotGoal, DotStore
+
+    store=DotStore(tmp_path)
+    task=store.create("owner-a",DotGoal(
+        goal="Prepare weekly summary",model="default",idempotency_key=uuid.uuid4()))
+    claimed=store.claim("owner-a",task["id"])
+    store.finish("owner-a",task["id"],claimed["request_id"],"completed","Weekly summary ready")
+
+    notifications=store.notifications("owner-a")
+    assert len(notifications)==1
+    assert notifications[0]["status"]=="completed"
+    assert notifications[0]["message"]=="Weekly summary ready"
+    assert store.notifications("owner-b")==[]
+    store.mark_notification_read("owner-a",notifications[0]["id"])
+    assert store.notifications("owner-a")[0]["read_at"]>0
+    assert store.mark_all_notifications_read("owner-a")==0
+
+
 def test_dot_slack_provider_modes_and_tools_are_read_only():
     import uuid
     from app.dot_agent_v1 import TOOLS

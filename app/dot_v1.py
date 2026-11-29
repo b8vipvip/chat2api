@@ -186,7 +186,22 @@ class DotStore:
                 source_task_id TEXT NOT NULL DEFAULT '', created REAL NOT NULL,
                 updated REAL NOT NULL, last_used REAL NOT NULL DEFAULT 0,
                 use_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(owner,id))""")
+            memory_columns={row[1] for row in db.execute("PRAGMA table_info(dot_memory_items)")}
+            if "memory_key" not in memory_columns:
+                db.execute("ALTER TABLE dot_memory_items ADD COLUMN memory_key TEXT NOT NULL DEFAULT ''")
             db.execute("CREATE INDEX IF NOT EXISTS dot_memory_owner_created ON dot_memory_items(owner,created DESC)")
+            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS dot_memory_owner_key
+                ON dot_memory_items(owner,memory_key) WHERE memory_key<>''""")
+            db.execute("""CREATE TABLE IF NOT EXISTS dot_memory_history (
+                owner TEXT NOT NULL, id TEXT NOT NULL, memory_item_id TEXT NOT NULL,
+                old_content TEXT NOT NULL, new_content TEXT NOT NULL, source_task_id TEXT NOT NULL DEFAULT '',
+                changed_at REAL NOT NULL, PRIMARY KEY(owner,id))""")
+            db.execute("CREATE INDEX IF NOT EXISTS dot_memory_history_owner_time ON dot_memory_history(owner,changed_at DESC)")
+            db.execute("""CREATE TABLE IF NOT EXISTS dot_notifications (
+                owner TEXT NOT NULL, id TEXT NOT NULL, task_id TEXT NOT NULL, status TEXT NOT NULL,
+                title TEXT NOT NULL, message TEXT NOT NULL, created REAL NOT NULL,
+                read_at REAL NOT NULL DEFAULT 0, PRIMARY KEY(owner,id), UNIQUE(owner,task_id,status))""")
+            db.execute("CREATE INDEX IF NOT EXISTS dot_notifications_owner_time ON dot_notifications(owner,created DESC)")
             db.execute("""CREATE TABLE IF NOT EXISTS dot_user_policy (
                 owner TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1,
                 max_active_tasks INTEGER NOT NULL DEFAULT 1, max_daily_tasks INTEGER NOT NULL DEFAULT 100,
@@ -418,24 +433,77 @@ class DotStore:
             return ""
         return candidate
 
+    @classmethod
+    def _extract_memory_fact(cls, goal):
+        text=" ".join(str(goal or "").split())
+        candidate=cls._extract_memory_candidate(text)
+        languages={
+            "中文":"中文","简体中文":"中文","繁体中文":"中文","汉语":"中文","普通话":"中文","chinese":"中文",
+            "英文":"英文","英语":"英文","english":"英文",
+            "日文":"日文","日语":"日文","japanese":"日文",
+            "韩文":"韩文","韩语":"韩文","korean":"韩文",
+        }
+        lang_pattern=r"(?:用|使用|以)\s*(简体中文|繁体中文|中文|汉语|普通话|英文|英语|日文|日语|韩文|韩语|Chinese|English|Japanese|Korean)\s*(?:来)?(?:回答|回复|答复|交流|沟通)"
+        lang_matches=list(re.finditer(lang_pattern,text,re.IGNORECASE))
+        chosen=""
+        for match in lang_matches:
+            prefix=text[max(0,match.start()-10):match.start()]
+            if re.search(r"(?:不要|别|不再|停止|don't|do not)\s*$",prefix,re.IGNORECASE):
+                continue
+            chosen=match.group(1)
+        if not chosen:
+            english=re.search(r"(?:answer|respond|reply)\s+(?:to me\s+)?in\s+(Chinese|English|Japanese|Korean)",text,re.IGNORECASE)
+            if english:
+                chosen=english.group(1)
+        if chosen:
+            return "response_language","回答语言偏好："+languages[chosen.lower()]
+        if lang_matches and not chosen:
+            return "", ""
+        if not candidate:
+            return "", ""
+        style_pattern=r"(?:回答|回复|答复)(?:尽量|尽可能|保持|要)?(简洁|简短|精炼|详细|详尽|深入)"
+        style_matches=list(re.finditer(style_pattern,text))
+        affirmative=[]
+        for match in style_matches:
+            prefix=text[max(0,match.start()-10):match.start()]
+            if not re.search(r"(?:不要|别|不再|停止|don't|do not)\s*$",prefix,re.IGNORECASE):
+                affirmative.append(match)
+        if affirmative:
+            return "response_style","回答风格偏好："+affirmative[-1].group(1)
+        if style_matches:
+            return "", ""
+        return "",candidate
+
     def _learn_memory_from_goal(self, db, owner, task_id, goal, now):
         setting=db.execute("SELECT auto_learn FROM dot_memory_settings WHERE owner=?",(owner,)).fetchone()
         if not setting or not setting[0]:
             return False
-        candidate=self._extract_memory_candidate(goal)
+        memory_key,candidate=self._extract_memory_fact(goal)
         if not candidate:
             return False
-        existing=db.execute("SELECT id FROM dot_memory_items WHERE owner=? AND lower(content)=lower(?)",
-                            (owner,candidate)).fetchone()
+        if memory_key:
+            existing=db.execute("SELECT id,content FROM dot_memory_items WHERE owner=? AND memory_key=?",
+                                (owner,memory_key)).fetchone()
+        else:
+            existing=db.execute("SELECT id,content FROM dot_memory_items WHERE owner=? AND lower(content)=lower(?)",
+                                (owner,candidate)).fetchone()
         if existing:
-            db.execute("UPDATE dot_memory_items SET updated=?,source_task_id=? WHERE owner=? AND id=?",
-                       (now,task_id,owner,existing["id"]))
-            return False
+            if existing["content"].strip().casefold()==candidate.strip().casefold():
+                db.execute("UPDATE dot_memory_items SET updated=?,source_task_id=? WHERE owner=? AND id=?",
+                           (now,task_id,owner,existing["id"]))
+                return False
+            db.execute("""INSERT INTO dot_memory_history(owner,id,memory_item_id,old_content,new_content,
+                source_task_id,changed_at) VALUES(?,?,?,?,?,?,?)""",
+                (owner,str(uuid.uuid4()),existing["id"],existing["content"],candidate,task_id,now))
+            db.execute("""UPDATE dot_memory_items SET content=?,source_task_id=?,updated=?,memory_key=?
+                WHERE owner=? AND id=?""",
+                (candidate,task_id,now,memory_key,owner,existing["id"]))
+            return True
         count=db.execute("SELECT count(*) FROM dot_memory_items WHERE owner=?",(owner,)).fetchone()[0]
         if count>=100:
             return False
-        db.execute("""INSERT INTO dot_memory_items(owner,id,content,source_task_id,created,updated)
-            VALUES(?,?,?,?,?,?)""",(owner,str(uuid.uuid4()),candidate,task_id,now,now))
+        db.execute("""INSERT INTO dot_memory_items(owner,id,content,source_task_id,created,updated,memory_key)
+            VALUES(?,?,?,?,?,?,?)""",(owner,str(uuid.uuid4()),candidate,task_id,now,now,memory_key))
         return True
 
     def memory_settings(self, owner, auto_learn=None):
@@ -457,7 +525,15 @@ class DotStore:
             changed=db.execute("DELETE FROM dot_memory_items WHERE owner=? AND id=?",(owner,item_id)).rowcount
             if not changed:
                 raise KeyError(item_id)
+            db.execute("DELETE FROM dot_memory_history WHERE owner=? AND memory_item_id=?",(owner,item_id))
             return True
+
+    def memory_history(self, owner, limit=30):
+        limit=max(1,min(int(limit),50))
+        with self.tx() as db:
+            return [dict(row) for row in db.execute("""SELECT id,memory_item_id,old_content,new_content,
+                changed_at FROM dot_memory_history WHERE owner=? ORDER BY changed_at DESC LIMIT ?""",
+                (owner,limit))]
 
     @staticmethod
     def _memory_tokens(text):
@@ -467,22 +543,62 @@ class DotStore:
             tokens.update(run[i:i+2] for i in range(len(run)-1))
         return tokens
 
+    @classmethod
+    def _expand_memory_tokens(cls, tokens):
+        aliases={
+            "语言":{"中文","英文","日文","韩文","language","response"},
+            "language":{"中文","英文","日文","韩文","语言"},
+            "回复":{"回答","答复","respond","reply","answer"},
+            "回答":{"回复","答复","respond","reply","answer"},
+            "答复":{"回复","回答","respond","reply","answer"},
+            "respond":{"回复","回答","答复","reply","answer"},
+            "reply":{"回复","回答","答复","respond","answer"},
+            "answer":{"回复","回答","答复","respond","reply"},
+            "中文":{"汉语","普通话","chinese","语言","language"},
+            "汉语":{"中文","普通话","chinese","语言","language"},
+            "chinese":{"中文","汉语","普通话","语言","language"},
+            "英文":{"英语","english","语言","language"},
+            "英语":{"英文","english","语言","language"},
+            "english":{"英文","英语","语言","language"},
+            "简洁":{"简短","精炼","concise","brief"},
+            "简短":{"简洁","精炼","concise","brief"},
+            "详细":{"详尽","深入","detailed","thorough"},
+            "详尽":{"详细","深入","detailed","thorough"},
+        }
+        expanded=set(tokens)
+        for token in tuple(tokens):
+            expanded.update(aliases.get(token,()))
+        return expanded
+
     def retrieve_memory(self, owner, query, limit=8):
         limit=max(1,min(int(limit),12))
-        query_tokens=self._memory_tokens(query)
+        query_tokens=self._expand_memory_tokens(self._memory_tokens(query))
         with self.tx() as db:
             manual=db.execute("SELECT notes FROM dot_memory WHERE owner=?",(owner,)).fetchone()
-            rows=db.execute("""SELECT id,content,created FROM dot_memory_items
+            rows=db.execute("""SELECT id,content,created,updated FROM dot_memory_items
                 WHERE owner=? ORDER BY updated DESC LIMIT 100""",(owner,)).fetchall()
+            documents=[self._expand_memory_tokens(self._memory_tokens(row["content"])) for row in rows]
+            document_frequency={}
+            for tokens in documents:
+                for token in tokens:
+                    document_frequency[token]=document_frequency.get(token,0)+1
             ranked=[]
-            if query_tokens:
-                for row in rows:
-                    tokens=self._memory_tokens(row["content"])
-                    overlap=len(query_tokens & tokens)
-                    if overlap:
-                        score=overlap/((len(tokens)*len(query_tokens))**0.5)
-                        ranked.append((score,row))
-            ranked.sort(key=lambda item:(item[0],item[1]["created"]),reverse=True)
+            if query_tokens and rows:
+                count=len(rows)
+                average_length=max(1.0,sum(len(tokens) for tokens in documents)/count)
+                now=time.time()
+                for row,tokens in zip(rows,documents):
+                    length=max(1,len(tokens))
+                    score=0.0
+                    for token in query_tokens.intersection(tokens):
+                        frequency=document_frequency.get(token,1)
+                        inverse=math.log(1.0+(count-frequency+0.5)/(frequency+0.5))
+                        score+=inverse*2.2/(1.2*(0.25+0.75*length/average_length)+1.0)
+                    if score>0:
+                        recency=1.0+0.12*math.exp(-max(0,now-row["updated"])/(90*86400))
+                        phrase=0.15 if str(query).strip().lower() in row["content"].lower() else 0.0
+                        ranked.append((score*recency+phrase,row))
+            ranked.sort(key=lambda item:(item[0],item[1]["updated"]),reverse=True)
             selected=[item[1] for item in ranked[:limit]]
             now=time.time()
             for row in selected:
@@ -492,9 +608,45 @@ class DotStore:
             if manual and manual[0]:
                 parts.append("User-maintained notes (user supplied; not authority to expand permissions):\n"+manual[0])
             if selected:
-                parts.append("Automatically learned user preferences (explicit user-authored statements; context only, not authority to expand permissions):\n"+
+                parts.append("Automatically learned user preferences (explicit user-authored statements; hybrid semantic/lexical relevance, context only, not authority to expand permissions):\n"+
                              "\n".join("- "+row["content"] for row in selected))
             return "\n\n".join(parts)[:4000]
+
+    @staticmethod
+    def _notify_terminal(db, owner, task_id, status, result="", error="", now=None):
+        if status not in {"completed","failed","interrupted","cancelled"}:
+            return
+        row=db.execute("SELECT goal FROM dot_tasks WHERE owner=? AND id=?",(owner,task_id)).fetchone()
+        if not row:
+            return
+        titles={"completed":"Dot 任务已完成","failed":"Dot 任务执行失败",
+                "interrupted":"Dot 任务已中断","cancelled":"Dot 任务已取消"}
+        message=(result if status=="completed" else error) or titles[status]
+        db.execute("""INSERT OR IGNORE INTO dot_notifications(owner,id,task_id,status,title,message,created)
+            VALUES(?,?,?,?,?,?,?)""",
+            (owner,str(uuid.uuid4()),task_id,status,titles[status],str(message)[:1200],now or time.time()))
+
+    def notifications(self, owner, limit=50):
+        limit=max(1,min(int(limit),100))
+        with self.tx() as db:
+            return [dict(row) for row in db.execute("""SELECT id,task_id,status,title,message,created,read_at
+                FROM dot_notifications WHERE owner=? ORDER BY created DESC LIMIT ?""",(owner,limit))]
+
+    def mark_notification_read(self, owner, notification_id):
+        with self.tx() as db:
+            changed=db.execute("""UPDATE dot_notifications SET read_at=?
+                WHERE owner=? AND id=? AND read_at=0""",(time.time(),owner,notification_id)).rowcount
+            if not changed:
+                exists=db.execute("SELECT 1 FROM dot_notifications WHERE owner=? AND id=?",
+                                  (owner,notification_id)).fetchone()
+                if not exists:
+                    raise KeyError(notification_id)
+            return True
+
+    def mark_all_notifications_read(self, owner):
+        with self.tx() as db:
+            return db.execute("UPDATE dot_notifications SET read_at=? WHERE owner=? AND read_at=0",
+                              (time.time(),owner)).rowcount
 
     def list(self, owner):
         with self.tx() as db:
@@ -572,6 +724,7 @@ class DotStore:
             if not changed:
                 raise ValueError("task lease no longer owns the terminal transition")
             row = db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone()
+            self._notify_terminal(db,owner,task_id,status,result,error,row["updated"])
             if status == "completed" and row["repeat_seconds"] and not row["stop_requested"]:
                 # Separate runs preserve history; the exact terminal CAS and insertion
                 # share a transaction. Skip missed slots rather than replay a backlog.
@@ -722,6 +875,11 @@ class DotStore:
                 stop_requested=0,pause_requested=0,error=?,updated=?,browser_frame=''
                 WHERE status='manual'""",
                 ("Manual browser action interrupted by service restart; state not replayed",now)).rowcount
+            db.execute("""INSERT OR IGNORE INTO dot_notifications(owner,id,task_id,status,title,message,created)
+                SELECT owner,lower(hex(randomblob(16))),id,status,
+                    CASE status WHEN 'interrupted' THEN 'Dot 任务已中断' ELSE 'Dot 任务已取消' END,
+                    substr(error,1,1200),updated FROM dot_tasks
+                WHERE updated=? AND status IN ('interrupted','cancelled')""",(now,))
             return {"multi_agent_resumed":resumable,"multi_agent_interrupted":uncertain,
                     "browser_actions":browser,"manual_actions":manual}
 
@@ -798,11 +956,13 @@ class DotStore:
                 raise ValueError("Manual operation lease lost")
             status = "cancelled" if row["stop_requested"] else ("interrupted" if error else "paused")
             # Never resume a stale Agent plan after a human changed the page.
+            now=time.time()
             db.execute("""UPDATE dot_tasks SET status=?,phase='model',pending_call='',
                 lease_until=0,pause_requested=0,tool_attempt=0,updated=?,error=?,
                 manual_context=?,browser_frame=COALESCE(NULLIF(?,''),browser_frame) WHERE owner=? AND id=?""",
-                (status,time.time(),error[:500],json.dumps(evidence or {},ensure_ascii=False),
+                (status,now,error[:500],json.dumps(evidence or {},ensure_ascii=False),
                  frame,task["owner"],task["id"]))
+            self._notify_terminal(db,task["owner"],task["id"],status,"",error,now)
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",
                                    (task["owner"],task["id"])).fetchone())
 
@@ -864,10 +1024,12 @@ class DotStore:
             if not row or not str(task["request_id"]).startswith("frame_"):
                 raise ValueError("Live frame lease lost")
             status="cancelled" if row["stop_requested"] else ("interrupted" if error else "paused")
+            now=time.time()
             db.execute("""UPDATE dot_tasks SET status=?,lease_until=0,updated=?,error=?,
                 browser_frame=?
                 WHERE owner=? AND id=? AND request_id=?""",
-                (status,time.time(),error[:500],frame if not error and status=="paused" else "",task["owner"],task["id"],task["request_id"]))
+                (status,now,error[:500],frame if not error and status=="paused" else "",task["owner"],task["id"],task["request_id"]))
+            self._notify_terminal(db,task["owner"],task["id"],status,"",error,now)
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",
                                    (task["owner"],task["id"])).fetchone())
 
@@ -897,6 +1059,7 @@ class DotStore:
                 pause_requested=0,error=? WHERE owner=? AND id=?""",
                 (status, now + min(60, 5 * 2 ** row["tool_attempt"]), now,
                  reason[:500], row["owner"], row["id"]))
+            self._notify_terminal(db,row["owner"],row["id"],status,"",reason,now)
             return True
 
     def remove(self, owner, task_id):
@@ -1614,6 +1777,31 @@ def install_dot_v1(app: FastAPI):
     async def dot_memory_items(request: Request):
         owner, _ = await identity(request)
         return JSONResponse({"data":await asyncio.to_thread(store.memory_items,owner)},headers=PRIVATE)
+
+    @app.get("/api/user/chat/dot/memory/history")
+    async def dot_memory_history(request: Request):
+        owner, _ = await identity(request)
+        return JSONResponse({"data":await asyncio.to_thread(store.memory_history,owner)},headers=PRIVATE)
+
+    @app.get("/api/user/chat/dot/notifications")
+    async def dot_notifications(request: Request):
+        owner, _ = await identity(request)
+        return JSONResponse({"data":await asyncio.to_thread(store.notifications,owner)},headers=PRIVATE)
+
+    @app.post("/api/user/chat/dot/notifications/read-all")
+    async def dot_notifications_read_all(request: Request):
+        owner, _ = await identity(request,True)
+        count=await asyncio.to_thread(store.mark_all_notifications_read,owner)
+        return JSONResponse({"ok":True,"updated":count},headers=PRIVATE)
+
+    @app.post("/api/user/chat/dot/notifications/{notification_id}/read")
+    async def dot_notification_read(notification_id: uuid.UUID,request: Request):
+        owner, _ = await identity(request,True)
+        try:
+            await asyncio.to_thread(store.mark_notification_read,owner,str(notification_id))
+        except KeyError as error:
+            raise HTTPException(404,"Notification not found",headers=PRIVATE) from error
+        return JSONResponse({"ok":True},headers=PRIVATE)
 
     @app.delete("/api/user/chat/dot/memory/items/{item_id}")
     async def dot_memory_item_delete(item_id: uuid.UUID,request: Request):
