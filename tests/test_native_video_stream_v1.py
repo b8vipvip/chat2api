@@ -353,3 +353,39 @@ def test_video_fps_floor_is_five_for_extreme_aggregate_pixel_load():
         client_id="worker",websocket=object(),revision=1,
         canvases=[{"index":i,"width":3072,"height":960} for i in range(4)])
     assert opened["fps"]==5
+
+
+def test_invalid_replacement_preserves_active_stream_and_buffer():
+    store = NativeVideoStreamStore()
+    socket = object()
+    opened = store.create(request_id="req_native_video123", owner_key_id="owner",
+        client_id="worker", websocket=socket, revision=1,
+        canvases=[{"index": 0, "width": 320, "height": 240}])
+    assert store.ingest(client_id="worker", websocket=socket, owner_key_id="owner",
+        message=event(opened))["accepted"]
+    before = store.total_bytes
+    with pytest.raises(ValueError):
+        store.create(request_id=opened["request_id"], owner_key_id="owner",
+            client_id="worker", websocket=socket, revision=2,
+            canvases=[{"index": 0, "width": 99999, "height": 240}])
+    assert store.total_bytes == before
+    assert store.take_retired_streams() == []
+    assert len(store.poll(stream_id=opened["stream_id"], owner_key_id="owner",
+        request_id=opened["request_id"], canvas_index=0, after=-1)["frames"]) == 1
+
+
+def test_gap_inside_batch_retains_only_recovery_keyframe_suffix():
+    store = NativeVideoStreamStore()
+    socket = object()
+    opened = store.create(request_id="req_native_video123", owner_key_id="owner",
+        client_id="worker", websocket=socket, revision=1,
+        canvases=[{"index": 0, "width": 320, "height": 240}])
+    frames = [frame(0, 1), frame(1, 2, False), frame(4, 5), frame(5, 6, False)]
+    assert store.ingest(client_id="worker", websocket=socket, owner_key_id="owner",
+        message=event(opened, frames=frames))["accepted"]
+    result = store.poll(stream_id=opened["stream_id"], owner_key_id="owner",
+        request_id=opened["request_id"], canvas_index=0, after=-1)
+    assert result["reset_required"]
+    assert [item["sequence"] for item in result["frames"]] == [4, 5]
+    assert result["frames"][0]["keyframe"]
+    assert store.total_bytes == sum(len(item["data"]) for item in frames[2:])

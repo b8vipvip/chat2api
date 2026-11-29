@@ -150,11 +150,6 @@ class NativeVideoStreamStore:
         websocket: Any, revision: int, canvases: list[dict[str, int]],
     ) -> dict[str, Any]:
         self.cleanup()
-        for old in list(self.sessions.values()):
-            if old.request_id == request_id and old.owner_key_id == owner_key_id:
-                self._release(old, notify_worker=True)
-        if len(self.sessions) >= _MAX_SESSIONS:
-            raise ValueError("video stream capacity reached")
         if (not request_id or not owner_key_id or not client_id or websocket is None
                 or type(revision) is not int or revision < 1
                 or not isinstance(canvases, list) or not 1 <= len(canvases) <= _MAX_CHANNELS):
@@ -174,8 +169,16 @@ class NativeVideoStreamStore:
             if total_pixels > _MAX_TOTAL_PIXELS:
                 raise ValueError("video pixel budget exceeded")
             channels[index] = _Channel(width, height)
+        # Validate the complete replacement before retiring a working stream.
+        # Invalid admission must not disrupt an existing preview or its lease.
+        replaced = [old for old in self.sessions.values()
+                    if old.request_id == request_id and old.owner_key_id == owner_key_id]
+        if len(self.sessions) - len(replaced) >= _MAX_SESSIONS:
+            raise ValueError("video stream capacity reached")
         now = self._clock()
         stream_id = secrets.token_hex(16)
+        for old in replaced:
+            self._release(old, notify_worker=True)
         session = _Session(
             stream_id, request_id, owner_key_id, client_id, websocket, revision,
             channels, now, now, now,
@@ -331,6 +334,10 @@ class NativeVideoStreamStore:
             if keyframe and needs_keyframe:
                 reset_at_keyframe = True
                 needs_keyframe = False
+                # A gap can occur inside a single batch. Retain only the
+                # contiguous suffix beginning at its recovery keyframe.
+                parsed.clear()
+                batch_storage_bytes = len(data)
             parsed.append(_Frame(sequence, timestamp, keyframe, data, len(data)))
             previous_sequence, previous_timestamp = sequence, timestamp
         if reset_at_keyframe:
