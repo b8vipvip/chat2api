@@ -265,7 +265,7 @@
       && /^[a-f0-9]{32}$/.test(actionId)
       && Number.isInteger(revision) && revision >= 1
       && (/^nc_[1-9][0-9]{0,6}_[1-9][0-9]{0,3}$/.test(interactionId) ||
-          (interactionId==="native_refresh" && ["refresh_canvas","refresh_media"].includes(message.action) && message.value===null))
+          (interactionId==="native_refresh" && ["refresh_canvas","refresh_media","refresh_controls"].includes(message.action) && message.value===null))
     ) {
       try {
         const tab = await chrome.tabs.get(target.tabId);

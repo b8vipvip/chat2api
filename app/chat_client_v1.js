@@ -5195,9 +5195,9 @@
         if (node.tag === "img") image = true;
         if (Array.isArray(node.children)) for (const child of node.children) stack.push(child);
       }
-      return {interactive:interactive || canvas,canvas,image};
+      return {interactive:interactive || canvas,controls:interactive,canvas,image};
     };
-    const candidates = [], media = [], seen = new Set();
+    const candidates = [], media = [], controls = [], seen = new Set();
     for (const message of [...(conversation.messages || [])].reverse()) {
       if (message.role !== "assistant" || message.pending || !message.requestId || seen.has(message.requestId)) continue;
       seen.add(message.requestId);
@@ -5205,13 +5205,16 @@
       if (!flags?.interactive) continue;
       candidates.push(message.requestId);
       if (flags.canvas || flags.image) media.push(message.requestId);
+      else if(flags.controls) controls.push(message.requestId);
     }
     if (!candidates.length) return;
     const rotation = state.nativeRefreshCursor;
     const sameScope = rotation?.owner === owner && rotation?.scope === scope && rotation?.conversationId === conversation.id;
     const offset = sameScope ? (candidates.indexOf(rotation.lastControl)+1)%candidates.length : 0;
     const selected = candidates.slice(offset).concat(candidates.slice(0,offset)).slice(0,3);
-    const next = {owner,scope,conversationId:conversation.id,lastControl:rotation?.lastControl,lastMedia:sameScope?rotation.lastMedia:null};
+    const next = {owner,scope,conversationId:conversation.id,lastControl:rotation?.lastControl,
+      lastMedia:sameScope?rotation.lastMedia:null,lastReadback:sameScope?rotation.lastReadback:null,
+      preferControls:sameScope?Boolean(rotation.preferControls):false};
     state.nativeRefreshCursor = next;
     state.nativeInteractionRefreshInFlight = true;
     try {
@@ -5223,18 +5226,22 @@
       }
       // Separate media cursor: a three-card batch must not starve its second
       // and third canvases when there are six (or another multiple of three).
-      if (!media.length || !stillActive()) return;
-      const mediaId = media[(media.indexOf(next.lastMedia)+1)%media.length];
-      next.lastMedia = mediaId;
+      if ((!media.length && !controls.length) || !stillActive()) return;
+      const readControls=controls.length>0 && (!media.length || next.preferControls);
+      const pool=readControls?controls:media;
+      const cursor=readControls?"lastReadback":"lastMedia";
+      const mediaId=pool[(pool.indexOf(next[cursor])+1)%pool.length];
+      next[cursor]=mediaId;
+      next.preferControls=!readControls;
       if (!selected.includes(mediaId)) {
         await refreshNativeSnapshot(mediaId);
         if (!stillActive()) return;
       }
       const snapshot = state.nativeSnapshots.get(mediaId), flags = inspect(snapshot);
-      if (!flags?.interactive || !(flags.canvas || flags.image) || !stillActive()) return;
+      if (!flags?.interactive || !stillActive() || !Number.isInteger(snapshot.revision)) return;
       try {
         await submitNativeInteraction(mediaId,{revision:snapshot.revision,
-          interaction_id:"native_refresh",action:flags.canvas?"refresh_canvas":"refresh_media",value:null});
+          interaction_id:"native_refresh",action:flags.canvas?"refresh_canvas":flags.image?"refresh_media":"refresh_controls",value:null});
       } catch (_) {
         // Preserve the last verified frame when the Worker is unavailable.
         // A later bounded turn uses the authoritative revision, not a replay.

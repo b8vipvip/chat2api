@@ -1371,9 +1371,23 @@ assert.equal(reply.snapshot.root.children[0].children[1].text,"After action");
 const duplicate=await new Promise(resolve=>recaptureListener(envelope,{},resolve));
 assert.equal(duplicate.duplicate,true);
 assert.equal(duplicate.snapshot.revision,2);
+// A change made on the original Worker page, without a client action,
+// is recovered by a read-only control refresh and must not click again.
+dynamicCheckbox.checked=false;
+dynamicText.nodeValue="Worker changed";
+const controlRefresh={...envelope,revision:2,interaction_id:"native_refresh",
+  action_id:"f".repeat(32),action:"refresh_controls",value:null};
+const readback=await new Promise(resolve=>recaptureListener(controlRefresh,{},resolve));
+assert.equal(readback.recapture_status,"verified");
+assert.equal(readback.snapshot.revision,3);
+assert.equal(readback.snapshot.root.children[0].children[0].control.checked,false);
+assert.equal(readback.snapshot.root.children[0].children[1].text,"Worker changed");
+assert.equal(dynamicCheckbox.checked,false);
+const readbackDuplicate=await new Promise(resolve=>recaptureListener(controlRefresh,{},resolve));
+assert.equal(readbackDuplicate.duplicate,true);
 currentRoot=new Element("DIV");
 const movedReply=await new Promise(resolve=>recaptureListener({...envelope,
-  revision:2,interaction_id:"nc_2_1",action_id:"b".repeat(32),value:false}, {},resolve));
+  revision:3,interaction_id:"nc_3_1",action_id:"b".repeat(32),value:false}, {},resolve));
 assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
 
 // Verified reply-only pixel capture. The original canvas context must not

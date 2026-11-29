@@ -196,15 +196,17 @@ const pollEnd = source.indexOf("  async function hydrateNativeSnapshots(",pollSt
 const pollMessages = Array.from({length:6},(_,index)=>({role:"assistant",requestId:"poll-"+index}));
 const pollConversation = {id:"poll-chat",messages:pollMessages};
 const pollState = {user:{user_id:"owner"},nativeSnapshots:new Map(pollMessages.map(message=>[
-  message.requestId,{finality:"verified-final",root:{tag:"input",interaction_id:"nc_1_1"}}
+  message.requestId,{finality:"verified-final",revision:1,root:{tag:"input",interaction_id:"nc_1_1"}}
 ]))};
-const polled = [],canvasPolled=[];
+const polled = [],canvasPolled=[],controlPolled=[];
 const pollDocument={hidden:false};
 let afterRefresh=null;
 const poll = vm.runInNewContext(source.slice(pollStart,pollEnd)+"\nrefreshInteractiveNativeSnapshots",{
   state:pollState,currentConversation:()=>pollConversation,document:pollDocument,
   refreshNativeSnapshot:async id=>{polled.push(id);afterRefresh?.();},
-  submitNativeInteraction:async (id,action)=>{canvasPolled.push([id,action]);},
+  submitNativeInteraction:async (id,action)=>{
+    (action.action==="refresh_controls"?controlPolled:canvasPolled).push([id,action]);
+  },
 });
 await poll();
 assert.deepEqual(polled,["poll-5","poll-4","poll-3"]);
@@ -213,7 +215,9 @@ await poll();
 assert.equal(polled.length,3);
 pollState.streaming=false;
 await poll();
-assert.deepEqual(polled.slice(3),["poll-2","poll-1","poll-0"],"older native controls must not starve");
+assert.deepEqual(polled.slice(3),["poll-2","poll-1","poll-0","poll-4"],"older native controls must not starve");
+assert.deepEqual(controlPolled.map(row=>row[0]),["poll-5","poll-4"]);
+assert.equal(controlPolled[1][1].revision,1);
 for(const message of pollMessages) pollState.nativeSnapshots.set(message.requestId,{
   finality:"verified-final",revision:1,root:{tag:"canvas_raster"}});
 await poll();
