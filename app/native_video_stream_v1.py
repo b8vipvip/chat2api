@@ -14,15 +14,16 @@ _STREAM_ID = re.compile(r"^[a-f0-9]{32}$")
 _BATCH_ID = re.compile(r"^[a-f0-9]{32}$")
 _MAX_SESSIONS = 64
 _MAX_CHANNELS = 4
-_MAX_WIDTH = 1920
-_MAX_HEIGHT = 1080
+_MAX_WIDTH = 4096
+_MAX_HEIGHT = 2160
+_MAX_TOTAL_PIXELS = 12 * 1024 * 1024
 _MAX_FPS = 30
 _MAX_PIXEL_RATE = 60 * 1024 * 1024
-_MAX_FRAME_BYTES = 256 * 1024
-_MAX_BATCH_BYTES = 768 * 1024
-_MAX_CHANNEL_BYTES = 4 * 1024 * 1024
-_MAX_SESSION_BYTES = 8 * 1024 * 1024
-_MAX_GLOBAL_BYTES = 32 * 1024 * 1024
+_MAX_FRAME_BYTES = 512 * 1024
+_MAX_BATCH_BYTES = 2 * 1024 * 1024
+_MAX_CHANNEL_BYTES = 8 * 1024 * 1024
+_MAX_SESSION_BYTES = 16 * 1024 * 1024
+_MAX_GLOBAL_BYTES = 64 * 1024 * 1024
 _MAX_CHANNEL_FRAMES = 90
 _MAX_BATCH_FRAMES = 8
 _SESSION_IDLE_SECONDS = 90.0  # tolerate Chrome background-tab timer throttling
@@ -133,6 +134,7 @@ class NativeVideoStreamStore:
                 or not isinstance(canvases, list) or not 1 <= len(canvases) <= _MAX_CHANNELS):
             raise ValueError("invalid video stream owner")
         channels: dict[int, _Channel] = {}
+        total_pixels = 0
         for item in canvases:
             if not isinstance(item, dict) or set(item) != {"index", "width", "height"}:
                 raise ValueError("invalid video channel")
@@ -140,8 +142,11 @@ class NativeVideoStreamStore:
             if (type(index) is not int or not 0 <= index < _MAX_CHANNELS or index in channels
                     or type(width) is not int or type(height) is not int
                     or not 2 <= width <= _MAX_WIDTH or not 2 <= height <= _MAX_HEIGHT
-                    or width * height > _MAX_WIDTH * _MAX_HEIGHT):
+                    or width * height > _MAX_TOTAL_PIXELS):
                 raise ValueError("invalid video dimensions")
+            total_pixels += width * height
+            if total_pixels > _MAX_TOTAL_PIXELS:
+                raise ValueError("video pixel budget exceeded")
             channels[index] = _Channel(width, height)
         now = self._clock()
         stream_id = secrets.token_hex(16)
@@ -150,8 +155,7 @@ class NativeVideoStreamStore:
             channels, now, now, now,
         )
         self.sessions[stream_id] = session
-        total_pixels = sum(channel.width * channel.height for channel in channels.values())
-        fps = max(10, min(_MAX_FPS, _MAX_PIXEL_RATE // max(1, total_pixels)))
+        fps = max(5, min(_MAX_FPS, _MAX_PIXEL_RATE // max(1, total_pixels)))
         return {
             "stream_id": stream_id,
             "request_id": request_id,
