@@ -259,7 +259,7 @@
     const revision=Number(message?.revision);
     if(action!=="stop" && (!Number.isInteger(revision) || revision<1))return {ok:false,error:"invalid-native-video-revision"};
     if(action==="start" && (!Array.isArray(message.canvases) || !message.canvases.length || message.canvases.length>4 ||
-        message.codec!=="vp8" || message.fps!==30))return {ok:false,error:"invalid-native-video-config"};
+        message.codec!=="vp8" || !Number.isInteger(message.fps) || message.fps<10 || message.fps>30))return {ok:false,error:"invalid-native-video-config"};
     if(action==="keyframe" && (!Number.isInteger(message.canvas_index) || message.canvas_index<0 || message.canvas_index>=4))
       return {ok:false,error:"invalid-native-video-channel"};
     try{
@@ -269,7 +269,7 @@
       const result=await chrome.tabs.sendMessage(tab.id,{
         type:"chat2api.native.video.control",action,request_id:requestId,stream_id:streamId,
         ...(Number.isInteger(revision)?{revision}:{}),
-        ...(action==="start"?{codec:"vp8",fps:30,canvases:message.canvases}:{}),
+        ...(action==="start"?{codec:"vp8",fps:message.fps,canvases:message.canvases}:{}),
         ...(action==="keyframe"?{canvas_index:message.canvas_index}:{}),
       });
       return result?.ok===true?{ok:true,

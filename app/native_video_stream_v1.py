@@ -17,6 +17,7 @@ _MAX_CHANNELS = 4
 _MAX_WIDTH = 1920
 _MAX_HEIGHT = 1080
 _MAX_FPS = 30
+_MAX_PIXEL_RATE = 60 * 1024 * 1024
 _MAX_FRAME_BYTES = 256 * 1024
 _MAX_BATCH_BYTES = 768 * 1024
 _MAX_CHANNEL_BYTES = 4 * 1024 * 1024
@@ -148,13 +149,15 @@ class NativeVideoStreamStore:
             channels, now, now, now,
         )
         self.sessions[stream_id] = session
+        total_pixels = sum(channel.width * channel.height for channel in channels.values())
+        fps = max(10, min(_MAX_FPS, _MAX_PIXEL_RATE // max(1, total_pixels)))
         return {
             "stream_id": stream_id,
             "request_id": request_id,
             "revision": revision,
             "codec": "vp8",
             "timebase": "worker-monotonic-us",
-            "fps": _MAX_FPS,
+            "fps": fps,
             "canvases": [
                 {"index": index, "width": channel.width, "height": channel.height}
                 for index, channel in sorted(channels.items())

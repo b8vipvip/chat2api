@@ -5219,7 +5219,8 @@
     let opened;
     try{opened=await response.json();}catch(_){return;}
     if(!/^[a-f0-9]{32}$/.test(opened.stream_id||"") || opened.codec!=="vp8" ||
-        opened.timebase!=="worker-monotonic-us" || opened.revision!==snapshot.revision ||
+        opened.timebase!=="worker-monotonic-us" || !Number.isInteger(opened.fps) || opened.fps<10 || opened.fps>30 ||
+        opened.revision!==snapshot.revision ||
         !nativeVideoChannelListValid(opened.canvases)){
       if(/^[a-f0-9]{32}$/.test(opened.stream_id||""))try{await fetch("/api/user/chat/requests/"+encodeURIComponent(requestId)+"/native-content/video/stop",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({stream_id:opened.stream_id})});}catch(_){}
       return;

@@ -210,3 +210,16 @@ def test_idle_expiry_and_replaced_streams_notify_original_worker_for_cleanup():
         request_id=second["request_id"],canvas_index=0,after=-1) is None
     assert store.take_retired_streams()==[("worker-a","req_native_video123",second["stream_id"])]
     assert store.take_retired_streams()==[]
+
+
+def test_video_stream_initial_fps_scales_with_total_pixel_load():
+    store=NativeVideoStreamStore()
+    one=store.create(request_id="req_native_video_one",owner_key_id="owner",
+        client_id="worker",websocket=object(),revision=1,
+        canvases=[{"index":0,"width":1920,"height":1080}])
+    assert one["fps"]==30
+    four=store.create(request_id="req_native_video_four",owner_key_id="owner",
+        client_id="worker",websocket=object(),revision=1,
+        canvases=[{"index":i,"width":1280,"height":720} for i in range(4)])
+    assert 10<=four["fps"]<30
+    assert four["fps"]==17

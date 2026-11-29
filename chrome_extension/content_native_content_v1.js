@@ -1719,7 +1719,7 @@
     const requestId=String(message.request_id||""),streamId=String(message.stream_id||"");
     const revision=Number(message.revision),fps=Number(message.fps);
     if(!/^req_[A-Za-z0-9_-]{8,120}$/.test(requestId) || !/^[a-f0-9]{32}$/.test(streamId) ||
-        !Number.isInteger(revision) || revision<1 || fps!==30 || message.codec!=="vp8" ||
+        !Number.isInteger(revision) || revision<1 || !Number.isInteger(fps) || fps<10 || fps>30 || message.codec!=="vp8" ||
         !Array.isArray(message.canvases) || !message.canvases.length || message.canvases.length>4 ||
         typeof VideoEncoder!=="function" || typeof VideoFrame!=="function")
       return {ok:false,error:"webcodecs-video-encoder-unavailable"};
@@ -1871,7 +1871,7 @@
       state.raf=requestAnimationFrame(tick);
       scheduleNativeVideoFlush(state);
     }
-    return {ok:true,stream_id:streamId,codec:"vp8",fps:30,channels:stream.channels.length,
+    return {ok:true,stream_id:streamId,codec:"vp8",fps,channels:stream.channels.length,
       worker_received_at_ms:stream.workerReceivedAtMs,worker_wall_start_ms:stream.startedWallAt,
       worker_monotonic_start_ms:stream.startedAt};
   }

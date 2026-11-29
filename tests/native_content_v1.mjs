@@ -1562,3 +1562,11 @@ assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
   assert.equal(oversized.waitingKeyframe,true);
   assert.equal(oversized.forceKeyframe,true);
 }
+
+
+// The video encoder accepts a bounded 10–30 FPS target and the Worker receives
+// the server-selected pixel-budget rate instead of silently forcing 30 FPS.
+{
+  assert.match(code,/fps<10\s*\|\|\s*fps>30/);
+  assert.match(code,/MAX_PIXEL_RATE/);
+}
