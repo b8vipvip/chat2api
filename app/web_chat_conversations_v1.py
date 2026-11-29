@@ -1658,7 +1658,7 @@ class WebChatConversationStoreV1:
                     "updatedAt": item["updatedAt"],
                 }
             previous = playback.get(file_id)
-            if previous is not None and updated_at < int(previous["updatedAt"]):
+            if previous is not None and (updated_at, position_ms) <= (int(previous["updatedAt"]), int(previous["positionMs"])):
                 connection.execute("ROLLBACK")
                 return True, current
             playback[file_id] = {
