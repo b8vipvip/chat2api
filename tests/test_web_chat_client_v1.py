@@ -24,6 +24,15 @@ def test_chat_client_stream_terminal_handling() -> None:
     subprocess.run([node, "--test", "tests/web_chat_stream_terminal_v1.mjs"], cwd=root, check=True, timeout=20)
 
 
+def test_chat_client_native_snapshot_virtualization_and_playback_flush() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is required for native-content virtualization regressions")
+    root = Path(__file__).resolve().parents[1]
+    subprocess.run([node, "--test", "tests/web_chat_native_virtualization_v1.mjs"], cwd=root, check=True, timeout=20)
+    subprocess.run([node, "--test", "tests/web_chat_native_renderer_v1.mjs"], cwd=root, check=True, timeout=20)
+
+
 def test_chat_client_autonomous_plugin_tool_loop() -> None:
     node = shutil.which("node")
     if node is None:
@@ -92,6 +101,12 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert "MAX_ASSISTANT_MESSAGE_CHARS = 32000" in script.text
         assert "MAX_LOCAL_MESSAGE_CHARS = 8000" in script.text
         assert "MAX_MESSAGES = 100" in script.text
+        assert "MAX_ACTIVE_NATIVE_SNAPSHOTS = 8" in script.text
+        assert "MAX_ACTIVE_NATIVE_SNAPSHOT_BYTES = 24 * 1024 * 1024" in script.text
+        assert "IntersectionObserver" in script.text
+        assert "hydrateNativeSnapshotOnce" in script.text
+        assert "selectNativeSnapshotEvictions" in script.text
+        assert "flushPlaybackWithin" in script.text
         assert 'selectedModel: "default"' in script.text
         assert "const preferred = conversation?.model || state.selectedModel;" in script.text
         assert 'state.selectedModel = preferredRow?.id || textRows[0]?.id || "";' in script.text
