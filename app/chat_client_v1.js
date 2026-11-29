@@ -5209,7 +5209,7 @@
                   ctx.drawImage(frame,0,0,width,height);
                   canvas.hidden=false;
                   const image=canvas.parentElement?.querySelector("img.native-canvas-preview");
-                  if(image)image.hidden=true;
+                  if(image)image.style.visibility="hidden";
                   channel.lastPresented=timestamp;
                 }
               }catch(_){}finally{frame.close();}
