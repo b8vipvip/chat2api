@@ -34,3 +34,14 @@ D-06/D-07 浏览器配置加密持久化：runner 使用 AES-256-GCM、账户 SH
 
 ## D-04 日历周期
 额外提供 IANA 时区和首个当地日期时间（未来30天）的每日/每周调度，保留当地时刻和星期，夏令时重复小时仅运行一次（较早瞬间），不存在的当地时刻跳过；首次若不存在则拒绝。服务端以 UTC 时间戳领取，后续根据原始当地时间重新计算，跳过离线错过的次数。原固定24小时/7天模式继续兼容。时区数据库由 tzdata 提供；用户指定时区，不依赖服务端时区。失败/取消仍终止循环。
+
+
+### 人工接管与一次性登录提交
+Agent 任务必须先暂停；账户本人可接管私有画面、鼠标点击、键盘和滚动。手工操作使用独立 SQLite 租约，与 Agent 领取互斥；操作结束仍暂停，旧 Agent 计划被清除并在恢复时重新规划。用户可显式批准当前页面精确主机的一次 POST（60秒内），仅支持 application/x-www-form-urlencoded、multipart/form-data、application/json，单请求体最大64KiB；批准只在 manual=true 的用户接管调用中有效，Agent 调用永远不能消费授权，POST 消费一次即清除，PUT/DELETE/WebSocket/跨主机 POST 仍拒绝。密码由用户直接输入浏览器，绝不写入 Agent 工具历史或持久化日志；浏览器 Cookie/localStorage 在成功动作后加密保存。该设计用于受信任网站登录，不应授权非登录写操作。
+
+
+登录授权安全边界：每次用户手动确认只授予当前精确页面主机一次 POST，60 秒有效；仅表单编码、multipart 或 JSON，最大64KiB。Agent 请求会清除尚未消费的授权；跳转新网页也会撤销。其他写方法及 WebSocket 永远拒绝。用户输入只通过受控 runner 传入浏览器，不加入模型计划或工具日志。
+
+
+### 服务重启恢复边界
+API/runner 重启时，仍处于 manual 状态或处于 browser_session 工具步骤的任务被持久化标记为 interrupted，清除旧画面并禁止自动重放；用户可以创建新任务，runner 从最近一次成功动作写入的 AES-GCM 加密 profile checkpoint 恢复 Cookie/localStorage/可用 IndexedDB。模型阶段通过持久化 Worker telemetry 和事件日志对账；无法证明终态的请求最终标记 interrupted，不会盲目重复提交。该恢复保证登录状态与已完成浏览器步骤可恢复，不承诺恢复崩溃瞬间正在执行的动作或旧 Chromium 进程。

@@ -436,3 +436,19 @@ def test_running_read_can_pause_without_losing_pending_call(tmp_path,monkeypatch
         assert store.list("a")[0]["pending_call"] == plan
         assert store.list("a")[0]["tool_attempt"] == 1
     asyncio.run(scenario())
+
+
+def test_dot_production_installer_registers_routes(tmp_path):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from app.dot_v1 import install_dot_v1
+
+    app = FastAPI()
+    app.state.settings = SimpleNamespace(data_dir=str(tmp_path))
+    install_dot_v1(app)
+    assert app.state.dot_v1_installed is True
+    assert app.state.dot_store is not None
+    assert app.state.dot_runtime is not None
+    paths = {route.path for route in app.routes}
+    assert "/chat/dot" in paths
+    assert "/api/user/chat/dot" in paths
