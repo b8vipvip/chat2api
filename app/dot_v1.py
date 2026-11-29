@@ -230,7 +230,7 @@ class DotStore:
                 raise ValueError("task is not queued")
             if db.execute("SELECT 1 FROM dot_tasks WHERE owner=? AND status IN ('running','manual')", (owner,)).fetchone():
                 raise ValueError("another task is running")
-            if scheduled and db.execute("SELECT 1 FROM dot_tasks WHERE status=\'running\' LIMIT 1").fetchone():
+            if scheduled and db.execute("SELECT 1 FROM dot_tasks WHERE status IN ('running','manual') LIMIT 1").fetchone():
                 raise ValueError("Dot executor capacity reached")
             if row["phase"] == "tool" and row["tool_attempt"] >= MAX_TOOL_ATTEMPTS:
                 raise ValueError("tool retry budget exhausted")

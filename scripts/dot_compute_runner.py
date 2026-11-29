@@ -265,7 +265,10 @@ def fetch_resource(url, method, headers, budget, client=None, *, allow_post=Fals
     if parsed.query:
         path += "?" + parsed.query
     try:
-        conn.request(method,path,body=body if method=="POST" else None,headers=safe)
+        if method == "POST":
+            conn.request(method,path,body=body,headers=safe)
+        else:
+            conn.request(method,path,headers=safe)
         response = conn.getresponse()
         encoding = response.getheader("Content-Encoding","identity").lower()
         if encoding not in {"","identity"}:
