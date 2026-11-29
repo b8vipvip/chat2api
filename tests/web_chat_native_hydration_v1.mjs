@@ -397,3 +397,18 @@ assert.equal(actions.length,beforeBackoff,"do not poll during Voice");
   assert.equal(canvas.height,0);
   assert.equal(image.style.visibility,"");
 }
+
+
+// A single native Canvas may use the negotiated 1080p path; multiple
+// simultaneous channels stay at 720p and share a bounded decoded-pixel budget.
+{
+  const start=source.indexOf("  function nativeVideoChannelListValid(");
+  const end=source.indexOf("  function nativeVideoPresentationOrigin(",start);
+  assert.ok(start>=0 && end>start);
+  const valid=vm.runInNewContext(source.slice(start,end)+"\nnativeVideoChannelListValid",{Array,Number,Set});
+  assert.equal(valid([{index:0,width:1920,height:1080}]),true);
+  assert.equal(valid(Array.from({length:4},(_,index)=>({index,width:1280,height:720}))),true);
+  assert.equal(valid([{index:0,width:1920,height:1080},{index:1,width:640,height:360}]),false);
+  assert.equal(valid([{index:0,width:1280,height:720},{index:0,width:640,height:360}]),false);
+  assert.equal(valid(Array.from({length:4},(_,index)=>({index,width:1920,height:1080}))),false);
+}

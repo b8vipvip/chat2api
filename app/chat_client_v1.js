@@ -5042,6 +5042,23 @@
     const merged = {...snapshot,assets,files,finality};
     return JSON.stringify(merged) === JSON.stringify(previous) ? null : merged;
   }
+  function nativeVideoChannelListValid(canvases){
+    if(!Array.isArray(canvases) || !canvases.length || canvases.length>4)return false;
+    const single=canvases.length===1;
+    const maxWidth=single?1920:1280,maxHeight=single?1080:720;
+    const indexes=new Set();
+    let totalPixels=0;
+    for(const channel of canvases){
+      if(!channel || !Number.isInteger(channel.index) || channel.index<0 || channel.index>=4 ||
+          indexes.has(channel.index) || !Number.isInteger(channel.width) || !Number.isInteger(channel.height) ||
+          channel.width<2 || channel.height<2 || channel.width>maxWidth || channel.height>maxHeight)return false;
+      indexes.add(channel.index);
+      totalPixels+=channel.width*channel.height;
+      if(totalPixels>12*1024*1024)return false;
+    }
+    return true;
+  }
+
   function nativeVideoPresentationOrigin(opened,clientSentWallMs,clientReceivedWallMs,clientSentPerfMs,clientReceivedPerfMs){
     const clock=opened?.worker_clock;
     const serverReceived=Number(opened?.server_received_at_ms);
@@ -5202,7 +5219,8 @@
     let opened;
     try{opened=await response.json();}catch(_){return;}
     if(!/^[a-f0-9]{32}$/.test(opened.stream_id||"") || opened.codec!=="vp8" ||
-        opened.timebase!=="worker-monotonic-us" || opened.revision!==snapshot.revision || !Array.isArray(opened.canvases) || !opened.canvases.length || opened.canvases.length>4){
+        opened.timebase!=="worker-monotonic-us" || opened.revision!==snapshot.revision ||
+        !nativeVideoChannelListValid(opened.canvases)){
       if(/^[a-f0-9]{32}$/.test(opened.stream_id||""))try{await fetch("/api/user/chat/requests/"+encodeURIComponent(requestId)+"/native-content/video/stop",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({stream_id:opened.stream_id})});}catch(_){}
       return;
     }
@@ -5216,8 +5234,6 @@
     try{
       for(const target of opened.canvases){
         const index=target.index,width=target.width,height=target.height;
-        if(!Number.isInteger(index) || !Number.isInteger(width) || !Number.isInteger(height) ||
-            width<2 || height<2 || width>1280 || height>720)throw new Error("invalid video channel");
         const config={codec:"vp8",codedWidth:width,codedHeight:height,optimizeForLatency:true};
         const supported=await VideoDecoder.isConfigSupported(config);
         if(!supported?.supported)throw new Error("vp8 decoder unsupported");
