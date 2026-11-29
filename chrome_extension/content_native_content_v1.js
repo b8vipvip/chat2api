@@ -533,7 +533,10 @@
         }
         const graphical = composedFind(element,node=>{
           const type=node.tagName?.toLowerCase();
-          const raster=(type==="img" || type==="canvas") && !node.closest?.("svg");
+          // Canvas inside a button is never a safe interactive image payload.
+          // Count it in the explicit omitted-canvas pass below instead of
+          // routing it through build(), which may reject it before capture.
+          const raster=type==="img" && !node.closest?.("svg");
           const vector=type==="svg" && node.namespaceURI===svgNS
             && !node.parentElement?.closest?.("svg");
           if (!raster && !vector) return false;
