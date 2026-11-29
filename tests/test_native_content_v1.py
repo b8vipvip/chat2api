@@ -1200,3 +1200,41 @@ def test_hd_canvas_raster_and_aggregate_pixel_budget():
         validate_native_snapshot({**payload,"root":{"tag":"div","children":[raster,raster]}})
     with pytest.raises(ValueError,match="bounds"):
         validate_native_snapshot({**payload,"root":{**raster,"width":4097}})
+
+
+def test_live_only_canvas_surface_is_bounded_and_private():
+    from app.native_content_v1 import native_public_v1_tree
+
+    payload = {
+        "version": 1, "revision": 21,
+        "root": {"tag": "div", "children": [
+            {"tag": "canvas_surface", "width": 1280, "height": 720, "surface_id": 2},
+        ]},
+    }
+    validated = validate_native_snapshot(payload)
+    surface = validated["root"]["children"][0]
+    assert surface == {
+        "tag": "canvas_surface", "width": 1280, "height": 720, "surface_id": 2,
+    }
+    assert native_public_v1_tree(surface) == {
+        "tag": "span", "text": "[Canvas preview available in Web Chat]",
+    }
+
+    duplicate = {
+        "version": 1, "revision": 22,
+        "root": {"tag": "div", "children": [
+            {"tag": "canvas_surface", "width": 640, "height": 360, "surface_id": 1},
+            {"tag": "canvas_surface", "width": 640, "height": 360, "surface_id": 1},
+        ]},
+    }
+    with pytest.raises(ValueError, match="Invalid live canvas surface"):
+        validate_native_snapshot(duplicate)
+
+    invalid = {
+        "version": 1, "revision": 23,
+        "root": {"tag": "div", "children": [
+            {"tag": "canvas_surface", "width": 1, "height": 360, "surface_id": 0},
+        ]},
+    }
+    with pytest.raises(ValueError, match="Invalid live canvas surface"):
+        validate_native_snapshot(invalid)
