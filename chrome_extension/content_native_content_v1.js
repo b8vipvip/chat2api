@@ -486,7 +486,8 @@
         };
       }
       if (tag === "button") {
-        if (element.closest?.("nav,aside,footer,header,form,[role='menu'],[role='dialog']"))
+        if (element.closest?.("nav,aside,footer,header,form,[role='menu'],[role='dialog']")
+            || element.parentElement?.closest?.("a[href],button,[role='button'],[role='link']"))
           return null;
         if (["checkbox","switch"].includes(semanticRole)) {
           const checkedRaw=element.getAttribute?.("aria-checked");
@@ -624,7 +625,8 @@
         const checkedRaw=element.getAttribute?.("aria-checked");
         const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
         if (!["true","false"].includes(checkedRaw) || !label || label.length>160 ||
-            element.closest?.("nav,aside,footer,header,[role='menu'],[role='dialog']")) return null;
+            element.closest?.("nav,aside,footer,header,[role='menu'],[role='dialog']")
+            || element.parentElement?.closest?.("a[href],button,[role='button'],[role='link']")) return null;
         if(chars+label.length>textBudget) {
           active.nativeStructuralFailure="interactive-aria-toggle-label-budget";
           truncated=true;
@@ -642,7 +644,8 @@
       if (["div","span"].includes(tag) && semanticRole==="button") {
         const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
         if(!label || label.length>160 ||
-            element.closest?.("nav,aside,footer,header,[role='menu'],[role='dialog']")) return null;
+            element.closest?.("nav,aside,footer,header,[role='menu'],[role='dialog']")
+            || element.parentElement?.closest?.("a[href],button,[role='button'],[role='link']")) return null;
         if(chars+label.length>textBudget) {
           active.nativeStructuralFailure="interactive-action-label-budget";
           truncated=true;
@@ -1427,7 +1430,8 @@
     // button, or mutate a control that moved into an account/form surface.
     const tag=element.tagName?.toLowerCase();
     const liveType=String(element.type || element.getAttribute?.("type") || "").toLowerCase();
-    if (element.form || element.closest?.("form,nav,aside,header,footer,[role='menu'],[role='dialog'],[data-message-author-role='user'],[contenteditable='true']"))
+    if (element.form || element.closest?.("form,nav,aside,header,footer,[role='menu'],[role='dialog'],[data-message-author-role='user'],[contenteditable='true']")
+        || element.parentElement?.closest?.("a[href],button,[role='button'],[role='link']"))
       return {ok:false,error:"native-control-no-longer-in-safe-scope"};
     if ((["checkbox","radio","range"].includes(target.kind) && (tag!=="input" || liveType!==target.kind))
         || (target.kind==="select" && (tag!=="select" || element.multiple))
@@ -1490,11 +1494,15 @@
         if (!["checkbox","switch"].includes(role) || !["true","false"].includes(current)) {
           return {ok:false,error:"native-aria-toggle-no-longer-valid"};
         }
-        if ((current==="true") !== value) element.click();
-        if (element.getAttribute?.("aria-checked") !== String(value)) {
-          element.setAttribute("aria-checked",String(value));
-          element.dispatchEvent(new Event("input",{bubbles:true,composed:true}));
-          element.dispatchEvent(new Event("change",{bubbles:true,composed:true}));
+        if ((current==="true") !== value) {
+          element.click();
+          // Custom ARIA controls may subscribe to input/change in addition to
+          // click. Never forge aria-checked: the subsequent DOM recapture must
+          // reflect the component's actual state, not a local presentation hack.
+          if (element.getAttribute?.("aria-checked") !== String(value)) {
+            element.dispatchEvent(new Event("input",{bubbles:true,composed:true}));
+            element.dispatchEvent(new Event("change",{bubbles:true,composed:true}));
+          }
         }
       } else if (target.kind === "action" && action === "activate" && value === null) {
         if (!(tag==="button" || (["div","span"].includes(tag) && element.getAttribute?.("role")==="button"))) {
