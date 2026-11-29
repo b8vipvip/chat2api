@@ -670,7 +670,7 @@ class Handler(socketserver.StreamRequestHandler):
                 raise Rejected("Invalid message")
             result = handle(json.loads(raw),self.connection)
         except Cancelled:
-            result = {"ok":False,"status":409,"cancelled":True}
+            result = {"ok":False,"status":409,"cancelled":True,"cleanup_confirmed":not POISONED}
         except (Rejected,ValueError,TypeError):
             result = {"ok":False,"status":422}
         except (TimeoutError,socket.timeout,subprocess.TimeoutExpired):

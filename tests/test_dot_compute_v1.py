@@ -283,3 +283,34 @@ def test_login_grant_is_manual_only_and_one_shot(monkeypatch):
     result=runner.session_command(owner,task,"grant_login",{},manual=True)
     assert result["ok"] is True and session["write_grant_host"]=="example.com"
     assert session["write_grant_until"]>runner.time.monotonic()
+
+
+def test_execute_compute_cancel_acknowledgement(tmp_path,monkeypatch):
+    import asyncio
+    from app import dot_compute_v1 as compute
+
+    async def scenario(cleanup_ok):
+        path=str(tmp_path/("runner-ok.sock" if cleanup_ok else "runner-fail.sock"))
+        connected=asyncio.Event()
+        async def handler(reader,writer):
+            await reader.readline()
+            connected.set()
+            await reader.readline()
+            writer.write((json.dumps({"ok":False,"status":409,"cancelled":True,
+                                      "cleanup_confirmed":cleanup_ok})+"\n").encode())
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+        server=await asyncio.start_unix_server(handler,path=path)
+        monkeypatch.setenv("CHAT2API_DOT_COMPUTE_SOCKET",path)
+        monkeypatch.setattr(compute,"compute_binding",lambda provider:True)
+        task=asyncio.create_task(compute.execute_compute({"user_id":"test"},"browser","open_url",{"url":"https://example.com"}))
+        await connected.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError) as error:
+            await task
+        assert error.value.cleanup_confirmed is cleanup_ok
+        server.close()
+        await server.wait_closed()
+    asyncio.run(scenario(True))
+    asyncio.run(scenario(False))

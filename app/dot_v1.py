@@ -606,6 +606,13 @@ class DotRuntime:
             # durable request ID for next startup's terminal reconciliation.
             raise
         except HTTPException as error:
+            if task["phase"] == "tool" and task["provider"] == "browser_session" and error.status_code in {409,502,504}:
+                confirmed = getattr(error,"cleanup_confirmed",False) is True
+                stopped = await asyncio.to_thread(self.store.stopped,task["owner"],task["id"],task["request_id"])
+                status = "cancelled" if stopped and confirmed else "interrupted"
+                await self.finish(task,status,error="Remote browser operation stopped; cleanup " +
+                                  ("confirmed" if confirmed else "not confirmed") + "; action was not replayed")
+                return
             # If an actual Worker request exists, use its terminal evidence.
             if not await self.reconcile(task):
                 telemetry = getattr(self.app.state, "telemetry", None)
@@ -703,12 +710,21 @@ class DotRuntime:
             rid = task["request_id"]
             if task["phase"] == "tool" and (task["stop_requested"] or task["pause_requested"]) and rid in self.jobs:
                 job = self.jobs[rid]
+                outcome = None
                 if not job.done():
                     job.cancel()
-                    await asyncio.gather(job, return_exceptions=True)
+                outcome_rows = await asyncio.gather(job, return_exceptions=True)
+                if outcome_rows:
+                    outcome = outcome_rows[0]
                 self.jobs.pop(rid, None)
                 if task["provider"] == "browser_session":
-                    await self.finish(task,"cancelled" if task["stop_requested"] else "interrupted",error="Browser session action interrupted; state uncertain")
+                    confirmed = getattr(outcome,"cleanup_confirmed",False) is True
+                    status = "cancelled" if task["stop_requested"] and confirmed else "interrupted"
+                    try:
+                        await self.finish(task,status,error="Browser action interrupted; runner cleanup " +
+                                          ("confirmed" if confirmed else "not confirmed") + "; action not replayed")
+                    except ValueError:
+                        pass
                 else:
                     await asyncio.to_thread(self.store.retry_tool, task, "Read interrupted at user request")
                 continue
