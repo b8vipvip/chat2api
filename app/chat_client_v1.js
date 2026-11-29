@@ -2241,8 +2241,13 @@
     const snapshots=messages.map(message=>
       message.role==="assistant" ? nativeSnapshotForMessage(message) : null);
     const keys=messages.map((message,index)=>messageCacheKey(conversation,message,index));
-    const heights=messages.map((message,index)=>
-      state.messageHeightCache.get(keys[index]) || estimateMessageHeight(message,snapshots[index]));
+    const heights=messages.map((message,index)=>{
+      const cached=state.messageHeightCache.get(keys[index]);
+      if(cached)return cached;
+      const estimate=estimateMessageHeight(message,snapshots[index]);
+      state.messageHeightCache.set(keys[index],estimate);
+      return estimate;
+    });
     const virtualizable=messages.map((message,index)=>
       !message.pending && message.id!==state.streamingMessageId &&
       !state.pinnedMessageKeys.has(keys[index]));
@@ -2408,7 +2413,8 @@
               message.requestId && !String(message.content || "").trim() && !message.toolEvents?.length) {
             const status = document.createElement("div");
             status.className = "native-delivery-state";
-            status.textContent = "没有可显示的文本 · 原生内容尚未到达";
+            status.textContent = message.nativeFinality==="verified-final"
+              ? "正在恢复原生内容…" : "没有可显示的文本 · 原生内容尚未到达";
             body.appendChild(status);
           }
         }
