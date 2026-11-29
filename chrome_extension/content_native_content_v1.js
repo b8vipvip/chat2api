@@ -226,8 +226,8 @@
     if (typeof raw !== "string" || raw !== raw.trim() || raw.length > 160 ||
         /[\u0000-\u001f\u007f]/.test(raw)) return null;
     if (mathBooleanAttrs.has(key)) return ["true","false"].includes(raw) ? raw : null;
-    if (key === "mathsize" && ["small","normal","big"].includes(raw)) return raw;
-    if (mathEnums[key] && key !== "mathsize") return mathEnums[key].includes(raw) ? raw : null;
+    if (key === "mathsize") return mathEnums.mathsize.includes(raw) || mathLength.test(raw) ? raw : null;
+    if (mathEnums[key]) return mathEnums[key].includes(raw) ? raw : null;
     if (key === "scriptlevel") {
       if (!/^[+-]?\d{1,2}$/.test(raw)) return null;
       const number = Number(raw);
