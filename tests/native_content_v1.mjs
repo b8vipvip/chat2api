@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {runInNewContext} from "node:vm";
+import {webcrypto} from "node:crypto";
 
 const code = readFileSync("chrome_extension/content_native_content_v1.js","utf8");
 const sent = [];
@@ -1386,7 +1387,7 @@ assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
   const canvasRoot=new Element("DIV",[originalCanvas]);
   canvasRoot.contains=element=>element===originalCanvas;
   let tainted=false, blank=false, pngFrame=png, canvasRefreshListener;
-  const ctxCanvas={...ctx,
+  const ctxCanvas={...ctx,crypto:webcrypto,
     chrome:{runtime:{onMessage:{addListener:listener=>{canvasRefreshListener=listener;}}}},
     __CHAT2API_NATIVE_DOM_EVIDENCE_V1__:{replyRoots:()=>({
       scope:"verified_reply_container",roots:[canvasRoot],
@@ -1418,6 +1419,14 @@ assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
   assert.equal(frame.frame.png,png);
   assert.equal(frame.frame_index,0);
   assert.equal(typeof frame.captured_at_ms,"number");
+  assert.equal(frame.frame_mode,"full");
+  assert.match(frame.source_sha256,/^[a-f0-9]{64}$/);
+  const same=await new Promise(resolve=>canvasRefreshListener({...sample,known_source_sha256:frame.source_sha256},{},resolve));
+  assert.equal(same.frame_mode,"unchanged");
+  assert.equal(same.frame,undefined);
+  assert.equal(same.base_sha256,frame.source_sha256);
+  const reset=await new Promise(resolve=>canvasRefreshListener({...sample,known_source_sha256:"0".repeat(64)},{},resolve));
+  assert.equal(reset.frame_mode,"full","unknown base must get a complete keyframe");
   const wrongIndex=await new Promise(resolve=>canvasRefreshListener({...sample,value:1},{},resolve));
   assert.equal(wrongIndex.ok,false);
   const unchanged=await new Promise(resolve=>canvasRefreshListener(refresh,{},resolve));

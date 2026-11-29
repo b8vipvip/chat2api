@@ -205,7 +205,7 @@ def test_mode1_chat_ingress_uses_session_and_server_shared_key(tmp_path: Path) -
             "model": "gpt-5.6-sol",
         }]
 
-def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists(tmp_path: Path) -> None:
+def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists(tmp_path: Path, monkeypatch) -> None:
     from types import SimpleNamespace
     import time
 
@@ -339,6 +339,15 @@ def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists
         assert app.state.native_content.get(request_id,owner_key)["revision"] == 1
         assert "native_interaction_proof" not in app.state.telemetry.get(request_id)
         assert client.post(frame_url,headers=headers,json=frame_body).status_code == 429
+        # Advance only the preview admission clock; leave registry leases intact.
+        import app.web_chat_integration_v1 as integration
+        fake_time = SimpleNamespace(monotonic=lambda: time.monotonic()+2, time_ns=time.time_ns)
+        monkeypatch.setattr(integration,"time",fake_time)
+        again=client.post(frame_url,headers=headers,json={**frame_body,"known_sha256":data["sha256"]})
+        assert again.status_code == 200,again.text
+        assert again.json()["unchanged"] and "frame" not in again.json()
+        assert socket.sent[-1]["known_source_sha256"]
+        monkeypatch.setattr(integration,"time",time)
         no_origin = client.post(
             f"/api/user/chat/requests/{request_id}/native-content/interactions",
             json={"revision": 1, "interaction_id": "nc_1_1", "action": "set_checked", "value": True},
@@ -392,7 +401,7 @@ def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists
             json={"revision": 4, "interaction_id": "nc_1_1", "action": "set_value", "value": 50},
         )
         assert invalid.status_code == 422
-        assert len(socket.sent) == 3
+        assert len([event for event in socket.sent if event.get("action") != "sample_canvas"]) == 3
         socket.recapture = {"version": 1, "revision": 5, "root": {"tag": "div", "children": [
             {"tag": "input", "interaction_id": "nc_5_1",
              "control": {"kind": "range", "label": "Opacity", "disabled": False,

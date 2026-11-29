@@ -1595,13 +1595,14 @@
     try{
       const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(frame.png));
       digest=[...new Uint8Array(hash)].map(x=>x.toString(16).padStart(2,"0")).join("");
-    }catch(_){return {ok:true,frame,...timing()};}
+    }catch(_){digest=null;}
     const latest=globalThis.__CHAT2API_NATIVE_DOM_EVIDENCE_V1__?.replyRoots?.(context.active);
     if(nativeControlCaptureContexts.get(requestId)!==context || !canvas.isConnected ||
         !Array.isArray(latest?.roots) || latest.roots.length!==context.roots.length ||
         latest.roots.some((root,i)=>root!==context.roots[i] || !root.isConnected) ||
         !context.roots.some(root=>root===canvas || root.contains?.(canvas)))
       return {ok:false,error:"native-frame-superseded"};
+    if(!digest)return {ok:true,frame,...timing()};
     const key=requestId+":"+revision+":"+index,base=frameBases.get(key);
     rememberFrameBase(key,frame,digest);
     const envelope={ok:true,source_sha256:digest,...timing()};
