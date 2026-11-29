@@ -41,3 +41,7 @@ Agent 任务必须先暂停；账户本人可接管私有画面、鼠标点击�
 
 
 登录授权安全边界：每次用户手动确认只授予当前精确页面主机一次 POST，60 秒有效；仅表单编码、multipart 或 JSON，最大64KiB。Agent 请求会清除尚未消费的授权；跳转新网页也会撤销。其他写方法及 WebSocket 永远拒绝。用户输入只通过受控 runner 传入浏览器，不加入模型计划或工具日志。
+
+
+### 服务重启恢复边界
+API/runner 重启时，仍处于 manual 状态或处于 browser_session 工具步骤的任务被持久化标记为 interrupted，清除旧画面并禁止自动重放；用户可以创建新任务，runner 从最近一次成功动作写入的 AES-GCM 加密 profile checkpoint 恢复 Cookie/localStorage/可用 IndexedDB。模型阶段通过持久化 Worker telemetry 和事件日志对账；无法证明终态的请求最终标记 interrupted，不会盲目重复提交。该恢复保证登录状态与已完成浏览器步骤可恢复，不承诺恢复崩溃瞬间正在执行的动作或旧 Chromium 进程。

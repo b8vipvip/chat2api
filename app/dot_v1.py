@@ -328,6 +328,24 @@ class DotStore:
                 ORDER BY run_at,created LIMIT 16""", (time.time(),)).fetchall()
             return [dict(row) for row in rows]
 
+    def recover_after_restart(self):
+        """Fence browser actions whose HTTP/runner owner disappeared during restart.
+
+        The encrypted profile checkpoint remains available for a fresh task. An
+        action that may have crossed the browser boundary is never replayed.
+        """
+        now=time.time()
+        with self.tx() as db:
+            browser=db.execute("""UPDATE dot_tasks SET status='interrupted',lease_until=0,
+                stop_requested=0,pause_requested=0,error=?,updated=?,browser_frame=''
+                WHERE status='running' AND phase='tool' AND provider='browser_session'""",
+                ("Browser action interrupted by service restart; state not replayed",now)).rowcount
+            manual=db.execute("""UPDATE dot_tasks SET status='interrupted',lease_until=0,
+                stop_requested=0,pause_requested=0,error=?,updated=?,browser_frame=''
+                WHERE status='manual'""",
+                ("Manual browser action interrupted by service restart; state not replayed",now)).rowcount
+            return {"browser_actions":browser,"manual_actions":manual}
+
     def active(self):
         with self.tx() as db:
             return [dict(row) for row in db.execute("SELECT * FROM dot_tasks WHERE status='running'")]
@@ -459,6 +477,9 @@ class DotRuntime:
         self.loop_task = None
 
     async def start(self):
+        # A process restart severs in-flight browser RPC ownership. Keep the
+        # last encrypted profile checkpoint, but never replay uncertain actions.
+        await asyncio.to_thread(self.store.recover_after_restart)
         self.loop_task = asyncio.create_task(self.loop())
 
     async def close(self):

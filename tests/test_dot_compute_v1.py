@@ -315,3 +315,33 @@ def test_execute_compute_cancel_acknowledgement(tmp_path,monkeypatch):
         await server.wait_closed()
     asyncio.run(scenario(True))
     asyncio.run(scenario(False))
+
+
+def test_browser_action_restart_recovery_never_replays(tmp_path):
+    import uuid
+    from app.dot_v1 import DotGoal,DotStore
+    store=DotStore(tmp_path)
+    body=DotGoal(goal="browser task",model="default",provider="browser_session",idempotency_key=uuid.uuid4())
+    task=store.create("a",body,"binding")
+    store.schedule("a",task["id"])
+    first=store.claim("a",task["id"],scheduled=True)
+    store.checkpoint(first,phase="tool",pending_call='{"action":"tool","name":"browser_session.navigate","arguments":{"url":"https://example.com"}}')
+    running=store.claim("a",task["id"],scheduled=True)
+    assert running["status"]=="running" and running["phase"]=="tool"
+    recovered=store.recover_after_restart()
+    assert recovered["browser_actions"]==1
+    current=store.list("a")[0]
+    assert current["status"]=="interrupted"
+    assert "not replayed" in current["error"]
+    with pytest.raises(ValueError):
+        store.claim("a",task["id"],scheduled=True)
+
+    second=store.create("b",body.model_copy(update={"idempotency_key":uuid.uuid4()}),"binding")
+    store.schedule("b",second["id"])
+    paused=store.control("b",second["id"],"pause")
+    manual=store.manual_claim("b",second["id"],paused["updated"],"observe")
+    assert manual["status"]=="manual"
+    recovered=store.recover_after_restart()
+    assert recovered["manual_actions"]==1
+    assert store.list("b")[0]["status"]=="interrupted"
+    assert store.due()==[]
