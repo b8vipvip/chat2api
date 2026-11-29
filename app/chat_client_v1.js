@@ -5185,6 +5185,26 @@
     finally{if(objectUrl)URL.revokeObjectURL(objectUrl);}
   }
 
+  function rememberNativeFrameRequest(requestId){
+    if(!state.nativeFrameRequests.has(requestId) && state.nativeFrameRequests.size>=128){
+      const oldest=state.nativeFrameRequests.values().next().value;
+      state.nativeFrameRequests.delete(oldest);
+      for(const key of [...state.nativeFrameUrls.keys()]){
+        if(key.startsWith(oldest+":")){
+          try{URL.revokeObjectURL(state.nativeFrameUrls.get(key));}catch(_){}
+          state.nativeFrameUrls.delete(key);
+          state.nativeFrameSequences.delete(key);
+        }
+      }
+    }
+    state.nativeFrameRequests.add(requestId);
+  }
+  function resumeNativeFrameStreams(){
+    for(const message of currentConversation()?.messages||[])
+      if(message.requestId && state.nativeFrameRequests.has(message.requestId))
+        void streamNativeContent(message.requestId);
+  }
+
   function consumeNativeSseFrame(frame,requestId) {
     const lines = frame.split(/\r?\n/);
     let eventName = "message";
@@ -5195,7 +5215,7 @@
     }
     if (eventName === "native.end") return true;
     if (eventName === "native.frame" && data.length) {
-      state.nativeFrameRequests.add(requestId);
+      rememberNativeFrameRequest(requestId);
       try { void updateNativeFrame(requestId,JSON.parse(data.join("\n"))); } catch (_) {}
       return false;
     }
@@ -6211,6 +6231,10 @@
       state.nativeStreams.forEach(controller=>controller.abort());
       state.nativeStreams.clear();
       state.nativeSnapshots.clear();
+      for(const url of state.nativeFrameUrls.values())try{URL.revokeObjectURL(url);}catch(_){}
+      state.nativeFrameUrls.clear();
+      state.nativeFrameSequences.clear();
+      state.nativeFrameRequests.clear();
     }
     state.storageKey = nextStorageKey;
     state.conversations = loadHistory();
@@ -6484,6 +6508,7 @@
       void loadModels();
       void retryInitialConversationSync();
       void pullConversationDelta();
+      resumeNativeFrameStreams();
     }
   });
   window.addEventListener("focus", () => {
@@ -6491,6 +6516,7 @@
       void loadModels();
       void retryInitialConversationSync();
       void pullConversationDelta();
+      resumeNativeFrameStreams();
     }
   });
   window.addEventListener("pageshow", () => startConversationChangeStream());
@@ -6504,6 +6530,7 @@
     if (document.visibilityState === "visible") {
       startConversationChangeStream();
       void pullConversationDelta();
+      resumeNativeFrameStreams();
       void reconcileInterruptedPluginTasks();
     }
   }, 5000);

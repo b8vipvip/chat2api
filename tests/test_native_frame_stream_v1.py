@@ -15,6 +15,7 @@ def _frame(sequence: int = 1, surface_id: int = 0, color: str = "red") -> dict:
     image.save(output, "JPEG", quality=85)
     return {
         "type": "chat.native.frame",
+        "request_id": "req_native_frame_12345",
         "frame_id": f"{sequence:032x}",
         "sequence": sequence,
         "surface_id": surface_id,
@@ -65,9 +66,14 @@ def test_native_frame_store_rejects_bad_metadata_bytes_and_cross_client(tmp_path
     bad["height"] = 2048
     with pytest.raises(ValueError):
         store.publish("req_native_frame_12345", "alice", "worker-a", bad)
+    store.publish("req_native_frame_12345", "alice", "worker-a", _frame())
     with pytest.raises(ValueError, match="owner changed"):
         store.publish("req_native_frame_12345", "alice", "worker-b", _frame(2))
     with pytest.raises(ValueError):
         store.publish("req_native_frame_12345", "alice", "worker-a", {
             **_frame(), "surface_id": 4,
+        })
+    with pytest.raises(ValueError, match="envelope"):
+        store.publish("req_native_frame_12345", "alice", "worker-a", {
+            **_frame(), "request_id": "req_other_frame_12345",
         })

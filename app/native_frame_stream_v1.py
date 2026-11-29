@@ -30,6 +30,8 @@ MAX_HEIGHT = 2048
 MAX_PIXELS = 8 * 1024 * 1024
 MAX_SURFACES = 4
 MAX_AGE_SECONDS = 30 * 60
+MAX_FRAME_STORE_BYTES = 32 * 1024 * 1024
+MAX_FRAME_RECORDS = 128
 
 
 class NativeFrameStore:
@@ -43,6 +45,7 @@ class NativeFrameStore:
         except OSError:
             pass
         self._lock = threading.RLock()
+        self._last_prune_at = 0.0
 
     @staticmethod
     def _valid_request(request_id: str) -> str:
@@ -153,8 +156,40 @@ class NativeFrameStore:
                     raise ValueError("conflicting native frame sequence")
             self._atomic_write(image_path, normalized)
             self._atomic_write(meta_path, json.dumps(meta, separators=(",", ":")).encode("utf-8"))
+            if now - self._last_prune_at >= 5.0:
+                self._prune_locked(now)
+                self._last_prune_at = now
         return {key: value for key, value in meta.items()
                 if key not in {"owner", "client_id", "sha256", "size"}}
+
+    def _prune_locked(self, now: float) -> None:
+        records = []
+        total = 0
+        for meta_path in self.root.glob("*.json"):
+            meta = self._read_meta(meta_path)
+            image_path = meta_path.with_suffix(".jpg")
+            if not isinstance(meta, dict):
+                meta_path.unlink(missing_ok=True)
+                image_path.unlink(missing_ok=True)
+                continue
+            updated, size = meta.get("updated_at"), meta.get("size")
+            if type(updated) not in (int, float) or now - updated > MAX_AGE_SECONDS:
+                meta_path.unlink(missing_ok=True)
+                image_path.unlink(missing_ok=True)
+                continue
+            if type(size) is not int or size < 0:
+                try:
+                    size = image_path.stat().st_size
+                except OSError:
+                    size = 0
+            records.append((float(updated), size, meta_path, image_path))
+            total += size
+        records.sort(key=lambda item: item[0])
+        while records and (len(records) > MAX_FRAME_RECORDS or total > MAX_FRAME_STORE_BYTES):
+            _, size, meta_path, image_path = records.pop(0)
+            total -= size
+            meta_path.unlink(missing_ok=True)
+            image_path.unlink(missing_ok=True)
 
     def list(self, request_id: str, owner: str) -> list[dict[str, Any]]:
         request_id = self._valid_request(request_id)
