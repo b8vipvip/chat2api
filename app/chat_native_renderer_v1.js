@@ -377,14 +377,27 @@
     if (!value || typeof value !== "object" || Array.isArray(value) || depth > 64 || counts.nodes >= MAX_NODES) return false;
     counts.nodes += 1;
     const tag = value.tag;
+    if (tag === "canvas_surface") {
+      counts.rasters = (counts.rasters || 0) + 1;
+      if(!Number.isInteger(value.width) || !Number.isInteger(value.height) ||
+          value.width<2 || value.height<2 || value.width>4096 || value.height>4096 ||
+          !Number.isInteger(value.surface_id) || value.surface_id<0 || value.surface_id>=4) return false;
+      counts.rasterPixels=(counts.rasterPixels || 0)+value.width*value.height;
+      return counts.rasterPixels<=12*1024*1024 && counts.rasters<=4 &&
+        !MATH_TAGS.has(parentTag) && !SVG_TAGS.has(parentTag) &&
+        !["select","option","input","button","img"].includes(parentTag) &&
+        Object.keys(value).length===4;
+    }
     if (tag === "canvas_raster") {
       counts.rasters = (counts.rasters || 0) + 1;
       if(!Number.isInteger(value.width) || !Number.isInteger(value.height) ||
-        value.width<1 || value.height<1 || value.width>4096 || value.height>4096) return false;
+        value.width<1 || value.height<1 || value.width>4096 || value.height>4096 ||
+        (value.surface_id!==undefined && (!Number.isInteger(value.surface_id) || value.surface_id<0 || value.surface_id>=4))) return false;
       counts.rasterPixels=(counts.rasterPixels || 0)+value.width*value.height;
+      const expected=value.surface_id===undefined?4:5;
       return counts.rasterPixels<=12*1024*1024 && counts.rasters <= 4 && !MATH_TAGS.has(parentTag) && !SVG_TAGS.has(parentTag) &&
         !["select","option","input","button","img"].includes(parentTag) &&
-        Object.keys(value).length === 4 &&
+        Object.keys(value).length === expected &&
         typeof value.png === "string" && value.png.length <= 933336 &&
         value.png.startsWith("iVBORw0KGgo") && /^[A-Za-z0-9+/]+={0,2}$/.test(value.png);
     }
@@ -726,8 +739,29 @@
       if(annotated) return annotated;
     }
     let element;
+    if (tag === "canvas_surface") {
+      const index=Number.isInteger(value.surface_id)?value.surface_id:
+        (Number.isInteger(context.canvasIndex)?context.canvasIndex:0);
+      context.canvasIndex=Math.max(Number.isInteger(context.canvasIndex)?context.canvasIndex:0,index+1);
+      const wrapper=document.createElement("div");
+      wrapper.className="native-canvas-frame native-canvas-live-only";
+      const placeholder=document.createElement("div");
+      placeholder.className="native-canvas-live-placeholder";
+      placeholder.textContent="Canvas 实时画面正在等待可用帧";
+      placeholder.setAttribute("role","img");
+      placeholder.setAttribute("aria-label","ChatGPT 原生 Canvas 实时画面");
+      const video=document.createElement("canvas");
+      video.className="native-canvas-video-preview";
+      video.setAttribute("data-native-frame-index",String(index));
+      video.width=value.width;video.height=value.height;video.hidden=true;
+      video.setAttribute("aria-label","ChatGPT 原生 Canvas 实时画面");
+      wrapper.append(placeholder,video);
+      return wrapper;
+    }
     if (tag === "canvas_raster") {
-      const index=Number.isInteger(context.canvasIndex)?context.canvasIndex++:0;
+      const index=Number.isInteger(value.surface_id)?value.surface_id:
+        (Number.isInteger(context.canvasIndex)?context.canvasIndex:0);
+      context.canvasIndex=Math.max(Number.isInteger(context.canvasIndex)?context.canvasIndex:0,index+1);
       const wrapper=document.createElement("div");
       wrapper.className="native-canvas-frame";
       const image=document.createElement("img");
