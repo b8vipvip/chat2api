@@ -1,0 +1,745 @@
+#!/usr/bin/env python3
+"""Operator-owned Unix socket service. Never mount a Docker socket in Web Chat.
+
+Run only on a dedicated compute host/runtime with gVisor runsc installed.
+Each request starts a fresh networkless sandbox, with fixed image digests and
+no host mounts. The optional website fetch is independently bounded and pinned.
+"""
+from __future__ import annotations
+
+import base64
+import http.client
+import ipaddress
+import json
+import os
+import re
+import selectors
+import socket
+import socketserver
+import ssl
+import sys
+import fcntl
+import stat
+import subprocess
+import tempfile
+import time
+import uuid
+from pathlib import Path
+from urllib.parse import urlsplit
+
+MAX_REQUEST = 16384
+MAX_OUTPUT = 12000
+MAX_HTML = 256 * 1024
+MAX_RESOURCE = 1536 * 1024
+MAX_RESOURCE_COUNT = 48
+MAX_RESOURCE_TOTAL = 8 * 1024 * 1024
+MAX_SESSION_LINE = 2 * 1024 * 1024 + 128 * 1024
+MAX_PROFILE_STATE = 512 * 1024
+PROFILE_MAGIC = b'DOTP1'
+MAX_SESSIONS = 2
+SESSION_IDLE = 600
+SESSION_LIFETIME = 1800
+SESSIONS = {}
+POISONED = False
+IMAGE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9./:_-]*@sha256:[0-9a-f]{64}$")
+
+
+class Rejected(ValueError):
+    pass
+
+
+class Cancelled(Exception):
+    pass
+
+
+def check_client(client):
+    if client is not None:
+        with selectors.DefaultSelector() as sel:
+            sel.register(client,selectors.EVENT_READ)
+            if sel.select(0):
+                raise Cancelled()
+
+
+def configured_image(name):
+    value = os.environ.get(name, "")
+    if not IMAGE.fullmatch(value):
+        raise Rejected("A fixed image digest is required")
+    return value
+
+
+def sandbox_command(name, image, browser=False):
+    if not IMAGE.fullmatch(image) or not re.fullmatch(r"dot-[0-9a-f]{32}",name):
+        raise Rejected("Invalid sandbox configuration")
+    return [
+        "docker","run","--rm","-i","--name",name,"--label","chat2api.dot.ephemeral=1",
+        "--pull=never","--runtime=runsc","--network=none","--read-only","--init",
+        "--stop-timeout=2",
+        "--cap-drop=ALL","--security-opt=no-new-privileges",
+        "--user=65532:65532","--pids-limit=128","--memory=512m","--memory-swap=512m",
+        "--cpus=1","--ulimit=nofile=256:256","--ulimit=fsize=1048576:1048576",
+        "--tmpfs","/tmp:rw,nosuid,nodev,noexec,size=96m,mode=1777",
+        "--env","HOME=/tmp","--entrypoint","timeout",image,
+        "--signal=KILL","30s","python3",
+        *(["-I","-B","/opt/dot/browser.py"] if browser else ["-I","-B","-u","-"]),
+    ]
+
+
+def ensure_removed(name):
+    global POISONED
+    try:
+        subprocess.run(["docker","rm","-f",name],stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL,timeout=10,check=False)
+        remaining = subprocess.check_output(["docker","ps","-aq","--filter","name=^/"+name+"$"],
+                                            timeout=10).strip()
+        if remaining:
+            raise RuntimeError("Container remains")
+    except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+        POISONED = True
+        raise RuntimeError("Sandbox cleanup could not be verified") from exc
+
+
+def run_sandbox(payload, image, browser=False, client=None):
+    name = "dot-" + uuid.uuid4().hex
+    cmd = sandbox_command(name,image,browser)
+    output = bytearray()
+    timed_out = False
+    truncated = False
+    with tempfile.TemporaryFile() as source:
+        source.write(payload)
+        source.seek(0)
+        process = subprocess.Popen(cmd, stdin=source, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, close_fds=True)
+        try:
+            deadline = time.monotonic()+35
+            with selectors.DefaultSelector() as sel:
+                sel.register(process.stdout,selectors.EVENT_READ)
+                if client is not None:
+                    sel.register(client,selectors.EVENT_READ)
+                while True:
+                    remaining = deadline-time.monotonic()
+                    ready = sel.select(max(0,remaining))
+                    if any(key.fileobj is client for key,_ in ready):
+                        raise Cancelled()
+                    if remaining <= 0 or not ready:
+                        timed_out = True
+                        break
+                    chunk = os.read(process.stdout.fileno(),4096)
+                    if not chunk:
+                        break
+                    output.extend(chunk[:MAX_OUTPUT-len(output)])
+                    if len(output) >= MAX_OUTPUT:
+                        truncated = True
+                        break
+            if not timed_out and not truncated:
+                try:
+                    process.wait(timeout=max(.1,deadline-time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=5)
+            process.stdout.close()
+            # Killing docker CLI alone does not stop the container.
+            ensure_removed(name)
+        return {"output":output.decode("utf-8","replace"),"exit_code":process.returncode,
+                "timed_out":timed_out,"truncated":truncated}
+
+
+def approved_url(raw, allow):
+    if not isinstance(raw,str) or not 1 <= len(raw) <= 1800 or any(ord(c)<33 or ord(c)>126 for c in raw):
+        raise Rejected("Invalid URL")
+    parsed = urlsplit(raw)
+    host = parsed.hostname
+    if (parsed.scheme != "https" or not host or parsed.username is not None
+            or parsed.password is not None or parsed.port not in (None,443)
+            or parsed.fragment or host not in allow or not re.fullmatch(r"[a-z0-9.-]+",host)):
+        raise Rejected("URL not in operator HTTPS allowlist")
+    return parsed
+
+
+def public_ip(raw):
+    ip = ipaddress.ip_address(raw)
+    if isinstance(ip,ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not (ip.is_multicast or ip.is_reserved or ip.is_link_local or ip.is_unspecified)
+
+
+def public_addresses(host):
+    rows = socket.getaddrinfo(host,443,type=socket.SOCK_STREAM)
+    addresses = sorted({row[4][0] for row in rows})
+    if not addresses or any(not public_ip(ip) for ip in addresses):
+        raise Rejected("Non-public DNS answer")
+    return addresses
+
+
+class PinnedHTTPS(http.client.HTTPSConnection):
+    def __init__(self, host, ip):
+        super().__init__(host,443,timeout=8,context=ssl.create_default_context())
+        self.ip = ip
+
+    def connect(self):
+        sock = socket.create_connection((self.ip,443),timeout=8)
+        try:
+            self.sock = self._context.wrap_socket(sock,server_hostname=self.host)
+        except BaseException:
+            sock.close()
+            raise
+
+
+def fetch_html(url):
+    allow = {s.strip().lower() for s in os.environ.get("DOT_BROWSER_ALLOWED_HOSTS","").split(",") if s.strip()}
+    parsed = approved_url(url,allow)
+    ip = public_addresses(parsed.hostname)[0]
+    conn = PinnedHTTPS(parsed.hostname,ip)
+    try:
+        path = parsed.path or "/"
+        if parsed.query:
+            path += "?" + parsed.query
+        conn.request("GET",path,headers={"Accept":"text/html","Accept-Encoding":"identity",
+                                         "User-Agent":"Chat2API-Dot-Snapshot/1","Connection":"close"})
+        response = conn.getresponse()
+        if response.status != 200 or response.getheader("Content-Encoding","identity").lower() != "identity":
+            raise Rejected("Only direct 200 identity responses are supported")
+        if response.getheader("Content-Type","").split(";")[0].strip().lower() != "text/html":
+            raise Rejected("Only HTML is supported")
+        result = bytearray()
+        deadline = time.monotonic()+12
+        while len(result) <= MAX_HTML:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("HTML deadline")
+            chunk = response.read1(min(16384,MAX_HTML+1-len(result)))
+            if not chunk:
+                break
+            result.extend(chunk)
+        if len(result)>MAX_HTML:
+            raise Rejected("HTML exceeds snapshot limit")
+        return bytes(result)
+    finally:
+        conn.close()
+
+
+def fetch_resource(url, method, headers, budget, client=None, *, allow_post=False, body=None):
+    """Fetch allowlisted HTTPS resources through DNS-pinned TLS."""
+    check_client(client)
+    if method not in {"GET","HEAD","OPTIONS"} and not (method=="POST" and allow_post):
+        raise Rejected("Browser network writes are disabled")
+    allow = {s.strip().lower() for s in os.environ.get("DOT_BROWSER_ALLOWED_HOSTS","").split(",") if s.strip()}
+    parsed = approved_url(url,allow)
+    if budget["count"] >= MAX_RESOURCE_COUNT or budget["bytes"] >= MAX_RESOURCE_TOTAL:
+        raise Rejected("Browser resource budget exceeded")
+    budget["count"] += 1
+    ip = public_addresses(parsed.hostname)[0]
+    conn = PinnedHTTPS(parsed.hostname,ip)
+    conn.timeout = 6
+    safe = {}
+    allowed_headers = {"accept","accept-language","cookie","authorization","referer",
+                       "origin","user-agent","range","x-requested-with",
+                       "access-control-request-method","access-control-request-headers","content-type"}
+    for key,value in (headers or {}).items():
+        name = str(key).lower()
+        value = str(value)
+        if name in allowed_headers and len(value)<=4096 and not any(c in value for c in "\r\n"):
+            if name == "referer":
+                source = urlsplit(value).hostname
+                if source and source.lower()!=parsed.hostname.lower():
+                    continue
+            if name == "origin":
+                source = urlsplit(value).hostname
+                if source and source.lower() not in allow:
+                    continue
+            if name == "authorization":
+                referer = urlsplit(headers.get("referer","")).hostname
+                if referer and referer.lower()!=parsed.hostname.lower():
+                    continue
+            safe[name] = value
+    if method == "POST":
+        content_type = (headers or {}).get("content-type","").split(";",1)[0].strip().lower()
+        if not allow_post or not isinstance(body,bytes) or len(body)>65536 or content_type not in {"application/x-www-form-urlencoded","multipart/form-data","application/json"}:
+            raise Rejected("Browser POST requires a one-time human login grant")
+    elif body not in (None,b""):
+        raise Rejected("Unexpected browser request body")
+    safe["accept-encoding"] = "identity"
+    safe["connection"] = "close"
+    path = parsed.path or "/"
+    if parsed.query:
+        path += "?" + parsed.query
+    try:
+        if method == "POST":
+            conn.request(method,path,body=body,headers=safe)
+        else:
+            conn.request(method,path,headers=safe)
+        response = conn.getresponse()
+        encoding = response.getheader("Content-Encoding","identity").lower()
+        if encoding not in {"","identity"}:
+            raise Rejected("Compressed upstream responses are not supported")
+        length = response.getheader("Content-Length")
+        if length and (not length.isdigit() or int(length)>MAX_RESOURCE):
+            raise Rejected("Browser resource exceeds size limit")
+        result = bytearray()
+        deadline = time.monotonic()+8
+        if method != "HEAD":
+            while len(result)<=MAX_RESOURCE:
+                check_client(client)
+                if time.monotonic()>=deadline:
+                    raise TimeoutError("Browser resource deadline")
+                chunk = response.read1(min(16384,MAX_RESOURCE+1-len(result)))
+                if not chunk:
+                    break
+                result.extend(chunk)
+        if len(result)>MAX_RESOURCE or budget["bytes"]+len(result)>MAX_RESOURCE_TOTAL:
+            raise Rejected("Browser resource byte limit")
+        budget["bytes"] += len(result)
+        out_headers = {}
+        cookies = []
+        for name,value in response.getheaders():
+            key = name.lower()
+            if key == "set-cookie":
+                if len(value)<=4096 and len(cookies)<20:
+                    cookies.append(value)
+            elif key in {"content-type","cache-control","expires","last-modified","etag",
+                         "location","content-security-policy","content-security-policy-report-only",
+                         "x-content-type-options","referrer-policy","access-control-allow-origin",
+                         "access-control-allow-credentials","access-control-allow-headers",
+                         "access-control-allow-methods","access-control-expose-headers",
+                         "access-control-max-age"} and len(value)<=4096:
+                out_headers[key] = value
+        return {"status":response.status,"headers":out_headers,"cookies":cookies,
+                "body":base64.b64encode(result).decode("ascii")}
+    finally:
+        conn.close()
+
+
+def close_session(owner):
+    session = SESSIONS.pop(owner,None)
+    if session is None:
+        return
+    proc = session["process"]
+    try:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=5)
+    finally:
+        proc.stdin.close()
+        proc.stdout.close()
+        ensure_removed(session["name"])
+
+
+def reap_sessions():
+    now = time.monotonic()
+    for owner,session in list(SESSIONS.items()):
+        if (session["process"].poll() is not None or now-session["last"]>SESSION_IDLE
+                or now-session["created"]>SESSION_LIFETIME):
+            close_session(owner)
+
+
+def profile_config():
+    state_dir = os.environ.get("DOT_BROWSER_STATE_DIR","")
+    key_file = os.environ.get("DOT_BROWSER_STATE_KEY_FILE","")
+    if not state_dir.startswith("/") or not key_file.startswith("/"):
+        raise Rejected("Encrypted browser profile storage is not configured")
+    directory = Path(state_dir)
+    try:
+        info = os.lstat(directory)
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or directory.is_symlink()):
+            raise Rejected("Unsafe browser profile directory permissions")
+        fd = os.open(key_file,os.O_RDONLY|os.O_NOFOLLOW)
+        try:
+            key_info = os.fstat(fd)
+            key = os.read(fd,33)
+        finally:
+            os.close(fd)
+        if (not stat.S_ISREG(key_info.st_mode) or key_info.st_uid != os.getuid()
+                or key_info.st_mode & 0o077 or key_info.st_size != 32 or len(key) != 32):
+            raise Rejected("Unsafe browser profile key permissions")
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        return directory,key,AESGCM
+    except (OSError,ImportError) as exc:
+        raise Rejected("Encrypted browser profile storage is unavailable") from exc
+
+
+def load_browser_profile(owner):
+    directory,key,AESGCM = profile_config()
+    path = directory/(owner+".bin")
+    try:
+        fd = os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_size > MAX_PROFILE_STATE+64):
+            raise Rejected("Unsafe encrypted browser profile")
+        encrypted = os.read(fd,MAX_PROFILE_STATE+65)
+    finally:
+        os.close(fd)
+    if len(encrypted)<33 or encrypted[:5]!=PROFILE_MAGIC:
+        raise Rejected("Invalid encrypted browser profile")
+    try:
+        plain = AESGCM(key).decrypt(encrypted[5:17],encrypted[17:],b"chat2api-dot-browser:"+owner.encode())
+        if len(plain)>MAX_PROFILE_STATE:
+            raise Rejected("Browser profile exceeds size limit")
+        state = json.loads(plain)
+        if not isinstance(state,dict) or not isinstance(state.get("cookies",[]),list) or not isinstance(state.get("origins",[]),list):
+            raise Rejected("Invalid browser profile state")
+        return state
+    except Exception as exc:
+        raise Rejected("Browser profile authentication failed; clear the profile to recover") from exc
+
+
+def save_browser_profile(owner,state):
+    directory,key,AESGCM = profile_config()
+    plain = json.dumps(state,ensure_ascii=False,separators=(",",":")).encode()
+    if len(plain)>MAX_PROFILE_STATE:
+        raise Rejected("Browser profile exceeds encrypted storage limit")
+    nonce = __import__("secrets").token_bytes(12)
+    encrypted = PROFILE_MAGIC+nonce+AESGCM(key).encrypt(nonce,plain,b"chat2api-dot-browser:"+owner.encode())
+    target = directory/(owner+".bin")
+    try:
+        old = os.lstat(target)
+        if not stat.S_ISREG(old.st_mode) or old.st_uid != os.getuid() or old.st_mode & 0o077:
+            raise Rejected("Unsafe browser profile target")
+    except FileNotFoundError:
+        pass
+    temp = directory/("."+owner+"."+uuid.uuid4().hex+".tmp")
+    fd = os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    try:
+        view = memoryview(encrypted)
+        while view:
+            view = view[os.write(fd,view):]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    try:
+        os.replace(temp,target)
+        dir_fd = os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    finally:
+        try:
+            temp.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def clear_browser_profile(owner):
+    raw_dir = os.environ.get("DOT_BROWSER_STATE_DIR","")
+    if not raw_dir.startswith("/"):
+        raise Rejected("Encrypted browser profile storage is not configured")
+    directory = Path(raw_dir)
+    info = os.lstat(directory)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077 or directory.is_symlink():
+        raise Rejected("Unsafe browser profile directory permissions")
+    target = directory/(owner+".bin")
+    try:
+        target_info = os.lstat(target)
+        if not stat.S_ISREG(target_info.st_mode) or target_info.st_uid!=os.getuid():
+            raise Rejected("Unsafe browser profile target")
+        target.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def session_command(owner, task, tool, args, client=None, *, manual=False):
+    if not re.fullmatch(r"[0-9a-f]{64}",owner) or not re.fullmatch(r"[0-9a-f-]{36}",task):
+        raise Rejected("Invalid session identity")
+    if os.environ.get("DOT_BROWSER_SESSION_ENABLED") != "1":
+        raise Rejected("Interactive browser disabled")
+    reap_sessions()
+    if tool == "clear_profile" and not args:
+        close_session(owner)
+        clear_browser_profile(owner)
+        return {"ok":True,"data":[{"text":"Browser profile cleared"}]}
+    session = SESSIONS.get(owner)
+    if session and session["task"] != task:
+        if tool != "navigate":
+            raise Rejected("Owner already has another browser task")
+        close_session(owner)
+        session = None
+    if session is not None and not manual:
+        session["write_grant_until"] = 0
+    if tool == "grant_login" and not args:
+        if not manual or session is None or not session.get("current_host"):
+            raise Rejected("Login grant requires an active user takeover")
+        session["write_grant_host"] = session["current_host"]
+        session["write_grant_until"] = time.monotonic()+60
+        return {"ok":True,"data":[{"text":"One same-origin POST login submission granted for 60 seconds"}]}
+    if tool == "navigate" and set(args)=={"url"}:
+        if session is None and len(SESSIONS)>=MAX_SESSIONS:
+            raise Rejected("Browser capacity reached")
+        allow = {s.strip().lower() for s in os.environ.get("DOT_BROWSER_ALLOWED_HOSTS","").split(",") if s.strip()}
+        approved_url(args["url"],allow)
+        profile_state = load_browser_profile(owner) if session is None else None
+        if session is not None:
+            session["write_grant_until"] = 0
+        command = {"action":"navigate","url":args["url"]}
+        if session is None:
+            command["profile_state"] = profile_state
+    elif tool == "click" and set(args)=={"x","y"} and all(type(args[k]) is int for k in ("x","y")) and 0<=args["x"]<800 and 0<=args["y"]<450:
+        command = {"action":"click",**args}
+    elif tool == "type_text" and set(args)=={"text"} and isinstance(args["text"],str) and 1<=len(args["text"])<=1000:
+        command = {"action":"type_text",**args}
+    elif tool == "scroll" and set(args)=={"dy"} and type(args["dy"]) is int and -2000<=args["dy"]<=2000:
+        command = {"action":"scroll",**args}
+    elif tool == "press_key" and set(args)=={"key"} and isinstance(args["key"],str) and args["key"] in {"Tab","Shift+Tab","Enter","Escape","Backspace","Delete","ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Home","End","PageUp","PageDown","Space"}:
+        command = {"action":"press_key",**args}
+    elif tool == "observe" and not args:
+        command = {"action":"observe"}
+    elif tool == "frame" and not args:
+        command = {"action":"frame"}
+    else:
+        raise Rejected("Invalid browser action")
+    if session is None:
+        if tool != "navigate":
+            raise Rejected("Browser session missing; navigate first")
+        if len(SESSIONS)>=MAX_SESSIONS:
+            raise Rejected("Browser capacity reached")
+        name = "dot-"+uuid.uuid4().hex
+        cmd = sandbox_command(name,configured_image("DOT_BROWSER_SESSION_IMAGE"),browser=True)
+        idx = cmd.index("30s")
+        cmd[idx:] = ["1800s","python3","-I","-B","/opt/dot/session.py"]
+        proc = subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL,close_fds=True)
+        os.set_blocking(proc.stdin.fileno(),False)
+        os.set_blocking(proc.stdout.fileno(),False)
+        session = {"task":task,"name":name,"process":proc,"last":time.monotonic(),"created":time.monotonic()}
+        SESSIONS[owner] = session
+    proc = session["process"]
+    try:
+        wire = (json.dumps(command,ensure_ascii=True)+"\n").encode()
+        output = bytearray()
+        budget = {"count":0,"bytes":0}
+        deadline = time.monotonic()+35
+
+        def write_child(data):
+            offset = 0
+            while offset < len(data):
+                check_client(client)
+                if proc.poll() is not None or time.monotonic()>=deadline:
+                    raise TimeoutError("Browser IPC deadline")
+                with selectors.DefaultSelector() as write_sel:
+                    write_sel.register(proc.stdin,selectors.EVENT_WRITE)
+                    if client is not None:
+                        write_sel.register(client,selectors.EVENT_READ)
+                    ready = write_sel.select(min(.5,max(0,deadline-time.monotonic())))
+                if any(key.fileobj is client for key,_ in ready):
+                    raise Cancelled()
+                if not ready:
+                    continue
+                offset += os.write(proc.stdin.fileno(),data[offset:offset+65536])
+
+        write_child(wire)
+        while time.monotonic()<deadline:
+            check_client(client)
+            with selectors.DefaultSelector() as sel:
+                sel.register(proc.stdout,selectors.EVENT_READ)
+                if client is not None:
+                    sel.register(client,selectors.EVENT_READ)
+                ready = sel.select(min(.5,max(0,deadline-time.monotonic())))
+            if any(key.fileobj is client for key,_ in ready):
+                raise Cancelled()
+            if not ready:
+                if proc.poll() is not None:
+                    raise RuntimeError("Browser exited")
+                continue
+            chunk = os.read(proc.stdout.fileno(),8192)
+            if not chunk:
+                raise RuntimeError("Browser exited")
+            output.extend(chunk)
+            if len(output)>MAX_SESSION_LINE:
+                raise RuntimeError("Oversized browser IPC")
+            while b"\n" in output:
+                line,_,rest = output.partition(b"\n")
+                output = bytearray(rest)
+                message = json.loads(line)
+                if isinstance(message,dict) and message.get("event")=="network_request":
+                    try:
+                        method = message.get("method","")
+                        if method == "POST":
+                            host = urlsplit(message.get("url","")).hostname
+                            if (not manual or session.get("write_grant_until",0)<=time.monotonic()
+                                    or host != session.get("write_grant_host")):
+                                raise Rejected("No active same-origin human login grant")
+                            body = base64.b64decode(message.get("body",""),validate=True)
+                            session["write_grant_until"] = 0
+                            response = fetch_resource(message.get("url",""),method,message.get("headers",{}),
+                                                      budget,client,allow_post=True,body=body)
+                        else:
+                            response = fetch_resource(message.get("url",""),method,message.get("headers",{}),budget,client)
+                    except Cancelled:
+                        raise
+                    except Exception:
+                        response = {"status":451,"headers":{"content-type":"text/plain"},
+                                    "cookies":[],"body":""}
+                    reply = {"response_to":message.get("id"),**response}
+                    write_child((json.dumps(reply,separators=(",",":"))+"\n").encode())
+                    continue
+                if not isinstance(message,dict) or message.get("ok") is not True:
+                    raise RuntimeError("Browser action failed")
+                session["last"] = time.monotonic()
+                current_url = message["data"][0].get("url","")
+                session["current_host"] = (urlsplit(current_url).hostname or "").lower()
+                encoded_profile = message.pop("profile_state",None)
+                if encoded_profile is not None:
+                    if not isinstance(encoded_profile,str):
+                        raise RuntimeError("Invalid browser profile checkpoint")
+                    profile_raw = base64.b64decode(encoded_profile,validate=True)
+                    if len(profile_raw)>MAX_PROFILE_STATE:
+                        raise Rejected("Browser profile exceeds size limit")
+                    profile_state = json.loads(profile_raw)
+                    if not isinstance(profile_state,dict):
+                        raise Rejected("Invalid browser profile checkpoint")
+                    save_browser_profile(owner,profile_state)
+                elif tool != "frame":
+                    raise RuntimeError("Browser profile checkpoint missing")
+                message["data"][0]["mode"] = "online_allowlisted"
+                message["data"][0]["network_requests"] = budget["count"]
+                message["data"][0]["network_bytes"] = budget["bytes"]
+                return message
+        raise TimeoutError("Browser action deadline")
+    except BaseException:
+        # An uncertain action cannot be resumed or replayed against this page.
+        close_session(owner)
+        raise
+
+
+def bounded_fetch(url,client=None):
+    proc = subprocess.Popen([sys.executable,__file__,"--fetch"],stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+    payload = json.dumps(url).encode()
+    deadline = time.monotonic()+25
+    try:
+        while True:
+            check_client(client)
+            remaining = deadline-time.monotonic()
+            if remaining<=0:
+                raise TimeoutError("Fetch deadline")
+            try:
+                out,_ = proc.communicate(input=payload,timeout=min(.2,remaining))
+                break
+            except subprocess.TimeoutExpired:
+                payload = None
+        if proc.returncode == 2:
+            raise Rejected("Website snapshot rejected")
+        if proc.returncode or len(out)>MAX_HTML:
+            raise RuntimeError("Website snapshot failed")
+        return out
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate(timeout=5)
+
+
+def handle(value,client=None):
+    if POISONED:
+        return {"ok":False,"status":503}
+    if not isinstance(value,dict):
+        raise Rejected("Invalid request")
+    fields = {"provider","tool","arguments"}
+    if value.get("provider") == "browser_session":
+        expected = fields|{"owner","task"}
+        if set(value) not in (expected,expected|{"manual"}) or not isinstance(value["arguments"],dict):
+            raise Rejected("Invalid session request")
+        manual = value.get("manual",False)
+        if type(manual) is not bool:
+            raise Rejected("Invalid manual flag")
+        return session_command(value["owner"],value["task"],value["tool"],value["arguments"],client,manual=manual)
+    if set(value)!=fields:
+        raise Rejected("Invalid request")
+    args = value["arguments"]
+    if not isinstance(args,dict):
+        raise Rejected("Invalid arguments")
+    key = (value["provider"],value["tool"])
+    if key == ("code","run_python") and set(args)=={"code"}:
+        code = args["code"]
+        if not isinstance(code,str) or not 1<=len(code.encode())<=4096:
+            raise Rejected("Invalid code length")
+        row = run_sandbox(code.encode(),configured_image("DOT_CODE_IMAGE"),client=client)
+    elif key == ("browser","open_url") and set(args)=={"url"}:
+        image = configured_image("DOT_BROWSER_IMAGE")
+        page = bounded_fetch(args["url"],client)
+        row = run_sandbox(page,image,browser=True,client=client)
+        row["url"] = args["url"]
+        row["mode"] = "offline_static_snapshot"
+    else:
+        raise Rejected("Unsupported tool")
+    return {"ok":True,"data":[row]}
+
+
+class Handler(socketserver.StreamRequestHandler):
+    def handle(self):
+        self.connection.settimeout(5)
+        try:
+            raw = self.rfile.readline(MAX_REQUEST+1)
+            if len(raw)>MAX_REQUEST or not raw.endswith(b"\n"):
+                raise Rejected("Invalid message")
+            result = handle(json.loads(raw),self.connection)
+        except Cancelled:
+            result = {"ok":False,"status":409,"cancelled":True,"cleanup_confirmed":not POISONED}
+        except (Rejected,ValueError,TypeError):
+            result = {"ok":False,"status":422}
+        except (TimeoutError,socket.timeout,subprocess.TimeoutExpired):
+            result = {"ok":False,"status":504}
+        except Exception:
+            result = {"ok":False,"status":502}
+        try:
+            self.wfile.write(json.dumps(result,ensure_ascii=False).encode()+b"\n")
+        except OSError:
+            pass
+
+
+class RunnerServer(socketserver.UnixStreamServer):
+    def service_actions(self):
+        reap_sessions()
+
+
+def main():
+    if os.environ.get("DOT_BROWSER_SESSION_ENABLED") == "1":
+        profile_config()
+    path = Path(os.environ["DOT_RUNNER_SOCKET"])
+    if not path.is_absolute() or path.exists() or path.is_symlink():
+        raise RuntimeError("Use an absent absolute socket in a private operator-owned directory")
+    parent = path.parent.stat()
+    if path.parent.is_symlink() or not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid() or parent.st_mode & 0o002:
+        raise RuntimeError("Unsafe socket directory")
+    # Fail closed if gVisor isn't installed; never fall back to runc.
+    runtimes = json.loads(subprocess.check_output(["docker","info","--format","{{json .Runtimes}}"],timeout=15))
+    if "runsc" not in runtimes:
+        raise RuntimeError("gVisor runsc runtime required")
+    os.umask(0o117)
+    # One runner per dedicated daemon. Reap labeled abandoned containers.
+    fd = os.open(path.parent / ".dot-compute.lock",os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+    try:
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        stale = subprocess.check_output(["docker","ps","-a","--filter",
+            "label=chat2api.dot.ephemeral=1","--format","{{.Names}}"],timeout=15).decode().splitlines()
+        for name in stale:
+            if not re.fullmatch(r"dot-[0-9a-f]{32}",name):
+                raise RuntimeError("Unexpected labeled container")
+            ensure_removed(name)
+        with RunnerServer(str(path),Handler) as server:
+            try:
+                os.chmod(path,0o660)
+                server.serve_forever()
+            finally:
+                for owner in list(SESSIONS):
+                    close_session(owner)
+                path.unlink(missing_ok=True)
+    finally:
+        os.close(fd)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--fetch"]:
+        try:
+            url = json.loads(sys.stdin.buffer.read(MAX_REQUEST+1))
+            sys.stdout.buffer.write(fetch_html(url))
+        except (Rejected, ValueError):
+            raise SystemExit(2)
+        except Exception:
+            raise SystemExit(1)
+    else:
+        main()

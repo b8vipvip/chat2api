@@ -490,7 +490,7 @@ test("conversation switching and bootstrap cannot resurrect an image-only model"
     source.indexOf("  async function loadModels("));
   const context=vm.createContext({
     state,currentConversation:()=>state.conversations.find(row=>row.id===state.activeConversationId),
-    loadModels:async()=>{},renderAll(){},hydrateNativeSnapshots:async()=>{},
+    loadModels:async()=>{},renderAll(){},hydrateNativeSnapshots:async()=>{},pruneInactiveNativeSnapshots(){},
     toast(message){throw new Error(message)},document:{body:{classList:{remove(){}}}},
   });
   const select=vm.runInContext(sourceSelector+source.slice(start,end)+"\nsetActiveConversation",context);
@@ -659,7 +659,7 @@ test("search opening is rejected before hydration while generation is active", (
   const state={conversations:[active],activeConversationId:active.id,streaming:true,
     pendingConversationDeletes:new Set(),pendingImages:[],pendingFiles:[]};
   let hydrations=0;
-  const ctx=vm.createContext({state,toast(){},
+  const ctx=vm.createContext({state,toast(){},pruneInactiveNativeSnapshots(){},
     hydrateSearchConversation(){hydrations++;throw Error("must not hydrate");}
   });
   const start=source.indexOf("  function setActiveConversation(");
@@ -763,4 +763,59 @@ test("longer Voice checkpoints cannot overwrite the confirmed final transcript",
   assert.equal(mergeConversation(row(checkpoint,"2"),row(final,"1")).messages[0].content,"final");
   const interrupted={...checkpoint,recoveryStatus:"voice_partial",content:"interrupted"};
   assert.equal(mergeConversation(row(checkpoint,"2"),row(interrupted,"1")).messages[0].content,"interrupted");
+});
+
+
+test("normalization retains request-bound native-only completed replies on reload",()=>{
+  const start=source.indexOf("  function hasPersistableMessageContent(");
+  const end=source.indexOf("  function loadHistory(",start);
+  const normalize=vm.runInNewContext(source.slice(start,end)+"\nnormalizeConversationRow",{
+    MAX_MESSAGES:100,state:{selectedModel:"default"},id:()=>"generated",
+    normalizeMessageContent:value=>value,normalizeToolEvents:()=>[],
+    normalizeToolReferences:()=>[],messageAttachmentIds:()=>[],normalizeMediaPlayback:()=>[],
+  });
+  const row=normalize({id:"native-conversation",messages:[
+    {id:"native",role:"assistant",content:"",requestId:"req_native_only_123456",recoveryStatus:"completed"},
+    {id:"invalid",role:"assistant",content:"",recoveryStatus:"completed"},
+    {id:"user",role:"user",content:"question"},
+  ]});
+  assert.deepEqual(Array.from(row.messages,message=>message.id),["native","user"]);
+  assert.equal(row.messages[0].content,"");
+  assert.equal(row.messages[0].requestId,"req_native_only_123456");
+});
+
+
+test("native media resume merges per file without losing a newer seek on another device",()=>{
+  const row=(positionMs,updatedAt)=>({id:"conversation",messages:[
+    {id:"message",role:"assistant",requestId:"req_native_playback_1234",content:"video",recoveryStatus:"completed",
+      mediaPlayback:[{fileId:"file_1234",positionMs,updatedAt}]}
+  ]});
+  const merged=mergeConversation(row(42000,200),row(1000,300));
+  assert.deepEqual(JSON.parse(JSON.stringify(merged.messages[0].mediaPlayback)),
+    [{fileId:"file_1234",positionMs:1000,updatedAt:300}]);
+});
+
+test("outbound sync excludes empty orphan placeholders while retaining valid terminal request identities",()=>{
+  const start=source.indexOf("  function hasPersistableMessageContent(");
+  const end=source.indexOf("  function messageContentWeight(",start);
+  const api=vm.runInNewContext(source.slice(start,end)+"\n({normalizeConversationRow,serverConversationPayload})",{
+    MAX_MESSAGES:100,state:{selectedModel:"default"},id:()=>"generated",
+    normalizeMessageContent:value=>value,normalizeToolEvents:value=>value||[],
+    normalizeToolReferences:value=>value||[],messageAttachmentIds:()=>[],normalizeMediaPlayback:value=>value||[],
+  });
+  const messages=[
+    {id:"user",role:"user",content:"question"},
+    {id:"native",role:"assistant",content:"",requestId:"req_native_only_123456",recoveryStatus:"completed"},
+    {id:"cancelled",role:"assistant",content:"",requestId:"req_cancelled_123456",recoveryStatus:"cancelled"},
+    {id:"refs",role:"assistant",content:"",references:[{url:"https://docs.python.org/3/",title:"source"}]},
+    {id:"pending",role:"assistant",content:"",pending:true,recoveryStatus:"tool_planning"},
+    {id:"orphan",role:"assistant",content:"",recoveryStatus:"error"},
+    {id:"spaces",role:"assistant",content:"  "},
+    {id:"empty-user",role:"user",content:""},
+  ];
+  const row={id:"native-conversation",messages};
+  const payload=api.serverConversationPayload(row);
+  assert.deepEqual(Array.from(payload.messages,m=>m.id),messages.slice(0,5).map(m=>m.id));
+  assert.deepEqual(Array.from(api.normalizeConversationRow(payload).messages,m=>m.id),messages.slice(0,5).map(m=>m.id));
+  assert.equal(row.messages.length,8);
 });

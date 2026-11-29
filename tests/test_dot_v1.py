@@ -436,3 +436,511 @@ def test_running_read_can_pause_without_losing_pending_call(tmp_path,monkeypatch
         assert store.list("a")[0]["pending_call"] == plan
         assert store.list("a")[0]["tool_attempt"] == 1
     asyncio.run(scenario())
+
+
+def test_dot_production_installer_registers_routes(tmp_path):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from app.dot_v1 import install_dot_v1
+
+    app = FastAPI()
+    app.state.settings = SimpleNamespace(data_dir=str(tmp_path))
+    install_dot_v1(app)
+    assert app.state.dot_v1_installed is True
+    assert app.state.dot_store is not None
+    assert app.state.dot_runtime is not None
+    paths = {route.path for route in app.routes}
+    assert "/chat/dot" in paths
+    assert "/api/user/chat/dot" in paths
+
+
+def test_multi_agent_results_persist_and_recover_without_replaying_running_agents(tmp_path):
+    store=DotStore(tmp_path)
+    task=store.create("a",DotGoal(goal="Compare two approaches",model="default",
+        idempotency_key=uuid.uuid4(),multi_agent=True))
+    assert task["multi_agent"]==1 and task["agent_state"]=="pending"
+    running=store.claim("a",task["id"])
+    assert store.start_agents(running) is True
+    store.save_agent_results(running,[{"role":"Investigator","content":"facts"},
+                                      {"role":"Critic","content":"risks"}])
+    recovered=store.recover_after_restart()
+    assert recovered["multi_agent_resumed"]==1
+    resumed=store.list("a")[0]
+    assert resumed["status"]=="scheduled" and resumed["agent_state"]=="ready"
+    claimed=store.claim("a",task["id"],scheduled=True)
+    assert store.begin_agent_synthesis(claimed)
+    store.complete_agent_synthesis(claimed)
+    store.finish("a",task["id"],claimed["request_id"],"completed","done")
+    assert store.list("a")[0]["agent_state"]=="completed"
+
+    other=store.create("b",DotGoal(goal="Second task",model="default",
+        idempotency_key=uuid.uuid4(),multi_agent=True))
+    other_running=store.claim("b",other["id"])
+    store.start_agents(other_running)
+    recovered=store.recover_after_restart()
+    assert recovered["multi_agent_interrupted"]==1
+    assert store.list("b")[0]["status"]=="interrupted"
+
+
+def test_multi_agent_idempotency_and_account_isolation(tmp_path):
+    store=DotStore(tmp_path)
+    body=DotGoal(goal="Independent review",model="default",idempotency_key=uuid.uuid4(),multi_agent=True)
+    first=store.create("a",body)
+    assert first==store.create("a",body)
+    with pytest.raises(KeyError):
+        store.claim("b",first["id"])
+
+
+def test_multi_agent_runtime_runs_parallel_roles_and_synthesis(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from fastapi.responses import JSONResponse
+    from app.dot_v1 import DotGoal,DotRuntime,DotStore
+
+    store=DotStore(tmp_path)
+    task=store.create("a",DotGoal(goal="Compare two designs",model="default",
+        idempotency_key=uuid.uuid4(),multi_agent=True))
+    task=store.claim("a",task["id"])
+    runtime=DotRuntime(SimpleNamespace(state=SimpleNamespace()),store)
+    calls=[]
+    async def adapter(body,request,receive,request_id,principal):
+        calls.append(request_id)
+        content="synthesized answer" if request_id==task["request_id"] else "independent finding"
+        return JSONResponse({"choices":[{"message":{"content":content}}]})
+    async def scenario():
+        result=await runtime.multi_agent_analysis(task,adapter,None,None,"")
+        assert result=="synthesized answer"
+    asyncio.run(scenario())
+    assert len(calls)==4
+    assert store.list("a")[0]["agent_state"]=="completed"
+
+
+def test_multi_agent_requires_two_successful_subagents(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from fastapi.responses import JSONResponse
+    from app.dot_v1 import DotGoal,DotRuntime,DotStore
+
+    store=DotStore(tmp_path)
+    task=store.create("a",DotGoal(goal="Review",model="default",
+        idempotency_key=uuid.uuid4(),multi_agent=True))
+    task=store.claim("a",task["id"])
+    runtime=DotRuntime(SimpleNamespace(state=SimpleNamespace()),store)
+    async def adapter(body,request,receive,request_id,principal):
+        if request_id in runtime.agent_request_ids(task):
+            return JSONResponse({"error":"failed"},status_code=503)
+        raise AssertionError("Synthesis must not run with fewer than two agents")
+    async def scenario():
+        assert await runtime.multi_agent_analysis(task,adapter,None,None,"") is None
+    asyncio.run(scenario())
+    assert store.list("a")[0]["status"]=="failed"
+
+
+def test_multi_agent_restart_keeps_dispatched_synthesis_request_id(tmp_path):
+    store=DotStore(tmp_path)
+    task=store.create("a",DotGoal(goal="test",model="default",multi_agent=True,idempotency_key=uuid.uuid4()))
+    running=store.claim("a",task["id"])
+    assert store.start_agents(running)
+    store.save_agent_results(running,[{"role":"a","content":"a"},{"role":"b","content":"b"}])
+    assert store.begin_agent_synthesis(running)
+    assert not store.begin_agent_synthesis(running)
+    recovered=DotStore(tmp_path)
+    assert recovered.recover_after_restart()["multi_agent_resumed"]==0
+    current=recovered.list("a")[0]
+    assert current["status"]=="running" and current["agent_state"]=="synthesizing"
+    assert current["request_id"]==running["request_id"]
+    assert recovered.due()==[]
+    recovered.complete_agent_synthesis(current)
+    assert recovered.recover_after_restart()["multi_agent_resumed"]==0
+    assert recovered.list("a")[0]["request_id"]==running["request_id"]
+
+
+def test_multi_agent_repeat_preserves_mode(tmp_path):
+    store=DotStore(tmp_path)
+    task=store.create("a",DotGoal(goal="repeat",model="default",multi_agent=True,idempotency_key=uuid.uuid4()))
+    store.schedule("a",task["id"],0,86400)
+    running=store.claim("a",task["id"],scheduled=True)
+    result=store.finish("a",task["id"],running["request_id"],"completed","ok")
+    successor=next(row for row in store.list("a") if row["id"]==result["successor_id"])
+    assert successor["multi_agent"]==1 and successor["agent_state"]=="pending"
+
+
+def test_multi_agent_stop_targets_each_subrequest(tmp_path,monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from app.dot_v1 import DotRuntime
+    store=DotStore(tmp_path)
+    task=store.create("a",DotGoal(goal="review",model="default",multi_agent=True,idempotency_key=uuid.uuid4()))
+    running=store.claim("a",task["id"])
+    assert store.start_agents(running)
+    active=store.list("a")[0]
+    runtime=DotRuntime(SimpleNamespace(state=SimpleNamespace()),store)
+    called=[]
+    async def signal(task,rid):
+        called.append(rid)
+    monkeypatch.setattr(runtime,"_signal_request_stop",signal)
+    asyncio.run(runtime.signal_stop(active))
+    assert called==runtime.agent_request_ids(active)
+    assert len(set(called))==3 and all(x.startswith("req_") for x in called)
+
+
+def test_auto_memory_learning_is_opt_in_safe_deduplicated_and_retrievable(tmp_path):
+    store=DotStore(tmp_path)
+    owner="memory-owner"
+    assert store.memory_settings(owner)["auto_learn"] is False
+    store.create(owner,DotGoal(goal="请记住：以后回复请使用简体中文。",model="default",idempotency_key=uuid.uuid4()))
+    assert store.memory_items(owner)==[]
+    store.memory_settings(owner,True)
+    store.create(owner,DotGoal(goal="请记住：以后回复请使用简体中文。",model="default",idempotency_key=uuid.uuid4()))
+    items=store.memory_items(owner)
+    assert len(items)==1
+    assert "简体中文" in items[0]["content"]
+    retrieved=store.retrieve_memory(owner,"请用中文回复")
+    assert "简体中文" in retrieved
+    store.create(owner,DotGoal(goal="记住我的 API Key 是 sk-12345678901234567890",model="default",idempotency_key=uuid.uuid4()))
+    assert len(store.memory_items(owner))==1
+    store.create(owner,DotGoal(goal="I prefer concise summaries",model="default",idempotency_key=uuid.uuid4()))
+    assert len(store.memory_items(owner))==2
+    assert store.delete_memory_item(owner,items[0]["id"]) is True
+    assert len(store.memory_items(owner))==1
+
+
+def test_auto_memory_is_account_isolated_and_retrieval_is_relevant(tmp_path):
+    store=DotStore(tmp_path)
+    store.memory_settings("a",True)
+    store.memory_settings("b",True)
+    store.create("a",DotGoal(goal="以后回复都使用简体中文",model="default",idempotency_key=uuid.uuid4()))
+    store.create("b",DotGoal(goal="I prefer concise summaries",model="default",idempotency_key=uuid.uuid4()))
+    assert "简体中文" in store.retrieve_memory("a","中文回复")
+    assert "简体中文" not in store.retrieve_memory("b","中文回复")
+
+
+def test_dot_policy_approval_and_tool_quota(tmp_path):
+    store=DotStore(tmp_path)
+    owner="account-a"
+    owner_hash=store._owner_hash(owner)
+    task=store.create(owner,DotGoal(goal="browser task",model="default",idempotency_key=uuid.uuid4(),
+                                    provider="browser_session"),"binding")
+    store.admin_set_policy(owner_hash,{"enabled":True,"max_active_tasks":1,"max_daily_tasks":10,
+        "max_daily_tool_calls":1,"max_browser_actions_per_task":5,"require_approval_for_compute":True})
+    task=store.list(owner)[0]
+    assert task["status"]=="pending_approval" and task["approval_status"]=="pending"
+    with pytest.raises(ValueError,match="not been approved"):
+        store.claim(owner,task["id"])
+    approved=store.admin_decide(owner_hash,task["id"],True,"approved")
+    assert approved["status"]=="queued" and approved["approval_status"]=="approved"
+    first=store.claim(owner,task["id"])
+    store.checkpoint(first,phase="tool",pending_call='{"action":"tool","name":"browser_session.observe","arguments":{}}')
+    tool=store.claim(owner,task["id"],scheduled=True)
+    assert tool["status"]=="running"
+    store.finish(owner,task["id"],tool["request_id"],"completed","ok")
+    second=store.create(owner,DotGoal(goal="second browser task",model="default",idempotency_key=uuid.uuid4(),
+                                      provider="browser_session"),"binding")
+    store.admin_decide(owner_hash,second["id"],True,"")
+    second_model=store.claim(owner,second["id"])
+    store.checkpoint(second_model,phase="tool",pending_call='{"action":"tool","name":"browser_session.observe","arguments":{}}')
+    with pytest.raises(ValueError,match="daily Dot tool-call quota"):
+        store.claim(owner,second["id"],scheduled=True)
+
+
+def test_dot_user_quota_enforcement_and_disable(tmp_path):
+    store=DotStore(tmp_path)
+    owner="account-b"
+    owner_hash=store._owner_hash(owner)
+    store.create(owner,DotGoal(goal="first",model="default",idempotency_key=uuid.uuid4()))
+    store.admin_set_policy(owner_hash,{"enabled":True,"max_active_tasks":1,"max_daily_tasks":1,
+        "max_daily_tool_calls":0,"max_browser_actions_per_task":1,"require_approval_for_compute":False})
+    with pytest.raises(ValueError,match="daily Dot task quota"):
+        store.create(owner,DotGoal(goal="second",model="default",idempotency_key=uuid.uuid4()))
+    store.admin_set_policy(owner_hash,{"enabled":False,"max_active_tasks":1,"max_daily_tasks":1,
+        "max_daily_tool_calls":0,"max_browser_actions_per_task":1,"require_approval_for_compute":False})
+    with pytest.raises(ValueError,match="disabled"):
+        store.create(owner,DotGoal(goal="blocked",model="default",idempotency_key=uuid.uuid4()))
+
+
+def test_dot_admin_routes_require_master_key_and_same_origin(tmp_path):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.dot_admin_v1 import install_dot_admin_v1
+    app=FastAPI()
+    app.state.settings=SimpleNamespace(api_key="master-secret")
+    app.state.dot_store=DotStore(tmp_path)
+    owner="account-c"
+    app.state.dot_store.create(owner,DotGoal(goal="task",model="default",idempotency_key=uuid.uuid4()))
+    install_dot_admin_v1(app)
+    client=TestClient(app)
+    assert client.get("/api/admin/dot/users").status_code==401
+    assert client.get("/api/admin/dot/users",headers={"Authorization":"Bearer managed-user-key"}).status_code==401
+    headers={"Authorization":"Bearer master-secret"}
+    users=client.get("/api/admin/dot/users",headers=headers)
+    assert users.status_code==200
+    owner_hash=users.json()["data"][0]["owner_hash"]
+    policy={"enabled":True,"max_active_tasks":2,"max_daily_tasks":10,"max_daily_tool_calls":20,
+            "max_browser_actions_per_task":5,"require_approval_for_compute":True}
+    assert client.put("/api/admin/dot/users/"+owner_hash+"/policy",headers=headers,json=policy).status_code==403
+    write_headers={**headers,"Origin":"http://testserver"}
+    assert client.put("/api/admin/dot/users/"+owner_hash+"/policy",headers=write_headers,json=policy).status_code==200
+    assert client.get("/admin/dot").status_code==200
+
+
+def test_disabling_dot_cancels_queued_and_scheduled_tasks(tmp_path):
+    store=DotStore(tmp_path)
+    owner="account-disabled"
+    owner_hash=store._owner_hash(owner)
+    queued=store.create(owner,DotGoal(goal="queued",model="default",idempotency_key=uuid.uuid4()))
+    scheduled=store.create(owner,DotGoal(goal="scheduled",model="default",idempotency_key=uuid.uuid4()))
+    store.schedule(owner,scheduled["id"],60,0)
+    store.admin_set_policy(owner_hash,{"enabled":False,"max_active_tasks":1,"max_daily_tasks":10,
+        "max_daily_tool_calls":10,"max_browser_actions_per_task":10,"require_approval_for_compute":False})
+    rows={row["id"]:row for row in store.list(owner)}
+    assert rows[queued["id"]]["status"]=="cancelled"
+    assert rows[scheduled["id"]]["status"]=="cancelled"
+
+
+def test_dot_admission_budget_survives_delete_and_restart(tmp_path):
+    store=DotStore(tmp_path)
+    owner="budget"
+    first=store.create(owner,goal())
+    store.admin_set_policy(store._owner_hash(owner),{**store._default_policy(),"max_daily_tasks":1})
+    store.remove(owner,first["id"])
+    with pytest.raises(ValueError,match="daily Dot task quota"):
+        DotStore(tmp_path).create(owner,goal())
+
+
+def test_dot_recurring_compute_requires_fresh_approval(tmp_path,monkeypatch):
+    import app.dot_v1 as dot
+    now=[1800000000.0]
+    monkeypatch.setattr(dot.time,"time",lambda:now[0])
+    store=DotStore(tmp_path)
+    owner="repeat"
+    first=store.create(owner,DotGoal(goal="repeat",model="default",provider="browser_session",
+                       idempotency_key=uuid.uuid4()),"binding")
+    scheduled=store.schedule(owner,first["id"],60,86400)
+    policy={**store._default_policy(),"require_approval_for_compute":True}
+    store.admin_set_policy(store._owner_hash(owner),policy)
+    approved=store.admin_decide(store._owner_hash(owner),first["id"],True)
+    assert approved["status"]=="scheduled"
+    assert store.list(owner)[0]["run_at"]==scheduled["run_at"]
+    now[0]+=60
+    running=store.claim(owner,first["id"],scheduled=True)
+    done=store.finish(owner,first["id"],running["request_id"],"completed","ok")
+    child=next(row for row in store.list(owner) if row["id"]==done["successor_id"])
+    assert child["status"]=="pending_approval"
+    with pytest.raises(ValueError,match="not been approved"):
+        store.claim(owner,child["id"],scheduled=True)
+    assert store.admin_decide(store._owner_hash(owner),child["id"],True)["status"]=="scheduled"
+
+
+def test_dot_policy_change_fences_running_unapproved_compute(tmp_path):
+    store=DotStore(tmp_path)
+    owner="active"
+    row=store.create(owner,DotGoal(goal="test",model="default",provider="browser_session",
+                     idempotency_key=uuid.uuid4()),"binding")
+    running=store.claim(owner,row["id"])
+    store.admin_set_policy(store._owner_hash(owner),{**store._default_policy(),"require_approval_for_compute":True})
+    assert store.stopped(owner,row["id"],running["request_id"])
+    assert store.checkpoint(running,phase="model")=="cancelled"
+
+
+def test_dot_recurrence_inherits_compute_approval_and_multi_agent_policy(tmp_path):
+    import uuid
+    from app.dot_v1 import DotGoal, DotStore
+
+    store = DotStore(tmp_path)
+    owner = "recurring-multi-agent-owner"
+    task_id = uuid.uuid4()
+    store.create(owner, DotGoal(
+        goal="Review a browser workflow", model="default", provider="browser_session",
+        multi_agent=True, idempotency_key=task_id,
+    ), "binding")
+    owner_hash = store._owner_hash(owner)
+    store.admin_set_policy(owner_hash, {
+        "enabled": True, "max_active_tasks": 1, "max_daily_tasks": 2,
+        "max_daily_tool_calls": 20, "max_browser_actions_per_task": 5,
+        "require_approval_for_compute": True,
+    })
+    assert store.list(owner)[0]["status"] == "pending_approval"
+    store.admin_decide(owner_hash, str(task_id), True)
+    store.schedule(owner, str(task_id), 0, 86400)
+    running = store.claim(owner, str(task_id), scheduled=True)
+    completed = store.finish(owner, str(task_id), running["request_id"], "completed", "done")
+
+    successor = next(row for row in store.list(owner) if row["id"] == completed["successor_id"])
+    assert successor["status"] == "pending_approval"
+    assert successor["approval_status"] == "pending"
+    assert successor["approval_resume_status"] == "scheduled"
+    assert successor["multi_agent"] == 1
+    assert successor["agent_state"] == "pending"
+
+
+def test_dot_idempotency_rejects_multi_agent_mode_change(tmp_path):
+    import uuid
+    import pytest
+    from app.dot_v1 import DotGoal, DotStore
+
+    store = DotStore(tmp_path)
+    task_id = uuid.uuid4()
+    store.create("owner", DotGoal(
+        goal="Compare designs", model="default", multi_agent=True, idempotency_key=task_id,
+    ))
+    with pytest.raises(ValueError, match="idempotency"):
+        store.create("owner", DotGoal(
+            goal="Compare designs", model="default", multi_agent=False, idempotency_key=task_id,
+        ))
+
+
+def test_dot_live_frame_refresh_rechecks_account_policy(tmp_path):
+    import uuid
+    import pytest
+    from app.dot_v1 import DotGoal, DotStore
+
+    store = DotStore(tmp_path)
+    owner = "frame-policy-owner"
+    task = store.create(owner, DotGoal(
+        goal="Inspect page", model="default", provider="browser_session",
+        idempotency_key=uuid.uuid4(),
+    ), "binding")
+    store.schedule(owner, task["id"], 0, 86400)
+    paused = store.control(owner, task["id"], "pause")
+    owner_hash = store._owner_hash(owner)
+    store.admin_set_policy(owner_hash, {
+        "enabled": True, "max_active_tasks": 1, "max_daily_tasks": 10,
+        "max_daily_tool_calls": 10, "max_browser_actions_per_task": 5,
+        "require_approval_for_compute": False,
+    })
+    with store.tx() as db:
+        db.execute("UPDATE dot_user_policy SET enabled=0 WHERE owner=?", (owner,))
+    with pytest.raises(ValueError, match="disabled|approval"):
+        store.frame_refresh_claim(owner, task["id"], paused["updated"])
+
+
+def test_dot_memory_conflict_updates_are_audited_and_semantically_retrievable(tmp_path):
+    import uuid
+    from app.dot_v1 import DotGoal, DotStore
+
+    store=DotStore(tmp_path)
+    owner="memory-conflict-owner"
+    store.memory_settings(owner,True)
+    store.create(owner,DotGoal(goal="以后请用中文回答我",model="default",idempotency_key=uuid.uuid4()))
+    store.create(owner,DotGoal(goal="以后请用英文回答我",model="default",idempotency_key=uuid.uuid4()))
+
+    items=store.memory_items(owner)
+    assert len(items)==1
+    assert items[0]["content"]=="回答语言偏好：英文"
+    history=store.memory_history(owner)
+    assert len(history)==1
+    assert history[0]["old_content"]=="回答语言偏好：中文"
+    assert "英文" in store.retrieve_memory(owner,"我应该用什么语言回复你")
+    assert "中文" not in store.retrieve_memory(owner,"我应该用什么语言回复你")
+
+
+def test_dot_background_terminal_notifications_are_durable_and_user_scoped(tmp_path):
+    import uuid
+    from app.dot_v1 import DotGoal, DotStore
+
+    store=DotStore(tmp_path)
+    task=store.create("owner-a",DotGoal(
+        goal="Prepare weekly summary",model="default",idempotency_key=uuid.uuid4()))
+    claimed=store.claim("owner-a",task["id"])
+    store.finish("owner-a",task["id"],claimed["request_id"],"completed","Weekly summary ready")
+
+    notifications=store.notifications("owner-a")
+    assert len(notifications)==1
+    assert notifications[0]["status"]=="completed"
+    assert notifications[0]["message"]=="Weekly summary ready"
+    assert store.notifications("owner-b")==[]
+    store.mark_notification_read("owner-a",notifications[0]["id"])
+    assert store.notifications("owner-a")[0]["read_at"]>0
+    assert store.mark_all_notifications_read("owner-a")==0
+
+
+def test_dot_slack_provider_modes_and_tools_are_read_only():
+    import uuid
+    from app.dot_agent_v1 import TOOLS
+    from app.dot_v1 import DotGoal
+
+    for provider in ("slack", "github,slack", "gmail,slack", "github,gmail,slack"):
+        DotGoal(goal="Find project decisions", model="default", provider=provider,
+                idempotency_key=uuid.uuid4())
+    assert TOOLS["slack.search_messages"] == ("query", "page")
+    assert TOOLS["slack.get_thread"] == ("channel", "ts", "cursor")
+    assert not any(name.startswith("slack.") and any(word in name for word in ("send", "post", "write", "delete"))
+                   for name in TOOLS)
+
+
+def test_dot_proactive_rule_materializes_scheduled_readonly_task_once(tmp_path):
+    from app.dot_v1 import DotProactiveRule, DotStore
+
+    store=DotStore(tmp_path)
+    owner="proactive-owner"
+    rule=store.create_proactive_rule(owner,DotProactiveRule(
+        goal="Review new repository issues and summarize urgent changes",
+        model="default",provider="github",interval_seconds=3600,
+        auto_execute=True,use_memory=True,
+    ),"github-binding")
+    with store.tx() as db:
+        db.execute("UPDATE dot_proactive_rules SET next_run=0 WHERE owner=? AND id=?",(owner,rule["id"]))
+    due=store.due_proactive_rules()
+    assert len(due)==1
+    task=store.materialize_proactive_rule(owner,rule["id"],"github-binding")
+    assert task["status"]=="scheduled"
+    assert task["provider"]=="github"
+    assert task["binding"]=="github-binding"
+    assert task["origin"]=="proactive"
+    assert task["proactive_rule_id"]==rule["id"]
+    assert task["use_memory"]==1
+    assert store.due_proactive_rules()==[]
+
+
+def test_dot_proactive_rule_rejects_changed_plugin_binding(tmp_path):
+    from app.dot_v1 import DotProactiveRule, DotStore
+
+    store=DotStore(tmp_path)
+    owner="proactive-stale-owner"
+    rule=store.create_proactive_rule(owner,DotProactiveRule(
+        goal="Check new project messages",model="default",provider="slack",
+        interval_seconds=86400,auto_execute=True,
+    ),"old-slack-binding")
+    with store.tx() as db:
+        db.execute("UPDATE dot_proactive_rules SET next_run=0 WHERE owner=? AND id=?",(owner,rule["id"]))
+    assert store.materialize_proactive_rule(owner,rule["id"],"new-slack-binding") is None
+    updated=store.proactive_rules(owner)[0]
+    assert "authorization changed" in updated["last_error"].lower()
+    assert not store.list(owner)
+
+
+def test_dot_proactive_suggestions_do_not_auto_execute_by_default(tmp_path):
+    from app.dot_v1 import DotProactiveRule, DotStore
+
+    store=DotStore(tmp_path)
+    owner="proactive-suggestion-owner"
+    rule=store.create_proactive_rule(owner,DotProactiveRule(
+        goal="Summarize recent Gmail messages",model="default",provider="gmail",
+        interval_seconds=86400,auto_execute=False,
+    ),"gmail-binding")
+    with store.tx() as db:
+        db.execute("UPDATE dot_proactive_rules SET next_run=0 WHERE owner=? AND id=?",(owner,rule["id"]))
+    task=store.materialize_proactive_rule(owner,rule["id"],"gmail-binding")
+    assert task["status"]=="queued"
+    assert task["origin"]=="proactive"
+
+
+def test_dot_proactive_rule_does_not_duplicate_while_previous_task_is_active(tmp_path):
+    from app.dot_v1 import DotProactiveRule, DotStore
+
+    store=DotStore(tmp_path)
+    owner="proactive-no-duplicate-owner"
+    rule=store.create_proactive_rule(owner,DotProactiveRule(
+        goal="Check for newly opened critical issues",model="default",provider="github",
+        interval_seconds=3600,auto_execute=True,
+    ),"github-binding")
+    with store.tx() as db:
+        db.execute("UPDATE dot_proactive_rules SET next_run=0 WHERE owner=? AND id=?",(owner,rule["id"]))
+    first=store.materialize_proactive_rule(owner,rule["id"],"github-binding")
+    assert first is not None
+    with store.tx() as db:
+        db.execute("UPDATE dot_proactive_rules SET next_run=0 WHERE owner=? AND id=?",(owner,rule["id"]))
+    assert store.materialize_proactive_rule(owner,rule["id"],"github-binding") is None
+    assert len(store.list(owner))==1
+    assert "previous proactive task" in store.proactive_rules(owner)[0]["last_error"].lower()

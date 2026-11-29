@@ -175,33 +175,221 @@
     link.addEventListener("keydown",event=>{if(event.key==="Escape")hide();});
   }
 
-  // Bounded language-neutral highlighting for canonical plain-text code.
-  // Never interpret code as HTML or change its exact copyable text.
+  // Only use a unique, bounded TeX annotation on a captured MathML tree.
+  // The original snapshot remains authoritative; unsupported TeX falls back
+  // to the original native MathML rather than a misleading error formula.
+  function renderAnnotatedMath(value) {
+    if(typeof window.katex?.render!=="function") return null;
+    const annotations=[],stack=[value],display=value.math_attrs?.display==="block";
+    while(stack.length){
+      const node=stack.pop();
+      for(const [key,item] of Object.entries(node.math_attrs || {})){
+        // KaTeX is a deterministic cross-browser path only when it cannot
+        // discard an explicit MathML presentation override. Keep default
+        // root metadata, but preserve the native MathML tree for styled
+        // fractions/operators/tables, directional math or nested mstyle.
+        const rootDefaults={
+          display:display?"block":"inline",
+          displaystyle:display?"true":"false",
+          scriptlevel:"0",
+          mathvariant:"normal",
+          mathsize:"normal",
+          dir:"ltr",
+        };
+        const allowedRoot=node===value && Object.prototype.hasOwnProperty.call(rootDefaults,key)
+          && rootDefaults[key]===item;
+        const allowedAnnotation=node.tag==="annotation" && key==="encoding" && item==="application/x-tex";
+        if(!allowedRoot && !allowedAnnotation) return null;
+      }
+      if(node.tag==="annotation" && node.math_attrs?.encoding==="application/x-tex"){
+        if(typeof node.text!=="string" || (node.children || []).length) return null;
+        annotations.push(node.text);
+      }
+      stack.push(...(node.children || []));
+    }
+    if(annotations.length!==1 || !annotations[0].trim() || annotations[0].length>8192) return null;
+    const target=document.createElement(display?"div":"span");
+    target.className=display?"native-math-scroll native-katex":"native-katex";
+    if(display) target.setAttribute("tabindex","0");
+    try {
+      window.katex.render(annotations[0],target,{
+        displayMode:display,output:"htmlAndMathml",trust:false,throwOnError:true,
+        strict:"error",maxExpand:1000,maxSize:20,
+      });
+      return target;
+    } catch (_) { return null; }
+  }
+
+  // A bounded language-aware lexer. It never parses code as HTML and always
+  // preserves the exact source text for selection and copy operations.
+  const CODE_LANGUAGE_ALIASES = Object.freeze({
+    js:"javascript",mjs:"javascript",cjs:"javascript",node:"javascript",nodejs:"javascript",
+    ts:"typescript",mts:"typescript",cts:"typescript",typescriptreact:"tsx",javascriptreact:"jsx",
+    py:"python",python3:"python",sh:"shell",bash:"shell",zsh:"shell",fish:"shell",
+    yml:"yaml",htm:"html",xhtml:"html",svg:"xml",scss:"css",less:"css",
+    c:"cpp",h:"cpp",cc:"cpp",cxx:"cpp",hpp:"cpp",cs:"csharp",
+    "c#":"csharp",golang:"go",rs:"rust",rb:"ruby",kt:"kotlin",
+    ps1:"powershell",psm1:"powershell",patch:"diff",
+    txt:"plain",text:"plain",plaintext:"plain",none:"plain",plain:"plain",
+  });
+  function normalizeCodeLanguage(hint) {
+    const raw=String(hint||"").trim().toLowerCase().replace(/^language-/,"").split(/[\s,{]/,1)[0];
+    if(!raw || raw==="code" || raw==="unknown")return "";
+    return CODE_LANGUAGE_ALIASES[raw] || (
+      ["javascript","typescript","tsx","jsx","python","shell","sql","json","yaml","toml",
+       "html","xml","css","diff","go","rust","java","csharp","cpp","php","ruby",
+       "kotlin","swift","powershell","plain"].includes(raw) ? raw : ""
+    );
+  }
+  function codeLanguage(text,hint) {
+    const hinted=normalizeCodeLanguage(hint);
+    if(hinted)return hinted;
+    const source=String(text||"").slice(0,30000);
+    if(!source.trim())return "plain";
+    if(/^\s*(?:diff --git\b|index [\da-f]{7,}\.\.[\da-f]{7,}|@@\s+-\d)/mi.test(source) &&
+       /^(?:\+(?!\+\+)|-(?!--))/m.test(source))return "diff";
+    if(/^\s*[{\[]/.test(source)){
+      try { const parsed=JSON.parse(source); if(parsed && typeof parsed==="object")return "json"; } catch (_) {}
+    }
+    if(/^\s*#![^\n]*\bpython(?:3)?\b/m.test(source) ||
+       /^\s*(?:async\s+)?def\s+\w+\s*\([^)]*\)\s*:\s*$/m.test(source) ||
+       /^\s*from\s+[\w.]+\s+import\s+/m.test(source))return "python";
+    if(/^\s*#![^\n]*(?:\/bash|\/sh|env\s+(?:bash|sh))\b/m.test(source) ||
+       /^\s*set\s+-[euo]+\b/m.test(source) || /\b(?:then\s+fi|do\s+done)\b/.test(source) ||
+       /^\s*(?:export\s+[A-Z_]\w*=|echo\s+["'$])/m.test(source))return "shell";
+    if(/^\s*(?:SELECT\s+[\s\S]+?\s+FROM\s+|CREATE\s+TABLE\s+|INSERT\s+INTO\s+|UPDATE\s+\w+\s+SET\s+)/i.test(source))return "sql";
+    if(/^\s*<\?php\b/i.test(source) || /\$\w+\s*=\s*[^=]/.test(source) && /\b(?:echo|function)\b/.test(source))return "php";
+    if(/^\s*package\s+main\s*$/m.test(source) && /^\s*func\s+(?:main|\w+)\s*\(/m.test(source))return "go";
+    if(/^\s*(?:use\s+std::|pub\s+)?fn\s+(?:main|\w+)\s*\(/m.test(source) ||
+       /\blet\s+mut\s+\w+/.test(source) || /\bimpl\s+\w+/.test(source))return "rust";
+    if(/^\s*#include\s*[<"]/m.test(source) || /\bstd::(?:cout|cin|string|vector)\b/.test(source))return "cpp";
+    if(/\busing\s+System\s*;/.test(source) || /\bConsole\.WriteLine\s*\(/.test(source) ||
+       /^\s*namespace\s+[\w.]+\s*[{;]/m.test(source))return "csharp";
+    if(/^\s*public\s+(?:abstract\s+|final\s+)?class\s+\w+/m.test(source) ||
+       /\bpublic\s+static\s+void\s+main\s*\(/.test(source) || /^\s*package\s+[\w.]+;/m.test(source))return "java";
+    if(/^\s*(?:export\s+)?(?:interface|type|enum|namespace)\s+\w+/m.test(source) ||
+       /^\s*(?:const|let|var)\s+\w+\s*:\s*(?:string|number|boolean|[A-Z]\w*(?:<[^>]+>)?|\w+\[\])\s*=/m.test(source) ||
+       /\b(?:implements|keyof|satisfies|readonly)\b/.test(source))return "typescript";
+    if(/^\s*(?:export\s+)?(?:const|let|var)\s+[\w$]+\s*=/m.test(source) ||
+       /^\s*(?:async\s+)?function\s+[\w$]+\s*\(/m.test(source) ||
+       /^\s*import\s+.+\s+from\s+["']/m.test(source) ||
+       /\bconsole\.(?:log|warn|error)\s*\(/.test(source) || /=>/.test(source))return "javascript";
+    if(/^\s*(?:fun\s+main|val\s+\w+\s*=|var\s+\w+\s*:)/m.test(source) ||
+       /^\s*import\s+kotlin\./m.test(source))return "kotlin";
+    if(/^\s*import\s+Foundation\b/m.test(source) || /^\s*func\s+\w+\s*\([^)]*\)\s*(?:->|{)/m.test(source))return "swift";
+    if(/^\s*def\s+\w+\s*(?:\([^)]*\))?\s*$/m.test(source) && /^\s*end\s*$/m.test(source) ||
+       /^\s*(?:puts|require)\s+["']/m.test(source))return "ruby";
+    if(/^\s*(?:Write-Host|Get-[A-Z]\w*|Set-[A-Z]\w*|param\s*\()/mi.test(source) ||
+       /^\s*\$env:[A-Za-z_]\w*\s*=/mi.test(source))return "powershell";
+    if(/<!doctype\s+html|<html\b|<svg\b|<\/?[A-Za-z][\w:-]*(?:\s|\/?>)/i.test(source))return "html";
+    if(/(?:^|\n)\s*[@.#]?[A-Za-z][\w.#\s>:+-]*\s*\{[^}]*:[^}]*;?[^}]*\}/s.test(source))return "css";
+    const yamlKeys=(source.match(/(?:^|\n)\s*(?:-\s*)?[A-Za-z_][\w.-]*\s*:\s*(?:\S|$)/g)||[]).length;
+    if(yamlKeys>=2 || /^\s*---\s*$/m.test(source))return "yaml";
+    if(/^\s*\[[\w.-]+\]\s*$/m.test(source) && /^\s*[\w.-]+\s*=/m.test(source))return "toml";
+    return "plain";
+  }
+
+  const CODE_NUMBER_SOURCE="\\b(?:0[xX][\\da-fA-F]+|0[bB][01]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)(?:n)?\\b";
+  const CODE_STRING_SOURCE="\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'|\\x60(?:\\\\.|[^\\x60\\\\\\n])*\\x60";
+  function codePattern(commentSource,keywordSource,stringSource=CODE_STRING_SOURCE) {
+    return {pattern:new RegExp("(" + commentSource + ")|(" + stringSource + ")|(" +
+      CODE_NUMBER_SOURCE + ")|\\b(" + keywordSource + ")\\b","g"),
+      types:["comment","string","number","keyword"]};
+  }
+  const CODE_HIGHLIGHTERS = {
+    json:{pattern:/("(?:\\.|[^"\\])*"(?=\s*:))|("(?:\\.|[^"\\])*")|(-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|(true|false|null)\b/gi,
+      types:["key","string","number","keyword"]},
+    python:codePattern("#[^\\n]*",
+      "def|class|import|from|as|return|yield|if|elif|else|for|while|in|is|not|and|or|with|try|except|finally|raise|pass|lambda|async|await|True|False|None|match|case|global|nonlocal|assert|del",
+      "\"\"\"[\\s\\S]*?\"\"\"|'''[\\s\\S]*?'''|\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'"),
+    javascript:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "const|let|var|function|return|if|else|for|while|class|import|export|from|async|await|try|catch|finally|throw|true|false|null|undefined|new|typeof|instanceof|of|in|do|switch|case|break|continue|default|delete|void|extends|super|this|constructor|static|public|private|protected|get|set"),
+    typescript:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "const|let|var|function|return|if|else|for|while|class|import|export|from|async|await|try|catch|finally|throw|true|false|null|undefined|new|typeof|instanceof|of|in|do|switch|case|break|continue|default|delete|void|extends|super|this|constructor|static|public|private|protected|get|set|interface|type|enum|implements|readonly|keyof|unknown|never|any|string|number|boolean|as|satisfies|declare|namespace|abstract"),
+    jsx:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "const|let|var|function|return|if|else|for|while|class|import|export|from|async|await|try|catch|finally|throw|true|false|null|undefined|new|typeof|of|in|switch|case|default|extends|this"),
+    tsx:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "const|let|var|function|return|if|else|for|while|class|import|export|from|async|await|try|catch|finally|throw|true|false|null|undefined|new|typeof|of|in|switch|case|default|extends|this|interface|type|enum|implements|readonly|keyof|unknown|never|any|string|number|boolean|as|satisfies|declare|namespace"),
+    shell:codePattern("#[^\\n]*",
+      "if|then|fi|for|do|done|case|esac|while|function|export|local|echo|return|exit|elif|else|readonly|shift|source|trap|set|unset|select|in"),
+    sql:codePattern("--[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "select|from|where|join|inner|outer|left|right|group|by|order|having|limit|offset|insert|into|values|update|set|delete|create|table|alter|drop|and|or|not|as|null|distinct|union|on|case|when|then|end|with|recursive|returning|primary|key|foreign|references|index|view|constraint|exists|between|like|is|in",
+      "'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\""),
+    go:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "package|import|func|return|if|else|for|range|switch|case|default|break|continue|go|defer|select|chan|var|const|type|struct|interface|map|make|new|nil|true|false|iota|fallthrough"),
+    rust:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "as|async|await|break|const|continue|crate|dyn|else|enum|extern|false|fn|for|if|impl|in|let|loop|match|mod|move|mut|pub|ref|return|self|Self|static|struct|super|trait|true|type|unsafe|use|where|while|Some|None|Ok|Err"),
+    java:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "abstract|assert|boolean|break|byte|case|catch|char|class|const|continue|default|do|double|else|enum|extends|final|finally|float|for|if|implements|import|instanceof|int|interface|long|native|new|null|package|private|protected|public|return|short|static|strictfp|super|switch|synchronized|this|throw|throws|transient|try|void|volatile|while|true|false"),
+    csharp:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "abstract|as|base|bool|break|byte|case|catch|char|checked|class|const|continue|decimal|default|delegate|do|double|else|enum|event|explicit|extern|false|finally|fixed|float|for|foreach|goto|if|implicit|in|int|interface|internal|is|lock|long|namespace|new|null|object|operator|out|override|params|private|protected|public|readonly|ref|return|sbyte|sealed|short|sizeof|stackalloc|static|string|struct|switch|this|throw|true|try|typeof|uint|ulong|unchecked|unsafe|ushort|using|virtual|void|volatile|while"),
+    cpp:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "alignas|alignof|asm|auto|bool|break|case|catch|char|class|const|constexpr|continue|decltype|default|delete|do|double|else|enum|explicit|extern|false|float|for|friend|goto|if|inline|int|long|mutable|namespace|new|noexcept|nullptr|operator|private|protected|public|register|return|short|signed|sizeof|static|struct|switch|template|this|throw|true|try|typedef|typename|union|unsigned|using|virtual|void|volatile|while|include|std"),
+    kotlin:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "as|break|class|continue|do|else|false|for|fun|if|in|interface|is|null|object|package|return|super|this|throw|true|try|typealias|typeof|val|var|when|while|by|catch|constructor|finally|import|init|where|suspend|inline|data|sealed|open|override|private|protected|public"),
+    swift:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "associatedtype|class|deinit|enum|extension|fileprivate|func|import|init|inout|internal|let|open|operator|private|protocol|public|static|struct|subscript|typealias|var|break|case|continue|default|defer|do|else|fallthrough|for|guard|if|in|repeat|return|switch|where|while|as|catch|false|is|nil|rethrows|super|self|Self|throw|throws|true|try"),
+    php:codePattern("\\/\\/[^\\n]*|#[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "abstract|and|array|as|break|callable|case|catch|class|clone|const|continue|declare|default|do|else|elseif|empty|endfor|endforeach|endif|endswitch|endwhile|enum|eval|exit|extends|final|finally|fn|for|foreach|function|global|if|implements|include|instanceof|insteadof|interface|isset|list|match|namespace|new|or|print|private|protected|public|readonly|require|return|static|switch|throw|trait|try|unset|use|var|while|xor|yield|true|false|null"),
+    ruby:codePattern("#[^\\n]*",
+      "alias|and|begin|break|case|class|def|defined|do|else|elsif|end|ensure|false|for|if|in|module|next|nil|not|or|redo|rescue|retry|return|self|super|then|true|undef|unless|until|when|while|yield|require"),
+    powershell:codePattern("#[^\\n]*",
+      "begin|break|catch|class|continue|data|define|do|dynamicparam|else|elseif|end|enum|exit|filter|finally|for|foreach|from|function|if|in|inlinescript|parallel|param|process|return|sequence|switch|throw|trap|try|until|using|var|while|workflow"),
+    yaml:{pattern:/(#[^\n]*)|("(?:\\.|[^"\\])*"|'(?:''|[^'])*')|(\b-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|\b(true|false|null|yes|no|on|off)\b|(^\s*(?:-\s*)?[A-Za-z_][\w.-]*(?=\s*:))/gim,
+      types:["comment","string","number","keyword","key"]},
+    toml:{pattern:/(#[^\n]*)|("(?:\\.|[^"\\])*"|'(?:[^'])*')|(\b-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|\b(true|false)\b|(^\s*\[[^\]\n]+\]|^\s*[A-Za-z_][\w.-]*(?=\s*=))/gim,
+      types:["comment","string","number","keyword","key"]},
+    html:{pattern:/(<!--[\s\S]*?-->)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(&(?:#\d+|#x[\da-f]+|[a-z][\w]+);)|(<\/?[A-Za-z][\w:-]*)|(\b\d+\b)|([A-Za-z_:][\w:.-]*(?=\s*=))/gi,
+      types:["comment","string","entity","tag","number","attribute"]},
+    xml:{pattern:/(<!--[\s\S]*?-->)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(&(?:#\d+|#x[\da-f]+|[a-z][\w]+);)|(<\/?[A-Za-z][\w:-]*)|(\b\d+\b)|([A-Za-z_:][\w:.-]*(?=\s*=))/gi,
+      types:["comment","string","entity","tag","number","attribute"]},
+    css:{pattern:/(\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(-?\b\d+(?:\.\d+)?(?:px|rem|em|vh|vw|vmin|vmax|%|s|ms)?\b)|(@[a-z-]+|[a-z-]+(?=\s*:))/gi,
+      types:["comment","string","number","property"]},
+    diff:{pattern:/(^@@[^\n]*@@?.*$)|(^\+(?!\+\+)[^\n]*)|(^-(?!--)[^\n]*)/gm,
+      types:["diff-hunk","added","removed"]},
+  };
+
+  function highlightCodeElement(element,text,hint) {
+    if(!element || typeof text!=="string" || text.length>30000)return false;
+    const language=codeLanguage(text,hint);
+    element.setAttribute("data-code-language",language);
+    const entry=CODE_HIGHLIGHTERS[language];
+    if(!entry)return false;
+    entry.pattern.lastIndex=0;
+    let offset=0,count=0,match;
+    const parts=[];
+    while((match=entry.pattern.exec(text))){
+      if(++count>2000)return false;
+      if(match.index>offset)parts.push(document.createTextNode(text.slice(offset,match.index)));
+      const groupIndex=entry.types.findIndex((_,index)=>Boolean(match[index+1]));
+      if(groupIndex<0){parts.push(document.createTextNode(match[0]));offset=entry.pattern.lastIndex;continue;}
+      const token=document.createElement("span");
+      token.className="native-code-"+entry.types[groupIndex];
+      token.appendChild(document.createTextNode(match[0]));
+      parts.push(token);
+      offset=entry.pattern.lastIndex;
+    }
+    if(!count)return false;
+    if(offset<text.length)parts.push(document.createTextNode(text.slice(offset)));
+    for(const part of parts)element.appendChild(part);
+    return true;
+  }
+
+  // Only highlight a canonical, plain-text code child. Rich nested code
+  // markup is retained as captured rather than flattened or reinterpreted.
   function highlightPlainCode(element,value) {
     const children=value.children || [];
     const simple=typeof value.text==="string" && children.length===0;
     const single=typeof value.text!=="string" && children.length===1 &&
       children[0].tag==="span" && typeof children[0].text==="string" &&
       !(children[0].children || []).length && !children[0].style;
-    if(!simple && !single) return false;
+    if(!simple && !single)return false;
     const text=simple?value.text:children[0].text;
-    if(text.length>30000) return false;
-    const pattern=/(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|\b(\d+(?:\.\d+)?)\b|\b(const|let|var|function|return|if|else|for|while|class|import|export|from|def|async|await|try|catch|except|throw|raise|true|false|null|None|True|False|print|new)\b/g;
-    let offset=0,count=0,match;
-    const parts=[];
-    while((match=pattern.exec(text))){
-      if(++count>2000) return false;
-      if(match.index>offset) parts.push(document.createTextNode(text.slice(offset,match.index)));
-      const token=document.createElement("span");
-      token.className="native-code-"+(match[1]?"comment":match[2]?"string":match[3]?"number":"keyword");
-      token.appendChild(document.createTextNode(match[0]));
-      parts.push(token);
-      offset=pattern.lastIndex;
-    }
-    if(!count) return false;
-    if(offset<text.length) parts.push(document.createTextNode(text.slice(offset)));
-    for(const part of parts) element.appendChild(part);
-    return true;
+    return highlightCodeElement(element,text,"");
+  }
+
+  function detectCodeLanguage(text,hint) {
+    return codeLanguage(text,hint);
   }
 
   function validSvgAttribute(key,value) {
@@ -232,12 +420,26 @@
     if (COLOR_STYLES.has(key) && value.length <= 96) return HEX_COLOR.test(value) || RGB_COLOR.test(value) || MODERN_COLOR.test(value);
     return false;
   }
+  function applyMathPresentationStyle(element,key,value) {
+    if(!element?.style) return;
+    if(key==="mathsize") {
+      const named={small:"0.8em",normal:"1em",big:"1.2em"};
+      element.style.fontSize=named[value] || (MATH_LENGTH.test(value)?value:"");
+    } else if(key==="mathcolor") {
+      element.style.color=value;
+    } else if(key==="mathbackground") {
+      element.style.backgroundColor=value;
+    } else if(key==="dir") {
+      element.style.direction=value;
+    }
+  }
   function validMathAttribute(tag,key,value) {
     const local = MATH_ATTRS_BY_TAG[tag] || [];
     if (!MATH_GLOBAL_ATTRS.has(key) && !local.includes(key)) return false;
     if (typeof value !== "string" || value !== value.trim() || value.length > 160 ||
         /[\u0000-\u001f\u007f]/.test(value)) return false;
     if (MATH_BOOLEAN_ATTRS.has(key)) return value === "true" || value === "false";
+    if (key==="mathsize") return MATH_ENUMS.mathsize.includes(value) || (!value.startsWith("-") && MATH_LENGTH.test(value));
     if (MATH_ENUMS[key]) return MATH_ENUMS[key].includes(value);
     if (key === "scriptlevel") return /^[+-]?\d{1,2}$/.test(value) && Number(value) >= -10 && Number(value) <= 10;
     if (key === "mathcolor" || key === "mathbackground") {
@@ -310,9 +512,16 @@
         safeControlText(control.label,160) && control.label.trim().length>0 &&
         typeof control.disabled==="boolean" && typeof control.selected==="boolean" &&
         typeof control.group==="string" && /^tg_[1-9][0-9]{0,3}$/.test(control.group);
-      return control.kind==="toggle" && exact(["kind","label","disabled","pressed"]) &&
+      if (control.kind==="toggle") {
+        const allowed=control.role===undefined
+          ? ["kind","label","disabled","pressed"] : ["kind","label","disabled","pressed","role"];
+        return exact(allowed) && safeControlText(control.label,160) && control.label.trim().length>0 &&
+          typeof control.disabled==="boolean" && typeof control.pressed==="boolean" &&
+          (control.role===undefined || ["checkbox","switch"].includes(control.role));
+      }
+      return control.kind==="action" && exact(["kind","label","disabled"]) &&
         safeControlText(control.label,160) && control.label.trim().length>0 &&
-        typeof control.disabled==="boolean" && typeof control.pressed==="boolean";
+        typeof control.disabled==="boolean";
     }
     return false;
   }
@@ -321,13 +530,32 @@
     if (!value || typeof value !== "object" || Array.isArray(value) || depth > 64 || counts.nodes >= MAX_NODES) return false;
     counts.nodes += 1;
     const tag = value.tag;
+    if (tag === "canvas_surface") {
+      counts.rasters = (counts.rasters || 0) + 1;
+      if(!Number.isInteger(value.width) || !Number.isInteger(value.height) ||
+          value.width<2 || value.height<2 || value.width>4096 || value.height>4096 ||
+          !Number.isInteger(value.surface_id) || value.surface_id<0 || value.surface_id>=4 ||
+          !(counts.surfaceIds instanceof Set) || counts.surfaceIds.has(value.surface_id)) return false;
+      counts.surfaceIds.add(value.surface_id);
+      counts.rasterPixels=(counts.rasterPixels || 0)+value.width*value.height;
+      return counts.rasterPixels<=12*1024*1024 && counts.rasters<=4 &&
+        !MATH_TAGS.has(parentTag) && !SVG_TAGS.has(parentTag) &&
+        !["select","option","input","button","img"].includes(parentTag) &&
+        Object.keys(value).length===4;
+    }
     if (tag === "canvas_raster") {
       counts.rasters = (counts.rasters || 0) + 1;
-      return counts.rasters <= 4 && !MATH_TAGS.has(parentTag) && !SVG_TAGS.has(parentTag) &&
+      if(!Number.isInteger(value.width) || !Number.isInteger(value.height) ||
+        value.width<1 || value.height<1 || value.width>4096 || value.height>4096 ||
+        (value.surface_id!==undefined && (!Number.isInteger(value.surface_id) || value.surface_id<0 || value.surface_id>=4 ||
+          !(counts.surfaceIds instanceof Set) || counts.surfaceIds.has(value.surface_id)))) return false;
+      if(value.surface_id!==undefined)counts.surfaceIds.add(value.surface_id);
+      counts.rasterPixels=(counts.rasterPixels || 0)+value.width*value.height;
+      const expected=value.surface_id===undefined?4:5;
+      return counts.rasterPixels<=12*1024*1024 && counts.rasters <= 4 && !MATH_TAGS.has(parentTag) && !SVG_TAGS.has(parentTag) &&
         !["select","option","input","button","img"].includes(parentTag) &&
-        Object.keys(value).length === 4 && Number.isInteger(value.width) && value.width >= 1 && value.width <= 1024 &&
-        Number.isInteger(value.height) && value.height >= 1 && value.height <= 1024 &&
-        typeof value.png === "string" && value.png.length <= 699052 &&
+        Object.keys(value).length === expected &&
+        typeof value.png === "string" && value.png.length <= 933336 &&
         value.png.startsWith("iVBORw0KGgo") && /^[A-Za-z0-9+/]+={0,2}$/.test(value.png);
     }
     if (typeof tag !== "string" || !SAFE_TAGS.has(tag)) return false;
@@ -349,7 +577,7 @@
       if (tag==="details" && value.control?.kind!=="disclosure") return false;
       if (tag==="input" && !["checkbox","radio","range"].includes(value.control?.kind)) return false;
       if (tag==="select" && value.control?.kind!=="select") return false;
-      if (tag==="button" && !["tab","toggle"].includes(value.control?.kind)) return false;
+      if (tag==="button" && !["tab","toggle","action"].includes(value.control?.kind)) return false;
     }
     let childTabGroup=parentTabGroup;
     if (value.control !== undefined) {
@@ -426,7 +654,7 @@
         !snapshot.assets.every(item => typeof item === "string" && item.length <= 2048) ||
         !Array.isArray(snapshot.files) || snapshot.files.length > 10) return false;
     const counts={
-      nodes:0,chars:0,interactionIds:new Set(),
+      nodes:0,chars:0,interactionIds:new Set(),surfaceIds:new Set(),
       tablistGroups:new Set(),tabControlGroups:new Set(),tabSelected:new Map(),
     };
     if (!validateNode(snapshot.root,0,"",counts)) return false;
@@ -521,6 +749,34 @@
     return true;
   }
 
+  function bindNativeActionInteraction(element,value,context) {
+    const interactionId=String(value?.interaction_id || "");
+    if(!interactionId || typeof context?.onInteraction!=="function") return false;
+    let pending=false;
+    element.addEventListener("click",async event=>{
+      event.preventDefault?.();
+      if(pending) return;
+      pending=true;
+      element.setAttribute("aria-busy","true");
+      try {
+        const result=await context.onInteraction({
+          interaction_id:interactionId,revision:context.revision,action:"activate",value:null,
+        });
+        if(result?.ok!==true) throw new Error("native action was not acknowledged");
+        element.removeAttribute?.("aria-invalid");
+        if(result?.persisted===false) element.setAttribute("title","操作已同步到 Worker，但服务器尚未确认持久化");
+        else element.removeAttribute?.("title");
+      } catch (_) {
+        element.setAttribute("aria-invalid","true");
+        element.setAttribute("title","操作同步失败，请重试");
+      } finally {
+        pending=false;
+        element.removeAttribute?.("aria-busy");
+      }
+    });
+    return true;
+  }
+
   function bindToggleInteraction(element,value,context) {
     const interactionId=String(value?.interaction_id || "");
     const control=value?.control || {};
@@ -541,7 +797,9 @@
         });
         if (result?.ok!==true) throw new Error("native toggle action was not acknowledged");
         accepted=next;
-        element.setAttribute("aria-pressed",String(next));
+        if(control.role==="checkbox" || control.role==="switch")
+          element.setAttribute("aria-checked",String(next));
+        else element.setAttribute("aria-pressed",String(next));
         element.removeAttribute?.("aria-invalid");
         if (result?.persisted===false) {
           element.setAttribute("title","切换已同步到 Worker，但服务器尚未确认持久化");
@@ -597,21 +855,57 @@
     visit(root);
     return layouts;
   }
+  // Computed grid tracks are Worker-viewport pixels, not responsive CSS.
+  // Preserve the column count and relative proportions at client width.
+  function responsiveGridColumns(value) {
+    const tracks=value.match(/minmax\([^)]*\)|[^\s]+/g) || [];
+    return tracks.map(track => {
+      const fixed=track.match(/^(\d+(?:\.\d+)?)(px|%)$/);
+      return fixed ? "minmax(0,"+Math.max(0.01,Number(fixed[1]))+"fr)" : "minmax(0,1fr)";
+    }).join(" ");
+  }
+  function responsivePadding(value) {
+    const parts=value.split(/\s+/);
+    const [top,right=top,bottom=top,left=right]=parts;
+    // Full-bleed Worker wrappers may have hundreds of pixels of inset.
+    // Limit horizontal insets without changing ordinary card padding.
+    return [top,"min("+right+", 5%)",bottom,"min("+left+", 5%)"]
+      .map(item=>item.replace(/min\(0, 5%\)/g,"0")).join(" ");
+  }
   function applyCapturedStyle(element,value,depth,context) {
     const tag=value.tag;
     const graphic=SVG_TAGS.has(tag);
     const layout=context.layouts.get(value);
     const shell=layout?.tableShell;
+    // The reply root is a transport envelope, not an authored card. Never
+    // replay its Worker dimensions, flex/grid alignment, borders or padding.
+    const envelope=depth===0 && tag==="div" && !value.control && !value.interaction_id;
+    const layoutContainer=tag==="div" && !shell && !envelope;
     const flow=TEXT_FLOW_TAGS.has(tag) || (tag==="div" && (depth===0 || layout?.prose));
-    const inlineText=["span","strong","em","a"].includes(tag) && layout?.prose &&
-      (!value.style?.display || value.style.display==="inline");
-    if (shell) element.className="native-table-shell";
-    else if (tag==="div" && layout?.prose) element.className="native-prose-flow";
+    // Inline-block citation/text fragments also inherit measured Worker
+    // widths. Treat plain text spans as flow, regardless of their display.
+    const inlineText=["span","strong","em","a"].includes(tag) && layout?.prose;
+    if (envelope) element.className="native-reply-flow";
+    else if (shell) element.className="native-table-shell";
+    else if (layoutContainer) element.className=layout?.prose ? "native-prose-flow native-layout-container" : "native-layout-container";
     for (const [key,item] of Object.entries(value.style || {})) {
       if (!validStyle(key,item,tag)) continue;
       if (!graphic && COLOR_STYLES.has(key)) continue;
+      if (envelope) continue;
       if (shell && SHELL_GEOMETRY.has(key)) continue;
+      // Card contents must grow with wrapping and fonts. Retain the card's
+      // real border and layout, never its frozen Worker viewport height.
+      if (layoutContainer && ["height","minHeight","maxHeight","minWidth","maxWidth","marginLeft","marginRight","boxSizing"].includes(key)) continue;
+      if (layoutContainer && key==="gridTemplateColumns") {
+        element.style[key]=responsiveGridColumns(item);
+        continue;
+      }
+      if (layoutContainer && key==="padding" && !layout?.prose) {
+        element.style[key]=responsivePadding(item);
+        continue;
+      }
       if ((flow || inlineText) && FLOW_DIMENSIONS.has(key)) continue;
+      if ((flow || inlineText) && tag!=="pre" && key==="whiteSpace" && item==="nowrap") continue;
       // Normal text should reflow at the client's type scale. Preserve
       // emphasis and component-specific typography, not Worker zoom pixels.
       if (layout?.prose && ["fontSize","lineHeight"].includes(key)) continue;
@@ -627,20 +921,51 @@
   function createNode(value,snapshot,depth,context) {
     if (depth > 64) throw new Error("native tree depth exceeded");
     const tag = value.tag;
+    if(tag==="math"){
+      const annotated=renderAnnotatedMath(value);
+      if(annotated) return annotated;
+    }
     let element;
+    if (tag === "canvas_surface") {
+      const index=Number.isInteger(value.surface_id)?value.surface_id:
+        (Number.isInteger(context.canvasIndex)?context.canvasIndex:0);
+      context.canvasIndex=Math.max(Number.isInteger(context.canvasIndex)?context.canvasIndex:0,index+1);
+      const wrapper=document.createElement("div");
+      wrapper.className="native-canvas-frame native-canvas-live-only";
+      wrapper.style.aspectRatio=String(value.width)+" / "+String(value.height);
+      const placeholder=document.createElement("div");
+      placeholder.className="native-canvas-live-placeholder";
+      placeholder.textContent="Canvas 实时画面正在等待可用帧";
+      placeholder.setAttribute("role","img");
+      placeholder.setAttribute("aria-label","ChatGPT 原生 Canvas 实时画面");
+      const video=document.createElement("canvas");
+      video.className="native-canvas-video-preview";
+      video.setAttribute("data-native-frame-index",String(index));
+      video.width=value.width;video.height=value.height;video.hidden=true;
+      video.setAttribute("aria-label","ChatGPT 原生 Canvas 实时画面");
+      wrapper.append(placeholder,video);
+      return wrapper;
+    }
     if (tag === "canvas_raster") {
-      element = document.createElement("img");
-      element.className = "native-canvas-preview";
-      element.setAttribute("data-native-frame-index",String(context.canvasIndex++));
-      element.src = "data:image/png;base64," + value.png;
-      element.alt = "ChatGPT 原生 Canvas 静态快照";
-      element.width = value.width;
-      element.height = value.height;
-      element.style.maxWidth = "100%";
-      element.style.height = "auto";
-      element.loading = "lazy";
-      element.decoding = "async";
-      return element;
+      const index=Number.isInteger(value.surface_id)?value.surface_id:
+        (Number.isInteger(context.canvasIndex)?context.canvasIndex:0);
+      context.canvasIndex=Math.max(Number.isInteger(context.canvasIndex)?context.canvasIndex:0,index+1);
+      const wrapper=document.createElement("div");
+      wrapper.className="native-canvas-frame";
+      const image=document.createElement("img");
+      image.className="native-canvas-preview";
+      image.src="data:image/png;base64,"+value.png;
+      image.alt="ChatGPT 原生 Canvas 静态快照";
+      image.width=value.width;image.height=value.height;
+      image.style.maxWidth="100%";image.style.height="auto";
+      image.loading="lazy";image.decoding="async";
+      const video=document.createElement("canvas");
+      video.className="native-canvas-video-preview";
+      video.setAttribute("data-native-frame-index",String(index));
+      video.width=value.width;video.height=value.height;video.hidden=true;
+      video.setAttribute("aria-label","ChatGPT 原生 Canvas 实时画面");
+      wrapper.append(image,video);
+      return wrapper;
     }
     if (SVG_TAGS.has(tag)) element = document.createElementNS(SVG_NS,tag === "clippath" ? "clipPath" : tag);
     else if (tag==="button" && value.control?.kind==="copy") {
@@ -677,6 +1002,17 @@
       applyCapturedStyle(element,value,depth,context);
       bindTabInteraction(element,value,context);
       return element;
+    } else if (tag==="button" && value.control?.kind==="action") {
+      element=document.createElement("button");
+      element.type="button";
+      element.className="native-action-control";
+      element.disabled=value.control.disabled;
+      element.textContent=value.control.label;
+      element.setAttribute("aria-label",value.control.label);
+      element.setAttribute("aria-disabled",String(value.control.disabled));
+      applyCapturedStyle(element,value,depth,context);
+      bindNativeActionInteraction(element,value,context);
+      return element;
     } else if (tag==="button" && value.control?.kind==="toggle") {
       element=document.createElement("button");
       element.type="button";
@@ -684,7 +1020,12 @@
       element.disabled=value.control.disabled;
       element.textContent=value.control.label;
       element.setAttribute("aria-label",value.control.label);
-      element.setAttribute("aria-pressed",String(value.control.pressed));
+      if(value.control.role==="checkbox" || value.control.role==="switch") {
+        element.setAttribute("role",value.control.role);
+        element.setAttribute("aria-checked",String(value.control.pressed));
+      } else {
+        element.setAttribute("aria-pressed",String(value.control.pressed));
+      }
       element.setAttribute("aria-disabled",String(value.control.disabled));
       applyCapturedStyle(element,value,depth,context);
       bindToggleInteraction(element,value,context);
@@ -750,7 +1091,10 @@
       element.disabled=value.control.disabled;
       element.selected=value.control.selected;
     }
-    else if (MATH_TAGS.has(tag)) element = document.createElementNS(MATH_NS,tag);
+    else if (MATH_TAGS.has(tag)) {
+      element = document.createElementNS(MATH_NS,tag);
+      if(tag==="math") element.setAttribute("class","native-mathml");
+    }
     else if (tag === "a") {
       const href = safeExternalLinkUrl(value.href);
       element = document.createElement(href ? "a" : "span");
@@ -768,7 +1112,12 @@
     } else element = document.createElement(tag);
     applyCapturedStyle(element,value,depth,context);
     if (value.attrs) Object.entries(value.attrs).forEach(([key,item]) => { if (validSvgAttribute(key,item)) element.setAttribute(key,item); });
-    if (value.math_attrs) Object.entries(value.math_attrs).forEach(([key,item]) => { if (validMathAttribute(tag,key,item)) element.setAttribute(key,item); });
+    if (value.math_attrs) Object.entries(value.math_attrs).forEach(([key,item]) => {
+      if(validMathAttribute(tag,key,item)) {
+        element.setAttribute(key,item);
+        applyMathPresentationStyle(element,key,item);
+      }
+    });
     if (value.control?.kind==="disclosure") element.open=value.control.open;
     if (value.control?.kind==="tablist") element.setAttribute("role","tablist");
     if (value.col_span !== undefined) element.colSpan = value.col_span;
@@ -828,13 +1177,87 @@
       if (!node || typeof node!=="object") continue;
       if (["input","select","details"].includes(node.tag)
           && (!node.interaction_id || typeof onInteraction!=="function")) return true;
-      if (node.tag==="button" && ["tab","toggle"].includes(node.control?.kind)
+      if (node.tag==="button" && ["tab","toggle","action"].includes(node.control?.kind)
           && (!node.interaction_id || typeof onInteraction!=="function")) return true;
       pending.push(...(node.children || []));
     }
     return false;
   }
-  function renderNativeSnapshot(host,snapshot,sourceReferences=[],onInteraction=null) {
+  const activePlaybackBindings=new Set();
+  let playbackLifecycleBound=false;
+  function flushActivePlayback() {
+    for(const binding of [...activePlaybackBindings]){
+      if(!binding.player?.isConnected){activePlaybackBindings.delete(binding);continue;}
+      binding.write(true);
+    }
+  }
+  function flushPlaybackWithin(root) {
+    if(!root)return;
+    for(const binding of [...activePlaybackBindings]){
+      const player=binding.player;
+      if(!player?.isConnected){activePlaybackBindings.delete(binding);continue;}
+      if(root!==player && (typeof root.contains!=="function" || !root.contains(player)))continue;
+      binding.write(true);
+      activePlaybackBindings.delete(binding);
+    }
+  }
+  function ensurePlaybackLifecycleFlush() {
+    if(playbackLifecycleBound)return;
+    playbackLifecycleBound=true;
+    if(typeof window.addEventListener==="function")
+      window.addEventListener("pagehide",flushActivePlayback,{capture:true});
+    if(typeof document.addEventListener==="function")
+      document.addEventListener("visibilitychange",()=>{
+        if(document.visibilityState==="hidden")flushActivePlayback();
+      },{capture:true});
+  }
+  function bindPlayback(player,url,options) {
+    if(typeof options?.onPlayback!=="function") return;
+    const match=new URL(url).pathname.match(/^\/api\/generated-files\/(?:pending\/)?([A-Za-z0-9_-]{6,100})\/[A-Za-z0-9_-]+$/);
+    if(!match) return;
+    const fileId=match[1];
+    const saved=Array.isArray(options.playback)?options.playback.find(row=>row.fileId===fileId):null;
+    let lastPosition=-1,lastWrite=0,lastForced=false,restoring=false;
+    player.addEventListener("loadedmetadata",()=>{
+      const duration=Number(player.duration);
+      if(!saved || !Number.isFinite(duration) || duration<=0 || !Number.isSafeInteger(saved.positionMs)) return;
+      const position=Math.max(0,Math.min(saved.positionMs/1000,duration));
+      if(position>0 && Math.abs(player.currentTime-position)>0.1){
+        restoring=true;
+        try {player.currentTime=position;} catch (_) {restoring=false;}
+      }
+      lastPosition=Math.round(position*1000);
+    });
+    const write=force=>{
+      if(restoring || !player.isConnected) return;
+      const seconds=Number(player.currentTime),duration=Number(player.duration);
+      if(!Number.isFinite(seconds) || !Number.isFinite(duration) || seconds<0 || seconds>duration+1) return;
+      const positionMs=Math.min(604800000,Math.round(seconds*1000));
+      if(positionMs===lastPosition){
+        // A periodic checkpoint may still be in the delayed conversation
+        // sync queue. Promote it once on pause/hide with its ORIGINAL time.
+        if(force && lastWrite && !lastForced){
+          lastForced=true;
+          options.onPlayback(fileId,positionMs,true,lastWrite);
+        }
+        return;
+      }
+      if(!force && Date.now()-lastWrite<5000)return;
+      lastPosition=positionMs;
+      lastWrite=Math.max(Date.now(),lastWrite+1);
+      lastForced=force===true;
+      options.onPlayback(fileId,positionMs,lastForced,lastWrite);
+    };
+    const binding={player,write};
+    activePlaybackBindings.add(binding);
+    ensurePlaybackLifecycleFlush();
+    player.addEventListener("timeupdate",()=>write(false));
+    player.addEventListener("seeked",()=>{if(restoring){restoring=false;return;}write(true);});
+    player.addEventListener("pause",()=>write(true));
+    player.addEventListener("ended",()=>write(true));
+    player.addEventListener("play",()=>{restoring=false;});
+  }
+  function renderNativeSnapshot(host,snapshot,sourceReferences=[],onInteraction=null,options=null) {
     if (!host || !validateSnapshot(snapshot)) return false;
     try {
       const state = document.createElement("div");
@@ -843,7 +1266,7 @@
         (hasLocalOnlyControls(snapshot.root,onInteraction) ? " · 部分控件仅在本地预览" : "");
       const references = normalizeSourceReferences(sourceReferences);
       const root = document.createElement("div"); root.className = "native-rich-root";
-      root.appendChild(createNode(snapshot.root,snapshot,0,{references,layouts:classifyLayout(snapshot.root),radioGroups:new Map(),radioSelection:new Map(),radioIndex:0,canvasIndex:0,tabSelection:new Map(),pendingTabGroups:new Set(),prefix:"native-"+(++renderSequence),onInteraction,revision:snapshot.revision}));
+      root.appendChild(createNode(snapshot.root,snapshot,0,{references,layouts:classifyLayout(snapshot.root),radioGroups:new Map(),radioSelection:new Map(),radioIndex:0,tabSelection:new Map(),pendingTabGroups:new Set(),prefix:"native-"+(++renderSequence),onInteraction,revision:snapshot.revision}));
       const files = document.createElement("div"); files.className = "native-generated-files";
       for (const item of snapshot.files) {
         if (!item || typeof item !== "object" || typeof item.filename !== "string") continue;
@@ -856,6 +1279,7 @@
           const player = document.createElement("audio");
           player.controls = true; player.preload = "metadata";
           player.src = url; player.referrerPolicy = "no-referrer";
+          bindPlayback(player,url,options);
           card.appendChild(label); card.appendChild(player);
         } else if (url && VIDEO_MIMES.has(mime)) {
           const label = document.createElement("span");
@@ -863,6 +1287,7 @@
           const player = document.createElement("video");
           player.controls = true; player.preload = "metadata"; player.playsInline = true;
           player.src = url; player.referrerPolicy = "no-referrer";
+          bindPlayback(player,url,options);
           card.appendChild(label); card.appendChild(player);
         } else if (url) {
           const link = document.createElement("a"); link.href = url; link.rel = "noopener noreferrer";
@@ -906,5 +1331,5 @@
       return true;
     } catch (_) { return false; }
   }
-  window.Chat2APINativeRendererV1 = Object.freeze({validateSnapshot,renderNativeSnapshot,safeMediaUrl,safeGeneratedFileUrl,safeExternalLinkUrl});
+  window.Chat2APINativeRendererV1 = Object.freeze({validateSnapshot,renderNativeSnapshot,safeMediaUrl,safeGeneratedFileUrl,safeExternalLinkUrl,highlightCodeElement,normalizeCodeLanguage,detectCodeLanguage,flushPlaybackWithin});
 })();

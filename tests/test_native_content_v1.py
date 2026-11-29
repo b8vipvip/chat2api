@@ -897,6 +897,7 @@ def test_mathml_presentation_attributes_roundtrip_and_legacy_projection(tmp_path
                 "displaystyle": "true",
                 "scriptlevel": "0",
                 "mathvariant": "normal",
+                "mathsize": "1.25em",
             },
             "children": [
                 {
@@ -969,6 +970,10 @@ def test_mathml_presentation_attributes_roundtrip_and_legacy_projection(tmp_path
 @pytest.mark.parametrize("tag,attrs", [
     ("math", {"onclick": "alert(1)"}),
     ("math", {"scriptlevel": "999"}),
+    ("math", {"mathsize": "1.25em;position:fixed"}),
+    ("math", {"mathsize": "-1em"}),
+    ("math", {"mathsize": "thinmathspace"}),
+    ("math", {"mathsize": "auto"}),
     ("mo", {"stretchy": "yes"}),
     ("mo", {"lspace": "0.2em;position:fixed"}),
     ("mfrac", {"linethickness": "0.2em;url(https://evil.invalid)"}),
@@ -1182,3 +1187,103 @@ def test_canvas_raster_is_pixel_only_bounded_and_private_to_web_chat(tmp_path):
             validate_native_snapshot({**payload, "root": bad})
     with pytest.raises(ValueError):
         validate_native_snapshot({**payload, "root": {"tag": "div", "children": [raster]*5}})
+
+
+def test_hd_canvas_raster_and_aggregate_pixel_budget():
+    import base64
+    import io
+    from PIL import Image
+    image=Image.new("RGBA",(4096,2048),"white")
+    image.putpixel((0,0),(255,0,0,255))
+    stream=io.BytesIO()
+    image.save(stream,"PNG")
+    raster={"tag":"canvas_raster","width":4096,"height":2048,
+            "png":base64.b64encode(stream.getvalue()).decode()}
+    payload={"version":1,"revision":1,"root":{"tag":"div","children":[raster]}}
+    assert validate_native_snapshot(payload)["root"]["children"][0]["width"]==4096
+    with pytest.raises(ValueError,match="pixel budget"):
+        validate_native_snapshot({**payload,"root":{"tag":"div","children":[raster,raster]}})
+    with pytest.raises(ValueError,match="bounds"):
+        validate_native_snapshot({**payload,"root":{**raster,"width":4097}})
+
+
+def test_native_custom_action_and_aria_toggle_control_schema():
+    import pytest
+    from app.native_content_v1 import validate_native_snapshot
+
+    snapshot = {
+        "version": 1, "revision": 1,
+        "root": {"tag": "div", "children": [
+            {"tag": "button", "interaction_id": "nc_1_1",
+             "control": {"kind": "action", "label": "Next month", "disabled": False}},
+            {"tag": "button", "interaction_id": "nc_1_2",
+             "control": {"kind": "toggle", "label": "Show details", "disabled": False,
+                         "pressed": False, "role": "checkbox"}},
+            {"tag": "button", "interaction_id": "nc_1_3",
+             "control": {"kind": "toggle", "label": "Compact view", "disabled": False,
+                         "pressed": True, "role": "switch"}},
+        ]},
+    }
+    validated = validate_native_snapshot(snapshot)
+    assert validated["root"]["children"][0]["control"]["kind"] == "action"
+    assert validated["root"]["children"][1]["control"]["role"] == "checkbox"
+    assert validated["root"]["children"][2]["control"]["role"] == "switch"
+
+    invalid_role = {
+        **snapshot,
+        "root": {"tag": "div", "children": [
+            {"tag": "button", "interaction_id": "nc_1_1",
+             "control": {"kind": "toggle", "label": "Invalid", "disabled": False,
+                         "pressed": False, "role": "button"}}
+        ]},
+    }
+    with pytest.raises(ValueError, match="Invalid native toggle control"):
+        validate_native_snapshot(invalid_role)
+
+    invalid_action = {
+        **snapshot,
+        "root": {"tag": "div", "children": [
+            {"tag": "button", "interaction_id": "nc_1_1",
+             "control": {"kind": "action", "label": "", "disabled": False}}
+        ]},
+    }
+    with pytest.raises(ValueError, match="Invalid native action button"):
+        validate_native_snapshot(invalid_action)
+
+
+def test_live_only_canvas_surface_is_bounded_and_private():
+    from app.native_content_v1 import native_public_v1_tree
+
+    payload = {
+        "version": 1, "revision": 21,
+        "root": {"tag": "div", "children": [
+            {"tag": "canvas_surface", "width": 1280, "height": 720, "surface_id": 2},
+        ]},
+    }
+    validated = validate_native_snapshot(payload)
+    surface = validated["root"]["children"][0]
+    assert surface == {
+        "tag": "canvas_surface", "width": 1280, "height": 720, "surface_id": 2,
+    }
+    assert native_public_v1_tree(surface) == {
+        "tag": "span", "text": "[Canvas preview available in Web Chat]",
+    }
+
+    duplicate = {
+        "version": 1, "revision": 22,
+        "root": {"tag": "div", "children": [
+            {"tag": "canvas_surface", "width": 640, "height": 360, "surface_id": 1},
+            {"tag": "canvas_surface", "width": 640, "height": 360, "surface_id": 1},
+        ]},
+    }
+    with pytest.raises(ValueError, match="Invalid live canvas surface"):
+        validate_native_snapshot(duplicate)
+
+    invalid = {
+        "version": 1, "revision": 23,
+        "root": {"tag": "div", "children": [
+            {"tag": "canvas_surface", "width": 1, "height": 360, "surface_id": 0},
+        ]},
+    }
+    with pytest.raises(ValueError, match="Invalid live canvas surface"):
+        validate_native_snapshot(invalid)

@@ -205,7 +205,7 @@ def test_mode1_chat_ingress_uses_session_and_server_shared_key(tmp_path: Path) -
             "model": "gpt-5.6-sol",
         }]
 
-def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists(tmp_path: Path, monkeypatch) -> None:
+def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists(tmp_path: Path) -> None:
     from types import SimpleNamespace
     import time
 
@@ -223,7 +223,6 @@ def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists
             self.sent = []
             self.recapture = None
             self.media = []
-            self.frame = None
 
         async def send_json(self, payload):
             self.sent.append(dict(payload))
@@ -233,12 +232,6 @@ def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists
                 scope={"type":"chat.native.interaction.ack","request_id":payload["request_id"],
                        "action_id":payload["action_id"],"revision":payload["revision"],
                        "interaction_id":payload["interaction_id"]}
-                if payload.get("action") == "sample_canvas":
-                    frame_ack = {**scope, "ok": True, "frame": self.frame, "frame_index": payload["value"],
-                                 "captured_at_ms": 1234}
-                    await app.state.native_interaction_ack_receiver("worker-native-action", object(), frame_ack)
-                    await app.state.native_interaction_ack_receiver("worker-native-action", self, frame_ack)
-                    return
                 encoded=json.dumps(self.media,separators=(",",":"))
                 transport={"media":self.media}
                 if len(encoded)>768*1024:
@@ -306,10 +299,6 @@ def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists
                              "disabled": False, "pressed": False}},
             ]},
         }
-        import base64
-        raster = {"tag":"canvas_raster", "width":2, "height":2,
-                  "png":"iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAGElEQVR4nAXBAQEAAAjDIG7/zhMWKafAA0LzBf5cKv1OAAAAAElFTkSuQmCC"}
-        initial["root"]["children"].append(raster)
         assert app.state.native_content.publish(request_id, owner_key, initial)
         assert app.state.native_content.persist(request_id, owner_key)
 
@@ -325,29 +314,6 @@ def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists
 
         headers = {"Origin": "http://testserver"}
         client.cookies.set(USER_SESSION_COOKIE, owner_cookie)
-        socket.frame = raster
-        frame_url = f"/api/user/chat/requests/{request_id}/native-content/frame"
-        frame_body = {"revision":1,"index":0,"known_sha256":""}
-        assert client.post(frame_url,json=frame_body).status_code == 403
-        assert client.post(frame_url,headers=headers,json={**frame_body,"revision":2}).status_code == 409
-        assert client.post(frame_url,headers=headers,json={**frame_body,"index":1}).status_code == 404
-        frame_response = client.post(frame_url,headers=headers,json=frame_body)
-        assert frame_response.status_code == 200,frame_response.text
-        data=frame_response.json()
-        assert data["captured_at_ms"] == 1234 and data["revision"] == 1 and data["index"] == 0
-        assert data["frame"]["tag"] == "canvas_raster" and not data["unchanged"]
-        assert app.state.native_content.get(request_id,owner_key)["revision"] == 1
-        assert "native_interaction_proof" not in app.state.telemetry.get(request_id)
-        assert client.post(frame_url,headers=headers,json=frame_body).status_code == 429
-        # Advance only the preview admission clock; leave registry leases intact.
-        import app.web_chat_integration_v1 as integration
-        fake_time = SimpleNamespace(monotonic=lambda: time.monotonic()+2, time_ns=time.time_ns)
-        monkeypatch.setattr(integration,"time",fake_time)
-        again=client.post(frame_url,headers=headers,json={**frame_body,"known_sha256":data["sha256"]})
-        assert again.status_code == 200,again.text
-        assert again.json()["unchanged"] and "frame" not in again.json()
-        assert socket.sent[-1]["known_source_sha256"]
-        monkeypatch.setattr(integration,"time",time)
         no_origin = client.post(
             f"/api/user/chat/requests/{request_id}/native-content/interactions",
             json={"revision": 1, "interaction_id": "nc_1_1", "action": "set_checked", "value": True},
@@ -401,12 +367,17 @@ def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists
             json={"revision": 4, "interaction_id": "nc_1_1", "action": "set_value", "value": 50},
         )
         assert invalid.status_code == 422
-        assert len([event for event in socket.sent if event.get("action") != "sample_canvas"]) == 3
+        assert len(socket.sent) == 3
         socket.recapture = {"version": 1, "revision": 5, "root": {"tag": "div", "children": [
             {"tag": "input", "interaction_id": "nc_5_1",
              "control": {"kind": "range", "label": "Opacity", "disabled": False,
                          "min": 0, "max": 100, "step": 5, "value": 50}},
             {"tag": "p", "text": "Updated dynamic content"},
+            {"tag": "button", "interaction_id": "nc_5_3",
+             "control": {"kind": "action", "label": "Next month", "disabled": False}},
+            {"tag": "button", "interaction_id": "nc_5_4",
+             "control": {"kind": "toggle", "label": "Show details", "disabled": False,
+                         "pressed": False, "role": "checkbox"}},
         ]}}
         recaptured = client.post(
             f"/api/user/chat/requests/{request_id}/native-content/interactions",
@@ -422,9 +393,31 @@ def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists
         proof = app.state.telemetry.get(request_id)["native_interaction_proof"]
         assert proof["base_revision"] == 1 and proof["revision"] == 5
 
+        # A generic action button and a custom ARIA checkbox both round-trip
+        # through the same owner-scoped revision and ACK protocol.
+        socket.recapture = None
+        action_response = client.post(
+            f"/api/user/chat/requests/{request_id}/native-content/interactions",
+            headers=headers,
+            json={"revision": 5, "interaction_id": "nc_5_3", "action": "activate", "value": None},
+        )
+        assert action_response.status_code == 200, action_response.text
+        assert action_response.json() == {"ok": True, "revision": 6, "persisted": True}
+        aria_toggle = client.post(
+            f"/api/user/chat/requests/{request_id}/native-content/interactions",
+            headers=headers,
+            json={"revision": 6, "interaction_id": "nc_5_4", "action": "set_pressed", "value": True},
+        )
+        assert aria_toggle.status_code == 200, aria_toggle.text
+        assert aria_toggle.json() == {"ok": True, "revision": 7, "persisted": True}
+        updated = app.state.native_content.get(request_id, owner_key)
+        assert updated["revision"] == 7
+        assert updated["root"]["children"][3]["control"]["pressed"] is True
+        assert updated["root"]["children"][3]["control"]["role"] == "checkbox"
+
         # An interaction may reveal a new original image which was not part
         # of the immutable terminal Markdown. Archive its actual bytes before
-        # publishing revision 6; a second device can hydrate the same image.
+        # publishing revision 8; a second device can hydrate the same image.
         import base64, hashlib, io
         from PIL import Image
         import random
@@ -434,31 +427,31 @@ def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists
         png=buffer.getvalue()
         assert len(png)>768*1024
         digest=hashlib.sha256(png).hexdigest()
-        socket.recapture={"version":1,"revision":6,"root":{"tag":"div","children":[
-            {"tag":"input","interaction_id":"nc_6_1",
+        socket.recapture={"version":1,"revision":8,"root":{"tag":"div","children":[
+            {"tag":"input","interaction_id":"nc_8_1",
              "control":{"kind":"range","label":"Opacity","disabled":False,"min":0,"max":100,"step":5,"value":75}},
             {"tag":"img","media_index":0,"source_sha256":digest,"intrinsic_width":600,"intrinsic_height":600},
         ]}}
         socket.media=[{"sha256":digest,"mime":"image/png","base64":base64.b64encode(png).decode()}]
         response=client.post(f"/api/user/chat/requests/{request_id}/native-content/interactions",
-            headers=headers,json={"revision":5,"interaction_id":"nc_5_1","action":"set_value","value":75})
+            headers=headers,json={"revision":7,"interaction_id":"nc_5_1","action":"set_value","value":75})
         assert response.status_code==200,response.text
         assert response.json()["persisted"]
         new=client.get(f"/api/user/chat/requests/{request_id}/native-content").json()
-        assert new["revision"]==6 and new["finality"]=="verified-final"
+        assert new["revision"]==8 and new["finality"]=="verified-final"
         assert len(new["assets"])==1
         assert client.get(new["assets"][0]).content==png
         assert app.state.telemetry.get(request_id)["response_media"]==[]
         # A guessed digest or missing original must not replace the last
         # committed image. The original request archive remains readable.
-        socket.recapture["revision"]=7
-        socket.recapture["root"]["children"][0]["interaction_id"]="nc_7_1"
+        socket.recapture["revision"]=9
+        socket.recapture["root"]["children"][0]["interaction_id"]="nc_9_1"
         socket.recapture["root"]["children"][1]["source_sha256"]="0"*64
         socket.media=[]
         invalid=client.post(f"/api/user/chat/requests/{request_id}/native-content/interactions",
-            headers=headers,json={"revision":6,"interaction_id":"nc_6_1","action":"set_value","value":80})
+            headers=headers,json={"revision":8,"interaction_id":"nc_8_1","action":"set_value","value":80})
         assert invalid.status_code==409
-        assert client.get(f"/api/user/chat/requests/{request_id}/native-content").json()["revision"]==6
+        assert client.get(f"/api/user/chat/requests/{request_id}/native-content").json()["revision"]==8
 
         client.cookies.clear()
         other = client.post(
@@ -473,5 +466,243 @@ def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists
             json={"revision": 4, "interaction_id": "nc_1_2", "action": "set_value", "value": 50},
         )
         assert cross_owner.status_code == 404
-        assert client.post(frame_url,headers=headers,json=frame_body).status_code == 404
 
+
+
+def test_native_canvas_refresh_allows_bounded_live_frame_cadence(tmp_path: Path) -> None:
+    import base64
+    import io
+    import time
+    from types import SimpleNamespace
+    from PIL import Image
+
+    settings = Settings(
+        CHAT2API_API_KEY="web-chat-native-canvas-master-key",
+        CHAT2API_DATA_DIR=str(tmp_path),
+    )
+    app = create_app(settings)
+    shared_key = _install_shared_web_chat(app)
+
+    class CanvasAckSocket:
+        def __init__(self):
+            self.sent = []
+
+        async def send_json(self, payload):
+            self.sent.append(dict(payload))
+            if payload.get("type") == "chat.native.interaction":
+                await app.state.native_interaction_ack_receiver(
+                    "worker-native-canvas", self, {
+                        "type": "chat.native.interaction.ack",
+                        "request_id": payload["request_id"],
+                        "action_id": payload["action_id"],
+                        "revision": payload["revision"],
+                        "interaction_id": payload["interaction_id"],
+                        "ok": True,
+                        "recapture_status": "unchanged",
+                    },
+                )
+
+    with TestClient(app) as client:
+        registered = client.post(
+            "/api/user/register",
+            headers={"Origin": "http://testserver"},
+            json={"email": "native-canvas-owner@example.test", "password": "native-canvas-owner-password"},
+        )
+        assert registered.status_code == 200, registered.text
+        session = client.get("/api/user/chat/session")
+        assert session.status_code == 200, session.text
+        owner_key = session.json()["key_id"]
+        request_id = "req_canvas_rate_123456"
+
+        async def record():
+            await app.state.telemetry.upsert({
+                "request_id": request_id,
+                "api_key_id": owner_key,
+                "shared_api_key_id": shared_key["key_id"],
+                "web_chat_mode": True,
+                "client_id": "worker-native-canvas",
+                "status": "completed",
+                "diagnostics": {"native_snapshot_terminal_complete": True,
+                                "native_capture_revision": 1, "native_snapshot_received_revision": 1,
+                                "native_layout_summary": {"revision": 1, "images": 0, "archived_assets": 0}},
+                "response_media": [],
+                "response_generated_files": [],
+            })
+        asyncio.run(record())
+
+        image = Image.new("RGBA", (2, 2), "white")
+        image.putpixel((0, 0), (255, 0, 0, 255))
+        stream = io.BytesIO()
+        image.save(stream, "PNG")
+        raster = {"tag": "canvas_raster", "width": 2, "height": 2,
+                  "png": base64.b64encode(stream.getvalue()).decode("ascii")}
+        initial = {"version": 1, "revision": 1, "root": {"tag": "div", "children": [raster]}}
+        assert app.state.native_content.publish(request_id, owner_key, initial)
+        assert app.state.native_content.persist(request_id, owner_key)
+
+        socket = CanvasAckSocket()
+        registry = app.state.registry
+        registry.clients["worker-native-canvas"] = SimpleNamespace(connection_enabled=True)
+        registry.sockets["worker-native-canvas"] = socket
+        registry.native_interaction_routes[request_id] = {
+            "client_id": "worker-native-canvas", "websocket": socket,
+            "expires_mono": time.monotonic() + 300,
+        }
+        headers = {"Origin": "http://testserver"}
+        body = {"revision": 1, "interaction_id": "native_refresh",
+                "action": "refresh_canvas", "value": None}
+        first = client.post(
+            f"/api/user/chat/requests/{request_id}/native-content/interactions",
+            headers=headers, json=body,
+        )
+        assert first.status_code == 200, first.text
+        assert first.json()["unchanged"] is True
+
+        too_fast = client.post(
+            f"/api/user/chat/requests/{request_id}/native-content/interactions",
+            headers=headers, json=body,
+        )
+        assert too_fast.status_code == 429
+
+        # The same request can receive its next live frame after the bounded
+        # one-second interval used by the 1.5-second Web Chat refresh loop.
+        time.sleep(1.2)
+        next_frame = client.post(
+            f"/api/user/chat/requests/{request_id}/native-content/interactions",
+            headers=headers, json=body,
+        )
+        assert next_frame.status_code == 200, next_frame.text
+        assert next_frame.json()["unchanged"] is True
+        assert len(socket.sent) == 2
+
+def test_native_video_api_is_owner_bound_and_relays_verified_worker_frames(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    import base64
+    import time
+
+    settings=Settings(CHAT2API_API_KEY="web-chat-native-video-master-key",CHAT2API_DATA_DIR=str(tmp_path))
+    app=create_app(settings)
+    shared_key=_install_shared_web_chat(app)
+
+    class VideoSocket:
+        def __init__(self): self.sent=[]
+        async def send_json(self,payload):
+            self.sent.append(dict(payload))
+            if payload.get("type")=="chat.native.video.control" and payload.get("action") in {"start","stop"}:
+                now=time.time_ns()//1_000_000
+                await app.state.native_video_control_ack_receiver("worker-native-video",self,{
+                    "type":"chat.native.video.control.ack","request_id":payload["request_id"],
+                    "stream_id":payload["stream_id"],"action":payload["action"],"ok":True,
+                    "worker_received_at_ms":now,"worker_sent_at_ms":now+1,
+                    "worker_wall_start_ms":now+1,"worker_monotonic_start_ms":1000.0})
+
+    with TestClient(app) as client:
+        registered=client.post("/api/user/register",headers={"Origin":"http://testserver"},
+            json={"email":"native-video-owner@example.test","password":"native-video-owner-password"})
+        assert registered.status_code==200,registered.text
+        owner_cookie=client.cookies.get(USER_SESSION_COOKIE)
+        session=client.get("/api/user/chat/session")
+        owner_key=session.json()["key_id"]
+        request_id="req_native_video_api123"
+        asyncio.run(app.state.telemetry.upsert({
+            "request_id":request_id,"api_key_id":owner_key,"shared_api_key_id":shared_key["key_id"],
+            "web_chat_mode":True,"client_id":"worker-native-video","status":"completed",
+            "diagnostics":{"native_snapshot_terminal_complete":True,
+                "native_capture_revision":1,"native_snapshot_received_revision":1,
+                "native_layout_summary":{"revision":1,"images":0,"archived_assets":0}},
+            "response_media":[],"response_generated_files":[],
+        }))
+        png="iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAGElEQVR4nAXBAQEAAAjDIG7/zhMWKafAA0LzBf5cKv1OAAAAAElFTkSuQmCC"
+        initial={"version":1,"revision":1,"root":{"tag":"div","children":[
+            {"tag":"canvas_raster","width":2,"height":2,"png":png},
+            {"tag":"canvas_surface","width":640,"height":360,"surface_id":1}]}}
+        assert app.state.native_content.publish(request_id,owner_key,initial)
+        assert app.state.native_content.persist(request_id,owner_key)
+        socket=VideoSocket()
+        registry=app.state.registry
+        registry.clients["worker-native-video"]=SimpleNamespace(connection_enabled=True)
+        registry.sockets["worker-native-video"]=socket
+        registry.native_interaction_routes[request_id]={
+            "client_id":"worker-native-video","websocket":socket,
+            "expires_mono":time.monotonic()+300,
+        }
+        client.cookies.set(USER_SESSION_COOKIE,owner_cookie)
+        headers={"Origin":"http://testserver"}
+        start_url=f"/api/user/chat/requests/{request_id}/native-content/video/start"
+        assert client.post(start_url,json={"revision":2,"client_sent_at_ms":100.0},headers=headers).status_code==409
+        started=client.post(start_url,json={"revision":1,"client_sent_at_ms":100.0},headers=headers)
+        assert started.status_code==200,started.text
+        opened=started.json()
+        assert opened["codec"]=="vp8" and opened["fps"]==30
+        assert opened["timebase"]=="worker-monotonic-us"
+        assert opened["server_received_at_ms"]>0 and opened["server_sent_at_ms"]>=opened["server_received_at_ms"]
+        assert "worker_clock" in opened
+        assert opened["canvases"]==[
+            {"index":0,"width":2,"height":2},
+            {"index":1,"width":640,"height":360},
+        ]
+        assert socket.sent[-1]["type"]=="chat.native.video.control"
+        assert socket.sent[-1]["action"]=="start"
+
+        heartbeat={"type":"chat.native.video.heartbeat","request_id":request_id,
+            "stream_id":opened["stream_id"],"revision":1}
+        assert asyncio.run(app.state.native_video_heartbeat_receiver(
+            "worker-native-video",socket,heartbeat)) is True
+        assert asyncio.run(app.state.native_video_heartbeat_receiver(
+            "worker-native-video",object(),heartbeat)) is False
+
+        event={"type":"chat.native.video.chunk","request_id":request_id,
+            "stream_id":opened["stream_id"],"revision":1,"codec":"vp8",
+            "canvas_index":0,"width":2,"height":2,"batch_id":"a"*32,
+            "frames":[{"sequence":0,"timestamp_us":1000,"keyframe":True,
+                "data":base64.b64encode(b"encoded-vp8").decode("ascii")}]}
+        ack=asyncio.run(app.state.native_video_chunk_receiver("worker-native-video",socket,event))
+        assert ack["accepted"] is True
+        poll_url=f"/api/user/chat/requests/{request_id}/native-content/video/next"
+        query={"stream_id":opened["stream_id"],"canvas_index":0,"after":-1}
+        next_frame=client.get(poll_url,params=query)
+        assert next_frame.status_code==200,next_frame.text
+        assert next_frame.json()["frames"][0]["sequence"]==0
+
+        client.cookies.clear()
+        other=client.post("/api/user/register",headers={"Origin":"http://testserver"},
+            json={"email":"native-video-other@example.test","password":"native-video-other-password"})
+        assert other.status_code==200
+        hidden=client.get(poll_url,params=query)
+        assert hidden.status_code==404
+        client.cookies.set(USER_SESSION_COOKIE,owner_cookie)
+
+        keyframe=client.post(f"/api/user/chat/requests/{request_id}/native-content/video/keyframe",
+            headers=headers,json={"stream_id":opened["stream_id"],"canvas_index":0})
+        assert keyframe.status_code==200,keyframe.text
+        after_keyframe=client.get(poll_url,params=query)
+        assert after_keyframe.status_code==200
+        assert after_keyframe.json()["frames"]==[]
+        assert after_keyframe.json()["need_keyframe"] is True
+        stopped=client.post(f"/api/user/chat/requests/{request_id}/native-content/video/stop",
+            headers=headers,json={"stream_id":opened["stream_id"]})
+        assert stopped.status_code==200,stopped.text
+        assert stopped.json()["worker_stopped"] is True
+        assert not app.state.native_video_streams.sessions
+        stale_heartbeat={**heartbeat,"stream_id":"f"*32}
+        assert asyncio.run(app.state.native_video_heartbeat_receiver(
+            "worker-native-video",socket,stale_heartbeat)) is False
+        assert [item.get("action") for item in socket.sent if item.get("type")=="chat.native.video.control"]==[
+            "start","keyframe","stop","stop"]
+
+
+def test_native_video_cleanup_scheduler_is_owned_by_custom_lifespan(tmp_path: Path) -> None:
+    settings = Settings(
+        CHAT2API_API_KEY="native-video-cleanup-master-key",
+        CHAT2API_DATA_DIR=str(tmp_path),
+    )
+    app = create_app(settings)
+    _install_shared_web_chat(app)
+
+    with TestClient(app):
+        task = getattr(app.state, "native_video_cleanup_task", None)
+        assert task is not None and not task.done(), (
+            "native video cleanup must start from the production custom lifespan"
+        )
+
+    assert app.state.native_video_cleanup_task is None

@@ -355,6 +355,8 @@ def test_web_chat_reconcile_preserves_live_native_article_focus() -> None:
               <article id="stream">Partial</article></div>""")
             page.add_script_tag(content=source[start:end])
             result = page.evaluate("""() => {
+              Object.assign(window,{state:{nativeSnapshotObserver:null},
+                Chat2APINativeRendererV1:{flushPlaybackWithin:()=>{}}});
               const root=document.querySelector('#messages');
               const native=document.querySelector('#native');
               const input=native.querySelector('input');
@@ -369,5 +371,173 @@ def test_web_chat_reconcile_preserves_live_native_article_focus() -> None:
                 value:input.value,children:root.children.length,oldRemoved:!document.querySelector('#old')};
             }""")
             assert result == {"same": True, "focus": True, "value": "75", "children": 3, "oldRemoved": True}
+        finally:
+            browser.close()
+
+
+def test_web_chat_native_reply_has_no_outer_scroll_frame_and_cards_reflow() -> None:
+    """Fixed Worker dimensions must not create nested reply scrollbars or overlap cards."""
+    root = Path(__file__).resolve().parents[1]
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True, args=["--no-sandbox"])
+        try:
+            page = browser.new_page(viewport={"width": 390, "height": 600})
+            page.set_content("""<html data-theme="light"><body>
+              <main class="main-panel" style="height:100%"><div class="chat-screen"><div class="messages">
+                <article class="message assistant"><div class="message-content">
+                  <div class="message-body" id="reply"></div>
+                </div></article>
+                <article class="message user"><div class="message-content">
+                  <div class="message-body" id="next">Next message</div>
+                </div></article>
+              </div></div></main></body></html>""")
+            page.add_style_tag(path=str(root / "app" / "chat_client_v1.css"))
+            page.add_script_tag(path=str(root / "app" / "chat_native_renderer_v1.js"))
+            assert page.evaluate("""() => window.Chat2APINativeRendererV1.renderNativeSnapshot(
+              document.querySelector('#reply'), {
+                version:1,revision:1,finality:'verified-final',assets:[],files:[],
+                root:{tag:'div',style:{display:'flex',flexDirection:'row',width:'1558px',
+                  height:'40px',maxHeight:'60px',padding:'80px',borderStyle:'solid',
+                  borderWidth:'2px',borderRadius:'12px'},children:[
+                  {tag:'p',text:'Before calendar'},
+                  {tag:'div',style:{display:'grid',width:'768px',height:'180px',
+                    gridTemplateColumns:'384px 384px',gap:'12px',borderStyle:'solid',
+                    borderWidth:'1px',borderRadius:'12px',padding:'16px'},children:[
+                    {tag:'div',style:{width:'384px',height:'24px'},children:[
+                      {tag:'p',text:'Calendar details '.repeat(40)},
+                      {tag:'p',text:'First cell end'}]},
+                    {tag:'div',style:{width:'384px',height:'24px'},children:[
+                      {tag:'p',text:'More calendar details '.repeat(25)},
+                      {tag:'p',text:'Second cell end'}]}
+                  ]},
+                  {tag:'p',text:'After calendar'},
+                  {tag:'pre',children:[{tag:'code',text:'const longLine = "'+'x'.repeat(200)+'";'}]}
+                ]}
+              })""")
+            for width in (390, 768, 1280):
+                page.set_viewport_size({"width": width, "height": 600})
+                for theme in ("light", "dark"):
+                    page.evaluate("(theme) => document.documentElement.dataset.theme = theme", theme)
+                    result = page.evaluate("""() => {
+                      const root=document.querySelector('.native-rich-root');
+                      const envelope=root.firstElementChild;
+                      const card=envelope.children[1];
+                      const after=envelope.children[2];
+                      const code=envelope.children[3];
+                      const next=document.querySelector('#next');
+                      const rect=el=>el.getBoundingClientRect();
+                      return {
+                        outerOverflow:[getComputedStyle(root).overflowX,getComputedStyle(root).overflowY],
+                        envelopeBorder:getComputedStyle(envelope).borderTopWidth,
+                        cardBorder:getComputedStyle(card).borderTopWidth,
+                        fits:root.scrollWidth<=root.clientWidth+1,
+                        cardFits:rect(card).right<=rect(root).right+1,
+                        cellsFit:[...card.children].every(el=>rect(el).right<=rect(card).right+1),
+                        belowCard:rect(after).top>=rect(card).bottom-1,
+                        belowReply:rect(next).top>=rect(root).bottom-1,
+                        codeScroll:code.scrollWidth>code.clientWidth,
+                        codeOverflow:getComputedStyle(code).overflowX,
+                        chatScroll:document.querySelector('.chat-screen').scrollHeight>
+                          document.querySelector('.chat-screen').clientHeight,
+                      };
+                    }""")
+                    assert result["outerOverflow"] == ["visible", "visible"]
+                    assert result["envelopeBorder"] == "0px"
+                    assert result["cardBorder"] == "1px"
+                    assert result["fits"] and result["cardFits"] and result["cellsFit"], result
+                    assert result["belowCard"] and result["belowReply"], result
+                    assert result["codeScroll"] and result["codeOverflow"] == "auto"
+                    assert result["chatScroll"], result
+        finally:
+            browser.close()
+
+def test_static_native_history_defers_offscreen_layout_without_losing_content() -> None:
+    root=Path(__file__).resolve().parents[1]
+    with sync_playwright() as playwright:
+        browser=playwright.chromium.launch(headless=True,args=["--no-sandbox"])
+        try:
+            page=browser.new_page(viewport={"width":900,"height":600})
+            page.set_content('<div id="pane" style="height:480px;overflow:auto"></div>')
+            page.add_style_tag(path=str(root/"app"/"chat_client_v1.css"))
+            page.evaluate("""() => {
+              const pane=document.querySelector('#pane');
+              for(let i=0;i<50;i++){
+                const article=document.createElement('article');
+                article.className='message assistant native-layout-deferred';
+                article.id='reply-'+i;
+                const body=document.createElement('div');
+                body.className='native-rich-root';
+                body.textContent='Native reply '+i+' '+('content '.repeat(500));
+                article.appendChild(body);
+                pane.appendChild(article);
+              }
+            }""")
+            assert page.locator(".native-rich-root").count()==50
+            assert page.locator("#reply-0").evaluate("(el)=>getComputedStyle(el).contentVisibility")=="auto"
+            last=page.locator("#reply-49")
+            last.scroll_into_view_if_needed()
+            assert last.is_visible()
+            assert last.evaluate("el=>el.textContent").startswith("Native reply 49")
+            assert last.evaluate("el=>el.getBoundingClientRect().height")>0
+            assert page.locator("#reply-0").text_content().startswith("Native reply 0")
+        finally:
+            browser.close()
+
+
+def test_web_chat_long_worker_reply_remains_complete_and_scrollable() -> None:
+    root = Path(__file__).resolve().parents[1]
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True, args=["--no-sandbox"])
+        try:
+            page = browser.new_page(viewport={"width": 960, "height": 700})
+            page.set_content(
+                '<main id="chatScreen" class="chat-screen" '
+                'style="height:620px;width:900px;overflow:auto">'
+                '<div id="messages" class="messages"></div></main>'
+            )
+            page.add_style_tag(path=str(root / "app" / "chat_client_v1.css"))
+            page.evaluate("""() => {
+              const article=document.createElement("article");
+              article.id="long-worker-reply";
+              article.className="message assistant long-text-layout-deferred";
+              const content=document.createElement("div");
+              content.className="message-content";
+              const body=document.createElement("div");
+              body.className="message-body";
+              content.appendChild(body);
+              article.appendChild(content);
+              for(let i=0;i<5000;i++){
+                const paragraph=document.createElement("p");
+                paragraph.style.minWidth="0";
+                paragraph.style.maxWidth="100%";
+                paragraph.style.overflowWrap="anywhere";
+                paragraph.style.wordBreak="break-word";
+                paragraph.textContent="Worker reply "+i+" "+("content ".repeat(3));
+                body.appendChild(paragraph);
+              }
+              document.querySelector("#messages").appendChild(article);
+            }""")
+            metrics = page.locator("#long-worker-reply").evaluate("""article => ({
+              paragraphs:article.querySelectorAll("p").length,
+              textLength:article.textContent.length,
+              contentVisibility:getComputedStyle(article).contentVisibility,
+              intrinsicSize:getComputedStyle(article).containIntrinsicBlockSize,
+              horizontalOverflow:article.scrollWidth>article.clientWidth+1,
+            })""")
+            assert metrics["paragraphs"] == 5000
+            assert 200_000 < metrics["textLength"] <= 256_000
+            assert metrics["contentVisibility"] == "auto"
+            assert "800px" in metrics["intrinsicSize"]
+            assert not metrics["horizontalOverflow"], metrics
+            last = page.locator("#long-worker-reply p").last
+            last.scroll_into_view_if_needed()
+            assert last.is_visible()
+            assert page.locator("#chatScreen").evaluate(
+                "node => node.scrollWidth <= node.clientWidth + 1"
+            )
+            assert last.inner_text().endswith("content content content")
+            assert page.locator("#chatScreen").evaluate(
+                "node => node.scrollHeight > node.clientHeight"
+            )
         finally:
             browser.close()

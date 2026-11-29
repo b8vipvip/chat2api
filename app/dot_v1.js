@@ -2,7 +2,7 @@
 (() => {
   const byId = id => document.getElementById(id);
   const base = "/api/user/chat/dot";
-  let owner = "", busy = false, pending = null;
+  let owner = "", busy = false, pending = null, frameTimer = null, liveTaskId = "";
   const status = text => { byId("dotStatus").textContent = text; };
   async function api(path, method = "GET", payload) {
     const headers = { "Accept": "application/json" };
@@ -18,13 +18,78 @@
     const n = node("button", label); n.type = "button"; n.className = "attach-button";
     n.addEventListener("click", () => execute(action)); return n;
   }
+  async function loadLearnedMemory() {
+    const data = await api(base + "/memory/items");
+    const list = byId("dotLearnedMemory"); list.replaceChildren();
+    for (const item of data.data || []) {
+      const row = document.createElement("div"); row.className = "utility-item";
+      row.append(node("span", item.content));
+      row.append(button("删除", () => execute(() => api(base + "/memory/items/" + item.id,"DELETE"),true)));
+      list.append(row);
+    }
+    if (!(data.data || []).length) list.append(node("p","暂无自动学习的记忆"));
+    const history = await api(base + "/memory/history");
+    const historyList = byId("dotMemoryHistory"); historyList.replaceChildren();
+    for (const item of history.data || []) {
+      const row = document.createElement("div"); row.className = "utility-item";
+      row.append(node("p", "原记忆："+item.old_content));
+      row.append(node("p", "更新为："+item.new_content));
+      row.append(node("small", new Date(item.changed_at*1000).toLocaleString()));
+      historyList.append(row);
+    }
+    if (!(history.data || []).length) historyList.append(node("p","暂无冲突更新记录"));
+  }
+
+  async function loadProactiveRules() {
+    const data = await api(base + "/proactive/rules");
+    const list = byId("dotProactiveRules"); list.replaceChildren();
+    for (const rule of data.data || []) {
+      const row = document.createElement("article"); row.className = "utility-item";
+      row.append(node("h3", rule.goal));
+      row.append(node("p", (rule.provider || "仅模型分析") + " · " +
+        ({3600:"每小时",21600:"每6小时",86400:"每天",604800:"每周"}[rule.interval_seconds] || "周期任务")));
+      row.append(node("p", rule.auto_execute ? "自动执行已启用" : "只生成待执行任务"));
+      row.append(node("p", rule.enabled ? "监测中 · 下次检查：" + new Date(rule.next_run*1000).toLocaleString() : "已暂停"));
+      if (rule.last_error) row.append(node("p", "最近状态：" + rule.last_error));
+      row.append(button(rule.enabled ? "暂停监测" : "恢复监测", () =>
+        api(base+"/proactive/rules/"+rule.id+"/control","POST",{action:rule.enabled?"pause":"resume"})));
+      row.append(button("删除规则", async () => {
+        if (confirm("删除此主动监测规则？已创建的任务不会被删除。"))
+          await api(base+"/proactive/rules/"+rule.id,"DELETE");
+      }));
+      list.append(row);
+    }
+    if (!(data.data || []).length) list.append(node("p","尚未创建主动监测规则"));
+  }
+
+  async function loadNotifications() {
+    const data = await api(base + "/notifications");
+    const list = byId("dotNotifications"); list.replaceChildren();
+    const items = data.data || [];
+    const unread = items.filter(item => !item.read_at).length;
+    byId("dotNotificationCount").textContent = unread ? "（"+unread+" 条未读）" : "（无未读）";
+    for (const item of items) {
+      const row = document.createElement("article"); row.className = "utility-item";
+      row.append(node("h3", item.title));
+      row.append(node("p", item.message));
+      row.append(node("small", new Date(item.created*1000).toLocaleString()));
+      if (!item.read_at) row.append(button("标记已读", () => api(base+"/notifications/"+item.id+"/read","POST")));
+      list.append(row);
+    }
+    if (!items.length) list.append(node("p","暂无后台任务通知"));
+  }
   async function refresh(loadProfile = false) {
     const data = await api(base);
     if (owner && owner !== data.user_id) { location.reload(); throw new Error("账户已变化"); }
     owner = data.user_id;
+    await loadNotifications();
+    await loadProactiveRules();
     if (loadProfile) {
       byId("dotMemory").value = data.memory || "";
       byId("dotMemoryForm").querySelector("button").disabled = false;
+      const memorySettings = await api(base + "/memory/settings");
+      byId("dotAutoLearn").checked = memorySettings.auto_learn;
+      await loadLearnedMemory();
       byId("dotName").value = data.profile.name;
       byId("dotInstructions").value = data.profile.instructions;
       const models = await api("/api/user/chat/models");
@@ -37,47 +102,106 @@
       }
       byId("dotProfile").querySelector("button").disabled = false;
       byId("dotGoalForm").querySelector("button").disabled = !select.options.length;
+      byId("dotProactiveForm").querySelector("button").disabled = !select.options.length;
     }
+    if (frameTimer) { clearInterval(frameTimer); frameTimer = null; }
     const list = byId("dotTasks"); list.replaceChildren();
     for (const task of data.tasks) {
       const card = document.createElement("article"); card.className = "utility-item";
       card.append(node("h3", task.goal), node("p", task.model + " · " + ({
-        queued:"待提交", scheduled:"等待调度", paused:"已暂停", running:"执行中", completed:"已完成", failed:"失败", interrupted:"已中断", cancelled:"已取消"
+        queued:"待提交", pending_approval:"等待管理员审批", scheduled:"等待调度", paused:"已暂停", manual:"人工操作中", running:"执行中", completed:"已完成", failed:"失败", interrupted:"已中断", cancelled:"已取消"
       }[task.status] || task.status)));
       for (const step of task.tool_steps || []) card.append(node("p", "工具检查点：" + step.name));
       if (task.repeat_seconds) card.append(node("p", task.repeat_seconds === 86400 ? "每日（24小时）" : "每周（7天）"));
       if (task.successor_id) card.append(node("p", "下一轮任务：" + task.successor_id));
       if (task.tool_attempt && task.phase === "tool") card.append(node("p", "当前工具尝试：" + task.tool_attempt + "/3"));
       if (task.provider) card.append(node("p", "自主工具：" + task.provider + " · " + task.phase));
+      if (task.multi_agent) card.append(node("p","多 Agent 协作 · " + task.agent_state));
+      if (task.origin === "proactive") card.append(node("p","主动监测触发的任务"));
       if (task.pause_requested && task.status === "running") card.append(node("p", task.phase === "tool" ? "正在请求暂停读取" : "将在当前步骤结束后暂停"));
       if (task.stop_requested && task.status === "running") card.append(node("p", "已请求停止，等待 Worker 终态"));
       if (task.status === "scheduled" || task.status === "paused") card.append(node("p", "计划执行：" + new Date(task.run_at * 1000).toLocaleString()));
       if (task.request_id) card.append(node("p", "请求：" + task.request_id));
+      const manual = task.provider === "browser_session" &&
+        (task.status === "paused" || (task.status === "manual" && liveTaskId === task.id));
+      const preview = manual && liveTaskId === task.id;
+      const action = (name, args) => api(base + "/tasks/" + task.id + "/browser/control","POST",{action:name,arguments:args,expected_updated:task.updated});
+      if (task.has_frame) {
+        const frame = document.createElement("img");
+        frame.src = preview
+          ? base + "/tasks/" + task.id + "/browser/stream?v=" + encodeURIComponent(task.updated) + "&r=" + Date.now()
+          : base + "/tasks/" + task.id + "/frame?v=" + encodeURIComponent(task.updated);
+        frame.alt = "浏览器实时预览"; frame.width = 400; frame.loading = "lazy"; frame.dataset.dotFrame = task.id;
+        if (preview) frame.onerror = () => {
+          if (liveTaskId === task.id) {
+            liveTaskId = "";
+            status("连续预览已停止，请重新获取任务状态");
+            refresh().catch(() => {});
+          }
+        };
+        card.append(frame);
+        if (manual && !preview) frame.addEventListener("click", e => {
+          if (!frame.complete || !frame.naturalWidth) return;
+          const rect = frame.getBoundingClientRect();
+          const x = Math.max(0,Math.min(799,Math.floor((e.clientX-rect.left)*800/rect.width)));
+          const y = Math.max(0,Math.min(449,Math.floor((e.clientY-rect.top)*450/rect.height)));
+          execute(() => action("click",{x,y}));
+        });
+      }
+      if (manual && task.has_frame) card.append(button(preview ? "停止连续预览" : "开启连续预览（只读）", async () => {
+        liveTaskId = preview ? "" : task.id;
+        await refresh();
+      }));
+      if (preview) card.append(node("p","连续预览不授予网站写权限；请先停止预览再操作或授权登录。"));
+      if (manual && !preview) {
+        card.append(node("p","人工接管：可手动输入账号密码；输入仅经服务端计算通道转发，不进入 Agent 工具历史。仅在信任的网站使用登录授权。"));
+        card.append(button("打开网页",async () => {const url=prompt("管理员允许的 HTTPS 网页"); if(url) await action("navigate",{url});}));
+        card.append(button("输入文字",async () => {const text=prompt("输入到当前焦点"); if(text) await action("type_text",{text});}));
+        card.append(button("键盘",async () => {const key=prompt("按键（Tab / Enter / Escape / ArrowDown 等）","Tab"); if(key) await action("press_key",{key});}));
+        card.append(button("向上滚动",() => action("scroll",{dy:-400})));
+        card.append(button("向下滚动",() => action("scroll",{dy:400})));
+        card.append(button("刷新画面",() => action("observe",{})));
+        card.append(button("允许当前站点一次登录提交",async () => {
+          if (!confirm("仅允许当前页面域名的一次 POST 请求，60秒内有效。请确认你信任该网站，且只用于登录。")) return;
+          await api(base + "/tasks/" + task.id + "/browser/login-grant","POST",{expected_updated:task.updated,confirm:true});
+        }));
+      }
       if (task.result) card.append(node("pre", task.result));
       if (task.error) card.append(node("p", task.error));
       const path = base + "/tasks/" + task.id;
       if (task.status === "queued") {
         card.append(button("后台执行", () => api(path + "/run", "POST")));
-        for (const [label, interval] of [["定时执行",0],["每日重复",86400],["每周重复",604800]]) card.append(button(label, async () => {
+        for (const [label, interval] of [["定时执行",0],["每24小时",86400],["每7天",604800]]) card.append(button(label, async () => {
           const value = prompt("多少分钟后执行？（0–43200）", "60");
           if (value === null) return;
           const minutes = Number(value);
           if (!value.trim() || !Number.isInteger(minutes) || minutes < 0 || minutes > 43200) throw new Error("请输入有效分钟数");
           await api(path + "/run", "POST", {delay_seconds: minutes * 60, repeat_seconds: interval});
         }));
+        for (const [label,interval] of [["每日本地时间",86400],["每周本地时间",604800]]) card.append(button(label,async () => {
+          const zone = prompt("IANA 时区，例如 Asia/Shanghai",Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+          if (zone === null) return;
+          const first = new Date(Date.now()+3600000);
+          const local = new Date(first.getTime()-first.getTimezoneOffset()*60000).toISOString().slice(0,16);
+          const start = prompt("首次执行当地日期和时间（YYYY-MM-DDTHH:MM）",local);
+          if (start === null) return;
+          await api(path+"/run","POST",{repeat_seconds:interval,timezone:zone.trim(),local_start:start.trim()});
+        }));
       }
       if (task.status === "scheduled") card.append(button("暂停", () => api(path + "/control/pause", "POST")));
       if (task.status === "running" && task.provider && !task.stop_requested) card.append(button(task.pause_requested ? "撤销暂停" : (task.phase === "tool" ? "暂停读取" : "步骤结束后暂停"), () => api(path + "/control/" + (task.pause_requested ? "resume" : "pause"), "POST")));
       if (task.status === "paused") card.append(button("恢复", () => api(path + "/control/resume", "POST")));
-      if (["queued","scheduled","paused","running"].includes(task.status) && !task.stop_requested)
+      if (["queued","scheduled","paused","running","manual","pending_approval"].includes(task.status) && !task.stop_requested)
         card.append(button("停止", () => api(path + "/control/stop", "POST")));
-      if (!["running","scheduled","paused"].includes(task.status)) card.append(button("删除", async () => {if (confirm("删除该任务及结果？")) await api(base + "/tasks/" + task.id, "DELETE");}));
+      if (!["running","scheduled","paused","manual"].includes(task.status)) card.append(button("删除", async () => {if (confirm("删除该任务及结果？")) await api(base + "/tasks/" + task.id, "DELETE");}));
       list.append(card);
     }
+    const liveFrames = data.tasks.filter(task => task.id === liveTaskId && task.provider === "browser_session" && task.status === "paused" && task.has_frame);
+    if (!liveFrames.length) liveTaskId = "";
     if (!data.tasks.length) list.append(node("p", "暂无任务"));
   }
   async function execute(action, loadProfile = false) {
-    if (busy) return;
+    if (busy) { status("正在处理浏览器请求，请在当前请求结束后重试"); return; }
     busy = true;
     try { await action(); await refresh(loadProfile); status("已更新"); }
     catch (err) { status(err.message); }
@@ -86,17 +210,47 @@
   byId("dotProfile").addEventListener("submit", e => {
     e.preventDefault(); execute(() => api(base + "/profile", "PUT", {name: byId("dotName").value, instructions: byId("dotInstructions").value}));
   });
+  byId("dotClearBrowserProfile").addEventListener("click", () => execute(async () => {
+    if (!confirm("清除当前账户保存的浏览器 Cookie 和本地存储？此操作不可撤销。")) return;
+    await api(base + "/browser/profile","DELETE");
+  }));
+  byId("dotAutoLearn").addEventListener("change", e => execute(
+    () => api(base + "/memory/settings","PUT",{auto_learn:e.target.checked}),true));
   byId("dotMemoryForm").addEventListener("submit", e => {
     e.preventDefault(); execute(() => api(base + "/memory", "PUT", {notes: byId("dotMemory").value}));
   });
   byId("dotGoalForm").addEventListener("submit", e => {
     e.preventDefault(); execute(async () => {
-      const goal = byId("dotGoal").value, model = byId("dotModel").value, provider = byId("dotProvider").value, use_memory = byId("dotUseMemory").checked;
-      if (!pending || pending.goal !== goal || pending.model !== model || pending.provider !== provider || pending.use_memory !== use_memory) pending = {goal, model, provider, use_memory, idempotency_key: crypto.randomUUID()};
-      await api(base + "/tasks", "POST", pending); pending = null; byId("dotGoal").value = "";
+      const goal = byId("dotGoal").value, model = byId("dotModel").value, provider = byId("dotProvider").value, use_memory = byId("dotUseMemory").checked, multi_agent = byId("dotMultiAgent").checked;
+      if (!pending || pending.goal !== goal || pending.model !== model || pending.provider !== provider || pending.use_memory !== use_memory || pending.multi_agent !== multi_agent) pending = {goal, model, provider, use_memory, multi_agent, idempotency_key: crypto.randomUUID()};
+      await api(base + "/tasks", "POST", pending); pending = null; byId("dotGoal").value = ""; await loadLearnedMemory();
     });
   });
   byId("dotRefresh").addEventListener("click", () => execute(async () => {}));
+  byId("dotMarkAllRead").addEventListener("click", () => execute(
+    () => api(base+"/notifications/read-all","POST")));
+  byId("dotProactiveForm").addEventListener("submit", e => {
+    e.preventDefault();
+    execute(async () => {
+      const model = byId("dotModel").value;
+      if (!model) throw new Error("请先选择一个可用模型");
+      await api(base+"/proactive/rules","POST",{
+        goal:byId("dotProactiveGoal").value,
+        model,
+        provider:byId("dotProactiveProvider").value,
+        interval_seconds:Number(byId("dotProactiveInterval").value),
+        auto_execute:byId("dotProactiveAutoExecute").checked,
+        use_memory:byId("dotProactiveUseMemory").checked
+      });
+      byId("dotProactiveGoal").value = "";
+    });
+  });
   execute(async () => {}, true);
-  setInterval(() => { if (!document.hidden && owner && !busy) execute(async () => {}); }, 4000);
+  setInterval(() => { if (!document.hidden && owner && !busy && !liveTaskId) execute(async () => {}); }, 4000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden && liveTaskId) {
+      liveTaskId = "";
+      refresh().catch(() => {});
+    }
+  });
 })();

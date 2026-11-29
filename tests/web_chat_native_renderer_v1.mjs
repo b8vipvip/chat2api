@@ -6,19 +6,28 @@ const source = await readFile(new URL("../app/chat_native_renderer_v1.js", impor
 class FakeElement {
   constructor(tagName) { this.tagName=tagName; this.childNodes=[]; this.style={}; this.attributes={}; }
   appendChild(node) { this.childNodes.push(node); return node; }
+  append(...nodes) { this.childNodes.push(...nodes); }
   replaceChildren(...nodes) { this.childNodes=nodes; }
   setAttribute(name,value) { this.attributes[name]=value; }
   getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attributes,name)?this.attributes[name]:null; }
   removeAttribute(name) { delete this.attributes[name]; }
   addEventListener(name,callback) { this.events??={}; this.events[name]=callback; }
+  contains(node) { return this===node || this.childNodes.some(child=>child===node || child?.contains?.(node)); }
   click() { return this.events?.click?.(); }
 }
+const windowListeners=new Map();
+const documentListeners=new Map();
 const document = {
+  visibilityState:"visible",
+  addEventListener:(name,callback)=>documentListeners.set(name,callback),
   createElement:(tag)=>new FakeElement(tag),
   createElementNS:(_namespace,tag)=>new FakeElement(tag),
   createTextNode:(text)=>({nodeType:3,textContent:String(text)}),
 };
-const window = {location:{origin:"https://chat.example"}};
+const window = {
+  location:{origin:"https://chat.example"},
+  addEventListener:(name,callback)=>windowListeners.set(name,callback),
+};
 vm.runInNewContext(source, {window, URL, document});
 const renderer = window.Chat2APINativeRendererV1;
 assert(renderer && renderer.validateSnapshot);
@@ -38,7 +47,7 @@ const good = {
     {tag:"svg",attrs:{viewBox:"0 0 10 10"},children:[
       {tag:"path",attrs:{d:"M0 0 L10 10",stroke:"#123456"}}
     ]},
-    {tag:"math",math_attrs:{display:"block",displaystyle:"true",scriptlevel:"0",mathvariant:"normal"},children:[
+    {tag:"math",math_attrs:{display:"block",displaystyle:"true",scriptlevel:"0",mathvariant:"normal",mathsize:"1.25em"},children:[
       {tag:"mrow",children:[
         {tag:"mfrac",math_attrs:{linethickness:"0.08em",bevelled:"false"},
           children:[{tag:"mi",text:"x"},{tag:"mi",text:"y"}]},
@@ -85,6 +94,14 @@ assert.equal(renderer.validateSnapshot(unsafeHrefOnDiv),false);
 const unsafeMathAttribute = structuredClone(good);
 unsafeMathAttribute.root.children[1].math_attrs = {onclick:"alert(1)"};
 assert.equal(renderer.validateSnapshot(unsafeMathAttribute),false);
+const negativeMathSize = structuredClone(good);
+negativeMathSize.root.children[1].math_attrs = {mathsize:"-1em"};
+assert.equal(renderer.validateSnapshot(negativeMathSize),false);
+const unsafeMathSize = structuredClone(good);
+unsafeMathSize.root.children[1].math_attrs = {mathsize:"1.25em;position:fixed"};
+assert.equal(renderer.validateSnapshot(unsafeMathSize),false);
+unsafeMathSize.root.children[1].math_attrs = {mathsize:"thinmathspace"};
+assert.equal(renderer.validateSnapshot(unsafeMathSize),false);
 const unsafeMathValue = structuredClone(good);
 unsafeMathValue.root.children[1].children[0].children[0].math_attrs = {
   linethickness:"0.08em;position:fixed"
@@ -108,6 +125,51 @@ function findTag(node,tag) {
   }
   return null;
 }
+function findClass(node,className) {
+  if (node && String(node.className||"").split(/\s+/).includes(className)) return node;
+  for (const child of node?.childNodes || []) {
+    const found=findClass(child,className);
+    if(found)return found;
+  }
+  return null;
+}
+
+// Dynamic Canvas snapshots render a stable PNG fallback with a dedicated
+// overlaid video canvas; the video layer must not affect static layout.
+const liveCanvasHost=new FakeElement("host");
+const liveCanvasSnapshot={version:1,revision:19,finality:"verified-final",assets:[],files:[],
+  root:{tag:"canvas_raster",png:"iVBORw0KGgo"+"A".repeat(128),width:1920,height:1080}};
+assert.equal(renderer.renderNativeSnapshot(liveCanvasHost,liveCanvasSnapshot),true);
+const liveCanvasWrapper=findClass(liveCanvasHost,"native-canvas-frame");
+const staticCanvasImage=findTag(liveCanvasHost,"img");
+const liveVideoCanvas=findTag(liveCanvasHost,"canvas");
+assert.equal(liveCanvasWrapper.className,"native-canvas-frame");
+assert.equal(staticCanvasImage.className,"native-canvas-preview");
+assert.equal(staticCanvasImage.width,1920);
+assert.equal(liveVideoCanvas.className,"native-canvas-video-preview");
+assert.equal(liveVideoCanvas.width,1920);
+assert.equal(liveVideoCanvas.height,1080);
+assert.equal(liveVideoCanvas.hidden,true);
+assert.equal(liveVideoCanvas.attributes["data-native-frame-index"],"0");
+
+const liveOnlyHost=new FakeElement("host");
+const liveOnlySnapshot={version:1,revision:20,finality:"verified-final",assets:[],files:[],
+  root:{tag:"canvas_surface",width:1280,height:720,surface_id:2}};
+assert.equal(renderer.renderNativeSnapshot(liveOnlyHost,liveOnlySnapshot),true);
+const liveOnlyWrapper=findClass(liveOnlyHost,"native-canvas-live-only");
+const liveOnlyPlaceholder=findClass(liveOnlyHost,"native-canvas-live-placeholder");
+const liveOnlyVideo=findTag(liveOnlyHost,"canvas");
+assert.equal(liveOnlyWrapper.style.aspectRatio,"1280 / 720");
+assert.equal(liveOnlyPlaceholder.textContent,"Canvas 实时画面正在等待可用帧");
+assert.equal(liveOnlyVideo.className,"native-canvas-video-preview");
+assert.equal(liveOnlyVideo.hidden,true);
+assert.equal(liveOnlyVideo.attributes["data-native-frame-index"],"2");
+const duplicateLiveSurface={...liveOnlySnapshot,root:{tag:"div",children:[
+  {tag:"canvas_surface",width:640,height:360,surface_id:1},
+  {tag:"canvas_raster",png:"iVBORw0KGgo"+"A".repeat(128),width:640,height:360,surface_id:1},
+]}};
+assert.equal(renderer.validateSnapshot(duplicateLiveSurface),false);
+
 const renderedMath = findTag(renderedHost,"math");
 const renderedFraction = findTag(renderedHost,"mfrac");
 const renderedOperator = findTag(renderedHost,"mo");
@@ -499,7 +561,7 @@ assert.equal(findTag(wideHost,"table").style.borderWidth,undefined);
 assert.equal(findTag(wideHost,"td").style.height,undefined);
 assert.equal(findTag(wideHost,"tr").style.borderStyle,undefined);
 assert.equal(findTag(wideHost,"tbody").childNodes.length,8);
-assert.equal(wideRoot.childNodes[3].style.gridTemplateColumns,"120px 120px");
+assert.equal(wideRoot.childNodes[3].style.gridTemplateColumns,"minmax(0,120fr) minmax(0,120fr)");
 assert.equal(wideRoot.childNodes[3].style.width,"240px");
 assert.match(wideHost.childNodes[0].textContent,/终态快照已校验/);
 assert.doesNotMatch(wideHost.childNodes[0].textContent,/视觉.*已验证/);
@@ -533,3 +595,259 @@ const highlightedCode=findTag(componentHost,"code");
 assert(findAll(highlightedCode,n=>n.className==="native-code-keyword").length>=1);
 function exactText(node){return node.nodeType===3?node.textContent:(node.childNodes||[]).map(exactText).join("");}
 assert.equal(exactText(highlightedCode),"const x = 42; // comment\nreturn x;");
+
+
+const languageHost=new FakeElement("div");
+const languageSnapshot={version:1,revision:13,finality:"verified-final",assets:[],files:[],root:{tag:"div",children:[
+  {tag:"pre",children:[{tag:"code",text:"def ratio(a, b):\n    return a // b # floor"}]},
+  {tag:"pre",children:[{tag:"code",text:"SELECT id FROM users WHERE active = 1; -- filter"}]},
+  {tag:"pre",children:[{tag:"code",text:'{"count":42,"ok":true}'}]},
+  {tag:"pre",children:[{tag:"code",text:"ordinary plain text"}]}
+]}};
+assert(renderer.renderNativeSnapshot(languageHost,languageSnapshot));
+const languageCodes=findAll(languageHost,n=>n.tagName==="code");
+assert.deepEqual(languageCodes.map(n=>n.attributes["data-code-language"]),["python","sql","json","plain"]);
+assert.equal(exactText(languageCodes[0]),"def ratio(a, b):\n    return a // b # floor");
+assert.equal(findAll(languageCodes[0],n=>n.className==="native-code-comment").map(exactText).join(""),"# floor");
+assert.equal(exactText(languageCodes[2]),'{"count":42,"ok":true}');
+
+const extendedLanguageHost=new FakeElement("div");
+const extendedLanguageSnapshot={version:1,revision:20,finality:"verified-final",assets:[],files:[],root:{tag:"div",children:[
+  {tag:"pre",children:[{tag:"code",text:"interface User { id: number }\nconst user: User = { id: 1 };"}]},
+  {tag:"pre",children:[{tag:"code",text:"package main\nfunc main() { fmt.Println(\"hello\") }"}]},
+  {tag:"pre",children:[{tag:"code",text:"fn main() {\n let mut value = 1;\n}"}]},
+  {tag:"pre",children:[{tag:"code",text:"<main class=\"app\">hello</main>"}]},
+  {tag:"pre",children:[{tag:"code",text:"body { color: red; margin: 0; }"}]},
+  {tag:"pre",children:[{tag:"code",text:"services:\n  web:\n    image: nginx\n    enabled: true"}]},
+  {tag:"pre",children:[{tag:"code",text:"@@ -1,2 +1,2 @@\n-old\n+new"}]}
+]}};
+assert(renderer.renderNativeSnapshot(extendedLanguageHost,extendedLanguageSnapshot));
+const extendedCodes=findAll(extendedLanguageHost,node=>node.tagName==="code");
+assert.deepEqual(extendedCodes.map(node=>node.attributes["data-code-language"]),
+  ["typescript","go","rust","html","css","yaml","diff"]);
+assert.deepEqual(extendedCodes.map(exactText),[
+  "interface User { id: number }\nconst user: User = { id: 1 };",
+  "package main\nfunc main() { fmt.Println(\"hello\") }",
+  "fn main() {\n let mut value = 1;\n}",
+  "<main class=\"app\">hello</main>",
+  "body { color: red; margin: 0; }",
+  "services:\n  web:\n    image: nginx\n    enabled: true",
+  "@@ -1,2 +1,2 @@\n-old\n+new"
+]);
+assert(findAll(extendedCodes[0],node=>node.className==="native-code-keyword").length>=1);
+assert(findAll(extendedCodes[3],node=>node.className==="native-code-tag").length>=1);
+assert(findAll(extendedCodes[5],node=>node.className==="native-code-key").length>=1);
+assert(findAll(extendedCodes[6],node=>node.className==="native-code-added").length>=1);
+assert(findAll(extendedCodes[6],node=>node.className==="native-code-removed").length>=1);
+
+const explicitlyTypedCode=new FakeElement("code");
+const explicitlyTypedSource="const answer: number = 42;";
+assert.equal(renderer.highlightCodeElement(explicitlyTypedCode,explicitlyTypedSource,"ts"),true);
+assert.equal(explicitlyTypedCode.attributes["data-code-language"],"typescript");
+assert.equal(exactText(explicitlyTypedCode),explicitlyTypedSource);
+const forcedPlainCode=new FakeElement("code");
+assert.equal(renderer.highlightCodeElement(forcedPlainCode,"const answer = 42;","text"),false);
+assert.equal(forcedPlainCode.attributes["data-code-language"],"plain");
+assert.equal(forcedPlainCode.childNodes.length,0);
+const oversizedCode=new FakeElement("code");
+assert.equal(renderer.highlightCodeElement(oversizedCode,"x".repeat(30001),"typescript"),false);
+assert.equal(oversizedCode.childNodes.length,0);
+const markdownClientSource=await readFile(new URL("../app/chat_client_v1.js",import.meta.url),"utf8");
+assert.match(markdownClientSource,/highlightCodeElement\(code,\s*codeText,\s*language\)/,
+  "Markdown fenced code must use the same bounded language-aware highlighter");
+
+let mathCalls=[];
+window.katex={render(tex,node,options){mathCalls.push({tex,options});node.textContent="rendered";}};
+const annotated={version:1,revision:14,finality:"verified-final",assets:[],files:[],root:{tag:"div",children:[
+  {tag:"math",math_attrs:{display:"block",displaystyle:"true",scriptlevel:"0",mathvariant:"normal"},children:[{tag:"semantics",children:[
+    {tag:"mi",text:"x"},{tag:"annotation",math_attrs:{encoding:"application/x-tex"},text:"x"}
+  ]}]}
+]}};
+const mathHost=new FakeElement("div");
+assert(renderer.renderNativeSnapshot(mathHost,annotated));
+assert.equal(mathCalls.length,1);
+assert.equal(mathCalls[0].tex,"x");
+assert.equal(mathCalls[0].options.trust,false);
+assert.equal(mathCalls[0].options.throwOnError,true);
+const callsBeforeStyledMath=mathCalls.length;
+const styledMath={version:1,revision:16,finality:"verified-final",assets:[],files:[],root:{
+  tag:"div",children:[{tag:"math",math_attrs:{display:"block",displaystyle:"true",scriptlevel:"0",mathvariant:"normal"},
+    children:[{tag:"mfrac",math_attrs:{linethickness:"0.08em",bevelled:"false"},
+      children:[{tag:"mi",text:"x"},{tag:"mi",text:"y"}]},
+      {tag:"annotation",math_attrs:{encoding:"application/x-tex"},text:"\\frac{x}{y}"}]}]
+}};
+const styledMathHost=new FakeElement("div");
+assert(renderer.renderNativeSnapshot(styledMathHost,styledMath));
+assert.equal(mathCalls.length,callsBeforeStyledMath,
+  "KaTeX must not discard non-default fraction presentation attributes");
+assert.equal(findTag(styledMathHost,"mfrac").attributes.linethickness,"0.08em");
+assert.equal(findTag(styledMathHost,"math").attributes.class,"native-mathml");
+const sizedMath={version:1,revision:17,finality:"verified-final",assets:[],files:[],root:{
+  tag:"math",math_attrs:{display:"block",mathsize:"1.25em",mathcolor:"#123456",mathbackground:"#fafafa",dir:"rtl"},
+  children:[{tag:"semantics",children:[{tag:"mi",text:"x"},
+    {tag:"annotation",math_attrs:{encoding:"application/x-tex"},text:"x"}]}]
+}};
+const sizedMathHost=new FakeElement("div");
+assert(renderer.renderNativeSnapshot(sizedMathHost,sizedMath));
+assert.equal(mathCalls.length,callsBeforeStyledMath,
+  "explicit MathML mathsize must not be discarded by KaTeX");
+assert.equal(findTag(sizedMathHost,"math").attributes.mathsize,"1.25em");
+assert.equal(findTag(sizedMathHost,"math").style.fontSize,"1.25em");
+assert.equal(findTag(sizedMathHost,"math").style.color,"#123456");
+assert.equal(findTag(sizedMathHost,"math").style.backgroundColor,"#fafafa");
+assert.equal(findTag(sizedMathHost,"math").style.direction,"rtl");
+const boldMath={version:1,revision:17,finality:"verified-final",assets:[],files:[],root:{
+  tag:"math",math_attrs:{display:"block",mathvariant:"bold"},
+  children:[{tag:"semantics",children:[{tag:"mi",text:"x"},
+    {tag:"annotation",math_attrs:{encoding:"application/x-tex"},text:"x"}]}]
+}};
+const boldMathHost=new FakeElement("div");
+assert(renderer.renderNativeSnapshot(boldMathHost,boldMath));
+assert.equal(mathCalls.length,callsBeforeStyledMath,
+  "non-default root MathML typography must remain native");
+assert.equal(findTag(boldMathHost,"math").attributes.mathvariant,"bold");
+assert.equal(findTag(boldMathHost,"math").attributes.class,"native-mathml");
+window.katex={render(){throw Error("invalid TeX");}};
+assert(renderer.renderNativeSnapshot(mathHost,annotated));
+assert.equal(findTag(mathHost,"math").attributes.display,"block");
+delete window.katex;
+
+
+const stressParagraphs=Array.from({length:5000},(_,index)=>({
+  tag:"p",text:("native-block-"+String(index).padStart(4,"0")+" ").padEnd(50,"x")
+}));
+const stressExpected=stressParagraphs.map(node=>node.text).join("");
+const stressSnapshot={version:1,revision:17,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:stressParagraphs}};
+const stressHost=new FakeElement("div");
+assert(renderer.renderNativeSnapshot(stressHost,stressSnapshot));
+assert.equal(findAll(stressHost,node=>node.tagName==="p").length,5000);
+assert.equal(exactText(stressHost),stressExpected);
+const tooManySiblings={version:1,revision:18,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:Array.from({length:8193},()=>({tag:"p",text:"x"}))}};
+assert.equal(renderer.validateSnapshot(tooManySiblings),false);
+
+const playbackHost=new FakeElement("div");
+const playbackSnapshot={version:1,revision:15,finality:"verified-final",assets:[],root:{tag:"p",text:"video"},
+  files:[{status:"ready",filename:"sample.mp4",mime_type:"video/mp4",url:"https://chat.example/api/generated-files/abcdef/token_12345678"}]};
+const savedProgress=[];
+const forcedProgress=[];
+const checkpointTimes=[];
+assert(renderer.renderNativeSnapshot(playbackHost,playbackSnapshot,[],null,{
+  playback:[{fileId:"abcdef",positionMs:42000,updatedAt:1}],
+  onPlayback:(id,position,force,at)=>{savedProgress.push([id,position]);forcedProgress.push(force);checkpointTimes.push(at);},
+}));
+const player=findTag(playbackHost,"video");
+player.isConnected=true;
+player.currentTime=0;
+player.duration=120;
+player.events.loadedmetadata();
+assert.equal(player.currentTime,42);
+assert.equal(player.autoplay,undefined);
+player.events.seeked();
+assert.equal(savedProgress.length,0);
+player.currentTime=12;
+player.events.timeupdate();
+assert.deepEqual(savedProgress.at(-1),["abcdef",12000]);
+assert.equal(forcedProgress.at(-1),false);
+const periodicTime=checkpointTimes.at(-1);
+player.events.pause();
+assert.equal(forcedProgress.at(-1),true);
+assert.equal(checkpointTimes.at(-1),periodicTime,"pause must preserve the time of an already captured checkpoint");
+const afterPromotion=savedProgress.length;
+player.events.pause();
+assert.equal(savedProgress.length,afterPromotion);
+savedProgress.length=0;
+
+player.currentTime=15;
+player.events.seeked();
+assert.deepEqual(savedProgress,[["abcdef",15000]]);
+assert.equal(forcedProgress.at(-1),true,"seek checkpoints must be forced for immediate remote persistence");
+player.currentTime=25;
+windowListeners.get("pagehide")();
+assert.deepEqual(savedProgress.at(-1),["abcdef",25000]);
+assert.equal(forcedProgress.at(-1),true,"pagehide must forward a forced checkpoint");
+player.currentTime=35;
+document.visibilityState="hidden";
+documentListeners.get("visibilitychange")();
+assert.deepEqual(savedProgress.at(-1),["abcdef",35000]);
+assert.equal(forcedProgress.at(-1),true,"hidden-tab checkpoint must be forced");
+player.currentTime=40;
+assert.equal(typeof renderer.flushPlaybackWithin,"function");
+renderer.flushPlaybackWithin(playbackHost);
+assert.deepEqual(savedProgress.at(-1),["abcdef",40000]);
+assert.equal(forcedProgress.at(-1),true,"article removal must flush a forced checkpoint before detaching media");
+
+/* A captured reply wrapper must not be a fixed-sized card or scroll box.
+   Inner structured cards retain their borders and responsive columns. */
+const flowHost=new FakeElement("div");
+const flowSnapshot={version:1,revision:16,finality:"verified-final",assets:[],files:[],root:{
+  tag:"div",style:{display:"flex",flexDirection:"row",width:"1400px",height:"60px",maxHeight:"80px",padding:"100px",borderStyle:"solid",borderWidth:"2px",borderRadius:"12px"},children:[
+    {tag:"p",text:"Before"},
+    {tag:"div",style:{display:"grid",width:"768px",height:"120px",minHeight:"120px",gridTemplateColumns:"384px 384px",borderStyle:"solid",borderWidth:"1px",borderRadius:"12px",padding:"16px"},children:[
+      {tag:"div",style:{height:"30px",width:"384px"},children:[{tag:"p",text:"Long first cell"}]},
+      {tag:"div",style:{height:"30px",width:"384px"},children:[{tag:"p",text:"Long second cell"}]},
+    ]},
+    {tag:"p",text:"After"},
+  ],
+}};
+assert(renderer.renderNativeSnapshot(flowHost,flowSnapshot));
+const flowRoot=flowHost.childNodes[1].childNodes[0];
+assert.equal(flowRoot.className,"native-reply-flow");
+assert.deepEqual(Object.keys(flowRoot.style),[]);
+const innerCard=flowRoot.childNodes[1];
+assert.equal(innerCard.style.borderStyle,"solid");
+assert.equal(innerCard.style.borderWidth,"1px");
+assert.equal(innerCard.style.height,undefined);
+assert.equal(innerCard.style.minHeight,undefined);
+assert.equal(innerCard.style.gridTemplateColumns,"minmax(0,384fr) minmax(0,384fr)");
+assert.equal(innerCard.childNodes[0].style.height,undefined);
+assert.equal(innerCard.childNodes[1].style.height,undefined);
+
+const shortFlowHost=new FakeElement("div");
+const shortFlowSnapshot={version:1,revision:17,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:[{tag:"p",style:{whiteSpace:"nowrap"},children:[
+    {tag:"span",style:{display:"inline-block",width:"1558px",minWidth:"1558px",height:"24px",whiteSpace:"nowrap"},text:"Short reply"}
+  ]}]}};
+assert(renderer.renderNativeSnapshot(shortFlowHost,shortFlowSnapshot));
+assert.equal(findTag(shortFlowHost,"p").style.whiteSpace,undefined);
+assert.equal(findTag(shortFlowHost,"span").style.width,undefined);
+assert.equal(findTag(shortFlowHost,"span").style.minWidth,undefined);
+assert.equal(findTag(shortFlowHost,"span").style.whiteSpace,undefined);
+
+// Renderer accepts a 4K-wide canvas raster while retaining a bounded aggregate pixel budget.
+const hdCanvas={version:1,revision:18,finality:"verified-final",assets:[],files:[],
+  root:{tag:"canvas_raster",png:"iVBORw0KGgo"+"A".repeat(128),width:4096,height:2048}};
+assert.equal(renderer.validateSnapshot(hdCanvas),true);
+const excessiveCanvas={...hdCanvas,root:{tag:"div",children:[hdCanvas.root,hdCanvas.root]}};
+assert.equal(renderer.validateSnapshot(excessiveCanvas),false);
+
+
+const customControlsHost=new FakeElement("div");
+const customControlsSnapshot={version:1,revision:19,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:[
+    {tag:"button",interaction_id:"nc_19_1",
+      control:{kind:"action",label:"Next month",disabled:false}},
+    {tag:"button",interaction_id:"nc_19_2",
+      control:{kind:"toggle",label:"Show details",disabled:false,pressed:false,role:"checkbox"}}
+  ]}};
+const customCalls=[];
+assert(renderer.renderNativeSnapshot(customControlsHost,customControlsSnapshot,[],async action=>{
+  customCalls.push(action);
+  return {ok:true,persisted:true};
+}));
+const customButtons=findAll(customControlsHost,node=>node.tagName==="button");
+assert.equal(customButtons.length,2);
+assert.equal(customButtons[0].className,"native-action-control");
+await customButtons[0].events.click({preventDefault(){}});
+assert.deepEqual(JSON.parse(JSON.stringify(customCalls[0])),{
+  interaction_id:"nc_19_1",revision:19,action:"activate",value:null
+});
+assert.equal(customButtons[1].attributes.role,"checkbox");
+assert.equal(customButtons[1].attributes["aria-checked"],"false");
+assert.equal(customButtons[1].attributes["aria-pressed"],undefined);
+await customButtons[1].events.click();
+assert.deepEqual(JSON.parse(JSON.stringify(customCalls[1])),{
+  interaction_id:"nc_19_2",revision:19,action:"set_pressed",value:true
+});
+assert.equal(customButtons[1].attributes["aria-checked"],"true");

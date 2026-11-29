@@ -1,0 +1,465 @@
+import json
+import importlib.util
+import shutil
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from app.dot_agent_v1 import parse_plan, planner_messages
+from app.dot_compute_v1 import compute_binding
+
+spec = importlib.util.spec_from_file_location("runner",Path(__file__).resolve().parents[1]/"scripts/dot_compute_runner.py")
+runner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
+
+
+def test_sandbox_fixed_boundary():
+    cmd = runner.sandbox_command("dot-"+"a"*32,"example/image@sha256:"+"b"*64)
+    for flag in ("--runtime=runsc","--network=none","--read-only","--cap-drop=ALL",
+                 "--user=65532:65532","--memory=512m","--pids-limit=128","--pull=never"):
+        assert flag in cmd
+    assert "-v" not in cmd and "--privileged" not in cmd
+    with pytest.raises(runner.Rejected):
+        runner.sandbox_command("dot-"+"a"*32,"python:latest")
+
+
+@pytest.mark.parametrize("url",["http://example.com","https://localhost","https://example.com@evil.test",
+                               "https://example.com:444","https://example.com/#fragment"])
+def test_browser_rejects_unapproved_urls(url):
+    with pytest.raises(runner.Rejected):
+        runner.approved_url(url,{"example.com"})
+
+
+def test_browser_rejects_private_dns(monkeypatch):
+    monkeypatch.setattr(runner.socket,"getaddrinfo",lambda *a,**kw:[(2,1,6,"",("127.0.0.1",443))])
+    with pytest.raises(runner.Rejected):
+        runner.public_addresses("example.com")
+
+
+def test_compute_disabled_without_socket(monkeypatch):
+    monkeypatch.delenv("CHAT2API_DOT_COMPUTE_SOCKET",raising=False)
+    assert compute_binding("code") is None
+
+
+def test_compute_tool_allowlist():
+    task={"provider":"code","steps":"[]","goal":"calculate","instructions":""}
+    assert parse_plan('{"action":"tool","name":"code.run_python","arguments":{"code":"print(2+2)"}}',task)["name"]=="code.run_python"
+    with pytest.raises(ValueError):
+        parse_plan('{"action":"tool","name":"browser.open_url","arguments":{"url":"https://example.com"}}',task)
+    assert "browser.open_url" not in planner_messages(task)[0]["content"].split("Available tools and argument names: ")[-1]
+
+
+def test_public_dns_rejects_multicast_and_mapped_private():
+    for value in ("224.0.0.1","ff02::1","::ffff:127.0.0.1","169.254.169.254","100.64.0.1"):
+        assert not runner.public_ip(value)
+
+
+def test_cleanup_unverified_poison_runner(monkeypatch):
+    monkeypatch.setattr(runner,"POISONED",False)
+    monkeypatch.setattr(runner.subprocess,"run",lambda *a,**k:None)
+    monkeypatch.setattr(runner.subprocess,"check_output",lambda *a,**k:b"still-running")
+    with pytest.raises(RuntimeError):
+        runner.ensure_removed("dot-"+"a"*32)
+    assert runner.handle({}) == {"ok":False,"status":503}
+
+
+def test_compute_client_unix_protocol(tmp_path, monkeypatch):
+    import asyncio
+    import json
+    from app.dot_compute_v1 import execute_compute
+
+    async def scenario():
+        path = str(tmp_path/"compute.sock")
+        async def respond(reader,writer):
+            body = json.loads(await reader.readline())
+            assert body == {"provider":"code","tool":"run_python","arguments":{"code":"print(2+2)"}}
+            writer.write(b'{"ok":true,"data":[{"output":"4"}]}\n')
+            await writer.drain()
+            writer.close()
+        server = await asyncio.start_unix_server(respond,path)
+        monkeypatch.setenv("CHAT2API_DOT_COMPUTE_SOCKET",path)
+        monkeypatch.setenv("CHAT2API_DOT_COMPUTE_REVISION","test")
+        monkeypatch.setenv("CHAT2API_DOT_COMPUTE_PROVIDERS","code")
+        async with server:
+            assert compute_binding("browser") is None
+            reply = await execute_compute({"user_id":"a"},"code","run_python",{"code":"print(2+2)"})
+            assert json.loads(reply.body)["data"][0]["output"] == "4"
+    asyncio.run(scenario())
+
+
+def test_interactive_owner_scope_and_missing_session(monkeypatch):
+    monkeypatch.setenv("DOT_BROWSER_SESSION_ENABLED","1")
+    monkeypatch.setattr(runner,"SESSIONS",{})
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    with pytest.raises(runner.Rejected):
+        runner.session_command("a"*64,"b"*36,"click",{"x":1,"y":2})
+    runner.SESSIONS["a"*64]={"task":"c"*36}
+    with pytest.raises(runner.Rejected,match="another browser"):
+        runner.session_command("a"*64,"b"*36,"observe",{})
+    with pytest.raises(runner.Rejected):
+        runner.session_command("z"*64,"b"*36,"observe",{})
+
+
+def test_interactive_tool_allowlist():
+    task={"provider":"browser_session","steps":"[]","goal":"inspect","instructions":""}
+    assert parse_plan('{"action":"tool","name":"browser_session.click","arguments":{"x":4,"y":5}}',task)["name"]=="browser_session.click"
+    with pytest.raises(ValueError):
+        parse_plan('{"action":"tool","name":"code.run_python","arguments":{"code":"print(1)"}}',task)
+
+
+def test_socket_disconnect_signals_cancel():
+    left,right = runner.socket.socketpair()
+    try:
+        runner.check_client(left)
+        right.close()
+        with pytest.raises(runner.Cancelled):
+            runner.check_client(left)
+    finally:
+        left.close()
+
+
+def test_interactive_capacity_fails_before_fetch(monkeypatch):
+    monkeypatch.setenv("DOT_BROWSER_SESSION_ENABLED","1")
+    monkeypatch.setattr(runner,"SESSIONS",{"b"*64:{"task":"b"*36},"c"*64:{"task":"c"*36}})
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    monkeypatch.setattr(runner,"bounded_fetch",lambda *args:pytest.fail("fetch before admission"))
+    with pytest.raises(runner.Rejected,match="capacity"):
+        runner.session_command("a"*64,"d"*36,"navigate",{"url":"https://example.com"})
+
+
+def test_resource_proxy_allowlist_and_dns_pinning(monkeypatch):
+    monkeypatch.setenv("DOT_BROWSER_ALLOWED_HOSTS","example.com")
+    monkeypatch.setattr(runner,"public_addresses",lambda host:["93.184.216.34"])
+    captured={}
+    class Response:
+        status=200
+        def __init__(self): self.sent=False
+        def getheader(self,name,default=None):
+            return {"Content-Encoding":"identity","Content-Length":"4","Content-Type":"text/html"}.get(name,default)
+        def getheaders(self):
+            return [("Content-Type","text/html"),("Set-Cookie","sid=abc; Path=/; Secure")]
+        def read1(self,size):
+            if self.sent: return b""
+            self.sent=True
+            return b"data"
+    class Connection:
+        def __init__(self,*a,**kw): pass
+        def request(self,method,path,headers): captured.update({"method":method,"path":path,"headers":headers})
+        def getresponse(self): return Response()
+        def close(self): pass
+    monkeypatch.setattr(runner,"PinnedHTTPS",Connection)
+    budget={"count":0,"bytes":0}
+    result=runner.fetch_resource("https://example.com/app.js","GET",
+        {"accept":"text/javascript","cookie":"sid=abc","host":"evil.test"},budget)
+    assert result["status"]==200 and result["cookies"]==["sid=abc; Path=/; Secure"]
+    assert captured["path"]=="/app.js" and captured["headers"]["cookie"]=="sid=abc"
+    assert "host" not in captured["headers"] and budget=={"count":1,"bytes":4}
+    with pytest.raises(runner.Rejected):
+        runner.fetch_resource("https://127.0.0.1/admin","GET",{},budget)
+    with pytest.raises(runner.Rejected):
+        runner.fetch_resource("https://example.com/login","POST",{},budget)
+
+
+def test_resource_proxy_limits(monkeypatch):
+    monkeypatch.setenv("DOT_BROWSER_ALLOWED_HOSTS","example.com")
+    monkeypatch.setattr(runner,"public_addresses",lambda host:["93.184.216.34"])
+    with pytest.raises(runner.Rejected):
+        runner.fetch_resource("https://example.com/a","GET",{},{"count":48,"bytes":0})
+    with pytest.raises(runner.Rejected):
+        runner.fetch_resource("https://example.com/a","GET",{},{"count":0,"bytes":8*1024*1024})
+
+
+def test_browser_profile_encrypted_roundtrip_and_clear(tmp_path,monkeypatch):
+    state_dir=tmp_path/"profiles"; state_dir.mkdir(mode=0o700); state_dir.chmod(0o700)
+    key_file=tmp_path/"key.bin"; key_file.write_bytes(b"k"*32); key_file.chmod(0o600)
+    monkeypatch.setenv("DOT_BROWSER_STATE_DIR",str(state_dir))
+    monkeypatch.setenv("DOT_BROWSER_STATE_KEY_FILE",str(key_file))
+    owner="a"*64
+    state={"cookies":[{"name":"session","value":"private-token"}],
+           "origins":[{"origin":"https://example.com","localStorage":[{"name":"auth","value":"secret"}]}]}
+    runner.save_browser_profile(owner,state)
+    encrypted=(state_dir/(owner+".bin")).read_bytes()
+    assert b"private-token" not in encrypted and b"secret" not in encrypted
+    assert runner.load_browser_profile(owner)==state
+    shutil.copyfile(state_dir/(owner+".bin"),state_dir/("b"*64+".bin"))
+    (state_dir/("b"*64+".bin")).chmod(0o600)
+    with pytest.raises(runner.Rejected,match="authentication"):
+        runner.load_browser_profile("b"*64)
+    runner.clear_browser_profile(owner)
+    assert runner.load_browser_profile(owner) is None
+
+
+def test_browser_profile_rejects_tamper_and_unsafe_key(tmp_path,monkeypatch):
+    state_dir=tmp_path/"profiles"; state_dir.mkdir(mode=0o700); state_dir.chmod(0o700)
+    key_file=tmp_path/"key.bin"; key_file.write_bytes(b"k"*32); key_file.chmod(0o600)
+    monkeypatch.setenv("DOT_BROWSER_STATE_DIR",str(state_dir))
+    monkeypatch.setenv("DOT_BROWSER_STATE_KEY_FILE",str(key_file))
+    owner="c"*64
+    runner.save_browser_profile(owner,{"cookies":[],"origins":[]})
+    path=state_dir/(owner+".bin")
+    data=bytearray(path.read_bytes()); data[-1]^=1; path.write_bytes(data); path.chmod(0o600)
+    with pytest.raises(runner.Rejected,match="authentication"):
+        runner.load_browser_profile(owner)
+    key_file.chmod(0o644)
+    with pytest.raises(runner.Rejected,match="permissions"):
+        runner.load_browser_profile(owner)
+
+
+def test_manual_takeover_lease_and_stale_plan(tmp_path):
+    import uuid
+    from app.dot_v1 import DotGoal,DotStore
+    store=DotStore(tmp_path)
+    task=store.create("a",DotGoal(goal="test",model="default",provider="browser_session",idempotency_key=uuid.uuid4()),"binding")
+    store.schedule("a",task["id"])
+    paused=store.control("a",task["id"],"pause")
+    with pytest.raises(KeyError):
+        store.manual_claim("b",task["id"],paused["updated"],"navigate")
+    with pytest.raises(ValueError):
+        store.manual_claim("a",task["id"],paused["updated"]-1,"navigate")
+    claimed=store.manual_claim("a",task["id"],paused["updated"],"navigate")
+    with pytest.raises(ValueError):
+        store.control("a",task["id"],"resume")
+    with pytest.raises(ValueError):
+        store.manual_claim("a",task["id"],claimed["updated"],"observe")
+    assert store.due()==[]
+    other=store.create("b",DotGoal(goal="test2",model="default",idempotency_key=uuid.uuid4()))
+    store.schedule("b",other["id"])
+    with pytest.raises(ValueError,match="capacity"):
+        store.claim("b",other["id"],scheduled=True)
+    done=store.manual_finish(claimed,evidence={"data":[{"text":"user page"}]})
+    assert done["status"]=="paused" and done["phase"]=="model" and done["pending_call"]==""
+    assert "user page" in done["manual_context"]
+    assert store.frame("b",task["id"])==""
+    assert store.frame("a",task["id"],claimed["updated"])==""
+    with pytest.raises(ValueError):
+        store.manual_finish(claimed)
+    store.control("a",task["id"],"resume")
+    assert store.claim("a",task["id"],scheduled=True)["phase"]=="model"
+
+
+def test_manual_action_bounds():
+    from app.dot_v1 import browser_arguments
+    browser_arguments("click",{"x":799,"y":449})
+    browser_arguments("press_key",{"key":"Tab"})
+    for action,args in [("click",{"x":800,"y":0}),("click",{"x":True,"y":1}),
+                        ("press_key",{"key":"Control+L"}),("observe",{"extra":1})]:
+        with pytest.raises(ValueError):
+            browser_arguments(action,args)
+
+
+def test_browser_post_requires_one_time_manual_grant(monkeypatch):
+    monkeypatch.setenv("DOT_BROWSER_ALLOWED_HOSTS","example.com")
+    monkeypatch.setattr(runner,"public_addresses",lambda host:["93.184.216.34"])
+    captured={}
+    class Response:
+        status=302
+        def getheader(self,name,default=None): return default
+        def getheaders(self): return [("Location","https://example.com/home")]
+        def read1(self,size): return b""
+    class Connection:
+        def __init__(self,*a,**kw): pass
+        def request(self,method,path,body=None,headers=None):
+            captured.update(method=method,path=path,body=body,headers=headers)
+        def getresponse(self): return Response()
+        def close(self): pass
+    monkeypatch.setattr(runner,"PinnedHTTPS",Connection)
+    headers={"content-type":"application/x-www-form-urlencoded","origin":"https://example.com","referer":"https://example.com/login"}
+    with pytest.raises(runner.Rejected):
+        runner.fetch_resource("https://example.com/login","POST",headers,{"count":0,"bytes":0},body=b"user=a")
+    result=runner.fetch_resource("https://example.com/login","POST",headers,{"count":0,"bytes":0},
+                                 allow_post=True,body=b"user=a&password=secret")
+    assert result["status"]==302
+    assert captured["method"]=="POST" and captured["body"]==b"user=a&password=secret"
+
+
+def test_login_grant_is_manual_only_and_one_shot(monkeypatch):
+    monkeypatch.setenv("DOT_BROWSER_SESSION_ENABLED","1")
+    owner="a"*64; task="b"*36
+    session={"task":task,"current_host":"example.com"}
+    monkeypatch.setattr(runner,"SESSIONS",{owner:session})
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    with pytest.raises(runner.Rejected):
+        runner.session_command(owner,task,"grant_login",{},manual=False)
+    result=runner.session_command(owner,task,"grant_login",{},manual=True)
+    assert result["ok"] is True and session["write_grant_host"]=="example.com"
+    assert session["write_grant_until"]>runner.time.monotonic()
+
+
+def test_execute_compute_cancel_acknowledgement(tmp_path,monkeypatch):
+    import asyncio
+    from app import dot_compute_v1 as compute
+
+    async def scenario(cleanup_ok):
+        path=str(tmp_path/("runner-ok.sock" if cleanup_ok else "runner-fail.sock"))
+        connected=asyncio.Event()
+        async def handler(reader,writer):
+            await reader.readline()
+            connected.set()
+            await reader.readline()
+            writer.write((json.dumps({"ok":False,"status":409,"cancelled":True,
+                                      "cleanup_confirmed":cleanup_ok})+"\n").encode())
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+        server=await asyncio.start_unix_server(handler,path=path)
+        monkeypatch.setenv("CHAT2API_DOT_COMPUTE_SOCKET",path)
+        monkeypatch.setattr(compute,"compute_binding",lambda provider:True)
+        task=asyncio.create_task(compute.execute_compute({"user_id":"test"},"browser","open_url",{"url":"https://example.com"}))
+        await connected.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError) as error:
+            await task
+        assert error.value.cleanup_confirmed is cleanup_ok
+        server.close()
+        await server.wait_closed()
+    asyncio.run(scenario(True))
+    asyncio.run(scenario(False))
+
+
+def test_browser_action_restart_recovery_never_replays(tmp_path):
+    import uuid
+    from app.dot_v1 import DotGoal,DotStore
+    store=DotStore(tmp_path)
+    body=DotGoal(goal="browser task",model="default",provider="browser_session",idempotency_key=uuid.uuid4())
+    task=store.create("a",body,"binding")
+    store.schedule("a",task["id"])
+    first=store.claim("a",task["id"],scheduled=True)
+    store.checkpoint(first,phase="tool",pending_call='{"action":"tool","name":"browser_session.navigate","arguments":{"url":"https://example.com"}}')
+    running=store.claim("a",task["id"],scheduled=True)
+    assert running["status"]=="running" and running["phase"]=="tool"
+    recovered=store.recover_after_restart()
+    assert recovered["browser_actions"]==1
+    current=store.list("a")[0]
+    assert current["status"]=="interrupted"
+    assert "not replayed" in current["error"]
+    with pytest.raises(ValueError):
+        store.claim("a",task["id"],scheduled=True)
+
+    second=store.create("b",body.model_copy(update={"idempotency_key":uuid.uuid4()}),"binding")
+    store.schedule("b",second["id"])
+    paused=store.control("b",second["id"],"pause")
+    manual=store.manual_claim("b",second["id"],paused["updated"],"observe")
+    assert manual["status"]=="manual"
+    recovered=store.recover_after_restart()
+    assert recovered["manual_actions"]==1
+    assert store.list("b")[0]["status"]=="interrupted"
+    assert store.due()==[]
+
+
+def test_live_frame_refresh_is_leased_rate_limited_and_read_only(tmp_path,monkeypatch):
+    import uuid
+    import app.dot_v1 as dot
+    store=dot.DotStore(tmp_path)
+    task=store.create("a",dot.DotGoal(goal="browser",model="default",provider="browser_session",
+                                      idempotency_key=uuid.uuid4()),"binding")
+    store.schedule("a",task["id"])
+    paused=store.control("a",task["id"],"pause")
+    frame_task=store.frame_refresh_claim("a",task["id"],paused["updated"])
+    assert frame_task["status"]=="manual" and frame_task["request_id"].startswith("frame_")
+    with pytest.raises(ValueError):
+        store.manual_claim("a",task["id"],frame_task["updated"],"observe")
+    done=store.frame_refresh_finish(frame_task,frame="ZmFrZQ==")
+    assert done["status"]=="paused" and done["browser_frame"]=="ZmFrZQ=="
+    with pytest.raises(ValueError,match="rate limited"):
+        store.frame_refresh_claim("a",task["id"],done["updated"])
+    now=[dot.time.time()+2]
+    monkeypatch.setattr(dot.time,"time",lambda:now[0])
+    second=store.frame_refresh_claim("a",task["id"],done["updated"])
+    interrupted=store.frame_refresh_finish(second,error="runner disconnected")
+    assert interrupted["status"]=="interrupted" and not interrupted["browser_frame"]
+
+
+def test_frame_refresh_without_new_frame_never_relabels_old_frame(tmp_path):
+    import uuid
+    from app.dot_v1 import DotGoal,DotStore
+    store=DotStore(tmp_path)
+    task=store.create("a",DotGoal(goal="browser",model="default",provider="browser_session",
+                                 idempotency_key=uuid.uuid4()),"binding")
+    store.schedule("a",task["id"])
+    paused=store.control("a",task["id"],"pause")
+    claimed=store.manual_claim("a",task["id"],paused["updated"],"observe")
+    done=store.manual_finish(claimed,frame="ZmFrZQ==")
+    refreshing=store.frame_refresh_claim("a",task["id"],done["updated"])
+    fresh=store.frame_refresh_finish(refreshing)
+    assert fresh["status"]=="paused" and not fresh["browser_frame"]
+    assert not store.frame("a",task["id"],fresh["updated"])
+
+
+def test_frame_stream_heartbeat_extends_lease_and_obeys_admin_disable(tmp_path):
+    import uuid
+    import pytest
+    import app.dot_v1 as dot
+
+    store = dot.DotStore(tmp_path)
+    owner = "frame-stream-owner"
+    task = store.create(owner, dot.DotGoal(
+        goal="browser", model="default", provider="browser_session",
+        idempotency_key=uuid.uuid4(),
+    ), "binding")
+    store.schedule(owner, task["id"])
+    paused = store.control(owner, task["id"], "pause")
+    frame_task = store.frame_refresh_claim(owner, task["id"], paused["updated"])
+    original_lease = frame_task["lease_until"]
+    store.frame_refresh_heartbeat(frame_task)
+    with store.tx() as db:
+        renewed = db.execute("SELECT lease_until FROM dot_tasks WHERE owner=? AND id=?",
+                              (owner, task["id"])).fetchone()["lease_until"]
+    assert renewed > original_lease
+
+    store.admin_set_policy(store._owner_hash(owner), {
+        "enabled": False, "max_active_tasks": 1, "max_daily_tasks": 10,
+        "max_daily_tool_calls": 10, "max_browser_actions_per_task": 5,
+        "require_approval_for_compute": False,
+    })
+    with pytest.raises(ValueError, match="stopped|disabled"):
+        store.frame_refresh_heartbeat(frame_task)
+    stopped = store.frame_refresh_finish(frame_task, frame="ZmFrZQ==")
+    assert stopped["status"] == "cancelled"
+
+
+def test_dot_browser_preview_targets_ten_frames_per_second():
+    from app.dot_v1 import DOT_FRAME_INTERVAL_SECONDS
+
+    assert DOT_FRAME_INTERVAL_SECONDS == 0.1
+
+
+def test_frame_preview_is_duration_bounded_and_charged_to_daily_tool_quota(tmp_path):
+    import time
+    import uuid
+    import pytest
+    import app.dot_v1 as dot
+
+    store=dot.DotStore(tmp_path)
+    owner="frame-quota-owner"
+    task=store.create(owner,dot.DotGoal(
+        goal="Inspect a page",model="default",provider="browser_session",
+        idempotency_key=uuid.uuid4()),"binding")
+    owner_hash=store._owner_hash(owner)
+    store.admin_set_policy(owner_hash,{
+        "enabled":True,"max_active_tasks":1,"max_daily_tasks":10,
+        "max_daily_tool_calls":1,"max_browser_actions_per_task":5,
+        "require_approval_for_compute":False,
+    })
+    store.schedule(owner,task["id"],0,86400)
+    paused=store.control(owner,task["id"],"pause")
+    frame_task=store.frame_refresh_claim(owner,task["id"],paused["updated"])
+
+    with store.tx() as db:
+        db.execute("UPDATE dot_tasks SET frame_last_quota_at=? WHERE owner=? AND id=?",
+                   (time.time()-6,owner,task["id"]))
+    store.frame_refresh_heartbeat(frame_task)
+    with store.tx() as db:
+        used=db.execute("SELECT tool_calls FROM dot_daily_usage WHERE owner=?",
+                        (owner,)).fetchone()["tool_calls"]
+        db.execute("UPDATE dot_tasks SET frame_last_quota_at=? WHERE owner=? AND id=?",
+                   (time.time()-6,owner,task["id"]))
+    assert used==1
+    with pytest.raises(ValueError,match="daily Dot tool-call quota"):
+        store.frame_refresh_heartbeat(frame_task)
+
+    with store.tx() as db:
+        db.execute("UPDATE dot_tasks SET frame_stream_started=? WHERE owner=? AND id=?",
+                   (time.time()-301,owner,task["id"]))
+    with pytest.raises(ValueError,match="duration limit"):
+        store.frame_refresh_heartbeat(frame_task)

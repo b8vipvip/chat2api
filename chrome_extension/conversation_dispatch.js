@@ -6,6 +6,7 @@
   const baseResolveTargetTab = resolveTargetTab;
   const state = { currentTab: null, chain: Promise.resolve(), requestTabs: new Map(), nativeRequestTabs: new Map(), nativeRequestTabsHydrated: false };
   globalThis[KEY] = state;
+  const NATIVE_ROUTE_TTL_MS = 1800000;
   const monotonicNow = () => globalThis.performance?.now?.() ?? Date.now();
   const elapsedMs = started => Math.max(0, Math.round((monotonicNow() - started) * 10) / 10);
   const timingValue = value => typeof value === "number" && Number.isFinite(value) && value >= 0
@@ -51,8 +52,12 @@
           if (requestId) {
             state.requestTabs.set(requestId, { tabId: live.id, windowId: live.windowId });
             if (message?.type === "chat.request") {
+              // Restore previous completed routes before the first new dispatch
+              // after an MV3 background restart can overwrite local storage.
+              await hydrateNativeRequestTabs();
+              state.nativeRequestTabs.delete(requestId);
               state.nativeRequestTabs.set(requestId, {
-                tabId: live.id, windowId: live.windowId, expiresAt: Date.now() + 1800000,
+                tabId: live.id, windowId: live.windowId, expiresAt: Date.now() + NATIVE_ROUTE_TTL_MS,
               });
               while (state.nativeRequestTabs.size > 64) {
                 state.nativeRequestTabs.delete(state.nativeRequestTabs.keys().next().value);
@@ -243,6 +248,38 @@
     }
   }
 
+  async function dispatchNativeVideoControl(message) {
+    await hydrateNativeRequestTabs();
+    const requestId=String(message?.request_id || "");
+    const streamId=String(message?.stream_id || "");
+    const action=String(message?.action || "");
+    const target=state.nativeRequestTabs.get(requestId);
+    if(!target || target.expiresAt<=Date.now() || !/^[a-f0-9]{32}$/.test(streamId) ||
+        !["start","stop","keyframe"].includes(action))return {ok:false,error:"native-video-route-unavailable"};
+    const revision=Number(message?.revision);
+    if(action!=="stop" && (!Number.isInteger(revision) || revision<1))return {ok:false,error:"invalid-native-video-revision"};
+    if(action==="start" && (!Array.isArray(message.canvases) || !message.canvases.length || message.canvases.length>4 ||
+        !["vp8","jpeg"].includes(message.codec) || !Number.isInteger(message.fps) || message.fps<5 || message.fps>30 || (message.codec==="jpeg" && message.fps!==5)))return {ok:false,error:"invalid-native-video-config"};
+    if(action==="keyframe" && (!Number.isInteger(message.canvas_index) || message.canvas_index<0 || message.canvas_index>=4))
+      return {ok:false,error:"invalid-native-video-channel"};
+    try{
+      const tab=await chrome.tabs.get(target.tabId);
+      if(tab?.id!==target.tabId || tab.windowId!==target.windowId ||
+          !isChatGptUrl(tab.url || tab.pendingUrl || ""))return {ok:false,error:"original-Worker-tab-unavailable"};
+      const result=await chrome.tabs.sendMessage(tab.id,{
+        type:"chat2api.native.video.control",action,request_id:requestId,stream_id:streamId,
+        ...(Number.isInteger(revision)?{revision}:{}),
+        ...(action==="start"?{codec:message.codec,fps:message.fps,canvases:message.canvases}:{}),
+        ...(action==="keyframe"?{canvas_index:message.canvas_index}:{}),
+      });
+      return result?.ok===true?{ok:true,
+        worker_received_at_ms:result.worker_received_at_ms,
+        worker_wall_start_ms:result.worker_wall_start_ms,
+        worker_monotonic_start_ms:result.worker_monotonic_start_ms,
+      }:{ok:false,error:String(result?.error||"native-video-control-rejected").slice(0,120)};
+    }catch(_){return {ok:false,error:"original-Worker-tab-unavailable"};}
+  }
+
   async function dispatchNativeInteraction(message) {
     await hydrateNativeRequestTabs();
     const requestId = String(message?.request_id || "");
@@ -251,7 +288,6 @@
     const interactionId = String(message?.interaction_id || "");
     let result = {ok:false,error:"native-interaction-route-unavailable"};
     const target = state.nativeRequestTabs.get(requestId);
-    const preview=message.action==="sample_canvas";
     if (target && target.expiresAt <= Date.now()) {
       state.nativeRequestTabs.delete(requestId);
       await persistNativeRequestTabs();
@@ -261,17 +297,13 @@
       && /^[a-f0-9]{32}$/.test(actionId)
       && Number.isInteger(revision) && revision >= 1
       && (/^nc_[1-9][0-9]{0,6}_[1-9][0-9]{0,3}$/.test(interactionId) ||
-          (interactionId==="native_refresh" && ["refresh_canvas","refresh_media"].includes(message.action) && message.value===null) ||
-          (interactionId==="native_frame" && message.action==="sample_canvas" && Number.isInteger(message.value) && message.value>=0 && message.value<4))
+          (interactionId==="native_refresh" && ["refresh_canvas","refresh_media","refresh_controls"].includes(message.action) && message.value===null))
     ) {
       try {
         const tab = await chrome.tabs.get(target.tabId);
         if (tab?.id === target.tabId && tab.windowId === target.windowId
             && isChatGptUrl(tab.url || tab.pendingUrl || "")) {
-          if (preview && (state.nativeRequestTabs.get(requestId)!==target ||
-              [...state.requestTabs.values()].some(route=>route.tabId===tab.id))) {
-            result={ok:false,error:"native-frame-tab-busy"};
-          } else result = await chrome.tabs.sendMessage(tab.id, {
+          result = await chrome.tabs.sendMessage(tab.id, {
             type:"chat2api.native.interaction",
             request_id:requestId,
             action_id:actionId,
@@ -279,7 +311,6 @@
             interaction_id:interactionId,
             action:String(message?.action || ""),
             value:message?.value,
-            ...(preview?{known_source_sha256:String(message.known_source_sha256 || "")}:{}),
           });
         } else {
           state.nativeRequestTabs.delete(requestId);
@@ -287,16 +318,41 @@
           result = {ok:false,error:"original-Worker-tab-no-longer-available"};
         }
       } catch (_) {
-        if(!preview){state.nativeRequestTabs.delete(requestId);await persistNativeRequestTabs();}
+        state.nativeRequestTabs.delete(requestId);
+        await persistNativeRequestTabs();
         result = {ok:false,error:"original-Worker-tab-no-longer-available"};
       }
     }
+    // Only a positive reply from the exact original tab can renew its
+    // idle lease. Avoid a storage write for every frame or retry.
+    if (result?.ok===true && state.nativeRequestTabs.get(requestId)===target &&
+        target.expiresAt>Date.now() && target.expiresAt-Date.now()<NATIVE_ROUTE_TTL_MS/2) {
+      state.nativeRequestTabs.delete(requestId);
+      state.nativeRequestTabs.set(requestId,{...target,expiresAt:Date.now()+NATIVE_ROUTE_TTL_MS});
+      await persistNativeRequestTabs();
+    }
     const ackScope={type:"chat.native.interaction.ack",request_id:requestId,
       action_id:actionId,revision,interaction_id:interactionId};
-    let mediaChunkCount=0;
+    let mediaChunkCount=0,snapshotChunkCount=0;
+    // Snapshot JSON is encoded as ASCII before splitting so surrogate pairs
+    // and non-ASCII text cannot be corrupted at chunk boundaries.
+    if(result?.ok===true && result.snapshot){
+      const serialized=JSON.stringify(result.snapshot).replace(/[^\x00-\x7f]/g,c=>"\\u"+c.charCodeAt(0).toString(16).padStart(4,"0"));
+      const chunkSize=128*1024;
+      if(serialized.length>8*1024*1024){
+        result={ok:false,error:"interaction-snapshot-size-limit"};
+      }else if(serialized.length>chunkSize){
+        snapshotChunkCount=Math.ceil(serialized.length/chunkSize);
+        for(let index=0;index<snapshotChunkCount;index++){
+          const sent=await trySendSocket({...ackScope,snapshot_chunk:{
+            index,count:snapshotChunkCount,data:serialized.slice(index*chunkSize,(index+1)*chunkSize)}});
+          if(!sent)return result;
+        }
+      }
+    }
     if(result?.ok===true && Array.isArray(result.media) && result.media.length){
       const serialized=JSON.stringify(result.media),chunkSize=128*1024;
-      if(serialized.length>768*1024){
+      if(serialized.length>128*1024){
         if(serialized.length>8*1024*1024+8192) {
           result={ok:false,error:"interaction-media-size-limit"};
         }else{
@@ -314,17 +370,10 @@
       ...ackScope,
       ok:result?.ok===true,
       error:String(result?.error || "").slice(0,120),
-      ...(result?.ok===true && message.action==="sample_canvas" ? {
-        frame_index:result.frame_index,captured_at_ms:result.captured_at_ms,
-        worker_received_at_ms:result.worker_received_at_ms,worker_sent_at_ms:result.worker_sent_at_ms,
-        ...(result.frame?{frame:result.frame}:{}),
-        ...(result.frame_mode?{frame_mode:result.frame_mode,source_sha256:result.source_sha256}:{}),
-        ...(result.base_sha256?{base_sha256:result.base_sha256}:{}),
-        ...(result.frame_delta?{frame_delta:result.frame_delta}:{})
-      } : {}),
       ...(result?.ok===true && result?.recapture_status ? {
         recapture_status:result.recapture_status,
-        ...(result.snapshot ? {snapshot:result.snapshot} : {}),
+        ...(snapshotChunkCount ? {snapshot_chunk_count:snapshotChunkCount} :
+          result.snapshot ? {snapshot:result.snapshot} : {}),
         ...(mediaChunkCount ? {media_chunk_count:mediaChunkCount} :
           Array.isArray(result.media) && result.media.length ? {media:result.media} : {}),
       } : {}),
@@ -333,21 +382,20 @@
   }
 
   handleServerMessage = async function handleConversationAwareServerMessage(message) {
+    if (message?.type === "chat.native.video.control") {
+      return enqueueDispatch(async()=>{
+        const result=await dispatchNativeVideoControl(message);
+        await trySendSocket({type:"chat.native.video.control.ack",request_id:String(message.request_id||""),
+          stream_id:String(message.stream_id||""),action:String(message.action||""),
+          ok:result?.ok===true,error:String(result?.error||"").slice(0,120),
+          ...(Number.isFinite(result?.worker_received_at_ms)?{worker_received_at_ms:result.worker_received_at_ms}:{}),
+          ...(Number.isFinite(result?.worker_wall_start_ms)?{worker_wall_start_ms:result.worker_wall_start_ms}:{}),
+          ...(Number.isFinite(result?.worker_monotonic_start_ms)?{worker_monotonic_start_ms:result.worker_monotonic_start_ms}:{}),
+          worker_sent_at_ms:Date.now()});
+        return result;
+      });
+    }
     if (message?.type === "chat.native.interaction") {
-      if(message.action==="sample_canvas"){
-        if(state.nativeFrameInFlight){
-          await trySendSocket({type:"chat.native.interaction.ack",request_id:message.request_id,
-            action_id:message.action_id,revision:message.revision,interaction_id:message.interaction_id,
-            ok:false,error:"native-frame-worker-busy"});
-          return {ok:false};
-        }
-        state.nativeFrameInFlight=true;
-        try{
-          return state.nativeRequestTabsHydrated ? await dispatchNativeInteraction(message) :
-            await enqueueDispatch(()=>dispatchNativeInteraction(message));
-        }
-        finally{state.nativeFrameInFlight=false;}
-      }
       return enqueueDispatch(() => dispatchNativeInteraction(message));
     }
     const isRoutedRequest = ["chat.request", "image.request", "voice.request", "voice.live.start"].includes(message?.type)
@@ -382,6 +430,14 @@
     if (requestId && event.type !== "chat.completed") {
       state.nativeRequestTabs.delete(requestId);
       persistNativeRequestTabs();
+    } else if (requestId) {
+      const target=state.nativeRequestTabs.get(requestId);
+      if (target) {
+        // The interaction lease starts at completion, not generation start.
+        state.nativeRequestTabs.delete(requestId);
+        state.nativeRequestTabs.set(requestId,{...target,expiresAt:Date.now()+NATIVE_ROUTE_TTL_MS});
+        persistNativeRequestTabs();
+      }
     }
     return false;
   });

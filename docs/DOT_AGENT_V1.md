@@ -10,3 +10,86 @@
 允许单任务显式选 GitHub + Gmail；两者 OAuth 绑定均固定，任一改变即拒绝后续执行。工具仍只读，模型不得把私有内容复制到另一供应商查询；选择联合模式意味着允许模型综合两方资料，不能把提示词约束视为数据防泄漏保证。单工具最多3次持久化领取（临时 429/502/503/504、超时或过期只读租约）；新领取 ID 防旧结果覆盖，模型请求不自动重放。每日/每周分别为固定24小时/7天间隔，不处理时区夏令时；成功且未停止才事务创建下一轮，错过的周期跳过，错误/100条上限停止续建。停止下一轮即可停止系列；不支持日历时区调度。用户可手动保存/清空独立记忆，每次任务显式勾选才读取最新笔记，不自动提炼；清除笔记不会删除既有模型历史。云电脑、执行中即时暂停及管理员审批仍未实现。
 
 联合模式更新：按供应商分开规划（各最多2次读取），规划上下文仅含当前供应商证据，不含另一供应商证据或记忆；最终无工具合成阶段才综合两者。此隔离依赖 Worker 独立请求上下文；不等于完整 DLP。运行中的本地只读工具可请求取消其协程，保留待执行计划，恢复时受同一持久化重试预算约束；模型请求仍只在步骤边界暂停，跨执行器的远程协程不会被直接冻结。
+
+## D-06/D-08 独立计算运行器（首批）
+默认关闭。仅部署在专用计算主机或经安全验收的隔离环境：安装 Docker + gVisor runsc，预先构建 dot_compute/Dockerfile.browser（构建上下文 dot_compute）并推送到可信镜像仓库，预拉取浏览器镜像及 Python 镜像，使用固定 registry/image@sha256:... 引用。禁止把 Web Chat 的 Docker socket 或 data 目录挂载给任务容器。运行 scripts/dot_compute_runner.py 的可信操作员服务（DOT_RUNNER_SOCKET、DOT_CODE_IMAGE、DOT_BROWSER_IMAGE、DOT_BROWSER_ALLOWED_HOSTS）；Socket 所在目录仅操作员与 Web Chat 服务账户可访问，专用 Unix group、0660 socket，非共享目录。若 Web Chat 在容器内，挂载该私有 socket 目录，不挂载 Docker socket。设置 CHAT2API_DOT_COMPUTE_SOCKET、CHAT2API_DOT_COMPUTE_REVISION（管理员更新配置时轮换）、CHAT2API_DOT_COMPUTE_PROVIDERS=browser,code。先在测试环境执行真实 runsc smoke；不支持远程网络 socket。
+每次调用新建独立无网络容器，gVisor 强制、固定镜像、无宿主机挂载、非 root、只读根文件系统、512MiB、1 CPU、128 PID、35秒及输出上限；进程结束后清理容器。浏览器仅取明确允许的 HTTPS 主机，拒绝非公开 DNS 地址、重定向、非 HTML 和超大内容，固定解析 IP 验证 TLS，再在网络隔离 Chromium 中渲染静态快照；没有登录、Cookie、外部子资源或持久化浏览器会话。Python 仅标准库/镜像已有依赖，不允许联网或用户宿主机文件。真实环境还须检查 DNS 及网络出口策略、gVisor兼容性、容器清理和资源压力；不应将首批代码视为生产隔离验收。当前仅允许单独 browser 或 code 任务，禁止与 OAuth 插件混合；无实时画面/远程操作/交互浏览器，未实现 per-user 长期桌面。部署仍须遵守 GPTAuto 手动门禁。
+
+运行器必须独占专用 Docker daemon；启动清理带产品 ephemeral 标签的遗留任务，清理不可验证时拒绝新任务。内部30秒 timeout 与外部35秒 watchdog（仍需隔离验收），网页抓取子进程整体25秒上限。需管理员配置独立网络出口及资源预算。崩溃残留 socket 时，管理员确认旧服务退出后才能清除再启动。单步暂停仅断开 Web Chat 请求，已进入 runner 的容器可能继续至 watchdog 清理，尚无即时远程取消协议。
+
+## D-06/D-07 交互浏览器会话首批
+独立启用 CHAT2API_DOT_COMPUTE_PROVIDERS=browser_session、DOT_BROWSER_SESSION_ENABLED=1、DOT_BROWSER_SESSION_IMAGE=固定 digest（dot_compute/Dockerfile.session）。每账户一个活跃任务会话、全局最多2个，闲置600秒/总寿命1800秒清理。真实 Chromium 进程跨 Agent 步骤保留，支持 navigate/click/type_text/scroll/observe；只执行批准 HTTPS 页面抓取后本地 inline JS，所有浏览器网络请求被拒绝，禁止外部表单提交、登录、外部子资源和文件下载。不是完整在线浏览器。最近 JPEG 画面由任务检查点私有存储，账户认证 GET 帧接口，Web Chat 轮询更新；不是连续视频流。运行器取消通道通过原 Socket 可读/断开检测，停止沙箱/不确定会话并验证清理；浏览器动作不自动重放，暂停正在操作的会话可能标记中断，待执行步骤仍可恢复。会话不会跨运行器重启保存 Cookie 或页面进程；待补真实 gVisor/Chromium smoke、安全压力、远程接管、跨主机持久化和出口代理。
+
+交互工具结果包含最多16个可见控件的实际视口坐标、标签及类型，供文本 Worker 规划点击，不读取表单当前值；画面和文本均限长。新导航在容量不足时不发起网站请求；取消导航时关闭原会话以避免不确定状态。
+
+
+## D-06 在线 Chromium 网络出口（首批）
+交互 Chromium 仍运行在 gVisor + Docker --network=none 容器内，不授予容器网络。Playwright route 将 HTTPS GET/HEAD 请求通过 stdin/stdout RPC 交给宿主可信 runner；runner 对每一个资源 URL 重新执行精确主机 allowlist、DNS 全量公网地址校验、选定 IP 固定连接及 TLS 主机名校验，不跟随重定向，而是把 3xx 返回浏览器再重新验证。请求只转发有限头部，Cookie/Authorization 仅发送给当前精确允许主机；响应仅传回白名单头部，Set-Cookie 由浏览器进程在内存上下文中管理。每个动作最多48个资源、每资源1.5MiB、每动作总计8MiB，响应/时间均有上限；只允许 GET/HEAD，禁止 POST/PUT/DELETE、WebSocket、下载。页面 JS、CSS、图片和 GET XHR/fetch 可运行，仍不支持常见 POST 登录/外部写入。DNS 私网/混合解析、重定向到未授权主机及超预算响应被阻断。该改动不改变容器网络隔离。账户 allowlist 由操作员配置 DOT_BROWSER_ALLOWED_HOSTS，不能由用户请求扩展。
+
+
+
+
+D-06/D-07 浏览器配置加密持久化：runner 使用 AES-256-GCM、账户 SHA-256 作为 AAD，将 Cookie/localStorage/可用的 IndexedDB storage_state 加密原子写入 0700 目录及 0600 文件；每次成功动作后检查点，runner 重启后新 Chromium 会话恢复上次成功状态。运行器专用账户执行 `bash scripts/init-dot-browser-state.sh`，并配置 DOT_BROWSER_STATE_DIR、DOT_BROWSER_STATE_KEY_FILE；启用 browser_session 时配置错误 fail closed。登录状态清除 API 仅作用于当前账户，拒绝清除运行中浏览器任务。POST 登录提交仍待后续人工一次性授权功能。
+
+
+## D-04 日历周期
+额外提供 IANA 时区和首个当地日期时间（未来30天）的每日/每周调度，保留当地时刻和星期，夏令时重复小时仅运行一次（较早瞬间），不存在的当地时刻跳过；首次若不存在则拒绝。服务端以 UTC 时间戳领取，后续根据原始当地时间重新计算，跳过离线错过的次数。原固定24小时/7天模式继续兼容。时区数据库由 tzdata 提供；用户指定时区，不依赖服务端时区。失败/取消仍终止循环。
+
+
+### 人工接管与一次性登录提交
+Agent 任务必须先暂停；账户本人可接管私有画面、鼠标点击、键盘和滚动。手工操作使用独立 SQLite 租约，与 Agent 领取互斥；操作结束仍暂停，旧 Agent 计划被清除并在恢复时重新规划。用户可显式批准当前页面精确主机的一次 POST（60秒内），仅支持 application/x-www-form-urlencoded、multipart/form-data、application/json，单请求体最大64KiB；批准只在 manual=true 的用户接管调用中有效，Agent 调用永远不能消费授权，POST 消费一次即清除，PUT/DELETE/WebSocket/跨主机 POST 仍拒绝。密码由用户直接输入浏览器，绝不写入 Agent 工具历史或持久化日志；浏览器 Cookie/localStorage 在成功动作后加密保存。该设计用于受信任网站登录，不应授权非登录写操作。
+
+
+登录授权安全边界：每次用户手动确认只授予当前精确页面主机一次 POST，60 秒有效；仅表单编码、multipart 或 JSON，最大64KiB。Agent 请求会清除尚未消费的授权；跳转新网页也会撤销。其他写方法及 WebSocket 永远拒绝。用户输入只通过受控 runner 传入浏览器，不加入模型计划或工具日志。
+
+
+## D-09 服务端 Dot 管理、用户配额与审批
+管理员在 /admin/dot 使用主管理员 API Key 登录（仅保存在当前页面内存，不写入 localStorage）。管理 API 只接受主管理员密钥，托管用户 API Key 被明确拒绝；策略修改和审批动作要求 same-origin。界面仅显示账户 SHA-256 哈希，不展示原始账户 ID；任务列表仅提供有限目标预览，不返回任务结果、长期记忆或浏览器画面。
+每个账户可配置启停、并发任务数、滚动24小时任务数、UTC自然日工具调用数、每任务人工浏览器操作数，以及浏览器/代码计算任务是否必须管理员审批。配额在 SQLite 事务中检查和扣减；工具调用在领取工具步骤时扣减，人工操作同样计数。禁用账户会请求停止其活动任务；启用审批策略会将尚未执行的计算任务移入待审批状态。审批记录持久化；批准后任务进入队列，拒绝后终止。默认不要求审批，保留现有使用体验。
+
+### 服务重启恢复边界
+API/runner 重启时，仍处于 manual 状态或处于 browser_session 工具步骤的任务被持久化标记为 interrupted，清除旧画面并禁止自动重放；用户可以创建新任务，runner 从最近一次成功动作写入的 AES-GCM 加密 profile checkpoint 恢复 Cookie/localStorage/可用 IndexedDB。模型阶段通过持久化 Worker telemetry 和事件日志对账；无法证明终态的请求最终标记 interrupted，不会盲目重复提交。该恢复保证登录状态与已完成浏览器步骤可恢复，不承诺恢复崩溃瞬间正在执行的动作或旧 Chromium 进程。
+
+
+## D-11 多 Agent 协作
+用户可在任务提交时选择多 Agent 协作。主 Agent 并行调度三个独立分析角色：调查员、批判审查员和执行规划员；每个子 Agent 只接收用户任务目标及可选用户记忆，不拥有浏览器、插件或代码执行工具，最多输出4,000字符。主 Agent 汇总三个结果，识别共识、冲突和证据缺口，再按原任务授权继续执行工具步骤。至少两个子 Agent 成功才进入综合阶段。
+子 Agent 结果与阶段状态写入同一 Dot SQLite 数据库；重启时，已持久化的结果可继续综合，执行中但未持久化的子 Agent 批次标记 interrupted，不自动重放。子 Agent 使用独立 request_id，仍通过用户当前模型和权限执行；额外产生最多三次并行分析调用及一次综合调用。该版本是并行分析协作，不是多个拥有独立外部工具权限的自主执行 Agent。
+
+多 Agent 恢复修订：综合请求发送前原子进入 synthesizing；重启保留原请求 ID 对账，已发送的综合或后续模型步骤不自动重放。子 Agent 使用从父租约派生的独立请求 ID 和独立 ASGI Request，停止意图向全部子请求传播；周期后继保留多 Agent 选项。生产 Worker 的真实并行取消仍需端到端验收。
+
+
+## D-10 自动学习与相关记忆检索
+Dot 的自动学习默认关闭，用户可在 Dot 长期记忆设置中显式开启。只从用户自己提交的任务目标中识别明确的“记住/以后/默认/偏好/remember/I prefer”等表达；不从网页、邮件、插件结果或 Agent 推断内容学习。凭据、联系方式、账号标识、医疗及其他敏感关键词会被过滤；每账户最多保存100条，支持逐条删除和随时关闭。
+任务勾选“允许使用长期记忆”后，手动笔记始终可用，自动学习条目按任务目标进行词项相关性排序，最多检索8条；不同账户严格隔离。自动学习内容作为用户上下文而非权限指令，不能扩大插件、网络或计算工具权限。此版本使用轻量词项匹配，不依赖外部向量服务。
+
+
+### 连续浏览器画面预览（有界 JPEG 轮询）
+暂停的人工接管会话可通过认证的 refresh-frame 接口持续获取最新 JPEG 画面，前端约每1.8秒刷新一次（约0.5 FPS），服务端 SQLite 租约与用户操作互斥，单任务至少1.5秒刷新间隔；观察动作不修改页面、不增加人工点击次数。该功能是有界低帧率预览，不是 WebRTC 视频流，也不是完整远程桌面；浏览器会话中断或服务重启时不会重放动作。
+
+连续预览由用户主动开启，仅一个暂停任务；后台 observe 使用非人工授权通道，禁止 POST，并撤销此前尚未消费的登录授权。先关闭预览才能操作或重新授权登录。刷新无有效新帧时清除旧画面，不将旧坐标标记为新版本；租约覆盖 runner RPC 上限。
+
+配额修订：任务创建使用独立滚动24小时入账表（历史删除不会退还配额）；周期后继也计入额度。要求计算审批时每个后继独立审批，批准恢复原计划状态与执行时间；策略收紧时请求停止未获批准的活动计算步骤。禁用账户取消所有非活动任务（包括待审批任务）。
+
+
+### Higher-rate browser preview
+
+Paused interactive Chromium tasks can expose a same-origin MJPEG stream. The stream uses a dedicated frame-only capture action (no DOM enumeration or profile serialization), renews a fenced lease on every frame, and rechecks account policy and the connected provider binding. The current target is a bounded 10 FPS preview (actual throughput remains capture- and transport-limited); each stream is capped at five minutes and consumes one administrator daily tool-call quota unit per five seconds. It remains read-only and does not grant manual login/write permission. It is still not a 30/60 FPS WebRTC desktop stream.
+
+
+## 长期记忆与后台通知
+
+自动学习仍默认关闭，只从用户本人提交的任务目标抽取明确、非敏感的偏好。可识别的回答语言和回答风格使用稳定记忆键；同一键的新偏好会原子更新当前值，并保留可查看的冲突更新记录。删除记忆时同时删除其更新历史。
+
+检索采用中英文词项、中文二元词组、受控同义词扩展、BM25 风格 IDF/长度归一化和轻量时效加权的混合排序。它是本地轻量语义近似，不宣称使用神经向量嵌入。任务完成、失败、中断或取消会在同一数据库事务中写入持久通知，支持未读列表、单条已读和全部已读；通知按账户隔离。
+
+
+## Slack 只读插件接入
+
+管理员在「插件管理」配置 Slack OAuth Client ID/Client Secret 并启用 Slack；用户从插件目录连接自己的 Slack 账户。OAuth 使用用户令牌，不申请 Bot Token 或写入权限。只请求 `search:read`、`channels:history`、`groups:history`、`im:history`、`mpim:history`。
+
+Dot 仅开放 `slack.search_messages` 与 `slack.get_thread`，支持分页和线程读取；不开放发送消息、修改频道、邀请成员或其他写操作。读取线程前按会话类型检查对应只读 scope；Slack 自身返回 missing_scope 时仍会拒绝请求。
+
+
+## 主动任务发现与自主触发
+
+用户可创建最多 20 条周期监测规则，检查间隔为 1 小时、6 小时、1 天或 1 周。规则只支持 GitHub、Gmail、Slack 等只读插件组合；默认只创建待执行建议，只有用户显式勾选「自动执行」才会创建可调度任务。调度器复用任务入账、账户配额、插件账户绑定与模型权限校验；账户配额耗尽、插件授权变化或上轮任务仍未处理时会延后检查并记录原因。暂停或删除规则不会删除已生成的历史任务。
