@@ -1512,3 +1512,29 @@ assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
   assert.ok(streams.has("new"));
   assert.deepEqual(await stop(Number.NaN),{ok:false,stopped:0});
 }
+
+
+// Video transport batches are capped by encoded byte count, not only frame count;
+// oversized individual chunks trigger keyframe recovery rather than a terminal stream error.
+{
+  const start=code.indexOf("  function takeNativeVideoBatch(");
+  const end=code.indexOf("  async function flushNativeVideoBatch(",start);
+  assert.ok(start>=0 && end>start);
+  const take=runInNewContext(code.slice(start,end)+"\ntakeNativeVideoBatch",{});
+  const state={pending:[
+    {sequence:0,data:"a".repeat(350000)},
+    {sequence:1,data:"b".repeat(350000)},
+    {sequence:2,data:"c".repeat(20000)},
+  ],waitingKeyframe:false,forceKeyframe:false};
+  const first=take(state);
+  assert.equal(first.length,2);
+  assert.ok(first.reduce((n,x)=>n+x.data.length,0)<=700*1024);
+  assert.equal(state.pending.length,1);
+  assert.equal(take(state).length,1);
+  const oversized={pending:[{sequence:3,data:"x".repeat(350001)}],
+    waitingKeyframe:false,forceKeyframe:false};
+  assert.deepEqual(take(oversized),[]);
+  assert.equal(oversized.pending.length,0);
+  assert.equal(oversized.waitingKeyframe,true);
+  assert.equal(oversized.forceKeyframe,true);
+}

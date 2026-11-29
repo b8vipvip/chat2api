@@ -1650,6 +1650,21 @@
       binary+=String.fromCharCode(...bytes.subarray(offset,offset+0x8000));
     return btoa(binary);
   }
+  function takeNativeVideoBatch(state){
+    const frames=[];
+    let encodedBytes=0;
+    while(state.pending.length && frames.length<6){
+      const next=state.pending[0];
+      if(!next || typeof next.data!=="string" || next.data.length>350000){
+        state.pending.length=0;state.waitingKeyframe=true;state.forceKeyframe=true;
+        return frames;
+      }
+      if(frames.length && encodedBytes+next.data.length>700*1024)break;
+      frames.push(state.pending.shift());
+      encodedBytes+=next.data.length;
+    }
+    return frames;
+  }
   async function flushNativeVideoBatch(state){
     if(state.flushInFlight || !state.pending.length || state.stopping && state.stopped)return;
     if(state.waitingKeyframe){
@@ -1658,7 +1673,7 @@
       state.pending.splice(0,key);
       state.waitingKeyframe=false;
     }
-    const frames=state.pending.splice(0,6);
+    const frames=takeNativeVideoBatch(state);
     if(!frames.length)return;
     if(!frames[0].keyframe && state.lastAckSequence<0){
       state.waitingKeyframe=true;state.forceKeyframe=true;return;
@@ -1730,6 +1745,8 @@
         const state={streamId,requestId,revision,context,index,width,height,source,output,outputContext:null,
           fps,currentFps:fps,successBatches:0,lastAdaptAt:performance.now(),
           encoder:null,pending:[],sequence:0,lastAckSequence:-1,lastTimestamp:-1,
+          encoderConfig:support.config||config,bitrate:(support.config||config).bitrate,
+          pendingBitrate:0,oversizedFrames:0,
           probe:null,probeContext:null,lastSampleHash:null,
           lastCapture:0,lastKeyframeAt:-Infinity,startedAt:stream.startedAt,
           forceKeyframe:true,waitingKeyframe:true,flushInFlight:false,flushTimer:null,
@@ -1744,6 +1761,15 @@
         state.encoder=new VideoEncoder({
           output(chunk){
             if(state.stopped)return;
+            if(chunk.byteLength>256*1024){
+              state.oversizedFrames++;state.waitingKeyframe=true;state.forceKeyframe=true;
+              state.pending.length=0;
+              state.currentFps=Math.max(10,state.currentFps-5);state.lastAdaptAt=performance.now();
+              const nextBitrate=Math.max(200000,Math.floor((state.pendingBitrate||state.bitrate)*0.75));
+              if(nextBitrate>=state.bitrate){state.failed=true;void stopNativeVideoStream(streamId);return;}
+              state.pendingBitrate=nextBitrate;
+              return;
+            }
             const bytes=new Uint8Array(chunk.byteLength);chunk.copyTo(bytes);
             const keyframe=chunk.type==="key";
             if(state.waitingKeyframe && !keyframe)return;
@@ -1760,7 +1786,7 @@
           },
           error(){state.waitingKeyframe=true;state.forceKeyframe=true;},
         });
-        state.encoder.configure(support.config||config);
+        state.encoder.configure(state.encoderConfig);
       }
     }catch(error){
       for(const channel of stream.channels){
@@ -1778,6 +1804,14 @@
         if(state.stopped || stream.stopped)return;
         if(!nativeVideoRootsValid(context,requestId,revision,state.source) || document.visibilityState==="hidden"){
           void stopNativeVideoStream(streamId);return;
+        }
+        if(state.pendingBitrate && state.encoder.encodeQueueSize===0){
+          try{
+            state.encoderConfig={...state.encoderConfig,bitrate:state.pendingBitrate,framerate:state.currentFps};
+            state.encoder.configure(state.encoderConfig);
+            state.bitrate=state.pendingBitrate;state.pendingBitrate=0;
+            state.forceKeyframe=true;state.waitingKeyframe=true;
+          }catch(_){state.failed=true;void stopNativeVideoStream(streamId);return;}
         }
         const interval=1000/state.currentFps;
         if(now-state.lastCapture>=interval){
