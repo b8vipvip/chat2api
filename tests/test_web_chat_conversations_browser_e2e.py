@@ -355,6 +355,8 @@ def test_web_chat_reconcile_preserves_live_native_article_focus() -> None:
               <article id="stream">Partial</article></div>""")
             page.add_script_tag(content=source[start:end])
             result = page.evaluate("""() => {
+              Object.assign(window,{state:{nativeSnapshotObserver:null},
+                Chat2APINativeRendererV1:{flushPlaybackWithin:()=>{}}});
               const root=document.querySelector('#messages');
               const native=document.querySelector('#native');
               const input=native.querySelector('input');

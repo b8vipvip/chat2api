@@ -11,14 +11,22 @@ class FakeElement {
   getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attributes,name)?this.attributes[name]:null; }
   removeAttribute(name) { delete this.attributes[name]; }
   addEventListener(name,callback) { this.events??={}; this.events[name]=callback; }
+  contains(node) { return this===node || this.childNodes.some(child=>child===node || child?.contains?.(node)); }
   click() { return this.events?.click?.(); }
 }
+const windowListeners=new Map();
+const documentListeners=new Map();
 const document = {
+  visibilityState:"visible",
+  addEventListener:(name,callback)=>documentListeners.set(name,callback),
   createElement:(tag)=>new FakeElement(tag),
   createElementNS:(_namespace,tag)=>new FakeElement(tag),
   createTextNode:(text)=>({nodeType:3,textContent:String(text)}),
 };
-const window = {location:{origin:"https://chat.example"}};
+const window = {
+  location:{origin:"https://chat.example"},
+  addEventListener:(name,callback)=>windowListeners.set(name,callback),
+};
 vm.runInNewContext(source, {window, URL, document});
 const renderer = window.Chat2APINativeRendererV1;
 assert(renderer && renderer.validateSnapshot);
@@ -659,13 +667,28 @@ assert.equal(findTag(mathHost,"math").attributes.display,"block");
 delete window.katex;
 
 
+const stressParagraphs=Array.from({length:5000},(_,index)=>({
+  tag:"p",text:("native-block-"+String(index).padStart(4,"0")+" ").padEnd(50,"x")
+}));
+const stressExpected=stressParagraphs.map(node=>node.text).join("");
+const stressSnapshot={version:1,revision:17,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:stressParagraphs}};
+const stressHost=new FakeElement("div");
+assert(renderer.renderNativeSnapshot(stressHost,stressSnapshot));
+assert.equal(findAll(stressHost,node=>node.tagName==="p").length,5000);
+assert.equal(exactText(stressHost),stressExpected);
+const tooManySiblings={version:1,revision:18,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:Array.from({length:8193},()=>({tag:"p",text:"x"}))}};
+assert.equal(renderer.validateSnapshot(tooManySiblings),false);
+
 const playbackHost=new FakeElement("div");
 const playbackSnapshot={version:1,revision:15,finality:"verified-final",assets:[],root:{tag:"p",text:"video"},
   files:[{status:"ready",filename:"sample.mp4",mime_type:"video/mp4",url:"https://chat.example/api/generated-files/abcdef/token_12345678"}]};
 const savedProgress=[];
+const forcedProgress=[];
 assert(renderer.renderNativeSnapshot(playbackHost,playbackSnapshot,[],null,{
   playback:[{fileId:"abcdef",positionMs:42000,updatedAt:1}],
-  onPlayback:(id,position)=>savedProgress.push([id,position]),
+  onPlayback:(id,position,force)=>{savedProgress.push([id,position]);forcedProgress.push(force);},
 }));
 const player=findTag(playbackHost,"video");
 player.isConnected=true;
@@ -679,6 +702,21 @@ assert.equal(savedProgress.length,0);
 player.currentTime=15;
 player.events.seeked();
 assert.deepEqual(savedProgress,[["abcdef",15000]]);
+assert.equal(forcedProgress.at(-1),true,"seek checkpoints must be forced for immediate remote persistence");
+player.currentTime=25;
+windowListeners.get("pagehide")();
+assert.deepEqual(savedProgress.at(-1),["abcdef",25000]);
+assert.equal(forcedProgress.at(-1),true,"pagehide must forward a forced checkpoint");
+player.currentTime=35;
+document.visibilityState="hidden";
+documentListeners.get("visibilitychange")();
+assert.deepEqual(savedProgress.at(-1),["abcdef",35000]);
+assert.equal(forcedProgress.at(-1),true,"hidden-tab checkpoint must be forced");
+player.currentTime=40;
+assert.equal(typeof renderer.flushPlaybackWithin,"function");
+renderer.flushPlaybackWithin(playbackHost);
+assert.deepEqual(savedProgress.at(-1),["abcdef",40000]);
+assert.equal(forcedProgress.at(-1),true,"article removal must flush a forced checkpoint before detaching media");
 
 /* A captured reply wrapper must not be a fixed-sized card or scroll box.
    Inner structured cards retain their borders and responsive columns. */

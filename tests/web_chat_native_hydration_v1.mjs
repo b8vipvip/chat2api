@@ -3,6 +3,9 @@ import {readFileSync} from "node:fs";
 import vm from "node:vm";
 
 const source = readFileSync("app/chat_client_v1.js","utf8");
+const onceStart = source.indexOf("  async function hydrateNativeSnapshotOnce(");
+const onceEnd = source.indexOf("  async function refreshNativeSnapshot(",onceStart);
+assert.ok(onceStart >= 0 && onceEnd > onceStart);
 const start = source.indexOf("  async function hydrateNativeSnapshots(");
 const end = source.indexOf("  function resumePendingMessages(",start);
 assert.ok(start >= 0 && end > start);
@@ -31,6 +34,9 @@ const state = {
   voiceActive:false,
   streaming:false,
   pendingConversationDeletes:new Set(),
+  nativeSnapshots:new Map(),
+  nativeSnapshotHydrationInFlight:new Set(),
+  nativeSnapshotNotFound:new Set(),
   pendingImages:[],
   pendingImagesConversationId:"",
   pendingFiles:[],
@@ -41,7 +47,7 @@ const state = {
 const fetched = [];
 const streams = [];
 const hydrateNativeSnapshots = vm.runInNewContext(
-  source.slice(start,end) + "\nhydrateNativeSnapshots",
+  source.slice(onceStart,onceEnd) + "\n" + source.slice(start,end) + "\nhydrateNativeSnapshots",
   {
     state,
     refreshNativeSnapshot:async requestId=>{fetched.push(requestId);return true;},
@@ -86,24 +92,26 @@ await new Promise(resolve=>setImmediate(resolve));
 assert.equal(rendered,1);
 assert.equal(state.activeConversationId,older.id);
 assert.equal(lastRequestedConversation,older.id);
-assert.deepEqual(fetched,[...Array.from({length:24},(_,index)=>"older-" + (index + 7)),
-  ...Array.from({length:6},(_,index)=>"older-" + (index + 1))],
-  "switching must restore all retained native snapshots, newest batch first");
+assert.deepEqual(fetched,["older-30",...Array.from({length:8},(_,index)=>"older-" + (index + 22))],
+  "switching must hydrate the pending request plus only the latest eight completed snapshots");
 assert.deepEqual(streams,["older-30"],
   "pending native content must restart its sidecar stream when the conversation is selected");
 
 // GET hydration and the SSE sidecar race independently. A delayed GET (or
 // 404) must never overwrite the revision or archive state received meanwhile.
+const byteSizeStart = source.indexOf("  function nativeSnapshotByteSize(");
+const byteSizeEnd = source.indexOf("\n  function selectNativeSnapshotEvictions(",byteSizeStart);
+assert.ok(byteSizeStart >= 0 && byteSizeEnd > byteSizeStart);
 const snapshotStart = source.indexOf("  function assistantMessageForRequest(");
 const snapshotEnd = source.indexOf("  function consumeNativeSseFrame(",snapshotStart);
 assert.ok(snapshotStart >= 0 && snapshotEnd > snapshotStart);
 const target = {role:"assistant",requestId:"native-race"};
 const targetConversation = {id:"race-conversation",messages:[target]};
-const raceState = {conversations:[targetConversation],nativeSnapshots:new Map()};
+const raceState = {conversations:[targetConversation],nativeSnapshots:new Map(),nativeSnapshotNotFound:new Set()};
 let finishFetch;
 let raceRenders = 0;
 const {applyNativeSnapshot,refreshNativeSnapshot,nativeSnapshotForMessage,pruneInactiveNativeSnapshots} = vm.runInNewContext(
-  source.slice(snapshotStart,snapshotEnd) + "\n({applyNativeSnapshot,refreshNativeSnapshot,nativeSnapshotForMessage,pruneInactiveNativeSnapshots})",
+  source.slice(byteSizeStart,byteSizeEnd) + "\n" + source.slice(snapshotStart,snapshotEnd) + "\n({applyNativeSnapshot,refreshNativeSnapshot,nativeSnapshotForMessage,pruneInactiveNativeSnapshots})",
   {
     state:raceState,
     window:{Chat2APINativeRendererV1:{validateSnapshot:s=>Boolean(s && Number.isInteger(s.revision))}},

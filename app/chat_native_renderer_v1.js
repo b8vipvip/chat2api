@@ -1138,6 +1138,34 @@
     }
     return false;
   }
+  const activePlaybackBindings=new Set();
+  let playbackLifecycleBound=false;
+  function flushActivePlayback() {
+    for(const binding of [...activePlaybackBindings]){
+      if(!binding.player?.isConnected){activePlaybackBindings.delete(binding);continue;}
+      binding.write(true);
+    }
+  }
+  function flushPlaybackWithin(root) {
+    if(!root)return;
+    for(const binding of [...activePlaybackBindings]){
+      const player=binding.player;
+      if(!player?.isConnected){activePlaybackBindings.delete(binding);continue;}
+      if(root!==player && (typeof root.contains!=="function" || !root.contains(player)))continue;
+      binding.write(true);
+      activePlaybackBindings.delete(binding);
+    }
+  }
+  function ensurePlaybackLifecycleFlush() {
+    if(playbackLifecycleBound)return;
+    playbackLifecycleBound=true;
+    if(typeof window.addEventListener==="function")
+      window.addEventListener("pagehide",flushActivePlayback,{capture:true});
+    if(typeof document.addEventListener==="function")
+      document.addEventListener("visibilitychange",()=>{
+        if(document.visibilityState==="hidden")flushActivePlayback();
+      },{capture:true});
+  }
   function bindPlayback(player,url,options) {
     if(typeof options?.onPlayback!=="function") return;
     const match=new URL(url).pathname.match(/^\/api\/generated-files\/(?:pending\/)?([A-Za-z0-9_-]{6,100})\/[A-Za-z0-9_-]+$/);
@@ -1160,11 +1188,14 @@
       const seconds=Number(player.currentTime),duration=Number(player.duration);
       if(!Number.isFinite(seconds) || !Number.isFinite(duration) || seconds<0 || seconds>duration+1) return;
       const positionMs=Math.min(604800000,Math.round(seconds*1000));
-      if(positionMs===lastPosition || (!force && Date.now()-lastWrite<15000)) return;
+      if(positionMs===lastPosition || (!force && Date.now()-lastWrite<5000)) return;
       lastPosition=positionMs;
       lastWrite=Date.now();
-      options.onPlayback(fileId,positionMs);
+      options.onPlayback(fileId,positionMs,force===true);
     };
+    const binding={player,write};
+    activePlaybackBindings.add(binding);
+    ensurePlaybackLifecycleFlush();
     player.addEventListener("timeupdate",()=>write(false));
     player.addEventListener("seeked",()=>{if(restoring){restoring=false;return;}write(true);});
     player.addEventListener("pause",()=>write(true));
@@ -1245,5 +1276,5 @@
       return true;
     } catch (_) { return false; }
   }
-  window.Chat2APINativeRendererV1 = Object.freeze({validateSnapshot,renderNativeSnapshot,safeMediaUrl,safeGeneratedFileUrl,safeExternalLinkUrl,highlightCodeElement,normalizeCodeLanguage,detectCodeLanguage});
+  window.Chat2APINativeRendererV1 = Object.freeze({validateSnapshot,renderNativeSnapshot,safeMediaUrl,safeGeneratedFileUrl,safeExternalLinkUrl,highlightCodeElement,normalizeCodeLanguage,detectCodeLanguage,flushPlaybackWithin});
 })();
