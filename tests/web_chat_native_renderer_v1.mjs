@@ -598,6 +598,9 @@ assert.equal(forcedPlainCode.childNodes.length,0);
 const oversizedCode=new FakeElement("code");
 assert.equal(renderer.highlightCodeElement(oversizedCode,"x".repeat(30001),"typescript"),false);
 assert.equal(oversizedCode.childNodes.length,0);
+const markdownClientSource=readFileSync("app/chat_client_v1.js","utf8");
+assert.match(markdownClientSource,/highlightCodeElement\(code,\s*codeText,\s*language\)/,
+  "Markdown fenced code must use the same bounded language-aware highlighter");
 
 let mathCalls=[];
 window.katex={render(tex,node,options){mathCalls.push({tex,options});node.textContent="rendered";}};
