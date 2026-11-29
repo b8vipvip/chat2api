@@ -460,18 +460,18 @@ def install_web_chat_features_v1(app: Any) -> Any:
                 or not isinstance(body["stream_id"], str) or not re.fullmatch(r"[a-f0-9]{32}", body["stream_id"])
                 or type(body["canvas_index"]) is not int or not 0 <= body["canvas_index"] < 4):
             raise HTTPException(status_code=422, detail="invalid keyframe envelope", headers=_PRIVATE_HEADERS)
-        if not video_streams.require_keyframe(
+        revision = video_streams.require_keyframe(
             stream_id=body["stream_id"], owner_key_id=owner, request_id=request_id,
             canvas_index=body["canvas_index"],
-        ):
+        )
+        if revision is None:
             raise HTTPException(status_code=404, detail="native video stream unavailable", headers=_PRIVATE_HEADERS)
-        probe_revision = body["canvas_index"]
         row = app.state.telemetry.get(request_id) or {}
         try:
             await app.state.registry.send(str(row.get("client_id") or ""), {
                 "type": "chat.native.video.control", "action": "keyframe",
                 "request_id": request_id, "stream_id": body["stream_id"],
-                "revision": video_streams.sessions[body["stream_id"]].revision,
+                "revision": revision,
                 "canvas_index": body["canvas_index"],
             })
         except Exception:
