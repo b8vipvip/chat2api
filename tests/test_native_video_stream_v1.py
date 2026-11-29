@@ -192,3 +192,21 @@ def test_single_canvas_1080p_stream_dimensions_are_supported():
         store.create(request_id="req_native_video456",owner_key_id="owner",
             client_id="worker",websocket=object(),revision=1,
             canvases=[{"index":0,"width":1921,"height":1080}])
+
+
+def test_idle_expiry_and_replaced_streams_notify_original_worker_for_cleanup():
+    now=[0.0]
+    store=NativeVideoStreamStore(clock=lambda:now[0])
+    socket=object()
+    first=store.create(request_id="req_native_video123",owner_key_id="owner",
+        client_id="worker-a",websocket=socket,revision=1,
+        canvases=[{"index":0,"width":320,"height":240}])
+    second=store.create(request_id="req_native_video123",owner_key_id="owner",
+        client_id="worker-a",websocket=socket,revision=2,
+        canvases=[{"index":0,"width":320,"height":240}])
+    assert store.take_retired_streams()==[("worker-a","req_native_video123",first["stream_id"])]
+    now[0]=21.0
+    assert store.poll(stream_id=second["stream_id"],owner_key_id="owner",
+        request_id=second["request_id"],canvas_index=0,after=-1) is None
+    assert store.take_retired_streams()==[("worker-a","req_native_video123",second["stream_id"])]
+    assert store.take_retired_streams()==[]

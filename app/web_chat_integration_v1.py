@@ -79,6 +79,19 @@ def install_web_chat_features_v1(app: Any) -> Any:
         while True:
             await asyncio.sleep(5)
             video_streams.cleanup()
+            registry = getattr(app.state, "registry", None)
+            if registry is None:
+                continue
+            for client_id, request_id, stream_id in video_streams.take_retired_streams():
+                try:
+                    await registry.send(client_id, {
+                        "type": "chat.native.video.control", "action": "stop",
+                        "request_id": request_id, "stream_id": stream_id,
+                    })
+                except Exception:
+                    # The original Worker may already be disconnected or its
+                    # request route retired; the local expiry is still final.
+                    pass
 
     async def start_native_video_cleanup():
         task = getattr(app.state, "native_video_cleanup_task", None)

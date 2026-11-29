@@ -85,6 +85,7 @@ class NativeVideoStreamStore:
         self._clock = clock
         self.sessions: dict[str, _Session] = {}
         self.total_bytes = 0
+        self.retired_streams: deque[tuple[str, str, str]] = deque(maxlen=256)
 
     def _clear_channel(self, session: _Session, channel: _Channel) -> None:
         self.total_bytes = max(0, self.total_bytes - channel.bytes)
@@ -93,7 +94,9 @@ class NativeVideoStreamStore:
         channel.bytes = 0
         channel.needs_keyframe = True
 
-    def _release(self, session: _Session) -> None:
+    def _release(self, session: _Session, *, notify_worker: bool = False) -> None:
+        if notify_worker:
+            self.retired_streams.append((session.client_id, session.request_id, session.stream_id))
         self.total_bytes = max(0, self.total_bytes - session.bytes)
         session.bytes = 0
         for channel in session.channels.values():
@@ -106,7 +109,12 @@ class NativeVideoStreamStore:
         now = self._clock()
         for session in list(self.sessions.values()):
             if session.closed or now - session.last_poll_mono > _SESSION_IDLE_SECONDS:
-                self._release(session)
+                self._release(session, notify_worker=True)
+
+    def take_retired_streams(self) -> list[tuple[str, str, str]]:
+        retired = list(self.retired_streams)
+        self.retired_streams.clear()
+        return retired
 
     def create(
         self, *, request_id: str, owner_key_id: str, client_id: str,
@@ -115,7 +123,7 @@ class NativeVideoStreamStore:
         self.cleanup()
         for old in list(self.sessions.values()):
             if old.request_id == request_id and old.owner_key_id == owner_key_id:
-                self._release(old)
+                self._release(old, notify_worker=True)
         if len(self.sessions) >= _MAX_SESSIONS:
             raise ValueError("video stream capacity reached")
         if (not request_id or not owner_key_id or not client_id or websocket is None
