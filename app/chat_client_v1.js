@@ -5291,11 +5291,15 @@
   }
   const nativeVideoStartTasks=new Map();
   function startNativeVideoPreview(requestId,snapshot){
-    if(nativeVideoStartTasks.has(requestId))return nativeVideoStartTasks.get(requestId);
+    const pending=nativeVideoStartTasks.get(requestId);
+    if(pending){
+      if(pending.revision===snapshot.revision)return pending.promise;
+      return pending.promise.catch(()=>{}).then(()=>startNativeVideoPreview(requestId,snapshot));
+    }
     const task=startNativeVideoPreviewInner(requestId,snapshot).finally(()=>{
-      if(nativeVideoStartTasks.get(requestId)===task)nativeVideoStartTasks.delete(requestId);
+      if(nativeVideoStartTasks.get(requestId)?.promise===task)nativeVideoStartTasks.delete(requestId);
     });
-    nativeVideoStartTasks.set(requestId,task);
+    nativeVideoStartTasks.set(requestId,{revision:snapshot.revision,promise:task});
     return task;
   }
   function resumeVisibleNativeVideo(){
