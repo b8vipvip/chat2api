@@ -404,7 +404,7 @@ assert.equal(capturedMath.math_attrs.onclick,undefined);
 const capturedFraction=capturedMath.children[0];
 assert.equal(capturedFraction.math_attrs.linethickness,"0.08em");
 assert.equal(capturedFraction.math_attrs.bevelled,"false");
-assert.equal(capturedFraction.children[0].math_attrs.mathsize,undefined,
+assert.equal(capturedFraction.children[0].math_attrs?.mathsize,undefined,
   "negative MathML mathsize must not cross the Worker capture boundary");
 assert.equal(capturedFraction.math_attrs.onclick,undefined);
 const capturedOperator=capturedMath.children[1];
