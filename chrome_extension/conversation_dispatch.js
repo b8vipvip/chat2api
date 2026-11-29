@@ -6,6 +6,7 @@
   const baseResolveTargetTab = resolveTargetTab;
   const state = { currentTab: null, chain: Promise.resolve(), requestTabs: new Map(), nativeRequestTabs: new Map(), nativeRequestTabsHydrated: false };
   globalThis[KEY] = state;
+  const NATIVE_ROUTE_TTL_MS = 1800000;
   const monotonicNow = () => globalThis.performance?.now?.() ?? Date.now();
   const elapsedMs = started => Math.max(0, Math.round((monotonicNow() - started) * 10) / 10);
   const timingValue = value => typeof value === "number" && Number.isFinite(value) && value >= 0
@@ -51,8 +52,12 @@
           if (requestId) {
             state.requestTabs.set(requestId, { tabId: live.id, windowId: live.windowId });
             if (message?.type === "chat.request") {
+              // Restore previous completed routes before the first new dispatch
+              // after an MV3 background restart can overwrite local storage.
+              await hydrateNativeRequestTabs();
+              state.nativeRequestTabs.delete(requestId);
               state.nativeRequestTabs.set(requestId, {
-                tabId: live.id, windowId: live.windowId, expiresAt: Date.now() + 1800000,
+                tabId: live.id, windowId: live.windowId, expiresAt: Date.now() + NATIVE_ROUTE_TTL_MS,
               });
               while (state.nativeRequestTabs.size > 64) {
                 state.nativeRequestTabs.delete(state.nativeRequestTabs.keys().next().value);
@@ -286,6 +291,14 @@
         result = {ok:false,error:"original-Worker-tab-no-longer-available"};
       }
     }
+    // Only a positive reply from the exact original tab can renew its
+    // idle lease. Avoid a storage write for every frame or retry.
+    if (result?.ok===true && state.nativeRequestTabs.get(requestId)===target &&
+        target.expiresAt>Date.now() && target.expiresAt-Date.now()<NATIVE_ROUTE_TTL_MS/2) {
+      state.nativeRequestTabs.delete(requestId);
+      state.nativeRequestTabs.set(requestId,{...target,expiresAt:Date.now()+NATIVE_ROUTE_TTL_MS});
+      await persistNativeRequestTabs();
+    }
     const ackScope={type:"chat.native.interaction.ack",request_id:requestId,
       action_id:actionId,revision,interaction_id:interactionId};
     let mediaChunkCount=0;
@@ -355,6 +368,14 @@
     if (requestId && event.type !== "chat.completed") {
       state.nativeRequestTabs.delete(requestId);
       persistNativeRequestTabs();
+    } else if (requestId) {
+      const target=state.nativeRequestTabs.get(requestId);
+      if (target) {
+        // The interaction lease starts at completion, not generation start.
+        state.nativeRequestTabs.delete(requestId);
+        state.nativeRequestTabs.set(requestId,{...target,expiresAt:Date.now()+NATIVE_ROUTE_TTL_MS});
+        persistNativeRequestTabs();
+      }
     }
     return false;
   });
