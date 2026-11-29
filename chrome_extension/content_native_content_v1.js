@@ -16,8 +16,10 @@
     // server commits. Bound the sum of retained large media across actions.
     let total=0;
     for(const [key,entry] of [...nativeControlAppliedActions].reverse()){
-      const size=(entry.response?.media || []).reduce((n,item)=>n+(item.base64?.length || 0),0)
-        +(entry.response?.snapshot?JSON.stringify(entry.response.snapshot).length:0);
+      // Canvas PNGs live in the snapshot, not response.media. Include both
+      // payloads in the bounded duplicate-ACK cache, using UTF-8 byte size.
+      const size=(entry.response?.media || []).reduce((n,item)=>n+(item.base64?.length || 0),0)+
+        (entry.response?.snapshot ? new TextEncoder().encode(JSON.stringify(entry.response.snapshot)).length : 0);
       if(total+size>16*1024*1024 && key!==actionId) nativeControlAppliedActions.delete(key);
       else total+=size;
     }
@@ -1583,6 +1585,9 @@
       } catch (_) {}
       if (tree && !replay.nativeGraphicsUnsupported) break;
       restore();
+      // A failed original-image fetch can already take 6.5 seconds. Do not
+      // restart that I/O three times and occupy the Worker dispatch queue.
+      if (media===null) return {ok:false,error:"native-refresh-media-unavailable"};
       await new Promise(resolve=>setTimeout(resolve,40));
       if (nativeControlLatestRevision.get(requestId)!==revision ||
           nativeControlCaptureContexts.get(requestId)!==context)

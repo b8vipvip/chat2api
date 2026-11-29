@@ -422,3 +422,6 @@ body.sidebar-collapsed .sidebar{display:none}
 .native-reference-overlay{position:fixed;z-index:1000;width:min(320px,calc(100vw - 16px));padding:12px;display:grid;gap:6px;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--text);box-shadow:0 8px 30px rgba(0,0,0,.24);font-size:13px;line-height:1.45;overflow-wrap:anywhere;pointer-events:none}
 .native-reference-overlay small,.native-reference-overlay span{color:var(--muted)}
 .native-reference-overlay strong{font-size:14px;font-weight:600}
+
+.native-katex{max-width:100%;color:var(--text)}
+.native-katex.native-math-scroll .katex-display{margin:0;padding:4px 0;overflow:visible}

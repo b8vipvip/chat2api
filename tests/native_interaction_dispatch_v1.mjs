@@ -44,6 +44,7 @@ const state=context.__CHAT2API_CONVERSATION_DISPATCH_V1__;
 assert.equal(state.nativeRequestTabs.get(requestId).tabId,tab.id);
 assert.equal(state.requestTabs.get(requestId).tabId,tab.id);
 
+state.nativeRequestTabs.get(requestId).expiresAt=Date.now()-1;
 listeners[0]({
   type:"chat2api.event",
   event:{type:"chat.completed",request_id:requestId},
@@ -52,6 +53,8 @@ assert.equal(state.requestTabs.has(requestId),false);
 assert.equal(state.nativeRequestTabs.has(requestId),true,
   "completed requests retain a bounded native action route");
 
+assert.ok(state.nativeRequestTabs.get(requestId).expiresAt>Date.now()+1700000,
+  "a long generation gets a full interaction lease on completion");
 assert.ok(Array.isArray(storageData.nativeRequestTabsV1));
 assert.equal(storageData.nativeRequestTabsV1[0][0],requestId);
 
@@ -105,12 +108,28 @@ assert.equal(socketEventsAfterRestart[0].action_id,actionId);
 assert.equal(socketEventsAfterRestart[0].revision,3);
 assert.equal(socketEventsAfterRestart[0].ok,true);
 
+// The first new dispatch after restart must retain previously completed routes.
+const newRequestId="req_native_dispatch_new";
+const cold={...restartedContext};
+delete cold.__CHAT2API_CONVERSATION_DISPATCH_V1__;
+cold.handleServerMessage=async message=>({handled:true,type:message.type});
+cold.resolveTargetTab=async()=>tab;
+vm.createContext(cold);
+vm.runInContext(source,cold);
+await cold.handleServerMessage({type:"chat.request",request_id:newRequestId,routing:{api_key_id:"user-key"}});
+assert.equal(cold.__CHAT2API_CONVERSATION_DISPATCH_V1__.nativeRequestTabs.has(requestId),true);
+assert.equal(cold.__CHAT2API_CONVERSATION_DISPATCH_V1__.nativeRequestTabs.has(newRequestId),true);
+// A verified sample near expiry renews the exact route; other routes are untouched.
+restartedState.nativeRequestTabs.get(requestId).expiresAt=Date.now()+1000;
+await restartedContext.handleServerMessage({type:"chat.native.interaction",request_id:requestId,
+  action_id:"b".repeat(32),revision:4,interaction_id:"nc_4_1",action:"set_checked",value:true});
+assert.ok(restartedState.nativeRequestTabs.get(requestId).expiresAt>Date.now()+1700000);
 // The complete post-action DOM can exceed the old 768 KiB ACK limit.
-const largeSnapshot={version:1,revision:4,root:{tag:"div",text:"中文🙂".repeat(70000)}};
+const largeSnapshot={version:1,revision:5,root:{tag:"div",text:"中文🙂".repeat(70000)}};
 restartedContext.chrome.tabs.sendMessage=async()=>({ok:true,recapture_status:"verified",snapshot:largeSnapshot});
 socketEventsAfterRestart.length=0;
 await restartedContext.handleServerMessage({type:"chat.native.interaction",request_id:requestId,
-  action_id:"b".repeat(32),revision:3,interaction_id:"nc_3_1",action:"set_checked",value:true});
+  action_id:"c".repeat(32),revision:4,interaction_id:"nc_4_1",action:"set_checked",value:true});
 const parts=socketEventsAfterRestart.filter(event=>event.snapshot_chunk).map(event=>event.snapshot_chunk);
 const ack=socketEventsAfterRestart.at(-1);
 assert(parts.length>1);

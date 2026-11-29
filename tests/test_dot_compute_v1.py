@@ -1,0 +1,86 @@
+import importlib.util
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from app.dot_agent_v1 import parse_plan, planner_messages
+from app.dot_compute_v1 import compute_binding
+
+spec = importlib.util.spec_from_file_location("runner",Path(__file__).resolve().parents[1]/"scripts/dot_compute_runner.py")
+runner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
+
+
+def test_sandbox_fixed_boundary():
+    cmd = runner.sandbox_command("dot-"+"a"*32,"example/image@sha256:"+"b"*64)
+    for flag in ("--runtime=runsc","--network=none","--read-only","--cap-drop=ALL",
+                 "--user=65532:65532","--memory=512m","--pids-limit=128","--pull=never"):
+        assert flag in cmd
+    assert "-v" not in cmd and "--privileged" not in cmd
+    with pytest.raises(runner.Rejected):
+        runner.sandbox_command("dot-"+"a"*32,"python:latest")
+
+
+@pytest.mark.parametrize("url",["http://example.com","https://localhost","https://example.com@evil.test",
+                               "https://example.com:444","https://example.com/#fragment"])
+def test_browser_rejects_unapproved_urls(url):
+    with pytest.raises(runner.Rejected):
+        runner.approved_url(url,{"example.com"})
+
+
+def test_browser_rejects_private_dns(monkeypatch):
+    monkeypatch.setattr(runner.socket,"getaddrinfo",lambda *a,**kw:[(2,1,6,"",("127.0.0.1",443))])
+    with pytest.raises(runner.Rejected):
+        runner.public_addresses("example.com")
+
+
+def test_compute_disabled_without_socket(monkeypatch):
+    monkeypatch.delenv("CHAT2API_DOT_COMPUTE_SOCKET",raising=False)
+    assert compute_binding("code") is None
+
+
+def test_compute_tool_allowlist():
+    task={"provider":"code","steps":"[]","goal":"calculate","instructions":""}
+    assert parse_plan('{"action":"tool","name":"code.run_python","arguments":{"code":"print(2+2)"}}',task)["name"]=="code.run_python"
+    with pytest.raises(ValueError):
+        parse_plan('{"action":"tool","name":"browser.open_url","arguments":{"url":"https://example.com"}}',task)
+    assert "browser.open_url" not in planner_messages(task)[0]["content"].split("Available tools and argument names: ")[-1]
+
+
+def test_public_dns_rejects_multicast_and_mapped_private():
+    for value in ("224.0.0.1","ff02::1","::ffff:127.0.0.1","169.254.169.254","100.64.0.1"):
+        assert not runner.public_ip(value)
+
+
+def test_cleanup_unverified_poison_runner(monkeypatch):
+    monkeypatch.setattr(runner,"POISONED",False)
+    monkeypatch.setattr(runner.subprocess,"run",lambda *a,**k:None)
+    monkeypatch.setattr(runner.subprocess,"check_output",lambda *a,**k:b"still-running")
+    with pytest.raises(RuntimeError):
+        runner.ensure_removed("dot-"+"a"*32)
+    assert runner.handle({}) == {"ok":False,"status":503}
+
+
+def test_compute_client_unix_protocol(tmp_path, monkeypatch):
+    import asyncio
+    import json
+    from app.dot_compute_v1 import execute_compute
+
+    async def scenario():
+        path = str(tmp_path/"compute.sock")
+        async def respond(reader,writer):
+            body = json.loads(await reader.readline())
+            assert body == {"provider":"code","tool":"run_python","arguments":{"code":"print(2+2)"}}
+            writer.write(b'{"ok":true,"data":[{"output":"4"}]}\n')
+            await writer.drain()
+            writer.close()
+        server = await asyncio.start_unix_server(respond,path)
+        monkeypatch.setenv("CHAT2API_DOT_COMPUTE_SOCKET",path)
+        monkeypatch.setenv("CHAT2API_DOT_COMPUTE_REVISION","test")
+        monkeypatch.setenv("CHAT2API_DOT_COMPUTE_PROVIDERS","code")
+        async with server:
+            assert compute_binding("browser") is None
+            reply = await execute_compute({"user_id":"a"},"code","run_python",{"code":"print(2+2)"})
+            assert json.loads(reply.body)["data"][0]["output"] == "4"
+    asyncio.run(scenario())

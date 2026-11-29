@@ -929,8 +929,11 @@
         ...toolEvents.flatMap(item => Array.isArray(item.references) ? item.references : []),
       ]) : [];
       const emptyPendingAssistant = message.role === "assistant" && pending && content === "";
-      if ((!content && !emptyPendingAssistant && !toolEvents.length)
-          || (message.role === "assistant" && !String(content).trim() && !pending && !toolEvents.length)) return null;
+      const nativeOnlyAssistant=message.role==="assistant" && !pending &&
+        message.recoveryStatus==="completed" && typeof message.requestId==="string" &&
+        /^req_[A-Za-z0-9_-]{8,120}$/.test(message.requestId);
+      if ((!content && !emptyPendingAssistant && !nativeOnlyAssistant && !toolEvents.length)
+          || (message.role === "assistant" && !String(content).trim() && !pending && !nativeOnlyAssistant && !toolEvents.length)) return null;
       const normalized = {
         id: String(message.id || id()),
         role: message.role,
@@ -944,6 +947,8 @@
       };
       if (toolEvents.length) normalized.toolEvents = toolEvents;
       if (references.length) normalized.references = references;
+      const mediaPlayback=message.role==="assistant" && normalized.requestId ? normalizeMediaPlayback(message.mediaPlayback) : [];
+      if(mediaPlayback.length) normalized.mediaPlayback=mediaPlayback;
       return normalized;
     }).filter(Boolean) : [];
     const hasSavedAttachments = messages.some((message) => messageAttachmentIds(message).length);
@@ -1013,6 +1018,8 @@
             ? Math.min(message.lastEventId, Number.MAX_SAFE_INTEGER) : 0,
           ...(toolEvents.length ? {toolEvents} : {}),
           ...(references.length ? {references} : {}),
+          ...(message.role==="assistant" && message.requestId && normalizeMediaPlayback(message.mediaPlayback).length
+            ? {mediaPlayback:normalizeMediaPlayback(message.mediaPlayback)} : {}),
         };
       }),
     };
@@ -1040,6 +1047,19 @@
       + (item?.status === "running" ? 1 : 10)
       + String(item?.arguments || "").length
       + String(item?.output || "").length + String(item?.resultPreview || "").length,0);
+  }
+
+  function normalizeMediaPlayback(value) {
+    const rows=new Map();
+    for(const item of (Array.isArray(value)?value:[]).slice(0,20)){
+      if(!item || typeof item.fileId!=="string" || !/^[A-Za-z0-9_-]{6,100}$/.test(item.fileId) ||
+        !Number.isSafeInteger(item.positionMs) || item.positionMs<0 || item.positionMs>604800000 ||
+        !Number.isSafeInteger(item.updatedAt) || item.updatedAt<1 || item.updatedAt>Date.now()+300000) continue;
+      const old=rows.get(item.fileId);
+      if(!old || old.updatedAt<item.updatedAt || (old.updatedAt===item.updatedAt && old.positionMs<item.positionMs))
+        rows.set(item.fileId,{fileId:item.fileId,positionMs:item.positionMs,updatedAt:item.updatedAt});
+    }
+    return [...rows.values()].sort((a,b)=>b.updatedAt-a.updatedAt || a.fileId.localeCompare(b.fileId)).slice(0,10);
   }
 
   function mergeConversation(serverRow, localRow) {
@@ -1087,11 +1107,14 @@
         });
       }
       const combinedToolEvents = [...mergedEvents.values()].slice(-6);
+      const mergedPlayback=existing.requestId && existing.requestId===message.requestId
+        ? normalizeMediaPlayback([...normalizeMediaPlayback(existing.mediaPlayback),...normalizeMediaPlayback(message.mediaPlayback)]) : [];
       const withMergedReferences = row => ({
         ...row,
         lastEventId: mergedEventCursor,
         ...(combinedToolEvents.length ? {toolEvents:combinedToolEvents} : {}),
         ...(mergedReferences.length ? {references:mergedReferences} : {}),
+        ...(mergedPlayback.length ? {mediaPlayback:mergedPlayback} : {}),
       });
 
       // Voice checkpoints are intentionally not marked pending (a crashed
@@ -2158,6 +2181,7 @@
             message.requestId
               ? interaction => submitNativeInteraction(message.requestId,interaction)
               : null,
+            nativePlaybackOptions(conversation,message),
           ));
         if (nativeRendered) {
           // Only the successfully rendered, request-owned snapshot can be
@@ -4940,6 +4964,24 @@
       rows[position] = merged;
     });
     return rows;
+  }
+  function nativePlaybackOptions(conversation,message) {
+    const owner=state.storageKey, requestId=message.requestId;
+    return {
+      playback:normalizeMediaPlayback(message.mediaPlayback),
+      onPlayback(fileId,positionMs){
+        if(!owner || state.storageKey!==owner || !requestId) return;
+        const current=state.conversations.find(row=>row.id===conversation.id);
+        const live=current?.messages.find(row=>row.id===message.id && row.requestId===requestId);
+        if(!live) return;
+        const next=normalizeMediaPlayback([{fileId,positionMs,updatedAt:Date.now()},
+          ...normalizeMediaPlayback(live.mediaPlayback).filter(row=>row.fileId!==fileId)]);
+        if(!next.length || JSON.stringify(next)===JSON.stringify(live.mediaPlayback || [])) return;
+        live.mediaPlayback=next;
+        persistHistorySnapshot();
+        if(state.remoteSyncReady) scheduleConversationSync(current.id);
+      },
+    };
   }
   function nativeSnapshotForMessage(message) {
     const snapshot = message.requestId ? state.nativeSnapshots.get(message.requestId) : null;
