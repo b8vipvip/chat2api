@@ -163,6 +163,7 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                     assert result["nativeDisplay"] == "block"
                     assert result["nativeMathsize"] == "1.25em"
                     assert result["fractionLine"] == "0.08em"
+                    assert result["katexFontsReady"] is True, f"{engine_name}: vendored KaTeX fonts did not load"
                     assert int(result["wrapperWidth"]) <= 320
                     assert int(result["wrapperScrollWidth"]) >= int(result["wrapperWidth"])
                     results[engine_name] = result
