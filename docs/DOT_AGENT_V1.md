@@ -88,3 +88,8 @@ Paused interactive Chromium tasks can expose a same-origin MJPEG stream. The str
 管理员在「插件管理」配置 Slack OAuth Client ID/Client Secret 并启用 Slack；用户从插件目录连接自己的 Slack 账户。OAuth 使用用户令牌，不申请 Bot Token 或写入权限。只请求 `search:read`、`channels:history`、`groups:history`、`im:history`、`mpim:history`。
 
 Dot 仅开放 `slack.search_messages` 与 `slack.get_thread`，支持分页和线程读取；不开放发送消息、修改频道、邀请成员或其他写操作。读取线程前按会话类型检查对应只读 scope；Slack 自身返回 missing_scope 时仍会拒绝请求。
+
+
+## 主动任务发现与自主触发
+
+用户可创建最多 20 条周期监测规则，检查间隔为 1 小时、6 小时、1 天或 1 周。规则只支持 GitHub、Gmail、Slack 等只读插件组合；默认只创建待执行建议，只有用户显式勾选「自动执行」才会创建可调度任务。调度器复用任务入账、账户配额、插件账户绑定与模型权限校验；账户配额耗尽、插件授权变化或上轮任务仍未处理时会延后检查并记录原因。暂停或删除规则不会删除已生成的历史任务。
