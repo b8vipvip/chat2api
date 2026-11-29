@@ -749,6 +749,7 @@
       context.canvasIndex=Math.max(Number.isInteger(context.canvasIndex)?context.canvasIndex:0,index+1);
       const wrapper=document.createElement("div");
       wrapper.className="native-canvas-frame native-canvas-live-only";
+      wrapper.style.aspectRatio=String(value.width)+" / "+String(value.height);
       const placeholder=document.createElement("div");
       placeholder.className="native-canvas-live-placeholder";
       placeholder.textContent="Canvas 实时画面正在等待可用帧";
