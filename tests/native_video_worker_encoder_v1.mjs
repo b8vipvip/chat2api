@@ -21,14 +21,14 @@ const context=vm.createContext({
   nativeVideoFrameSampleHash(){return hashes.shift()??null;},
   stopNativeVideoStream(){},
 });
-const helpers=vm.runInContext(code+"\\n({takeNativeVideoBatch,encodeNativeVideoSourceFrame})",context);
+const helpers=vm.runInContext(code+"\n({takeNativeVideoBatch,encodeNativeVideoSourceFrame})",context);
 const state={
   stopped:false,failed:false,streamId:"stream",
   pendingBitrate:0,bitrate:400000,encoderConfig:{bitrate:400000,framerate:30},
   currentFps:30,fps:30,
   encoder:{
     encodeQueueSize:0,
-    encode(frame,options){encoded.push({timestamp:frame.timestamp,duration:frame.duration,keyFrame:options.keyFrame,frame});},
+    encode(frame,options){encoded.push({timestamp:frame.timestamp,duration:frame.duration,keyFrame:options.keyFrame,frame});state.sequence++;},
     configure(config){configured.push({...config});},
   },
   output:{},outputContext:{clearRect(){},drawImage(){}},
