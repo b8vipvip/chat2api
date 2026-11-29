@@ -1172,7 +1172,7 @@
     if(!match) return;
     const fileId=match[1];
     const saved=Array.isArray(options.playback)?options.playback.find(row=>row.fileId===fileId):null;
-    let lastPosition=-1,lastWrite=0,restoring=false;
+    let lastPosition=-1,lastWrite=0,lastForced=false,restoring=false;
     player.addEventListener("loadedmetadata",()=>{
       const duration=Number(player.duration);
       if(!saved || !Number.isFinite(duration) || duration<=0 || !Number.isSafeInteger(saved.positionMs)) return;
@@ -1188,10 +1188,20 @@
       const seconds=Number(player.currentTime),duration=Number(player.duration);
       if(!Number.isFinite(seconds) || !Number.isFinite(duration) || seconds<0 || seconds>duration+1) return;
       const positionMs=Math.min(604800000,Math.round(seconds*1000));
-      if(positionMs===lastPosition || (!force && Date.now()-lastWrite<5000)) return;
+      if(positionMs===lastPosition){
+        // A periodic checkpoint may still be in the delayed conversation
+        // sync queue. Promote it once on pause/hide with its ORIGINAL time.
+        if(force && lastWrite && !lastForced){
+          lastForced=true;
+          options.onPlayback(fileId,positionMs,true,lastWrite);
+        }
+        return;
+      }
+      if(!force && Date.now()-lastWrite<5000)return;
       lastPosition=positionMs;
-      lastWrite=Date.now();
-      options.onPlayback(fileId,positionMs,force===true);
+      lastWrite=Math.max(Date.now(),lastWrite+1);
+      lastForced=force===true;
+      options.onPlayback(fileId,positionMs,lastForced,lastWrite);
     };
     const binding={player,write};
     activePlaybackBindings.add(binding);
