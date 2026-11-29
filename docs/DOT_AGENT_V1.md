@@ -74,3 +74,10 @@ Dot 的自动学习默认关闭，用户可在 Dot 长期记忆设置中显式�
 ### Higher-rate browser preview
 
 Paused interactive Chromium tasks can expose a same-origin MJPEG stream. The stream uses a dedicated frame-only capture action (no DOM enumeration or profile serialization), renews a fenced lease on every frame, and rechecks account policy and the connected provider binding. The current target is a bounded 5 FPS preview; it remains read-only and does not grant manual login/write permission.
+
+
+## Slack 只读插件接入
+
+管理员在「插件管理」配置 Slack OAuth Client ID/Client Secret 并启用 Slack；用户从插件目录连接自己的 Slack 账户。OAuth 使用用户令牌，不申请 Bot Token 或写入权限。只请求 `search:read`、`channels:history`、`groups:history`、`im:history`、`mpim:history`。
+
+Dot 仅开放 `slack.search_messages` 与 `slack.get_thread`，支持分页和线程读取；不开放发送消息、修改频道、邀请成员或其他写操作。读取线程前按会话类型检查对应只读 scope；Slack 自身返回 missing_scope 时仍会拒绝请求。

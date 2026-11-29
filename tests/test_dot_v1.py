@@ -813,3 +813,17 @@ def test_dot_live_frame_refresh_rechecks_account_policy(tmp_path):
         db.execute("UPDATE dot_user_policy SET enabled=0 WHERE owner=?", (owner,))
     with pytest.raises(ValueError, match="disabled|approval"):
         store.frame_refresh_claim(owner, task["id"], paused["updated"])
+
+
+def test_dot_slack_provider_modes_and_tools_are_read_only():
+    import uuid
+    from app.dot_agent_v1 import TOOLS
+    from app.dot_v1 import DotGoal
+
+    for provider in ("slack", "github,slack", "gmail,slack", "github,gmail,slack"):
+        DotGoal(goal="Find project decisions", model="default", provider=provider,
+                idempotency_key=uuid.uuid4())
+    assert TOOLS["slack.search_messages"] == ("query", "page")
+    assert TOOLS["slack.get_thread"] == ("channel", "ts", "cursor")
+    assert not any(name.startswith("slack.") and any(word in name for word in ("send", "post", "write", "delete"))
+                   for name in TOOLS)
