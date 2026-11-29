@@ -381,7 +381,9 @@
       counts.rasters = (counts.rasters || 0) + 1;
       if(!Number.isInteger(value.width) || !Number.isInteger(value.height) ||
           value.width<2 || value.height<2 || value.width>4096 || value.height>4096 ||
-          !Number.isInteger(value.surface_id) || value.surface_id<0 || value.surface_id>=4) return false;
+          !Number.isInteger(value.surface_id) || value.surface_id<0 || value.surface_id>=4 ||
+          !(counts.surfaceIds instanceof Set) || counts.surfaceIds.has(value.surface_id)) return false;
+      counts.surfaceIds.add(value.surface_id);
       counts.rasterPixels=(counts.rasterPixels || 0)+value.width*value.height;
       return counts.rasterPixels<=12*1024*1024 && counts.rasters<=4 &&
         !MATH_TAGS.has(parentTag) && !SVG_TAGS.has(parentTag) &&
@@ -392,7 +394,9 @@
       counts.rasters = (counts.rasters || 0) + 1;
       if(!Number.isInteger(value.width) || !Number.isInteger(value.height) ||
         value.width<1 || value.height<1 || value.width>4096 || value.height>4096 ||
-        (value.surface_id!==undefined && (!Number.isInteger(value.surface_id) || value.surface_id<0 || value.surface_id>=4))) return false;
+        (value.surface_id!==undefined && (!Number.isInteger(value.surface_id) || value.surface_id<0 || value.surface_id>=4 ||
+          !(counts.surfaceIds instanceof Set) || counts.surfaceIds.has(value.surface_id)))) return false;
+      if(value.surface_id!==undefined)counts.surfaceIds.add(value.surface_id);
       counts.rasterPixels=(counts.rasterPixels || 0)+value.width*value.height;
       const expected=value.surface_id===undefined?4:5;
       return counts.rasterPixels<=12*1024*1024 && counts.rasters <= 4 && !MATH_TAGS.has(parentTag) && !SVG_TAGS.has(parentTag) &&
@@ -497,7 +501,7 @@
         !snapshot.assets.every(item => typeof item === "string" && item.length <= 2048) ||
         !Array.isArray(snapshot.files) || snapshot.files.length > 10) return false;
     const counts={
-      nodes:0,chars:0,interactionIds:new Set(),
+      nodes:0,chars:0,interactionIds:new Set(),surfaceIds:new Set(),
       tablistGroups:new Set(),tabControlGroups:new Set(),tabSelected:new Map(),
     };
     if (!validateNode(snapshot.root,0,"",counts)) return false;
