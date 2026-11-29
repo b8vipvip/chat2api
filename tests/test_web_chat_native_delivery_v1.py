@@ -448,7 +448,6 @@ def test_native_canvas_refresh_allows_bounded_live_frame_cadence(tmp_path: Path)
     import time
     from types import SimpleNamespace
     from PIL import Image
-    import app.web_chat_integration_v1 as web_chat_integration
 
     settings = Settings(
         CHAT2API_API_KEY="web-chat-native-canvas-master-key",
@@ -487,7 +486,6 @@ def test_native_canvas_refresh_allows_bounded_live_frame_cadence(tmp_path: Path)
         assert session.status_code == 200, session.text
         owner_key = session.json()["key_id"]
         request_id = "req_canvas_rate_123456"
-        web_chat_integration.native_canvas_refresh_at.pop(request_id, None)
 
         async def record():
             await app.state.telemetry.upsert({
@@ -540,7 +538,7 @@ def test_native_canvas_refresh_allows_bounded_live_frame_cadence(tmp_path: Path)
 
         # The same request can receive its next live frame after the bounded
         # one-second interval used by the 1.5-second Web Chat refresh loop.
-        web_chat_integration.native_canvas_refresh_at[request_id] = time.monotonic() - 1.1
+        time.sleep(1.2)
         next_frame = client.post(
             f"/api/user/chat/requests/{request_id}/native-content/interactions",
             headers=headers, json=body,
