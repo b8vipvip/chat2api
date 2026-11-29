@@ -2070,7 +2070,7 @@
     while(stack.length){
       const node=stack.pop();
       if(!node || typeof node!=="object") continue;
-      if(node.interaction_id || ["img","canvas_raster","input","select","details"].includes(node.tag) ||
+      if(node.interaction_id || ["img","audio","video","canvas","canvas_raster","canvas_surface","input","select","details"].includes(node.tag) ||
         (node.tag==="button" && node.control?.kind!=="copy")) return false;
       if(Array.isArray(node.children)) for(const child of node.children) stack.push(child);
     }
@@ -2203,6 +2203,10 @@
     const root = $("messages");
     const conversation = currentConversation();
     if (!conversation || !conversation.messages.length) {
+      for(const child of Array.from(root.children)){
+        state.nativeSnapshotObserver?.unobserve(child);
+        window.Chat2APINativeRendererV1?.flushPlaybackWithin?.(child);
+      }
       root.replaceChildren();
       showOnly("welcomeScreen");
       return;
