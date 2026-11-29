@@ -285,8 +285,6 @@ assert(inactiveBytes<=12*1024*1024,"inactive cache must respect the byte budget"
 for(let i=0;i<50;i++) assert(raceState.nativeSnapshots.has("long-"+i));
 
 
-// Switching away from a large active conversation must trim its inactive
-// snapshots even if the new conversation has no native replies to hydrate.
 targetConversation.messages=[];
 pruneInactiveNativeSnapshots();
 assert(raceState.nativeSnapshots.size<=24);

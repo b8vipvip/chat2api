@@ -18,7 +18,10 @@ from .admin_auth import same_origin_admin_request
 from .models import FileUploadRequest
 from .native_content_v1 import native_delivery_fingerprint, validate_native_snapshot
 from .native_snapshot_finality_v282 import native_interaction_digest
-from .native_dynamic_media_v1 import archive_interaction_images, InteractionMediaChunks, MAX_INTERACTION_MEDIA_JSON
+from .native_dynamic_media_v1 import (
+    archive_interaction_images, InteractionMediaChunks, InteractionSnapshotChunks,
+    MAX_INTERACTION_MEDIA_JSON,
+)
 from .user_commerce import USER_SESSION_COOKIE
 
 
@@ -298,14 +301,32 @@ def install_web_chat_features_v1(app: Any) -> Any:
         future = pending.get("future")
         if not isinstance(future,asyncio.Future) or future.done():
             return
-        if "media_chunk" in message:
+        if "media_chunk" in message or "snapshot_chunk" in message:
             try:
-                chunks=pending.setdefault("media_chunks",InteractionMediaChunks())
-                occupied=sum(getattr(item.get("media_chunks"),"size",0)
-                             for item in pending_native_interactions.values())
-                chunks.add(message["media_chunk"],24*1024*1024-occupied)
+                if "media_chunk" in message and "snapshot_chunk" in message:
+                    raise ValueError("mixed chunk types")
+                is_snapshot="snapshot_chunk" in message
+                field="snapshot_chunk" if is_snapshot else "media_chunk"
+                key="snapshot_chunks" if is_snapshot else "media_chunks"
+                chunks=pending.setdefault(key,InteractionSnapshotChunks() if is_snapshot else InteractionMediaChunks())
+                occupied=sum(getattr(item.get(name),"size",0)
+                             for item in pending_native_interactions.values()
+                             for name in ("media_chunks","snapshot_chunks"))
+                chunks.add(message[field],24*1024*1024-occupied)
             except ValueError:
-                future.set_result({"ok":False,"error":"invalid-interaction-media-chunk"})
+                future.set_result({"ok":False,"error":"invalid-interaction-transfer-chunk"})
+            return
+        snapshot=message.get("snapshot")
+        if "snapshot_chunk_count" in message:
+            try:
+                if "snapshot" in message:
+                    raise ValueError("mixed snapshot transport")
+                snapshot=pending["snapshot_chunks"].finish(message["snapshot_chunk_count"])
+            except (ValueError,KeyError,TypeError):
+                future.set_result({"ok":False,"error":"incomplete-interaction-snapshot-transfer"})
+                return
+        elif len(json.dumps(snapshot,ensure_ascii=False).encode("utf-8"))>768*1024:
+            future.set_result({"ok":False,"error":"inline-interaction-snapshot-too-large"})
             return
         media=message.get("media",[])
         if "media_chunk_count" in message:
@@ -325,7 +346,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
                 "revision": message.get("revision"),
                 "error": str(message.get("error") or "")[:120],
                 "recapture_status": message.get("recapture_status"),
-                "snapshot": message.get("snapshot"),
+                "snapshot": snapshot,
                 "media": media,
             })
 
@@ -613,7 +634,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
                 try:
                     raw = acknowledgement.get("snapshot")
                     media = acknowledgement.get("media",[])
-                    if (len(json.dumps(raw,ensure_ascii=False).encode("utf-8"))>768*1024
+                    if (len(json.dumps(raw,ensure_ascii=False).encode("utf-8"))>6*1024*1024
                             or len(json.dumps(media,ensure_ascii=False).encode("utf-8"))>MAX_INTERACTION_MEDIA_JSON):
                         raise ValueError("interaction snapshot is too large")
                     updated = validate_native_snapshot(raw)

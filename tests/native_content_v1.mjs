@@ -1371,8 +1371,6 @@ assert.equal(reply.snapshot.root.children[0].children[1].text,"After action");
 const duplicate=await new Promise(resolve=>recaptureListener(envelope,{},resolve));
 assert.equal(duplicate.duplicate,true);
 assert.equal(duplicate.snapshot.revision,2);
-// A change made on the original Worker page, without a client action,
-// is recovered by a read-only control refresh and must not click again.
 dynamicCheckbox.checked=false;
 dynamicText.nodeValue="Worker changed";
 const controlRefresh={...envelope,revision:2,interaction_id:"native_refresh",
@@ -1445,6 +1443,13 @@ assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
   tainted=false;blank=true;
   canvasApi.snapshot(activeCanvas);
   assert.equal(activeCanvas.nativeCanvasOmitted,1);
+  blank=false;
+  pngFrame=png;
+  originalCanvas.width=4096;
+  originalCanvas.height=2048;
+  const hd=canvasApi.snapshot({...activeCanvas,requestId:"req_canvas_hd_123456",nativeRevision:0,nativeSentRevision:0});
+  assert.equal(hd.root.children[0].children[0].width,2048);
+  assert.equal(hd.root.children[0].children[0].height,1024);
 }
 
 // Duplicate ACK cache includes canvas snapshot bytes, not only image originals.

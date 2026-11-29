@@ -1,0 +1,7 @@
+FROM python:3.12-slim
+RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-liberation \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir playwright==1.51.0
+COPY session.py /opt/dot/session.py
+USER 65532:65532
+ENTRYPOINT ["python3","-I","-B","/opt/dot/session.py"]

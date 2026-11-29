@@ -373,6 +373,82 @@ def test_web_chat_reconcile_preserves_live_native_article_focus() -> None:
             browser.close()
 
 
+def test_web_chat_native_reply_has_no_outer_scroll_frame_and_cards_reflow() -> None:
+    """Fixed Worker dimensions must not create nested reply scrollbars or overlap cards."""
+    root = Path(__file__).resolve().parents[1]
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True, args=["--no-sandbox"])
+        try:
+            page = browser.new_page(viewport={"width": 390, "height": 600})
+            page.set_content("""<html data-theme="light"><body>
+              <main class="main-panel" style="height:100%"><div class="chat-screen"><div class="messages">
+                <article class="message assistant"><div class="message-content">
+                  <div class="message-body" id="reply"></div>
+                </div></article>
+                <article class="message user"><div class="message-content">
+                  <div class="message-body" id="next">Next message</div>
+                </div></article>
+              </div></div></main></body></html>""")
+            page.add_style_tag(path=str(root / "app" / "chat_client_v1.css"))
+            page.add_script_tag(path=str(root / "app" / "chat_native_renderer_v1.js"))
+            assert page.evaluate("""() => window.Chat2APINativeRendererV1.renderNativeSnapshot(
+              document.querySelector('#reply'), {
+                version:1,revision:1,finality:'verified-final',assets:[],files:[],
+                root:{tag:'div',style:{display:'flex',flexDirection:'row',width:'1558px',
+                  height:'40px',maxHeight:'60px',padding:'80px',borderStyle:'solid',
+                  borderWidth:'2px',borderRadius:'12px'},children:[
+                  {tag:'p',text:'Before calendar'},
+                  {tag:'div',style:{display:'grid',width:'768px',height:'180px',
+                    gridTemplateColumns:'384px 384px',gap:'12px',borderStyle:'solid',
+                    borderWidth:'1px',borderRadius:'12px',padding:'16px'},children:[
+                    {tag:'div',style:{width:'384px',height:'24px'},children:[
+                      {tag:'p',text:'Calendar details '.repeat(40)},
+                      {tag:'p',text:'First cell end'}]},
+                    {tag:'div',style:{width:'384px',height:'24px'},children:[
+                      {tag:'p',text:'More calendar details '.repeat(25)},
+                      {tag:'p',text:'Second cell end'}]}
+                  ]},
+                  {tag:'p',text:'After calendar'},
+                  {tag:'pre',children:[{tag:'code',text:'const longLine = "'+'x'.repeat(200)+'";'}]}
+                ]}
+              })""")
+            for width in (390, 768, 1280):
+                page.set_viewport_size({"width": width, "height": 600})
+                for theme in ("light", "dark"):
+                    page.evaluate("(theme) => document.documentElement.dataset.theme = theme", theme)
+                    result = page.evaluate("""() => {
+                      const root=document.querySelector('.native-rich-root');
+                      const envelope=root.firstElementChild;
+                      const card=envelope.children[1];
+                      const after=envelope.children[2];
+                      const code=envelope.children[3];
+                      const next=document.querySelector('#next');
+                      const rect=el=>el.getBoundingClientRect();
+                      return {
+                        outerOverflow:[getComputedStyle(root).overflowX,getComputedStyle(root).overflowY],
+                        envelopeBorder:getComputedStyle(envelope).borderTopWidth,
+                        cardBorder:getComputedStyle(card).borderTopWidth,
+                        fits:root.scrollWidth<=root.clientWidth+1,
+                        cardFits:rect(card).right<=rect(root).right+1,
+                        cellsFit:[...card.children].every(el=>rect(el).right<=rect(card).right+1),
+                        belowCard:rect(after).top>=rect(card).bottom-1,
+                        belowReply:rect(next).top>=rect(root).bottom-1,
+                        codeScroll:code.scrollWidth>code.clientWidth,
+                        codeOverflow:getComputedStyle(code).overflowX,
+                        chatScroll:document.querySelector('.chat-screen').scrollHeight>
+                          document.querySelector('.chat-screen').clientHeight,
+                      };
+                    }""")
+                    assert result["outerOverflow"] == ["visible", "visible"]
+                    assert result["envelopeBorder"] == "0px"
+                    assert result["cardBorder"] == "1px"
+                    assert result["fits"] and result["cardFits"] and result["cellsFit"], result
+                    assert result["belowCard"] and result["belowReply"], result
+                    assert result["codeScroll"] and result["codeOverflow"] == "auto"
+                    assert result["chatScroll"], result
+        finally:
+            browser.close()
+
 def test_static_native_history_defers_offscreen_layout_without_losing_content() -> None:
     root=Path(__file__).resolve().parents[1]
     with sync_playwright() as playwright:
@@ -399,7 +475,8 @@ def test_static_native_history_defers_offscreen_layout_without_losing_content() 
             last=page.locator("#reply-49")
             last.scroll_into_view_if_needed()
             assert last.is_visible()
-            assert "Native reply 49" in last.inner_text()
+            assert last.evaluate("el=>el.textContent").startswith("Native reply 49")
+            assert last.evaluate("el=>el.getBoundingClientRect().height")>0
             assert page.locator("#reply-0").text_content().startswith("Native reply 0")
         finally:
             browser.close()

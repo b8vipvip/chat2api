@@ -53,6 +53,9 @@
       if (task.stop_requested && task.status === "running") card.append(node("p", "已请求停止，等待 Worker 终态"));
       if (task.status === "scheduled" || task.status === "paused") card.append(node("p", "计划执行：" + new Date(task.run_at * 1000).toLocaleString()));
       if (task.request_id) card.append(node("p", "请求：" + task.request_id));
+      if (task.has_frame) {
+        const frame = document.createElement("img"); frame.src = base + "/tasks/" + task.id + "/frame?v=" + encodeURIComponent(task.updated); frame.alt = "最近浏览器画面"; frame.width = 400; frame.loading = "lazy"; card.append(frame);
+      }
       if (task.result) card.append(node("pre", task.result));
       if (task.error) card.append(node("p", task.error));
       const path = base + "/tasks/" + task.id;

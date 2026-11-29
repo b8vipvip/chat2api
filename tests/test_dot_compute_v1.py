@@ -84,3 +84,43 @@ def test_compute_client_unix_protocol(tmp_path, monkeypatch):
             reply = await execute_compute({"user_id":"a"},"code","run_python",{"code":"print(2+2)"})
             assert json.loads(reply.body)["data"][0]["output"] == "4"
     asyncio.run(scenario())
+
+
+def test_interactive_owner_scope_and_missing_session(monkeypatch):
+    monkeypatch.setenv("DOT_BROWSER_SESSION_ENABLED","1")
+    monkeypatch.setattr(runner,"SESSIONS",{})
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    with pytest.raises(runner.Rejected):
+        runner.session_command("a"*64,"b"*36,"click",{"x":1,"y":2})
+    runner.SESSIONS["a"*64]={"task":"c"*36}
+    with pytest.raises(runner.Rejected,match="another browser"):
+        runner.session_command("a"*64,"b"*36,"observe",{})
+    with pytest.raises(runner.Rejected):
+        runner.session_command("z"*64,"b"*36,"observe",{})
+
+
+def test_interactive_tool_allowlist():
+    task={"provider":"browser_session","steps":"[]","goal":"inspect","instructions":""}
+    assert parse_plan('{"action":"tool","name":"browser_session.click","arguments":{"x":4,"y":5}}',task)["name"]=="browser_session.click"
+    with pytest.raises(ValueError):
+        parse_plan('{"action":"tool","name":"code.run_python","arguments":{"code":"print(1)"}}',task)
+
+
+def test_socket_disconnect_signals_cancel():
+    left,right = runner.socket.socketpair()
+    try:
+        runner.check_client(left)
+        right.close()
+        with pytest.raises(runner.Cancelled):
+            runner.check_client(left)
+    finally:
+        left.close()
+
+
+def test_interactive_capacity_fails_before_fetch(monkeypatch):
+    monkeypatch.setenv("DOT_BROWSER_SESSION_ENABLED","1")
+    monkeypatch.setattr(runner,"SESSIONS",{"b"*64:{"task":"b"*36},"c"*64:{"task":"c"*36}})
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    monkeypatch.setattr(runner,"bounded_fetch",lambda *args:pytest.fail("fetch before admission"))
+    with pytest.raises(runner.Rejected,match="capacity"):
+        runner.session_command("a"*64,"d"*36,"navigate",{"url":"https://example.com"})

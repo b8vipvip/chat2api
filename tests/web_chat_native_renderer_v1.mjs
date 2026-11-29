@@ -499,7 +499,7 @@ assert.equal(findTag(wideHost,"table").style.borderWidth,undefined);
 assert.equal(findTag(wideHost,"td").style.height,undefined);
 assert.equal(findTag(wideHost,"tr").style.borderStyle,undefined);
 assert.equal(findTag(wideHost,"tbody").childNodes.length,8);
-assert.equal(wideRoot.childNodes[3].style.gridTemplateColumns,"120px 120px");
+assert.equal(wideRoot.childNodes[3].style.gridTemplateColumns,"minmax(0,120fr) minmax(0,120fr)");
 assert.equal(wideRoot.childNodes[3].style.width,"240px");
 assert.match(wideHost.childNodes[0].textContent,/终态快照已校验/);
 assert.doesNotMatch(wideHost.childNodes[0].textContent,/视觉.*已验证/);
@@ -587,3 +587,40 @@ assert.equal(savedProgress.length,0);
 player.currentTime=15;
 player.events.seeked();
 assert.deepEqual(savedProgress,[["abcdef",15000]]);
+
+/* A captured reply wrapper must not be a fixed-sized card or scroll box.
+   Inner structured cards retain their borders and responsive columns. */
+const flowHost=new FakeElement("div");
+const flowSnapshot={version:1,revision:16,finality:"verified-final",assets:[],files:[],root:{
+  tag:"div",style:{display:"flex",flexDirection:"row",width:"1400px",height:"60px",maxHeight:"80px",padding:"100px",borderStyle:"solid",borderWidth:"2px",borderRadius:"12px"},children:[
+    {tag:"p",text:"Before"},
+    {tag:"div",style:{display:"grid",width:"768px",height:"120px",minHeight:"120px",gridTemplateColumns:"384px 384px",borderStyle:"solid",borderWidth:"1px",borderRadius:"12px",padding:"16px"},children:[
+      {tag:"div",style:{height:"30px",width:"384px"},children:[{tag:"p",text:"Long first cell"}]},
+      {tag:"div",style:{height:"30px",width:"384px"},children:[{tag:"p",text:"Long second cell"}]},
+    ]},
+    {tag:"p",text:"After"},
+  ],
+}};
+assert(renderer.renderNativeSnapshot(flowHost,flowSnapshot));
+const flowRoot=flowHost.childNodes[1].childNodes[0];
+assert.equal(flowRoot.className,"native-reply-flow");
+assert.deepEqual(Object.keys(flowRoot.style),[]);
+const innerCard=flowRoot.childNodes[1];
+assert.equal(innerCard.style.borderStyle,"solid");
+assert.equal(innerCard.style.borderWidth,"1px");
+assert.equal(innerCard.style.height,undefined);
+assert.equal(innerCard.style.minHeight,undefined);
+assert.equal(innerCard.style.gridTemplateColumns,"minmax(0,384fr) minmax(0,384fr)");
+assert.equal(innerCard.childNodes[0].style.height,undefined);
+assert.equal(innerCard.childNodes[1].style.height,undefined);
+
+const shortFlowHost=new FakeElement("div");
+const shortFlowSnapshot={version:1,revision:17,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:[{tag:"p",style:{whiteSpace:"nowrap"},children:[
+    {tag:"span",style:{display:"inline-block",width:"1558px",minWidth:"1558px",height:"24px",whiteSpace:"nowrap"},text:"Short reply"}
+  ]}]}};
+assert(renderer.renderNativeSnapshot(shortFlowHost,shortFlowSnapshot));
+assert.equal(findTag(shortFlowHost,"p").style.whiteSpace,undefined);
+assert.equal(findTag(shortFlowHost,"span").style.width,undefined);
+assert.equal(findTag(shortFlowHost,"span").style.minWidth,undefined);
+assert.equal(findTag(shortFlowHost,"span").style.whiteSpace,undefined);
