@@ -194,6 +194,8 @@ def _safe_math_attribute(tag: str, key: str, value: object) -> bool:
         return False
     if key in MATH_BOOLEAN_ATTRS:
         return value in {"true", "false"}
+    if key == "mathsize":
+        return value in MATH_ENUMS["mathsize"] or bool(MATH_LENGTH.fullmatch(value))
     if key in MATH_ENUMS:
         return value in MATH_ENUMS[key]
     if key == "scriptlevel":

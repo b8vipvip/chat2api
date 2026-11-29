@@ -389,7 +389,7 @@ const attributedMath=mathEl("math",[
     {open:"(",close:")",separators:",;"}),
   mathEl("annotation",[{nodeType:3,nodeValue:"\\frac{x}{y}"}],"\\frac{x}{y}",
     {encoding:"application/x-tex"}),
-],null,{display:"block",displaystyle:"true",scriptlevel:"0",mathvariant:"normal",onclick:"alert(1)"});
+],null,{display:"block",displaystyle:"true",scriptlevel:"0",mathvariant:"normal",mathsize:"1.25em",onclick:"alert(1)"});
 const attributedReply=capture.snapshot({
   requestId:"req_mathattrs_native001",submitStartedAt:Date.now(),
   lastCandidateNode:new Element("DIV",[attributedMath])
@@ -399,6 +399,7 @@ assert.equal(capturedMath.math_attrs.display,"block");
 assert.equal(capturedMath.math_attrs.displaystyle,"true");
 assert.equal(capturedMath.math_attrs.scriptlevel,"0");
 assert.equal(capturedMath.math_attrs.mathvariant,"normal");
+assert.equal(capturedMath.math_attrs.mathsize,"1.25em");
 assert.equal(capturedMath.math_attrs.onclick,undefined);
 const capturedFraction=capturedMath.children[0];
 assert.equal(capturedFraction.math_attrs.linethickness,"0.08em");

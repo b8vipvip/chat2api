@@ -38,7 +38,7 @@ const good = {
     {tag:"svg",attrs:{viewBox:"0 0 10 10"},children:[
       {tag:"path",attrs:{d:"M0 0 L10 10",stroke:"#123456"}}
     ]},
-    {tag:"math",math_attrs:{display:"block",displaystyle:"true",scriptlevel:"0",mathvariant:"normal"},children:[
+    {tag:"math",math_attrs:{display:"block",displaystyle:"true",scriptlevel:"0",mathvariant:"normal",mathsize:"1.25em"},children:[
       {tag:"mrow",children:[
         {tag:"mfrac",math_attrs:{linethickness:"0.08em",bevelled:"false"},
           children:[{tag:"mi",text:"x"},{tag:"mi",text:"y"}]},
@@ -85,6 +85,11 @@ assert.equal(renderer.validateSnapshot(unsafeHrefOnDiv),false);
 const unsafeMathAttribute = structuredClone(good);
 unsafeMathAttribute.root.children[1].math_attrs = {onclick:"alert(1)"};
 assert.equal(renderer.validateSnapshot(unsafeMathAttribute),false);
+const unsafeMathSize = structuredClone(good);
+unsafeMathSize.root.children[1].math_attrs = {mathsize:"1.25em;position:fixed"};
+assert.equal(renderer.validateSnapshot(unsafeMathSize),false);
+unsafeMathSize.root.children[1].math_attrs = {mathsize:"thinmathspace"};
+assert.equal(renderer.validateSnapshot(unsafeMathSize),false);
 const unsafeMathValue = structuredClone(good);
 unsafeMathValue.root.children[1].children[0].children[0].math_attrs = {
   linethickness:"0.08em;position:fixed"
@@ -551,7 +556,7 @@ assert.equal(exactText(languageCodes[2]),'{"count":42,"ok":true}');
 let mathCalls=[];
 window.katex={render(tex,node,options){mathCalls.push({tex,options});node.textContent="rendered";}};
 const annotated={version:1,revision:14,finality:"verified-final",assets:[],files:[],root:{tag:"div",children:[
-  {tag:"math",math_attrs:{display:"block"},children:[{tag:"semantics",children:[
+  {tag:"math",math_attrs:{display:"block",displaystyle:"true",scriptlevel:"0",mathvariant:"normal"},children:[{tag:"semantics",children:[
     {tag:"mi",text:"x"},{tag:"annotation",math_attrs:{encoding:"application/x-tex"},text:"x"}
   ]}]}
 ]}};
@@ -561,6 +566,40 @@ assert.equal(mathCalls.length,1);
 assert.equal(mathCalls[0].tex,"x");
 assert.equal(mathCalls[0].options.trust,false);
 assert.equal(mathCalls[0].options.throwOnError,true);
+const callsBeforeStyledMath=mathCalls.length;
+const styledMath={version:1,revision:16,finality:"verified-final",assets:[],files:[],root:{
+  tag:"div",children:[{tag:"math",math_attrs:{display:"block",displaystyle:"true",scriptlevel:"0",mathvariant:"normal"},
+    children:[{tag:"mfrac",math_attrs:{linethickness:"0.08em",bevelled:"false"},
+      children:[{tag:"mi",text:"x"},{tag:"mi",text:"y"}]},
+      {tag:"annotation",math_attrs:{encoding:"application/x-tex"},text:"\\frac{x}{y}"}]}]
+}};
+const styledMathHost=new FakeElement("div");
+assert(renderer.renderNativeSnapshot(styledMathHost,styledMath));
+assert.equal(mathCalls.length,callsBeforeStyledMath,
+  "KaTeX must not discard non-default fraction presentation attributes");
+assert.equal(findTag(styledMathHost,"mfrac").attributes.linethickness,"0.08em");
+assert.equal(findTag(styledMathHost,"math").attributes.class,"native-mathml");
+const sizedMath={version:1,revision:17,finality:"verified-final",assets:[],files:[],root:{
+  tag:"math",math_attrs:{display:"block",mathsize:"1.25em"},
+  children:[{tag:"semantics",children:[{tag:"mi",text:"x"},
+    {tag:"annotation",math_attrs:{encoding:"application/x-tex"},text:"x"}]}]
+}};
+const sizedMathHost=new FakeElement("div");
+assert(renderer.renderNativeSnapshot(sizedMathHost,sizedMath));
+assert.equal(mathCalls.length,callsBeforeStyledMath,
+  "explicit MathML mathsize must not be discarded by KaTeX");
+assert.equal(findTag(sizedMathHost,"math").attributes.mathsize,"1.25em");
+const boldMath={version:1,revision:17,finality:"verified-final",assets:[],files:[],root:{
+  tag:"math",math_attrs:{display:"block",mathvariant:"bold"},
+  children:[{tag:"semantics",children:[{tag:"mi",text:"x"},
+    {tag:"annotation",math_attrs:{encoding:"application/x-tex"},text:"x"}]}]
+}};
+const boldMathHost=new FakeElement("div");
+assert(renderer.renderNativeSnapshot(boldMathHost,boldMath));
+assert.equal(mathCalls.length,callsBeforeStyledMath,
+  "non-default root MathML typography must remain native");
+assert.equal(findTag(boldMathHost,"math").attributes.mathvariant,"bold");
+assert.equal(findTag(boldMathHost,"math").attributes.class,"native-mathml");
 window.katex={render(){throw Error("invalid TeX");}};
 assert(renderer.renderNativeSnapshot(mathHost,annotated));
 assert.equal(findTag(mathHost,"math").attributes.display,"block");
