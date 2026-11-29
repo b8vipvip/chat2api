@@ -916,7 +916,10 @@
       element.disabled=value.control.disabled;
       element.selected=value.control.selected;
     }
-    else if (MATH_TAGS.has(tag)) element = document.createElementNS(MATH_NS,tag);
+    else if (MATH_TAGS.has(tag)) {
+      element = document.createElementNS(MATH_NS,tag);
+      if(tag==="math") element.setAttribute("class","native-mathml");
+    }
     else if (tag === "a") {
       const href = safeExternalLinkUrl(value.href);
       element = document.createElement(href ? "a" : "span");
