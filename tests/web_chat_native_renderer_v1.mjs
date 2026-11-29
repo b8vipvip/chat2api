@@ -621,6 +621,20 @@ assert.equal(findTag(mathHost,"math").attributes.display,"block");
 delete window.katex;
 
 
+const stressParagraphs=Array.from({length:5000},(_,index)=>({
+  tag:"p",text:("native-block-"+String(index).padStart(4,"0")+" ").padEnd(50,"x")
+}));
+const stressExpected=stressParagraphs.map(node=>node.text).join("");
+const stressSnapshot={version:1,revision:17,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:stressParagraphs}};
+const stressHost=new FakeElement("div");
+assert(renderer.renderNativeSnapshot(stressHost,stressSnapshot));
+assert.equal(findAll(stressHost,node=>node.tagName==="p").length,5000);
+assert.equal(exactText(stressHost),stressExpected);
+const tooManySiblings={version:1,revision:18,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:Array.from({length:8193},()=>({tag:"p",text:"x"}))}};
+assert.equal(renderer.validateSnapshot(tooManySiblings),false);
+
 const playbackHost=new FakeElement("div");
 const playbackSnapshot={version:1,revision:15,finality:"verified-final",assets:[],root:{tag:"p",text:"video"},
   files:[{status:"ready",filename:"sample.mp4",mime_type:"video/mp4",url:"https://chat.example/api/generated-files/abcdef/token_12345678"}]};
