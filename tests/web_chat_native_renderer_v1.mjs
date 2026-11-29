@@ -556,6 +556,49 @@ assert.deepEqual(languageCodes.map(n=>n.attributes["data-code-language"]),["pyth
 assert.equal(exactText(languageCodes[0]),"def ratio(a, b):\n    return a // b # floor");
 assert.equal(findAll(languageCodes[0],n=>n.className==="native-code-comment").map(exactText).join(""),"# floor");
 assert.equal(exactText(languageCodes[2]),'{"count":42,"ok":true}');
+
+const extendedLanguageHost=new FakeElement("div");
+const extendedLanguageSnapshot={version:1,revision:20,finality:"verified-final",assets:[],files:[],root:{tag:"div",children:[
+  {tag:"pre",children:[{tag:"code",text:"interface User { id: number }\nconst user: User = { id: 1 };"}]},
+  {tag:"pre",children:[{tag:"code",text:"package main\nfunc main() { fmt.Println(\"hello\") }"}]},
+  {tag:"pre",children:[{tag:"code",text:"fn main() {\n let mut value = 1;\n}"}]},
+  {tag:"pre",children:[{tag:"code",text:"<main class=\"app\">hello</main>"}]},
+  {tag:"pre",children:[{tag:"code",text:"body { color: red; margin: 0; }"}]},
+  {tag:"pre",children:[{tag:"code",text:"services:\n  web:\n    image: nginx\n    enabled: true"}]},
+  {tag:"pre",children:[{tag:"code",text:"@@ -1,2 +1,2 @@\n-old\n+new"}]}
+]}};
+assert(renderer.renderNativeSnapshot(extendedLanguageHost,extendedLanguageSnapshot));
+const extendedCodes=findAll(extendedLanguageHost,node=>node.tagName==="code");
+assert.deepEqual(extendedCodes.map(node=>node.attributes["data-code-language"]),
+  ["typescript","go","rust","html","css","yaml","diff"]);
+assert.deepEqual(extendedCodes.map(exactText),[
+  "interface User { id: number }\nconst user: User = { id: 1 };",
+  "package main\nfunc main() { fmt.Println(\"hello\") }",
+  "fn main() {\n let mut value = 1;\n}",
+  "<main class=\"app\">hello</main>",
+  "body { color: red; margin: 0; }",
+  "services:\n  web:\n    image: nginx\n    enabled: true",
+  "@@ -1,2 +1,2 @@\n-old\n+new"
+]);
+assert(findAll(extendedCodes[0],node=>node.className==="native-code-keyword").length>=1);
+assert(findAll(extendedCodes[3],node=>node.className==="native-code-tag").length>=1);
+assert(findAll(extendedCodes[5],node=>node.className==="native-code-key").length>=1);
+assert(findAll(extendedCodes[6],node=>node.className==="native-code-added").length>=1);
+assert(findAll(extendedCodes[6],node=>node.className==="native-code-removed").length>=1);
+
+const explicitlyTypedCode=new FakeElement("code");
+const explicitlyTypedSource="const answer: number = 42;";
+assert.equal(renderer.highlightCodeElement(explicitlyTypedCode,explicitlyTypedSource,"ts"),true);
+assert.equal(explicitlyTypedCode.attributes["data-code-language"],"typescript");
+assert.equal(exactText(explicitlyTypedCode),explicitlyTypedSource);
+const forcedPlainCode=new FakeElement("code");
+assert.equal(renderer.highlightCodeElement(forcedPlainCode,"const answer = 42;","text"),false);
+assert.equal(forcedPlainCode.attributes["data-code-language"],"plain");
+assert.equal(forcedPlainCode.childNodes.length,0);
+const oversizedCode=new FakeElement("code");
+assert.equal(renderer.highlightCodeElement(oversizedCode,"x".repeat(30001),"typescript"),false);
+assert.equal(oversizedCode.childNodes.length,0);
+
 let mathCalls=[];
 window.katex={render(tex,node,options){mathCalls.push({tex,options});node.textContent="rendered";}};
 const annotated={version:1,revision:14,finality:"verified-final",assets:[],files:[],root:{tag:"div",children:[
