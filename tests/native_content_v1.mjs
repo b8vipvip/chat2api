@@ -1445,8 +1445,15 @@ assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
   canvasApi.snapshot(activeCanvas);
   assert.equal(activeCanvas.nativeCanvasOmitted,1);
   tainted=false;blank=true;
-  canvasApi.snapshot(activeCanvas);
-  assert.equal(activeCanvas.nativeCanvasOmitted,1);
+  const blankActive={...activeCanvas,requestId:"req_canvas_live_123456",nativeRevision:0,nativeSentRevision:0};
+  const liveOnly=canvasApi.snapshot(blankActive);
+  const liveOnlyNode=liveOnly.root.children[0].children[0];
+  assert.equal(liveOnlyNode.tag,"canvas_surface");
+  assert.equal(liveOnlyNode.surface_id,0);
+  assert.equal(liveOnlyNode.width,2);
+  assert.equal(liveOnlyNode.height,2);
+  assert.equal(blankActive.nativeCanvasOmitted,0);
+  assert.equal(blankActive.nativeGraphicsUnsupported,0);
   blank=false;
   pngFrame=png;
   originalCanvas.width=4096;
@@ -1509,3 +1516,161 @@ assert.equal(dispatchNativeAction("activate",customActionNode.interaction_id,nul
 assert.equal(customActionElement.dispatchedEvents.length,customClickCount,
   "late form association must prevent a captured custom action");
 console.log("native-custom-aria-actions-and-switches-passed");
+
+
+// Video source deduplication must preserve valid flat/solid-colour frames.
+{
+  const start=code.indexOf("  function nativeVideoFrameSampleHash(");
+  const end=code.indexOf("  function nativeVideoBase64(",start);
+  assert.ok(start>=0 && end>start);
+  const sample=runInNewContext(code.slice(start,end)+"\nnativeVideoFrameSampleHash",{Math});
+  const pixels=new Uint8ClampedArray(96*54*4);
+  pixels.fill(255);
+  const state={output:{},probeContext:{
+    drawImage(){},
+    getImageData(){return {data:pixels};},
+  }};
+  const solid=sample(state);
+  assert.equal(typeof solid,"number");
+  assert.equal(sample(state),solid,"unchanged solid frames are deduplicated");
+  pixels[0]=0;
+  assert.notEqual(sample(state),solid,"changed solid frames are retained");
+  const unreadable={output:{},probeContext:{drawImage(){},getImageData(){throw new Error("tainted");}}};
+  assert.equal(sample(unreadable),null,"unreadable source falls back to encoding instead of dropping frames");
+}
+
+
+// A delayed close from a replaced Worker socket only stops streams created
+// before the replacement socket existed; newer streams remain active.
+{
+  const start=code.indexOf("  async function stopNativeVideoStreamsBefore(");
+  const end=code.indexOf("  if(typeof window!==",start);
+  assert.ok(start>=0 && end>start);
+  const streams=new Map([
+    ["old",{streamId:"old",workerReceivedAtMs:100}],
+    ["new",{streamId:"new",workerReceivedAtMs:200}],
+  ]);
+  const starting=new Map([
+    ["pending-old",{workerReceivedAtMs:120,channelCount:1}],
+    ["pending-new",{workerReceivedAtMs:210,channelCount:1}],
+  ]);
+  const cancelled=new Set(),stopped=[];
+  const stop=runInNewContext(code.slice(start,end)+"\nstopNativeVideoStreamsBefore",{
+    nativeVideoStreams:streams,nativeVideoStartingStreams:starting,
+    nativeVideoCancelledStarts:cancelled,
+    stopNativeVideoStream:async id=>{
+      stopped.push(id);
+      if(streams.has(id))streams.delete(id);
+      else if(starting.has(id))cancelled.add(id);
+    },
+    Number,Promise,Set,
+  });
+  const stoppedResult=await stop(150);
+  assert.equal(stoppedResult.ok,true);
+  assert.equal(stoppedResult.stopped,2);
+  assert.deepEqual(stopped,["old","pending-old"]);
+  assert.ok(streams.has("new"));
+  assert.ok(starting.has("pending-new"));
+  assert.ok(cancelled.has("pending-old"));
+  const invalidResult=await stop(Number.NaN);
+  assert.equal(invalidResult.ok,false);
+  assert.equal(invalidResult.stopped,0);
+}
+
+
+// Per-tab encoder resources are capped and in-flight starts are cancellable.
+{
+  assert.match(code,/MAX_NATIVE_VIDEO_STREAMS\s*=\s*2/);
+  assert.match(code,/MAX_NATIVE_VIDEO_CHANNELS\s*=\s*4/);
+  assert.match(code,/nativeVideoStartingStreams\.set\(streamId/);
+  assert.match(code,/nativeVideoCancelledStarts\.delete\(streamId\)/);
+  assert.match(code,/native-video-start-cancelled/);
+}
+
+// Video transport batches are capped by encoded byte count, not only frame count;
+// oversized individual chunks trigger keyframe recovery rather than a terminal stream error.
+{
+  const start=code.indexOf("  function takeNativeVideoBatch(");
+  const end=code.indexOf("  async function flushNativeVideoBatch(",start);
+  assert.ok(start>=0 && end>start);
+  const take=runInNewContext(code.slice(start,end)+"\ntakeNativeVideoBatch",{});
+  const state={pending:[
+    {sequence:0,data:"a".repeat(699052)},
+    {sequence:1,data:"b".repeat(699052)},
+    {sequence:2,data:"c".repeat(50000)},
+  ],waitingKeyframe:false,forceKeyframe:false};
+  const first=take(state);
+  assert.equal(first.length,2);
+  assert.ok(first.reduce((n,x)=>n+x.data.length,0)<=1400*1024);
+  assert.equal(state.pending.length,1);
+  assert.equal(take(state).length,1);
+  const oversized={pending:[{sequence:3,data:"x".repeat(699053)}],
+    waitingKeyframe:false,forceKeyframe:false};
+  assert.equal(take(oversized).length,0);
+  assert.equal(oversized.pending.length,0);
+  assert.equal(oversized.waitingKeyframe,true);
+  assert.equal(oversized.forceKeyframe,true);
+}
+
+
+// The video encoder accepts a bounded 10–30 FPS target and the Worker receives
+// the server-selected pixel-budget rate instead of silently forcing 30 FPS.
+{
+  assert.match(code,/fps<10\s*\|\|\s*fps>30/);
+}
+
+
+// WebGL-safe live capture consumes compositor frames from CanvasCaptureMediaStreamTrack.
+// It must not require readPixels or request a context from the source canvas.
+assert.match(code,/source\.captureStream\(fps\)/);
+assert.match(code,/new MediaStreamTrackProcessor\(\{track\}\)/);
+{
+  const start=code.indexOf("  function encodeNativeVideoSourceFrame(");
+  const end=code.indexOf("  async function startNativeVideoStream(",start);
+  assert.ok(start>=0 && end>start,"live track encoder helpers must exist");
+  let reads=0,closed=0,drawn=0;
+  const encoded=[],sourceFrames=[
+    {timestamp:1000,close(){closed++;}},
+    {timestamp:34333,close(){closed++;}},
+  ];
+  class FakeVideoFrame{
+    constructor(source,options){this.source=source;this.options=options;}
+    close(){}
+  }
+  const perfTimes=[1033,1069];
+  const helpers=runInNewContext(code.slice(start,end)+
+    "\n({consumeNativeVideoTrack})",{
+      VideoFrame:FakeVideoFrame,
+      nativeVideoFrameSampleHash:()=>null,
+      nativeVideoRootsValid:()=>true,
+      stopNativeVideoStream:()=>Promise.resolve(),
+      document:{visibilityState:"visible"},
+      performance:{now:()=>perfTimes.shift()??1069},
+      Math,Promise,
+    });
+  const state={
+    streamId:"a".repeat(32),requestId:"req_native_video_12345",revision:1,
+    stopped:false,failed:false,context:{},source:{},frameReader:{read:async()=>{
+      reads++;
+      return reads<=sourceFrames.length?{done:false,value:sourceFrames[reads-1]}:{done:true};
+    }},
+    output:{},outputContext:{
+      clearRect(){},
+      drawImage(source){assert.ok(sourceFrames.includes(source));drawn++;},
+    },
+    width:640,height:360,currentFps:30,lastCapture:0,startedAt:1000,lastTimestamp:-1,
+    lastSampleHash:null,sequence:0,lastKeyframeAt:-Infinity,forceKeyframe:true,
+    waitingKeyframe:true,pendingBitrate:0,encoderConfig:{},bitrate:300000,
+    captureTimestampOrigin:null,captureMonotonicOrigin:null,
+    encoder:{encodeQueueSize:0,encode(frame,options){encoded.push({frame,options});}},
+  };
+  const stream={streamId:state.streamId,stopped:false};
+  await helpers.consumeNativeVideoTrack(state,stream);
+  assert.equal(drawn,2);
+  assert.equal(closed,2,"captured VideoFrames must always be released");
+  assert.equal(encoded.length,2);
+  assert.equal(encoded[0].options.keyFrame,true);
+  assert.equal(encoded[0].frame.options.timestamp,33000);
+  assert.equal(encoded[1].frame.options.timestamp,66333,
+    "capture PTS spacing must survive Worker delivery jitter");
+}
