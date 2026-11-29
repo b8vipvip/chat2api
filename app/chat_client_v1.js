@@ -258,6 +258,7 @@
     }
     updateVoiceControls();
     resizeComposer();
+    if(status==="closed")window.setTimeout(()=>resumeVisibleNativeVideo(),0);
   }
 
   function appendVoiceTranscript(role, value) {
