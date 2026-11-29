@@ -418,12 +418,22 @@ def _validate_native_control(tag: str, control: object) -> dict:
                     or not re.fullmatch(r"tg_[1-9][0-9]{0,3}", control["group"])):
                 raise ValueError("Invalid native tab control")
         elif kind == "toggle":
-            if set(control) != {"kind", "label", "disabled", "pressed"}:
+            allowed = {"kind", "label", "disabled", "pressed"}
+            if "role" in control:
+                allowed.add("role")
+            if set(control) != allowed:
                 raise ValueError("Unsupported toggle action")
             if (not _control_text(control.get("label"), 160) or not control["label"].strip()
                     or type(control.get("disabled")) is not bool
-                    or type(control.get("pressed")) is not bool):
+                    or type(control.get("pressed")) is not bool
+                    or ("role" in control and control["role"] not in {"checkbox", "switch"})):
                 raise ValueError("Invalid native toggle control")
+        elif kind == "action":
+            if set(control) != {"kind", "label", "disabled"}:
+                raise ValueError("Unsupported button action")
+            if (not _control_text(control.get("label"), 160) or not control["label"].strip()
+                    or type(control.get("disabled")) is not bool):
+                raise ValueError("Invalid native action button")
         else:
             raise ValueError("Unsupported button action")
     else:

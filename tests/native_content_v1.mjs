@@ -13,6 +13,7 @@ class Element {
   }
   getAttribute(name){return Object.prototype.hasOwnProperty.call(this.attributes,name)?this.attributes[name]:null;}
   dispatchEvent(event){(this.dispatchedEvents??=[]).push(event.type);return true;}
+  setAttribute(name,value){this.attributes[name]=String(value);}
   click(){
     if(this.type==="checkbox")this.checked=!this.checked;
     else if(this.type==="radio")this.checked=true;
@@ -1467,3 +1468,41 @@ assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
   assert.ok(cache.has("39"));
   assert.ok([...cache.values()].reduce((n,x)=>n+new TextEncoder().encode(JSON.stringify(x.response.snapshot)).length,0)<=16*1024*1024);
 }
+
+const customActionElement=new Element("DIV",[],{role:"button","aria-label":"Next month"});
+customActionElement.disabled=false;
+const customCheckboxElement=new Element("DIV",[],{role:"checkbox","aria-label":"Show details","aria-checked":"false"});
+customCheckboxElement.disabled=false;
+customCheckboxElement.click=()=>{
+  customCheckboxElement.attributes["aria-checked"] =
+    customCheckboxElement.getAttribute("aria-checked")==="true" ? "false" : "true";
+  customCheckboxElement.dispatchEvent({type:"click"});
+};
+const customAriaRequest="req_nativeariaactions123";
+const customAriaSnapshot=interactionApi.snapshot({
+  requestId:customAriaRequest,submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[customActionElement,customCheckboxElement]),
+});
+assert.ok(customAriaSnapshot);
+const [customActionNode,customCheckboxNode]=customAriaSnapshot.root.children;
+assert.equal(customActionNode.tag,"button");
+assert.equal(customActionNode.control.kind,"action");
+assert.equal(customCheckboxNode.tag,"button");
+assert.equal(customCheckboxNode.control.kind,"toggle");
+assert.equal(customCheckboxNode.control.role,"checkbox");
+assert.equal(customCheckboxNode.control.pressed,false);
+assert.deepEqual(dispatchNativeAction("activate",customActionNode.interaction_id,null,1,customAriaRequest),
+  {ok:true,revision:2});
+assert.ok(customActionElement.dispatchedEvents.includes("click"),
+  "custom role=button must dispatch only to the captured original element");
+assert.deepEqual(dispatchNativeAction("set_pressed",customCheckboxNode.interaction_id,true,2,customAriaRequest),
+  {ok:true,revision:3});
+assert.ok(customCheckboxElement.dispatchedEvents.includes("click"));
+assert.equal(customCheckboxElement.getAttribute("aria-checked"),"true");
+const customClickCount=customActionElement.dispatchedEvents.length;
+customActionElement.form={};
+assert.equal(dispatchNativeAction("activate",customActionNode.interaction_id,null,3,customAriaRequest).error,
+  "native-control-no-longer-in-safe-scope");
+assert.equal(customActionElement.dispatchedEvents.length,customClickCount,
+  "late form association must prevent a captured custom action");
+console.log("native-custom-aria-actions-and-switches-passed");

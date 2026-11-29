@@ -373,6 +373,11 @@ def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists
              "control": {"kind": "range", "label": "Opacity", "disabled": False,
                          "min": 0, "max": 100, "step": 5, "value": 50}},
             {"tag": "p", "text": "Updated dynamic content"},
+            {"tag": "button", "interaction_id": "nc_5_3",
+             "control": {"kind": "action", "label": "Next month", "disabled": False}},
+            {"tag": "button", "interaction_id": "nc_5_4",
+             "control": {"kind": "toggle", "label": "Show details", "disabled": False,
+                         "pressed": False, "role": "checkbox"}},
         ]}}
         recaptured = client.post(
             f"/api/user/chat/requests/{request_id}/native-content/interactions",
@@ -388,9 +393,31 @@ def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists
         proof = app.state.telemetry.get(request_id)["native_interaction_proof"]
         assert proof["base_revision"] == 1 and proof["revision"] == 5
 
+        # A generic action button and a custom ARIA checkbox both round-trip
+        # through the same owner-scoped revision and ACK protocol.
+        socket.recapture = None
+        action_response = client.post(
+            f"/api/user/chat/requests/{request_id}/native-content/interactions",
+            headers=headers,
+            json={"revision": 5, "interaction_id": "nc_5_3", "action": "activate", "value": None},
+        )
+        assert action_response.status_code == 200, action_response.text
+        assert action_response.json() == {"ok": True, "revision": 6, "persisted": True}
+        aria_toggle = client.post(
+            f"/api/user/chat/requests/{request_id}/native-content/interactions",
+            headers=headers,
+            json={"revision": 6, "interaction_id": "nc_5_4", "action": "set_pressed", "value": True},
+        )
+        assert aria_toggle.status_code == 200, aria_toggle.text
+        assert aria_toggle.json() == {"ok": True, "revision": 7, "persisted": True}
+        updated = app.state.native_content.get(request_id, owner_key)
+        assert updated["revision"] == 7
+        assert updated["root"]["children"][3]["control"]["pressed"] is True
+        assert updated["root"]["children"][3]["control"]["role"] == "checkbox"
+
         # An interaction may reveal a new original image which was not part
         # of the immutable terminal Markdown. Archive its actual bytes before
-        # publishing revision 6; a second device can hydrate the same image.
+        # publishing revision 8; a second device can hydrate the same image.
         import base64, hashlib, io
         from PIL import Image
         import random
@@ -400,31 +427,31 @@ def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists
         png=buffer.getvalue()
         assert len(png)>768*1024
         digest=hashlib.sha256(png).hexdigest()
-        socket.recapture={"version":1,"revision":6,"root":{"tag":"div","children":[
-            {"tag":"input","interaction_id":"nc_6_1",
+        socket.recapture={"version":1,"revision":8,"root":{"tag":"div","children":[
+            {"tag":"input","interaction_id":"nc_8_1",
              "control":{"kind":"range","label":"Opacity","disabled":False,"min":0,"max":100,"step":5,"value":75}},
             {"tag":"img","media_index":0,"source_sha256":digest,"intrinsic_width":600,"intrinsic_height":600},
         ]}}
         socket.media=[{"sha256":digest,"mime":"image/png","base64":base64.b64encode(png).decode()}]
         response=client.post(f"/api/user/chat/requests/{request_id}/native-content/interactions",
-            headers=headers,json={"revision":5,"interaction_id":"nc_5_1","action":"set_value","value":75})
+            headers=headers,json={"revision":7,"interaction_id":"nc_5_1","action":"set_value","value":75})
         assert response.status_code==200,response.text
         assert response.json()["persisted"]
         new=client.get(f"/api/user/chat/requests/{request_id}/native-content").json()
-        assert new["revision"]==6 and new["finality"]=="verified-final"
+        assert new["revision"]==8 and new["finality"]=="verified-final"
         assert len(new["assets"])==1
         assert client.get(new["assets"][0]).content==png
         assert app.state.telemetry.get(request_id)["response_media"]==[]
         # A guessed digest or missing original must not replace the last
         # committed image. The original request archive remains readable.
-        socket.recapture["revision"]=7
-        socket.recapture["root"]["children"][0]["interaction_id"]="nc_7_1"
+        socket.recapture["revision"]=9
+        socket.recapture["root"]["children"][0]["interaction_id"]="nc_9_1"
         socket.recapture["root"]["children"][1]["source_sha256"]="0"*64
         socket.media=[]
         invalid=client.post(f"/api/user/chat/requests/{request_id}/native-content/interactions",
-            headers=headers,json={"revision":6,"interaction_id":"nc_6_1","action":"set_value","value":80})
+            headers=headers,json={"revision":8,"interaction_id":"nc_8_1","action":"set_value","value":80})
         assert invalid.status_code==409
-        assert client.get(f"/api/user/chat/requests/{request_id}/native-content").json()["revision"]==6
+        assert client.get(f"/api/user/chat/requests/{request_id}/native-content").json()["revision"]==8
 
         client.cookies.clear()
         other = client.post(

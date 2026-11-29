@@ -413,6 +413,8 @@ def install_web_chat_features_v1(app: Any) -> Any:
             raise HTTPException(status_code=422, detail="native tab group is invalid", headers=_PRIVATE_HEADERS)
         if tag == "button" and kind == "toggle" and action == "set_pressed" and type(value) is bool:
             return
+        if tag == "button" and kind == "action" and action == "activate" and value is None:
+            return
         raise HTTPException(status_code=422, detail="native control action is not allowed", headers=_PRIVATE_HEADERS)
 
     def apply_native_interaction(snapshot: dict[str, Any], interaction_id: str, action: str, value: object) -> None:
@@ -486,7 +488,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
             type(revision) is not int or not 1 <= revision < 1000000
             or not isinstance(interaction_id, str)
             or (not canvas_refresh and not re.fullmatch(r"nc_[1-9][0-9]{0,6}_[1-9][0-9]{0,3}", interaction_id))
-            or not isinstance(action, str) or (not canvas_refresh and action not in {"set_open", "set_checked", "set_value", "set_selected", "set_pressed"})
+            or not isinstance(action, str) or (not canvas_refresh and action not in {"set_open", "set_checked", "set_value", "set_selected", "set_pressed", "activate"})
         ):
             raise HTTPException(status_code=422, detail="invalid interaction envelope", headers=_PRIVATE_HEADERS)
 
