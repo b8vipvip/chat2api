@@ -1576,3 +1576,52 @@ assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
 {
   assert.match(code,/fps<10\s*\|\|\s*fps>30/);
 }
+
+
+// WebGL-safe live capture consumes compositor frames from CanvasCaptureMediaStreamTrack.
+// It must not require readPixels or request a context from the source canvas.
+assert.match(code,/source\.captureStream\(fps\)/);
+assert.match(code,/new MediaStreamTrackProcessor\(\{track\}\)/);
+{
+  const start=code.indexOf("  function encodeNativeVideoSourceFrame(");
+  const end=code.indexOf("  async function startNativeVideoStream(",start);
+  assert.ok(start>=0 && end>start,"live track encoder helpers must exist");
+  let reads=0,closed=0,drawn=false;
+  const encoded=[];
+  const sourceFrame={close(){closed++;}};
+  class FakeVideoFrame{
+    constructor(source,options){this.source=source;this.options=options;}
+    close(){}
+  }
+  const helpers=runInNewContext(code.slice(start,end)+
+    "\n({consumeNativeVideoTrack})",{
+      VideoFrame:FakeVideoFrame,
+      nativeVideoFrameSampleHash:()=>123,
+      nativeVideoRootsValid:()=>true,
+      stopNativeVideoStream:()=>Promise.resolve(),
+      document:{visibilityState:"visible"},
+      performance:{now:()=>1000},
+      Math,Promise,
+    });
+  const state={
+    streamId:"a".repeat(32),requestId:"req_native_video_12345",revision:1,
+    stopped:false,failed:false,context:{},source:{},frameReader:{read:async()=>{
+      reads++;
+      return reads===1?{done:false,value:sourceFrame}:{done:true};
+    }},
+    output:{},outputContext:{
+      clearRect(){},
+      drawImage(source){assert.equal(source,sourceFrame);drawn=true;},
+    },
+    width:640,height:360,currentFps:30,lastCapture:0,startedAt:0,lastTimestamp:-1,
+    lastSampleHash:null,sequence:0,lastKeyframeAt:-Infinity,forceKeyframe:true,
+    waitingKeyframe:true,pendingBitrate:0,encoderConfig:{},bitrate:300000,
+    encoder:{encodeQueueSize:0,encode(frame,options){encoded.push({frame,options});}},
+  };
+  const stream={streamId:state.streamId,stopped:false};
+  await helpers.consumeNativeVideoTrack(state,stream);
+  assert.equal(drawn,true);
+  assert.equal(closed,1,"captured VideoFrame must always be released");
+  assert.equal(encoded.length,1);
+  assert.equal(encoded[0].options.keyFrame,true);
+}
