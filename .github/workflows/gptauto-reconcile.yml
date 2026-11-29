@@ -82,6 +82,15 @@ jobs:
             echo "validation-run-id=$existing_success" >> "$GITHUB_OUTPUT"
             echo "Reusing exact-SHA post-merge validation run $existing_success."
           else
+            # If no exact-SHA success exists, dispatch is safe only while the
+            # merge is still the branch tip. A later push must not make us
+            # validate a different tree. Existing exact-SHA success is reusable
+            # after main advances, which is essential for interrupted recovery.
+            current_main="$(gh api "repos/$REPOSITORY/commits/$DEFAULT_BRANCH" --jq '.sha')"
+            [[ "$current_main" == "$MERGE_SHA" ]] || {
+              echo "::error::Default branch moved to $current_main and no exact-SHA success exists for $MERGE_SHA; refusing to validate a different commit"
+              exit 1
+            }
             baseline="$(jq -r --arg workflow "$primary" '[.workflow_runs[] | select(.name == $workflow) | .id] | max // 0' <<<"$runs_before")"
             gh workflow view "$primary_path" --repo "$REPOSITORY" --yaml > /tmp/gptauto-product-workflow.yml
             grep -Eq '^[[:space:]]*workflow_dispatch:' /tmp/gptauto-product-workflow.yml || {
