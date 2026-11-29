@@ -548,6 +548,9 @@
             return {tag:"button",control:{kind:"copy",
               label:/复制/.test(label)?"复制代码":"Copy code",text}};
           }
+          // A copy affordance without a verified code payload is not a
+          // generic action button; do not forward it to the Worker.
+          return null;
         }
         const graphical = composedFind(element,node=>{
           const type=node.tagName?.toLowerCase();
