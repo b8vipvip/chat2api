@@ -133,6 +133,7 @@ class NativeVideoStreamStore:
             "request_id": request_id,
             "revision": revision,
             "codec": "vp8",
+            "timebase": "worker-monotonic-us",
             "fps": _MAX_FPS,
             "canvases": [
                 {"index": index, "width": channel.width, "height": channel.height}
@@ -317,6 +318,7 @@ class NativeVideoStreamStore:
             "revision": session.revision,
             "canvas_index": canvas_index,
             "codec": "vp8",
+            "timebase": "worker-monotonic-us",
             "width": channel.width,
             "height": channel.height,
             "reset_required": reset_required,

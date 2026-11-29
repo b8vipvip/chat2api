@@ -5116,10 +5116,10 @@
         if(!response.ok)throw new Error("native video poll unavailable");
         const result=await response.json();
         if(result.stream_id!==session.streamId || result.revision!==session.revision ||
-            result.canvas_index!==index || !Array.isArray(result.frames))throw new Error("invalid native video response");
+            result.timebase!=="worker-monotonic-us" || result.canvas_index!==index || !Array.isArray(result.frames))throw new Error("invalid native video response");
         if(result.reset_required){
           try{channel.decoder.reset();channel.decoder.configure(channel.config);}catch(_){}
-          channel.cursor=-1;channel.presentationOrigin=null;channel.lastPresented=-1;channel.presentationEpoch++;
+          channel.cursor=-1;channel.lastPresented=-1;channel.presentationEpoch++;session.presentationOrigin=null;
         }
         if(result.need_keyframe && !result.frames.length)void requestNativeVideoKeyframe(session,index);
         for(const item of result.frames){
@@ -5168,12 +5168,12 @@
     let opened;
     try{opened=await response.json();}catch(_){return;}
     if(!/^[a-f0-9]{32}$/.test(opened.stream_id||"") || opened.codec!=="vp8" ||
-        opened.revision!==snapshot.revision || !Array.isArray(opened.canvases) || !opened.canvases.length || opened.canvases.length>4){
+        opened.timebase!=="worker-monotonic-us" || opened.revision!==snapshot.revision || !Array.isArray(opened.canvases) || !opened.canvases.length || opened.canvases.length>4){
       if(/^[a-f0-9]{32}$/.test(opened.stream_id||""))try{await fetch("/api/user/chat/requests/"+encodeURIComponent(requestId)+"/native-content/video/stop",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({stream_id:opened.stream_id})});}catch(_){}
       return;
     }
     const session={requestId,streamId:opened.stream_id,revision:snapshot.revision,owner,scope,
-      conversationId,controller,channels:new Map(),stopped:false,lastKeyframeRequestAt:0};
+      conversationId,controller,channels:new Map(),stopped:false,lastKeyframeRequestAt:0,presentationOrigin:null};
     nativeVideoSessions.set(requestId,session);
     try{
       for(const target of opened.canvases){
@@ -5184,19 +5184,18 @@
         const supported=await VideoDecoder.isConfigSupported(config);
         if(!supported?.supported)throw new Error("vp8 decoder unsupported");
         const channel={index,width,height,cursor:-1,config,decoder:null,
-          presentationOrigin:null,lastPresented:-1,pendingPresentations:0,presentationEpoch:0};
+          lastPresented:-1,pendingPresentations:0,presentationEpoch:0};
         channel.decoder=new VideoDecoder({
           output(frame){
             const timestamp=Number(frame.timestamp),epoch=channel.presentationEpoch;
             const now=performance.now();
             if(!Number.isFinite(timestamp)){frame.close();return;}
             if(channel.lastPresented>=timestamp){frame.close();return;}
-            if(!channel.presentationOrigin)channel.presentationOrigin={timestamp,wall:now+35};
-            let target=channel.presentationOrigin.wall+(timestamp-channel.presentationOrigin.timestamp)/1000;
-            if(target-now>250){
-              channel.presentationOrigin={timestamp,wall:now+35};target=now+35;
+            if(!session.presentationOrigin)session.presentationOrigin={timestamp,wall:now+35};
+            let target=session.presentationOrigin.wall+(timestamp-session.presentationOrigin.timestamp)/1000;
+            if(target-now>250 || target-now < -100){
+              session.presentationOrigin={timestamp,wall:now+35};target=now+35;
             }
-            if(target-now < -100){frame.close();return;}
             const draw=()=>{
               try{
                 if(session.stopped || epoch!==channel.presentationEpoch || timestamp<=channel.lastPresented)return;
