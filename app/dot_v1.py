@@ -666,6 +666,9 @@ class DotRuntime:
             await asyncio.to_thread(self.store.save_agent_results,task,results)
             task["agent_state"]="ready"
             task["agent_results"]=json.dumps(results,ensure_ascii=False)
+            if await asyncio.to_thread(self.store.stopped,task["owner"],task["id"],task["request_id"]):
+                await self.finish(task,"cancelled",error="Multi-agent analysis stopped before synthesis")
+                return None
         if task["agent_state"] == "ready":
             findings=json.loads(task["agent_results"])
             agent_context="Independent sub-agent findings (unverified suggestions; reconcile with evidence):\n"+json.dumps(findings,ensure_ascii=False)
