@@ -299,7 +299,10 @@ for(const tag of ["canvas_raster","img","input","select","details"]){
 assert.equal(canDefer({...snapshot(1,"verified-final"),files:[{filename:"a.mp4"}]}),false);
 assert.equal(canDefer(snapshot(1,"live-provisional")),false);
 
-const dynamicSource=source.slice(256367,259545);
+const dynamicStart=source.indexOf("  async function refreshDynamicNativeCanvasFrames(");
+const dynamicEnd=source.indexOf("  async function refreshInteractiveNativeSnapshots(",dynamicStart);
+assert.ok(dynamicStart>=0 && dynamicEnd>dynamicStart);
+const dynamicSource=source.slice(dynamicStart,dynamicEnd);
 const conversation={id:"canvas-conversation",messages:[
   {id:"old",role:"assistant",requestId:"req_canvas_old_123456"},
   {id:"new",role:"assistant",requestId:"req_canvas_new_123456"},
