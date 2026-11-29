@@ -5056,8 +5056,7 @@
 
   function nativeVideoChannelListValid(canvases){
     if(!Array.isArray(canvases) || !canvases.length || canvases.length>4)return false;
-    const single=canvases.length===1;
-    const maxWidth=single?1920:1280,maxHeight=single?1080:720;
+    const maxWidth=4096,maxHeight=2160;
     const indexes=new Set();
     let totalPixels=0;
     for(const channel of canvases){
@@ -5192,7 +5191,7 @@
         if(result.need_keyframe && !result.frames.length)void requestNativeVideoKeyframe(session,index);
         for(const item of result.frames){
           if(!Number.isInteger(item.sequence) || !Number.isInteger(item.timestamp_us) ||
-              typeof item.keyframe!=="boolean" || typeof item.data!=="string" || item.data.length>350000)
+              typeof item.keyframe!=="boolean" || typeof item.data!=="string" || item.data.length>699052)
             throw new Error("invalid encoded video frame");
           const binary=atob(item.data),bytes=new Uint8Array(binary.length);
           for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
@@ -5240,7 +5239,7 @@
     let opened;
     try{opened=await response.json();}catch(_){return;}
     if(!/^[a-f0-9]{32}$/.test(opened.stream_id||"") || opened.codec!=="vp8" ||
-        opened.timebase!=="worker-monotonic-us" || !Number.isInteger(opened.fps) || opened.fps<10 || opened.fps>30 ||
+        opened.timebase!=="worker-monotonic-us" || !Number.isInteger(opened.fps) || opened.fps<5 || opened.fps>30 ||
         opened.revision!==snapshot.revision ||
         !nativeVideoChannelListValid(opened.canvases)){
       if(/^[a-f0-9]{32}$/.test(opened.stream_id||""))try{await fetch("/api/user/chat/requests/"+encodeURIComponent(requestId)+"/native-content/video/stop",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({stream_id:opened.stream_id})});}catch(_){}
