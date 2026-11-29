@@ -685,9 +685,10 @@ const playbackHost=new FakeElement("div");
 const playbackSnapshot={version:1,revision:15,finality:"verified-final",assets:[],root:{tag:"p",text:"video"},
   files:[{status:"ready",filename:"sample.mp4",mime_type:"video/mp4",url:"https://chat.example/api/generated-files/abcdef/token_12345678"}]};
 const savedProgress=[];
+const forcedProgress=[];
 assert(renderer.renderNativeSnapshot(playbackHost,playbackSnapshot,[],null,{
   playback:[{fileId:"abcdef",positionMs:42000,updatedAt:1}],
-  onPlayback:(id,position)=>savedProgress.push([id,position]),
+  onPlayback:(id,position,force)=>{savedProgress.push([id,position]);forcedProgress.push(force);},
 }));
 const player=findTag(playbackHost,"video");
 player.isConnected=true;
@@ -701,17 +702,21 @@ assert.equal(savedProgress.length,0);
 player.currentTime=15;
 player.events.seeked();
 assert.deepEqual(savedProgress,[["abcdef",15000]]);
+assert.equal(forcedProgress.at(-1),true,"seek checkpoints must be forced for immediate remote persistence");
 player.currentTime=25;
 windowListeners.get("pagehide")();
 assert.deepEqual(savedProgress.at(-1),["abcdef",25000]);
+assert.equal(forcedProgress.at(-1),true,"pagehide must forward a forced checkpoint");
 player.currentTime=35;
 document.visibilityState="hidden";
 documentListeners.get("visibilitychange")();
 assert.deepEqual(savedProgress.at(-1),["abcdef",35000]);
+assert.equal(forcedProgress.at(-1),true,"hidden-tab checkpoint must be forced");
 player.currentTime=40;
 assert.equal(typeof renderer.flushPlaybackWithin,"function");
 renderer.flushPlaybackWithin(playbackHost);
 assert.deepEqual(savedProgress.at(-1),["abcdef",40000]);
+assert.equal(forcedProgress.at(-1),true,"article removal must flush a forced checkpoint before detaching media");
 
 /* A captured reply wrapper must not be a fixed-sized card or scroll box.
    Inner structured cards retain their borders and responsive columns. */
