@@ -1437,10 +1437,11 @@ def test_slack_user_oauth_and_read_only_message_tools(tmp_path: Path, monkeypatc
         started = client.get("/api/user/plugins/oauth/slack/start", follow_redirects=False)
         assert started.status_code == 303
         auth_params = parse_qs(urlsplit(started.headers["location"]).query)
-        requested = auth_params["user_scope"][0].split()
+        requested = auth_params["user_scope"][0].split(",")
         assert "search:read" in requested
         assert "channels:history" in requested and "groups:history" in requested
         assert "chat:write" not in requested and "channels:write" not in requested
+        assert "scope" not in auth_params
         assert "code_challenge" not in auth_params
         callback = client.get("/api/user/plugins/oauth/slack/callback",
                               params={"state": auth_params["state"][0], "code": "slack-code"},

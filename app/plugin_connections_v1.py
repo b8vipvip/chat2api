@@ -741,11 +741,11 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
             params.update({"access_type": "offline", "prompt": "consent", "include_granted_scopes": "true"})
         elif provider_id == "slack":
             # User-only OAuth: request no bot scopes and do not use bot credentials.
-            params["scope"] = ""
+            params.pop("scope", None)
             params.pop("response_type", None)
             params.pop("code_challenge", None)
             params.pop("code_challenge_method", None)
-            params["user_scope"] = " ".join(_SLACK_USER_SCOPES)
+            params["user_scope"] = ",".join(_SLACK_USER_SCOPES)
         return RedirectResponse(spec["authorize_url"] + "?" + urlencode(params), status_code=303, headers=_PRIVATE_HEADERS)
 
     async def exchange_oauth_code(
