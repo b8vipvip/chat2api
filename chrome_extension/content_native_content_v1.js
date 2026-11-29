@@ -1862,10 +1862,18 @@
         timestamp=Math.round((state.captureMonotonicOrigin-state.startedAt)*1000)+sourceDelta;
     }
     timestamp=Math.max(state.lastTimestamp+1,timestamp);
-    const frame=new VideoFrame(state.output,{timestamp,duration:Math.round(1000000/state.currentFps)});
     const keyFrame=state.forceKeyframe || state.sequence===0 || now-state.lastKeyframeAt>=1000;
-    state.encoder.encode(frame,{keyFrame});
-    frame.close();
+    let frame=null;
+    try{
+      frame=new VideoFrame(state.output,{timestamp,duration:Math.round(1000000/state.currentFps)});
+      state.encoder.encode(frame,{keyFrame});
+    }catch(_){
+      state.failed=true;state.waitingKeyframe=true;state.pending.length=0;
+      void stopNativeVideoStream(state.streamId);
+      return;
+    }finally{
+      try{frame?.close();}catch(_){}
+    }
     state.lastTimestamp=timestamp;
     if(keyFrame){state.lastKeyframeAt=now;state.forceKeyframe=false;}
   }
@@ -1984,7 +1992,11 @@
             }
             if(state.pending.length>=6)void flushNativeVideoBatch(state);
           },
-          error(){state.waitingKeyframe=true;state.forceKeyframe=true;},
+          error(){
+            state.failed=true;state.waitingKeyframe=true;state.forceKeyframe=true;
+            state.pending.length=0;
+            void stopNativeVideoStream(streamId);
+          },
         });
         state.encoder.configure(state.encoderConfig);
         if(typeof source.captureStream==="function" && typeof MediaStreamTrackProcessor==="function"){

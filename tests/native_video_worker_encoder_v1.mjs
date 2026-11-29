@@ -64,6 +64,35 @@ assert.equal(state.bitrate,250000);
 assert.equal(configured.length,1);
 assert.equal(state.forceKeyframe,false,"a reconfigured encoder must resume with a keyframe");
 
+// A fatal encode error must stop the stream and close the VideoFrame even
+// when WebCodecs throws synchronously from encode().
+let stopCalls=0;
+const closedFrames=[];
+class ThrowingVideoFrame {
+  constructor(canvas,options){this.canvas=canvas;this.timestamp=options.timestamp;this.duration=options.duration;this.closed=false;closedFrames.push(this);}
+  close(){this.closed=true;}
+}
+const failingContext=vm.createContext({
+  Math,Number,Object,Array,Uint8Array,VideoFrame:ThrowingVideoFrame,
+  nativeVideoFrameSampleHash(){return 99;},
+  stopNativeVideoStream(){stopCalls++;},
+});
+const failingHelpers=vm.runInContext(code+"\\n({encodeNativeVideoSourceFrame})",failingContext);
+const failingState={
+  stopped:false,failed:false,streamId:"failing-stream",pendingBitrate:0,bitrate:300000,
+  encoderConfig:{bitrate:300000,framerate:30},currentFps:30,fps:30,
+  encoder:{encodeQueueSize:0,encode(){throw new Error("encoder-closed");},configure(){}},
+  output:{},outputContext:{clearRect(){},drawImage(){}},
+  lastCapture:0,lastKeyframeAt:-Infinity,lastTimestamp:-1,startedAt:100,
+  captureTimestampOrigin:null,captureMonotonicOrigin:null,lastSampleHash:null,
+  forceKeyframe:true,waitingKeyframe:true,pending:[],
+};
+failingHelpers.encodeNativeVideoSourceFrame(failingState,{timestamp:10000},200);
+assert.equal(failingState.failed,true);
+assert.equal(stopCalls,1);
+assert.equal(closedFrames.length,1);
+assert.equal(closedFrames[0].closed,true,"failed VideoFrame must be released in finally");
+
 // Batches are bounded by both frame count and encoded byte size.
 const pendingState={pending:Array.from({length:8},(_,i)=>({sequence:i,data:"x".repeat(1000)}))};
 const batch=helpers.takeNativeVideoBatch(pendingState);
