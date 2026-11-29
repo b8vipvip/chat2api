@@ -924,3 +924,23 @@ def test_dot_proactive_suggestions_do_not_auto_execute_by_default(tmp_path):
     task=store.materialize_proactive_rule(owner,rule["id"],"gmail-binding")
     assert task["status"]=="queued"
     assert task["origin"]=="proactive"
+
+
+def test_dot_proactive_rule_does_not_duplicate_while_previous_task_is_active(tmp_path):
+    from app.dot_v1 import DotProactiveRule, DotStore
+
+    store=DotStore(tmp_path)
+    owner="proactive-no-duplicate-owner"
+    rule=store.create_proactive_rule(owner,DotProactiveRule(
+        goal="Check for newly opened critical issues",model="default",provider="github",
+        interval_seconds=3600,auto_execute=True,
+    ),"github-binding")
+    with store.tx() as db:
+        db.execute("UPDATE dot_proactive_rules SET next_run=0 WHERE owner=? AND id=?",(owner,rule["id"]))
+    first=store.materialize_proactive_rule(owner,rule["id"],"github-binding")
+    assert first is not None
+    with store.tx() as db:
+        db.execute("UPDATE dot_proactive_rules SET next_run=0 WHERE owner=? AND id=?",(owner,rule["id"]))
+    assert store.materialize_proactive_rule(owner,rule["id"],"github-binding") is None
+    assert len(store.list(owner))==1
+    assert "previous proactive task" in store.proactive_rules(owner)[0]["last_error"].lower()
