@@ -547,3 +547,91 @@ def test_native_canvas_refresh_allows_bounded_live_frame_cadence(tmp_path: Path)
         assert next_frame.status_code == 200, next_frame.text
         assert next_frame.json()["unchanged"] is True
         assert len(socket.sent) == 2
+
+
+def test_native_frame_routes_are_owner_scoped_and_sequence_pinned(tmp_path: Path) -> None:
+    import base64
+    import io
+    from PIL import Image
+
+    settings = Settings(
+        CHAT2API_API_KEY="web-chat-native-frame-master-key",
+        CHAT2API_DATA_DIR=str(tmp_path),
+    )
+    app = create_app(settings)
+    with TestClient(app) as client:
+        registered = client.post(
+            "/api/user/register",
+            headers={"Origin": "http://testserver"},
+            json={"email": "native-frame-owner@example.test", "password": "native-frame-owner-password"},
+        )
+        assert registered.status_code == 200, registered.text
+        session = client.get("/api/user/chat/session")
+        assert session.status_code == 200, session.text
+        owner_key = session.json()["key_id"]
+        request_id = "req_native_frame_route_12345"
+
+        async def record():
+            await app.state.telemetry.upsert({
+                "request_id": request_id,
+                "api_key_id": owner_key,
+                "client_id": "worker-native-frame",
+                "status": "completed",
+                "response_media": [],
+                "response_generated_files": [],
+            })
+        asyncio.run(record())
+
+        image = Image.new("RGB", (32, 24), "navy")
+        output = io.BytesIO()
+        image.save(output, "JPEG", quality=85)
+        payload = {
+            "type": "chat.native.frame",
+            "request_id": request_id,
+            "frame_id": "a" * 32,
+            "sequence": 7,
+            "surface_id": 0,
+            "revision": 2,
+            "width": 32,
+            "height": 24,
+            "mime_type": "image/jpeg",
+            "data": base64.b64encode(output.getvalue()).decode("ascii"),
+        }
+        app.state.native_frames.publish(request_id, owner_key, "worker-native-frame", payload)
+
+        index = client.get(f"/api/user/chat/requests/{request_id}/native-frames")
+        assert index.status_code == 200, index.text
+        assert index.json()[0]["sequence"] == 7
+        assert index.json()[0]["surface_id"] == 0
+        assert "owner" not in index.json()[0]
+        assert "client_id" not in index.json()[0]
+        assert "image_file" not in index.json()[0]
+
+        frame = client.get(
+            f"/api/user/chat/requests/{request_id}/native-frames/0?sequence=7"
+        )
+        assert frame.status_code == 200, frame.text
+        assert frame.headers["content-type"].startswith("image/jpeg")
+        assert frame.headers["x-chat2api-frame-sequence"] == "7"
+        assert frame.content.startswith(bytes((255, 216)))
+
+        stale = client.get(
+            f"/api/user/chat/requests/{request_id}/native-frames/0?sequence=6"
+        )
+        assert stale.status_code == 404
+        invalid = client.get(
+            f"/api/user/chat/requests/{request_id}/native-frames/0?sequence=not-a-number"
+        )
+        assert invalid.status_code == 400
+
+        client.cookies.clear()
+        other = client.post(
+            "/api/user/register",
+            headers={"Origin": "http://testserver"},
+            json={"email": "native-frame-other@example.test", "password": "native-frame-other-password"},
+        )
+        assert other.status_code == 200
+        cross_owner = client.get(
+            f"/api/user/chat/requests/{request_id}/native-frames/0?sequence=7"
+        )
+        assert cross_owner.status_code == 404
