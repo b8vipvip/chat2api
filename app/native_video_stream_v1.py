@@ -140,6 +140,14 @@ class NativeVideoStreamStore:
             ],
         }
 
+    def close_socket(self, websocket: Any) -> int:
+        closed = 0
+        for session in list(self.sessions.values()):
+            if session.websocket is websocket:
+                self._release(session)
+                closed += 1
+        return closed
+
     def close(self, *, stream_id: str, owner_key_id: str, request_id: str) -> bool:
         session = self.sessions.get(stream_id)
         if not session or session.owner_key_id != owner_key_id or session.request_id != request_id:
