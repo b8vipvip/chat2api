@@ -573,6 +573,7 @@ assert(renderer.renderNativeSnapshot(styledMathHost,styledMath));
 assert.equal(mathCalls.length,callsBeforeStyledMath,
   "KaTeX must not discard non-default fraction presentation attributes");
 assert.equal(findTag(styledMathHost,"mfrac").attributes.linethickness,"0.08em");
+assert.equal(findTag(styledMathHost,"math").attributes.class,"native-mathml");
 const boldMath={version:1,revision:17,finality:"verified-final",assets:[],files:[],root:{
   tag:"math",math_attrs:{display:"block",mathvariant:"bold"},
   children:[{tag:"semantics",children:[{tag:"mi",text:"x"},
@@ -583,6 +584,7 @@ assert(renderer.renderNativeSnapshot(boldMathHost,boldMath));
 assert.equal(mathCalls.length,callsBeforeStyledMath,
   "non-default root MathML typography must remain native");
 assert.equal(findTag(boldMathHost,"math").attributes.mathvariant,"bold");
+assert.equal(findTag(boldMathHost,"math").attributes.class,"native-mathml");
 window.katex={render(){throw Error("invalid TeX");}};
 assert(renderer.renderNativeSnapshot(mathHost,annotated));
 assert.equal(findTag(mathHost,"math").attributes.display,"block");
