@@ -1191,7 +1191,7 @@
       if(positionMs===lastPosition || (!force && Date.now()-lastWrite<5000)) return;
       lastPosition=positionMs;
       lastWrite=Date.now();
-      options.onPlayback(fileId,positionMs);
+      options.onPlayback(fileId,positionMs,force===true);
     };
     const binding={player,write};
     activePlaybackBindings.add(binding);
