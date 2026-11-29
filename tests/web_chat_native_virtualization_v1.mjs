@@ -47,4 +47,6 @@ assert.match(source,/IntersectionObserver/);
 assert.match(source,/hydrateNativeSnapshotOnce/);
 assert.match(source,/slice\(-8\)/);
 assert.match(source,/flushPlaybackWithin/);
+assert.match(source,/canvas_surface/,"live Canvas surfaces must not be evicted as static rich content");
+assert.match(source,/nativeSnapshotNotFound/,"missing snapshot fetches must be negatively cached");
 console.log("web-chat-native-snapshot-virtualization-passed");
