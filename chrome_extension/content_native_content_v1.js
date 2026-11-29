@@ -16,7 +16,8 @@
     // server commits. Bound the sum of retained large media across actions.
     let total=0;
     for(const [key,entry] of [...nativeControlAppliedActions].reverse()){
-      const size=(entry.response?.media || []).reduce((n,item)=>n+(item.base64?.length || 0),0);
+      const size=(entry.response?.media || []).reduce((n,item)=>n+(item.base64?.length || 0),0)
+        +(entry.response?.snapshot?JSON.stringify(entry.response.snapshot).length:0);
       if(total+size>16*1024*1024 && key!==actionId) nativeControlAppliedActions.delete(key);
       else total+=size;
     }
@@ -354,7 +355,7 @@
     const reply = candidate.closest?.("[data-message-author-role='assistant'],[data-testid^='conversation-turn']")
       || candidate;
     if (reply.matches?.("[data-message-author-role='user']") || reply.closest?.("nav,aside")) return null;
-    let nodes = 0, chars = 0, images = 0, canvasRasters = 0;
+    let nodes = 0, chars = 0, images = 0, canvasRasters = 0, canvasPixels = 0;
     // Sample only the already-proven reply subtree. Never request a context
     // from the original canvas (which could mutate WebGL/2D state).
     const captureCanvas = element => {
@@ -368,14 +369,16 @@
       if (style.display==="none" || style.visibility==="hidden" || style.opacity==="0") return null;
       try {
         const output = document.createElement("canvas");
-        const maxScale=Math.min(1,1024/width,1024/height);
-        // Try the highest supported resolution first. Dense WebGL frames
-        // can exceed the existing PNG transport limit even at 1024px.
-        // Retry smaller lossless rasters instead of dropping the frame.
-        for(const factor of [1,0.75,0.5,0.375]){
+        const remaining=8*1024*1024-canvasPixels;
+        if(remaining<1) return null;
+        const maxScale=Math.min(1,2048/width,2048/height,Math.sqrt(remaining/(width*height)));
+        // Prefer HD pixels but bound total decoded area and encoded bytes.
+        // Keep the old smaller fallback resolutions for dense frames.
+        for(const factor of [1,0.75,0.5,0.375,0.25,0.1875]){
         const scale=maxScale*factor;
         output.width = Math.max(1,Math.round(width*scale));
         output.height = Math.max(1,Math.round(height*scale));
+        if(output.width*output.height>remaining) continue;
         const ctx = output.getContext("2d",{willReadFrequently:true});
         if (!ctx) return null;
         ctx.drawImage(element,0,0,output.width,output.height);
@@ -395,6 +398,7 @@
         if (!png || !/^[A-Za-z0-9+/]+={0,2}$/.test(png)) return null;
         if(png.length>699052) continue;
         canvasRasters++;
+        canvasPixels+=output.width*output.height;
         return {tag:"canvas_raster",png,width:output.width,height:output.height};
         }
         return null;
@@ -1525,7 +1529,7 @@
     } catch (_) {}
     if (!tree || tree.revision!==revision+1 || media===null ||
         replay.nativeGraphicsUnsupported ||
-        new TextEncoder().encode(JSON.stringify(tree)).length>768*1024) {
+        new TextEncoder().encode(JSON.stringify(tree)).length>6*1024*1024) {
       if (fallbackTargets) revisions?.set(revision+1,fallbackTargets);
       nativeControlLatestRevision.set(requestId,revision+1);
       nativeControlCaptureContexts.set(requestId,{...context,revision:revision+1});
@@ -1587,7 +1591,7 @@
     const next=nativeControlCaptureContexts.get(requestId);
     if (!tree || tree.revision!==revision+1 || replay.nativeGraphicsUnsupported ||
         !next || next.canvasRasters!==context.canvasRasters || media===null ||
-        new TextEncoder().encode(JSON.stringify(tree)).length>768*1024) {
+        new TextEncoder().encode(JSON.stringify(tree)).length>6*1024*1024) {
       restore();
       return {ok:false,error:"canvas-refresh-pixels-unavailable"};
     }

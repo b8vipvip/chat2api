@@ -437,7 +437,7 @@ def _validate_canvas_raster(value: dict) -> dict:
     png, width, height = value["png"], value["width"], value["height"]
     if (not isinstance(png, str) or len(png) > 699052
             or type(width) is not int or type(height) is not int
-            or not 1 <= width <= 1024 or not 1 <= height <= 1024):
+            or not 1 <= width <= 2048 or not 1 <= height <= 2048):
         raise ValueError("Invalid canvas raster bounds")
     try:
         raw = base64.b64decode(png, validate=True)
@@ -490,7 +490,7 @@ def validate_native_snapshot(payload: object) -> dict:
     revision = payload["revision"]
     if type(revision) is not int or not 1 <= revision <= 1000000:
         raise ValueError("Invalid revision")
-    count, chars, raster_count = 0, 0, 0
+    count, chars, raster_count, raster_pixels = 0, 0, 0, 0
     interaction_ids: set[str] = set()
     tablist_groups: set[str] = set()
     tab_control_groups: set[str] = set()
@@ -498,7 +498,7 @@ def validate_native_snapshot(payload: object) -> dict:
 
     def node(value: object, depth: int, parent_tag: str | None = None,
              parent_tab_group: str | None = None) -> dict:
-        nonlocal count, chars, raster_count
+        nonlocal count, chars, raster_count, raster_pixels
         if depth > MAX_DEPTH or count >= MAX_NODES or not isinstance(value, dict):
             raise ValueError("Native tree exceeds limit")
         count += 1
@@ -507,6 +507,12 @@ def validate_native_snapshot(payload: object) -> dict:
             raster_count += 1
             if raster_count > 4 or parent_tag in MATH_TAGS | SVG_TAGS | {"select", "option", "input", "button", "img"}:
                 raise ValueError("Canvas raster exceeds scope or count")
+            width,height=value.get("width"),value.get("height")
+            if type(width) is not int or type(height) is not int or not 1<=width<=2048 or not 1<=height<=2048:
+                raise ValueError("Invalid canvas raster bounds")
+            raster_pixels+=width*height
+            if raster_pixels>8*1024*1024:
+                raise ValueError("Canvas decoded pixel budget exceeded")
             return _validate_canvas_raster(value)
         if not isinstance(tag, str) or tag not in SAFE_TAGS:
             raise ValueError("Unsupported native element")

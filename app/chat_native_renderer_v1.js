@@ -323,10 +323,12 @@
     const tag = value.tag;
     if (tag === "canvas_raster") {
       counts.rasters = (counts.rasters || 0) + 1;
-      return counts.rasters <= 4 && !MATH_TAGS.has(parentTag) && !SVG_TAGS.has(parentTag) &&
+      if(!Number.isInteger(value.width) || !Number.isInteger(value.height) ||
+        value.width<1 || value.height<1 || value.width>2048 || value.height>2048) return false;
+      counts.rasterPixels=(counts.rasterPixels || 0)+value.width*value.height;
+      return counts.rasterPixels<=8*1024*1024 && counts.rasters <= 4 && !MATH_TAGS.has(parentTag) && !SVG_TAGS.has(parentTag) &&
         !["select","option","input","button","img"].includes(parentTag) &&
-        Object.keys(value).length === 4 && Number.isInteger(value.width) && value.width >= 1 && value.width <= 1024 &&
-        Number.isInteger(value.height) && value.height >= 1 && value.height <= 1024 &&
+        Object.keys(value).length === 4 &&
         typeof value.png === "string" && value.png.length <= 699052 &&
         value.png.startsWith("iVBORw0KGgo") && /^[A-Za-z0-9+/]+={0,2}$/.test(value.png);
     }
