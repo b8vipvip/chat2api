@@ -423,7 +423,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
                 client_id=client_id, websocket=websocket,
                 owner_key_id=str(row.get("api_key_id") or ""), message=message,
             )
-        if result.get("reason") == "stream-owner-or-socket-mismatch":
+        if result.get("reason") in {"stream-owner-or-socket-mismatch", "request-or-socket-not-active"}:
             try:
                 await app.state.registry.send(client_id, {
                     "type": "chat.native.video.control", "action": "stop",

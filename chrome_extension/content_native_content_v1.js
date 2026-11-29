@@ -1666,6 +1666,10 @@
         const now=performance.now();
         if(now-state.lastAdaptAt>=5000 && state.currentFps<state.fps){state.currentFps=Math.min(state.fps,state.currentFps+2);state.lastAdaptAt=now;}
       }else{
+        const terminalErrors=new Set(["stream-owner-or-socket-mismatch","request-or-socket-not-active",
+          "invalid-video-envelope","invalid-video-batch","invalid-video-frame","invalid-video-frame-metadata",
+          "invalid-video-frame-base64","video-frame-size-limit","video-batch-size-limit","video-channel-mismatch"]);
+        if(terminalErrors.has(result?.error)){state.failed=true;void stopNativeVideoStream(state.streamId);return;}
         state.currentFps=Math.max(10,state.currentFps-5);state.lastAdaptAt=performance.now();
         state.waitingKeyframe=true;state.forceKeyframe=true;state.pending.length=0;
       }
@@ -1782,8 +1786,10 @@
       state.stopping=true;
       if(state.raf)cancelAnimationFrame(state.raf);
       if(state.flushTimer!==null){clearTimeout(state.flushTimer);state.flushTimer=null;}
-      try{await Promise.race([state.encoder.flush(),new Promise(resolve=>setTimeout(resolve,700))]);}catch(_){}
-      await flushNativeVideoBatch(state);
+      if(!state.failed){
+        try{await Promise.race([state.encoder.flush(),new Promise(resolve=>setTimeout(resolve,700))]);}catch(_){}
+        await flushNativeVideoBatch(state);
+      }
       state.stopped=true;
       try{state.encoder.close();}catch(_){}
       state.output.width=0;state.output.height=0;
