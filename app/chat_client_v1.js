@@ -5220,21 +5220,32 @@
       !state.streaming && !state.voiceActive && !document.hidden;
     const candidates = [];
     const seen = new Set();
-    for (const message of [...(conversation.messages || [])].reverse()) {
+    const messages = conversation.messages || [];
+    const canvasFlags = state.nativeCanvasSnapshotFlags ||
+      (state.nativeCanvasSnapshotFlags = new WeakMap());
+    const hasCanvasRaster = snapshot => {
+      if (!snapshot || typeof snapshot !== "object") return false;
+      const cached = canvasFlags.get(snapshot);
+      if (cached !== undefined) return cached;
+      const stack = [snapshot.root];
+      let found = false;
+      while (stack.length) {
+        const node = stack.pop();
+        if (!node || typeof node !== "object") continue;
+        if (node.tag === "canvas_raster") { found = true; break; }
+        if (Array.isArray(node.children)) stack.push(...node.children);
+      }
+      canvasFlags.set(snapshot,found);
+      return found;
+    };
+    for (let index=messages.length-1;index>=0;index--) {
+      const message = messages[index];
       if (message.role !== "assistant" || message.pending || !message.requestId ||
           seen.has(message.requestId)) continue;
       seen.add(message.requestId);
       const snapshot = state.nativeSnapshots.get(message.requestId);
-      if (snapshot?.finality !== "verified-final") continue;
-      const stack = [snapshot.root];
-      let hasCanvas = false;
-      while (stack.length) {
-        const node = stack.pop();
-        if (!node || typeof node !== "object") continue;
-        if (node.tag === "canvas_raster") { hasCanvas = true; break; }
-        if (Array.isArray(node.children)) stack.push(...node.children);
-      }
-      if (hasCanvas) candidates.push(message.requestId);
+      if (snapshot?.finality !== "verified-final" || !hasCanvasRaster(snapshot)) continue;
+      candidates.push(message.requestId);
       if (candidates.length >= 6) break;
     }
     if (!candidates.length) return;
@@ -5250,15 +5261,7 @@
       if (!stillActive()) return;
       const latest = state.nativeSnapshots.get(requestId);
       if (!latest || latest.finality !== "verified-final") return;
-      const stack = [latest.root];
-      let hasCanvas = false;
-      while (stack.length) {
-        const node = stack.pop();
-        if (!node || typeof node !== "object") continue;
-        if (node.tag === "canvas_raster") { hasCanvas = true; break; }
-        if (Array.isArray(node.children)) stack.push(...node.children);
-      }
-      if (!hasCanvas) return;
+      if (!hasCanvasRaster(latest)) return;
       await submitNativeInteraction(requestId,{revision:latest.revision,
         interaction_id:"native_refresh",action:"refresh_canvas",value:null});
       state.nativeCanvasRefreshRetryAt = 0;
