@@ -452,3 +452,85 @@ def test_dot_production_installer_registers_routes(tmp_path):
     paths = {route.path for route in app.routes}
     assert "/chat/dot" in paths
     assert "/api/user/chat/dot" in paths
+
+
+def test_dot_policy_approval_and_tool_quota(tmp_path):
+    store=DotStore(tmp_path)
+    owner="account-a"
+    owner_hash=store._owner_hash(owner)
+    store.admin_set_policy(owner_hash,{"enabled":True,"max_active_tasks":1,"max_daily_tasks":10,
+        "max_daily_tool_calls":1,"max_browser_actions_per_task":5,"require_approval_for_compute":True})
+    task=store.create(owner,DotGoal(goal="browser task",model="default",idempotency_key=uuid.uuid4(),
+                                    provider="browser_session"),"binding")
+    assert task["status"]=="pending_approval" and task["approval_status"]=="pending"
+    with pytest.raises(ValueError,match="not been approved"):
+        store.claim(owner,task["id"])
+    approved=store.admin_decide(owner_hash,task["id"],True,"approved")
+    assert approved["status"]=="queued" and approved["approval_status"]=="approved"
+    first=store.claim(owner,task["id"])
+    store.checkpoint(first,phase="tool",pending_call='{"action":"tool","name":"browser_session.observe","arguments":{}}')
+    tool=store.claim(owner,task["id"],scheduled=True)
+    assert tool["status"]=="running"
+    store.finish(owner,task["id"],tool["request_id"],"completed","ok")
+    second=store.create(owner,DotGoal(goal="second browser task",model="default",idempotency_key=uuid.uuid4(),
+                                      provider="browser_session"),"binding")
+    store.admin_decide(owner_hash,second["id"],True,"")
+    second_model=store.claim(owner,second["id"])
+    store.checkpoint(second_model,phase="tool",pending_call='{"action":"tool","name":"browser_session.observe","arguments":{}}')
+    with pytest.raises(ValueError,match="daily Dot tool-call quota"):
+        store.claim(owner,second["id"],scheduled=True)
+
+
+def test_dot_user_quota_enforcement_and_disable(tmp_path):
+    store=DotStore(tmp_path)
+    owner="account-b"
+    owner_hash=store._owner_hash(owner)
+    store.admin_set_policy(owner_hash,{"enabled":True,"max_active_tasks":1,"max_daily_tasks":1,
+        "max_daily_tool_calls":0,"max_browser_actions_per_task":1,"require_approval_for_compute":False})
+    store.create(owner,DotGoal(goal="first",model="default",idempotency_key=uuid.uuid4()))
+    with pytest.raises(ValueError,match="daily Dot task quota"):
+        store.create(owner,DotGoal(goal="second",model="default",idempotency_key=uuid.uuid4()))
+    store.admin_set_policy(owner_hash,{"enabled":False,"max_active_tasks":1,"max_daily_tasks":1,
+        "max_daily_tool_calls":0,"max_browser_actions_per_task":1,"require_approval_for_compute":False})
+    with pytest.raises(ValueError,match="disabled"):
+        store.create(owner,DotGoal(goal="blocked",model="default",idempotency_key=uuid.uuid4()))
+
+
+def test_dot_admin_routes_require_master_key_and_same_origin(tmp_path):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.dot_admin_v1 import install_dot_admin_v1
+    app=FastAPI()
+    app.state.settings=SimpleNamespace(api_key="master-secret")
+    app.state.dot_store=DotStore(tmp_path)
+    owner="account-c"
+    app.state.dot_store.create(owner,DotGoal(goal="task",model="default",idempotency_key=uuid.uuid4()))
+    install_dot_admin_v1(app)
+    client=TestClient(app)
+    assert client.get("/api/admin/dot/users").status_code==401
+    assert client.get("/api/admin/dot/users",headers={"Authorization":"Bearer managed-user-key"}).status_code==401
+    headers={"Authorization":"Bearer master-secret"}
+    users=client.get("/api/admin/dot/users",headers=headers)
+    assert users.status_code==200
+    owner_hash=users.json()["data"][0]["owner_hash"]
+    policy={"enabled":True,"max_active_tasks":2,"max_daily_tasks":10,"max_daily_tool_calls":20,
+            "max_browser_actions_per_task":5,"require_approval_for_compute":True}
+    assert client.put("/api/admin/dot/users/"+owner_hash+"/policy",headers=headers,json=policy).status_code==403
+    write_headers={**headers,"Origin":"http://testserver"}
+    assert client.put("/api/admin/dot/users/"+owner_hash+"/policy",headers=write_headers,json=policy).status_code==200
+    assert client.get("/admin/dot").status_code==200
+
+
+def test_disabling_dot_cancels_queued_and_scheduled_tasks(tmp_path):
+    store=DotStore(tmp_path)
+    owner="account-disabled"
+    owner_hash=store._owner_hash(owner)
+    queued=store.create(owner,DotGoal(goal="queued",model="default",idempotency_key=uuid.uuid4()))
+    scheduled=store.create(owner,DotGoal(goal="scheduled",model="default",idempotency_key=uuid.uuid4()))
+    store.schedule(owner,scheduled["id"],60,0)
+    store.admin_set_policy(owner_hash,{"enabled":False,"max_active_tasks":1,"max_daily_tasks":10,
+        "max_daily_tool_calls":10,"max_browser_actions_per_task":10,"require_approval_for_compute":False})
+    rows={row["id"]:row for row in store.list(owner)}
+    assert rows[queued["id"]]["status"]=="cancelled"
+    assert rows[scheduled["id"]]["status"]=="cancelled"

@@ -7,6 +7,8 @@ selected OAuth tools are read-only and checkpointed.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import secrets
 import base64
 import binascii
 import json
@@ -154,11 +156,24 @@ class DotStore:
                 "calendar_start": "TEXT NOT NULL DEFAULT ''",
                 "manual_context": "TEXT NOT NULL DEFAULT '{}'",
                 "manual_count": "INTEGER NOT NULL DEFAULT 0",
+                "approval_status": "TEXT NOT NULL DEFAULT 'not_required'",
             }.items():
                 if name not in columns:
                     db.execute(f"ALTER TABLE dot_tasks ADD COLUMN {name} {definition}")
             db.execute("CREATE INDEX IF NOT EXISTS dot_owner_created ON dot_tasks(owner,created)")
             db.execute("CREATE INDEX IF NOT EXISTS dot_due ON dot_tasks(status,run_at,created)")
+            db.execute("""CREATE TABLE IF NOT EXISTS dot_user_policy (
+                owner TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1,
+                max_active_tasks INTEGER NOT NULL DEFAULT 1, max_daily_tasks INTEGER NOT NULL DEFAULT 100,
+                max_daily_tool_calls INTEGER NOT NULL DEFAULT 100,
+                max_browser_actions_per_task INTEGER NOT NULL DEFAULT 30,
+                require_approval_for_compute INTEGER NOT NULL DEFAULT 0, updated REAL NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS dot_daily_usage (
+                owner TEXT NOT NULL, day TEXT NOT NULL, tool_calls INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(owner,day))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS dot_approval_audit (
+                id TEXT PRIMARY KEY, owner TEXT NOT NULL, task_id TEXT NOT NULL,
+                decision TEXT NOT NULL, reason TEXT NOT NULL, reviewer TEXT NOT NULL, created REAL NOT NULL)""")
 
     @contextmanager
     def tx(self):
@@ -175,6 +190,129 @@ class DotStore:
             raise
         finally:
             db.close()
+
+    @staticmethod
+    def _default_policy():
+        return {"enabled":True,"max_active_tasks":1,"max_daily_tasks":100,
+                "max_daily_tool_calls":100,"max_browser_actions_per_task":30,
+                "require_approval_for_compute":False}
+
+    def _policy(self, db, owner):
+        row=db.execute("SELECT * FROM dot_user_policy WHERE owner=?",(owner,)).fetchone()
+        if not row:
+            return self._default_policy()
+        return {"enabled":bool(row["enabled"]),"max_active_tasks":row["max_active_tasks"],
+                "max_daily_tasks":row["max_daily_tasks"],"max_daily_tool_calls":row["max_daily_tool_calls"],
+                "max_browser_actions_per_task":row["max_browser_actions_per_task"],
+                "require_approval_for_compute":bool(row["require_approval_for_compute"])}
+
+    @staticmethod
+    def _owner_hash(owner):
+        return hashlib.sha256(str(owner).encode("utf-8")).hexdigest()
+
+    def _owner_for_hash(self, db, owner_hash):
+        if not isinstance(owner_hash,str) or len(owner_hash)!=64 or any(c not in "0123456789abcdef" for c in owner_hash):
+            raise ValueError("invalid account hash")
+        rows=db.execute("SELECT owner FROM dot_tasks UNION SELECT owner FROM dot_user_policy").fetchall()
+        for row in rows:
+            if secrets.compare_digest(self._owner_hash(row["owner"]),owner_hash):
+                return row["owner"]
+        raise KeyError(owner_hash)
+
+    def _consume_tool_quota(self, db, owner, now, policy):
+        day=time.strftime("%Y-%m-%d",time.gmtime(now))
+        row=db.execute("SELECT tool_calls FROM dot_daily_usage WHERE owner=? AND day=?",(owner,day)).fetchone()
+        used=row[0] if row else 0
+        if used >= policy["max_daily_tool_calls"]:
+            raise ValueError("daily Dot tool-call quota reached (UTC)")
+        db.execute("""INSERT INTO dot_daily_usage(owner,day,tool_calls) VALUES(?,?,1)
+            ON CONFLICT(owner,day) DO UPDATE SET tool_calls=tool_calls+1""",(owner,day))
+        db.execute("DELETE FROM dot_daily_usage WHERE day < date('now','-90 days')")
+
+    def admin_overview(self):
+        with self.tx() as db:
+            counts={row["status"]:row["count"] for row in db.execute(
+                "SELECT status,count(*) AS count FROM dot_tasks GROUP BY status")}
+            users=db.execute("SELECT count(*) FROM (SELECT owner FROM dot_tasks UNION SELECT owner FROM dot_user_policy)").fetchone()[0]
+            return {"users":users,"tasks":db.execute("SELECT count(*) FROM dot_tasks").fetchone()[0],
+                    "tasks_24h":db.execute("SELECT count(*) FROM dot_tasks WHERE created>=?",(time.time()-86400,)).fetchone()[0],
+                    "active":counts.get("running",0)+counts.get("manual",0),
+                    "pending_approval":counts.get("pending_approval",0),"by_status":counts}
+
+    def admin_users(self):
+        now=time.time(); day=time.strftime("%Y-%m-%d",time.gmtime(now))
+        with self.tx() as db:
+            owners=[row["owner"] for row in db.execute(
+                "SELECT owner FROM dot_tasks UNION SELECT owner FROM dot_user_policy ORDER BY owner")]
+            result=[]
+            for owner in owners:
+                policy=self._policy(db,owner)
+                stats=db.execute("""SELECT count(*) AS tasks,
+                    sum(CASE WHEN status IN ('running','manual') THEN 1 ELSE 0 END) AS active,
+                    sum(CASE WHEN status='pending_approval' THEN 1 ELSE 0 END) AS pending,
+                    max(updated) AS last_seen FROM dot_tasks WHERE owner=?""",(owner,)).fetchone()
+                usage=db.execute("SELECT tool_calls FROM dot_daily_usage WHERE owner=? AND day=?",(owner,day)).fetchone()
+                result.append({"owner_hash":self._owner_hash(owner),**policy,"tasks":stats["tasks"],
+                    "active":stats["active"] or 0,"pending":stats["pending"] or 0,
+                    "last_seen":stats["last_seen"] or 0,"tool_calls_today":usage[0] if usage else 0})
+            return result
+
+    def admin_tasks(self, status="", limit=100):
+        limit=max(1,min(int(limit),200))
+        with self.tx() as db:
+            if status:
+                rows=db.execute("""SELECT owner,id,goal,model,status,provider,approval_status,
+                    created,updated,run_at,error FROM dot_tasks WHERE status=? ORDER BY updated DESC LIMIT ?""",
+                    (status,limit))
+            else:
+                rows=db.execute("""SELECT owner,id,goal,model,status,provider,approval_status,
+                    created,updated,run_at,error FROM dot_tasks ORDER BY updated DESC LIMIT ?""",(limit,))
+            return [{"owner_hash":self._owner_hash(row["owner"]),"id":row["id"],
+                "goal_preview":row["goal"][:240],"model":row["model"],"status":row["status"],
+                "provider":row["provider"],"approval_status":row["approval_status"],
+                "created":row["created"],"updated":row["updated"],"run_at":row["run_at"],
+                "error":row["error"][:160]} for row in rows]
+
+    def admin_set_policy(self, owner_hash, policy):
+        now=time.time()
+        with self.tx() as db:
+            owner=self._owner_for_hash(db,owner_hash)
+            db.execute("""INSERT INTO dot_user_policy(owner,enabled,max_active_tasks,max_daily_tasks,
+                max_daily_tool_calls,max_browser_actions_per_task,require_approval_for_compute,updated)
+                VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(owner) DO UPDATE SET
+                enabled=excluded.enabled,max_active_tasks=excluded.max_active_tasks,
+                max_daily_tasks=excluded.max_daily_tasks,max_daily_tool_calls=excluded.max_daily_tool_calls,
+                max_browser_actions_per_task=excluded.max_browser_actions_per_task,
+                require_approval_for_compute=excluded.require_approval_for_compute,updated=excluded.updated""",
+                (owner,int(policy["enabled"]),policy["max_active_tasks"],policy["max_daily_tasks"],
+                 policy["max_daily_tool_calls"],policy["max_browser_actions_per_task"],
+                 int(policy["require_approval_for_compute"]),now))
+            if not policy["enabled"]:
+                db.execute("""UPDATE dot_tasks SET stop_requested=1,updated=?
+                    WHERE owner=? AND status IN ('running','manual')""",(now,owner))
+                db.execute("""UPDATE dot_tasks SET status='cancelled',error='Dot access disabled by administrator',
+                    updated=?,lease_until=0 WHERE owner=? AND status IN ('queued','scheduled','paused')""",(now,owner))
+            if policy["require_approval_for_compute"]:
+                db.execute("""UPDATE dot_tasks SET status='pending_approval',approval_status='pending',
+                    run_at=0,updated=? WHERE owner=? AND provider IN ('browser','browser_session','code')
+                    AND status IN ('queued','scheduled','paused') AND approval_status='not_required'""",(now,owner))
+            return {"owner_hash":owner_hash,**self._policy(db,owner)}
+
+    def admin_decide(self, owner_hash, task_id, approve, reason=""):
+        with self.tx() as db:
+            owner=self._owner_for_hash(db,owner_hash)
+            status="queued" if approve else "cancelled"
+            decision="approved" if approve else "rejected"
+            changed=db.execute("""UPDATE dot_tasks SET status=?,approval_status=?,updated=?,error=?
+                WHERE owner=? AND id=? AND status='pending_approval' AND approval_status='pending'""",
+                (status,decision,time.time(),("" if approve else (reason or "Rejected by administrator")[:500]),owner,task_id)).rowcount
+            if not changed:
+                raise ValueError("task is not awaiting administrator approval")
+            db.execute("INSERT INTO dot_approval_audit VALUES(?,?,?,?,?,?,?)",
+                (str(uuid.uuid4()),owner,task_id,decision,reason[:500],"master-admin",time.time()))
+            row=db.execute("SELECT id,status,approval_status,updated,error FROM dot_tasks WHERE owner=? AND id=?",
+                           (owner,task_id)).fetchone()
+            return dict(row)
 
     def profile(self, owner, profile=None):
         with self.tx() as db:
@@ -210,12 +348,21 @@ class DotStore:
                 if old["goal"] != body.goal or old["model"] != body.model or old["provider"] != body.provider or old["binding"] != connection_binding or bool(old["use_memory"]) != body.use_memory:
                     raise ValueError("idempotency key already used")
                 return dict(old)
+            policy=self._policy(db,owner)
+            if not policy["enabled"]:
+                raise ValueError("Dot access disabled by administrator")
+            daily=db.execute("SELECT count(*) FROM dot_tasks WHERE owner=? AND created>=?",(owner,now-86400)).fetchone()[0]
+            if daily >= policy["max_daily_tasks"]:
+                raise ValueError("daily Dot task quota reached (rolling 24h)")
             if db.execute("SELECT count(*) FROM dot_tasks WHERE owner=?", (owner,)).fetchone()[0] >= 100:
                 raise ValueError("task limit reached; delete terminal tasks first")
             profile = db.execute("SELECT instructions FROM dot_profiles WHERE owner=?", (owner,)).fetchone()
-            db.execute("""INSERT INTO dot_tasks(owner,id,goal,model,instructions,status,created,updated)
-                VALUES(?,?,?,?,?,'queued',?,?)""",
-                (owner, task_id, body.goal, body.model, profile[0] if profile else "", now, now))
+            needs_approval=bool(policy["require_approval_for_compute"] and body.provider in {"browser","browser_session","code"})
+            status="pending_approval" if needs_approval else "queued"
+            approval_status="pending" if needs_approval else "not_required"
+            db.execute("""INSERT INTO dot_tasks(owner,id,goal,model,instructions,status,created,updated,approval_status)
+                VALUES(?,?,?,?,?,?,?,?,?)""",
+                (owner, task_id, body.goal, body.model, profile[0] if profile else "", status, now, now,approval_status))
             db.execute("UPDATE dot_tasks SET provider=?,binding=?,use_memory=? WHERE owner=? AND id=?",
                        (body.provider, connection_binding, int(body.use_memory), owner, task_id))
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone())
@@ -228,12 +375,20 @@ class DotStore:
                 raise KeyError(task_id)
             if row["status"] != ("scheduled" if scheduled else "queued") or (scheduled and row["run_at"] > now):
                 raise ValueError("task is not queued")
-            if db.execute("SELECT 1 FROM dot_tasks WHERE owner=? AND status IN ('running','manual')", (owner,)).fetchone():
-                raise ValueError("another task is running")
+            policy=self._policy(db,owner)
+            if not policy["enabled"]:
+                raise ValueError("Dot access disabled by administrator")
+            if row["approval_status"] in {"pending","rejected"}:
+                raise ValueError("task has not been approved")
+            active=db.execute("SELECT count(*) FROM dot_tasks WHERE owner=? AND status IN ('running','manual')",(owner,)).fetchone()[0]
+            if active >= policy["max_active_tasks"]:
+                raise ValueError("per-account active task quota reached")
             if scheduled and db.execute("SELECT 1 FROM dot_tasks WHERE status IN ('running','manual') LIMIT 1").fetchone():
                 raise ValueError("Dot executor capacity reached")
             if row["phase"] == "tool" and row["tool_attempt"] >= MAX_TOOL_ATTEMPTS:
                 raise ValueError("tool retry budget exhausted")
+            if row["phase"] == "tool" and row["provider"]:
+                self._consume_tool_quota(db,owner,now,policy)
             request_id = ("tool_" if row["phase"] == "tool" else "req_") + uuid.uuid4().hex
             db.execute("""UPDATE dot_tasks SET status='running', request_id=?, updated=?, lease_until=?,
                 tool_attempt=tool_attempt+? WHERE owner=? AND id=?""",
@@ -389,8 +544,15 @@ class DotStore:
                 raise ValueError("Pause the browser task before taking control")
             if row["updated"] != expected_updated:
                 raise ValueError("Browser state changed; refresh before operating")
-            if row["manual_count"] >= 30:
+            policy=self._policy(db,owner)
+            if not policy["enabled"] or row["approval_status"] in {"pending","rejected"}:
+                raise ValueError("Dot access disabled or approval missing")
+            if row["manual_count"] >= policy["max_browser_actions_per_task"]:
                 raise ValueError("Manual browser action budget exhausted")
+            active=db.execute("SELECT count(*) FROM dot_tasks WHERE owner=? AND status IN ('running','manual')",(owner,)).fetchone()[0]
+            if active >= policy["max_active_tasks"]:
+                raise ValueError("per-account active task quota reached")
+            self._consume_tool_quota(db,owner,time.time(),policy)
             if action == "click" and not row["browser_frame"]:
                 raise ValueError("Browser frame unavailable")
             if db.execute("SELECT 1 FROM dot_tasks WHERE status IN ('running','manual') LIMIT 1").fetchone():

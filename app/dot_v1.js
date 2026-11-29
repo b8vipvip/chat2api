@@ -42,7 +42,7 @@
     for (const task of data.tasks) {
       const card = document.createElement("article"); card.className = "utility-item";
       card.append(node("h3", task.goal), node("p", task.model + " · " + ({
-        queued:"待提交", scheduled:"等待调度", paused:"已暂停", manual:"人工操作中", running:"执行中", completed:"已完成", failed:"失败", interrupted:"已中断", cancelled:"已取消"
+        queued:"待提交", pending_approval:"等待管理员审批", scheduled:"等待调度", paused:"已暂停", manual:"人工操作中", running:"执行中", completed:"已完成", failed:"失败", interrupted:"已中断", cancelled:"已取消"
       }[task.status] || task.status)));
       for (const step of task.tool_steps || []) card.append(node("p", "工具检查点：" + step.name));
       if (task.repeat_seconds) card.append(node("p", task.repeat_seconds === 86400 ? "每日（24小时）" : "每周（7天）"));
