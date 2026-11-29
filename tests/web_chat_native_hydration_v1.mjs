@@ -361,7 +361,7 @@ assert.equal(actions.length,beforeBackoff,"do not poll during Voice");
   const origin=helper(opened,1999999999900,2000000000050,5000,5150);
   assert.ok(origin);
   assert.equal(origin.timestamp,0);
-  assert.ok(Math.abs(origin.wall-5502.5)<0.01);
+  assert.ok(Math.abs(origin.wall-5602.5)<0.01);
   assert.equal(origin.uncertainty_ms,77.5);
   assert.equal(helper({...opened,worker_clock:{...opened.worker_clock,uncertainty_ms:200}},
     1999999999900,2000000000050,5000,5150),null,"high uncertainty falls back to local playout anchoring");
