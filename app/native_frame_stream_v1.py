@@ -1,0 +1,202 @@
+"""Ephemeral, owner-scoped live Canvas/WebGL frame channel.
+
+Frames are separate from immutable native DOM revisions. Only the latest
+bounded JPEG per request surface is retained; atomic replacement lets multiple
+API workers serve the same user's SSE and image requests.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import json
+import os
+import re
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+from PIL import Image, ImageOps
+
+REQUEST_ID = re.compile(r"(?:req|resp|imgreq)_[A-Za-z0-9_-]{6,100}")
+CLIENT_ID = re.compile(r"[A-Za-z0-9_-]{1,120}")
+FRAME_ID = re.compile(r"[a-f0-9]{32}")
+MAX_FRAME_BYTES = 512 * 1024
+MAX_FRAME_CHARS = 699052
+MAX_WIDTH = 2048
+MAX_HEIGHT = 2048
+MAX_PIXELS = 8 * 1024 * 1024
+MAX_SURFACES = 4
+MAX_AGE_SECONDS = 30 * 60
+
+
+class NativeFrameStore:
+    """Latest-frame store with owner/client binding and cross-process atomic files."""
+
+    def __init__(self, data_dir: Path):
+        self.root = Path(data_dir) / "native_frames"
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            self.root.chmod(0o700)
+        except OSError:
+            pass
+        self._lock = threading.RLock()
+
+    @staticmethod
+    def _valid_request(request_id: str) -> str:
+        if not isinstance(request_id, str) or not REQUEST_ID.fullmatch(request_id):
+            raise ValueError("invalid native frame request")
+        return request_id
+
+    def _paths(self, request_id: str, surface_id: int) -> tuple[Path, Path]:
+        return (self.root / f"{request_id}-{surface_id}.jpg",
+                self.root / f"{request_id}-{surface_id}.json")
+
+    @staticmethod
+    def _read_meta(path: Path) -> dict[str, Any] | None:
+        try:
+            value = json.loads(path.read_text("utf-8"))
+            return value if isinstance(value, dict) else None
+        except (OSError, ValueError, UnicodeError):
+            return None
+
+    @staticmethod
+    def _normalize_jpeg(raw: bytes, width: int, height: int) -> tuple[bytes, int, int]:
+        with Image.open(io.BytesIO(raw)) as probe:
+            if probe.format != "JPEG" or probe.size != (width, height) or getattr(probe, "n_frames", 1) != 1:
+                raise ValueError("invalid native frame image")
+            probe.verify()
+        with Image.open(io.BytesIO(raw)) as image:
+            image = ImageOps.exif_transpose(image).convert("RGB")
+            if image.size != (width, height):
+                raise ValueError("native frame dimensions changed")
+            output = io.BytesIO()
+            image.save(output, format="JPEG", quality=78, optimize=False, progressive=False)
+            encoded = output.getvalue()
+            if len(encoded) > MAX_FRAME_BYTES:
+                scaled = image.copy()
+                scaled.thumbnail((1280, 720), Image.Resampling.LANCZOS)
+                output = io.BytesIO()
+                scaled.save(output, format="JPEG", quality=66, optimize=False, progressive=False)
+                encoded = output.getvalue()
+                width, height = scaled.size
+            if not encoded or len(encoded) > MAX_FRAME_BYTES:
+                raise ValueError("native frame exceeds encoded byte budget")
+            return encoded, width, height
+
+    @staticmethod
+    def _atomic_write(path: Path, data: bytes) -> None:
+        temp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
+        try:
+            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp, path)
+        finally:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def publish(self, request_id: str, owner: str, client_id: str, payload: object) -> dict[str, Any]:
+        request_id = self._valid_request(request_id)
+        if not isinstance(owner, str) or not owner or not isinstance(client_id, str) or not CLIENT_ID.fullmatch(client_id):
+            raise ValueError("invalid native frame owner")
+        if not isinstance(payload, dict) or payload.get("type") != "chat.native.frame":
+            raise ValueError("invalid native frame envelope")
+        frame_id = payload.get("frame_id")
+        sequence, surface_id, revision = payload.get("sequence"), payload.get("surface_id"), payload.get("revision")
+        width, height = payload.get("width"), payload.get("height")
+        mime_type, encoded = payload.get("mime_type"), payload.get("data")
+        if (not isinstance(frame_id, str) or not FRAME_ID.fullmatch(frame_id)
+                or type(sequence) is not int or not 1 <= sequence <= 2**31 - 1
+                or type(surface_id) is not int or not 0 <= surface_id < MAX_SURFACES
+                or type(revision) is not int or not 1 <= revision <= 1_000_000
+                or type(width) is not int or type(height) is not int
+                or not 1 <= width <= MAX_WIDTH or not 1 <= height <= MAX_HEIGHT
+                or width * height > MAX_PIXELS or mime_type != "image/jpeg"
+                or not isinstance(encoded, str) or not 1 <= len(encoded) <= MAX_FRAME_CHARS):
+            raise ValueError("native frame metadata exceeds bounds")
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+        except (ValueError, TypeError) as error:
+            raise ValueError("invalid native frame base64") from error
+        if not raw or len(raw) > MAX_FRAME_BYTES:
+            raise ValueError("native frame byte budget exceeded")
+        normalized, width, height = self._normalize_jpeg(raw, width, height)
+        digest = hashlib.sha256(normalized).hexdigest()
+        image_path, meta_path = self._paths(request_id, surface_id)
+        meta = {
+            "request_id": request_id, "owner": owner, "client_id": client_id,
+            "frame_id": frame_id, "surface_id": surface_id, "sequence": sequence,
+            "revision": revision, "width": width, "height": height,
+            "mime_type": "image/jpeg", "sha256": digest,
+            "size": len(normalized), "updated_at": time.time(),
+        }
+        with self._lock:
+            previous = self._read_meta(meta_path)
+            if previous:
+                if previous.get("owner") != owner or previous.get("client_id") != client_id:
+                    raise ValueError("native frame owner changed")
+                old_sequence = previous.get("sequence")
+                if type(old_sequence) is int and sequence < old_sequence:
+                    raise ValueError("stale native frame sequence")
+                if type(old_sequence) is int and sequence == old_sequence:
+                    if previous.get("frame_id") == frame_id and previous.get("sha256") == digest:
+                        return {key: value for key, value in previous.items()
+                                if key not in {"owner", "client_id", "sha256", "size"}}
+                    raise ValueError("conflicting native frame sequence")
+            self._atomic_write(image_path, normalized)
+            self._atomic_write(meta_path, json.dumps(meta, separators=(",", ":")).encode("utf-8"))
+        return {key: value for key, value in meta.items()
+                if key not in {"owner", "client_id", "sha256", "size"}}
+
+    def list(self, request_id: str, owner: str) -> list[dict[str, Any]]:
+        request_id = self._valid_request(request_id)
+        if not owner:
+            return []
+        result = []
+        now = time.time()
+        for meta_path in self.root.glob(request_id + "-*.json"):
+            meta = self._read_meta(meta_path)
+            if not isinstance(meta, dict) or meta.get("owner") != owner or meta.get("request_id") != request_id:
+                continue
+            updated, surface = meta.get("updated_at"), meta.get("surface_id")
+            if type(updated) not in (int, float) or now - updated > MAX_AGE_SECONDS:
+                continue
+            if type(surface) is not int or not 0 <= surface < MAX_SURFACES:
+                continue
+            result.append({key: value for key, value in meta.items()
+                           if key not in {"owner", "client_id", "sha256", "size"}})
+        return sorted(result, key=lambda item: item["surface_id"])
+
+    def get(self, request_id: str, owner: str, surface_id: int, sequence: int | None = None) -> tuple[bytes, dict[str, Any]] | None:
+        request_id = self._valid_request(request_id)
+        if not owner or type(surface_id) is not int or not 0 <= surface_id < MAX_SURFACES:
+            return None
+        image_path, meta_path = self._paths(request_id, surface_id)
+        meta = self._read_meta(meta_path)
+        if not isinstance(meta, dict) or meta.get("owner") != owner or meta.get("request_id") != request_id:
+            return None
+        if sequence is not None and meta.get("sequence") != sequence:
+            return None
+        updated = meta.get("updated_at")
+        if type(updated) not in (int, float) or time.time() - updated > MAX_AGE_SECONDS:
+            return None
+        try:
+            data = image_path.read_bytes()
+        except OSError:
+            return None
+        if len(data) != meta.get("size") or hashlib.sha256(data).hexdigest() != meta.get("sha256"):
+            return None
+        public = {key: value for key, value in meta.items()
+                  if key not in {"owner", "client_id", "sha256", "size"}}
+        return data, public
+
+    def is_recent(self, request_id: str, owner: str, max_idle_seconds: float = 15.0) -> bool:
+        return any(time.time() - float(item.get("updated_at") or 0) <= max_idle_seconds
+                   for item in self.list(request_id, owner))
