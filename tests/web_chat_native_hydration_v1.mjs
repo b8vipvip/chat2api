@@ -365,6 +365,8 @@ assert.equal(actions.length,beforeBackoff,"do not poll during Voice");
   assert.equal(origin.uncertainty_ms,77.5);
   assert.equal(helper({...opened,worker_clock:{...opened.worker_clock,uncertainty_ms:200}},
     1999999999900,2000000000050,5000,5150),null,"high uncertainty falls back to local playout anchoring");
+  assert.equal(helper(opened,1999999999900,2000000000050,5000,5150+100),null,
+    "a wall-clock jump falls back instead of corrupting the media timeline");
 }
 
 

@@ -5050,9 +5050,11 @@
     if(values.some(value=>typeof value!=="number" || !Number.isFinite(value)) ||
         clock.uncertainty_ms<0 || serverSent<serverReceived)return null;
     const clientRtt=clientReceivedPerfMs-clientSentPerfMs;
+    const clientWallElapsed=clientReceivedWallMs-clientSentWallMs;
     const serverWork=serverSent-serverReceived;
     const networkRtt=clientRtt-serverWork;
-    if(clientRtt<0 || networkRtt<0 || networkRtt>10000)return null;
+    if(clientRtt<0 || Math.abs(clientWallElapsed-clientRtt)>50 ||
+        networkRtt<0 || networkRtt>10000)return null;
     const serverMinusClient=((serverReceived-clientSentWallMs)+(serverSent-clientReceivedWallMs))/2;
     const uncertainty=clock.uncertainty_ms+networkRtt/2;
     if(!Number.isFinite(serverMinusClient) || uncertainty>100)return null;
