@@ -11,14 +11,22 @@ class FakeElement {
   getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attributes,name)?this.attributes[name]:null; }
   removeAttribute(name) { delete this.attributes[name]; }
   addEventListener(name,callback) { this.events??={}; this.events[name]=callback; }
+  contains(node) { return this===node || this.childNodes.some(child=>child===node || child?.contains?.(node)); }
   click() { return this.events?.click?.(); }
 }
+const windowListeners=new Map();
+const documentListeners=new Map();
 const document = {
+  visibilityState:"visible",
+  addEventListener:(name,callback)=>documentListeners.set(name,callback),
   createElement:(tag)=>new FakeElement(tag),
   createElementNS:(_namespace,tag)=>new FakeElement(tag),
   createTextNode:(text)=>({nodeType:3,textContent:String(text)}),
 };
-const window = {location:{origin:"https://chat.example"}};
+const window = {
+  location:{origin:"https://chat.example"},
+  addEventListener:(name,callback)=>windowListeners.set(name,callback),
+};
 vm.runInNewContext(source, {window, URL, document});
 const renderer = window.Chat2APINativeRendererV1;
 assert(renderer && renderer.validateSnapshot);
@@ -633,6 +641,17 @@ assert.equal(savedProgress.length,0);
 player.currentTime=15;
 player.events.seeked();
 assert.deepEqual(savedProgress,[["abcdef",15000]]);
+player.currentTime=25;
+windowListeners.get("pagehide")();
+assert.deepEqual(savedProgress.at(-1),["abcdef",25000]);
+player.currentTime=35;
+document.visibilityState="hidden";
+documentListeners.get("visibilitychange")();
+assert.deepEqual(savedProgress.at(-1),["abcdef",35000]);
+player.currentTime=40;
+assert.equal(typeof renderer.flushPlaybackWithin,"function");
+renderer.flushPlaybackWithin(playbackHost);
+assert.deepEqual(savedProgress.at(-1),["abcdef",40000]);
 
 /* A captured reply wrapper must not be a fixed-sized card or scroll box.
    Inner structured cards retain their borders and responsive columns. */
