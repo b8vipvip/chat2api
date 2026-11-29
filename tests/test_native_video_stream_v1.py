@@ -229,7 +229,7 @@ def test_four_canvas_channels_sustain_30fps_for_thirty_minutes_without_buffer_gr
                 sequence=batch*3+offset
                 frames.append(frame(sequence,sequence*33333+1,keyframe=(sequence%30==0),payload=payload))
             result=store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",
-                message=event(opened,batch=f"{batch+1:032x}" if index==0 else f"{batch+index*3000+1:032x}",
+                message=event(opened,batch=f"{index*18000+batch+1:032x}",
                               index=index,frames=frames))
             assert result["accepted"],(batch,index,result)
             polled=store.poll(stream_id=opened["stream_id"],owner_key_id="owner",
