@@ -85,6 +85,9 @@ assert.equal(renderer.validateSnapshot(unsafeHrefOnDiv),false);
 const unsafeMathAttribute = structuredClone(good);
 unsafeMathAttribute.root.children[1].math_attrs = {onclick:"alert(1)"};
 assert.equal(renderer.validateSnapshot(unsafeMathAttribute),false);
+const negativeMathSize = structuredClone(good);
+negativeMathSize.root.children[1].math_attrs = {mathsize:"-1em"};
+assert.equal(renderer.validateSnapshot(negativeMathSize),false);
 const unsafeMathSize = structuredClone(good);
 unsafeMathSize.root.children[1].math_attrs = {mathsize:"1.25em;position:fixed"};
 assert.equal(renderer.validateSnapshot(unsafeMathSize),false);
@@ -580,7 +583,7 @@ assert.equal(mathCalls.length,callsBeforeStyledMath,
 assert.equal(findTag(styledMathHost,"mfrac").attributes.linethickness,"0.08em");
 assert.equal(findTag(styledMathHost,"math").attributes.class,"native-mathml");
 const sizedMath={version:1,revision:17,finality:"verified-final",assets:[],files:[],root:{
-  tag:"math",math_attrs:{display:"block",mathsize:"1.25em"},
+  tag:"math",math_attrs:{display:"block",mathsize:"1.25em",mathcolor:"#123456",mathbackground:"#fafafa",dir:"rtl"},
   children:[{tag:"semantics",children:[{tag:"mi",text:"x"},
     {tag:"annotation",math_attrs:{encoding:"application/x-tex"},text:"x"}]}]
 }};
@@ -589,6 +592,10 @@ assert(renderer.renderNativeSnapshot(sizedMathHost,sizedMath));
 assert.equal(mathCalls.length,callsBeforeStyledMath,
   "explicit MathML mathsize must not be discarded by KaTeX");
 assert.equal(findTag(sizedMathHost,"math").attributes.mathsize,"1.25em");
+assert.equal(findTag(sizedMathHost,"math").style.fontSize,"1.25em");
+assert.equal(findTag(sizedMathHost,"math").style.color,"#123456");
+assert.equal(findTag(sizedMathHost,"math").style.backgroundColor,"#fafafa");
+assert.equal(findTag(sizedMathHost,"math").style.direction,"rtl");
 const boldMath={version:1,revision:17,finality:"verified-final",assets:[],files:[],root:{
   tag:"math",math_attrs:{display:"block",mathvariant:"bold"},
   children:[{tag:"semantics",children:[{tag:"mi",text:"x"},
