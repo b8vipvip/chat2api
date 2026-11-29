@@ -2050,6 +2050,7 @@
     const retained=new Set(articles);
     for(const child of Array.from(root.children)) {
       if(!retained.has(child)) {
+        state.nativeSnapshotObserver?.unobserve(child);
         window.Chat2APINativeRendererV1?.flushPlaybackWithin?.(child);
         child.remove();
       }
