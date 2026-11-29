@@ -149,6 +149,53 @@ function awaitFileChunkAck(event) {
 // successful local WebSocket enqueue for server-side snapshot publication.
 // The ACK is tied to the original socket and the exact request/revision/chunk.
 const pendingNativeAcks = new Map();
+const pendingNativeFrameAcks = new Map();
+const nativeFrameAckKey = event => [
+  event?.request_id,event?.surface_id,event?.sequence,event?.frame_id,
+].join(":");
+function rejectPendingNativeFrameAcks(reason){
+  for(const [key,row] of pendingNativeFrameAcks){
+    clearTimeout(row.timer);
+    pendingNativeFrameAcks.delete(key);
+    row.resolve({ok:false,error:reason});
+  }
+}
+function awaitNativeFrameAck(event,sender){
+  if(!socketReady())return Promise.resolve({ok:false,error:"socket-disconnected"});
+  const requestId=String(event?.request_id||"");
+  const route=globalThis.__CHAT2API_CONVERSATION_DISPATCH_V1__?.nativeRequestTabs?.get(requestId);
+  if(event?.type!=="chat.native.frame" || !/^[a-zA-Z0-9_-]{6,120}$/.test(requestId) ||
+      !sender?.tab?.id || !route || route.tabId!==sender.tab.id || route.expiresAt<=Date.now() ||
+      !/^[a-f0-9]{32}$/.test(String(event?.frame_id||"")) ||
+      !Number.isInteger(event?.sequence) || event.sequence<1 ||
+      !Number.isInteger(event?.surface_id) || event.surface_id<0 || event.surface_id>3 ||
+      !Number.isInteger(event?.revision) || event.revision<1 ||
+      !Number.isInteger(event?.width) || event.width<1 || event.width>2048 ||
+      !Number.isInteger(event?.height) || event.height<1 || event.height>2048 ||
+      event.width*event.height>8*1024*1024 || event.mime_type!=="image/jpeg" ||
+      typeof event.data!=="string" || event.data.length<1 || event.data.length>699052 ||
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(event.data))
+    return Promise.resolve({ok:false,error:"invalid-native-frame-or-worker-tab"});
+  const key=nativeFrameAckKey(event);
+  if(pendingNativeFrameAcks.has(key))return Promise.resolve({ok:false,error:"native-frame-ack-pending"});
+  const sentOn=socket;
+  return new Promise(resolve=>{
+    const timer=setTimeout(()=>{
+      pendingNativeFrameAcks.delete(key);
+      resolve({ok:false,error:"native-frame-server-ack-timeout"});
+    },2000);
+    pendingNativeFrameAcks.set(key,{resolve,timer,socket:sentOn});
+    if(sentOn!==socket || !socketReady()){
+      clearTimeout(timer);pendingNativeFrameAcks.delete(key);
+      resolve({ok:false,error:"native-frame-socket-replaced"});return;
+    }
+    try{sentOn.send(JSON.stringify(event));}
+    catch(_){
+      clearTimeout(timer);pendingNativeFrameAcks.delete(key);
+      resolve({ok:false,error:"native-frame-send-failed"});
+    }
+  });
+}
 // Snapshot revisions are carried inside snapshot.revision, while chunk
 // revisions (and server ACK revisions) are top-level. A previous v639 check
 // rejected every ordinary snapshot as invalid-native-envelope before send.
@@ -531,6 +578,15 @@ async function connectSocket() {
         handleVoiceEventAck(message,event.target);
         return;
       }
+      if(message?.type==="chat.native.frame.ack"){
+        const key=nativeFrameAckKey(message);
+        const pending=pendingNativeFrameAcks.get(key);
+        if(!pending || pending.socket!==event.target)return;
+        clearTimeout(pending.timer);
+        pendingNativeFrameAcks.delete(key);
+        pending.resolve({ok:message.ok===true,error:String(message.error||"").slice(0,80)});
+        return;
+      }
       if (message?.type === "chat.native.ack") {
         const key = nativeAckKey(message);
         const pending = pendingNativeAcks.get(key);
@@ -563,6 +619,7 @@ async function connectSocket() {
     socket = null;
     rejectPendingFileChunks("socket-closed-before-server-ack");
     rejectPendingNativeAcks("socket-closed-before-native-ack");
+    rejectPendingNativeFrameAcks("socket-closed-before-native-frame-ack");
     clearInterval(keepAliveTimer);
     const detail = event.reason || `WebSocket closed (${event.code}${event.wasClean ? ", clean" : ", abnormal"})`;
     updateState("disconnected", `${detail} · server=${serverHost(settings.serverUrl)}`);
@@ -607,7 +664,12 @@ async function fetchAttachment(fileId, requestId) {
   return { file_id: fileId, filename, mime_type: mimeType, size: buffer.byteLength, base64: arrayBufferToBase64(buffer) };
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if(message.type==="chat2api.native.frame"){
+    awaitNativeFrameAck(message.event,sender).then(sendResponse)
+      .catch(error=>sendResponse({ok:false,error:String(error?.message||error)}));
+    return true;
+  }
   if (message.type === "chat2api.native.ack") {
     awaitNativeAck(message.event).then(sendResponse)
       .catch(error=>sendResponse({ok:false,committed:false,error:String(error?.message || error)}));

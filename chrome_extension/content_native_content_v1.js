@@ -25,6 +25,7 @@
     }
   }
   const nativeControlCaptureContexts = new Map();
+  const nativeFrameStreams = new Map();
   const tags = new Set("div p span strong em h1 h2 h3 h4 ul ol li blockquote pre code table thead tbody tr td th figure figcaption img hr br a details summary input select option button".split(" "));
   // Do not serialize MathML as HTML div/span descendants; its parent structure
   // and unit labels require the MathML namespace through the server and UI.
@@ -347,7 +348,7 @@
       !/[\u0000-\u001f\u007f]/.test(value);
   }
   function snapshot(active) {
-    if (active) { active.nativeStructuralFailure = ""; active.nativeStructuralMaxChildren = 0; active.nativeSvgChartsCaptured = 0; active.nativeGraphicsUnsupported = 0; active.nativeCanvasOmitted = 0; active.nativeCodeEditorCaptured = 0; }
+    if (active) { active.nativeStructuralFailure = ""; active.nativeStructuralMaxChildren = 0; active.nativeSvgChartsCaptured = 0; active.nativeGraphicsUnsupported = 0; active.nativeCanvasOmitted = 0; active.nativeCodeEditorCaptured = 0; active.nativeCanvasTargets = []; }
     if (!active?.submitStartedAt || typeof Element === "undefined") return null;
     const candidate = active.lastCandidateNode;
     if (!(candidate instanceof Element) || !candidate.isConnected) {
@@ -409,6 +410,7 @@
     let truncated = false;
     const revision = Math.max(active.nativeRevision || 0, active.nativeSentRevision || 0) + 1;
     const controlTargets = new Map();
+    const canvasTargets = [];
     let controlIndex = 0;
     const tabGroupIds = new Map();
     let tabGroupIndex = 0;
@@ -573,12 +575,19 @@
         nodes+=1;
         return {tag:"figure",children};
       }
-      if(tag==="canvas"||tag==="iframe"){
-        if(tag==="canvas"){
-          const raster=captureCanvas(element);
-          if (raster) { nodes++; return raster; }
-          active.nativeCanvasOmitted++;
+      if(tag==="canvas"){
+        const surfaceId=registerCanvasTarget(element);
+        if(surfaceId<0) return null;
+        const raster=captureCanvas(element);
+        if(raster){
+          raster.surface_id=surfaceId;
+          nodes++;
+          return raster;
         }
+        active.nativeCanvasOmitted++;
+        return null;
+      }
+      if(tag==="iframe"){
         active.nativeGraphicsUnsupported++;
         return null;
       }
@@ -859,6 +868,17 @@
       || (replyRegion?.scope === "verified_reply_container"
           || replyRegion?.scope === "verified_native_assistant_selection"))
       ? replyRegion.roots : null;
+    const registerCanvasTarget = element => {
+      if (!scopedRoots?.length || canvasTargets.includes(element) || canvasTargets.length>=4 ||
+          element.closest?.("form,nav,aside,header,footer,[data-message-author-role='user']")) return -1;
+      const rect=element.getBoundingClientRect?.(),width=Number(element.width),height=Number(element.height);
+      if(!rect || rect.width<40 || rect.height<40 || !Number.isInteger(width) ||
+          !Number.isInteger(height) || width<1 || height<1 || width>16384 || height>16384) return -1;
+      const style=getComputedStyle(element);
+      if(style.display==="none" || style.visibility==="hidden" || style.opacity==="0") return -1;
+      canvasTargets.push(element);
+      return canvasTargets.length-1;
+    };
     if (typeof boundaryResolver === "function"
         && (!Array.isArray(scopedRoots) || !scopedRoots.length
             || scopedRoots.some(node=>!(node instanceof Element) || !node.isConnected))) {
@@ -893,8 +913,9 @@
     while (revisions.size > 8) revisions.delete(revisions.keys().next().value);
     nativeControlTargetsByRequest.set(active.requestId, revisions);
     nativeControlLatestRevision.set(active.requestId, revision);
-    if (scopedRoots?.length && (controlTargets.size || canvasRasters) && !active.nativeGraphicsUnsupported) {
-      nativeControlCaptureContexts.set(active.requestId,{active,revision,roots:[...scopedRoots],root,canvasRasters,imageCount:images,controlCount:controlTargets.size});
+    active.nativeCanvasTargets=[...canvasTargets];
+    if (scopedRoots?.length && (controlTargets.size || canvasRasters || canvasTargets.length)) {
+      nativeControlCaptureContexts.set(active.requestId,{active,revision,roots:[...scopedRoots],root,canvasRasters,imageCount:images,controlCount:controlTargets.size,canvasTargets:[...canvasTargets]});
     } else nativeControlCaptureContexts.delete(active.requestId);
     while (nativeControlTargetsByRequest.size > 24) {
       const oldest = nativeControlTargetsByRequest.keys().next().value;
@@ -928,6 +949,154 @@
     }
     return reply;
   }
+
+  const NATIVE_FRAME_MAX_BYTES=512*1024;
+  const NATIVE_FRAME_INTERVAL_MS=250;
+  function nativeFrameId(){
+    if(!globalThis.crypto?.getRandomValues)return "";
+    const bytes=new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return [...bytes].map(value=>value.toString(16).padStart(2,"0")).join("");
+  }
+  function waitForNativeVideoFrame(video,track){
+    return new Promise(resolve=>{
+      let done=false;
+      const finish=value=>{
+        if(done)return;
+        done=true;
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const timer=setTimeout(()=>finish(false),1200);
+      if(typeof video.requestVideoFrameCallback==="function"){
+        try{video.requestVideoFrameCallback(()=>finish(video.readyState>=2));}
+        catch(_){finish(false);}
+      }else if(typeof requestAnimationFrame==="function"){
+        requestAnimationFrame(()=>finish(video.readyState>=2));
+      }else finish(false);
+      try{track.requestFrame?.();}catch(_){finish(false);}
+    });
+  }
+  async function createNativeCanvasFrameSource(canvas){
+    if(typeof canvas?.captureStream!=="function")return null;
+    let stream,video;
+    try{
+      // captureStream reads the presented canvas track. It does not mutate
+      // the original context or require preserveDrawingBuffer/readPixels.
+      stream=canvas.captureStream(5);
+      const track=stream.getVideoTracks?.()[0];
+      if(!track)return null;
+      video=document.createElement("video");
+      video.muted=true;video.playsInline=true;video.autoplay=true;
+      video.srcObject=stream;
+      await video.play();
+      return {canvas,stream,track,video};
+    }catch(_){
+      for(const track of stream?.getTracks?.()||[])try{track.stop();}catch(_){}
+      try{video?.pause?.();video.srcObject=null;}catch(_){}
+      return null;
+    }
+  }
+  async function encodeNativeVideoFrame(source){
+    const {video,track}=source;
+    if(!video || video.readyState<2 || !video.videoWidth || !video.videoHeight)return null;
+    if(!await waitForNativeVideoFrame(video,track))return null;
+    const scale=Math.min(1,1280/video.videoWidth,720/video.videoHeight);
+    const output=document.createElement("canvas");
+    output.width=Math.max(1,Math.round(video.videoWidth*scale));
+    output.height=Math.max(1,Math.round(video.videoHeight*scale));
+    const ctx=output.getContext("2d");
+    if(!ctx)return null;
+    ctx.drawImage(video,0,0,output.width,output.height);
+    const toBlob=quality=>new Promise(resolve=>output.toBlob(resolve,"image/jpeg",quality));
+    let blob=await toBlob(0.76);
+    if(!blob)return null;
+    if(blob.size>NATIVE_FRAME_MAX_BYTES){
+      output.width=Math.max(1,Math.round(output.width*0.75));
+      output.height=Math.max(1,Math.round(output.height*0.75));
+      ctx.drawImage(video,0,0,output.width,output.height);
+      blob=await toBlob(0.62);
+    }
+    if(!blob || !blob.size || blob.size>NATIVE_FRAME_MAX_BYTES)return null;
+    const bytes=new Uint8Array(await blob.arrayBuffer());
+    const chunks=[];
+    for(let offset=0;offset<bytes.length;offset+=16384)
+      chunks.push(String.fromCharCode(...bytes.subarray(offset,offset+16384)));
+    return {data:btoa(chunks.join("")),width:output.width,height:output.height};
+  }
+  function stopNativeFrameStream(requestId){
+    const state=nativeFrameStreams.get(requestId);
+    if(!state)return;
+    state.stopped=true;
+    nativeFrameStreams.delete(requestId);
+    for(const source of state.sources.values()){
+      for(const track of source.stream?.getTracks?.()||[])try{track.stop();}catch(_){}
+      try{source.video?.pause?.();source.video.srcObject=null;}catch(_){}
+    }
+    state.sources.clear();
+  }
+  function startNativeFrameStream(active,context,revision){
+    const requestId=String(active?.requestId||"");
+    if(!/^req_[A-Za-z0-9_-]{8,120}$/.test(requestId) ||
+        !Array.isArray(context?.canvasTargets) || !context.canvasTargets.length)return;
+    let state=nativeFrameStreams.get(requestId);
+    if(state){
+      state.context=context;
+      state.revision=revision;
+      return;
+    }
+    state={context,revision,sources:new Map(),sequences:new Map(),cursor:0,stopped:false,busy:false};
+    nativeFrameStreams.set(requestId,state);
+    const run=async()=>{
+      while(!state.stopped){
+        const current=state.context;
+        if(!current || !Array.isArray(current.roots) ||
+            current.roots.some(root=>!root?.isConnected)){
+          stopNativeFrameStream(requestId);
+          return;
+        }
+        const targets=(current.canvasTargets||[]).filter(canvas=>canvas?.isConnected);
+        if(!targets.length){
+          stopNativeFrameStream(requestId);
+          return;
+        }
+        if(!document.hidden && !state.busy){
+          state.busy=true;
+          try{
+            const index=state.cursor++%targets.length;
+            const canvas=targets[index];
+            let source=state.sources.get(canvas);
+            if(!source){
+              source=await createNativeCanvasFrameSource(canvas);
+              if(source)state.sources.set(canvas,source);
+            }
+            if(source && !state.stopped && canvas.isConnected){
+              const frame=await encodeNativeVideoFrame(source);
+              if(frame && !state.stopped){
+                const sequence=(state.sequences.get(index)||0)+1;
+                const frameId=nativeFrameId();
+                if(frameId){
+                  const event={
+                    type:"chat.native.frame",request_id:requestId,frame_id:frameId,
+                    sequence,surface_id:index,revision:state.revision,
+                    width:frame.width,height:frame.height,mime_type:"image/jpeg",data:frame.data,
+                  };
+                  const ack=await chrome.runtime.sendMessage({type:"chat2api.native.frame",event});
+                  if(ack?.ok===true)state.sequences.set(index,sequence);
+                }
+              }
+            }
+          }catch(_){}
+          finally{state.busy=false;}
+        }
+        await new Promise(resolve=>setTimeout(resolve,NATIVE_FRAME_INTERVAL_MS));
+      }
+    };
+    void run();
+  }
+  globalThis.addEventListener?.("pagehide",()=>{
+    for(const requestId of [...nativeFrameStreams.keys()])stopNativeFrameStream(requestId);
+  },{once:true});
 
   const IDENTITY_MIMES = new Set(["image/jpeg","image/png","image/webp","image/gif"]);
   // The media archive accepts originals up to 20 MiB. A 4 MiB hash cap
@@ -1304,6 +1473,8 @@
         active.nativeLastHash = hash;
         active.nativeRevision = tree.revision;
         active.nativeCaptureFailure = "";
+        const frameContext=nativeControlCaptureContexts.get(active.requestId);
+        if(frameContext?.canvasTargets?.length) startNativeFrameStream(active,frameContext,tree.revision);
       } else {
         const fallback = chunked ? "native-chunk-not-committed" : "native-snapshot-not-committed";
         active.nativeTransportAckError = String(reply?.error || fallback).slice(0,80);
