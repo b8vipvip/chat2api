@@ -1,0 +1,185 @@
+from __future__ import annotations
+
+import asyncio
+import socket
+import threading
+import time
+from pathlib import Path
+from urllib.error import URLError
+from urllib.request import urlopen
+
+import uvicorn
+from playwright.sync_api import sync_playwright
+
+from app.config import Settings
+from app.main import create_app
+from app.control_plane_v1_patch import install_control_plane_v1
+from app.user_console_v104_patch import install_user_console_v104_patch
+from app.web_chat_integration_v1 import install_web_chat_features_v1
+
+
+def _free_port() -> int:
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        return int(listener.getsockname()[1])
+
+
+def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: Path) -> None:
+    port = _free_port()
+    base_url = f"http://127.0.0.1:{port}"
+    app = create_app(Settings(
+        CHAT2API_DATA_DIR=tmp_path / "mathml-browser-e2e-data",
+        CHAT2API_API_KEY="mathml-browser-e2e-master-key",
+        CHAT2API_ADMIN_USERNAME="mathml-browser-e2e-admin",
+        CHAT2API_ADMIN_PASSWORD="mathml-browser-e2e-admin-password",
+        CHAT2API_PAIRING_CODE="mathml-browser-e2e-pairing-code",
+        CHAT2API_PUBLIC_URL=base_url,
+    ))
+    install_control_plane_v1(app)
+    shared_key, _shared_token = asyncio.run(app.state.api_keys.create("MathML browser E2E shared"))
+    app.state.control_plane.update_client({"api_key_id": shared_key["key_id"]})
+    install_user_console_v104_patch(app)
+    install_web_chat_features_v1(app)
+
+    server = uvicorn.Server(uvicorn.Config(
+        app, host="127.0.0.1", port=port, log_level="error", lifespan="on",
+    ))
+    server_thread = threading.Thread(target=server.run, daemon=True)
+    server_thread.start()
+    try:
+        ready = False
+        for _ in range(120):
+            if server.started:
+                try:
+                    with urlopen(base_url + "/chat", timeout=1) as response:
+                        if response.status == 200:
+                            ready = True
+                            break
+                except (OSError, URLError):
+                    pass
+            time.sleep(0.25)
+        assert ready, "Web Chat MathML test server did not become ready"
+
+        results: dict[str, dict[str, object]] = {}
+        with sync_playwright() as playwright:
+            for engine_name in ("chromium", "firefox", "webkit"):
+                engine = getattr(playwright, engine_name)
+                browser = engine.launch(
+                    headless=True,
+                    args=["--no-sandbox"] if engine_name == "chromium" else [],
+                )
+                context = browser.new_context()
+                try:
+                    email = f"mathml-{engine_name}-browser-e2e@example.test"
+                    registered = context.request.post(
+                        base_url + "/api/user/register",
+                        headers={"Origin": base_url},
+                        data={"email": email, "password": "mathml-browser-e2e-password"},
+                    )
+                    assert registered.status == 200, registered.text()
+
+                    page = context.new_page()
+                    page.set_viewport_size({"width": 1024, "height": 768})
+                    page.goto(base_url + "/chat", wait_until="domcontentloaded")
+                    page.wait_for_function(
+                        "() => window.Chat2APINativeRendererV1 && window.katex "
+                        "&& typeof window.katex.render === 'function'",
+                        timeout=20000,
+                    )
+                    result = page.evaluate("""async () => {
+                      await document.fonts.ready;
+                      const host = document.createElement("div");
+                      host.id = "mathml-browser-e2e-host";
+                      host.style.width = "320px";
+                      host.style.maxWidth = "100%";
+                      host.style.fontSize = "16px";
+                      host.style.color = "rgb(32, 32, 32)";
+                      document.body.appendChild(host);
+                      const snapshot = {
+                        version: 1, revision: 1, finality: "verified-final",
+                        assets: [], files: [],
+                        root: {tag: "div", children: [
+                          {tag: "math", math_attrs: {
+                            display: "block", displaystyle: "true", scriptlevel: "0",
+                            mathvariant: "normal"
+                          }, children: [{tag: "semantics", children: [
+                            {tag: "mrow", children: [
+                              {tag: "mi", text: "x"},
+                              {tag: "mo", text: "+"},
+                              {tag: "mn", text: "1"}
+                            ]},
+                            {tag: "annotation", math_attrs: {encoding: "application/x-tex"}, text: "x+1"}
+                          ]}]},
+                          {tag: "math", math_attrs: {
+                            display: "block", mathsize: "1.25em",
+                            mathcolor: "#123456", mathbackground: "#fafafa", dir: "rtl"
+                          }, children: [{tag: "semantics", children: [
+                            {tag: "mfrac", math_attrs: {linethickness: "0.08em"}, children: [
+                              {tag: "mi", text: "a"},
+                              {tag: "mi", text: "b"}
+                            ]},
+                            {tag: "annotation", math_attrs: {encoding: "application/x-tex"}, text: "\\frac{a}{b}"}
+                          ]}]}
+                        ]}
+                      };
+                      const rendered = window.Chat2APINativeRendererV1.renderNativeSnapshot(host, snapshot);
+                      if (!rendered) throw new Error("native renderer rejected MathML snapshot");
+                      await document.fonts.ready;
+                      const katex = host.querySelector(".native-katex .katex");
+                      const katexBox = katex?.getBoundingClientRect();
+                      const nativeMath = host.querySelector("math.native-mathml");
+                      const nativeWrapper = nativeMath?.closest(".native-math-scroll");
+                      const nativeBox = nativeMath?.getBoundingClientRect();
+                      const nativeStyle = nativeMath ? getComputedStyle(nativeMath) : null;
+                      return {
+                        rendered,
+                        katexPresent: Boolean(katex),
+                        katexWidth: katexBox?.width || 0,
+                        katexHeight: katexBox?.height || 0,
+                        nativePresent: Boolean(nativeMath),
+                        nativeWidth: nativeBox?.width || 0,
+                        nativeHeight: nativeBox?.height || 0,
+                        nativeFontSize: nativeStyle?.fontSize || "",
+                        nativeColor: nativeStyle?.color || "",
+                        nativeBackground: nativeStyle?.backgroundColor || "",
+                        nativeDirection: nativeStyle?.direction || "",
+                        nativeDisplay: nativeStyle?.display || "",
+                        nativeMathsize: nativeMath?.getAttribute("mathsize") || "",
+                        fractionLine: nativeMath?.querySelector("mfrac")?.getAttribute("linethickness") || "",
+                        wrapperWidth: nativeWrapper?.clientWidth || 0,
+                        wrapperScrollWidth: nativeWrapper?.scrollWidth || 0,
+                        katexFontsReady: document.fonts.check("16px KaTeX_Main")
+                      };
+                    }""")
+                    assert result["rendered"] is True
+                    assert result["katexPresent"] is True, f"{engine_name}: TeX annotation did not use KaTeX"
+                    assert result["nativePresent"] is True, f"{engine_name}: styled MathML did not stay native"
+                    assert float(result["katexWidth"]) > 0 and float(result["katexHeight"]) > 0
+                    assert float(result["nativeWidth"]) > 0 and float(result["nativeHeight"]) > 0
+                    assert result["nativeFontSize"] == "20px", f"{engine_name}: mathsize was not normalized"
+                    assert result["nativeColor"] == "rgb(18, 52, 86)"
+                    assert result["nativeBackground"] == "rgb(250, 250, 250)"
+                    assert result["nativeDirection"] == "rtl"
+                    assert result["nativeDisplay"] == "block"
+                    assert result["nativeMathsize"] == "1.25em"
+                    assert result["fractionLine"] == "0.08em"
+                    assert result["katexFontsReady"] is True, f"{engine_name}: vendored KaTeX fonts did not load"
+                    assert int(result["wrapperWidth"]) <= 320
+                    assert int(result["wrapperScrollWidth"]) >= int(result["wrapperWidth"])
+                    results[engine_name] = result
+                finally:
+                    context.close()
+                    browser.close()
+
+        # KaTeX uses the same vendored font files and renderer in all engines.
+        # Allow small platform font rasterization differences, but catch a
+        # browser-specific fallback that materially changes formula geometry.
+        for metric in ("katexWidth", "katexHeight"):
+            values = [float(results[name][metric]) for name in ("chromium", "firefox", "webkit")]
+            assert min(values) > 0
+            assert (max(values) - min(values)) / max(values) <= 0.15, (
+                f"KaTeX {metric} diverged across browser engines: {values}"
+            )
+    finally:
+        server.should_exit = True
+        server_thread.join(timeout=10)
