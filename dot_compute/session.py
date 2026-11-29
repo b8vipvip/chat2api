@@ -39,8 +39,10 @@ def command(page, request):
                 x>=0 && y>=0 && x<800 && y<450};
     }).filter(row => row.visible).slice(0,16)""")
     shot = page.screenshot(type="jpeg",quality=35,timeout=4000)
+    current = urlsplit(page.url)
+    safe_url = current.scheme + "://" + current.netloc + current.path if current.scheme and current.netloc else "about:blank"
     return {"text":text[:2400],"elements":elements,"width":800,"height":450,
-            "url":page.url,"frame":base64.b64encode(shot).decode() if len(shot)<=24000 else ""}
+            "url":safe_url,"frame":base64.b64encode(shot).decode() if len(shot)<=24000 else ""}
 
 
 def main():
@@ -48,8 +50,15 @@ def main():
         browser = pw.chromium.launch(executable_path="/usr/bin/chromium",headless=True,
             args=["--no-sandbox","--disable-dev-shm-usage","--disable-background-networking",
                   "--disable-extensions","--disable-gpu"])
+        first_line = sys.stdin.buffer.readline(MAX_LINE+1)
+        if not first_line or len(first_line)>MAX_LINE or not first_line.endswith(b"\n"):
+            browser.close()
+            return
+        first_request = json.loads(first_line)
+        profile_state = first_request.pop("profile_state",None)
         context = browser.new_context(viewport={"width":800,"height":450},
-                                      accept_downloads=False,service_workers="block")
+                                      accept_downloads=False,service_workers="block",
+                                      storage_state=profile_state)
         sequence = {"value":0}
 
         def bridge(route):
@@ -118,18 +127,30 @@ def main():
         page = context.new_page()
         page.on("popup",lambda popup:popup.close())
         page.on("dialog",lambda dialog:dialog.dismiss())
+        def respond(request):
+            try:
+                result = command(page,request)
+                try:
+                    state = context.storage_state(indexed_db=True)
+                except TypeError:
+                    state = context.storage_state()
+                raw_state = json.dumps(state,ensure_ascii=False,separators=(",",":")).encode()
+                if len(raw_state)>512*1024:
+                    raise ValueError("Browser profile state too large")
+                response = {"ok":True,"data":[{"text":result["text"],
+                    "width":result["width"],"height":result["height"],"elements":result["elements"],
+                    "url":result["url"],"mode":"online_allowlisted"}],"frame":result["frame"],
+                    "profile_state":base64.b64encode(raw_state).decode("ascii")}
+            except Exception:
+                response = {"ok":False,"status":502}
+            print(json.dumps(response,ensure_ascii=True),flush=True)
+
+        respond(first_request)
         while True:
             line = sys.stdin.buffer.readline(MAX_LINE+1)
             if not line or len(line)>MAX_LINE or not line.endswith(b"\n"):
                 break
-            try:
-                result = command(page,json.loads(line))
-                response = {"ok":True,"data":[{"text":result["text"],
-                    "width":result["width"],"height":result["height"],"elements":result["elements"],
-                    "url":result["url"],"mode":"online_allowlisted"}],"frame":result["frame"]}
-            except Exception:
-                response = {"ok":False,"status":502}
-            print(json.dumps(response,ensure_ascii=False),flush=True)
+            respond(json.loads(line))
         browser.close()
 
 

@@ -1,4 +1,5 @@
 import importlib.util
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -166,3 +167,39 @@ def test_resource_proxy_limits(monkeypatch):
         runner.fetch_resource("https://example.com/a","GET",{},{"count":48,"bytes":0})
     with pytest.raises(runner.Rejected):
         runner.fetch_resource("https://example.com/a","GET",{},{"count":0,"bytes":8*1024*1024})
+
+
+def test_browser_profile_encrypted_roundtrip_and_clear(tmp_path,monkeypatch):
+    state_dir=tmp_path/"profiles"; state_dir.mkdir(mode=0o700); state_dir.chmod(0o700)
+    key_file=tmp_path/"key.bin"; key_file.write_bytes(b"k"*32); key_file.chmod(0o600)
+    monkeypatch.setenv("DOT_BROWSER_STATE_DIR",str(state_dir))
+    monkeypatch.setenv("DOT_BROWSER_STATE_KEY_FILE",str(key_file))
+    owner="a"*64
+    state={"cookies":[{"name":"session","value":"private-token"}],
+           "origins":[{"origin":"https://example.com","localStorage":[{"name":"auth","value":"secret"}]}]}
+    runner.save_browser_profile(owner,state)
+    encrypted=(state_dir/(owner+".bin")).read_bytes()
+    assert b"private-token" not in encrypted and b"secret" not in encrypted
+    assert runner.load_browser_profile(owner)==state
+    shutil.copyfile(state_dir/(owner+".bin"),state_dir/("b"*64+".bin"))
+    (state_dir/("b"*64+".bin")).chmod(0o600)
+    with pytest.raises(runner.Rejected,match="authentication"):
+        runner.load_browser_profile("b"*64)
+    runner.clear_browser_profile(owner)
+    assert runner.load_browser_profile(owner) is None
+
+
+def test_browser_profile_rejects_tamper_and_unsafe_key(tmp_path,monkeypatch):
+    state_dir=tmp_path/"profiles"; state_dir.mkdir(mode=0o700); state_dir.chmod(0o700)
+    key_file=tmp_path/"key.bin"; key_file.write_bytes(b"k"*32); key_file.chmod(0o600)
+    monkeypatch.setenv("DOT_BROWSER_STATE_DIR",str(state_dir))
+    monkeypatch.setenv("DOT_BROWSER_STATE_KEY_FILE",str(key_file))
+    owner="c"*64
+    runner.save_browser_profile(owner,{"cookies":[],"origins":[]})
+    path=state_dir/(owner+".bin")
+    data=bytearray(path.read_bytes()); data[-1]^=1; path.write_bytes(data); path.chmod(0o600)
+    with pytest.raises(runner.Rejected,match="authentication"):
+        runner.load_browser_profile(owner)
+    key_file.chmod(0o644)
+    with pytest.raises(runner.Rejected,match="permissions"):
+        runner.load_browser_profile(owner)

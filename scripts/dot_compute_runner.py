@@ -34,6 +34,8 @@ MAX_RESOURCE = 1536 * 1024
 MAX_RESOURCE_COUNT = 48
 MAX_RESOURCE_TOTAL = 8 * 1024 * 1024
 MAX_SESSION_LINE = 2 * 1024 * 1024 + 128 * 1024
+MAX_PROFILE_STATE = 512 * 1024
+PROFILE_MAGIC = b'DOTP1'
 MAX_SESSIONS = 2
 SESSION_IDLE = 600
 SESSION_LIFETIME = 1800
@@ -322,21 +324,141 @@ def reap_sessions():
             close_session(owner)
 
 
+def profile_config():
+    state_dir = os.environ.get("DOT_BROWSER_STATE_DIR","")
+    key_file = os.environ.get("DOT_BROWSER_STATE_KEY_FILE","")
+    if not state_dir.startswith("/") or not key_file.startswith("/"):
+        raise Rejected("Encrypted browser profile storage is not configured")
+    directory = Path(state_dir)
+    try:
+        info = os.lstat(directory)
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or directory.is_symlink()):
+            raise Rejected("Unsafe browser profile directory permissions")
+        fd = os.open(key_file,os.O_RDONLY|os.O_NOFOLLOW)
+        try:
+            key_info = os.fstat(fd)
+            key = os.read(fd,33)
+        finally:
+            os.close(fd)
+        if (not stat.S_ISREG(key_info.st_mode) or key_info.st_uid != os.getuid()
+                or key_info.st_mode & 0o077 or key_info.st_size != 32 or len(key) != 32):
+            raise Rejected("Unsafe browser profile key permissions")
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        return directory,key,AESGCM
+    except (OSError,ImportError) as exc:
+        raise Rejected("Encrypted browser profile storage is unavailable") from exc
+
+
+def load_browser_profile(owner):
+    directory,key,AESGCM = profile_config()
+    path = directory/(owner+".bin")
+    try:
+        fd = os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_size > MAX_PROFILE_STATE+64):
+            raise Rejected("Unsafe encrypted browser profile")
+        encrypted = os.read(fd,MAX_PROFILE_STATE+65)
+    finally:
+        os.close(fd)
+    if len(encrypted)<33 or encrypted[:5]!=PROFILE_MAGIC:
+        raise Rejected("Invalid encrypted browser profile")
+    try:
+        plain = AESGCM(key).decrypt(encrypted[5:17],encrypted[17:],b"chat2api-dot-browser:"+owner.encode())
+        if len(plain)>MAX_PROFILE_STATE:
+            raise Rejected("Browser profile exceeds size limit")
+        state = json.loads(plain)
+        if not isinstance(state,dict) or not isinstance(state.get("cookies",[]),list) or not isinstance(state.get("origins",[]),list):
+            raise Rejected("Invalid browser profile state")
+        return state
+    except Exception as exc:
+        raise Rejected("Browser profile authentication failed; clear the profile to recover") from exc
+
+
+def save_browser_profile(owner,state):
+    directory,key,AESGCM = profile_config()
+    plain = json.dumps(state,ensure_ascii=False,separators=(",",":")).encode()
+    if len(plain)>MAX_PROFILE_STATE:
+        raise Rejected("Browser profile exceeds encrypted storage limit")
+    nonce = __import__("secrets").token_bytes(12)
+    encrypted = PROFILE_MAGIC+nonce+AESGCM(key).encrypt(nonce,plain,b"chat2api-dot-browser:"+owner.encode())
+    target = directory/(owner+".bin")
+    try:
+        old = os.lstat(target)
+        if not stat.S_ISREG(old.st_mode) or old.st_uid != os.getuid() or old.st_mode & 0o077:
+            raise Rejected("Unsafe browser profile target")
+    except FileNotFoundError:
+        pass
+    temp = directory/("."+owner+"."+uuid.uuid4().hex+".tmp")
+    fd = os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    try:
+        view = memoryview(encrypted)
+        while view:
+            view = view[os.write(fd,view):]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    try:
+        os.replace(temp,target)
+        dir_fd = os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    finally:
+        try:
+            temp.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def clear_browser_profile(owner):
+    raw_dir = os.environ.get("DOT_BROWSER_STATE_DIR","")
+    if not raw_dir.startswith("/"):
+        raise Rejected("Encrypted browser profile storage is not configured")
+    directory = Path(raw_dir)
+    info = os.lstat(directory)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077 or directory.is_symlink():
+        raise Rejected("Unsafe browser profile directory permissions")
+    target = directory/(owner+".bin")
+    try:
+        target_info = os.lstat(target)
+        if not stat.S_ISREG(target_info.st_mode) or target_info.st_uid!=os.getuid():
+            raise Rejected("Unsafe browser profile target")
+        target.unlink()
+    except FileNotFoundError:
+        pass
+
+
 def session_command(owner, task, tool, args, client=None):
     if not re.fullmatch(r"[0-9a-f]{64}",owner) or not re.fullmatch(r"[0-9a-f-]{36}",task):
         raise Rejected("Invalid session identity")
     if os.environ.get("DOT_BROWSER_SESSION_ENABLED") != "1":
         raise Rejected("Interactive browser disabled")
     reap_sessions()
+    if tool == "clear_profile" and not args:
+        close_session(owner)
+        clear_browser_profile(owner)
+        return {"ok":True,"data":[{"text":"Browser profile cleared"}]}
     session = SESSIONS.get(owner)
     if session and session["task"] != task:
-        raise Rejected("Owner already has another browser task")
+        if tool != "navigate":
+            raise Rejected("Owner already has another browser task")
+        close_session(owner)
+        session = None
     if tool == "navigate" and set(args)=={"url"}:
         if session is None and len(SESSIONS)>=MAX_SESSIONS:
             raise Rejected("Browser capacity reached")
         allow = {s.strip().lower() for s in os.environ.get("DOT_BROWSER_ALLOWED_HOSTS","").split(",") if s.strip()}
         approved_url(args["url"],allow)
+        profile_state = load_browser_profile(owner) if session is None else None
         command = {"action":"navigate","url":args["url"]}
+        if session is None:
+            command["profile_state"] = profile_state
     elif tool == "click" and set(args)=={"x","y"} and all(type(args[k]) is int for k in ("x","y")) and 0<=args["x"]<800 and 0<=args["y"]<450:
         command = {"action":"click",**args}
     elif tool == "type_text" and set(args)=={"text"} and isinstance(args["text"],str) and 1<=len(args["text"])<=1000:
@@ -425,6 +547,16 @@ def session_command(owner, task, tool, args, client=None):
                 if not isinstance(message,dict) or message.get("ok") is not True:
                     raise RuntimeError("Browser action failed")
                 session["last"] = time.monotonic()
+                encoded_profile = message.pop("profile_state",None)
+                if not isinstance(encoded_profile,str):
+                    raise RuntimeError("Browser profile checkpoint missing")
+                profile_raw = base64.b64decode(encoded_profile,validate=True)
+                if len(profile_raw)>MAX_PROFILE_STATE:
+                    raise Rejected("Browser profile exceeds size limit")
+                profile_state = json.loads(profile_raw)
+                if not isinstance(profile_state,dict):
+                    raise Rejected("Invalid browser profile checkpoint")
+                save_browser_profile(owner,profile_state)
                 message["data"][0]["mode"] = "online_allowlisted"
                 message["data"][0]["network_requests"] = budget["count"]
                 message["data"][0]["network_bytes"] = budget["bytes"]
@@ -523,6 +655,8 @@ class RunnerServer(socketserver.UnixStreamServer):
 
 
 def main():
+    if os.environ.get("DOT_BROWSER_SESSION_ENABLED") == "1":
+        profile_config()
     path = Path(os.environ["DOT_RUNNER_SOCKET"])
     if not path.is_absolute() or path.exists() or path.is_symlink():
         raise RuntimeError("Use an absent absolute socket in a private operator-owned directory")
