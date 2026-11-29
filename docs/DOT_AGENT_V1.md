@@ -73,7 +73,7 @@ Dot 的自动学习默认关闭，用户可在 Dot 长期记忆设置中显式�
 
 ### Higher-rate browser preview
 
-Paused interactive Chromium tasks can expose a same-origin MJPEG stream. The stream uses a dedicated frame-only capture action (no DOM enumeration or profile serialization), renews a fenced lease on every frame, and rechecks account policy and the connected provider binding. The current target is a bounded 5 FPS preview; it remains read-only and does not grant manual login/write permission.
+Paused interactive Chromium tasks can expose a same-origin MJPEG stream. The stream uses a dedicated frame-only capture action (no DOM enumeration or profile serialization), renews a fenced lease on every frame, and rechecks account policy and the connected provider binding. The current target is a bounded 10 FPS preview (actual throughput remains capture- and transport-limited); each stream is capped at five minutes and consumes one administrator daily tool-call quota unit per five seconds. It remains read-only and does not grant manual login/write permission. It is still not a 30/60 FPS WebRTC desktop stream.
 
 
 ## 长期记忆与后台通知
