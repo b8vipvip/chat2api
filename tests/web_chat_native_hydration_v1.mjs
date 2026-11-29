@@ -486,3 +486,29 @@ assert.equal(actions.length,beforeBackoff,"do not poll during Voice");
   resolvers[1]();
   await second;
 }
+
+
+// The Worker monotonic media timeline is mapped onto the browser performance
+// clock using bounded NTP offset and request/response transit uncertainty.
+{
+  const syncStart=source.indexOf("  function nativeVideoPresentationOrigin(");
+  const syncEnd=source.indexOf("  const nativeVideoSessions",syncStart);
+  assert.ok(syncStart>=0 && syncEnd>syncStart);
+  const estimate=vm.runInNewContext(
+    source.slice(syncStart,syncEnd)+"\\nnativeVideoPresentationOrigin",
+    {Number,Math},
+  );
+  const opened={
+    server_received_at_ms:100020,
+    server_sent_at_ms:100080,
+    worker_clock:{offset_ms:10,uncertainty_ms:10,worker_wall_start_ms:100050},
+  };
+  const origin=estimate(opened,100000,100100,5000,5100);
+  assert.equal(origin.timestamp,0);
+  assert.equal(origin.wall,5200);
+  assert.equal(origin.uncertainty_ms,30);
+  assert.equal(estimate({...opened,worker_clock:{...opened.worker_clock,uncertainty_ms:90}},
+    100000,100100,5000,5100),null,"uncertain cross-device offsets fall back to a local monotonic clock");
+  assert.equal(estimate(opened,100000,100200,5000,5100),null,
+    "wall-clock jumps are rejected instead of shifting the media timeline");
+}
