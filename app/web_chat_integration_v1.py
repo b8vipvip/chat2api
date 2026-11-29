@@ -488,7 +488,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
             type(revision) is not int or not 1 <= revision < 1000000
             or not isinstance(interaction_id, str)
             or (not canvas_refresh and not re.fullmatch(r"nc_[1-9][0-9]{0,6}_[1-9][0-9]{0,3}", interaction_id))
-            or not isinstance(action, str) or (not canvas_refresh and action not in {"set_open", "set_checked", "set_value", "set_selected", "set_pressed"})
+            or not isinstance(action, str) or (not canvas_refresh and action not in {"set_open", "set_checked", "set_value", "set_selected", "set_pressed", "activate"})
         ):
             raise HTTPException(status_code=422, detail="invalid interaction envelope", headers=_PRIVATE_HEADERS)
 
