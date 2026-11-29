@@ -1448,8 +1448,8 @@ assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
   originalCanvas.width=4096;
   originalCanvas.height=2048;
   const hd=canvasApi.snapshot({...activeCanvas,requestId:"req_canvas_hd_123456",nativeRevision:0,nativeSentRevision:0});
-  assert.equal(hd.root.children[0].children[0].width,2048);
-  assert.equal(hd.root.children[0].children[0].height,1024);
+  assert.equal(hd.root.children[0].children[0].width,4096);
+  assert.equal(hd.root.children[0].children[0].height,2048);
 }
 
 // Duplicate ACK cache includes canvas snapshot bytes, not only image originals.

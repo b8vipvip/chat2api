@@ -624,3 +624,10 @@ assert.equal(findTag(shortFlowHost,"p").style.whiteSpace,undefined);
 assert.equal(findTag(shortFlowHost,"span").style.width,undefined);
 assert.equal(findTag(shortFlowHost,"span").style.minWidth,undefined);
 assert.equal(findTag(shortFlowHost,"span").style.whiteSpace,undefined);
+
+// Renderer accepts a 4K-wide canvas raster while retaining a bounded aggregate pixel budget.
+const hdCanvas={version:1,revision:18,finality:"verified-final",assets:[],files:[],
+  root:{tag:"canvas_raster",png:"iVBORw0KGgo"+"A".repeat(128),width:4096,height:2048}};
+assert.equal(renderer.validateSnapshot(hdCanvas),true);
+const excessiveCanvas={...hdCanvas,root:{tag:"div",children:[hdCanvas.root,hdCanvas.root]}};
+assert.equal(renderer.validateSnapshot(excessiveCanvas),false);
