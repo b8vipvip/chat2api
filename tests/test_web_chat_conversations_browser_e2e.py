@@ -448,3 +448,35 @@ def test_web_chat_native_reply_has_no_outer_scroll_frame_and_cards_reflow() -> N
                     assert result["chatScroll"], result
         finally:
             browser.close()
+
+def test_static_native_history_defers_offscreen_layout_without_losing_content() -> None:
+    root=Path(__file__).resolve().parents[1]
+    with sync_playwright() as playwright:
+        browser=playwright.chromium.launch(headless=True,args=["--no-sandbox"])
+        try:
+            page=browser.new_page(viewport={"width":900,"height":600})
+            page.set_content('<div id="pane" style="height:480px;overflow:auto"></div>')
+            page.add_style_tag(path=str(root/"app"/"chat_client_v1.css"))
+            page.evaluate("""() => {
+              const pane=document.querySelector('#pane');
+              for(let i=0;i<50;i++){
+                const article=document.createElement('article');
+                article.className='message assistant native-layout-deferred';
+                article.id='reply-'+i;
+                const body=document.createElement('div');
+                body.className='native-rich-root';
+                body.textContent='Native reply '+i+' '+('content '.repeat(500));
+                article.appendChild(body);
+                pane.appendChild(article);
+              }
+            }""")
+            assert page.locator(".native-rich-root").count()==50
+            assert page.locator("#reply-0").evaluate("(el)=>getComputedStyle(el).contentVisibility")=="auto"
+            last=page.locator("#reply-49")
+            last.scroll_into_view_if_needed()
+            assert last.is_visible()
+            assert last.evaluate("el=>el.textContent").startswith("Native reply 49")
+            assert last.evaluate("el=>el.getBoundingClientRect().height")>0
+            assert page.locator("#reply-0").text_content().startswith("Native reply 0")
+        finally:
+            browser.close()

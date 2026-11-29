@@ -72,6 +72,7 @@ const switchConversation = vm.runInNewContext(
     $:()=>({value:""}),
     loadModels(){},
     renderAll(){rendered+=1;},
+    pruneInactiveNativeSnapshots(){},
     hydrateNativeSnapshots:async conversationId=>{
       lastRequestedConversation=conversationId;
       return hydrateNativeSnapshots(conversationId);
@@ -101,8 +102,8 @@ const targetConversation = {id:"race-conversation",messages:[target]};
 const raceState = {conversations:[targetConversation],nativeSnapshots:new Map()};
 let finishFetch;
 let raceRenders = 0;
-const {applyNativeSnapshot,refreshNativeSnapshot,nativeSnapshotForMessage} = vm.runInNewContext(
-  source.slice(snapshotStart,snapshotEnd) + "\n({applyNativeSnapshot,refreshNativeSnapshot,nativeSnapshotForMessage})",
+const {applyNativeSnapshot,refreshNativeSnapshot,nativeSnapshotForMessage,pruneInactiveNativeSnapshots} = vm.runInNewContext(
+  source.slice(snapshotStart,snapshotEnd) + "\n({applyNativeSnapshot,refreshNativeSnapshot,nativeSnapshotForMessage,pruneInactiveNativeSnapshots})",
   {
     state:raceState,
     window:{Chat2APINativeRendererV1:{validateSnapshot:s=>Boolean(s && Number.isInteger(s.revision))}},
@@ -196,15 +197,17 @@ const pollEnd = source.indexOf("  async function hydrateNativeSnapshots(",pollSt
 const pollMessages = Array.from({length:6},(_,index)=>({role:"assistant",requestId:"poll-"+index}));
 const pollConversation = {id:"poll-chat",messages:pollMessages};
 const pollState = {user:{user_id:"owner"},nativeSnapshots:new Map(pollMessages.map(message=>[
-  message.requestId,{finality:"verified-final",root:{tag:"input",interaction_id:"nc_1_1"}}
+  message.requestId,{finality:"verified-final",revision:1,root:{tag:"input",interaction_id:"nc_1_1"}}
 ]))};
-const polled = [],canvasPolled=[];
+const polled = [],canvasPolled=[],controlPolled=[];
 const pollDocument={hidden:false};
 let afterRefresh=null;
 const poll = vm.runInNewContext(source.slice(pollStart,pollEnd)+"\nrefreshInteractiveNativeSnapshots",{
   state:pollState,currentConversation:()=>pollConversation,document:pollDocument,
   refreshNativeSnapshot:async id=>{polled.push(id);afterRefresh?.();},
-  submitNativeInteraction:async (id,action)=>{canvasPolled.push([id,action]);},
+  submitNativeInteraction:async (id,action)=>{
+    (action.action==="refresh_controls"?controlPolled:canvasPolled).push([id,action]);
+  },
 });
 await poll();
 assert.deepEqual(polled,["poll-5","poll-4","poll-3"]);
@@ -213,7 +216,9 @@ await poll();
 assert.equal(polled.length,3);
 pollState.streaming=false;
 await poll();
-assert.deepEqual(polled.slice(3),["poll-2","poll-1","poll-0"],"older native controls must not starve");
+assert.deepEqual(polled.slice(3),["poll-2","poll-1","poll-0","poll-4"],"older native controls must not starve");
+assert.deepEqual(controlPolled.map(row=>row[0]),["poll-5","poll-4"]);
+assert.equal(controlPolled[1][1].revision,1);
 for(const message of pollMessages) pollState.nativeSnapshots.set(message.requestId,{
   finality:"verified-final",revision:1,root:{tag:"canvas_raster"}});
 await poll();
@@ -278,3 +283,18 @@ const inactiveBytes=[...raceState.nativeSnapshots].filter(([id])=>!id.startsWith
   .reduce((sum,[,item])=>sum+JSON.stringify(item).length*2,0);
 assert(inactiveBytes<=12*1024*1024,"inactive cache must respect the byte budget");
 for(let i=0;i<50;i++) assert(raceState.nativeSnapshots.has("long-"+i));
+
+
+targetConversation.messages=[];
+pruneInactiveNativeSnapshots();
+assert(raceState.nativeSnapshots.size<=24);
+assert([...raceState.nativeSnapshots.values()].reduce((sum,item)=>sum+JSON.stringify(item).length*2,0)<=12*1024*1024);
+const deferStart=source.indexOf("  function nativeSnapshotCanDeferLayout(");
+const deferEnd=source.indexOf("  function renderMessages(",deferStart);
+const canDefer=vm.runInNewContext(source.slice(deferStart,deferEnd)+"\nnativeSnapshotCanDeferLayout",{});
+assert.equal(canDefer(snapshot(1,"verified-final")),true);
+for(const tag of ["canvas_raster","img","input","select","details"]){
+  assert.equal(canDefer({...snapshot(1,"verified-final"),root:{tag}}),false);
+}
+assert.equal(canDefer({...snapshot(1,"verified-final"),files:[{filename:"a.mp4"}]}),false);
+assert.equal(canDefer(snapshot(1,"live-provisional")),false);

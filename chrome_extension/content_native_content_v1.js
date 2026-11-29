@@ -894,7 +894,7 @@
     nativeControlTargetsByRequest.set(active.requestId, revisions);
     nativeControlLatestRevision.set(active.requestId, revision);
     if (scopedRoots?.length && (controlTargets.size || canvasRasters) && !active.nativeGraphicsUnsupported) {
-      nativeControlCaptureContexts.set(active.requestId,{active,revision,roots:[...scopedRoots],root,canvasRasters,imageCount:images});
+      nativeControlCaptureContexts.set(active.requestId,{active,revision,roots:[...scopedRoots],root,canvasRasters,imageCount:images,controlCount:controlTargets.size});
     } else nativeControlCaptureContexts.delete(active.requestId);
     while (nativeControlTargetsByRequest.size > 24) {
       const oldest = nativeControlTargetsByRequest.keys().next().value;
@@ -1549,14 +1549,16 @@
     if (!/^req_[A-Za-z0-9_-]{8,120}$/.test(requestId) ||
         !Number.isInteger(revision) || revision<1 || revision>=1000000 ||
         !/^[a-f0-9]{32}$/.test(actionId) ||
-        message.interaction_id!=="native_refresh" || !["refresh_canvas","refresh_media"].includes(message.action) || message.value!==null)
+        message.interaction_id!=="native_refresh" || !["refresh_canvas","refresh_media","refresh_controls"].includes(message.action) || message.value!==null)
       return {ok:false,error:"invalid-native-refresh"};
     const previous=nativeControlAppliedActions.get(actionId);
     if (previous) return previous.requestId===requestId && previous.revision===revision &&
       previous.action===message.action ? {...previous.response,duplicate:true} :
       {ok:false,error:"native-interaction-action-id-reused"};
     const context=nativeControlCaptureContexts.get(requestId);
-    if (!(context?.canvasRasters || (message.action==="refresh_media" && context?.imageCount)) || context.revision!==revision ||
+    const hasRequestedScope=message.action==="refresh_controls"?context?.controlCount:
+      message.action==="refresh_media"?(context?.canvasRasters || context?.imageCount):context?.canvasRasters;
+    if (!hasRequestedScope || context.revision!==revision ||
         nativeControlLatestRevision.get(requestId)!==revision)
       return {ok:false,error:"canvas-refresh-context-unavailable"};
     const sameRoots=()=>{
@@ -1595,7 +1597,8 @@
     }
     const next=nativeControlCaptureContexts.get(requestId);
     if (!tree || tree.revision!==revision+1 || replay.nativeGraphicsUnsupported ||
-        !next || next.canvasRasters!==context.canvasRasters || media===null ||
+        (!next && !(message.action==="refresh_controls" && context.canvasRasters===0)) ||
+        (next?.canvasRasters || 0)!==context.canvasRasters || media===null ||
         new TextEncoder().encode(JSON.stringify(tree)).length>6*1024*1024) {
       restore();
       return {ok:false,error:"canvas-refresh-pixels-unavailable"};
@@ -1619,7 +1622,7 @@
 
   chrome.runtime.onMessage?.addListener?.((message, _sender, sendResponse) => {
     if (message?.type !== "chat2api.native.interaction") return false;
-    if (["refresh_canvas","refresh_media"].includes(message.action)) {
+    if (["refresh_canvas","refresh_media","refresh_controls"].includes(message.action)) {
       void refreshCanvasSnapshot(message).then(sendResponse,()=>sendResponse({ok:false,error:"canvas-refresh-failed"}));
       return true;
     }

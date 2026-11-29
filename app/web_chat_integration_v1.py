@@ -481,7 +481,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
         interaction_id = body.get("interaction_id")
         action = body.get("action")
         value = body.get("value")
-        canvas_refresh = interaction_id == "native_refresh" and action in ("refresh_canvas","refresh_media") and value is None
+        canvas_refresh = interaction_id == "native_refresh" and action in ("refresh_canvas","refresh_media","refresh_controls") and value is None
         if (
             type(revision) is not int or not 1 <= revision < 1000000
             or not isinstance(interaction_id, str)
@@ -520,7 +520,20 @@ def install_web_chat_features_v1(app: Any) -> Any:
                 return count
             target = find_native_interaction(snapshot.get("root"), interaction_id)
             if canvas_refresh:
-                if not canvas_count(snapshot.get("root")) and not (
+                def has_control(root):
+                    nodes=[root]
+                    while nodes:
+                        node=nodes.pop()
+                        if not isinstance(node,dict):
+                            continue
+                        if node.get("interaction_id"):
+                            return True
+                        nodes.extend(node.get("children") or [])
+                    return False
+                if action=="refresh_controls":
+                    if not has_control(snapshot.get("root")):
+                        raise HTTPException(status_code=404, detail="native interactive control not found", headers=_PRIVATE_HEADERS)
+                elif not canvas_count(snapshot.get("root")) and not (
                     action=="refresh_media" and canvas_count(snapshot.get("root"),"img")):
                     raise HTTPException(status_code=404, detail="native dynamic media not found", headers=_PRIVATE_HEADERS)
                 now = asyncio.get_running_loop().time()

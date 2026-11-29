@@ -1642,6 +1642,7 @@
     if (searchRow && !hydrateSearchConversation(searchRow)) return;
     if (!state.conversations.some(row => row.id === conversationId)) return;
     state.activeConversationId = conversationId;
+    pruneInactiveNativeSnapshots();
     state.sidebarPage = "";
     state.forceScrollToBottom = true;
     const conversation = currentConversation();
@@ -2047,6 +2048,22 @@
     });
   }
 
+  // Keep media and interactive replies fully laid out. Static final
+  // articles may use browser-managed offscreen layout deferral, without
+  // removing content or its request-bound native DOM from the conversation.
+  function nativeSnapshotCanDeferLayout(snapshot) {
+    if(!snapshot || snapshot.finality!=="verified-final" || snapshot.files?.length) return false;
+    const stack=[snapshot.root];
+    while(stack.length){
+      const node=stack.pop();
+      if(!node || typeof node!=="object") continue;
+      if(node.interaction_id || ["img","canvas_raster","input","select","details"].includes(node.tag) ||
+        (node.tag==="button" && node.control?.kind!=="copy")) return false;
+      if(Array.isArray(node.children)) for(const child of node.children) stack.push(child);
+    }
+    return true;
+  }
+
   function renderMessages() {
     const screen = $("chatScreen");
     const previousScrollTop = screen.scrollTop;
@@ -2268,9 +2285,10 @@
       actions.appendChild(copy);
       content.append(header, body, actions);
       article.append(avatar, content);
-      if(cacheable && nativeRendered) article.chat2apiNativeIdentity={
-        conversation,message,snapshot,fingerprint,owner:state.storageKey,
-      };
+      if(cacheable && nativeRendered) {
+        article.chat2apiNativeIdentity={conversation,message,snapshot,fingerprint,owner:state.storageKey};
+        if(nativeSnapshotCanDeferLayout(snapshot)) article.classList.add("native-layout-deferred");
+      }
       articles.push(article);
     });
     document.querySelector(".native-reference-overlay")?.remove();
@@ -5030,23 +5048,31 @@
     const accepted = mergeNativeSnapshot(previous,snapshot);
     if (!accepted) return false;
     state.nativeSnapshots.set(requestId,accepted);
-    // Protect the active conversation's retained native turns; bound
-    // inactive snapshots separately instead of evicting older visible turns.
-    const activeRequests = new Set((currentConversation()?.messages || [])
-      .filter(item=>item.role==="assistant" && item.requestId).map(item=>item.requestId));
-    const inactive = [...state.nativeSnapshots.keys()].filter(id=>!activeRequests.has(id));
-    // Bound inactive serialized payloads as well as entry count. Canvas
-    // rasters can be far larger than text snapshots.
-    let inactiveBytes=inactive.reduce((sum,id)=>sum+JSON.stringify(state.nativeSnapshots.get(id)).length*2,0);
-    while(inactive.length>24 || inactiveBytes>12*1024*1024){
-      const id=inactive.shift();
-      inactiveBytes-=JSON.stringify(state.nativeSnapshots.get(id)).length*2;
-      state.nativeSnapshots.delete(id);
-    }
+    pruneInactiveNativeSnapshots();
     const found = assistantMessageForRequest(requestId);
     if (found) found.message.nativeFinality = accepted.finality;
     if (found && currentConversation()?.id === found.conversation.id) renderMessages();
     return true;
+  }
+  function pruneInactiveNativeSnapshots(){
+    if(!state.nativeSnapshots) return;
+    const activeRequests = new Set((currentConversation()?.messages || [])
+      .filter(item=>item.role==="assistant" && item.requestId).map(item=>item.requestId));
+    const inactive = [...state.nativeSnapshots.keys()].filter(id=>!activeRequests.has(id));
+    const sizes=state.nativeSnapshotSizes || (state.nativeSnapshotSizes=new WeakMap());
+    const bytes=id=>{
+      const snapshot=state.nativeSnapshots.get(id);
+      if(!snapshot) return 0;
+      let size=sizes.get(snapshot);
+      if(size===undefined){size=JSON.stringify(snapshot).length*2;sizes.set(snapshot,size);}
+      return size;
+    };
+    let inactiveBytes=inactive.reduce((sum,id)=>sum+bytes(id),0);
+    while(inactive.length && (inactive.length>24 || inactiveBytes>12*1024*1024)){
+      const id=inactive.shift();
+      inactiveBytes-=bytes(id);
+      state.nativeSnapshots.delete(id);
+    }
   }
   async function refreshNativeSnapshot(requestId) {
     const before = state.nativeSnapshots.get(requestId);
@@ -5202,9 +5228,9 @@
         if (node.tag === "img") image = true;
         if (Array.isArray(node.children)) for (const child of node.children) stack.push(child);
       }
-      return {interactive:interactive || canvas,canvas,image};
+      return {interactive:interactive || canvas,controls:interactive,canvas,image};
     };
-    const candidates = [], media = [], seen = new Set();
+    const candidates = [], media = [], controls = [], seen = new Set();
     for (const message of [...(conversation.messages || [])].reverse()) {
       if (message.role !== "assistant" || message.pending || !message.requestId || seen.has(message.requestId)) continue;
       seen.add(message.requestId);
@@ -5212,13 +5238,16 @@
       if (!flags?.interactive) continue;
       candidates.push(message.requestId);
       if (flags.canvas || flags.image) media.push(message.requestId);
+      else if(flags.controls) controls.push(message.requestId);
     }
     if (!candidates.length) return;
     const rotation = state.nativeRefreshCursor;
     const sameScope = rotation?.owner === owner && rotation?.scope === scope && rotation?.conversationId === conversation.id;
     const offset = sameScope ? (candidates.indexOf(rotation.lastControl)+1)%candidates.length : 0;
     const selected = candidates.slice(offset).concat(candidates.slice(0,offset)).slice(0,3);
-    const next = {owner,scope,conversationId:conversation.id,lastControl:rotation?.lastControl,lastMedia:sameScope?rotation.lastMedia:null};
+    const next = {owner,scope,conversationId:conversation.id,lastControl:rotation?.lastControl,
+      lastMedia:sameScope?rotation.lastMedia:null,lastReadback:sameScope?rotation.lastReadback:null,
+      preferControls:sameScope?Boolean(rotation.preferControls):false};
     state.nativeRefreshCursor = next;
     state.nativeInteractionRefreshInFlight = true;
     try {
@@ -5230,18 +5259,22 @@
       }
       // Separate media cursor: a three-card batch must not starve its second
       // and third canvases when there are six (or another multiple of three).
-      if (!media.length || !stillActive()) return;
-      const mediaId = media[(media.indexOf(next.lastMedia)+1)%media.length];
-      next.lastMedia = mediaId;
+      if ((!media.length && !controls.length) || !stillActive()) return;
+      const readControls=controls.length>0 && (!media.length || next.preferControls);
+      const pool=readControls?controls:media;
+      const cursor=readControls?"lastReadback":"lastMedia";
+      const mediaId=pool[(pool.indexOf(next[cursor])+1)%pool.length];
+      next[cursor]=mediaId;
+      next.preferControls=!readControls;
       if (!selected.includes(mediaId)) {
         await refreshNativeSnapshot(mediaId);
         if (!stillActive()) return;
       }
       const snapshot = state.nativeSnapshots.get(mediaId), flags = inspect(snapshot);
-      if (!flags?.interactive || !(flags.canvas || flags.image) || !stillActive()) return;
+      if (!flags?.interactive || !stillActive() || !Number.isInteger(snapshot.revision)) return;
       try {
         await submitNativeInteraction(mediaId,{revision:snapshot.revision,
-          interaction_id:"native_refresh",action:flags.canvas?"refresh_canvas":"refresh_media",value:null});
+          interaction_id:"native_refresh",action:flags.canvas?"refresh_canvas":flags.image?"refresh_media":"refresh_controls",value:null});
       } catch (_) {
         // Preserve the last verified frame when the Worker is unavailable.
         // A later bounded turn uses the authoritative revision, not a replay.

@@ -490,7 +490,7 @@ test("conversation switching and bootstrap cannot resurrect an image-only model"
     source.indexOf("  async function loadModels("));
   const context=vm.createContext({
     state,currentConversation:()=>state.conversations.find(row=>row.id===state.activeConversationId),
-    loadModels:async()=>{},renderAll(){},hydrateNativeSnapshots:async()=>{},
+    loadModels:async()=>{},renderAll(){},hydrateNativeSnapshots:async()=>{},pruneInactiveNativeSnapshots(){},
     toast(message){throw new Error(message)},document:{body:{classList:{remove(){}}}},
   });
   const select=vm.runInContext(sourceSelector+source.slice(start,end)+"\nsetActiveConversation",context);
@@ -659,7 +659,7 @@ test("search opening is rejected before hydration while generation is active", (
   const state={conversations:[active],activeConversationId:active.id,streaming:true,
     pendingConversationDeletes:new Set(),pendingImages:[],pendingFiles:[]};
   let hydrations=0;
-  const ctx=vm.createContext({state,toast(){},
+  const ctx=vm.createContext({state,toast(){},pruneInactiveNativeSnapshots(){},
     hydrateSearchConversation(){hydrations++;throw Error("must not hydrate");}
   });
   const start=source.indexOf("  function setActiveConversation(");
