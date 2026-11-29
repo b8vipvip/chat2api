@@ -109,3 +109,34 @@ def test_video_stream_close_and_idle_expiry():
     assert store.poll(stream_id=again["stream_id"],owner_key_id="owner",
         request_id=again["request_id"],canvas_index=0,after=-1) is None
     assert again["stream_id"] not in store.sessions
+
+
+def test_video_stream_duplicate_create_replaces_prior_owner_session_and_socket_close_releases():
+    store=NativeVideoStreamStore()
+    socket=object()
+    first=store.create(request_id="req_native_video123",owner_key_id="owner",
+        client_id="worker",websocket=socket,revision=1,
+        canvases=[{"index":0,"width":320,"height":240}])
+    assert store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",
+        message=event(first))["accepted"]
+    second=store.create(request_id="req_native_video123",owner_key_id="owner",
+        client_id="worker",websocket=socket,revision=2,
+        canvases=[{"index":0,"width":320,"height":240}])
+    assert first["stream_id"] not in store.sessions
+    assert second["stream_id"] in store.sessions
+    assert store.total_bytes==0
+    payload=event(second)
+    assert store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",message=payload)["accepted"]
+    assert store.close_socket(socket)==1
+    assert store.total_bytes==0 and not store.sessions
+
+
+def test_video_stream_rejects_malformed_data_types_without_raising():
+    store=NativeVideoStreamStore()
+    socket=object()
+    opened=store.create(request_id="req_native_video123",owner_key_id="owner",
+        client_id="worker",websocket=socket,revision=1,
+        canvases=[{"index":0,"width":320,"height":240}])
+    malformed=event(opened,frames=[{"sequence":0,"timestamp_us":1,"keyframe":True,"data":123}])
+    result=store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",message=malformed)
+    assert result=={"accepted":False,"reason":"invalid-video-batch"}

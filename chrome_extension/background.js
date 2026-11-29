@@ -610,9 +610,9 @@ async function connectSocket() {
   };
   connection.onclose = event => {
     rejectPendingNativeVideoAcks("socket-closed-before-video-ack",connection);
-    void stopNativeVideoStreamsOnDisconnect();
     rejectPendingVoiceEventAcks("socket-closed-before-broker-ack",connection);
     if (socket !== connection) return;
+    void stopNativeVideoStreamsOnDisconnect();
     socket = null;
     rejectPendingFileChunks("socket-closed-before-server-ack");
     rejectPendingNativeAcks("socket-closed-before-native-ack");
