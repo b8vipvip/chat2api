@@ -7,6 +7,8 @@ import json
 import shutil
 import sqlite3
 import subprocess
+import time
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
@@ -15,7 +17,7 @@ from app.control_plane_v1_patch import install_control_plane_v1
 from app.main import create_app
 from app.user_commerce import USER_SESSION_COOKIE
 from app.user_console_v104_patch import install_user_console_v104_patch
-from app.web_chat_conversations_v1 import WebChatConversationStoreV1
+from app.web_chat_conversations_v1 import WebChatConversationStoreV1, _limit_assistant_text, _normalize_content
 from app.web_chat_integration_v1 import install_web_chat_features_v1
 
 
@@ -58,6 +60,60 @@ def _conversation(conversation_id: str, *, title: str = "跨设备会话") -> di
             },
         ],
     }
+
+
+def test_server_accepts_long_assistant_worker_output_with_bounded_message_limit() -> None:
+    import pytest
+
+    long_reply = "长" * 200_000
+    normalized, has_attachments = _normalize_content(long_reply, "assistant")
+    assert normalized == long_reply
+    assert has_attachments is False
+    with pytest.raises(ValueError, match="message content is too large"):
+        _normalize_content("x" * 256_001, "assistant")
+    bounded = _limit_assistant_text("x" * 300_000)
+    assert len(bounded) == 256_000
+    assert bounded.endswith("[回答超过 Web Chat 的 256,000 字符上限，后续内容未保存]")
+
+
+def test_media_playback_checkpoint_is_owner_bound_persistent_and_non_regressing(tmp_path: Path) -> None:
+    store = WebChatConversationStoreV1(tmp_path)
+    conversation = _conversation("c2a_media_store_000001")
+    request_id = "req_media_playback_0001"
+    conversation["messages"][1]["requestId"] = request_id
+    saved, row = store.upsert("usr_owner", conversation, 0)
+    assert saved and row is not None and row["revision"] == 1
+    saved, row = store.update_media_playback(
+        "usr_owner", conversation["id"], "message_assistant_01",
+        request_id, "gen_media_file_12345678", 42_000, 200,
+    )
+    assert saved and row is not None and row["revision"] == 2
+    assert row["messages"][1]["mediaPlayback"][0]["positionMs"] == 42_000
+    saved, row = store.update_media_playback(
+        "usr_owner", conversation["id"], "message_assistant_01",
+        request_id, "gen_media_file_12345678", 1_000, 199,
+    )
+    assert saved and row is not None and row["revision"] == 2
+    assert row["messages"][1]["mediaPlayback"][0]["positionMs"] == 42_000
+    saved, row = store.update_media_playback(
+        "usr_owner", conversation["id"], "message_assistant_01",
+        request_id, "gen_media_file_12345678", 1_000, 201,
+    )
+    assert saved and row is not None and row["revision"] == 3
+    assert row["messages"][1]["mediaPlayback"][0]["positionMs"] == 1_000
+    denied, _ = store.update_media_playback(
+        "usr_other", conversation["id"], "message_assistant_01",
+        request_id, "gen_media_file_12345678", 5_000, 202,
+    )
+    assert denied is False
+    wrong_request, _ = store.update_media_playback(
+        "usr_owner", conversation["id"], "message_assistant_01",
+        "req_other_playback_0001", "gen_media_file_12345678", 5_000, 203,
+    )
+    assert wrong_request is False
+    reopened = WebChatConversationStoreV1(tmp_path)
+    restored = reopened.list_for_user("usr_owner")[0]
+    assert restored["messages"][1]["mediaPlayback"][0]["positionMs"] == 1_000
 
 
 def test_conversation_store_persists_owner_scoped_rows_and_revision_tombstones(tmp_path: Path) -> None:
@@ -167,6 +223,52 @@ def test_web_chat_conversation_api_auth_ownership_sync_and_conflicts(tmp_path: P
         assert created.headers["cache-control"] == "private, no-store"
         assert "cookie" in {value.strip().lower() for value in created.headers["vary"].split(",")}
 
+        # A tiny owner-bound keepalive checkpoint is immediately visible in a
+        # subsequent session on another device.
+        playback_request_id = "req_media_playback_api_0001"
+        previous_telemetry = app.state.telemetry
+        app.state.telemetry = SimpleNamespace(
+            get=lambda candidate: {"api_key_id": key_id} if candidate == playback_request_id else None
+        )
+        playback_conversation_id = "c2a_media_api_000001"
+        playback_conversation = _conversation(playback_conversation_id)
+        playback_conversation["apiKeyId"] = key_id
+        playback_conversation["messages"][1]["requestId"] = playback_request_id
+        playback_created = client.put(
+            f"/api/user/chat/conversations/{playback_conversation_id}",
+            json={"expected_revision": 0, "conversation": playback_conversation},
+        )
+        assert playback_created.status_code == 200, playback_created.text
+        playback_saved = client.post(
+            f"/api/user/chat/conversations/{playback_conversation_id}/media-playback",
+            json={
+                "message_id": "message_assistant_01",
+                "request_id": playback_request_id,
+                "file_id": "gen_media_file_12345678",
+                "position_ms": 42_000,
+                "updated_at": int(time.time() * 1000),
+            },
+        )
+        assert playback_saved.status_code == 200, playback_saved.text
+        assert playback_saved.json()["revision"] == 2
+        assert playback_saved.json()["mediaPlayback"][0]["positionMs"] == 42_000
+        other_request = client.post(
+            f"/api/user/chat/conversations/{playback_conversation_id}/media-playback",
+            json={
+                "message_id": "message_assistant_01",
+                "request_id": "req_not_owned_0001",
+                "file_id": "gen_media_file_12345678",
+                "position_ms": 1_000,
+                "updated_at": int(time.time() * 1000),
+            },
+        )
+        assert other_request.status_code == 404
+        playback_list = client.get("/api/user/chat/conversations")
+        assert playback_list.status_code == 200
+        saved_playback = next(row for row in playback_list.json()["data"] if row["id"] == playback_conversation_id)
+        assert saved_playback["messages"][1]["mediaPlayback"][0]["positionMs"] == 42_000
+        app.state.telemetry = previous_telemetry
+
         # A tool-only assistant message is still a valid persisted activity record.
         tool_only_id = "c2a_toolonly_000001"
         tool_only = _conversation(tool_only_id)
@@ -201,7 +303,7 @@ def test_web_chat_conversation_api_auth_ownership_sync_and_conflicts(tmp_path: P
 
         too_long_reply = _conversation("c2a_longreply_bad_0001")
         too_long_reply["apiKeyId"] = key_id
-        too_long_reply["messages"][1]["content"] = "x" * 32001
+        too_long_reply["messages"][1]["content"] = "x" * 256001
         rejected_reply = client.put(
             f"/api/user/chat/conversations/{too_long_reply['id']}",
             json={"expected_revision": 0, "conversation": too_long_reply},
