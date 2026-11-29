@@ -1892,8 +1892,9 @@
       }
       const sourceFrame=result.value;
       try{
-        if(!nativeVideoRootsValid(state.context,state.requestId,state.revision,state.source) ||
-            document.visibilityState==="hidden"){
+        // The original ChatGPT Worker tab is normally backgrounded while the
+        // user views Web Chat. Visibility alone must not terminate its stream.
+        if(!nativeVideoRootsValid(state.context,state.requestId,state.revision,state.source)){
           void stopNativeVideoStream(stream.streamId);
           break;
         }
@@ -2060,7 +2061,9 @@
     for(const state of stream.channels){
       const tick=now=>{
         if(state.stopped || stream.stopped)return;
-        if(!nativeVideoRootsValid(context,requestId,revision,state.source) || document.visibilityState==="hidden"){
+        // Do not stop just because the Worker tab is backgrounded; Chrome may
+        // throttle fallback rAF, while the captureStream track can keep flowing.
+        if(!nativeVideoRootsValid(context,requestId,revision,state.source)){
           void stopNativeVideoStream(streamId);return;
         }
         try{encodeNativeVideoSourceFrame(state,state.source,now);}
