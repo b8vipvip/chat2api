@@ -5141,11 +5141,16 @@
       }catch(_){}
     }
   }
-  async function requestNativeVideoKeyframe(session,index){
-    const now=Date.now();
+  function nativeVideoKeyframeRequestAllowed(session,index,now){
+    if(!session || !(session.lastKeyframeRequestAt instanceof Map) ||
+        !Number.isInteger(index) || index<0 || index>=4 || !Number.isFinite(now))return false;
     const lastRequested=session.lastKeyframeRequestAt.get(index)||0;
-    if(now-lastRequested<500)return;
+    if(now-lastRequested<500)return false;
     session.lastKeyframeRequestAt.set(index,now);
+    return true;
+  }
+  async function requestNativeVideoKeyframe(session,index){
+    if(!nativeVideoKeyframeRequestAllowed(session,index,Date.now()))return;
     try{
       await fetch("/api/user/chat/requests/"+encodeURIComponent(session.requestId)+"/native-content/video/keyframe",{
         method:"POST",credentials:"same-origin",cache:"no-store",
