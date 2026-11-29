@@ -297,7 +297,7 @@
       types:["comment","string","number","keyword"]};
   }
   const CODE_HIGHLIGHTERS = {
-    json:{pattern:/"(?:\\.|[^"\\])*"(?=\s*:)|("(?:\\.|[^"\\])*")|(-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|(true|false|null)\b/gi,
+    json:{pattern:/("(?:\\.|[^"\\])*"(?=\s*:))|("(?:\\.|[^"\\])*")|(-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|(true|false|null)\b/gi,
       types:["key","string","number","keyword"]},
     python:codePattern("#[^\\n]*",
       "def|class|import|from|as|return|yield|if|elif|else|for|while|in|is|not|and|or|with|try|except|finally|raise|pass|lambda|async|await|True|False|None|match|case|global|nonlocal|assert|del",
@@ -328,7 +328,7 @@
     kotlin:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
       "as|break|class|continue|do|else|false|for|fun|if|in|interface|is|null|object|package|return|super|this|throw|true|try|typealias|typeof|val|var|when|while|by|catch|constructor|finally|import|init|where|suspend|inline|data|sealed|open|override|private|protected|public"),
     swift:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
-      "associatedtype|class|deinit|enum|extension|func|import|init|inout|internal|let|open|operator|private|protocol|public|static|struct|subscript|typealias|var|break|case|continue|default|defer|do|else|fallthrough|for|guard|if|in|repeat|return|switch|where|while|as|catch|false|is|nil|rethrows|super|self|Self|throw|throws|true|try"),
+      "associatedtype|class|deinit|enum|extension|fileprivate|func|import|init|inout|internal|let|open|operator|private|protocol|public|static|struct|subscript|typealias|var|break|case|continue|default|defer|do|else|fallthrough|for|guard|if|in|repeat|return|switch|where|while|as|catch|false|is|nil|rethrows|super|self|Self|throw|throws|true|try"),
     php:codePattern("\\/\\/[^\\n]*|#[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
       "abstract|and|array|as|break|callable|case|catch|class|clone|const|continue|declare|default|do|else|elseif|empty|endfor|endforeach|endif|endswitch|endwhile|enum|eval|exit|extends|final|finally|fn|for|foreach|function|global|if|implements|include|instanceof|insteadof|interface|isset|list|match|namespace|new|or|print|private|protected|public|readonly|require|return|static|switch|throw|trait|try|unset|use|var|while|xor|yield|true|false|null"),
     ruby:codePattern("#[^\\n]*",
