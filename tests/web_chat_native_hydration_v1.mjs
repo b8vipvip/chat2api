@@ -309,12 +309,14 @@ assert.match(source,/void refreshDynamicNativeCanvasFrames\(\);\s*\}, 1500\);/,
 const conversation={id:"canvas-conversation",messages:[
   {id:"old",role:"assistant",requestId:"req_canvas_old_123456"},
   {id:"new",role:"assistant",requestId:"req_canvas_new_123456"},
+  {id:"live",role:"assistant",requestId:"req_canvas_live_123456"},
   {id:"static",role:"assistant",requestId:"req_text_123456"},
 ]};
-const canvas=(revision)=>({revision,finality:"verified-final",root:{tag:"div",children:[{tag:"canvas_raster"}]}});
+const canvas=(revision,tag="canvas_raster")=>({revision,finality:"verified-final",root:{tag:"div",children:[{tag}]}});
 const canvasState={user:{user_id:"owner"},storageKey:"owner-key",streaming:false,voiceActive:false,
   nativeInteractionRefreshInFlight:false,nativeSnapshots:new Map([
     ["req_canvas_old_123456",canvas(4)],["req_canvas_new_123456",canvas(7)],
+    ["req_canvas_live_123456",canvas(8,"canvas_surface")],
     ["req_text_123456",{revision:1,finality:"verified-final",root:{tag:"p",text:"plain"}}],
   ])};
 const actions=[];
@@ -327,7 +329,7 @@ const refreshDynamic=vm.runInNewContext(dynamicSource+"\nrefreshDynamicNativeCan
 });
 await refreshDynamic();
 await refreshDynamic();
-assert.deepEqual(actions.map(item=>item[0]),["req_canvas_new_123456","req_canvas_old_123456"],
+assert.deepEqual(actions.map(item=>item[0]),["req_canvas_live_123456","req_canvas_new_123456"],
   "dynamic canvas refresh rotates through the latest bounded set of native replies");
 assert.deepEqual(actions.map(item=>item[1].action),["refresh_canvas","refresh_canvas"]);
 assert.ok(actions.every(item=>item[1].interaction_id==="native_refresh" && item[1].value===null));
@@ -344,3 +346,171 @@ canvasState.streaming=false;
 canvasState.voiceActive=true;
 await refreshDynamic();
 assert.equal(actions.length,beforeBackoff,"do not poll during Voice");
+
+
+// Worker wall-clock to browser performance-clock conversion uses consistent
+// wall timestamps for NTP and performance timestamps only for elapsed RTT.
+{
+  const start=source.indexOf("  function nativeVideoPresentationOrigin(");
+  const end=source.indexOf("  const nativeVideoSessions=new Map();",start);
+  assert.ok(start>=0 && end>start);
+  const helper=vm.runInNewContext(source.slice(start,end)+"\nnativeVideoPresentationOrigin",{Number});
+  const opened={
+    server_received_at_ms:2000000000000,
+    server_sent_at_ms:2000000000005,
+    worker_clock:{offset_ms:30,uncertainty_ms:5,worker_wall_start_ms:2000000000400},
+  };
+  const origin=helper(opened,1999999999900,2000000000050,5000,5150);
+  assert.ok(origin);
+  assert.equal(origin.timestamp,0);
+  assert.ok(Math.abs(origin.wall-5602.5)<0.01);
+  assert.equal(origin.uncertainty_ms,77.5);
+  assert.equal(helper({...opened,worker_clock:{...opened.worker_clock,uncertainty_ms:200}},
+    1999999999900,2000000000050,5000,5150),null,"high uncertainty falls back to local playout anchoring");
+  assert.equal(helper(opened,1999999999900,2000000000050,5000,5150+100),null,
+    "a wall-clock jump falls back instead of corrupting the media timeline");
+}
+
+
+// Stopping a live preview releases its decoder canvas and restores the
+// verified static PNG fallback instead of leaving a stale last video frame.
+{
+  const canvas={hidden:false,width:640,height:360,parentElement:{
+    querySelector:()=>image,
+  }};
+  const image={style:{visibility:"hidden"}};
+  const decoder={closed:false,close(){this.closed=true;}};
+  const controller={aborted:false,abort(){this.aborted=true;}};
+  const sessions=new Map([["req_stop_video",{stopped:false,channels:new Map([
+    [0,{index:0,decoder}],
+  ]),controller,streamId:"a".repeat(32)}]]);
+  const start=source.indexOf("  async function stopNativeVideoPreview(");
+  const end=source.indexOf("  async function requestNativeVideoKeyframe(",start);
+  assert.ok(start>=0 && end>start);
+  const stop=vm.runInNewContext(source.slice(start,end)+"\nstopNativeVideoPreview",{
+    nativeVideoSessions:sessions,nativeVideoCanvas:()=>canvas,
+  });
+  await stop("req_stop_video",false);
+  assert.equal(sessions.size,0);
+  assert.equal(decoder.closed,true);
+  assert.equal(controller.aborted,true);
+  assert.equal(canvas.hidden,true);
+  assert.equal(canvas.width,0);
+  assert.equal(canvas.height,0);
+  assert.equal(image.style.visibility,"");
+}
+
+
+// A single native Canvas may use the negotiated 1080p path; multiple
+// simultaneous channels stay at 720p and share a bounded decoded-pixel budget.
+{
+  const start=source.indexOf("  function nativeVideoChannelListValid(");
+  const end=source.indexOf("  function nativeVideoPresentationOrigin(",start);
+  assert.ok(start>=0 && end>start);
+  const valid=vm.runInNewContext(source.slice(start,end)+"\nnativeVideoChannelListValid",{Array,Number,Set});
+  assert.equal(valid([{index:0,width:1920,height:1080}]),true);
+  assert.equal(valid(Array.from({length:4},(_,index)=>({index,width:1280,height:720}))),true);
+  assert.equal(valid([{index:0,width:1920,height:1080},{index:1,width:640,height:360}]),false);
+  assert.equal(valid([{index:0,width:1280,height:720},{index:0,width:640,height:360}]),false);
+  assert.equal(valid(Array.from({length:4},(_,index)=>({index,width:1920,height:1080}))),false);
+}
+
+
+// The 1.5-second static snapshot refresh must not replace the Worker capture
+// context underneath an active or currently starting continuous video stream.
+{
+  const activeVideos=new Map([["req_canvas_new_123456",{}]]);
+  const startingVideos=new Map([["req_canvas_old_123456",{}]]);
+  const guardedState={...canvasState,nativeInteractionRefreshInFlight:false,
+    nativeCanvasRefreshRetryAt:0,nativeCanvasRefreshCursor:null};
+  const guardedActions=[];
+  const guardedRefresh=vm.runInNewContext(dynamicSource+"\nrefreshDynamicNativeCanvasFrames",{
+    state:guardedState,document:{hidden:false},currentConversation:()=>conversation,
+    refreshNativeSnapshot:async()=>true,
+    submitNativeInteraction:async(id,value)=>{guardedActions.push([id,value]);return {ok:true};},
+    nativeVideoSessions:activeVideos,nativeVideoStartTasks:startingVideos,
+    Date,Set,Promise,WeakMap,
+  });
+  await guardedRefresh();
+  assert.equal(guardedActions.length,0,
+    "active and starting video streams are excluded from periodic PNG recapture");
+}
+
+
+// Interactive/media refresh must also leave a live Canvas capture context alone.
+{
+  const start=source.indexOf("  async function refreshInteractiveNativeSnapshots()");
+  const end=source.indexOf("  async function hydrateNativeSnapshots(",start);
+  assert.ok(start>=0 && end>start);
+  const interactiveSource=source.slice(start,end);
+  const requestId="req_canvas_live_123456";
+  const interactiveState={user:{user_id:"owner"},storageKey:"owner-key",streaming:false,voiceActive:false,
+    nativeInteractionRefreshInFlight:false,nativeSnapshots:new Map([[requestId,{
+      revision:1,finality:"verified-final",root:{tag:"div",children:[
+        {tag:"canvas_raster"},{tag:"button",interaction_id:"native_control_1"},
+      ]},
+    }]])};
+  const conversationWithCanvas={id:"canvas-live",messages:[{role:"assistant",requestId}]};
+  const active=new Map([[requestId,{}]]);
+  const calls=[];
+  const refreshInteractive=vm.runInNewContext(interactiveSource+"\nrefreshInteractiveNativeSnapshots",{
+    state:interactiveState,document:{hidden:false},currentConversation:()=>conversationWithCanvas,
+    nativeVideoSessions:active,nativeVideoStartTasks:new Map(),
+    refreshNativeSnapshot:async id=>calls.push(["snapshot",id]),
+    submitNativeInteraction:async(id,value)=>calls.push(["interaction",id,value]),
+    Date,Set,Promise,
+  });
+  await refreshInteractive();
+  assert.equal(calls.length,0,"periodic control/media recapture is skipped for active video streams");
+}
+
+
+// A newer verified snapshot must start a fresh video stream after an older
+// start request settles; it must not be lost behind the in-flight promise.
+{
+  const start=source.indexOf("  const nativeVideoStartTasks=new Map();");
+  const end=source.indexOf("  function resumeVisibleNativeVideo()",start);
+  assert.ok(start>=0 && end>start);
+  const starts=[],resolvers=[];
+  const wrapper=vm.runInNewContext(source.slice(start,end)+"\nstartNativeVideoPreview",{
+    startNativeVideoPreviewInner:async(_id,snapshot)=>new Promise(resolve=>{
+      starts.push(snapshot.revision);resolvers.push(resolve);
+    }),
+    Promise,Map,
+  });
+  const first=wrapper("req_video_revision_123456",{revision:1});
+  const second=wrapper("req_video_revision_123456",{revision:2});
+  assert.deepEqual(starts,[1],"same request does not start two encoders concurrently");
+  resolvers[0]();
+  await first;
+  await Promise.resolve();await Promise.resolve();
+  assert.deepEqual(starts,[1,2],"newer revision is queued after the old start finishes");
+  resolvers[1]();
+  await second;
+}
+
+
+// The Worker monotonic media timeline is mapped onto the browser performance
+// clock using bounded NTP offset and request/response transit uncertainty.
+{
+  const syncStart=source.indexOf("  function nativeVideoPresentationOrigin(");
+  const syncEnd=source.indexOf("  const nativeVideoSessions",syncStart);
+  assert.ok(syncStart>=0 && syncEnd>syncStart);
+  const estimate=vm.runInNewContext(
+    source.slice(syncStart,syncEnd)+"\nnativeVideoPresentationOrigin",
+    {Number,Math},
+  );
+  const opened={
+    server_received_at_ms:100020,
+    server_sent_at_ms:100080,
+    worker_clock:{offset_ms:10,uncertainty_ms:10,worker_wall_start_ms:100050},
+  };
+  const origin=estimate(opened,100000,100100,5000,5100);
+  assert.equal(origin.timestamp,0);
+  assert.equal(origin.wall,5200);
+  assert.equal(origin.uncertainty_ms,30);
+  assert.equal(estimate({...opened,worker_clock:{...opened.worker_clock,uncertainty_ms:90}},
+    100000,100100,5000,5100),null,"uncertain cross-device offsets fall back to a local monotonic clock");
+  assert.equal(estimate(opened,100000,100200,5000,5100),null,
+    "wall-clock jumps are rejected instead of shifting the media timeline");
+}
