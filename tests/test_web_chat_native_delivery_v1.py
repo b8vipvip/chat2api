@@ -453,7 +453,12 @@ def test_native_video_api_is_owner_bound_and_relays_verified_worker_frames(tmp_p
 
     class VideoSocket:
         def __init__(self): self.sent=[]
-        async def send_json(self,payload): self.sent.append(dict(payload))
+        async def send_json(self,payload):
+            self.sent.append(dict(payload))
+            if payload.get("type")=="chat.native.video.control" and payload.get("action")=="start":
+                await app.state.native_video_control_ack_receiver("worker-native-video",self,{
+                    "type":"chat.native.video.control.ack","request_id":payload["request_id"],
+                    "stream_id":payload["stream_id"],"action":"start","ok":True})
 
     with TestClient(app) as client:
         registered=client.post("/api/user/register",headers={"Origin":"http://testserver"},

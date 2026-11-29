@@ -379,7 +379,13 @@
 
   handleServerMessage = async function handleConversationAwareServerMessage(message) {
     if (message?.type === "chat.native.video.control") {
-      return enqueueDispatch(() => dispatchNativeVideoControl(message));
+      return enqueueDispatch(async()=>{
+        const result=await dispatchNativeVideoControl(message);
+        await trySendSocket({type:"chat.native.video.control.ack",request_id:String(message.request_id||""),
+          stream_id:String(message.stream_id||""),action:String(message.action||""),
+          ok:result?.ok===true,error:String(result?.error||"").slice(0,120)});
+        return result;
+      });
     }
     if (message?.type === "chat.native.interaction") {
       return enqueueDispatch(() => dispatchNativeInteraction(message));

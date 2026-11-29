@@ -75,6 +75,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
         raise RuntimeError("Web Chat native delivery requires the production native snapshot authority")
     video_streams = NativeVideoStreamStore()
     app.state.native_video_streams = video_streams
+    pending_native_video_controls: dict[tuple[str, str, str, str], asyncio.Future] = {}
 
     def current_user(request: Request):
         accounts = getattr(request.app.state, "user_accounts", None)
@@ -332,6 +333,9 @@ def install_web_chat_features_v1(app: Any) -> Any:
             )
         except ValueError as error:
             raise HTTPException(status_code=429, detail=str(error), headers=_PRIVATE_HEADERS) from None
+        control_key = (client_id, request_id, opened["stream_id"], "start")
+        control_future = asyncio.get_running_loop().create_future()
+        pending_native_video_controls[control_key] = control_future
         try:
             await registry.send(client_id, {
                 "type": "chat.native.video.control", "action": "start",
@@ -339,9 +343,14 @@ def install_web_chat_features_v1(app: Any) -> Any:
                 "revision": opened["revision"], "codec": opened["codec"],
                 "fps": opened["fps"], "canvases": opened["canvases"],
             })
-        except Exception:
+            control_ack = await asyncio.wait_for(control_future, timeout=3.0)
+            if control_ack.get("ok") is not True:
+                raise RuntimeError(str(control_ack.get("error") or "Worker rejected native video start"))
+        except Exception as error:
             video_streams.close(stream_id=opened["stream_id"], owner_key_id=owner, request_id=request_id)
-            raise HTTPException(status_code=503, detail="Worker rejected native video start", headers=_PRIVATE_HEADERS) from None
+            raise HTTPException(status_code=503, detail=str(error)[:120] or "Worker native video start timed out", headers=_PRIVATE_HEADERS) from None
+        finally:
+            pending_native_video_controls.pop(control_key, None)
         return JSONResponse(opened, headers={**_PRIVATE_HEADERS, "X-Content-Type-Options": "nosniff"})
 
     @app.get("/api/user/chat/requests/{request_id}/native-content/video/next")
@@ -440,6 +449,23 @@ def install_web_chat_features_v1(app: Any) -> Any:
         }
 
     app.state.native_video_chunk_receiver = receive_native_video_chunk
+
+    async def receive_native_video_control_ack(client_id: str, websocket: Any, message: dict[str, Any]) -> bool:
+        if (not isinstance(message, dict) or message.get("type") != "chat.native.video.control.ack"
+                or message.get("action") != "start" or type(message.get("ok")) is not bool):
+            return False
+        request_id = str(message.get("request_id") or "")
+        stream_id = str(message.get("stream_id") or "")
+        key = (client_id, request_id, stream_id, "start")
+        future = pending_native_video_controls.get(key)
+        if (not future or future.done() or app.state.registry.sockets.get(client_id) is not websocket
+                or not re.fullmatch(r"[a-f0-9]{32}", stream_id)):
+            return False
+        future.set_result({"ok": message["ok"], "error": str(message.get("error") or "")[:120]})
+        return True
+
+    app.state.native_video_control_ack_receiver = receive_native_video_control_ack
+
 
     @app.get("/api/user/chat/requests/{request_id}/native-content")
     async def user_chat_native_content(request_id: str, request: Request) -> Response:
