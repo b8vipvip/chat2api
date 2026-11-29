@@ -446,6 +446,7 @@ def test_native_canvas_refresh_allows_bounded_live_frame_cadence(tmp_path: Path)
     import base64
     import io
     import time
+    from types import SimpleNamespace
     from PIL import Image
     import app.web_chat_integration_v1 as web_chat_integration
 
@@ -486,6 +487,7 @@ def test_native_canvas_refresh_allows_bounded_live_frame_cadence(tmp_path: Path)
         assert session.status_code == 200, session.text
         owner_key = session.json()["key_id"]
         request_id = "req_canvas_rate_123456"
+        web_chat_integration.native_canvas_refresh_at.pop(request_id, None)
 
         async def record():
             await app.state.telemetry.upsert({
