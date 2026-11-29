@@ -43,6 +43,7 @@ from typing import Any, Literal
 logger = logging.getLogger(__name__)
 
 PRIVATE = {"Cache-Control": "private, no-store", "Vary": "Cookie"}
+DOT_FRAME_INTERVAL_SECONDS = 0.1
 LEASE_SECONDS = 1800
 
 
@@ -186,6 +187,8 @@ class DotStore:
                 "approval_status": "TEXT NOT NULL DEFAULT 'not_required'",
                 "approval_resume_status": "TEXT NOT NULL DEFAULT 'queued'",
                 "frame_refreshed": "REAL NOT NULL DEFAULT 0",
+                "frame_stream_started": "REAL NOT NULL DEFAULT 0",
+                "frame_last_quota_at": "REAL NOT NULL DEFAULT 0",
                 "multi_agent": "INTEGER NOT NULL DEFAULT 0",
                 "agent_state": "TEXT NOT NULL DEFAULT 'disabled'",
                 "agent_results": "TEXT NOT NULL DEFAULT '[]'",
@@ -1123,8 +1126,9 @@ class DotStore:
                 raise ValueError("Dot executor capacity reached")
             request_id="frame_"+uuid.uuid4().hex
             db.execute("""UPDATE dot_tasks SET status='manual',request_id=?,lease_until=?,
-                frame_refreshed=?,updated=? WHERE owner=? AND id=?""",
-                (request_id,now+120,now,now,owner,task_id))
+                frame_refreshed=?,frame_stream_started=?,frame_last_quota_at=?,updated=?
+                WHERE owner=? AND id=?""",
+                (request_id,now+120,now,now,now,now,owner,task_id))
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",(owner,task_id)).fetchone())
 
     def frame_refresh_heartbeat(self, task):
@@ -1137,13 +1141,19 @@ class DotStore:
             now=time.time()
             if row["stop_requested"] or row["lease_until"]<=now:
                 raise ValueError("Live frame stream stopped")
+            if now-row["frame_stream_started"]>300:
+                raise ValueError("Live frame stream duration limit reached")
             policy=self._policy(db,task["owner"])
             if (not policy["enabled"] or row["approval_status"] in {"pending","rejected"}
                     or (policy["require_approval_for_compute"] and row["approval_status"]!="approved")):
                 raise ValueError("Dot access disabled or approval missing")
-            db.execute("""UPDATE dot_tasks SET lease_until=?
+            quota_at=row["frame_last_quota_at"]
+            if now-quota_at>=5:
+                self._consume_tool_quota(db,task["owner"],now,policy)
+                quota_at=now
+            db.execute("""UPDATE dot_tasks SET lease_until=?,frame_last_quota_at=?
                 WHERE owner=? AND id=? AND request_id=? AND status='manual'""",
-                (now+120,task["owner"],task["id"],task["request_id"]))
+                (now+120,quota_at,task["owner"],task["id"],task["request_id"]))
             return now+120
 
     def frame_refresh_finish(self, task, *, frame="", error=""):
@@ -1856,7 +1866,7 @@ def install_dot_v1(app: FastAPI):
                            +str(len(frame_bytes)).encode("ascii")
                            +b"\\r\\nCache-Control: no-store\\r\\n\\r\\n"
                            +frame_bytes+b"\\r\\n")
-                    await asyncio.sleep(max(0.0,0.2-(time.monotonic()-frame_started)))
+                    await asyncio.sleep(max(0.0,DOT_FRAME_INTERVAL_SECONDS-(time.monotonic()-frame_started)))
             except asyncio.CancelledError:
                 raise
             except Exception as error:

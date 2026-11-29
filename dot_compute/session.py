@@ -15,7 +15,7 @@ REQUEST_HEADERS = {"accept","accept-language","cookie","authorization","referer"
 def command(page, request):
     action = request["action"]
     if action == "frame":
-        shot = page.screenshot(type="jpeg",quality=45,timeout=4000)
+        shot = page.screenshot(type="jpeg",quality=35,timeout=4000)
         current = urlsplit(page.url)
         safe_url = current.scheme + "://" + current.netloc + current.path if current.scheme and current.netloc else "about:blank"
         return {"text":"","elements":[],"width":800,"height":450,"url":safe_url,

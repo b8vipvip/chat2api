@@ -416,3 +416,50 @@ def test_frame_stream_heartbeat_extends_lease_and_obeys_admin_disable(tmp_path):
         store.frame_refresh_heartbeat(frame_task)
     stopped = store.frame_refresh_finish(frame_task, frame="ZmFrZQ==")
     assert stopped["status"] == "cancelled"
+
+
+def test_dot_browser_preview_targets_ten_frames_per_second():
+    from app.dot_v1 import DOT_FRAME_INTERVAL_SECONDS
+
+    assert DOT_FRAME_INTERVAL_SECONDS == 0.1
+
+
+def test_frame_preview_is_duration_bounded_and_charged_to_daily_tool_quota(tmp_path):
+    import time
+    import uuid
+    import pytest
+    import app.dot_v1 as dot
+
+    store=dot.DotStore(tmp_path)
+    owner="frame-quota-owner"
+    task=store.create(owner,dot.DotGoal(
+        goal="Inspect a page",model="default",provider="browser_session",
+        idempotency_key=uuid.uuid4()),"binding")
+    owner_hash=store._owner_hash(owner)
+    store.admin_set_policy(owner_hash,{
+        "enabled":True,"max_active_tasks":1,"max_daily_tasks":10,
+        "max_daily_tool_calls":1,"max_browser_actions_per_task":5,
+        "require_approval_for_compute":False,
+    })
+    store.schedule(owner,task["id"],0,86400)
+    paused=store.control(owner,task["id"],"pause")
+    frame_task=store.frame_refresh_claim(owner,task["id"],paused["updated"])
+
+    with store.tx() as db:
+        db.execute("UPDATE dot_tasks SET frame_last_quota_at=? WHERE owner=? AND id=?",
+                   (time.time()-6,owner,task["id"]))
+    store.frame_refresh_heartbeat(frame_task)
+    with store.tx() as db:
+        used=db.execute("SELECT tool_calls FROM dot_daily_usage WHERE owner=?",
+                        (owner,)).fetchone()["tool_calls"]
+        db.execute("UPDATE dot_tasks SET frame_last_quota_at=? WHERE owner=? AND id=?",
+                   (time.time()-6,owner,task["id"]))
+    assert used==1
+    with pytest.raises(ValueError,match="daily Dot tool-call quota"):
+        store.frame_refresh_heartbeat(frame_task)
+
+    with store.tx() as db:
+        db.execute("UPDATE dot_tasks SET frame_stream_started=? WHERE owner=? AND id=?",
+                   (time.time()-301,owner,task["id"]))
+    with pytest.raises(ValueError,match="duration limit"):
+        store.frame_refresh_heartbeat(frame_task)
