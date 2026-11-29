@@ -5041,6 +5041,27 @@
     const merged = {...snapshot,assets,files,finality};
     return JSON.stringify(merged) === JSON.stringify(previous) ? null : merged;
   }
+  function nativeVideoPresentationOrigin(opened,clientSentWallMs,clientReceivedWallMs,clientSentPerfMs,clientReceivedPerfMs){
+    const clock=opened?.worker_clock;
+    const serverReceived=Number(opened?.server_received_at_ms);
+    const serverSent=Number(opened?.server_sent_at_ms);
+    const values=[clientSentWallMs,clientReceivedWallMs,clientSentPerfMs,clientReceivedPerfMs,
+      serverReceived,serverSent,clock?.offset_ms,clock?.uncertainty_ms,clock?.worker_wall_start_ms];
+    if(values.some(value=>typeof value!=="number" || !Number.isFinite(value)) ||
+        clock.uncertainty_ms<0 || serverSent<serverReceived)return null;
+    const clientRtt=clientReceivedPerfMs-clientSentPerfMs;
+    const serverWork=serverSent-serverReceived;
+    const networkRtt=clientRtt-serverWork;
+    if(clientRtt<0 || networkRtt<0 || networkRtt>10000)return null;
+    const serverMinusClient=((serverReceived-clientSentWallMs)+(serverSent-clientReceivedWallMs))/2;
+    const uncertainty=clock.uncertainty_ms+networkRtt/2;
+    if(!Number.isFinite(serverMinusClient) || uncertainty>100)return null;
+    const workerStartClientWall=clock.worker_wall_start_ms-clock.offset_ms-serverMinusClient;
+    const clientPerfOrigin=clientReceivedPerfMs+(workerStartClientWall-clientReceivedWallMs);
+    if(!Number.isFinite(clientPerfOrigin))return null;
+    return {timestamp:0,wall:clientPerfOrigin+160,uncertainty_ms:uncertainty};
+  }
+
   const nativeVideoSessions=new Map();
   function nativeVideoHost(requestId){
     for(const host of document.querySelectorAll('[data-chat2api-native-render-request-id]')){
@@ -5157,7 +5178,8 @@
     const conversationId=currentConversation()?.id;
     if(!owner || !scope || !conversationId)return;
     const controller=new AbortController();
-    const clientSentAtMs=performance.now();
+    const clientSentAtMs=Date.now();
+    const clientSentPerfAtMs=performance.now();
     let response;
     try{
       response=await fetch("/api/user/chat/requests/"+encodeURIComponent(requestId)+"/native-content/video/start",{
@@ -5166,7 +5188,8 @@
         body:JSON.stringify({revision:snapshot.revision,client_sent_at_ms:clientSentAtMs}),
       });
     }catch(_){return;}
-    const clientReceivedAtMs=performance.now();
+    const clientReceivedAtMs=Date.now();
+    const clientReceivedPerfAtMs=performance.now();
     if(!response.ok)return;
     let opened;
     try{opened=await response.json();}catch(_){return;}
@@ -5175,20 +5198,8 @@
       if(/^[a-f0-9]{32}$/.test(opened.stream_id||""))try{await fetch("/api/user/chat/requests/"+encodeURIComponent(requestId)+"/native-content/video/stop",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({stream_id:opened.stream_id})});}catch(_){}
       return;
     }
-    let presentationOriginSeed=null;
-    const workerClock=opened.worker_clock;
-    const serverReceived=Number(opened.server_received_at_ms),serverSent=Number(opened.server_sent_at_ms);
-    const clientDelay=(clientReceivedAtMs-clientSentAtMs)-(serverSent-serverReceived);
-    if(workerClock && Number.isFinite(workerClock.offset_ms) && Number.isFinite(workerClock.uncertainty_ms) &&
-        Number.isFinite(workerClock.worker_wall_start_ms) && Number.isFinite(serverReceived) &&
-        Number.isFinite(serverSent) && clientDelay>=0 && clientDelay<=10000){
-      const serverMinusClient=((serverReceived-clientSentAtMs)+(serverSent-clientReceivedAtMs))/2;
-      const uncertainty=workerClock.uncertainty_ms+clientDelay/2;
-      if(uncertainty<=100){
-        const clientPerfOrigin=workerClock.worker_wall_start_ms-workerClock.offset_ms-serverMinusClient;
-        presentationOriginSeed={timestamp:0,wall:clientPerfOrigin+160};
-      }
-    }
+    const presentationOriginSeed=nativeVideoPresentationOrigin(
+      opened,clientSentAtMs,clientReceivedAtMs,clientSentPerfAtMs,clientReceivedPerfAtMs);
     const session={requestId,streamId:opened.stream_id,revision:snapshot.revision,owner,scope,
       conversationId,controller,channels:new Map(),stopped:false,lastKeyframeRequestAt:0,
       presentationOriginSeed,presentationOrigin:presentationOriginSeed?{...presentationOriginSeed}:null};

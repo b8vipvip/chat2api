@@ -1467,3 +1467,25 @@ assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
   assert.ok(cache.has("39"));
   assert.ok([...cache.values()].reduce((n,x)=>n+new TextEncoder().encode(JSON.stringify(x.response.snapshot)).length,0)<=16*1024*1024);
 }
+
+
+// Video source deduplication must preserve valid flat/solid-colour frames.
+{
+  const start=code.indexOf("  function nativeVideoFrameSampleHash(");
+  const end=code.indexOf("  function nativeVideoBase64(",start);
+  assert.ok(start>=0 && end>start);
+  const sample=runInNewContext(code.slice(start,end)+"\nnativeVideoFrameSampleHash",{Math});
+  const pixels=new Uint8ClampedArray(96*54*4);
+  pixels.fill(255);
+  const state={output:{},probeContext:{
+    drawImage(){},
+    getImageData(){return {data:pixels};},
+  }};
+  const solid=sample(state);
+  assert.equal(typeof solid,"number");
+  assert.equal(sample(state),solid,"unchanged solid frames are deduplicated");
+  pixels[0]=0;
+  assert.notEqual(sample(state),solid,"changed solid frames are retained");
+  const unreadable={output:{},probeContext:{drawImage(){},getImageData(){throw new Error("tainted");}}};
+  assert.equal(sample(unreadable),null,"unreadable source falls back to encoding instead of dropping frames");
+}

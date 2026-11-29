@@ -344,3 +344,25 @@ canvasState.streaming=false;
 canvasState.voiceActive=true;
 await refreshDynamic();
 assert.equal(actions.length,beforeBackoff,"do not poll during Voice");
+
+
+// Worker wall-clock to browser performance-clock conversion uses consistent
+// wall timestamps for NTP and performance timestamps only for elapsed RTT.
+{
+  const start=source.indexOf("  function nativeVideoPresentationOrigin(");
+  const end=source.indexOf("  const nativeVideoSessions=new Map();",start);
+  assert.ok(start>=0 && end>start);
+  const helper=vm.runInNewContext(source.slice(start,end)+"\nnativeVideoPresentationOrigin",{Number});
+  const opened={
+    server_received_at_ms:2000000000000,
+    server_sent_at_ms:2000000000005,
+    worker_clock:{offset_ms:30,uncertainty_ms:5,worker_wall_start_ms:2000000000400},
+  };
+  const origin=helper(opened,1999999999900,2000000000050,5000,5150);
+  assert.ok(origin);
+  assert.equal(origin.timestamp,0);
+  assert.ok(Math.abs(origin.wall-5502.5)<0.01);
+  assert.equal(origin.uncertainty_ms,77.5);
+  assert.equal(helper({...opened,worker_clock:{...opened.worker_clock,uncertainty_ms:200}},
+    1999999999900,2000000000050,5000,5150),null,"high uncertainty falls back to local playout anchoring");
+}

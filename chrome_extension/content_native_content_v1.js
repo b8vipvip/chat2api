@@ -1635,18 +1635,14 @@
       region.roots.every((root,index)=>root===context.roots[index] && root.isConnected) &&
       context.roots.some(root=>root===canvas || root.contains?.(canvas));
   }
-  function nativeVideoFrameHasContent(state){
+  function nativeVideoFrameSampleHash(state){
     try{
-      state.probeContext.drawImage(state.output,0,0,32,18);
-      const pixels=state.probeContext.getImageData(0,0,32,18).data;
-      let first=-1,variation=false;
-      for(let i=0;i<pixels.length;i+=4){
-        const value=(pixels[i]<<16)|(pixels[i+1]<<8)|pixels[i+2];
-        if(first<0)first=value;
-        else if(value!==first){variation=true;break;}
-      }
-      return variation;
-    }catch(_){return false;}
+      state.probeContext.drawImage(state.output,0,0,96,54);
+      const pixels=state.probeContext.getImageData(0,0,96,54).data;
+      let hash=2166136261;
+      for(let i=0;i<pixels.length;i++)hash=Math.imul(hash^pixels[i],16777619);
+      return hash>>>0;
+    }catch(_){return null;}
   }
   function nativeVideoBase64(bytes){
     let binary="";
@@ -1727,7 +1723,7 @@
         output.width=width;output.height=height;
         const outputContext=output.getContext("2d",{alpha:false,desynchronized:true});
         if(!outputContext)throw new Error("native-video-frame-surface-unavailable");
-        const probe=document.createElement("canvas");probe.width=32;probe.height=18;
+        const probe=document.createElement("canvas");probe.width=96;probe.height=54;
         const probeContext=probe.getContext("2d",{alpha:false,willReadFrequently:true});
         if(!probeContext)throw new Error("native-video-probe-surface-unavailable");
         const config={codec:"vp8",width,height,bitrate:Math.min(2500000,Math.max(300000,width*height*1.2)),
@@ -1737,7 +1733,7 @@
         const state={streamId,requestId,revision,context,index,width,height,source,output,outputContext,
           fps,currentFps:fps,successBatches:0,lastAdaptAt:performance.now(),
           encoder:null,pending:[],sequence:0,lastAckSequence:-1,lastTimestamp:-1,
-          probe,probeContext,blankRetries:0,retryAfter:0,
+          probe,probeContext,lastSampleHash:null,
           lastCapture:0,lastKeyframeAt:-Infinity,startedAt:stream.startedAt,
           forceKeyframe:true,waitingKeyframe:true,flushInFlight:false,flushTimer:null,
           raf:0,stopping:false,stopped:false};
@@ -1777,27 +1773,25 @@
         const interval=1000/state.currentFps;
         if(now-state.lastCapture>=interval){
           state.lastCapture=now;
-          if(now<state.retryAfter){
-            // A non-preserved WebGL drawing buffer may be cleared between paints.
-            // Retry on the next animation frame, then back off to 10Hz while blank.
-          }else if(state.encoder.encodeQueueSize<3){
+          if(state.encoder.encodeQueueSize<3){
             try{
               state.outputContext.clearRect(0,0,state.width,state.height);
               state.outputContext.drawImage(state.source,0,0,state.width,state.height);
-              if(!nativeVideoFrameHasContent(state)){
-                state.blankRetries++;state.forceKeyframe=true;
-                if(state.blankRetries>=2)state.retryAfter=now+100;
-              }else{
-                state.blankRetries=0;state.retryAfter=0;
-              const timestamp=Math.max(state.lastTimestamp+1,Math.round((now-state.startedAt)*1000));
-              const frame=new VideoFrame(state.output,{timestamp,duration:Math.round(1000000/state.currentFps)});
-              const keyFrame=state.forceKeyframe || state.sequence===0 || now-state.lastKeyframeAt>=1000;
-              state.encoder.encode(frame,{keyFrame});
-              frame.close();
-              state.lastTimestamp=timestamp;
-              if(keyFrame){state.lastKeyframeAt=now;state.forceKeyframe=false;}
+              const sampleHash=nativeVideoFrameSampleHash(state);
+              const duplicate=sampleHash!==null && sampleHash===state.lastSampleHash;
+              if(sampleHash!==null)state.lastSampleHash=sampleHash;
+              // Hashing a downsampled full-frame sample suppresses unchanged
+              // Canvas frames without rejecting valid solid-colour frames.
+              if(!duplicate){
+                const timestamp=Math.max(state.lastTimestamp+1,Math.round((now-state.startedAt)*1000));
+                const frame=new VideoFrame(state.output,{timestamp,duration:Math.round(1000000/state.currentFps)});
+                const keyFrame=state.forceKeyframe || state.sequence===0 || now-state.lastKeyframeAt>=1000;
+                state.encoder.encode(frame,{keyFrame});
+                frame.close();
+                state.lastTimestamp=timestamp;
+                if(keyFrame){state.lastKeyframeAt=now;state.forceKeyframe=false;}
               }
-            }catch(_){state.forceKeyframe=true;state.waitingKeyframe=true;state.blankRetries++;state.retryAfter=now+100;}
+            }catch(_){state.forceKeyframe=true;state.waitingKeyframe=true;}
           }else{state.currentFps=Math.max(10,state.currentFps-5);state.lastAdaptAt=now;state.forceKeyframe=true;}
         }
         state.raf=requestAnimationFrame(tick);
