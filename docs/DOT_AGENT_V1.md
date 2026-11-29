@@ -21,3 +21,7 @@
 独立启用 CHAT2API_DOT_COMPUTE_PROVIDERS=browser_session、DOT_BROWSER_SESSION_ENABLED=1、DOT_BROWSER_SESSION_IMAGE=固定 digest（dot_compute/Dockerfile.session）。每账户一个活跃任务会话、全局最多2个，闲置600秒/总寿命1800秒清理。真实 Chromium 进程跨 Agent 步骤保留，支持 navigate/click/type_text/scroll/observe；只执行批准 HTTPS 页面抓取后本地 inline JS，所有浏览器网络请求被拒绝，禁止外部表单提交、登录、外部子资源和文件下载。不是完整在线浏览器。最近 JPEG 画面由任务检查点私有存储，账户认证 GET 帧接口，Web Chat 轮询更新；不是连续视频流。运行器取消通道通过原 Socket 可读/断开检测，停止沙箱/不确定会话并验证清理；浏览器动作不自动重放，暂停正在操作的会话可能标记中断，待执行步骤仍可恢复。会话不会跨运行器重启保存 Cookie 或页面进程；待补真实 gVisor/Chromium smoke、安全压力、远程接管、跨主机持久化和出口代理。
 
 交互工具结果包含最多16个可见控件的实际视口坐标、标签及类型，供文本 Worker 规划点击，不读取表单当前值；画面和文本均限长。新导航在容量不足时不发起网站请求；取消导航时关闭原会话以避免不确定状态。
+
+
+## D-06 在线 Chromium 网络出口（首批）
+交互 Chromium 仍运行在 gVisor + Docker --network=none 容器内，不授予容器网络。Playwright route 将 HTTPS GET/HEAD 请求通过 stdin/stdout RPC 交给宿主可信 runner；runner 对每一个资源 URL 重新执行精确主机 allowlist、DNS 全量公网地址校验、选定 IP 固定连接及 TLS 主机名校验，不跟随重定向，而是把 3xx 返回浏览器再重新验证。请求只转发有限头部，Cookie/Authorization 仅发送给当前精确允许主机；响应仅传回白名单头部，Set-Cookie 由浏览器进程在内存上下文中管理。每个动作最多48个资源、每资源1.5MiB、每动作总计8MiB，响应/时间均有上限；只允许 GET/HEAD，禁止 POST/PUT/DELETE、WebSocket、下载。页面 JS、CSS、图片和 GET XHR/fetch 可运行，仍不支持常见 POST 登录/外部写入。DNS 私网/混合解析、重定向到未授权主机及超预算响应被阻断。该改动不改变容器网络隔离。账户 allowlist 由操作员配置 DOT_BROWSER_ALLOWED_HOSTS，不能由用户请求扩展。

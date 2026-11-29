@@ -62,12 +62,6 @@ jobs:
           primary="$(jq -r --arg path "$primary_path" '.[] | select(.path == $path) | .name' <<<"$catalog" | head -n1)"
           [[ -n "$primary" ]] || { echo "::error::Unable to resolve product validation workflow name for $primary_path"; exit 1; }
 
-          current_main="$(gh api "repos/$REPOSITORY/commits/$DEFAULT_BRANCH" --jq '.sha')"
-          [[ "$current_main" == "$MERGE_SHA" ]] || {
-            echo "::error::Default branch moved to $current_main before post-merge validation for $MERGE_SHA; refusing to validate a different commit"
-            exit 1
-          }
-
           printf '%s\n' "$primary" > /tmp/gptauto-required-workflows.txt
           echo "required-workflows=$primary" >> "$GITHUB_OUTPUT"
           echo "workflow-path=$primary_path" >> "$GITHUB_OUTPUT"
@@ -82,6 +76,15 @@ jobs:
             echo "validation-run-id=$existing_success" >> "$GITHUB_OUTPUT"
             echo "Reusing exact-SHA post-merge validation run $existing_success."
           else
+            # If no exact-SHA success exists, dispatch is safe only while the
+            # merge is still the branch tip. A later push must not make us
+            # validate a different tree. Existing exact-SHA success is reusable
+            # after main advances, which is essential for interrupted recovery.
+            current_main="$(gh api "repos/$REPOSITORY/commits/$DEFAULT_BRANCH" --jq '.sha')"
+            [[ "$current_main" == "$MERGE_SHA" ]] || {
+              echo "::error::Default branch moved to $current_main and no exact-SHA success exists for $MERGE_SHA; refusing to validate a different commit"
+              exit 1
+            }
             baseline="$(jq -r --arg workflow "$primary" '[.workflow_runs[] | select(.name == $workflow) | .id] | max // 0' <<<"$runs_before")"
             gh workflow view "$primary_path" --repo "$REPOSITORY" --yaml > /tmp/gptauto-product-workflow.yml
             grep -Eq '^[[:space:]]*workflow_dispatch:' /tmp/gptauto-product-workflow.yml || {
