@@ -1721,24 +1721,25 @@
             width>1920 || height>1080 || width*height>1920*1080 ||
             !nativeVideoRootsValid(context,requestId,revision,source))
           throw new Error("native-video-canvas-scope-invalid");
-        const output=document.createElement("canvas");
-        output.width=width;output.height=height;
-        const outputContext=output.getContext("2d",{alpha:false,desynchronized:true});
-        if(!outputContext)throw new Error("native-video-frame-surface-unavailable");
-        const probe=document.createElement("canvas");probe.width=96;probe.height=54;
-        const probeContext=probe.getContext("2d",{alpha:false,willReadFrequently:true});
-        if(!probeContext)throw new Error("native-video-probe-surface-unavailable");
         const config={codec:"vp8",width,height,bitrate:Math.min(2500000,Math.max(300000,width*height*1.2)),
           framerate:fps,latencyMode:"realtime"};
         const support=await VideoEncoder.isConfigSupported(config);
         if(!support?.supported)throw new Error("vp8-encoder-config-unsupported");
-        const state={streamId,requestId,revision,context,index,width,height,source,output,outputContext,
+        const output=document.createElement("canvas");
+        output.width=width;output.height=height;
+        const probe=document.createElement("canvas");probe.width=96;probe.height=54;
+        const state={streamId,requestId,revision,context,index,width,height,source,output,outputContext:null,
           fps,currentFps:fps,successBatches:0,lastAdaptAt:performance.now(),
           encoder:null,pending:[],sequence:0,lastAckSequence:-1,lastTimestamp:-1,
-          probe,probeContext,lastSampleHash:null,
+          probe,probeContext:null,lastSampleHash:null,
           lastCapture:0,lastKeyframeAt:-Infinity,startedAt:stream.startedAt,
           forceKeyframe:true,waitingKeyframe:true,flushInFlight:false,flushTimer:null,
           raf:0,stopping:false,stopped:false};
+        stream.channels.push(state);
+        state.outputContext=output.getContext("2d",{alpha:false,desynchronized:true});
+        if(!state.outputContext)throw new Error("native-video-frame-surface-unavailable");
+        state.probeContext=probe.getContext("2d",{alpha:false,willReadFrequently:true});
+        if(!state.probeContext)throw new Error("native-video-probe-surface-unavailable");
         state.encoder=new VideoEncoder({
           output(chunk){
             if(state.stopped)return;
@@ -1759,10 +1760,15 @@
           error(){state.waitingKeyframe=true;state.forceKeyframe=true;},
         });
         state.encoder.configure(support.config||config);
-        stream.channels.push(state);
       }
     }catch(error){
-      for(const channel of stream.channels)try{channel.encoder.close();}catch(_){}
+      for(const channel of stream.channels){
+        try{channel.encoder?.close();}catch(_){}
+        for(const surface of [channel.output,channel.probe]){
+          try{if(surface){surface.width=0;surface.height=0;}}catch(_){}
+        }
+        channel.pending.length=0;
+      }
       return {ok:false,error:String(error?.message||error).slice(0,120)};
     }
     nativeVideoStreams.set(streamId,stream);
