@@ -111,4 +111,13 @@ assert.ok(source.includes("new MediaStreamTrackProcessor({track})"));
 assert.ok(source.includes("else state.raf=requestAnimationFrame(tick)"));
 assert.ok(source.includes("type:\"chat.native.video.heartbeat\""));
 assert.ok(source.includes("clearInterval(stream.heartbeatTimer)"));
+const trackStart=source.indexOf("async function consumeNativeVideoTrack");
+const trackEnd=source.indexOf("async function startNativeVideoStream",trackStart);
+assert.ok(trackStart>=0 && trackEnd>trackStart);
+assert.equal(source.slice(trackStart,trackEnd).includes('document.visibilityState==="hidden"'),false,
+  "a backgrounded Worker tab must keep its live capture stream rather than stopping it");
+const tickStart=source.indexOf("const tick=now=>",source.indexOf("nativeVideoStreams.set(streamId,stream)"));
+assert.ok(tickStart>=0);
+assert.equal(source.slice(tickStart,tickStart+500).includes('document.visibilityState==="hidden"'),false,
+  "the rAF compatibility path must not be cancelled solely by background visibility");
 console.log("Native WebCodecs encoder cadence, timestamp, deduplication and backpressure tests passed");
