@@ -22,7 +22,7 @@ from .native_dynamic_media_v1 import (
     archive_interaction_images, InteractionMediaChunks, InteractionSnapshotChunks,
     MAX_INTERACTION_MEDIA_JSON,
 )
-from .native_video_stream_v1 import NativeVideoStreamStore, estimate_ntp_offset
+from .native_video_stream_v1 import NativeVideoStreamStore, scale_native_video_channels, estimate_ntp_offset
 from .user_commerce import USER_SESSION_COOKIE
 
 
@@ -348,28 +348,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
             children = node.get("children")
             if isinstance(children, list):
                 stack.extend(reversed(children))
-        # Preserve 4K for a single surface, then proportionally scale multiple
-        # surfaces to one aggregate 12MP budget before the Worker allocates buffers.
-        max_width, max_height = 4096, 2160
-        prepared = []
-        for index, width, height in sources:
-            scale = min(1.0, max_width / width, max_height / height)
-            out_width = max(2, int(width * scale) // 2 * 2)
-            out_height = max(2, int(height * scale) // 2 * 2)
-            prepared.append((index, out_width, out_height))
-        total_pixels = sum(width * height for _, width, height in prepared)
-        pixel_budget = 12 * 1024 * 1024
-        if total_pixels > pixel_budget:
-            aggregate_scale = math.sqrt(pixel_budget / total_pixels)
-            prepared = [
-                (index, max(2, int(width * aggregate_scale) // 2 * 2),
-                 max(2, int(height * aggregate_scale) // 2 * 2))
-                for index, width, height in prepared
-            ]
-        return [
-            {"index": index, "width": width, "height": height}
-            for index, width, height in prepared
-        ]
+        return scale_native_video_channels(sources)
 
     @app.post("/api/user/chat/requests/{request_id}/native-content/video/start")
     async def user_chat_native_video_start(request_id: str, request: Request) -> Response:
