@@ -15,7 +15,9 @@
 <form id="dotProfile"><label>名称 <input id="dotName" maxlength="80" required></label>
 <label>长期职责 <textarea id="dotInstructions" maxlength="4000" rows="4"></textarea></label>
 <button class="attach-button" type="submit" disabled>保存配置</button></form><button id="dotClearBrowserProfile" class="attach-button" type="button">清除浏览器登录状态</button></section>
-<section><h2>长期记忆（手动维护）</h2><form id="dotMemoryForm"><label>参考笔记 <textarea id="dotMemory" maxlength="4000" rows="4"></textarea></label><button class="attach-button" type="submit" disabled>保存记忆（留空清除）</button></form></section>
+<section><h2>长期记忆</h2><form id="dotMemoryForm"><label>参考笔记 <textarea id="dotMemory" maxlength="4000" rows="4"></textarea></label><button class="attach-button" type="submit" disabled>保存手动记忆（留空清除）</button></form>
+<label><input type="checkbox" id="dotAutoLearn"> 自动学习明确表达的非敏感偏好（默认关闭；只从用户自己输入的任务目标学习，不从网页或插件内容学习）</label>
+<h3>自动学习的记忆</h3><div id="dotLearnedMemory" aria-live="polite"></div></section>
 <section><h2>新建任务</h2>
 <form id="dotGoalForm"><label>目标 <textarea id="dotGoal" maxlength="8000" rows="4" required></textarea></label>
 <label>自主插件（可选，需先在插件页连接） <select id="dotProvider"><option value="">不使用</option><option value="github">GitHub 只读</option><option value="gmail">Gmail 只读</option><option value="github,gmail">GitHub + Gmail 联合只读（允许模型综合两者数据）</option><option value="browser">独立 Chromium 网页快照（管理员启用）</option><option value="browser_session">交互式 Chromium（允许站点内动态读取，写入受限）</option><option value="code">Python 隔离执行（管理员启用）</option></select></label>

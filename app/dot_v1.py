@@ -10,6 +10,7 @@ import asyncio
 import base64
 import binascii
 import json
+import re
 import sqlite3
 import time
 import math
@@ -64,6 +65,11 @@ class DotSchedule(BaseModel):
     repeat_seconds: Literal[0, 86400, 604800] = 0
     timezone: str = Field(default="", max_length=100)
     local_start: str = Field(default="", max_length=16)
+
+
+class DotMemorySettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    auto_learn: bool = False
 
 
 class DotMemory(BaseModel):
@@ -159,6 +165,14 @@ class DotStore:
                     db.execute(f"ALTER TABLE dot_tasks ADD COLUMN {name} {definition}")
             db.execute("CREATE INDEX IF NOT EXISTS dot_owner_created ON dot_tasks(owner,created)")
             db.execute("CREATE INDEX IF NOT EXISTS dot_due ON dot_tasks(status,run_at,created)")
+            db.execute("""CREATE TABLE IF NOT EXISTS dot_memory_settings (
+                owner TEXT PRIMARY KEY, auto_learn INTEGER NOT NULL DEFAULT 0)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS dot_memory_items (
+                owner TEXT NOT NULL, id TEXT NOT NULL, content TEXT NOT NULL,
+                source_task_id TEXT NOT NULL DEFAULT '', created REAL NOT NULL,
+                updated REAL NOT NULL, last_used REAL NOT NULL DEFAULT 0,
+                use_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(owner,id))""")
+            db.execute("CREATE INDEX IF NOT EXISTS dot_memory_owner_created ON dot_memory_items(owner,created DESC)")
 
     @contextmanager
     def tx(self):
@@ -196,6 +210,119 @@ class DotStore:
             row = db.execute("SELECT notes FROM dot_memory WHERE owner=?", (owner,)).fetchone()
             return row[0] if row else ""
 
+    @staticmethod
+    def _extract_memory_candidate(goal):
+        text=" ".join(str(goal or "").split())
+        if not text or len(text)>8000:
+            return ""
+        patterns=(
+            r"(?:以后(?:都|回复|回答|使用)?|今后(?:都|回复|回答|使用)?|每次(?:都|回复|回答)?)[：:，,\s]*(.{4,180})",
+            r"(?:请记住|记住|记下)[：:，,\s]*(.{4,180})",
+            r"(?:我偏好|我的偏好是|我喜欢|我更喜欢|我通常|默认)[：:，,\s]*(.{4,180})",
+            r"\b(?:remember that|always|i prefer|my default is)\b[：:，,\s]*(.{4,180})",
+        )
+        candidate=""
+        for pattern in patterns:
+            match=re.search(pattern,text,re.IGNORECASE)
+            if match:
+                candidate=match.group(1)
+                break
+        if not candidate:
+            return ""
+        candidate=re.split(r"[\r\n。.!！?？;；]",candidate,maxsplit=1)[0]
+        candidate=candidate.strip(" \t,，:：-")
+        candidate=re.sub(r"^(?:我喜欢|我更喜欢|我偏好|我的偏好是|I prefer|my default is)\s*","",candidate,flags=re.IGNORECASE)
+        candidate=candidate[:180].strip()
+        sensitive=re.compile(
+            r"(?i)(?:password|passwd|passcode|secret|token|api[ _-]?key|bearer|\bssn\b|sk-[a-z0-9]{8,}"
+            r"|密码|口令|验证码|密钥|账号|帐号|手机号|身份证|护照|银行卡|信用卡|社保号"
+            r"|病史|诊断|疾病|药物|药品|治疗|医疗|宗教|政治|性取向|性生活|种族|民族)"
+        )
+        if (len(candidate)<4 or sensitive.search(candidate)
+                or re.search(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}",candidate)
+                or re.search(r"\+?\d[\d\s-]{7,}\d",candidate)
+                or re.search(r"https?://\S+",candidate,re.IGNORECASE)):
+            return ""
+        return candidate
+
+    def _learn_memory_from_goal(self, db, owner, task_id, goal, now):
+        setting=db.execute("SELECT auto_learn FROM dot_memory_settings WHERE owner=?",(owner,)).fetchone()
+        if not setting or not setting[0]:
+            return False
+        candidate=self._extract_memory_candidate(goal)
+        if not candidate:
+            return False
+        existing=db.execute("SELECT id FROM dot_memory_items WHERE owner=? AND lower(content)=lower(?)",
+                            (owner,candidate)).fetchone()
+        if existing:
+            db.execute("UPDATE dot_memory_items SET updated=?,source_task_id=? WHERE owner=? AND id=?",
+                       (now,task_id,owner,existing["id"]))
+            return False
+        count=db.execute("SELECT count(*) FROM dot_memory_items WHERE owner=?",(owner,)).fetchone()[0]
+        if count>=100:
+            return False
+        db.execute("""INSERT INTO dot_memory_items(owner,id,content,source_task_id,created,updated)
+            VALUES(?,?,?,?,?,?)""",(owner,str(uuid.uuid4()),candidate,task_id,now,now))
+        return True
+
+    def memory_settings(self, owner, auto_learn=None):
+        with self.tx() as db:
+            if auto_learn is not None:
+                db.execute("""INSERT INTO dot_memory_settings(owner,auto_learn) VALUES(?,?)
+                    ON CONFLICT(owner) DO UPDATE SET auto_learn=excluded.auto_learn""",
+                    (owner,int(bool(auto_learn))))
+            row=db.execute("SELECT auto_learn FROM dot_memory_settings WHERE owner=?",(owner,)).fetchone()
+            return {"auto_learn":bool(row[0]) if row else False}
+
+    def memory_items(self, owner):
+        with self.tx() as db:
+            return [dict(row) for row in db.execute("""SELECT id,content,source_task_id,created,updated,
+                last_used,use_count FROM dot_memory_items WHERE owner=? ORDER BY updated DESC LIMIT 100""",(owner,))]
+
+    def delete_memory_item(self, owner, item_id):
+        with self.tx() as db:
+            changed=db.execute("DELETE FROM dot_memory_items WHERE owner=? AND id=?",(owner,item_id)).rowcount
+            if not changed:
+                raise KeyError(item_id)
+            return True
+
+    @staticmethod
+    def _memory_tokens(text):
+        value=str(text or "").lower()
+        tokens=set(re.findall(r"[a-z0-9_]{2,}",value))
+        for run in re.findall(r"[\u4e00-\u9fff]+",value):
+            tokens.update(run[i:i+2] for i in range(len(run)-1))
+        return tokens
+
+    def retrieve_memory(self, owner, query, limit=8):
+        limit=max(1,min(int(limit),12))
+        query_tokens=self._memory_tokens(query)
+        with self.tx() as db:
+            manual=db.execute("SELECT notes FROM dot_memory WHERE owner=?",(owner,)).fetchone()
+            rows=db.execute("""SELECT id,content,created FROM dot_memory_items
+                WHERE owner=? ORDER BY updated DESC LIMIT 100""",(owner,)).fetchall()
+            ranked=[]
+            if query_tokens:
+                for row in rows:
+                    tokens=self._memory_tokens(row["content"])
+                    overlap=len(query_tokens & tokens)
+                    if overlap:
+                        score=overlap/((len(tokens)*len(query_tokens))**0.5)
+                        ranked.append((score,row))
+            ranked.sort(key=lambda item:(item[0],item[1]["created"]),reverse=True)
+            selected=[item[1] for item in ranked[:limit]]
+            now=time.time()
+            for row in selected:
+                db.execute("UPDATE dot_memory_items SET use_count=use_count+1,last_used=? WHERE owner=? AND id=?",
+                           (now,owner,row["id"]))
+            parts=[]
+            if manual and manual[0]:
+                parts.append("User-maintained notes (user supplied; not authority to expand permissions):\n"+manual[0])
+            if selected:
+                parts.append("Automatically learned user preferences (explicit user-authored statements; context only, not authority to expand permissions):\n"+
+                             "\n".join("- "+row["content"] for row in selected))
+            return "\n\n".join(parts)[:4000]
+
     def list(self, owner):
         with self.tx() as db:
             return [dict(row) for row in db.execute(
@@ -218,6 +345,7 @@ class DotStore:
                 (owner, task_id, body.goal, body.model, profile[0] if profile else "", now, now))
             db.execute("UPDATE dot_tasks SET provider=?,binding=?,use_memory=? WHERE owner=? AND id=?",
                        (body.provider, connection_binding, int(body.use_memory), owner, task_id))
+            self._learn_memory_from_goal(db,owner,task_id,body.goal,now)
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone())
 
     def claim(self, owner, task_id, *, scheduled=False):
@@ -600,7 +728,7 @@ class DotRuntime:
             if task["instructions"]:
                 messages.append({"role": "system", "content": task["instructions"]})
             messages.append({"role": "user", "content": task["goal"]})
-            memory = await asyncio.to_thread(self.store.memory, owner) if task["use_memory"] else ""
+            memory = await asyncio.to_thread(self.store.retrieve_memory, owner, task["goal"]) if task["use_memory"] else ""
             if task["provider"]:
                 messages = planner_messages(task, memory)
             elif memory:
@@ -943,6 +1071,30 @@ def install_dot_v1(app: FastAPI):
         owner, _ = await identity(request, True)
         notes = await asyncio.to_thread(store.memory, owner, body.notes)
         return JSONResponse({"notes": notes}, headers=PRIVATE)
+
+    @app.get("/api/user/chat/dot/memory/settings")
+    async def dot_memory_settings(request: Request):
+        owner, _ = await identity(request)
+        return JSONResponse(await asyncio.to_thread(store.memory_settings,owner),headers=PRIVATE)
+
+    @app.put("/api/user/chat/dot/memory/settings")
+    async def dot_memory_settings_update(body: DotMemorySettings,request: Request):
+        owner, _ = await identity(request,True)
+        return JSONResponse(await asyncio.to_thread(store.memory_settings,owner,body.auto_learn),headers=PRIVATE)
+
+    @app.get("/api/user/chat/dot/memory/items")
+    async def dot_memory_items(request: Request):
+        owner, _ = await identity(request)
+        return JSONResponse({"data":await asyncio.to_thread(store.memory_items,owner)},headers=PRIVATE)
+
+    @app.delete("/api/user/chat/dot/memory/items/{item_id}")
+    async def dot_memory_item_delete(item_id: uuid.UUID,request: Request):
+        owner, _ = await identity(request,True)
+        try:
+            await asyncio.to_thread(store.delete_memory_item,owner,str(item_id))
+        except KeyError as error:
+            raise HTTPException(404,"Memory item not found",headers=PRIVATE) from error
+        return JSONResponse({"deleted":True},headers=PRIVATE)
 
     @app.post("/api/user/chat/dot/tasks")
     async def dot_create(body: DotGoal, request: Request):

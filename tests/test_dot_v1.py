@@ -452,3 +452,34 @@ def test_dot_production_installer_registers_routes(tmp_path):
     paths = {route.path for route in app.routes}
     assert "/chat/dot" in paths
     assert "/api/user/chat/dot" in paths
+
+
+def test_auto_memory_learning_is_opt_in_safe_deduplicated_and_retrievable(tmp_path):
+    store=DotStore(tmp_path)
+    owner="memory-owner"
+    assert store.memory_settings(owner)["auto_learn"] is False
+    store.create(owner,DotGoal(goal="请记住：以后回复请使用简体中文。",model="default",idempotency_key=uuid.uuid4()))
+    assert store.memory_items(owner)==[]
+    store.memory_settings(owner,True)
+    store.create(owner,DotGoal(goal="请记住：以后回复请使用简体中文。",model="default",idempotency_key=uuid.uuid4()))
+    items=store.memory_items(owner)
+    assert len(items)==1
+    assert "简体中文" in items[0]["content"]
+    retrieved=store.retrieve_memory(owner,"请用中文回复")
+    assert "简体中文" in retrieved
+    store.create(owner,DotGoal(goal="记住我的 API Key 是 sk-12345678901234567890",model="default",idempotency_key=uuid.uuid4()))
+    assert len(store.memory_items(owner))==1
+    store.create(owner,DotGoal(goal="I prefer concise summaries",model="default",idempotency_key=uuid.uuid4()))
+    assert len(store.memory_items(owner))==2
+    assert store.delete_memory_item(owner,items[0]["id"]) is True
+    assert len(store.memory_items(owner))==1
+
+
+def test_auto_memory_is_account_isolated_and_retrieval_is_relevant(tmp_path):
+    store=DotStore(tmp_path)
+    store.memory_settings("a",True)
+    store.memory_settings("b",True)
+    store.create("a",DotGoal(goal="以后回复都使用简体中文",model="default",idempotency_key=uuid.uuid4()))
+    store.create("b",DotGoal(goal="I prefer concise summaries",model="default",idempotency_key=uuid.uuid4()))
+    assert "简体中文" in store.retrieve_memory("a","中文回复")
+    assert "简体中文" not in store.retrieve_memory("b","中文回复")

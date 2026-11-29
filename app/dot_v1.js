@@ -18,6 +18,17 @@
     const n = node("button", label); n.type = "button"; n.className = "attach-button";
     n.addEventListener("click", () => execute(action)); return n;
   }
+  async function loadLearnedMemory() {
+    const data = await api(base + "/memory/items");
+    const list = byId("dotLearnedMemory"); list.replaceChildren();
+    for (const item of data.data || []) {
+      const row = document.createElement("div"); row.className = "utility-item";
+      row.append(node("span", item.content));
+      row.append(button("删除", () => execute(() => api(base + "/memory/items/" + item.id,"DELETE"),true)));
+      list.append(row);
+    }
+    if (!(data.data || []).length) list.append(node("p","暂无自动学习的记忆"));
+  }
   async function refresh(loadProfile = false) {
     const data = await api(base);
     if (owner && owner !== data.user_id) { location.reload(); throw new Error("账户已变化"); }
@@ -25,6 +36,9 @@
     if (loadProfile) {
       byId("dotMemory").value = data.memory || "";
       byId("dotMemoryForm").querySelector("button").disabled = false;
+      const memorySettings = await api(base + "/memory/settings");
+      byId("dotAutoLearn").checked = memorySettings.auto_learn;
+      await loadLearnedMemory();
       byId("dotName").value = data.profile.name;
       byId("dotInstructions").value = data.profile.instructions;
       const models = await api("/api/user/chat/models");
@@ -124,6 +138,8 @@
     if (!confirm("清除当前账户保存的浏览器 Cookie 和本地存储？此操作不可撤销。")) return;
     await api(base + "/browser/profile","DELETE");
   }));
+  byId("dotAutoLearn").addEventListener("change", e => execute(
+    () => api(base + "/memory/settings","PUT",{auto_learn:e.target.checked}),true));
   byId("dotMemoryForm").addEventListener("submit", e => {
     e.preventDefault(); execute(() => api(base + "/memory", "PUT", {notes: byId("dotMemory").value}));
   });
@@ -131,7 +147,7 @@
     e.preventDefault(); execute(async () => {
       const goal = byId("dotGoal").value, model = byId("dotModel").value, provider = byId("dotProvider").value, use_memory = byId("dotUseMemory").checked;
       if (!pending || pending.goal !== goal || pending.model !== model || pending.provider !== provider || pending.use_memory !== use_memory) pending = {goal, model, provider, use_memory, idempotency_key: crypto.randomUUID()};
-      await api(base + "/tasks", "POST", pending); pending = null; byId("dotGoal").value = "";
+      await api(base + "/tasks", "POST", pending); pending = null; byId("dotGoal").value = ""; await loadLearnedMemory();
     });
   });
   byId("dotRefresh").addEventListener("click", () => execute(async () => {}));
