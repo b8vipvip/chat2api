@@ -292,6 +292,8 @@ class NativeVideoStreamStore:
         if (not isinstance(frames, list) or not 1 <= len(frames) <= _MAX_BATCH_FRAMES
                 or any(not isinstance(item, dict) or not isinstance(item.get("data"), str) for item in frames)):
             return {"accepted": False, "reason": "invalid-video-batch"}
+        if session.codec == "jpeg" and len(frames) != 1:
+            return {"accepted": False, "reason": "invalid-video-batch"}
         encoded_total = sum(len(item["data"]) for item in frames)
         if encoded_total > _MAX_BATCH_BYTES:
             return {"accepted": False, "reason": "video-batch-too-large"}

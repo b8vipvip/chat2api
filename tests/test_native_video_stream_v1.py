@@ -414,6 +414,10 @@ def test_jpeg_fallback_owner_codec_dimensions_and_latest_frame():
     assert not send(0,jpeg(320,240,"red"),codec="vp8")["accepted"]
     assert not send(0,jpeg(320,240,"red"),owner="other")["accepted"]
     assert not send(0,jpeg(320,240,"red"),keyframe=False)["accepted"]
+    too_many = event(opened, frames=[frame(0,1,payload=jpeg(320,240,"red")),
+                                     frame(1,2,payload=jpeg(320,240,"red"))])
+    too_many["codec"] = "jpeg"
+    assert store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",message=too_many)["reason"] == "invalid-video-batch"
     assert send(0,jpeg(320,240,"red"))["accepted"]
     assert send(3,jpeg(320,240,"blue"))["accepted"]
     result = store.poll(stream_id=opened["stream_id"], owner_key_id="owner",
