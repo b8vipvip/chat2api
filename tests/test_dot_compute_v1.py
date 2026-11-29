@@ -46,3 +46,41 @@ def test_compute_tool_allowlist():
     with pytest.raises(ValueError):
         parse_plan('{"action":"tool","name":"browser.open_url","arguments":{"url":"https://example.com"}}',task)
     assert "browser.open_url" not in planner_messages(task)[0]["content"].split("Available tools and argument names: ")[-1]
+
+
+def test_public_dns_rejects_multicast_and_mapped_private():
+    for value in ("224.0.0.1","ff02::1","::ffff:127.0.0.1","169.254.169.254","100.64.0.1"):
+        assert not runner.public_ip(value)
+
+
+def test_cleanup_unverified_poison_runner(monkeypatch):
+    monkeypatch.setattr(runner,"POISONED",False)
+    monkeypatch.setattr(runner.subprocess,"run",lambda *a,**k:None)
+    monkeypatch.setattr(runner.subprocess,"check_output",lambda *a,**k:b"still-running")
+    with pytest.raises(RuntimeError):
+        runner.ensure_removed("dot-"+"a"*32)
+    assert runner.handle({}) == {"ok":False,"status":503}
+
+
+def test_compute_client_unix_protocol(tmp_path, monkeypatch):
+    import asyncio
+    import json
+    from app.dot_compute_v1 import execute_compute
+
+    async def scenario():
+        path = str(tmp_path/"compute.sock")
+        async def respond(reader,writer):
+            body = json.loads(await reader.readline())
+            assert body == {"provider":"code","tool":"run_python","arguments":{"code":"print(2+2)"}}
+            writer.write(b'{"ok":true,"data":[{"output":"4"}]}\n')
+            await writer.drain()
+            writer.close()
+        server = await asyncio.start_unix_server(respond,path)
+        monkeypatch.setenv("CHAT2API_DOT_COMPUTE_SOCKET",path)
+        monkeypatch.setenv("CHAT2API_DOT_COMPUTE_REVISION","test")
+        monkeypatch.setenv("CHAT2API_DOT_COMPUTE_PROVIDERS","code")
+        async with server:
+            assert compute_binding("browser") is None
+            reply = await execute_compute({"user_id":"a"},"code","run_python",{"code":"print(2+2)"})
+            assert json.loads(reply.body)["data"][0]["output"] == "4"
+    asyncio.run(scenario())

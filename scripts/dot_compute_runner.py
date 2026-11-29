@@ -16,6 +16,8 @@ import selectors
 import socket
 import socketserver
 import ssl
+import sys
+import fcntl
 import stat
 import subprocess
 import tempfile
@@ -27,6 +29,7 @@ from urllib.parse import urlsplit
 MAX_REQUEST = 16384
 MAX_OUTPUT = 12000
 MAX_HTML = 256 * 1024
+POISONED = False
 IMAGE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9./:_-]*@sha256:[0-9a-f]{64}$")
 
 
@@ -46,14 +49,30 @@ def sandbox_command(name, image, browser=False):
         raise Rejected("Invalid sandbox configuration")
     return [
         "docker","run","--rm","-i","--name",name,"--label","chat2api.dot.ephemeral=1",
-        "--pull=never","--runtime=runsc","--network=none","--read-only",
+        "--pull=never","--runtime=runsc","--network=none","--read-only","--init",
+        "--stop-timeout=2",
         "--cap-drop=ALL","--security-opt=no-new-privileges",
         "--user=65532:65532","--pids-limit=128","--memory=512m","--memory-swap=512m",
         "--cpus=1","--ulimit=nofile=256:256","--ulimit=fsize=1048576:1048576",
         "--tmpfs","/tmp:rw,nosuid,nodev,noexec,size=96m,mode=1777",
-        "--env","HOME=/tmp","--entrypoint","python3",image,
+        "--env","HOME=/tmp","--entrypoint","timeout",image,
+        "--signal=KILL","30s","python3",
         *(["-I","-B","/opt/dot/browser.py"] if browser else ["-I","-B","-u","-"]),
     ]
+
+
+def ensure_removed(name):
+    global POISONED
+    try:
+        subprocess.run(["docker","rm","-f",name],stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL,timeout=10,check=False)
+        remaining = subprocess.check_output(["docker","ps","-aq","--filter","name=^/"+name+"$"],
+                                            timeout=10).strip()
+        if remaining:
+            raise RuntimeError("Container remains")
+    except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+        POISONED = True
+        raise RuntimeError("Sandbox cleanup could not be verified") from exc
 
 
 def run_sandbox(payload, image, browser=False):
@@ -94,11 +113,7 @@ def run_sandbox(payload, image, browser=False):
             process.wait(timeout=5)
             process.stdout.close()
             # Killing docker CLI alone does not stop the container.
-            try:
-                cleanup = subprocess.run(["docker","rm","-f",name],stdout=subprocess.DEVNULL,
-                                          stderr=subprocess.DEVNULL,timeout=10,check=False)
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                raise RuntimeError("Sandbox cleanup failed") from exc
+            ensure_removed(name)
         return {"output":output.decode("utf-8","replace"),"exit_code":process.returncode,
                 "timed_out":timed_out,"truncated":truncated}
 
@@ -115,10 +130,17 @@ def approved_url(raw, allow):
     return parsed
 
 
+def public_ip(raw):
+    ip = ipaddress.ip_address(raw)
+    if isinstance(ip,ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not (ip.is_multicast or ip.is_reserved or ip.is_link_local or ip.is_unspecified)
+
+
 def public_addresses(host):
     rows = socket.getaddrinfo(host,443,type=socket.SOCK_STREAM)
     addresses = sorted({row[4][0] for row in rows})
-    if not addresses or any(not ipaddress.ip_address(ip).is_global for ip in addresses):
+    if not addresses or any(not public_ip(ip) for ip in addresses):
         raise Rejected("Non-public DNS answer")
     return addresses
 
@@ -170,6 +192,8 @@ def fetch_html(url):
 
 
 def handle(value):
+    if POISONED:
+        return {"ok":False,"status":503}
     if not isinstance(value,dict) or set(value)!={"provider","tool","arguments"}:
         raise Rejected("Invalid request")
     args = value["arguments"]
@@ -183,7 +207,15 @@ def handle(value):
         row = run_sandbox(code.encode(),configured_image("DOT_CODE_IMAGE"))
     elif key == ("browser","open_url") and set(args)=={"url"}:
         image = configured_image("DOT_BROWSER_IMAGE")
-        page = fetch_html(args["url"])
+        # Overall deadline covers DNS and slow response headers.
+        fetched = subprocess.run([sys.executable,__file__,"--fetch"],
+                                 input=json.dumps(args["url"]).encode(),stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL,timeout=25,check=False)
+        if fetched.returncode == 2:
+            raise Rejected("Website snapshot rejected")
+        if fetched.returncode or len(fetched.stdout)>MAX_HTML:
+            raise RuntimeError("Website snapshot failed")
+        page = fetched.stdout
         row = run_sandbox(page,image,browser=True)
         row["url"] = args["url"]
         row["mode"] = "offline_static_snapshot"
@@ -202,7 +234,7 @@ class Handler(socketserver.StreamRequestHandler):
             result = handle(json.loads(raw))
         except (Rejected,ValueError,TypeError):
             result = {"ok":False,"status":422}
-        except (TimeoutError,socket.timeout):
+        except (TimeoutError,socket.timeout,subprocess.TimeoutExpired):
             result = {"ok":False,"status":504}
         except Exception:
             result = {"ok":False,"status":502}
@@ -224,13 +256,34 @@ def main():
     if "runsc" not in runtimes:
         raise RuntimeError("gVisor runsc runtime required")
     os.umask(0o117)
-    with socketserver.UnixStreamServer(str(path),Handler) as server:
-        try:
-            os.chmod(path,0o660)
-            server.serve_forever()
-        finally:
-            path.unlink(missing_ok=True)
+    # One runner per dedicated daemon. Reap labeled abandoned containers.
+    fd = os.open(path.parent / ".dot-compute.lock",os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+    try:
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        stale = subprocess.check_output(["docker","ps","-a","--filter",
+            "label=chat2api.dot.ephemeral=1","--format","{{.Names}}"],timeout=15).decode().splitlines()
+        for name in stale:
+            if not re.fullmatch(r"dot-[0-9a-f]{32}",name):
+                raise RuntimeError("Unexpected labeled container")
+            ensure_removed(name)
+        with socketserver.UnixStreamServer(str(path),Handler) as server:
+            try:
+                os.chmod(path,0o660)
+                server.serve_forever()
+            finally:
+                path.unlink(missing_ok=True)
+    finally:
+        os.close(fd)
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--fetch"]:
+        try:
+            url = json.loads(sys.stdin.buffer.read(MAX_REQUEST+1))
+            sys.stdout.buffer.write(fetch_html(url))
+        except (Rejected, ValueError):
+            raise SystemExit(2)
+        except Exception:
+            raise SystemExit(1)
+    else:
+        main()
