@@ -94,14 +94,20 @@ def main():
                         same = morsel["samesite"].capitalize()
                         if same in {"Strict","Lax","None"}:
                             item["sameSite"] = same
-                        if morsel["max-age"].isdigit():
-                            item["expires"] = time.time()+int(morsel["max-age"])
+                        if morsel["max-age"]:
+                            try:
+                                item["expires"] = time.time()+int(morsel["max-age"])
+                            except ValueError:
+                                pass
                         elif morsel["expires"]:
                             try:
                                 item["expires"] = parsedate_to_datetime(morsel["expires"]).timestamp()
                             except Exception:
                                 pass
-                        context.add_cookies([item])
+                        try:
+                            context.add_cookies([item])
+                        except Exception:
+                            continue
                 body = base64.b64decode(response.get("body",""),validate=True)
                 route.fulfill(status=int(response["status"]),headers=response.get("headers",{}),body=body)
             except Exception:

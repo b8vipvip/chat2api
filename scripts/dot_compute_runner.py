@@ -220,7 +220,7 @@ def fetch_html(url):
 def fetch_resource(url, method, headers, budget, client=None):
     """Fetch allowlisted HTTPS resources through DNS-pinned TLS."""
     check_client(client)
-    if method not in {"GET","HEAD"}:
+    if method not in {"GET","HEAD","OPTIONS"}:
         raise Rejected("Browser network writes are disabled")
     allow = {s.strip().lower() for s in os.environ.get("DOT_BROWSER_ALLOWED_HOSTS","").split(",") if s.strip()}
     parsed = approved_url(url,allow)
@@ -232,14 +232,19 @@ def fetch_resource(url, method, headers, budget, client=None):
     conn.timeout = 6
     safe = {}
     allowed_headers = {"accept","accept-language","cookie","authorization","referer",
-                       "origin","user-agent","range","x-requested-with"}
+                       "origin","user-agent","range","x-requested-with",
+                       "access-control-request-method","access-control-request-headers"}
     for key,value in (headers or {}).items():
         name = str(key).lower()
         value = str(value)
         if name in allowed_headers and len(value)<=4096 and not any(c in value for c in "\r\n"):
-            if name in {"referer","origin"}:
+            if name == "referer":
                 source = urlsplit(value).hostname
                 if source and source.lower()!=parsed.hostname.lower():
+                    continue
+            if name == "origin":
+                source = urlsplit(value).hostname
+                if source and source.lower() not in allow:
                     continue
             if name == "authorization":
                 referer = urlsplit(headers.get("referer","")).hostname
