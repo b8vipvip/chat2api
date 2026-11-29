@@ -413,6 +413,8 @@ def install_web_chat_features_v1(app: Any) -> Any:
             raise HTTPException(status_code=422, detail="native tab group is invalid", headers=_PRIVATE_HEADERS)
         if tag == "button" and kind == "toggle" and action == "set_pressed" and type(value) is bool:
             return
+        if tag == "button" and kind == "action" and action == "activate" and value is None:
+            return
         raise HTTPException(status_code=422, detail="native control action is not allowed", headers=_PRIVATE_HEADERS)
 
     def apply_native_interaction(snapshot: dict[str, Any], interaction_id: str, action: str, value: object) -> None:

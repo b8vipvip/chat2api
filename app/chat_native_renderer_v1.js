@@ -366,9 +366,16 @@
         safeControlText(control.label,160) && control.label.trim().length>0 &&
         typeof control.disabled==="boolean" && typeof control.selected==="boolean" &&
         typeof control.group==="string" && /^tg_[1-9][0-9]{0,3}$/.test(control.group);
-      return control.kind==="toggle" && exact(["kind","label","disabled","pressed"]) &&
+      if (control.kind==="toggle") {
+        const allowed=control.role===undefined
+          ? ["kind","label","disabled","pressed"] : ["kind","label","disabled","pressed","role"];
+        return exact(allowed) && safeControlText(control.label,160) && control.label.trim().length>0 &&
+          typeof control.disabled==="boolean" && typeof control.pressed==="boolean" &&
+          (control.role===undefined || ["checkbox","switch"].includes(control.role));
+      }
+      return control.kind==="action" && exact(["kind","label","disabled"]) &&
         safeControlText(control.label,160) && control.label.trim().length>0 &&
-        typeof control.disabled==="boolean" && typeof control.pressed==="boolean";
+        typeof control.disabled==="boolean";
     }
     return false;
   }
@@ -407,7 +414,7 @@
       if (tag==="details" && value.control?.kind!=="disclosure") return false;
       if (tag==="input" && !["checkbox","radio","range"].includes(value.control?.kind)) return false;
       if (tag==="select" && value.control?.kind!=="select") return false;
-      if (tag==="button" && !["tab","toggle"].includes(value.control?.kind)) return false;
+      if (tag==="button" && !["tab","toggle","action"].includes(value.control?.kind)) return false;
     }
     let childTabGroup=parentTabGroup;
     if (value.control !== undefined) {
@@ -579,6 +586,34 @@
     return true;
   }
 
+  function bindNativeActionInteraction(element,value,context) {
+    const interactionId=String(value?.interaction_id || "");
+    if(!interactionId || typeof context?.onInteraction!=="function") return false;
+    let pending=false;
+    element.addEventListener("click",async event=>{
+      event.preventDefault?.();
+      if(pending) return;
+      pending=true;
+      element.setAttribute("aria-busy","true");
+      try {
+        const result=await context.onInteraction({
+          interaction_id:interactionId,revision:context.revision,action:"activate",value:null,
+        });
+        if(result?.ok!==true) throw new Error("native action was not acknowledged");
+        element.removeAttribute?.("aria-invalid");
+        if(result?.persisted===false) element.setAttribute("title","操作已同步到 Worker，但服务器尚未确认持久化");
+        else element.removeAttribute?.("title");
+      } catch (_) {
+        element.setAttribute("aria-invalid","true");
+        element.setAttribute("title","操作同步失败，请重试");
+      } finally {
+        pending=false;
+        element.removeAttribute?.("aria-busy");
+      }
+    });
+    return true;
+  }
+
   function bindToggleInteraction(element,value,context) {
     const interactionId=String(value?.interaction_id || "");
     const control=value?.control || {};
@@ -599,7 +634,9 @@
         });
         if (result?.ok!==true) throw new Error("native toggle action was not acknowledged");
         accepted=next;
-        element.setAttribute("aria-pressed",String(next));
+        if(control.role==="checkbox" || control.role==="switch")
+          element.setAttribute("aria-checked",String(next));
+        else element.setAttribute("aria-pressed",String(next));
         element.removeAttribute?.("aria-invalid");
         if (result?.persisted===false) {
           element.setAttribute("title","切换已同步到 Worker，但服务器尚未确认持久化");
@@ -774,6 +811,17 @@
       applyCapturedStyle(element,value,depth,context);
       bindTabInteraction(element,value,context);
       return element;
+    } else if (tag==="button" && value.control?.kind==="action") {
+      element=document.createElement("button");
+      element.type="button";
+      element.className="native-action-control";
+      element.disabled=value.control.disabled;
+      element.textContent=value.control.label;
+      element.setAttribute("aria-label",value.control.label);
+      element.setAttribute("aria-disabled",String(value.control.disabled));
+      applyCapturedStyle(element,value,depth,context);
+      bindNativeActionInteraction(element,value,context);
+      return element;
     } else if (tag==="button" && value.control?.kind==="toggle") {
       element=document.createElement("button");
       element.type="button";
@@ -781,7 +829,12 @@
       element.disabled=value.control.disabled;
       element.textContent=value.control.label;
       element.setAttribute("aria-label",value.control.label);
-      element.setAttribute("aria-pressed",String(value.control.pressed));
+      if(value.control.role==="checkbox" || value.control.role==="switch") {
+        element.setAttribute("role",value.control.role);
+        element.setAttribute("aria-checked",String(value.control.pressed));
+      } else {
+        element.setAttribute("aria-pressed",String(value.control.pressed));
+      }
       element.setAttribute("aria-disabled",String(value.control.disabled));
       applyCapturedStyle(element,value,depth,context);
       bindToggleInteraction(element,value,context);
@@ -925,7 +978,7 @@
       if (!node || typeof node!=="object") continue;
       if (["input","select","details"].includes(node.tag)
           && (!node.interaction_id || typeof onInteraction!=="function")) return true;
-      if (node.tag==="button" && ["tab","toggle"].includes(node.control?.kind)
+      if (node.tag==="button" && ["tab","toggle","action"].includes(node.control?.kind)
           && (!node.interaction_id || typeof onInteraction!=="function")) return true;
       pending.push(...(node.children || []));
     }

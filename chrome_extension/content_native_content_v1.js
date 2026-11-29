@@ -488,6 +488,25 @@
       if (tag === "button") {
         if (element.closest?.("nav,aside,footer,header,form,[role='menu'],[role='dialog']"))
           return null;
+        if (["checkbox","switch"].includes(semanticRole)) {
+          const checkedRaw=element.getAttribute?.("aria-checked");
+          const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
+          if (!["true","false"].includes(checkedRaw) || !label || label.length>160 || element.form)
+            return null;
+          if(chars+label.length>textBudget) {
+            active.nativeStructuralFailure="interactive-aria-toggle-label-budget";
+            truncated=true;
+            return null;
+          }
+          chars+=label.length;
+          nodes+=1;
+          const disabled=Boolean(element.disabled || element.matches?.(":disabled")
+            || element.getAttribute?.("aria-disabled")==="true");
+          const interactionId=bindControl(element,"aria-toggle");
+          if(!interactionId)return null;
+          return {tag:"button",interaction_id:interactionId,style:safeStyle(element),
+            control:{kind:"toggle",label,disabled,pressed:checkedRaw==="true",role:semanticRole}};
+        }
         const pressedRaw=element.getAttribute?.("aria-pressed");
         if (pressedRaw==="true" || pressedRaw==="false") {
           const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
@@ -512,7 +531,7 @@
             control:{kind:"toggle",label,disabled,pressed:pressedRaw==="true"},
           };
         }
-        const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim().slice(0,80);
+        const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim().slice(0,160);
         if (/^(?:copy(?: code)?|复制(?:代码)?)$/i.test(label)) {
           const text=copyCodeForButton(element);
           if(text) {
@@ -562,6 +581,21 @@
             active.nativeGraphicsUnsupported++;
           }
         }
+        if (!graphical.length && label && label.length<=160 && !element.form) {
+          if(chars+label.length>textBudget) {
+            active.nativeStructuralFailure="interactive-action-label-budget";
+            truncated=true;
+            return null;
+          }
+          chars+=label.length;
+          nodes+=1;
+          const disabled=Boolean(element.disabled || element.matches?.(":disabled")
+            || element.getAttribute?.("aria-disabled")==="true");
+          const interactionId=bindControl(element,"action");
+          if(!interactionId)return null;
+          return {tag:"button",interaction_id:interactionId,style:safeStyle(element),
+            control:{kind:"action",label,disabled}};
+        }
         if (!graphical.length) return null;
         const children=[];
         for(const media of graphical){
@@ -586,6 +620,43 @@
       if (element.closest?.("form")) return null;
       const controlStyle=getComputedStyle(element);
       if(controlStyle.display==="none" || controlStyle.visibility==="hidden") return null;
+      if (["checkbox","switch"].includes(semanticRole)) {
+        const checkedRaw=element.getAttribute?.("aria-checked");
+        const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
+        if (!["true","false"].includes(checkedRaw) || !label || label.length>160 ||
+            element.closest?.("nav,aside,footer,header,[role='menu'],[role='dialog']")) return null;
+        if(chars+label.length>textBudget) {
+          active.nativeStructuralFailure="interactive-aria-toggle-label-budget";
+          truncated=true;
+          return null;
+        }
+        chars+=label.length;
+        nodes+=1;
+        const disabled=Boolean(element.disabled || element.matches?.(":disabled")
+          || element.getAttribute?.("aria-disabled")==="true");
+        const interactionId=bindControl(element,"aria-toggle");
+        if(!interactionId)return null;
+        return {tag:"button",interaction_id:interactionId,style:safeStyle(element),
+          control:{kind:"toggle",label,disabled,pressed:checkedRaw==="true",role:semanticRole}};
+      }
+      if (semanticRole==="button") {
+        const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
+        if(!label || label.length>160 ||
+            element.closest?.("nav,aside,footer,header,[role='menu'],[role='dialog']")) return null;
+        if(chars+label.length>textBudget) {
+          active.nativeStructuralFailure="interactive-action-label-budget";
+          truncated=true;
+          return null;
+        }
+        chars+=label.length;
+        nodes+=1;
+        const disabled=Boolean(element.disabled || element.matches?.(":disabled")
+          || element.getAttribute?.("aria-disabled")==="true");
+        const interactionId=bindControl(element,"action");
+        if(!interactionId)return null;
+        return {tag:"button",interaction_id:interactionId,style:safeStyle(element),
+          control:{kind:"action",label,disabled}};
+      }
       if(tag==="input") {
         const kind=String(element.type || element.getAttribute?.("type") || "text").toLowerCase();
         const label=controlLabel(element);
@@ -1360,7 +1431,9 @@
       return {ok:false,error:"native-control-no-longer-in-safe-scope"};
     if ((["checkbox","radio","range"].includes(target.kind) && (tag!=="input" || liveType!==target.kind))
         || (target.kind==="select" && (tag!=="select" || element.multiple))
-        || (target.kind==="disclosure" && tag!=="details"))
+        || (target.kind==="disclosure" && tag!=="details")
+        || (target.kind==="action" && !(tag==="button" || element.getAttribute?.("role")==="button"))
+        || (target.kind==="aria-toggle" && !["checkbox","switch"].includes(element.getAttribute?.("role"))))
       return {ok:false,error:"native-control-kind-changed"};
     try {
       if (target.kind === "disclosure" && action === "set_open" && typeof value === "boolean") {
@@ -1411,6 +1484,23 @@
           return {ok:false,error:"native-toggle-no-longer-valid"};
         }
         if ((current==="true") !== value) element.click();
+      } else if (target.kind === "aria-toggle" && action === "set_pressed" && typeof value === "boolean") {
+        const role=element.getAttribute?.("role");
+        const current=element.getAttribute?.("aria-checked");
+        if (!["checkbox","switch"].includes(role) || !["true","false"].includes(current)) {
+          return {ok:false,error:"native-aria-toggle-no-longer-valid"};
+        }
+        if ((current==="true") !== value) element.click();
+        if (element.getAttribute?.("aria-checked") !== String(value)) {
+          element.setAttribute("aria-checked",String(value));
+          element.dispatchEvent(new Event("input",{bubbles:true,composed:true}));
+          element.dispatchEvent(new Event("change",{bubbles:true,composed:true}));
+        }
+      } else if (target.kind === "action" && action === "activate" && value === null) {
+        if (!(tag==="button" || element.getAttribute?.("role")==="button")) {
+          return {ok:false,error:"native-action-button-no-longer-valid"};
+        }
+        element.click();
       } else {
         return {ok:false,error:"native-control-action-not-allowed"};
       }
