@@ -1384,6 +1384,7 @@ assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
   originalCanvas.width=2; originalCanvas.height=2;
   originalCanvas.getContext=()=>{throw new Error("original context must not be accessed");};
   const canvasRoot=new Element("DIV",[originalCanvas]);
+  canvasRoot.contains=element=>element===originalCanvas;
   let tainted=false, blank=false, pngFrame=png, canvasRefreshListener;
   const ctxCanvas={...ctx,
     chrome:{runtime:{onMessage:{addListener:listener=>{canvasRefreshListener=listener;}}}},
@@ -1411,6 +1412,14 @@ assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
   assert.equal(activeCanvas.nativeCanvasOmitted,0);
   const refresh={type:"chat2api.native.interaction",request_id:activeCanvas.requestId,
     action:"refresh_canvas",interaction_id:"native_refresh",revision:1,value:null,action_id:"c".repeat(32)};
+  const sample={...refresh,action:"sample_canvas",interaction_id:"native_frame",value:0};
+  const frame=await new Promise(resolve=>canvasRefreshListener(sample,{},resolve));
+  assert.equal(frame.ok,true);
+  assert.equal(frame.frame.png,png);
+  assert.equal(frame.frame_index,0);
+  assert.equal(typeof frame.captured_at_ms,"number");
+  const wrongIndex=await new Promise(resolve=>canvasRefreshListener({...sample,value:1},{},resolve));
+  assert.equal(wrongIndex.ok,false);
   const unchanged=await new Promise(resolve=>canvasRefreshListener(refresh,{},resolve));
   assert.equal(unchanged.recapture_status,"unchanged");
   assert.equal(unchanged.revision,1);
@@ -1421,7 +1430,11 @@ assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
   assert.equal(changed.snapshot.root.children[0].children[0].png,pngFrame);
   const repeated=await new Promise(resolve=>canvasRefreshListener({...refresh,action_id:"d".repeat(32)}, {},resolve));
   assert.equal(repeated.duplicate,true);
+  const staleFrame=await new Promise(resolve=>canvasRefreshListener(sample,{},resolve));
+  assert.equal(staleFrame.ok,false,"stale historical revision cannot sample pixels");
   blank=true;
+  const emptyFrame=await new Promise(resolve=>canvasRefreshListener({...sample,revision:2},{},resolve));
+  assert.equal(emptyFrame.ok,false,"blank buffers remain fail closed");
   const blankRefresh=await new Promise(resolve=>canvasRefreshListener({...refresh,revision:2,action_id:"e".repeat(32)}, {},resolve));
   assert.equal(blankRefresh.ok,false);
   blank=false;

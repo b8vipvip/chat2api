@@ -523,7 +523,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
                 ack = await asyncio.wait_for(future, timeout=3)
             except (asyncio.TimeoutError, RuntimeError, KeyError):
                 raise HTTPException(status_code=503, detail="native frame transport unavailable", headers=_PRIVATE_HEADERS) from None
-            if not ack.get("ok") or type(ack.get("frame_index")) is not int or ack["frame_index"] != index:
+            if not ack.get("ok") or type(ack.get("frame_index")) is not int or ack["frame_index"] != index or not isinstance(ack.get("frame"), dict):
                 raise HTTPException(status_code=409, detail="native frame unavailable", headers=_PRIVATE_HEADERS)
             try:
                 frame = await asyncio.to_thread(_validate_canvas_raster, ack["frame"])

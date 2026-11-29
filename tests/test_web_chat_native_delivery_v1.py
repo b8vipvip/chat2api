@@ -223,6 +223,7 @@ def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists
             self.sent = []
             self.recapture = None
             self.media = []
+            self.frame = None
 
         async def send_json(self, payload):
             self.sent.append(dict(payload))
@@ -232,6 +233,12 @@ def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists
                 scope={"type":"chat.native.interaction.ack","request_id":payload["request_id"],
                        "action_id":payload["action_id"],"revision":payload["revision"],
                        "interaction_id":payload["interaction_id"]}
+                if payload.get("action") == "sample_canvas":
+                    frame_ack = {**scope, "ok": True, "frame": self.frame, "frame_index": payload["value"],
+                                 "captured_at_ms": 1234}
+                    await app.state.native_interaction_ack_receiver("worker-native-action", object(), frame_ack)
+                    await app.state.native_interaction_ack_receiver("worker-native-action", self, frame_ack)
+                    return
                 encoded=json.dumps(self.media,separators=(",",":"))
                 transport={"media":self.media}
                 if len(encoded)>768*1024:
@@ -299,6 +306,10 @@ def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists
                              "disabled": False, "pressed": False}},
             ]},
         }
+        import base64
+        raster = {"tag":"canvas_raster", "width":2, "height":2,
+                  "png":"iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAGElEQVR4nAXBAQEAAAjDIG7/zhMWKafAA0LzBf5cKv1OAAAAAElFTkSuQmCC"}
+        initial["root"]["children"].append(raster)
         assert app.state.native_content.publish(request_id, owner_key, initial)
         assert app.state.native_content.persist(request_id, owner_key)
 
@@ -314,6 +325,20 @@ def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists
 
         headers = {"Origin": "http://testserver"}
         client.cookies.set(USER_SESSION_COOKIE, owner_cookie)
+        socket.frame = raster
+        frame_url = f"/api/user/chat/requests/{request_id}/native-content/frame"
+        frame_body = {"revision":1,"index":0,"known_sha256":""}
+        assert client.post(frame_url,json=frame_body).status_code == 403
+        assert client.post(frame_url,headers=headers,json={**frame_body,"revision":2}).status_code == 409
+        assert client.post(frame_url,headers=headers,json={**frame_body,"index":1}).status_code == 404
+        frame_response = client.post(frame_url,headers=headers,json=frame_body)
+        assert frame_response.status_code == 200,frame_response.text
+        data=frame_response.json()
+        assert data["captured_at_ms"] == 1234 and data["revision"] == 1 and data["index"] == 0
+        assert data["frame"]["tag"] == "canvas_raster" and not data["unchanged"]
+        assert app.state.native_content.get(request_id,owner_key)["revision"] == 1
+        assert "native_interaction_proof" not in app.state.telemetry.get(request_id)
+        assert client.post(frame_url,headers=headers,json=frame_body).status_code == 429
         no_origin = client.post(
             f"/api/user/chat/requests/{request_id}/native-content/interactions",
             json={"revision": 1, "interaction_id": "nc_1_1", "action": "set_checked", "value": True},
@@ -439,4 +464,5 @@ def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists
             json={"revision": 4, "interaction_id": "nc_1_2", "action": "set_value", "value": 50},
         )
         assert cross_owner.status_code == 404
+        assert client.post(frame_url,headers=headers,json=frame_body).status_code == 404
 

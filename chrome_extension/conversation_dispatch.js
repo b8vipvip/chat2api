@@ -251,6 +251,7 @@
     const interactionId = String(message?.interaction_id || "");
     let result = {ok:false,error:"native-interaction-route-unavailable"};
     const target = state.nativeRequestTabs.get(requestId);
+    const preview=message.action==="sample_canvas";
     if (target && target.expiresAt <= Date.now()) {
       state.nativeRequestTabs.delete(requestId);
       await persistNativeRequestTabs();
@@ -267,7 +268,10 @@
         const tab = await chrome.tabs.get(target.tabId);
         if (tab?.id === target.tabId && tab.windowId === target.windowId
             && isChatGptUrl(tab.url || tab.pendingUrl || "")) {
-          result = await chrome.tabs.sendMessage(tab.id, {
+          if (preview && (state.nativeRequestTabs.get(requestId)!==target ||
+              [...state.requestTabs.values()].some(route=>route.tabId===tab.id))) {
+            result={ok:false,error:"native-frame-tab-busy"};
+          } else result = await chrome.tabs.sendMessage(tab.id, {
             type:"chat2api.native.interaction",
             request_id:requestId,
             action_id:actionId,
@@ -282,8 +286,7 @@
           result = {ok:false,error:"original-Worker-tab-no-longer-available"};
         }
       } catch (_) {
-        state.nativeRequestTabs.delete(requestId);
-        await persistNativeRequestTabs();
+        if(!preview){state.nativeRequestTabs.delete(requestId);await persistNativeRequestTabs();}
         result = {ok:false,error:"original-Worker-tab-no-longer-available"};
       }
     }
@@ -323,6 +326,20 @@
 
   handleServerMessage = async function handleConversationAwareServerMessage(message) {
     if (message?.type === "chat.native.interaction") {
+      if(message.action==="sample_canvas"){
+        if(state.nativeFrameInFlight){
+          await trySendSocket({type:"chat.native.interaction.ack",request_id:message.request_id,
+            action_id:message.action_id,revision:message.revision,interaction_id:message.interaction_id,
+            ok:false,error:"native-frame-worker-busy"});
+          return {ok:false};
+        }
+        state.nativeFrameInFlight=true;
+        try{
+          return state.nativeRequestTabsHydrated ? await dispatchNativeInteraction(message) :
+            await enqueueDispatch(()=>dispatchNativeInteraction(message));
+        }
+        finally{state.nativeFrameInFlight=false;}
+      }
       return enqueueDispatch(() => dispatchNativeInteraction(message));
     }
     const isRoutedRequest = ["chat.request", "image.request", "voice.request", "voice.live.start"].includes(message?.type)
