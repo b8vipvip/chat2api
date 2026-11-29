@@ -562,7 +562,7 @@
         if(canvases.length<41 && typeof element.querySelectorAll==="function"){
           try{
             for(const canvas of element.querySelectorAll("canvas")){
-              if(canvas instanceof Element && !canvases.includes(canvas))canvases.push(canvas);
+              if(canvas && !canvases.includes(canvas))canvases.push(canvas);
               if(canvases.length>=41)break;
             }
           }catch(_){}
