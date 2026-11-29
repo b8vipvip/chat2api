@@ -2078,6 +2078,8 @@
   }
 
 
+  // Measure serialized snapshot payloads consistently so the active rich-DOM budget
+  // does not depend on browser-specific node-count or heap-size estimates.
   function nativeSnapshotByteSize(snapshot) {
     if(!snapshot || typeof snapshot!=="object")return 0;
     const sizes=state.nativeSnapshotSizes || (state.nativeSnapshotSizes=new WeakMap());
