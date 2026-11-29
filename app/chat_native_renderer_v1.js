@@ -1080,7 +1080,6 @@
     const binding={player,write};
     activePlaybackBindings.add(binding);
     ensurePlaybackLifecycleFlush();
-    player.addEventListener("emptied",()=>{write(true);activePlaybackBindings.delete(binding);});
     player.addEventListener("timeupdate",()=>write(false));
     player.addEventListener("seeked",()=>{if(restoring){restoring=false;return;}write(true);});
     player.addEventListener("pause",()=>write(true));
