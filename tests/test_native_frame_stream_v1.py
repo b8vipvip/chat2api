@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import base64
 import io
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from PIL import Image
 
-from app.native_frame_stream_v1 import NativeFrameStore
+from app.native_frame_stream_v1 import NativeFrameStore, _native_frame_file_lock
 
 
 def _frame(sequence: int = 1, surface_id: int = 0, color: str = "red",
@@ -101,3 +103,34 @@ def test_native_frame_store_prunes_oldest_records_and_caps(tmp_path, monkeypatch
     assert store.get(ids[0], "alice", 0, 1) is None
     assert store.get(ids[1], "alice", 0, 1) is not None
     assert store.get(ids[2], "alice", 0, 1) is not None
+
+
+def test_native_frame_store_file_lock_blocks_cross_instance_operations(tmp_path):
+    store = NativeFrameStore(tmp_path)
+    ready = threading.Event()
+
+    def publish():
+        ready.set()
+        return store.publish(
+            "req_native_frame_12345", "alice", "worker-a", _frame()
+        )
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with _native_frame_file_lock(store.root):
+            future = pool.submit(publish)
+            assert ready.wait(timeout=2)
+            assert not future.done(), "publish must wait for the shared frame lock"
+        assert future.result(timeout=2)["sequence"] == 1
+
+    read_started = threading.Event()
+
+    def read():
+        read_started.set()
+        return store.get("req_native_frame_12345", "alice", 0, 1)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with _native_frame_file_lock(store.root):
+            future = pool.submit(read)
+            assert read_started.wait(timeout=2)
+            assert not future.done(), "get must not observe an in-flight image/metadata replacement"
+        assert future.result(timeout=2) is not None
