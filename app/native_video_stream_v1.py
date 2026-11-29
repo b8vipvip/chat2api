@@ -25,6 +25,30 @@ _MAX_CHANNEL_BYTES = 8 * 1024 * 1024
 _MAX_SESSION_BYTES = 16 * 1024 * 1024
 _MAX_GLOBAL_BYTES = 64 * 1024 * 1024
 _MAX_CHANNEL_FRAMES = 90
+
+def scale_native_video_channels(sources: list[tuple[int, int, int]]) -> list[dict[str, int]]:
+    """Scale live Canvas surfaces to 4K each and a bounded aggregate 12MP budget."""
+    prepared: list[tuple[int, int, int]] = []
+    for index, width, height in sources:
+        if (not isinstance(index, int) or isinstance(index, bool) or index < 0
+                or not isinstance(width, int) or isinstance(width, bool) or width < 2
+                or not isinstance(height, int) or isinstance(height, bool) or height < 2):
+            raise ValueError("invalid video canvas dimensions")
+        scale = min(1.0, _MAX_WIDTH / width, _MAX_HEIGHT / height)
+        prepared.append((index, max(2, int(width * scale) // 2 * 2),
+                         max(2, int(height * scale) // 2 * 2)))
+    total_pixels = sum(width * height for _, width, height in prepared)
+    if total_pixels > _MAX_TOTAL_PIXELS:
+        aggregate_scale = (_MAX_TOTAL_PIXELS / total_pixels) ** 0.5
+        prepared = [
+            (index, max(2, int(width * aggregate_scale) // 2 * 2),
+             max(2, int(height * aggregate_scale) // 2 * 2))
+            for index, width, height in prepared
+        ]
+    return [{"index": index, "width": width, "height": height}
+            for index, width, height in prepared]
+
+
 _MAX_BATCH_FRAMES = 8
 _SESSION_IDLE_SECONDS = 90.0  # tolerate Chrome background-tab timer throttling
 
