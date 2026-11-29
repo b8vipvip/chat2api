@@ -89,6 +89,10 @@
   byId("dotProfile").addEventListener("submit", e => {
     e.preventDefault(); execute(() => api(base + "/profile", "PUT", {name: byId("dotName").value, instructions: byId("dotInstructions").value}));
   });
+  byId("dotClearBrowserProfile").addEventListener("click", () => execute(async () => {
+    if (!confirm("清除当前账户保存的浏览器 Cookie 和本地存储？此操作不可撤销。")) return;
+    await api(base + "/browser/profile","DELETE");
+  }));
   byId("dotMemoryForm").addEventListener("submit", e => {
     e.preventDefault(); execute(() => api(base + "/memory", "PUT", {notes: byId("dotMemory").value}));
   });

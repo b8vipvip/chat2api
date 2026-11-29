@@ -25,3 +25,8 @@
 
 ## D-06 在线 Chromium 网络出口（首批）
 交互 Chromium 仍运行在 gVisor + Docker --network=none 容器内，不授予容器网络。Playwright route 将 HTTPS GET/HEAD 请求通过 stdin/stdout RPC 交给宿主可信 runner；runner 对每一个资源 URL 重新执行精确主机 allowlist、DNS 全量公网地址校验、选定 IP 固定连接及 TLS 主机名校验，不跟随重定向，而是把 3xx 返回浏览器再重新验证。请求只转发有限头部，Cookie/Authorization 仅发送给当前精确允许主机；响应仅传回白名单头部，Set-Cookie 由浏览器进程在内存上下文中管理。每个动作最多48个资源、每资源1.5MiB、每动作总计8MiB，响应/时间均有上限；只允许 GET/HEAD，禁止 POST/PUT/DELETE、WebSocket、下载。页面 JS、CSS、图片和 GET XHR/fetch 可运行，仍不支持常见 POST 登录/外部写入。DNS 私网/混合解析、重定向到未授权主机及超预算响应被阻断。该改动不改变容器网络隔离。账户 allowlist 由操作员配置 DOT_BROWSER_ALLOWED_HOSTS，不能由用户请求扩展。
+
+
+
+
+D-06/D-07 浏览器配置加密持久化：runner 使用 AES-256-GCM、账户 SHA-256 作为 AAD，将 Cookie/localStorage/可用的 IndexedDB storage_state 加密原子写入 0700 目录及 0600 文件；每次成功动作后检查点，runner 重启后新 Chromium 会话恢复上次成功状态。运行器专用账户执行 `bash scripts/init-dot-browser-state.sh`，并配置 DOT_BROWSER_STATE_DIR、DOT_BROWSER_STATE_KEY_FILE；启用 browser_session 时配置错误 fail closed。登录状态清除 API 仅作用于当前账户，拒绝清除运行中浏览器任务。POST 登录提交仍待后续人工一次性授权功能。

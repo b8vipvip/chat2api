@@ -714,6 +714,17 @@ def install_dot_v1(app: FastAPI):
         return Response(base64.b64decode(frame),media_type="image/jpeg",
                         headers={**PRIVATE,"X-Content-Type-Options":"nosniff"})
 
+    @app.delete("/api/user/chat/dot/browser/profile")
+    async def dot_browser_profile_clear(request: Request):
+        owner, _ = await identity(request, True)
+        tasks = await asyncio.to_thread(store.list,owner)
+        if any(row.get("provider")=="browser_session" and row.get("status") in {"running","manual"}
+               for row in tasks):
+            raise HTTPException(409,"Stop the active browser task before clearing its profile",headers=PRIVATE)
+        user, _ = await resolve_dot_task_principal(app,owner)
+        await execute_compute(user,"browser_session","clear_profile",{},task_id=str(uuid.uuid4()))
+        return JSONResponse({"ok":True,"cleared":True},headers=PRIVATE)
+
     @app.put("/api/user/chat/dot/profile")
     async def dot_profile(body: DotProfile, request: Request):
         owner, _ = await identity(request, True)
