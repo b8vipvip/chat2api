@@ -46,11 +46,13 @@ _ALLOWED_DOCUMENT_MIME_TYPES = frozenset({
 _MAX_CONVERSATIONS_RETURNED = 100
 _MAX_MESSAGES = 100
 _MAX_USER_MESSAGE_CHARS = 8000
-_MAX_ASSISTANT_MESSAGE_CHARS = 32000
+_MAX_ASSISTANT_MESSAGE_CHARS = 256000
+_ASSISTANT_TRUNCATION_NOTICE = "\n\n[回答超过 Web Chat 的 256,000 字符上限，后续内容未保存]"
 _MAX_MESSAGE_PARTS = 8
 _MAX_ATTACHMENTS_PER_MESSAGE = 4
 _MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
-_MAX_CONVERSATION_BYTES = 5 * 1024 * 1024
+_MAX_CONVERSATION_BYTES = 16 * 1024 * 1024
+_MAX_IMPORT_BYTES = 5 * 1024 * 1024
 _MAX_SEARCH_QUERY_CHARS = 120
 _MAX_SEARCH_RESULTS = 100
 _CONVERSATION_EXPORT_FORMAT = "chat2api.web-chat-conversation"
@@ -82,6 +84,13 @@ def _bounded_string(value: Any, field: str, limit: int, *, default: str = "") ->
     if not isinstance(value, str) or len(value) > limit:
         raise ValueError(f"{field} is invalid")
     return value
+
+
+def _limit_assistant_text(value: Any) -> str:
+    text = str(value or "")
+    if len(text) <= _MAX_ASSISTANT_MESSAGE_CHARS:
+        return text
+    return text[:_MAX_ASSISTANT_MESSAGE_CHARS - len(_ASSISTANT_TRUNCATION_NOTICE)] + _ASSISTANT_TRUNCATION_NOTICE
 
 
 def _normalize_content(value: Any, role: str) -> tuple[str | list[dict[str, Any]], bool]:
@@ -874,7 +883,7 @@ class WebChatConversationStoreV1:
             if not pending:
                 return False
             row,payload,message = pending
-            message.update(content=str(text)[:_MAX_ASSISTANT_MESSAGE_CHARS], requestId=request_id,
+            message.update(content=_limit_assistant_text(text), requestId=request_id,
                            pending=False,recoveryStatus="completed" if success else "error",lastEventId=0)
             if events is not None:
                 message["toolEvents"] = _normalize_tool_events(events,"assistant")
@@ -1604,6 +1613,77 @@ class WebChatConversationStoreV1:
             connection.execute("COMMIT")
             return True, {**saved, "revision": revision, "deleted": False}
 
+    def update_media_playback(
+        self, user_id: str, conversation_id: str, message_id: str, request_id: str,
+        file_id: str, position_ms: int, updated_at: int,
+    ) -> tuple[bool, dict[str, Any] | None]:
+        if (not _CONVERSATION_ID_RE.fullmatch(conversation_id)
+                or not _MESSAGE_ID_RE.fullmatch(message_id)
+                or not _REQUEST_ID_RE.fullmatch(request_id)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{6,100}", file_id)
+                or type(position_ms) is not int or not 0 <= position_ms <= 604800000
+                or type(updated_at) is not int or not 1 <= updated_at <= int(time.time()*1000)+300000):
+            raise ValueError("invalid media playback checkpoint")
+        with self.lock, closing(self._connect()) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """
+                SELECT revision, deleted, payload
+                FROM web_chat_conversations WHERE user_id=? AND conversation_id=?
+                """,
+                (user_id, conversation_id),
+            ).fetchone()
+            current = self._decode(row)
+            if not current or current["deleted"]:
+                connection.execute("ROLLBACK")
+                return False, current
+            message = next((item for item in current.get("messages", [])
+                            if item.get("id") == message_id and item.get("role") == "assistant"
+                            and item.get("requestId") == request_id), None)
+            if message is None:
+                connection.execute("ROLLBACK")
+                return False, current
+            playback: dict[str, dict[str, int | str]] = {}
+            for item in message.get("mediaPlayback", []) if isinstance(message.get("mediaPlayback"), list) else []:
+                if (not isinstance(item, dict)
+                        or not isinstance(item.get("fileId"), str)
+                        or not re.fullmatch(r"[A-Za-z0-9_-]{6,100}", item["fileId"])
+                        or type(item.get("positionMs")) is not int
+                        or not 0 <= item["positionMs"] <= 604800000
+                        or type(item.get("updatedAt")) is not int or item["updatedAt"] < 1):
+                    continue
+                playback[item["fileId"]] = {
+                    "fileId": item["fileId"],
+                    "positionMs": item["positionMs"],
+                    "updatedAt": item["updatedAt"],
+                }
+            previous = playback.get(file_id)
+            if previous is not None and updated_at < int(previous["updatedAt"]):
+                connection.execute("ROLLBACK")
+                return True, current
+            playback[file_id] = {
+                "fileId": file_id,
+                "positionMs": position_ms,
+                "updatedAt": updated_at,
+            }
+            message["mediaPlayback"] = sorted(
+                playback.values(), key=lambda item: (-int(item["updatedAt"]), str(item["fileId"]))
+            )[:10]
+            saved = {key: value for key, value in current.items() if key not in {"revision", "deleted"}}
+            saved["updatedAt"] = _now()
+            revision = int(current["revision"]) + 1
+            serialized = json.dumps(saved, ensure_ascii=False, separators=(",", ":"))
+            connection.execute(
+                """
+                UPDATE web_chat_conversations
+                SET revision=?, updated_at=?, payload=?
+                WHERE user_id=? AND conversation_id=? AND deleted=0
+                """,
+                (revision, saved["updatedAt"], serialized, user_id, conversation_id),
+            )
+            connection.execute("COMMIT")
+            return True, {**saved, "revision": revision, "deleted": False}
+
     def delete(
         self, user_id: str, conversation_id: str, expected_revision: int,
     ) -> tuple[bool, dict[str, Any] | None]:
@@ -1907,7 +1987,7 @@ def install_web_chat_conversations_v1(app: FastAPI) -> None:
         accounts, user = current_user(request)
         if not same_origin_admin_request(request):
             raise HTTPException(status_code=403, detail="same-origin request required", headers=_PRIVATE_HEADERS)
-        max_import_bytes = _MAX_CONVERSATION_BYTES + 8192
+        max_import_bytes = _MAX_IMPORT_BYTES + 8192
         raw_body = await _read_bounded_request_body(request, max_import_bytes)
         try:
             body = json.loads(raw_body)
@@ -2020,6 +2100,52 @@ def install_web_chat_conversations_v1(app: FastAPI) -> None:
                 status_code=409, headers=_PRIVATE_HEADERS,
             )
         return JSONResponse({"conversation": row, **({"plugin_queued":True} if plugin_start else {})}, headers=_PRIVATE_HEADERS)
+
+    @app.post("/api/user/chat/conversations/{conversation_id}/media-playback")
+    async def update_user_chat_media_playback(conversation_id: str, request: Request):
+        accounts, user = current_user(request)
+        if not same_origin_admin_request(request):
+            raise HTTPException(status_code=403, detail="same-origin request required", headers=_PRIVATE_HEADERS)
+        if not _CONVERSATION_ID_RE.fullmatch(conversation_id):
+            raise HTTPException(status_code=404, detail="conversation not found", headers=_PRIVATE_HEADERS)
+        try:
+            body = json.loads(await _read_bounded_request_body(request, 4096))
+            if (not isinstance(body, dict)
+                    or set(body) != {"message_id", "request_id", "file_id", "position_ms", "updated_at"}):
+                raise ValueError("invalid playback checkpoint")
+            message_id = body["message_id"]
+            request_id = body["request_id"]
+            file_id = body["file_id"]
+            position_ms = body["position_ms"]
+            updated_at = body["updated_at"]
+            if (not isinstance(message_id, str) or not _MESSAGE_ID_RE.fullmatch(message_id)
+                    or not isinstance(request_id, str) or not _REQUEST_ID_RE.fullmatch(request_id)
+                    or not isinstance(file_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{6,100}", file_id)
+                    or type(position_ms) is not int or not 0 <= position_ms <= 604800000
+                    or type(updated_at) is not int or not 1 <= updated_at <= int(time.time()*1000)+300000):
+                raise ValueError("invalid playback checkpoint")
+        except (ValueError, TypeError, KeyError, UnicodeDecodeError, json.JSONDecodeError):
+            raise HTTPException(status_code=422, detail="invalid playback checkpoint", headers=_PRIVATE_HEADERS)
+        telemetry = getattr(request.app.state, "telemetry", None)
+        telemetry_row = telemetry.get(request_id) if telemetry is not None else None
+        key_id = str((telemetry_row or {}).get("api_key_id") or "")
+        if not telemetry_row or not key_id or not accounts.owns_key(str(user["user_id"]), key_id):
+            raise HTTPException(status_code=404, detail="request not found", headers=_PRIVATE_HEADERS)
+        try:
+            saved, row = await asyncio.to_thread(
+                store.update_media_playback,
+                str(user["user_id"]), conversation_id, message_id, request_id,
+                file_id, position_ms, updated_at,
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error), headers=_PRIVATE_HEADERS)
+        if not saved or row is None:
+            raise HTTPException(status_code=404, detail="conversation media not found", headers=_PRIVATE_HEADERS)
+        message = next(item for item in row["messages"] if item.get("id") == message_id)
+        return JSONResponse({
+            "revision": int(row["revision"]),
+            "mediaPlayback": message.get("mediaPlayback", []),
+        }, headers=_PRIVATE_HEADERS)
 
     @app.delete("/api/user/chat/conversations/{conversation_id}")
     async def delete_user_chat_conversation(conversation_id: str, request: Request):
