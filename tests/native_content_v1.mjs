@@ -1472,6 +1472,11 @@ const customActionElement=new Element("DIV",[],{role:"button","aria-label":"Next
 customActionElement.disabled=false;
 const customCheckboxElement=new Element("DIV",[],{role:"checkbox","aria-label":"Show details","aria-checked":"false"});
 customCheckboxElement.disabled=false;
+customCheckboxElement.click=()=>{
+  customCheckboxElement.attributes["aria-checked"] =
+    customCheckboxElement.getAttribute("aria-checked")==="true" ? "false" : "true";
+  customCheckboxElement.dispatchEvent({type:"click"});
+};
 const customAriaRequest="req_nativeariaactions123";
 const customAriaSnapshot=interactionApi.snapshot({
   requestId:customAriaRequest,submitStartedAt:Date.now(),
