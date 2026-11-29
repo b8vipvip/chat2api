@@ -21,6 +21,7 @@ from .models import FileUploadRequest
 from .native_content_v1 import native_delivery_fingerprint, validate_native_snapshot, _validate_canvas_raster
 from .native_snapshot_finality_v282 import native_interaction_digest
 from .native_dynamic_media_v1 import archive_interaction_images, InteractionMediaChunks, MAX_INTERACTION_MEDIA_JSON
+from .native_frame_delta_v1 import FrameBases, decode_frame, clock_sample
 from .user_commerce import USER_SESSION_COOKIE
 
 
@@ -332,6 +333,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
                 "frame": message.get("frame"),
                 "frame_index": message.get("frame_index"),
                 "captured_at_ms": message.get("captured_at_ms"),
+                **{key:message.get(key) for key in ("frame_mode","source_sha256","base_sha256","frame_delta","worker_received_at_ms","worker_sent_at_ms")},
             })
 
     app.state.native_interaction_ack_receiver = receive_native_interaction_ack
@@ -454,9 +456,11 @@ def install_web_chat_features_v1(app: Any) -> Any:
     # Keep one outstanding sample per Worker, with no retry or backlog.
     native_frame_busy: set[str] = set()
     native_frame_last: dict[str, float] = {}
+    frame_bases = FrameBases()
 
     @app.post("/api/user/chat/requests/{request_id}/native-content/frame")
     async def user_chat_native_frame(request_id: str, request: Request) -> Response:
+        server_received_ms = time.time_ns() // 1_000_000
         if not same_origin_admin_request(request):
             raise HTTPException(status_code=403, detail="Same-origin request required", headers=_PRIVATE_HEADERS)
         _, _, owner = owned_request(request_id, request)
@@ -498,7 +502,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
         # The same Worker is shared across user sessions. Cap the overall
         # sample rate, not just per-browser traffic.
         if (client_id in native_frame_busy or len(native_frame_busy) >= 16
-                or now - native_frame_last.get(client_id, -1000) < 1
+                or now - native_frame_last.get(client_id, -1000) < 0.5
                 or len(pending_native_interactions) >= 128
                 or (request_id in native_interaction_locks and native_interaction_locks[request_id].locked())):
             raise HTTPException(status_code=429, detail="native frame busy", headers=_PRIVATE_HEADERS)
@@ -513,31 +517,42 @@ def install_web_chat_features_v1(app: Any) -> Any:
             "client_id": client_id, "websocket": socket, "request_id": request_id,
             "revision": revision, "interaction_id": "native_frame", "future": future,
         }
+        key = (owner, request_id, revision, index, client_id)
+        base = frame_bases.get(key, socket)
         try:
             try:
+                sent_ms = time.time_ns() // 1_000_000
                 await asyncio.wait_for(registry.send(client_id, {
                     "type": "chat.native.interaction", "request_id": request_id,
                     "action_id": action_id, "revision": revision,
                     "interaction_id": "native_frame", "action": "sample_canvas", "value": index,
+                    "known_source_sha256": base.digest if base else "",
                 }), timeout=2)
                 ack = await asyncio.wait_for(future, timeout=3)
+                received_ms = time.time_ns() // 1_000_000
             except (asyncio.TimeoutError, RuntimeError, KeyError):
                 raise HTTPException(status_code=503, detail="native frame transport unavailable", headers=_PRIVATE_HEADERS) from None
-            if not ack.get("ok") or type(ack.get("frame_index")) is not int or ack["frame_index"] != index or not isinstance(ack.get("frame"), dict):
+            if not ack.get("ok") or type(ack.get("frame_index")) is not int or ack["frame_index"] != index:
                 raise HTTPException(status_code=409, detail="native frame unavailable", headers=_PRIVATE_HEADERS)
             try:
-                frame = await asyncio.to_thread(_validate_canvas_raster, ack["frame"])
+                raw_frame, frame = await asyncio.to_thread(decode_frame, ack, base)
             except (ValueError, TypeError, KeyError):
+                frame_bases.discard(key)
                 raise HTTPException(status_code=409, detail="invalid native frame", headers=_PRIVATE_HEADERS) from None
             latest = await user_native_snapshot(request_id, request)
             if (registry.sockets.get(client_id) is not socket or not latest
                     or latest.get("revision") != revision or latest.get("finality") != "verified-final"):
                 raise HTTPException(status_code=409, detail="native frame superseded", headers=_PRIVATE_HEADERS)
+            frame_bases.put(key, socket, raw_frame, frame)
             digest = hashlib.sha256(frame["png"].encode("ascii")).hexdigest()
             stamp = ack.get("captured_at_ms")
+            worker_clock = clock_sample(sent_ms, ack.get("worker_received_at_ms"), ack.get("worker_sent_at_ms"), received_ms)
             return JSONResponse({"revision": revision, "index": index, "sha256": digest,
                                  "captured_at_ms": stamp if type(stamp) is int and 0 <= stamp < 10**14 else None,
-                                 "received_at_ms": time.time_ns() // 1_000_000,
+                                 "received_at_ms": received_ms,
+                                 "server_received_at_ms": server_received_ms,
+                                 "server_sent_at_ms": time.time_ns() // 1_000_000,
+                                 "worker_clock": worker_clock,
                                  "unchanged": digest == body["known_sha256"],
                                  **({} if digest == body["known_sha256"] else {"frame": frame})},
                                 headers={**_PRIVATE_HEADERS, "X-Content-Type-Options": "nosniff"})

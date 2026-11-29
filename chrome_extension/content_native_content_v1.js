@@ -1551,7 +1551,27 @@
       } catch (_) { return null; } // tainted canvas, inaccessible or lost context
   }
 
-  function sampleCanvasFrame(message) {
+  // Only acknowledged server bases may be reused. Cache is bounded even
+  // when a conversation contains many animated canvases.
+  const frameBases=new Map();
+  let frameBaseBytes=0;
+  function rememberFrameBase(key,frame,digest){
+    if(frameBases.has(key)){frameBaseBytes-=frameBases.get(key).frame.png.length;frameBases.delete(key);}
+    frameBases.set(key,{frame,digest});frameBaseBytes+=frame.png.length;
+    while(frameBases.size>8 || frameBaseBytes>4*1024*1024){
+      const oldest=frameBases.keys().next().value;
+      frameBaseBytes-=frameBases.get(oldest).frame.png.length;frameBases.delete(oldest);
+    }
+  }
+  function frameSplice(old,next){
+    let prefix=0,suffix=0;
+    const limit=Math.min(old.length,next.length);
+    while(prefix<limit && old[prefix]===next[prefix])prefix++;
+    while(suffix<limit-prefix && old[old.length-1-suffix]===next[next.length-1-suffix])suffix++;
+    return {prefix,suffix,middle:next.slice(prefix,next.length-suffix)};
+  }
+  async function sampleCanvasFrame(message) {
+    const workerReceivedAt=Date.now();
     const requestId=String(message.request_id || ""),revision=Number(message.revision),index=message.value;
     if (!/^req_[A-Za-z0-9_-]{8,120}$/.test(requestId) || !/^[a-f0-9]{32}$/.test(String(message.action_id || "")) ||
         message.interaction_id!=="native_frame" || !Number.isInteger(revision) ||
@@ -1568,7 +1588,30 @@
       return {ok:false,error:"native-frame-scope-changed"};
     const frame=captureCanvasRaster(canvas);
     if(!frame)return {ok:false,error:"native-frame-pixels-unavailable"};
-    return {ok:true,frame,frame_index:index,captured_at_ms:Date.now()};
+    const captured=Date.now();
+    const timing=()=>({frame_index:index,captured_at_ms:captured,worker_received_at_ms:workerReceivedAt,worker_sent_at_ms:Date.now()});
+    if(!globalThis.crypto?.subtle || typeof TextEncoder!=="function")return {ok:true,frame,...timing()};
+    let digest;
+    try{
+      const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(frame.png));
+      digest=[...new Uint8Array(hash)].map(x=>x.toString(16).padStart(2,"0")).join("");
+    }catch(_){return {ok:true,frame,...timing()};}
+    const latest=globalThis.__CHAT2API_NATIVE_DOM_EVIDENCE_V1__?.replyRoots?.(context.active);
+    if(nativeControlCaptureContexts.get(requestId)!==context || !canvas.isConnected ||
+        !Array.isArray(latest?.roots) || latest.roots.length!==context.roots.length ||
+        latest.roots.some((root,i)=>root!==context.roots[i] || !root.isConnected) ||
+        !context.roots.some(root=>root===canvas || root.contains?.(canvas)))
+      return {ok:false,error:"native-frame-superseded"};
+    const key=requestId+":"+revision+":"+index,base=frameBases.get(key);
+    rememberFrameBase(key,frame,digest);
+    const envelope={ok:true,source_sha256:digest,...timing()};
+    if(base && base.digest===message.known_source_sha256 && base.frame.width===frame.width && base.frame.height===frame.height){
+      if(base.digest===digest)return {...envelope,frame_mode:"unchanged",base_sha256:base.digest};
+      const delta=frameSplice(base.frame.png,frame.png);
+      if(JSON.stringify(delta).length+180<frame.png.length)
+        return {...envelope,frame_mode:"delta",base_sha256:base.digest,frame_delta:delta};
+    }
+    return {...envelope,frame_mode:"full",frame};
   }
 
   async function refreshCanvasSnapshot(message) {
@@ -1644,7 +1687,7 @@
 
   chrome.runtime.onMessage?.addListener?.((message, _sender, sendResponse) => {
     if (message?.type !== "chat2api.native.interaction") return false;
-    if (message.action==="sample_canvas") {sendResponse(sampleCanvasFrame(message));return false;}
+    if (message.action==="sample_canvas") {void sampleCanvasFrame(message).then(sendResponse,()=>sendResponse({ok:false,error:"native-frame-failed"}));return true;}
     if (["refresh_canvas","refresh_media"].includes(message.action)) {
       void refreshCanvasSnapshot(message).then(sendResponse,()=>sendResponse({ok:false,error:"canvas-refresh-failed"}));
       return true;
