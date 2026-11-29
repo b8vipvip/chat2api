@@ -315,7 +315,7 @@ const canvasState={user:{user_id:"owner"},storageKey:"owner-key",streaming:false
     ["req_text_123456",{revision:1,finality:"verified-final",root:{tag:"p",text:"plain"}}],
   ])};
 const actions=[];
-const refreshDynamic=vm.runInNewContext(dynamicSource+"\\nrefreshDynamicNativeCanvasFrames",{
+const refreshDynamic=vm.runInNewContext(dynamicSource+"\nrefreshDynamicNativeCanvasFrames",{
   state:canvasState,document:{hidden:false},
   currentConversation:()=>conversation,
   refreshNativeSnapshot:async()=>false,
