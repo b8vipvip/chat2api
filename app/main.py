@@ -485,9 +485,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             from .web_chat_plugin_recovery_v1 import run_plugin_recovery_scheduler, run_plugin_cancellation_scheduler
             plugin_recovery_task = asyncio.create_task(run_plugin_recovery_scheduler(app))
             plugin_cancel_task = asyncio.create_task(run_plugin_cancellation_scheduler(app))
+        native_video_cleanup_start = getattr(app.state, "start_native_video_cleanup", None)
+        if callable(native_video_cleanup_start):
+            await native_video_cleanup_start()
         try:
             yield
         finally:
+            native_video_cleanup_stop = getattr(app.state, "stop_native_video_cleanup", None)
+            if callable(native_video_cleanup_stop):
+                await native_video_cleanup_stop()
             recovery_watchdog.cancel()
             file_retention_task.cancel()
             for plugin_task in (plugin_recovery_task,plugin_cancel_task):
