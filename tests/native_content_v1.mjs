@@ -1501,22 +1501,42 @@ assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
     ["old",{streamId:"old",workerReceivedAtMs:100}],
     ["new",{streamId:"new",workerReceivedAtMs:200}],
   ]);
-  const stopped=[];
+  const starting=new Map([
+    ["pending-old",{workerReceivedAtMs:120,channelCount:1}],
+    ["pending-new",{workerReceivedAtMs:210,channelCount:1}],
+  ]);
+  const cancelled=new Set(),stopped=[];
   const stop=runInNewContext(code.slice(start,end)+"\nstopNativeVideoStreamsBefore",{
-    nativeVideoStreams:streams,
-    stopNativeVideoStream:async id=>{stopped.push(id);streams.delete(id);},
-    Number,Promise,
+    nativeVideoStreams:streams,nativeVideoStartingStreams:starting,
+    nativeVideoCancelledStarts:cancelled,
+    stopNativeVideoStream:async id=>{
+      stopped.push(id);
+      if(streams.has(id))streams.delete(id);
+      else if(starting.has(id))cancelled.add(id);
+    },
+    Number,Promise,Set,
   });
   const stoppedResult=await stop(150);
   assert.equal(stoppedResult.ok,true);
-  assert.equal(stoppedResult.stopped,1);
-  assert.deepEqual(stopped,["old"]);
+  assert.equal(stoppedResult.stopped,2);
+  assert.deepEqual(stopped,["old","pending-old"]);
   assert.ok(streams.has("new"));
+  assert.ok(starting.has("pending-new"));
+  assert.ok(cancelled.has("pending-old"));
   const invalidResult=await stop(Number.NaN);
   assert.equal(invalidResult.ok,false);
   assert.equal(invalidResult.stopped,0);
 }
 
+
+// Per-tab encoder resources are capped and in-flight starts are cancellable.
+{
+  assert.match(code,/MAX_NATIVE_VIDEO_STREAMS\s*=\s*2/);
+  assert.match(code,/MAX_NATIVE_VIDEO_CHANNELS\s*=\s*4/);
+  assert.match(code,/nativeVideoStartingStreams\.set\(streamId/);
+  assert.match(code,/nativeVideoCancelledStarts\.delete\(streamId\)/);
+  assert.match(code,/native-video-start-cancelled/);
+}
 
 // Video transport batches are capped by encoded byte count, not only frame count;
 // oversized individual chunks trigger keyframe recovery rather than a terminal stream error.

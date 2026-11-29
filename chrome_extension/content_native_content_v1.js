@@ -1627,6 +1627,10 @@
   // repeated PNG screenshots. Encoders run only on the original verified
   // reply canvases and send bounded, acknowledged batches to the Worker socket.
   const nativeVideoStreams = new Map();
+  const nativeVideoStartingStreams = new Map();
+  const nativeVideoCancelledStarts = new Set();
+  const MAX_NATIVE_VIDEO_STREAMS = 2;
+  const MAX_NATIVE_VIDEO_CHANNELS = 4;
   function nativeVideoRootsValid(context,requestId,revision,canvas){
     const region=globalThis.__CHAT2API_NATIVE_DOM_EVIDENCE_V1__?.replyRoots?.(context.active);
     return nativeControlCaptureContexts.get(requestId)===context &&
@@ -1723,6 +1727,17 @@
     if(!context || context.revision!==revision || nativeControlLatestRevision.get(requestId)!==revision ||
         !Array.isArray(context.canvasElements))return {ok:false,error:"native-video-capture-context-unavailable"};
     if(nativeVideoStreams.has(streamId))await stopNativeVideoStream(streamId);
+    if(nativeVideoStartingStreams.has(streamId))
+      return {ok:false,error:"native-video-start-in-progress"};
+    const reservedChannels=[...nativeVideoStreams.values()].reduce((sum,item)=>sum+item.channels.length,0)+
+      [...nativeVideoStartingStreams.values()].reduce((sum,item)=>sum+item.channelCount,0);
+    if(nativeVideoStreams.size+nativeVideoStartingStreams.size>=MAX_NATIVE_VIDEO_STREAMS ||
+        reservedChannels+message.canvases.length>MAX_NATIVE_VIDEO_CHANNELS)
+      return {ok:false,error:"native-video-stream-capacity"};
+    nativeVideoStartingStreams.set(streamId,{
+      workerReceivedAtMs:Number.isFinite(workerReceivedAtMs)?workerReceivedAtMs:Date.now(),
+      channelCount:message.canvases.length,
+    });
     const startedAt=performance.now();
     const startedWallAt=Number.isFinite(performance.timeOrigin)?performance.timeOrigin+startedAt:Date.now();
     const stream={streamId,requestId,revision,context,channels:[],stopped:false,
@@ -1789,6 +1804,8 @@
         state.encoder.configure(state.encoderConfig);
       }
     }catch(error){
+      nativeVideoStartingStreams.delete(streamId);
+      nativeVideoCancelledStarts.delete(streamId);
       for(const channel of stream.channels){
         try{channel.encoder?.close();}catch(_){}
         for(const surface of [channel.output,channel.probe]){
@@ -1798,6 +1815,18 @@
       }
       return {ok:false,error:String(error?.message||error).slice(0,120)};
     }
+    if(nativeVideoCancelledStarts.delete(streamId) || !nativeVideoStartingStreams.has(streamId)){
+      nativeVideoStartingStreams.delete(streamId);
+      for(const channel of stream.channels){
+        try{channel.encoder?.close();}catch(_){}
+        for(const surface of [channel.output,channel.probe]){
+          try{if(surface){surface.width=0;surface.height=0;}}catch(_){}
+        }
+        channel.pending.length=0;
+      }
+      return {ok:false,error:"native-video-start-cancelled"};
+    }
+    nativeVideoStartingStreams.delete(streamId);
     nativeVideoStreams.set(streamId,stream);
     for(const state of stream.channels){
       const tick=now=>{
@@ -1848,7 +1877,10 @@
   }
   async function stopNativeVideoStream(streamId){
     const stream=nativeVideoStreams.get(streamId);
-    if(!stream)return {ok:true};
+    if(!stream){
+      if(nativeVideoStartingStreams.has(streamId))nativeVideoCancelledStarts.add(streamId);
+      return {ok:true};
+    }
     nativeVideoStreams.delete(streamId);stream.stopped=true;
     for(const state of stream.channels){
       state.stopping=true;
@@ -1882,14 +1914,19 @@
   async function stopNativeVideoStreamsBefore(cutoffWallMs){
     const cutoff=Number(cutoffWallMs);
     if(!Number.isFinite(cutoff) || cutoff<0)return {ok:false,stopped:0};
-    const ids=[...nativeVideoStreams.values()]
+    const activeIds=[...nativeVideoStreams.values()]
       .filter(stream=>Number(stream.workerReceivedAtMs ?? stream.startedWallAt)<=cutoff)
       .map(stream=>stream.streamId);
+    const startingIds=[...nativeVideoStartingStreams.entries()]
+      .filter(([,row])=>Number(row.workerReceivedAtMs)<=cutoff)
+      .map(([id])=>id);
+    const ids=[...new Set([...activeIds,...startingIds])];
     await Promise.all(ids.map(id=>stopNativeVideoStream(id)));
     return {ok:true,stopped:ids.length};
   }
   if(typeof window!=="undefined")window.addEventListener("pagehide",()=>{
-    for(const streamId of [...nativeVideoStreams.keys()])void stopNativeVideoStream(streamId);
+    for(const streamId of new Set([...nativeVideoStreams.keys(),...nativeVideoStartingStreams.keys()]))
+      void stopNativeVideoStream(streamId);
   });
 
   chrome.runtime.onMessage?.addListener?.((message, _sender, sendResponse) => {
@@ -1898,7 +1935,8 @@
       return true;
     }
     if(message?.type==="chat2api.native.video.stop-all"){
-      Promise.all([...nativeVideoStreams.keys()].map(id=>stopNativeVideoStream(id))).then(()=>sendResponse({ok:true}));
+      Promise.all([...new Set([...nativeVideoStreams.keys(),...nativeVideoStartingStreams.keys()])]
+        .map(id=>stopNativeVideoStream(id))).then(()=>sendResponse({ok:true}));
       return true;
     }
     if(message?.type==="chat2api.native.video.control"){
