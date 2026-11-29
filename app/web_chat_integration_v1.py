@@ -22,7 +22,7 @@ from .native_dynamic_media_v1 import (
     archive_interaction_images, InteractionMediaChunks, InteractionSnapshotChunks,
     MAX_INTERACTION_MEDIA_JSON,
 )
-from .native_video_stream_v1 import NativeVideoStreamStore
+from .native_video_stream_v1 import NativeVideoStreamStore, estimate_ntp_offset
 from .user_commerce import USER_SESSION_COOKIE
 
 
@@ -97,7 +97,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
 
     app.add_event_handler("startup", start_native_video_cleanup)
     app.add_event_handler("shutdown", stop_native_video_cleanup)
-    pending_native_video_controls: dict[tuple[str, str, str, str], asyncio.Future] = {}
+    pending_native_video_controls: dict[tuple[str, str, str, str], dict[str, Any]] = {}
 
     def current_user(request: Request):
         accounts = getattr(request.app.state, "user_accounts", None)
@@ -321,6 +321,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
 
     @app.post("/api/user/chat/requests/{request_id}/native-content/video/start")
     async def user_chat_native_video_start(request_id: str, request: Request) -> Response:
+        server_received_at_ms = time.time_ns() // 1_000_000
         if not same_origin_admin_request(request):
             raise HTTPException(status_code=403, detail="Same-origin request required", headers=_PRIVATE_HEADERS)
         _, _, owner = owned_request(request_id, request)
@@ -328,7 +329,10 @@ def install_web_chat_features_v1(app: Any) -> Any:
             body = await request.json()
         except (ValueError, TypeError):
             raise HTTPException(status_code=400, detail="invalid video start body", headers=_PRIVATE_HEADERS)
-        if not isinstance(body, dict) or set(body) != {"revision"} or type(body["revision"]) is not int:
+        if (not isinstance(body, dict) or set(body) != {"revision", "client_sent_at_ms"}
+                or type(body["revision"]) is not int
+                or type(body["client_sent_at_ms"]) not in (int, float)
+                or not 0 <= body["client_sent_at_ms"] < 10**14):
             raise HTTPException(status_code=422, detail="invalid video start envelope", headers=_PRIVATE_HEADERS)
         row = app.state.telemetry.get(request_id) or {}
         if row.get("status") != "completed":
@@ -357,7 +361,10 @@ def install_web_chat_features_v1(app: Any) -> Any:
             raise HTTPException(status_code=429, detail=str(error), headers=_PRIVATE_HEADERS) from None
         control_key = (client_id, request_id, opened["stream_id"], "start")
         control_future = asyncio.get_running_loop().create_future()
-        pending_native_video_controls[control_key] = control_future
+        server_control_sent_at_ms = time.time_ns() // 1_000_000
+        pending_native_video_controls[control_key] = {
+            "future": control_future, "server_sent_at_ms": server_control_sent_at_ms,
+        }
         try:
             await registry.send(client_id, {
                 "type": "chat.native.video.control", "action": "start",
@@ -373,7 +380,13 @@ def install_web_chat_features_v1(app: Any) -> Any:
             raise HTTPException(status_code=503, detail=str(error)[:120] or "Worker native video start timed out", headers=_PRIVATE_HEADERS) from None
         finally:
             pending_native_video_controls.pop(control_key, None)
-        return JSONResponse(opened, headers={**_PRIVATE_HEADERS, "X-Content-Type-Options": "nosniff"})
+        server_sent_at_ms = time.time_ns() // 1_000_000
+        return JSONResponse({**opened,
+            "server_received_at_ms": server_received_at_ms,
+            "server_sent_at_ms": server_sent_at_ms,
+            "client_sent_at_ms": body["client_sent_at_ms"],
+            "worker_clock": control_ack.get("worker_clock"),
+        }, headers={**_PRIVATE_HEADERS, "X-Content-Type-Options": "nosniff"})
 
     @app.get("/api/user/chat/requests/{request_id}/native-content/video/next")
     async def user_chat_native_video_next(
@@ -479,11 +492,26 @@ def install_web_chat_features_v1(app: Any) -> Any:
         request_id = str(message.get("request_id") or "")
         stream_id = str(message.get("stream_id") or "")
         key = (client_id, request_id, stream_id, "start")
-        future = pending_native_video_controls.get(key)
+        pending = pending_native_video_controls.get(key)
+        future = pending.get("future") if pending else None
         if (not future or future.done() or app.state.registry.sockets.get(client_id) is not websocket
                 or not re.fullmatch(r"[a-f0-9]{32}", stream_id)):
             return False
-        future.set_result({"ok": message["ok"], "error": str(message.get("error") or "")[:120]})
+        server_received_at_ms = time.time_ns() // 1_000_000
+        worker_clock = estimate_ntp_offset(
+            pending.get("server_sent_at_ms"), message.get("worker_received_at_ms"),
+            message.get("worker_sent_at_ms"), server_received_at_ms,
+        )
+        if worker_clock and type(message.get("worker_wall_start_ms")) in (int, float):
+            worker_clock = {**worker_clock,
+                "worker_wall_start_ms": float(message["worker_wall_start_ms"]),
+                "worker_monotonic_start_ms": float(message.get("worker_monotonic_start_ms") or 0),
+                "server_received_at_ms": server_received_at_ms,
+            }
+        else:
+            worker_clock = None
+        future.set_result({"ok": message["ok"], "error": str(message.get("error") or "")[:120],
+                           "worker_clock": worker_clock})
         return True
 
     app.state.native_video_control_ack_receiver = receive_native_video_control_ack
