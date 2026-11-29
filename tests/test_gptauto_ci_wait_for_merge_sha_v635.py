@@ -96,3 +96,20 @@ def test_ci_wait_rejects_invalid_identity_or_unbounded_poll(monkeypatch):
     with pytest.raises(ValueError, match="budget"):
         hotfix.wait_for_github_ci("chat2api", "e" * 40, ("CI",),
                                  max_wait_seconds=10000)
+
+
+def test_workflow_dispatch_ci_isolated_from_main_push_concurrency():
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "github.event_name == 'workflow_dispatch' && github.run_id || 'branch'" in workflow
+    assert "cancel-in-progress: true" in workflow
+
+
+def test_reconcile_reuses_exact_sha_success_after_main_has_advanced():
+    workflow = (ROOT / ".github" / "workflows" / "gptauto-reconcile.yml").read_text(encoding="utf-8")
+    plan = workflow.split("- name: Resolve and dispatch canonical post-merge validation gate", 1)[1]
+    plan = plan.split("- name: Wait for terminal post-merge validation gates", 1)[0]
+    existing_success = plan.index("existing_success=")
+    reuse_branch = plan.index('if [[ -n "$existing_success" ]]; then')
+    branch_tip_guard = plan.index("current_main=")
+    assert existing_success < reuse_branch < branch_tip_guard
+    assert "no exact-SHA success exists" in plan
