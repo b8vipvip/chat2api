@@ -5119,7 +5119,8 @@
             result.timebase!=="worker-monotonic-us" || result.canvas_index!==index || !Array.isArray(result.frames))throw new Error("invalid native video response");
         if(result.reset_required){
           try{channel.decoder.reset();channel.decoder.configure(channel.config);}catch(_){}
-          channel.cursor=-1;channel.lastPresented=-1;channel.presentationEpoch++;session.presentationOrigin=null;
+          channel.cursor=-1;channel.lastPresented=-1;channel.presentationEpoch++;
+          session.presentationOrigin=session.presentationOriginSeed?{...session.presentationOriginSeed}:null;
         }
         if(result.need_keyframe && !result.frames.length)void requestNativeVideoKeyframe(session,index);
         for(const item of result.frames){
@@ -5156,14 +5157,16 @@
     const conversationId=currentConversation()?.id;
     if(!owner || !scope || !conversationId)return;
     const controller=new AbortController();
+    const clientSentAtMs=performance.now();
     let response;
     try{
       response=await fetch("/api/user/chat/requests/"+encodeURIComponent(requestId)+"/native-content/video/start",{
         method:"POST",credentials:"same-origin",cache:"no-store",signal:controller.signal,
         headers:{"Content-Type":"application/json","X-Chat2API-User-ID":owner},
-        body:JSON.stringify({revision:snapshot.revision}),
+        body:JSON.stringify({revision:snapshot.revision,client_sent_at_ms:clientSentAtMs}),
       });
     }catch(_){return;}
+    const clientReceivedAtMs=performance.now();
     if(!response.ok)return;
     let opened;
     try{opened=await response.json();}catch(_){return;}
@@ -5172,8 +5175,23 @@
       if(/^[a-f0-9]{32}$/.test(opened.stream_id||""))try{await fetch("/api/user/chat/requests/"+encodeURIComponent(requestId)+"/native-content/video/stop",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({stream_id:opened.stream_id})});}catch(_){}
       return;
     }
+    let presentationOriginSeed=null;
+    const workerClock=opened.worker_clock;
+    const serverReceived=Number(opened.server_received_at_ms),serverSent=Number(opened.server_sent_at_ms);
+    const clientDelay=(clientReceivedAtMs-clientSentAtMs)-(serverSent-serverReceived);
+    if(workerClock && Number.isFinite(workerClock.offset_ms) && Number.isFinite(workerClock.uncertainty_ms) &&
+        Number.isFinite(workerClock.worker_wall_start_ms) && Number.isFinite(serverReceived) &&
+        Number.isFinite(serverSent) && clientDelay>=0 && clientDelay<=10000){
+      const serverMinusClient=((serverReceived-clientSentAtMs)+(serverSent-clientReceivedAtMs))/2;
+      const uncertainty=workerClock.uncertainty_ms+clientDelay/2;
+      if(uncertainty<=100){
+        const clientPerfOrigin=workerClock.worker_wall_start_ms-workerClock.offset_ms-serverMinusClient;
+        presentationOriginSeed={timestamp:0,wall:clientPerfOrigin+160};
+      }
+    }
     const session={requestId,streamId:opened.stream_id,revision:snapshot.revision,owner,scope,
-      conversationId,controller,channels:new Map(),stopped:false,lastKeyframeRequestAt:0,presentationOrigin:null};
+      conversationId,controller,channels:new Map(),stopped:false,lastKeyframeRequestAt:0,
+      presentationOriginSeed,presentationOrigin:presentationOriginSeed?{...presentationOriginSeed}:null};
     nativeVideoSessions.set(requestId,session);
     try{
       for(const target of opened.canvases){
