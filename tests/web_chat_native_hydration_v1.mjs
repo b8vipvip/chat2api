@@ -461,3 +461,28 @@ assert.equal(actions.length,beforeBackoff,"do not poll during Voice");
   await refreshInteractive();
   assert.equal(calls.length,0,"periodic control/media recapture is skipped for active video streams");
 }
+
+
+// A newer verified snapshot must start a fresh video stream after an older
+// start request settles; it must not be lost behind the in-flight promise.
+{
+  const start=source.indexOf("  const nativeVideoStartTasks=new Map();");
+  const end=source.indexOf("  function resumeVisibleNativeVideo()",start);
+  assert.ok(start>=0 && end>start);
+  const starts=[],resolvers=[];
+  const wrapper=vm.runInNewContext(source.slice(start,end)+"\nstartNativeVideoPreview",{
+    startNativeVideoPreviewInner:async(_id,snapshot)=>new Promise(resolve=>{
+      starts.push(snapshot.revision);resolvers.push(resolve);
+    }),
+    Promise,Map,
+  });
+  const first=wrapper("req_video_revision_123456",{revision:1});
+  const second=wrapper("req_video_revision_123456",{revision:2});
+  assert.deepEqual(starts,[1],"same request does not start two encoders concurrently");
+  resolvers[0]();
+  await first;
+  await Promise.resolve();await Promise.resolve();
+  assert.deepEqual(starts,[1,2],"newer revision is queued after the old start finishes");
+  resolvers[1]();
+  await second;
+}
