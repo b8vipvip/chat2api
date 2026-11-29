@@ -1386,8 +1386,10 @@ assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
   originalCanvas.getContext=()=>{throw new Error("original context must not be accessed");};
   const canvasRoot=new Element("DIV",[originalCanvas]);
   canvasRoot.contains=element=>element===originalCanvas;
-  let tainted=false, blank=false, pngFrame=png, canvasRefreshListener;
+  let tainted=false, blank=false, pngFrame=png, canvasRefreshListener, animationCalls=0, recoverOnPaint=false, detachOnPaint=false;
   const ctxCanvas={...ctx,crypto:webcrypto,
+    requestAnimationFrame:fn=>setTimeout(()=>{animationCalls++;if(recoverOnPaint)blank=false;if(detachOnPaint)originalCanvas.isConnected=false;fn();},1),
+    cancelAnimationFrame:clearTimeout,
     chrome:{runtime:{onMessage:{addListener:listener=>{canvasRefreshListener=listener;}}}},
     __CHAT2API_NATIVE_DOM_EVIDENCE_V1__:{replyRoots:()=>({
       scope:"verified_reply_container",roots:[canvasRoot],
@@ -1427,6 +1429,14 @@ assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
   assert.equal(same.base_sha256,frame.source_sha256);
   const reset=await new Promise(resolve=>canvasRefreshListener({...sample,known_source_sha256:"0".repeat(64)},{},resolve));
   assert.equal(reset.frame_mode,"full","unknown base must get a complete keyframe");
+  blank=true;recoverOnPaint=true;
+  const recovered=await new Promise(resolve=>canvasRefreshListener(sample,{},resolve));
+  assert.equal(recovered.ok,true,"normal paint can expose a transiently cleared buffer");
+  assert.equal(animationCalls,1);
+  recoverOnPaint=false;blank=true;detachOnPaint=true;
+  const detached=await new Promise(resolve=>canvasRefreshListener(sample,{},resolve));
+  assert.equal(detached.ok,false,"a canvas detached during the animation window must not be sampled");
+  detachOnPaint=false;originalCanvas.isConnected=true;blank=false;
   const wrongIndex=await new Promise(resolve=>canvasRefreshListener({...sample,value:1},{},resolve));
   assert.equal(wrongIndex.ok,false);
   const unchanged=await new Promise(resolve=>canvasRefreshListener(refresh,{},resolve));
@@ -1442,8 +1452,10 @@ assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
   const staleFrame=await new Promise(resolve=>canvasRefreshListener(sample,{},resolve));
   assert.equal(staleFrame.ok,false,"stale historical revision cannot sample pixels");
   blank=true;
+  const beforeBlank=animationCalls;
   const emptyFrame=await new Promise(resolve=>canvasRefreshListener({...sample,revision:2},{},resolve));
   assert.equal(emptyFrame.ok,false,"blank buffers remain fail closed");
+  assert.equal(animationCalls-beforeBlank,2,"permanently unavailable buffers have bounded retry");
   const blankRefresh=await new Promise(resolve=>canvasRefreshListener({...refresh,revision:2,action_id:"e".repeat(32)}, {},resolve));
   assert.equal(blankRefresh.ok,false);
   blank=false;
