@@ -371,9 +371,9 @@
       if (style.display==="none" || style.visibility==="hidden" || style.opacity==="0") return null;
       try {
         const output = document.createElement("canvas");
-        const remaining=8*1024*1024-canvasPixels;
+        const remaining=12*1024*1024-canvasPixels;
         if(remaining<1) return null;
-        const maxScale=Math.min(1,2048/width,2048/height,Math.sqrt(remaining/(width*height)));
+        const maxScale=Math.min(1,4096/width,4096/height,Math.sqrt(remaining/(width*height)));
         // Prefer HD pixels but bound total decoded area and encoded bytes.
         // Keep the old smaller fallback resolutions for dense frames.
         for(const factor of [1,0.75,0.5,0.375,0.25,0.1875]){
@@ -398,7 +398,7 @@
         const uri = output.toDataURL("image/png");
         const png = uri.startsWith("data:image/png;base64,") ? uri.slice(22) : "";
         if (!png || !/^[A-Za-z0-9+/]+={0,2}$/.test(png)) return null;
-        if(png.length>699052) continue;
+        if(png.length>933336) continue;
         canvasRasters++;
         canvasPixels+=output.width*output.height;
         return {tag:"canvas_raster",png,width:output.width,height:output.height};
@@ -1579,7 +1579,10 @@
     for(let attempt=0;attempt<3;attempt++){
       if (!sameRoots()) return {ok:false,error:"native-interaction-reply-scope-changed"};
       try {
-        media=await interactionImageEvidence(replay,context);
+        // Canvas frames do not change the archived image set. Avoid fetching
+        // and hashing every original image on each animation-frame refresh.
+        media=message.action==="refresh_media"
+          ? await interactionImageEvidence(replay,context) : [];
         if(!sameRoots() || nativeControlLatestRevision.get(requestId)!==revision ||
             nativeControlCaptureContexts.get(requestId)!==context)
           return {ok:false,error:"native-refresh-superseded"};

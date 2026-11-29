@@ -435,13 +435,13 @@ def _validate_canvas_raster(value: dict) -> dict:
     if set(value) != {"tag", "png", "width", "height"}:
         raise ValueError("Invalid canvas raster envelope")
     png, width, height = value["png"], value["width"], value["height"]
-    if (not isinstance(png, str) or len(png) > 699052
+    if (not isinstance(png, str) or len(png) > 933336
             or type(width) is not int or type(height) is not int
-            or not 1 <= width <= 2048 or not 1 <= height <= 2048):
+            or not 1 <= width <= 4096 or not 1 <= height <= 4096):
         raise ValueError("Invalid canvas raster bounds")
     try:
         raw = base64.b64decode(png, validate=True)
-        if len(raw) > 524288 or not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        if len(raw) > 700000 or not raw.startswith(b"\x89PNG\r\n\x1a\n"):
             raise ValueError("Invalid PNG raster")
         # Reject metadata, embedded text, animated PNG and other non-pixel
         # payloads before any decoder runs. Browser canvas PNG may contain
@@ -474,7 +474,7 @@ def _validate_canvas_raster(value: dict) -> dict:
             out = io.BytesIO()
             canonical.save(out, format="PNG")
             encoded = out.getvalue()
-            if len(encoded) > 524288:
+            if len(encoded) > 700000:
                 raise ValueError("Canvas raster exceeds archive budget")
     except (OSError, SyntaxError, ValueError, OverflowError, Image.DecompressionBombError) as exc:
         raise ValueError("Invalid canvas raster") from exc
@@ -508,10 +508,10 @@ def validate_native_snapshot(payload: object) -> dict:
             if raster_count > 4 or parent_tag in MATH_TAGS | SVG_TAGS | {"select", "option", "input", "button", "img"}:
                 raise ValueError("Canvas raster exceeds scope or count")
             width,height=value.get("width"),value.get("height")
-            if type(width) is not int or type(height) is not int or not 1<=width<=2048 or not 1<=height<=2048:
+            if type(width) is not int or type(height) is not int or not 1<=width<=4096 or not 1<=height<=4096:
                 raise ValueError("Invalid canvas raster bounds")
             raster_pixels+=width*height
-            if raster_pixels>8*1024*1024:
+            if raster_pixels>12*1024*1024:
                 raise ValueError("Canvas decoded pixel budget exceeded")
             return _validate_canvas_raster(value)
         if not isinstance(tag, str) or tag not in SAFE_TAGS:

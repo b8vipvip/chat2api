@@ -298,3 +298,49 @@ for(const tag of ["canvas_raster","img","input","select","details"]){
 }
 assert.equal(canDefer({...snapshot(1,"verified-final"),files:[{filename:"a.mp4"}]}),false);
 assert.equal(canDefer(snapshot(1,"live-provisional")),false);
+
+const dynamicStart=source.indexOf("  async function refreshDynamicNativeCanvasFrames(");
+const dynamicEnd=source.indexOf("  async function refreshInteractiveNativeSnapshots(",dynamicStart);
+assert.ok(dynamicStart>=0 && dynamicEnd>dynamicStart);
+const dynamicSource=source.slice(dynamicStart,dynamicEnd);
+assert.match(source,/void refreshDynamicNativeCanvasFrames\(\);\s*\}, 1500\);/,
+  "visible Web Chat schedules bounded live Canvas/WebGL refreshes"
+);
+const conversation={id:"canvas-conversation",messages:[
+  {id:"old",role:"assistant",requestId:"req_canvas_old_123456"},
+  {id:"new",role:"assistant",requestId:"req_canvas_new_123456"},
+  {id:"static",role:"assistant",requestId:"req_text_123456"},
+]};
+const canvas=(revision)=>({revision,finality:"verified-final",root:{tag:"div",children:[{tag:"canvas_raster"}]}});
+const canvasState={user:{user_id:"owner"},storageKey:"owner-key",streaming:false,voiceActive:false,
+  nativeInteractionRefreshInFlight:false,nativeSnapshots:new Map([
+    ["req_canvas_old_123456",canvas(4)],["req_canvas_new_123456",canvas(7)],
+    ["req_text_123456",{revision:1,finality:"verified-final",root:{tag:"p",text:"plain"}}],
+  ])};
+const actions=[];
+const refreshDynamic=vm.runInNewContext(dynamicSource+"\nrefreshDynamicNativeCanvasFrames",{
+  state:canvasState,document:{hidden:false},
+  currentConversation:()=>conversation,
+  refreshNativeSnapshot:async()=>false,
+  submitNativeInteraction:async(id,value)=>{actions.push([id,value]);return {ok:true};},
+  Date,Set,Promise,
+});
+await refreshDynamic();
+await refreshDynamic();
+assert.deepEqual(actions.map(item=>item[0]),["req_canvas_new_123456","req_canvas_old_123456"],
+  "dynamic canvas refresh rotates through the latest bounded set of native replies");
+assert.deepEqual(actions.map(item=>item[1].action),["refresh_canvas","refresh_canvas"]);
+assert.ok(actions.every(item=>item[1].interaction_id==="native_refresh" && item[1].value===null));
+assert.equal(canvasState.nativeInteractionRefreshInFlight,false);
+canvasState.nativeCanvasRefreshRetryAt=Date.now()+10000;
+const beforeBackoff=actions.length;
+await refreshDynamic();
+assert.equal(actions.length,beforeBackoff,"transient Worker failures use bounded backoff");
+canvasState.nativeCanvasRefreshRetryAt=0;
+canvasState.streaming=true;
+await refreshDynamic();
+assert.equal(actions.length,beforeBackoff,"do not poll while a user turn is streaming");
+canvasState.streaming=false;
+canvasState.voiceActive=true;
+await refreshDynamic();
+assert.equal(actions.length,beforeBackoff,"do not poll during Voice");
