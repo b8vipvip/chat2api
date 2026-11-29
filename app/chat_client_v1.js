@@ -5042,6 +5042,18 @@
     const merged = {...snapshot,assets,files,finality};
     return JSON.stringify(merged) === JSON.stringify(previous) ? null : merged;
   }
+  function nativeSnapshotHasCanvas(snapshot){
+    if(!snapshot || typeof snapshot!=="object")return false;
+    const stack=[snapshot.root];
+    while(stack.length){
+      const node=stack.pop();
+      if(!node || typeof node!=="object")continue;
+      if(node.tag==="canvas_raster" || node.tag==="canvas_surface")return true;
+      if(Array.isArray(node.children))stack.push(...node.children);
+    }
+    return false;
+  }
+
   function nativeVideoChannelListValid(canvases){
     if(!Array.isArray(canvases) || !canvases.length || canvases.length>4)return false;
     const single=canvases.length===1;
@@ -5113,8 +5125,10 @@
       const canvas=nativeVideoCanvas(requestId,channel.index);
       if(canvas){
         canvas.hidden=true;canvas.width=0;canvas.height=0;
-        const image=canvas.parentElement?.querySelector("img.native-canvas-preview");
+          const image=canvas.parentElement?.querySelector("img.native-canvas-preview");
         if(image)image.style.visibility="";
+        const placeholder=canvas.parentElement?.querySelector(".native-canvas-live-placeholder");
+        if(placeholder)placeholder.hidden=false;
       }
     }
     if(sendStop){
@@ -5190,7 +5204,7 @@
     }
   }
   async function startNativeVideoPreviewInner(requestId,snapshot){
-    if(!requestId || !snapshot || snapshot.finality!=="verified-final" ||
+    if(!requestId || !snapshot || snapshot.finality!=="verified-final" || !nativeSnapshotHasCanvas(snapshot) ||
         typeof VideoDecoder!=="function" || typeof EncodedVideoChunk!=="function" ||
         !state.user || state.streaming || state.voiceActive || document.hidden)return;
     const host=nativeVideoHost(requestId);
@@ -5276,6 +5290,8 @@
                   canvas.hidden=false;
                   const image=canvas.parentElement?.querySelector("img.native-canvas-preview");
                   if(image)image.style.visibility="hidden";
+                  const placeholder=canvas.parentElement?.querySelector(".native-canvas-live-placeholder");
+                  if(placeholder)placeholder.hidden=true;
                   channel.lastPresented=timestamp;
                 }
               }catch(_){}finally{frame.close();}
@@ -5325,7 +5341,8 @@
     for(const message of [...(conversation.messages||[])].reverse()){
       if(message.role!=="assistant" || !message.requestId)continue;
       const snapshot=state.nativeSnapshots.get(message.requestId);
-      if(snapshot?.finality==="verified-final" && nativeVideoHostVisible(nativeVideoHost(message.requestId))){
+      if(snapshot?.finality==="verified-final" && nativeSnapshotHasCanvas(snapshot) &&
+          nativeVideoHostVisible(nativeVideoHost(message.requestId))){
         void startNativeVideoPreview(message.requestId,snapshot);break;
       }
     }
@@ -5355,7 +5372,7 @@
     const found = assistantMessageForRequest(requestId);
     if (found) found.message.nativeFinality = accepted.finality;
     if (found && currentConversation()?.id === found.conversation.id) renderMessages();
-    if(accepted.finality==="verified-final")void startNativeVideoPreview(requestId,accepted);
+    if(accepted.finality==="verified-final" && nativeSnapshotHasCanvas(accepted))void startNativeVideoPreview(requestId,accepted);
     else void stopNativeVideoPreview(requestId);
     return true;
   }
@@ -5537,7 +5554,7 @@
       while (stack.length) {
         const node = stack.pop();
         if (!node || typeof node !== "object") continue;
-        if (node.tag === "canvas_raster") { found = true; break; }
+        if (node.tag === "canvas_raster" || node.tag === "canvas_surface") { found = true; break; }
         if (Array.isArray(node.children)) stack.push(...node.children);
       }
       canvasFlags.set(snapshot,found);
