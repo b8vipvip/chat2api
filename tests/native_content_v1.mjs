@@ -373,7 +373,7 @@ assert.equal(semantics.children[1].text,"\\frac{x}{y}");
 // optional decoration: dropping them changes fractions, operators and tables.
 const attributedMath=mathEl("math",[
   mathEl("mfrac",[
-    mathEl("mi",[{nodeType:3,nodeValue:"x"}],"x"),
+    mathEl("mi",[{nodeType:3,nodeValue:"x"}],"x",{mathsize:"-1em"}),
     mathEl("mi",[{nodeType:3,nodeValue:"y"}],"y"),
   ],null,{linethickness:"0.08em",bevelled:"false",onclick:"alert(1)"}),
   mathEl("mo",[{nodeType:3,nodeValue:"∑"}],"∑",{
@@ -404,6 +404,8 @@ assert.equal(capturedMath.math_attrs.onclick,undefined);
 const capturedFraction=capturedMath.children[0];
 assert.equal(capturedFraction.math_attrs.linethickness,"0.08em");
 assert.equal(capturedFraction.math_attrs.bevelled,"false");
+assert.equal(capturedFraction.children[0].math_attrs.mathsize,undefined,
+  "negative MathML mathsize must not cross the Worker capture boundary");
 assert.equal(capturedFraction.math_attrs.onclick,undefined);
 const capturedOperator=capturedMath.children[1];
 assert.equal(capturedOperator.math_attrs.stretchy,"true");
