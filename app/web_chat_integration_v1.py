@@ -108,8 +108,12 @@ def install_web_chat_features_v1(app: Any) -> Any:
                 pass
             app.state.native_video_cleanup_task = None
 
-    # FastAPI's app-level event-handler method is not present in all
-    # supported versions. Use the underlying router hooks when available.
+    # The application owns a custom lifespan, so expose explicit lifecycle
+    # callbacks for app.main instead of relying only on router startup hooks.
+    app.state.start_native_video_cleanup = start_native_video_cleanup
+    app.state.stop_native_video_cleanup = stop_native_video_cleanup
+    # Keep router hooks as a compatibility fallback for apps without the
+    # production lifespan owner.
     # The stream store is bounded and also cleans lazily on create/poll.
     router = getattr(app, "router", None)
     startup_handlers = getattr(router, "on_startup", None)
