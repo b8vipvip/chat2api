@@ -28,8 +28,8 @@ async function send(chunks, close = true, onCancel = () => {}, scenario = {}) {
   });
   const node = {value: "", classList: {add() {}, remove() {}}, focus() {}};
   const context = vm.createContext({
-    MAX_ASSISTANT_MESSAGE_CHARS:32000,
-    ASSISTANT_TRUNCATION_NOTICE:"\n\n[回答超过 Web Chat 的 32,000 字符上限，后续内容未保存]",
+    MAX_ASSISTANT_MESSAGE_CHARS:256000,
+    ASSISTANT_TRUNCATION_NOTICE:"\n\n[回答超过 Web Chat 的 256,000 字符上限，后续内容未保存]",
     limitAssistantText:value=>String(value || "").slice(0,32000),
     appendAssistantText:(assistant,value)=>{assistant.content=String(assistant.content || "")+String(value || "");},
     state: {
