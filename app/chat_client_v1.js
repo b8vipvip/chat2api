@@ -5172,9 +5172,9 @@
         image.alt="ChatGPT 原生动态画面";
         image.loading="eager";
         image.decoding="async";
-        host.closest(".message")?.classList.remove("native-layout-deferred");
         host.appendChild(image);
       }
+      host.closest(".message")?.classList.remove("native-layout-deferred");
       if(sequence<=(state.nativeFrameSequences.get(key)||0)){
         URL.revokeObjectURL(objectUrl);objectUrl="";return;
       }

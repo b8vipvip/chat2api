@@ -747,6 +747,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
             last = None
             last_frames: dict[int, int] = {}
             terminal_since = None
+            pending_archive_until = 0.0
             frame_store = getattr(request.app.state, "native_frames", None)
             for tick in range(86400):
                 try:
@@ -767,6 +768,8 @@ def install_web_chat_features_v1(app: Any) -> Any:
                         )
                         pending_archive_pollable = bool(
                             current and current.pop("_pending_archive_pollable", False))
+                        if pending_archive_pollable:
+                            pending_archive_until = time.monotonic() + 180.0
                         signature = (
                             native_delivery_fingerprint(current),
                             current.get("finality") if current else None,
@@ -791,7 +794,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
                                 frame, ensure_ascii=False, separators=(",", ":")
                             ) + "\n\n"
                     if status in _NATIVE_TERMINAL:
-                        if status == "completed" and pending_archive_pollable and tick < 720:
+                        if status == "completed" and time.monotonic() < pending_archive_until and tick < 720:
                             terminal_since = None
                         elif frame_store is not None and frame_store.is_recent(request_id, owner, 1800.0):
                             terminal_since = None
