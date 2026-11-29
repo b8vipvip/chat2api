@@ -246,7 +246,13 @@ def session_command(owner, task, tool, args, client=None):
     if session and session["task"] != task:
         raise Rejected("Owner already has another browser task")
     if tool == "navigate" and set(args)=={"url"}:
-        html = bounded_fetch(args["url"],client)
+        if session is None and len(SESSIONS)>=MAX_SESSIONS:
+            raise Rejected("Browser capacity reached")
+        try:
+            html = bounded_fetch(args["url"],client)
+        except Cancelled:
+            close_session(owner)
+            raise
         command = {"action":"navigate","html":base64.b64encode(html).decode()}
     elif tool == "click" and set(args)=={"x","y"} and all(type(args[k]) is int for k in ("x","y")) and 0<=args["x"]<800 and 0<=args["y"]<450:
         command = {"action":"click",**args}
@@ -301,6 +307,7 @@ def session_command(owner, task, tool, args, client=None):
                         if len(output)>64000:
                             raise RuntimeError("Oversized browser result")
                         if output.endswith(b"\n"):
+                            check_client(client)
                             if sent != len(wire):
                                 raise RuntimeError("Unexpected browser response")
                             result = json.loads(output)

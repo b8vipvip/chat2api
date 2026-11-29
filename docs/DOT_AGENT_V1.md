@@ -19,3 +19,5 @@
 
 ## D-06/D-07 交互浏览器会话首批
 独立启用 CHAT2API_DOT_COMPUTE_PROVIDERS=browser_session、DOT_BROWSER_SESSION_ENABLED=1、DOT_BROWSER_SESSION_IMAGE=固定 digest（dot_compute/Dockerfile.session）。每账户一个活跃任务会话、全局最多2个，闲置600秒/总寿命1800秒清理。真实 Chromium 进程跨 Agent 步骤保留，支持 navigate/click/type_text/scroll/observe；只执行批准 HTTPS 页面抓取后本地 inline JS，所有浏览器网络请求被拒绝，禁止外部表单提交、登录、外部子资源和文件下载。不是完整在线浏览器。最近 JPEG 画面由任务检查点私有存储，账户认证 GET 帧接口，Web Chat 轮询更新；不是连续视频流。运行器取消通道通过原 Socket 可读/断开检测，停止沙箱/不确定会话并验证清理；浏览器动作不自动重放，暂停正在操作的会话可能标记中断，待执行步骤仍可恢复。会话不会跨运行器重启保存 Cookie 或页面进程；待补真实 gVisor/Chromium smoke、安全压力、远程接管、跨主机持久化和出口代理。
+
+交互工具结果包含最多16个可见控件的实际视口坐标、标签及类型，供文本 Worker 规划点击，不读取表单当前值；画面和文本均限长。新导航在容量不足时不发起网站请求；取消导航时关闭原会话以避免不确定状态。

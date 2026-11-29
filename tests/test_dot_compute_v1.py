@@ -115,3 +115,12 @@ def test_socket_disconnect_signals_cancel():
             runner.check_client(left)
     finally:
         left.close()
+
+
+def test_interactive_capacity_fails_before_fetch(monkeypatch):
+    monkeypatch.setenv("DOT_BROWSER_SESSION_ENABLED","1")
+    monkeypatch.setattr(runner,"SESSIONS",{"b"*64:{"task":"b"*36},"c"*64:{"task":"c"*36}})
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    monkeypatch.setattr(runner,"bounded_fetch",lambda *args:pytest.fail("fetch before admission"))
+    with pytest.raises(runner.Rejected,match="capacity"):
+        runner.session_command("a"*64,"d"*36,"navigate",{"url":"https://example.com"})

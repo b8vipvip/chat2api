@@ -28,9 +28,17 @@ def command(page, request):
         raise ValueError("Unknown action")
     page.wait_for_timeout(150)
     text = page.locator("body").inner_text(timeout=3000)[:8000] if page.locator("body").count() else ""
+    # Use real viewport coordinates, not guesses from a text-only model.
+    elements = page.locator("a,button,input,textarea,select,[role=button],[contenteditable=true]").evaluate_all("""nodes => nodes.slice(0,100).map(node => {
+        const r = node.getBoundingClientRect();
+        const x = Math.round(r.left + r.width/2), y = Math.round(r.top + r.height/2);
+        return {tag:node.tagName, label:(node.getAttribute('aria-label') || node.getAttribute('placeholder') ||
+                node.innerText || '').slice(0,80), x, y, visible:r.width>0 && r.height>0 &&
+                x>=0 && y>=0 && x<800 && y<450};
+    }).filter(row => row.visible).slice(0,16)""")
     shot = page.screenshot(type="jpeg",quality=35,timeout=4000)
-    return {"text":text,"width":800,"height":450,
-            "frame":base64.b64encode(shot).decode() if len(shot)<=30000 else ""}
+    return {"text":text[:2400],"elements":elements,"width":800,"height":450,
+            "frame":base64.b64encode(shot).decode() if len(shot)<=24000 else ""}
 
 
 def main():
@@ -51,11 +59,11 @@ def main():
             try:
                 result = command(page,json.loads(line))
                 response = {"ok":True,"data":[{"text":result["text"],
-                    "width":result["width"],"height":result["height"],
+                    "width":result["width"],"height":result["height"],"elements":result["elements"],
                     "mode":"offline_interactive"}],"frame":result["frame"]}
             except Exception:
                 response = {"ok":False,"status":502}
-            print(json.dumps(response,ensure_ascii=True),flush=True)
+            print(json.dumps(response,ensure_ascii=False),flush=True)
         browser.close()
 
 
