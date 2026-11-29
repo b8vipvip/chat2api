@@ -279,6 +279,7 @@
             interaction_id:interactionId,
             action:String(message?.action || ""),
             value:message?.value,
+            ...(preview?{known_source_sha256:String(message.known_source_sha256 || "")}:{}),
           });
         } else {
           state.nativeRequestTabs.delete(requestId);
@@ -313,7 +314,14 @@
       ...ackScope,
       ok:result?.ok===true,
       error:String(result?.error || "").slice(0,120),
-      ...(result?.ok===true && message.action==="sample_canvas" && result.frame ? {frame:result.frame,frame_index:result.frame_index,captured_at_ms:result.captured_at_ms} : {}),
+      ...(result?.ok===true && message.action==="sample_canvas" ? {
+        frame_index:result.frame_index,captured_at_ms:result.captured_at_ms,
+        worker_received_at_ms:result.worker_received_at_ms,worker_sent_at_ms:result.worker_sent_at_ms,
+        ...(result.frame?{frame:result.frame}:{}),
+        ...(result.frame_mode?{frame_mode:result.frame_mode,source_sha256:result.source_sha256}:{}),
+        ...(result.base_sha256?{base_sha256:result.base_sha256}:{}),
+        ...(result.frame_delta?{frame_delta:result.frame_delta}:{})
+      } : {}),
       ...(result?.ok===true && result?.recapture_status ? {
         recapture_status:result.recapture_status,
         ...(result.snapshot ? {snapshot:result.snapshot} : {}),

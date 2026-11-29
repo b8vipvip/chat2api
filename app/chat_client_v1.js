@@ -5134,10 +5134,16 @@
 
   // Live preview is transient: update only the matching visible image,
   // never the durable snapshot, conversation revision or history cache.
-  let nativeFrameInFlight=false, nativeFrameLast=null, nativeFrameBackoff=0;
-  const nativeFrameDigests=new WeakMap();
+  let nativeFrameInFlight=false, nativeFrameLast=null;
+  const nativeFrameDigests=new WeakMap(), nativeFrameSchedule=new WeakMap();
+  function estimateNativeFrameClock(t0,t1,t2,t3){
+    if(![t0,t1,t2,t3].every(Number.isFinite))return null;
+    const delay=(t3-t0)-(t2-t1);
+    if(t2<t1 || t3<t0 || delay<0 || delay>10000)return null;
+    return {offset_ms:((t1-t0)+(t2-t3))/2,uncertainty_ms:delay/2};
+  }
   async function refreshVisibleNativeFrame() {
-    if(nativeFrameInFlight || Date.now()<nativeFrameBackoff || !state.user || state.streaming || state.voiceActive || document.hidden) return;
+    if(nativeFrameInFlight || !state.user || state.streaming || state.voiceActive || document.hidden) return;
     const conversation=currentConversation(), owner=state.storageKey;
     if(!conversation)return;
     const candidates=[];
@@ -5149,33 +5155,46 @@
       const id=host.getAttribute("data-chat2api-native-render-request-id"),revision=Number(host.getAttribute("data-chat2api-native-render-revision"));
       const index=Number(image.getAttribute("data-native-frame-index"));
       if(!id || state.nativeSnapshots.get(id)?.revision!==revision || !Number.isInteger(index) || index<0 || index>=4)continue;
+      if(Date.now()<(nativeFrameSchedule.get(image)?.next || 0))continue;
       candidates.push({image,host,id,revision,index,key:id+":"+index});
     }
     if(!candidates.length)return;
     const item=candidates[(candidates.findIndex(x=>x.key===nativeFrameLast)+1)%candidates.length];
     nativeFrameLast=item.key;
     nativeFrameInFlight=true;
+    const schedule=nativeFrameSchedule.get(item.image)||{delay:600,next:0};
+    nativeFrameSchedule.set(item.image,schedule);
+    const defer=delay=>{schedule.delay=delay;schedule.next=Date.now()+delay;};
     const stillActive=()=>state.storageKey===owner && currentConversation()?.id===conversation.id &&
       !document.hidden && !state.streaming && !state.voiceActive && item.image.isConnected &&
       item.host.contains(item.image) && state.nativeSnapshots.get(item.id)?.revision===item.revision &&
       item.host.getAttribute("data-chat2api-native-render-revision")===String(item.revision);
     const controller=new AbortController(),timer=window.setTimeout(()=>controller.abort(),6500);
     try{
+      const started=Date.now();
       const response=await fetch("/api/user/chat/requests/"+encodeURIComponent(item.id)+"/native-content/frame",{
         method:"POST",credentials:"same-origin",cache:"no-store",signal:controller.signal,
         headers:{"Content-Type":"application/json","Accept":"application/json","X-Chat2API-User-ID":String(state.user.user_id || "")},
         body:JSON.stringify({revision:item.revision,index:item.index,known_sha256:nativeFrameDigests.get(item.image)||""})
       });
-      if(!response.ok){nativeFrameBackoff=Date.now()+(response.status===429?2000:15000);return;}
-      const frame=await response.json();
-      if(!stillActive() || frame.revision!==item.revision || frame.index!==item.index || !/^[a-f0-9]{64}$/.test(frame.sha256||"") || frame.unchanged)return;
+      if(!response.ok){defer(response.status===429?1000:Math.min(15000,Math.max(2000,schedule.delay*2)));return;}
+      const frame=await response.json(),finished=Date.now();
+      if(!stillActive() || frame.revision!==item.revision || frame.index!==item.index || !/^[a-f0-9]{64}$/.test(frame.sha256||""))return;
+      const clock=estimateNativeFrameClock(started,frame.server_received_at_ms,frame.server_sent_at_ms,finished);
+      if(clock && frame.worker_clock && Number.isFinite(frame.worker_clock.offset_ms) && Number.isFinite(frame.worker_clock.uncertainty_ms)){
+        // Both estimates share the server clock; uncertainty is additive.
+        item.image.dataset.nativeClockOffsetMs=String(clock.offset_ms+frame.worker_clock.offset_ms);
+        item.image.dataset.nativeClockUncertaintyMs=String(clock.uncertainty_ms+frame.worker_clock.uncertainty_ms);
+      }else{delete item.image.dataset.nativeClockOffsetMs;delete item.image.dataset.nativeClockUncertaintyMs;}
+      if(frame.unchanged){defer(Math.min(5000,Math.max(1000,schedule.delay*1.5)));return;}
+      defer(600);
       const raster=frame.frame;
       if(raster?.tag!=="canvas_raster" || typeof raster.png!=="string" || raster.png.length>699052 ||
           !/^[A-Za-z0-9+/]+={0,2}$/.test(raster.png) || !Number.isInteger(raster.width) || !Number.isInteger(raster.height) ||
           raster.width<1 || raster.width>1024 || raster.height<1 || raster.height>1024)return;
       item.image.src="data:image/png;base64,"+raster.png;
       nativeFrameDigests.set(item.image,frame.sha256);
-    }catch(_){nativeFrameBackoff=Date.now()+5000;}
+    }catch(_){defer(Math.min(15000,Math.max(2000,schedule.delay*2)));}
     finally{window.clearTimeout(timer);nativeFrameInFlight=false;}
   }
 
@@ -6432,7 +6451,7 @@
   window.setInterval(() => {
     if (document.visibilityState === "visible") void refreshInteractiveNativeSnapshots();
   }, 15000);
-  window.setInterval(()=>{void refreshVisibleNativeFrame();},1250);
+  window.setInterval(()=>{void refreshVisibleNativeFrame();},250);
   window.addEventListener("beforeunload", () => {
     checkpointVoiceTranscript();
     void flushClientDiagnostics(true);
