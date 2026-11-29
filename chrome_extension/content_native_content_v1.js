@@ -318,8 +318,11 @@
     const labelled=[...(element.labels || [])]
       .map(label=>String(label.innerText || label.textContent || "").replace(/\s+/g," ").trim())
       .filter(Boolean).join(" ");
-    const raw=element.getAttribute?.("aria-label") || element.getAttribute?.("title")
-      || labelled || element.closest?.("label")?.textContent || "";
+    const labelledBy=String(element.getAttribute?.("aria-labelledby")||"").split(/\s+/)
+      .filter(Boolean).map(id=>globalThis.document?.getElementById?.(id)?.textContent||"")
+      .join(" ").replace(/\s+/g," ").trim();
+    const raw=element.getAttribute?.("aria-label") || labelledBy ||
+      element.getAttribute?.("title") || labelled || element.closest?.("label")?.textContent || "";
     return String(raw).replace(/\s+/g," ").trim().slice(0,160);
   }
   function plainText(node) {
@@ -459,6 +462,51 @@
       // duplicating graphics and exhausting the 40-candidate cap before a
       // later image. Apply visibility before the bounded match limit.
       const semanticRole=String(element.getAttribute?.("role") || "").toLowerCase();
+      if(semanticRole==="slider"){
+        const label=controlLabel(element);
+        const number=(attribute,fallback)=>{
+          const raw=element.getAttribute?.(attribute);
+          return raw===null || raw===undefined || raw==="" ? fallback : Number(raw);
+        };
+        const min=number("aria-valuemin",0),max=number("aria-valuemax",100);
+        const step=number("aria-valuestep",number("data-step",1));
+        const value=number("aria-valuenow",NaN);
+        const units=(value-min)/step;
+        if(!label || ![min,max,step,value,units].every(Number.isFinite) ||
+            [min,max,step,value].some(item=>Math.abs(item)>1000000) ||
+            min>=max || step<=0 || value<min || value>max ||
+            Math.abs(units-Math.round(units))>1e-6)return null;
+        if(chars+label.length>textBudget){
+          active.nativeStructuralFailure="interactive-slider-label-budget";
+          truncated=true;
+          return null;
+        }
+        chars+=label.length;
+        nodes+=1;
+        const interactionId=bindControl(element,"aria-range");
+        return {tag:"input",...(interactionId?{interaction_id:interactionId}:{}),
+          style:safeStyle(element),control:{kind:"range",label,
+            disabled:Boolean(element.disabled || element.getAttribute?.("aria-disabled")==="true"),
+            min,max,step,value}};
+      }
+      if(semanticRole==="switch"){
+        const checked=element.getAttribute?.("aria-checked");
+        const label=controlLabel(element);
+        if(!label || !["true","false"].includes(checked) ||
+            element.closest?.("nav,aside,footer,header,form,[role='menu'],[role='dialog']"))return null;
+        if(chars+label.length>textBudget){
+          active.nativeStructuralFailure="interactive-switch-label-budget";
+          truncated=true;
+          return null;
+        }
+        chars+=label.length;
+        nodes+=1;
+        const interactionId=bindControl(element,"aria-toggle");
+        return {tag:"button",...(interactionId?{interaction_id:interactionId}:{}),
+          style:safeStyle(element),control:{kind:"toggle",label,
+            disabled:Boolean(element.disabled || element.getAttribute?.("aria-disabled")==="true"),
+            pressed:checked==="true"}};
+      }
       if (semanticRole === "tab") {
         const tabList=element.closest?.("[role='tablist']");
         const selectedRaw=element.getAttribute?.("aria-selected");
@@ -1568,6 +1616,8 @@
     if (element.form || element.closest?.("form,nav,aside,header,footer,[role='menu'],[role='dialog'],[data-message-author-role='user'],[contenteditable='true']"))
       return {ok:false,error:"native-control-no-longer-in-safe-scope"};
     if ((["checkbox","radio","range"].includes(target.kind) && (tag!=="input" || liveType!==target.kind))
+        || (target.kind==="aria-range" && element.getAttribute?.("role")!=="slider")
+        || (target.kind==="aria-toggle" && element.getAttribute?.("role")!=="switch")
         || (target.kind==="select" && (tag!=="select" || element.multiple))
         || (target.kind==="disclosure" && tag!=="details"))
       return {ok:false,error:"native-control-kind-changed"};
@@ -1593,6 +1643,58 @@
         else element.value = String(value);
         element.dispatchEvent(new Event("input",{bubbles:true,composed:true}));
         element.dispatchEvent(new Event("change",{bubbles:true,composed:true}));
+      } else if (target.kind === "aria-range" && action === "set_value"
+          && typeof value === "number" && Number.isFinite(value)) {
+        const number=(attribute,fallback)=>{
+          const raw=element.getAttribute?.(attribute);
+          return raw===null || raw===undefined || raw==="" ? fallback : Number(raw);
+        };
+        const min=number("aria-valuemin",0),max=number("aria-valuemax",100);
+        const step=number("aria-valuestep",number("data-step",1));
+        const current=number("aria-valuenow",NaN);
+        const units=(value-min)/step,currentUnits=(current-min)/step;
+        if(![min,max,step,current,units,currentUnits].every(Number.isFinite) ||
+            min>=max || step<=0 || value<min || value>max ||
+            Math.abs(units-Math.round(units))>1e-6 ||
+            Math.abs(currentUnits-Math.round(currentUnits))>1e-6)
+          return {ok:false,error:"native-aria-slider-value-out-of-bounds"};
+        const delta=Math.round(units)-Math.round(currentUnits);
+        if(Math.abs(delta)>200)return {ok:false,error:"native-aria-slider-step-limit"};
+        const Keyboard=globalThis.KeyboardEvent;
+        if(typeof Keyboard!=="function")return {ok:false,error:"native-aria-slider-keyboard-unavailable"};
+        const key=delta>=0?"ArrowRight":"ArrowLeft";
+        for(let index=0;index<Math.abs(delta);index++){
+          element.dispatchEvent(new Keyboard("keydown",{key,bubbles:true,composed:true}));
+          element.dispatchEvent(new Keyboard("keyup",{key,bubbles:true,composed:true}));
+        }
+        if(Math.abs(number("aria-valuenow",NaN)-value)>1e-6){
+          const rect=element.getBoundingClientRect?.(),Pointer=globalThis.PointerEvent;
+          if(typeof Pointer==="function" && rect && rect.width>0 && rect.height>0){
+            const x=rect.left+rect.width*((value-min)/(max-min)),y=rect.top+rect.height/2;
+            for(const [type,buttons] of [["pointerdown",1],["pointermove",1],["pointerup",0]])
+              element.dispatchEvent(new Pointer(type,{bubbles:true,composed:true,
+                pointerId:1,pointerType:"mouse",isPrimary:true,buttons,clientX:x,clientY:y}));
+          }
+        }
+        if(Math.abs(number("aria-valuenow",NaN)-value)>1e-6)
+          return {ok:false,error:"native-aria-slider-not-updated"};
+      } else if (target.kind === "aria-toggle" && action === "set_pressed"
+          && typeof value === "boolean") {
+        if(element.getAttribute?.("role")!=="switch" ||
+            !["true","false"].includes(element.getAttribute?.("aria-checked")))
+          return {ok:false,error:"native-aria-switch-no-longer-valid"};
+        if((element.getAttribute("aria-checked")==="true")!==value){
+          element.click();
+          if((element.getAttribute("aria-checked")==="true")!==value){
+            const Keyboard=globalThis.KeyboardEvent;
+            if(typeof Keyboard==="function"){
+              element.dispatchEvent(new Keyboard("keydown",{key:" ",bubbles:true,composed:true}));
+              element.dispatchEvent(new Keyboard("keyup",{key:" ",bubbles:true,composed:true}));
+            }
+          }
+          if((element.getAttribute("aria-checked")==="true")!==value)
+            return {ok:false,error:"native-aria-switch-not-updated"};
+        }
       } else if (target.kind === "select" && action === "set_value" && typeof value === "string") {
         const option = [...(element.options || [])].find(item =>
           String(item.value) === value && !item.disabled && !item.closest?.("optgroup[disabled]"));

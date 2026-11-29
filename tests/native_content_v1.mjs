@@ -1163,6 +1163,7 @@ const interactionCtx={
   HTMLInputElement:class HTMLInputElement {},
   HTMLSelectElement:class HTMLSelectElement {},
   Event:class Event {constructor(type,options={}){this.type=type;Object.assign(this,options);}},
+  KeyboardEvent:class KeyboardEvent {constructor(type,options={}){this.type=type;Object.assign(this,options);}},
   chrome:{runtime:{
     sendMessage:async message=>{sent.push(message);return {ok:true,committed:true};},
     onMessage:{addListener:listener=>{nativeInteractionListener=listener;}},
@@ -1333,6 +1334,50 @@ assert.equal(lateFormToggle.dispatchedEvents.includes("click"),false);
 
 
 console.log("native-content-request-scoped-interaction-actions-passed");
+
+const ariaSlider=new Element("DIV",[],{
+  role:"slider","aria-label":"Playback position","aria-valuemin":"0",
+  "aria-valuemax":"100","aria-valuenow":"25","aria-valuestep":"5",
+});
+ariaSlider.disabled=false;
+const sliderDispatch=ariaSlider.dispatchEvent.bind(ariaSlider);
+ariaSlider.dispatchEvent=event=>{
+  const result=sliderDispatch(event);
+  if(event.type==="keydown" && event.key==="ArrowRight")
+    ariaSlider.attributes["aria-valuenow"]=String(Number(ariaSlider.getAttribute("aria-valuenow"))+5);
+  if(event.type==="keydown" && event.key==="ArrowLeft")
+    ariaSlider.attributes["aria-valuenow"]=String(Number(ariaSlider.getAttribute("aria-valuenow"))-5);
+  return result;
+};
+const ariaSwitch=new Element("DIV",[],{
+  role:"switch","aria-label":"Auto play","aria-checked":"false",
+});
+ariaSwitch.disabled=false;
+ariaSwitch.click=()=>{
+  ariaSwitch.attributes["aria-checked"]=ariaSwitch.getAttribute("aria-checked")==="true"?"false":"true";
+  ariaSwitch.dispatchEvent({type:"click"});
+};
+const ariaSnapshot=interactionApi.snapshot({
+  requestId:"req_ariawidgets12345",submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[ariaSlider,ariaSwitch]),
+});
+assert.ok(ariaSnapshot);
+const [ariaSliderNode,ariaSwitchNode]=ariaSnapshot.root.children;
+assert.equal(ariaSliderNode.tag,"input");
+assert.equal(ariaSliderNode.control.kind,"range");
+assert.equal(ariaSliderNode.control.value,25);
+assert.equal(ariaSwitchNode.tag,"button");
+assert.equal(ariaSwitchNode.control.kind,"toggle");
+assert.equal(ariaSwitchNode.control.pressed,false);
+assert.deepEqual(dispatchNativeAction("set_value",ariaSliderNode.interaction_id,40,1,
+  "req_ariawidgets12345"),{ok:true,revision:2});
+assert.equal(ariaSlider.getAttribute("aria-valuenow"),"40");
+assert.deepEqual(dispatchNativeAction("set_pressed",ariaSwitchNode.interaction_id,true,2,
+  "req_ariawidgets12345"),{ok:true,revision:3});
+assert.equal(ariaSwitch.getAttribute("aria-checked"),"true");
+console.log("native-content-custom-ARIA-slider-switch-protocol-passed");
+
+
 
 // Production-shaped verified assistant scope: a click changes another
 // visible node and the ACK must carry a new immutable tree, not just value.
