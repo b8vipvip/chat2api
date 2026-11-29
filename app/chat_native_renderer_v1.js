@@ -304,6 +304,19 @@
     if (COLOR_STYLES.has(key) && value.length <= 96) return HEX_COLOR.test(value) || RGB_COLOR.test(value) || MODERN_COLOR.test(value);
     return false;
   }
+  function applyMathPresentationStyle(element,key,value) {
+    if(!element?.style) return;
+    if(key==="mathsize") {
+      const named={small:"0.8em",normal:"1em",big:"1.2em"};
+      element.style.fontSize=named[value] || (MATH_LENGTH.test(value)?value:"");
+    } else if(key==="mathcolor") {
+      element.style.color=value;
+    } else if(key==="mathbackground") {
+      element.style.backgroundColor=value;
+    } else if(key==="dir") {
+      element.style.direction=value;
+    }
+  }
   function validMathAttribute(tag,key,value) {
     const local = MATH_ATTRS_BY_TAG[tag] || [];
     if (!MATH_GLOBAL_ATTRS.has(key) && !local.includes(key)) return false;
@@ -938,7 +951,12 @@
     } else element = document.createElement(tag);
     applyCapturedStyle(element,value,depth,context);
     if (value.attrs) Object.entries(value.attrs).forEach(([key,item]) => { if (validSvgAttribute(key,item)) element.setAttribute(key,item); });
-    if (value.math_attrs) Object.entries(value.math_attrs).forEach(([key,item]) => { if (validMathAttribute(tag,key,item)) element.setAttribute(key,item); });
+    if (value.math_attrs) Object.entries(value.math_attrs).forEach(([key,item]) => {
+      if(validMathAttribute(tag,key,item)) {
+        element.setAttribute(key,item);
+        applyMathPresentationStyle(element,key,item);
+      }
+    });
     if (value.control?.kind==="disclosure") element.open=value.control.open;
     if (value.control?.kind==="tablist") element.setAttribute("role","tablist");
     if (value.col_span !== undefined) element.colSpan = value.col_span;
