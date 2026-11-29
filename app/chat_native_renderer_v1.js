@@ -727,17 +727,23 @@
     }
     let element;
     if (tag === "canvas_raster") {
-      element = document.createElement("img");
-      element.className = "native-canvas-preview";
-      element.src = "data:image/png;base64," + value.png;
-      element.alt = "ChatGPT 原生 Canvas 静态快照";
-      element.width = value.width;
-      element.height = value.height;
-      element.style.maxWidth = "100%";
-      element.style.height = "auto";
-      element.loading = "lazy";
-      element.decoding = "async";
-      return element;
+      const index=Number.isInteger(context.canvasIndex)?context.canvasIndex++:0;
+      const wrapper=document.createElement("div");
+      wrapper.className="native-canvas-frame";
+      const image=document.createElement("img");
+      image.className="native-canvas-preview";
+      image.src="data:image/png;base64,"+value.png;
+      image.alt="ChatGPT 原生 Canvas 静态快照";
+      image.width=value.width;image.height=value.height;
+      image.style.maxWidth="100%";image.style.height="auto";
+      image.loading="lazy";image.decoding="async";
+      const video=document.createElement("canvas");
+      video.className="native-canvas-video-preview";
+      video.setAttribute("data-native-frame-index",String(index));
+      video.width=value.width;video.height=value.height;video.hidden=true;
+      video.setAttribute("aria-label","ChatGPT 原生 Canvas 实时画面");
+      wrapper.append(image,video);
+      return wrapper;
     }
     if (SVG_TAGS.has(tag)) element = document.createElementNS(SVG_NS,tag === "clippath" ? "clipPath" : tag);
     else if (tag==="button" && value.control?.kind==="copy") {
@@ -973,7 +979,7 @@
         (hasLocalOnlyControls(snapshot.root,onInteraction) ? " · 部分控件仅在本地预览" : "");
       const references = normalizeSourceReferences(sourceReferences);
       const root = document.createElement("div"); root.className = "native-rich-root";
-      root.appendChild(createNode(snapshot.root,snapshot,0,{references,layouts:classifyLayout(snapshot.root),radioGroups:new Map(),radioSelection:new Map(),radioIndex:0,tabSelection:new Map(),pendingTabGroups:new Set(),prefix:"native-"+(++renderSequence),onInteraction,revision:snapshot.revision}));
+      root.appendChild(createNode(snapshot.root,snapshot,0,{references,layouts:classifyLayout(snapshot.root),radioGroups:new Map(),radioSelection:new Map(),radioIndex:0,canvasIndex:0,tabSelection:new Map(),pendingTabGroups:new Set(),prefix:"native-"+(++renderSequence),onInteraction,revision:snapshot.revision}));
       const files = document.createElement("div"); files.className = "native-generated-files";
       for (const item of snapshot.files) {
         if (!item || typeof item !== "object" || typeof item.filename !== "string") continue;
