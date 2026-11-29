@@ -22,6 +22,7 @@ from .native_dynamic_media_v1 import (
     archive_interaction_images, InteractionMediaChunks, InteractionSnapshotChunks,
     MAX_INTERACTION_MEDIA_JSON,
 )
+from .native_video_stream_v1 import NativeVideoStreamStore, scale_native_video_channels, estimate_ntp_offset
 from .user_commerce import USER_SESSION_COOKIE
 
 
@@ -72,6 +73,56 @@ def install_web_chat_features_v1(app: Any) -> Any:
 
     if not callable(getattr(app.state, "native_response_snapshot", None)):
         raise RuntimeError("Web Chat native delivery requires the production native snapshot authority")
+    video_streams = NativeVideoStreamStore()
+    app.state.native_video_streams = video_streams
+    async def native_video_cleanup_loop():
+        while True:
+            await asyncio.sleep(5)
+            video_streams.cleanup()
+            registry = getattr(app.state, "registry", None)
+            if registry is None:
+                continue
+            for client_id, request_id, stream_id in video_streams.take_retired_streams():
+                try:
+                    await registry.send(client_id, {
+                        "type": "chat.native.video.control", "action": "stop",
+                        "request_id": request_id, "stream_id": stream_id,
+                    })
+                except Exception:
+                    # The original Worker may already be disconnected or its
+                    # request route retired; the local expiry is still final.
+                    pass
+
+    async def start_native_video_cleanup():
+        task = getattr(app.state, "native_video_cleanup_task", None)
+        if task is None or task.done():
+            app.state.native_video_cleanup_task = asyncio.create_task(native_video_cleanup_loop())
+
+    async def stop_native_video_cleanup():
+        task = getattr(app.state, "native_video_cleanup_task", None)
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            app.state.native_video_cleanup_task = None
+
+    # The application owns a custom lifespan, so expose explicit lifecycle
+    # callbacks for app.main instead of relying only on router startup hooks.
+    app.state.start_native_video_cleanup = start_native_video_cleanup
+    app.state.stop_native_video_cleanup = stop_native_video_cleanup
+    # Keep router hooks as a compatibility fallback for apps without the
+    # production lifespan owner.
+    # The stream store is bounded and also cleans lazily on create/poll.
+    router = getattr(app, "router", None)
+    startup_handlers = getattr(router, "on_startup", None)
+    shutdown_handlers = getattr(router, "on_shutdown", None)
+    if isinstance(startup_handlers, list):
+        startup_handlers.append(start_native_video_cleanup)
+    if isinstance(shutdown_handlers, list):
+        shutdown_handlers.append(stop_native_video_cleanup)
+    pending_native_video_controls: dict[tuple[str, str, str, str], dict[str, Any]] = {}
 
     def current_user(request: Request):
         accounts = getattr(request.app.state, "user_accounts", None)
@@ -270,6 +321,315 @@ def install_web_chat_features_v1(app: Any) -> Any:
             watch_pending_archive=watch_pending_archive,
             preserve_native_tree=True,
         )
+
+    def native_video_channels(snapshot: dict[str, Any]) -> list[dict[str, int]]:
+        stack = [snapshot.get("root")]
+        sources: list[tuple[int, int, int]] = []
+        used_indices: set[int] = set()
+        next_index = 0
+        while stack and len(sources) < 4:
+            node = stack.pop()
+            if not isinstance(node, dict):
+                continue
+            if node.get("tag") in {"canvas_raster", "canvas_surface"}:
+                explicit_index = node.get("surface_id")
+                if type(explicit_index) is int:
+                    index = explicit_index
+                else:
+                    while next_index in used_indices:
+                        next_index += 1
+                    index = next_index
+                if index not in used_indices:
+                    used_indices.add(index)
+                    next_index = max(next_index, index + 1)
+                    width, height = node.get("width"), node.get("height")
+                    if type(width) is int and type(height) is int and width > 1 and height > 1:
+                        sources.append((index, width, height))
+            children = node.get("children")
+            if isinstance(children, list):
+                stack.extend(reversed(children))
+        return scale_native_video_channels(sources)
+
+    @app.post("/api/user/chat/requests/{request_id}/native-content/video/start")
+    async def user_chat_native_video_start(request_id: str, request: Request) -> Response:
+        server_received_at_ms = time.time_ns() // 1_000_000
+        if not same_origin_admin_request(request):
+            raise HTTPException(status_code=403, detail="Same-origin request required", headers=_PRIVATE_HEADERS)
+        _, _, owner = owned_request(request_id, request)
+        try:
+            body = await request.json()
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="invalid video start body", headers=_PRIVATE_HEADERS)
+        if (not isinstance(body, dict) or set(body) != {"revision", "client_sent_at_ms"}
+                or type(body["revision"]) is not int
+                or type(body["client_sent_at_ms"]) not in (int, float)
+                or not 0 <= body["client_sent_at_ms"] < 10**14):
+            raise HTTPException(status_code=422, detail="invalid video start envelope", headers=_PRIVATE_HEADERS)
+        row = app.state.telemetry.get(request_id) or {}
+        if row.get("status") != "completed":
+            raise HTTPException(status_code=409, detail="native video requires a completed request", headers=_PRIVATE_HEADERS)
+        snapshot = await user_native_snapshot(request_id, request)
+        if (not snapshot or snapshot.get("finality") != "verified-final"
+                or snapshot.get("revision") != body["revision"]):
+            raise HTTPException(status_code=409, detail="verified native snapshot changed", headers=_PRIVATE_HEADERS)
+        canvases = native_video_channels(snapshot)
+        if not canvases:
+            raise HTTPException(status_code=404, detail="native Canvas frames unavailable", headers=_PRIVATE_HEADERS)
+        client_id = str(row.get("client_id") or "")
+        registry = app.state.registry
+        route = registry.native_interaction_routes.get(request_id)
+        socket = registry.sockets.get(client_id)
+        if (not client_id or not route or route.get("client_id") != client_id
+                or route.get("websocket") is not socket or socket is None
+                or float(route.get("expires_mono") or 0) <= asyncio.get_running_loop().time()):
+            raise HTTPException(status_code=503, detail="original Worker video route unavailable", headers=_PRIVATE_HEADERS)
+        try:
+            opened = video_streams.create(
+                request_id=request_id, owner_key_id=owner, client_id=client_id,
+                websocket=socket, revision=body["revision"], canvases=canvases,
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=429, detail=str(error), headers=_PRIVATE_HEADERS) from None
+        control_key = (client_id, request_id, opened["stream_id"], "start")
+        control_future = asyncio.get_running_loop().create_future()
+        server_control_sent_at_ms = time.time_ns() // 1_000_000
+        pending_native_video_controls[control_key] = {
+            "future": control_future, "server_sent_at_ms": server_control_sent_at_ms,
+        }
+
+        async def abort_video_start() -> None:
+            stop_key = (client_id, request_id, opened["stream_id"], "stop")
+            stop_future = asyncio.get_running_loop().create_future()
+            pending_native_video_controls[stop_key] = {
+                "future": stop_future, "server_sent_at_ms": time.time_ns() // 1_000_000,
+            }
+            notified = False
+            try:
+                await registry.send(client_id, {
+                    "type": "chat.native.video.control", "action": "stop",
+                    "request_id": request_id, "stream_id": opened["stream_id"],
+                })
+                stop_ack = await asyncio.wait_for(stop_future, timeout=2.0)
+                notified = stop_ack.get("ok") is True
+            except Exception:
+                pass
+            finally:
+                pending_native_video_controls.pop(stop_key, None)
+            video_streams.close(
+                stream_id=opened["stream_id"], owner_key_id=owner,
+                request_id=request_id, notify_worker=not notified,
+            )
+
+        try:
+            await registry.send(client_id, {
+                "type": "chat.native.video.control", "action": "start",
+                "request_id": request_id, "stream_id": opened["stream_id"],
+                "revision": opened["revision"], "codec": opened["codec"],
+                "fps": opened["fps"], "canvases": opened["canvases"],
+            })
+            control_ack = await asyncio.wait_for(control_future, timeout=3.0)
+            if control_ack.get("ok") is not True:
+                raise RuntimeError(str(control_ack.get("error") or "Worker rejected native video start"))
+        except asyncio.CancelledError:
+            asyncio.create_task(abort_video_start())
+            raise
+        except Exception as error:
+            await abort_video_start()
+            raise HTTPException(status_code=503, detail=str(error)[:120] or "Worker native video start timed out", headers=_PRIVATE_HEADERS) from None
+        finally:
+            pending_native_video_controls.pop(control_key, None)
+        server_sent_at_ms = time.time_ns() // 1_000_000
+        return JSONResponse({**opened,
+            "server_received_at_ms": server_received_at_ms,
+            "server_sent_at_ms": server_sent_at_ms,
+            "client_sent_at_ms": body["client_sent_at_ms"],
+            "worker_clock": control_ack.get("worker_clock"),
+        }, headers={**_PRIVATE_HEADERS, "X-Content-Type-Options": "nosniff"})
+
+    @app.get("/api/user/chat/requests/{request_id}/native-content/video/next")
+    async def user_chat_native_video_next(
+        request_id: str, request: Request, stream_id: str, canvas_index: int,
+        after: int = -1, limit: int = 8,
+    ) -> Response:
+        _, _, owner = owned_request(request_id, request)
+        result = video_streams.poll(
+            stream_id=stream_id, owner_key_id=owner, request_id=request_id,
+            canvas_index=canvas_index, after=after, limit=limit,
+        )
+        if result is None:
+            raise HTTPException(status_code=404, detail="native video stream unavailable", headers=_PRIVATE_HEADERS)
+        return JSONResponse(result, headers={**_PRIVATE_HEADERS, "X-Content-Type-Options": "nosniff"})
+
+    @app.post("/api/user/chat/requests/{request_id}/native-content/video/keyframe")
+    async def user_chat_native_video_keyframe(request_id: str, request: Request) -> Response:
+        if not same_origin_admin_request(request):
+            raise HTTPException(status_code=403, detail="Same-origin request required", headers=_PRIVATE_HEADERS)
+        _, _, owner = owned_request(request_id, request)
+        try:
+            body = await request.json()
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="invalid keyframe body", headers=_PRIVATE_HEADERS)
+        if (not isinstance(body, dict) or set(body) != {"stream_id", "canvas_index"}
+                or not isinstance(body["stream_id"], str) or not re.fullmatch(r"[a-f0-9]{32}", body["stream_id"])
+                or type(body["canvas_index"]) is not int or not 0 <= body["canvas_index"] < 4):
+            raise HTTPException(status_code=422, detail="invalid keyframe envelope", headers=_PRIVATE_HEADERS)
+        revision = video_streams.require_keyframe(
+            stream_id=body["stream_id"], owner_key_id=owner, request_id=request_id,
+            canvas_index=body["canvas_index"],
+        )
+        if revision is None:
+            raise HTTPException(status_code=404, detail="native video stream unavailable", headers=_PRIVATE_HEADERS)
+        row = app.state.telemetry.get(request_id) or {}
+        try:
+            await app.state.registry.send(str(row.get("client_id") or ""), {
+                "type": "chat.native.video.control", "action": "keyframe",
+                "request_id": request_id, "stream_id": body["stream_id"],
+                "revision": revision,
+                "canvas_index": body["canvas_index"],
+            })
+        except Exception:
+            raise HTTPException(status_code=503, detail="Worker keyframe control unavailable", headers=_PRIVATE_HEADERS) from None
+        return JSONResponse({"ok": True}, headers=_PRIVATE_HEADERS)
+
+    @app.post("/api/user/chat/requests/{request_id}/native-content/video/stop")
+    async def user_chat_native_video_stop(request_id: str, request: Request) -> Response:
+        if not same_origin_admin_request(request):
+            raise HTTPException(status_code=403, detail="Same-origin request required", headers=_PRIVATE_HEADERS)
+        _, _, owner = owned_request(request_id, request)
+        try:
+            body = await request.json()
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="invalid video stop body", headers=_PRIVATE_HEADERS)
+        if (not isinstance(body, dict) or set(body) != {"stream_id"}
+                or not isinstance(body["stream_id"], str) or not re.fullmatch(r"[a-f0-9]{32}", body["stream_id"])):
+            raise HTTPException(status_code=422, detail="invalid video stop envelope", headers=_PRIVATE_HEADERS)
+        row = app.state.telemetry.get(request_id) or {}
+        client_id = str(row.get("client_id") or "")
+        control_key = (client_id, request_id, body["stream_id"], "stop")
+        control_future = asyncio.get_running_loop().create_future()
+        pending_native_video_controls[control_key] = {
+            "future": control_future, "server_sent_at_ms": time.time_ns() // 1_000_000,
+        }
+        worker_stopped = False
+        try:
+            await app.state.registry.send(client_id, {
+                "type": "chat.native.video.control", "action": "stop",
+                "request_id": request_id, "stream_id": body["stream_id"],
+            })
+            stop_ack = await asyncio.wait_for(control_future, timeout=2.0)
+            worker_stopped = stop_ack.get("ok") is True
+        except asyncio.CancelledError:
+            video_streams.close(
+                stream_id=body["stream_id"], owner_key_id=owner,
+                request_id=request_id, notify_worker=True,
+            )
+            raise
+        except Exception:
+            worker_stopped = False
+        finally:
+            pending_native_video_controls.pop(control_key, None)
+        video_streams.close(
+            stream_id=body["stream_id"], owner_key_id=owner, request_id=request_id,
+            notify_worker=not worker_stopped,
+        )
+        return JSONResponse({"ok": True, "worker_stopped": worker_stopped}, headers=_PRIVATE_HEADERS)
+
+    async def receive_native_video_chunk(client_id: str, websocket: Any, message: dict[str, Any]) -> dict[str, Any]:
+        request_id = str(message.get("request_id") or "") if isinstance(message, dict) else ""
+        row = app.state.telemetry.get(request_id) if request_id else None
+        if (not row or row.get("status") != "completed"
+                or str(row.get("client_id") or "") != client_id
+                or app.state.registry.sockets.get(client_id) is not websocket):
+            result = {"accepted": False, "reason": "request-or-socket-not-active"}
+        else:
+            result = video_streams.ingest(
+                client_id=client_id, websocket=websocket,
+                owner_key_id=str(row.get("api_key_id") or ""), message=message,
+            )
+        if result.get("reason") in {"stream-owner-or-socket-mismatch", "request-or-socket-not-active"}:
+            try:
+                await app.state.registry.send(client_id, {
+                    "type": "chat.native.video.control", "action": "stop",
+                    "request_id": request_id, "stream_id": str(message.get("stream_id") or ""),
+                })
+            except Exception:
+                pass
+        return {
+            "type": "chat.native.video.ack",
+            "request_id": request_id,
+            "stream_id": str(message.get("stream_id") or "")[:32],
+            "batch_id": str(message.get("batch_id") or "")[:32],
+            **result,
+        }
+
+    app.state.native_video_chunk_receiver = receive_native_video_chunk
+
+    async def receive_native_video_heartbeat(client_id: str, websocket: Any, message: dict[str, Any]) -> bool:
+        if not isinstance(message, dict) or message.get("type") != "chat.native.video.heartbeat":
+            return False
+        request_id = str(message.get("request_id") or "")
+        stream_id = str(message.get("stream_id") or "")
+        revision = message.get("revision")
+        row = app.state.telemetry.get(request_id) if request_id else None
+        if (not row or row.get("status") != "completed"
+                or str(row.get("client_id") or "") != client_id
+                or app.state.registry.sockets.get(client_id) is not websocket
+                or type(revision) is not int or not re.fullmatch(r"[a-f0-9]{32}", stream_id)):
+            return False
+        touched = video_streams.touch(
+            client_id=client_id, websocket=websocket,
+            owner_key_id=str(row.get("api_key_id") or ""),
+            request_id=request_id, stream_id=stream_id, revision=revision,
+        )
+        if not touched:
+            # The relay may have expired while the extension socket remained
+            # connected. Stop the orphaned Worker encoder instead of letting a
+            # static Canvas keep resources alive without an active server lease.
+            try:
+                await app.state.registry.send(client_id, {
+                    "type": "chat.native.video.control", "action": "stop",
+                    "request_id": request_id, "stream_id": stream_id,
+                })
+            except Exception:
+                pass
+        return touched
+
+    app.state.native_video_heartbeat_receiver = receive_native_video_heartbeat
+
+    async def receive_native_video_control_ack(client_id: str, websocket: Any, message: dict[str, Any]) -> bool:
+        action = str(message.get("action") or "") if isinstance(message, dict) else ""
+        if (not isinstance(message, dict) or message.get("type") != "chat.native.video.control.ack"
+                or action not in {"start", "stop"} or type(message.get("ok")) is not bool):
+            return False
+        request_id = str(message.get("request_id") or "")
+        stream_id = str(message.get("stream_id") or "")
+        key = (client_id, request_id, stream_id, action)
+        pending = pending_native_video_controls.get(key)
+        future = pending.get("future") if pending else None
+        if (not future or future.done() or app.state.registry.sockets.get(client_id) is not websocket
+                or not re.fullmatch(r"[a-f0-9]{32}", stream_id)):
+            return False
+        worker_clock = None
+        if action == "start":
+            server_received_at_ms = time.time_ns() // 1_000_000
+            worker_clock = estimate_ntp_offset(
+                pending.get("server_sent_at_ms"), message.get("worker_received_at_ms"),
+                message.get("worker_sent_at_ms"), server_received_at_ms,
+            )
+            if worker_clock and type(message.get("worker_wall_start_ms")) in (int, float):
+                worker_clock = {**worker_clock,
+                    "worker_wall_start_ms": float(message["worker_wall_start_ms"]),
+                    "worker_monotonic_start_ms": float(message.get("worker_monotonic_start_ms") or 0),
+                    "server_received_at_ms": server_received_at_ms,
+                }
+            else:
+                worker_clock = None
+        future.set_result({"ok": message["ok"], "error": str(message.get("error") or "")[:120],
+                           "worker_clock": worker_clock})
+        return True
+
+    app.state.native_video_control_ack_receiver = receive_native_video_control_ack
+
 
     @app.get("/api/user/chat/requests/{request_id}/native-content")
     async def user_chat_native_content(request_id: str, request: Request) -> Response:
@@ -503,7 +863,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
                                 headers=_PRIVATE_HEADERS)
         lock = native_interaction_locks.setdefault(request_id, asyncio.Lock())
         async with lock:
-            row = request.app.state.telemetry.get(request_id) or {}
+            row = app.state.telemetry.get(request_id) or {}
             if str(row.get("status") or "").lower() != "completed":
                 raise HTTPException(status_code=409, detail="native controls are available after completion", headers=_PRIVATE_HEADERS)
             snapshot = await user_native_snapshot(request_id, request)
@@ -577,7 +937,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
             future = asyncio.get_running_loop().create_future()
             pending_native_interactions[action_id] = {
                 "client_id": client_id,
-                "websocket": request.app.state.registry.sockets.get(client_id),
+                "websocket": app.state.registry.sockets.get(client_id),
                 "request_id": request_id,
                 "revision": revision,
                 "interaction_id": interaction_id,
