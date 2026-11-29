@@ -764,3 +764,44 @@ test("longer Voice checkpoints cannot overwrite the confirmed final transcript",
   const interrupted={...checkpoint,recoveryStatus:"voice_partial",content:"interrupted"};
   assert.equal(mergeConversation(row(checkpoint,"2"),row(interrupted,"1")).messages[0].content,"interrupted");
 });
+
+test("native-only terminal messages survive refresh and outbound sync; empty unbound placeholders do not", () => {
+  const start = source.indexOf("  function hasPersistableMessageContent(");
+  const end = source.indexOf("  function messageContentWeight(", start);
+  assert.ok(start >= 0 && end > start);
+  const ctx = vm.createContext({
+    MAX_MESSAGES:100, MAX_LOCAL_MESSAGES:30,
+    state:{selectedModel:"default",storageKey:"history"},
+    normalizeMessageContent: value => typeof value === "string" || Array.isArray(value) ? value : "",
+    normalizeToolEvents: (value,role) => role === "assistant" && Array.isArray(value) ? value : [],
+    normalizeToolReferences: value => Array.isArray(value) ? value : [],
+    messageAttachmentIds: () => [],
+    id: () => "generated_id",
+  });
+  const api = vm.runInContext(source.slice(start,end) +
+    "\n({normalizeConversationRow,serverConversationPayload})",ctx);
+  const messages = [
+    {id:"message_user_001",role:"user",content:"draw a chart"},
+    {id:"message_native_001",role:"assistant",content:"",requestId:"req_native_only_0001",pending:false,recoveryStatus:"completed",lastEventId:17},
+    {id:"message_cancelled_001",role:"assistant",content:"",requestId:"req_cancelled_0001",pending:false,recoveryStatus:"cancelled"},
+    {id:"message_pending_001",role:"assistant",content:"",pending:true,recoveryStatus:"tool_planning"},
+    {id:"message_tool_001",role:"assistant",content:"",toolEvents:[{callId:"call_1"}]},
+    {id:"message_refs_001",role:"assistant",content:"",references:[{id:"turn0search0"}]},
+    {id:"message_orphan_001",role:"assistant",content:"",pending:false},
+    {id:"message_orphan_002",role:"assistant",content:"   ",pending:false},
+    {id:"message_empty_user",role:"user",content:""},
+  ];
+  const conversation = {id:"c2a_native_only_test",messages};
+  const expected = messages.slice(0,6).map(row=>row.id);
+  const outbound = api.serverConversationPayload(conversation);
+  assert.deepEqual(Array.from(outbound.messages,row=>row.id),expected);
+  const restored = api.normalizeConversationRow(JSON.parse(JSON.stringify(outbound)),30);
+  assert.deepEqual(Array.from(restored.messages,row=>row.id),expected);
+  assert.equal(restored.messages[1].content,"");
+  assert.equal(restored.messages[1].requestId,"req_native_only_0001");
+  assert.equal(restored.messages[1].pending,false);
+  assert.equal(restored.messages[1].lastEventId,17);
+  assert.equal(conversation.messages.length,9,"serialization must not mutate live state");
+  assert.deepEqual(JSON.parse(JSON.stringify(api.serverConversationPayload(restored))).messages,
+    JSON.parse(JSON.stringify(outbound)).messages);
+});

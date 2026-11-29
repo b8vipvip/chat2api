@@ -1047,3 +1047,51 @@ def test_plugin_provider_result_journal_recovers_full_response_and_fences_old_ho
     with sqlite3.connect(reopened.path) as connection:
         assert connection.execute("SELECT COUNT(*) FROM web_chat_plugin_results").fetchone()[0] == 0
     assert reopened.plugin_result(*successor, second)["state"] == "denied"
+
+
+def test_native_only_terminal_conversation_sync_roundtrip(tmp_path: Path) -> None:
+    app = create_app(Settings(CHAT2API_API_KEY="native-conversation-test-key",
+                              CHAT2API_DATA_DIR=str(tmp_path)))
+    _install_web_chat_test_features(app)
+    with TestClient(app) as client:
+        client.headers.update({"Origin": "http://testserver"})
+        registered = client.post("/api/user/register", json={
+            "email": "native-conversation@example.test",
+            "password": "native-conversation-password",
+        })
+        assert registered.status_code == 200
+        cid = "c2a_native_only_sync"
+        conversation = _conversation(cid)
+        message = conversation["messages"][1]
+        message.update(content="", requestId="req_native_only_0001",
+                       pending=False, recoveryStatus="completed", lastEventId=17)
+        route = f"/api/user/chat/conversations/{cid}"
+        saved = client.put(route, json={"expected_revision": 0, "conversation": conversation})
+        assert saved.status_code == 200, saved.text
+        row = saved.json()["conversation"]
+        assert row["messages"][1]["content"] == ""
+        assert row["messages"][1]["requestId"] == message["requestId"]
+        assert row["messages"][1]["pending"] is False
+        assert row["messages"][1]["lastEventId"] == 17
+        listed = client.get("/api/user/chat/conversations")
+        assert listed.status_code == 200
+        restored = next(item for item in listed.json()["data"] if item["id"] == cid)
+        assert restored["messages"] == row["messages"]
+        resaved = client.put(route, json={
+            "expected_revision": restored["revision"], "conversation": restored,
+        })
+        assert resaved.status_code == 200, resaved.text
+        revision = resaved.json()["conversation"]["revision"]
+
+        # Unbound empty messages and malformed request identifiers are still rejected.
+        for role, request_id, detail in [
+            ("assistant", "", "conversation message content is empty"),
+            ("user", "", "conversation message content is empty"),
+            ("assistant", "not-a-request-id", "message request ID is invalid"),
+        ]:
+            message.update(role=role, requestId=request_id)
+            invalid = client.put(route, json={
+                "expected_revision": revision, "conversation": conversation,
+            })
+            assert invalid.status_code == 422, invalid.text
+            assert invalid.json()["detail"] == detail
