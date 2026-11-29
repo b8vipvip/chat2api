@@ -5101,7 +5101,7 @@
             result.canvas_index!==index || !Array.isArray(result.frames))throw new Error("invalid native video response");
         if(result.reset_required){
           try{channel.decoder.reset();channel.decoder.configure(channel.config);}catch(_){}
-          channel.cursor=-1;
+          channel.cursor=-1;channel.presentationOrigin=null;channel.lastPresented=-1;
         }
         if(result.need_keyframe && !result.frames.length)void requestNativeVideoKeyframe(session,index);
         for(const item of result.frames){
@@ -5165,23 +5165,43 @@
         const config={codec:"vp8",codedWidth:width,codedHeight:height,optimizeForLatency:true};
         const supported=await VideoDecoder.isConfigSupported(config);
         if(!supported?.supported)throw new Error("vp8 decoder unsupported");
-        const channel={index,width,height,cursor:-1,config,decoder:null};
+        const channel={index,width,height,cursor:-1,config,decoder:null,
+          presentationOrigin:null,lastPresented:-1,pendingPresentations:0};
         channel.decoder=new VideoDecoder({
           output(frame){
-            try{
-              if(session.stopped){frame.close();return;}
-              const canvas=nativeVideoCanvas(requestId,index);
-              if(!canvas?.isConnected){frame.close();return;}
-              if(canvas.width!==width)canvas.width=width;
-              if(canvas.height!==height)canvas.height=height;
-              const ctx=canvas.getContext("2d",{alpha:false,desynchronized:true});
-              if(ctx){
-                ctx.drawImage(frame,0,0,width,height);
-                canvas.hidden=false;
-                const image=canvas.parentElement?.querySelector("img.native-canvas-preview");
-                if(image)image.hidden=true;
-              }
-            }catch(_){}finally{frame.close();}
+            const timestamp=Number(frame.timestamp);
+            const now=performance.now();
+            if(!Number.isFinite(timestamp)){frame.close();return;}
+            if(channel.lastPresented>=timestamp){frame.close();return;}
+            if(!channel.presentationOrigin)channel.presentationOrigin={timestamp,wall:now+35};
+            let target=channel.presentationOrigin.wall+(timestamp-channel.presentationOrigin.timestamp)/1000;
+            if(target-now>250){
+              channel.presentationOrigin={timestamp,wall:now+35};target=now+35;
+            }
+            if(target-now < -100){frame.close();return;}
+            const draw=()=>{
+              try{
+                if(session.stopped || timestamp<=channel.lastPresented)return;
+                const canvas=nativeVideoCanvas(requestId,index);
+                if(!canvas?.isConnected)return;
+                if(canvas.width!==width)canvas.width=width;
+                if(canvas.height!==height)canvas.height=height;
+                const ctx=canvas.getContext("2d",{alpha:false,desynchronized:true});
+                if(ctx){
+                  ctx.drawImage(frame,0,0,width,height);
+                  canvas.hidden=false;
+                  const image=canvas.parentElement?.querySelector("img.native-canvas-preview");
+                  if(image)image.hidden=true;
+                  channel.lastPresented=timestamp;
+                }
+              }catch(_){}finally{frame.close();}
+            };
+            const delay=target-now;
+            if(delay>8 && channel.pendingPresentations<8){
+              channel.pendingPresentations++;
+              window.setTimeout(()=>{channel.pendingPresentations--;draw();},delay);
+            }else if(delay>8){frame.close();}
+            else draw();
           },
           error(){if(!session.stopped)void requestNativeVideoKeyframe(session,index);},
         });
