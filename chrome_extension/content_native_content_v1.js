@@ -1699,7 +1699,7 @@
       if(!state.stopped && !state.stopping)scheduleNativeVideoFlush(state);
     },100);
   }
-  async function startNativeVideoStream(message){
+  async function startNativeVideoStream(message,workerReceivedAtMs){
     const requestId=String(message.request_id||""),streamId=String(message.stream_id||"");
     const revision=Number(message.revision),fps=Number(message.fps);
     if(!/^req_[A-Za-z0-9_-]{8,120}$/.test(requestId) || !/^[a-f0-9]{32}$/.test(streamId) ||
@@ -1711,7 +1711,8 @@
     if(!context || context.revision!==revision || nativeControlLatestRevision.get(requestId)!==revision ||
         !Array.isArray(context.canvasElements))return {ok:false,error:"native-video-capture-context-unavailable"};
     if(nativeVideoStreams.has(streamId))await stopNativeVideoStream(streamId);
-    const stream={streamId,requestId,revision,context,channels:[],stopped:false,startedAt:performance.now()};
+    const stream={streamId,requestId,revision,context,channels:[],stopped:false,
+      startedAt:performance.now(),startedWallAt:Date.now(),workerReceivedAtMs};
     try{
       for(const target of message.canvases){
         const index=target?.index,width=target?.width,height=target?.height;
@@ -1803,7 +1804,9 @@
       state.raf=requestAnimationFrame(tick);
       scheduleNativeVideoFlush(state);
     }
-    return {ok:true,stream_id:streamId,codec:"vp8",fps:30,channels:stream.channels.length};
+    return {ok:true,stream_id:streamId,codec:"vp8",fps:30,channels:stream.channels.length,
+      worker_received_at_ms:stream.workerReceivedAtMs,worker_wall_start_ms:stream.startedWallAt,
+      worker_monotonic_start_ms:stream.startedAt};
   }
   async function stopNativeVideoStream(streamId){
     const stream=nativeVideoStreams.get(streamId);
@@ -1825,7 +1828,7 @@
     }
     return {ok:true};
   }
-  function controlNativeVideoStream(message){
+  function controlNativeVideoStream(message,workerReceivedAtMs){
     const streamId=String(message.stream_id||"");
     if(message.action==="keyframe"){
       const stream=nativeVideoStreams.get(streamId);
@@ -1835,7 +1838,7 @@
       return {ok:true};
     }
     if(message.action==="stop")return stopNativeVideoStream(streamId);
-    if(message.action==="start")return startNativeVideoStream(message);
+    if(message.action==="start")return startNativeVideoStream(message,workerReceivedAtMs);
     return {ok:false,error:"unknown-native-video-action"};
   }
   window.addEventListener("pagehide",()=>{
@@ -1848,7 +1851,8 @@
       return true;
     }
     if(message?.type==="chat2api.native.video.control"){
-      Promise.resolve(controlNativeVideoStream(message)).then(sendResponse,()=>sendResponse({ok:false,error:"native-video-control-failed"}));
+      const workerReceivedAtMs=Date.now();
+      Promise.resolve(controlNativeVideoStream(message,workerReceivedAtMs)).then(sendResponse,()=>sendResponse({ok:false,error:"native-video-control-failed"}));
       return true;
     }
     if (message?.type !== "chat2api.native.interaction") return false;

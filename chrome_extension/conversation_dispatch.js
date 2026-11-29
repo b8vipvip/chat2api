@@ -272,7 +272,11 @@
         ...(action==="start"?{codec:"vp8",fps:30,canvases:message.canvases}:{}),
         ...(action==="keyframe"?{canvas_index:message.canvas_index}:{}),
       });
-      return result?.ok===true?{ok:true}:{ok:false,error:String(result?.error||"native-video-control-rejected").slice(0,120)};
+      return result?.ok===true?{ok:true,
+        worker_received_at_ms:result.worker_received_at_ms,
+        worker_wall_start_ms:result.worker_wall_start_ms,
+        worker_monotonic_start_ms:result.worker_monotonic_start_ms,
+      }:{ok:false,error:String(result?.error||"native-video-control-rejected").slice(0,120)};
     }catch(_){return {ok:false,error:"original-Worker-tab-unavailable"};}
   }
 
@@ -383,7 +387,11 @@
         const result=await dispatchNativeVideoControl(message);
         await trySendSocket({type:"chat.native.video.control.ack",request_id:String(message.request_id||""),
           stream_id:String(message.stream_id||""),action:String(message.action||""),
-          ok:result?.ok===true,error:String(result?.error||"").slice(0,120)});
+          ok:result?.ok===true,error:String(result?.error||"").slice(0,120),
+          ...(Number.isFinite(result?.worker_received_at_ms)?{worker_received_at_ms:result.worker_received_at_ms}:{}),
+          ...(Number.isFinite(result?.worker_wall_start_ms)?{worker_wall_start_ms:result.worker_wall_start_ms}:{}),
+          ...(Number.isFinite(result?.worker_monotonic_start_ms)?{worker_monotonic_start_ms:result.worker_monotonic_start_ms}:{}),
+          worker_sent_at_ms:Date.now()});
         return result;
       });
     }
