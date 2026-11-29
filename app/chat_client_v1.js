@@ -1919,7 +1919,6 @@
         const toolbar = document.createElement("div");
         toolbar.className = "code-toolbar";
         const label = document.createElement("span");
-        label.textContent = language;
         const copy = document.createElement("button");
         copy.type = "button";
         copy.textContent = "复制代码";
@@ -1930,7 +1929,13 @@
         toolbar.append(label, copy);
         const pre = document.createElement("pre");
         const code = document.createElement("code");
-        code.textContent = codeLines.join("\n");
+        const codeText = codeLines.join("\n");
+        const highlighter = window.Chat2APINativeRendererV1;
+        const highlighted = typeof highlighter?.highlightCodeElement === "function" &&
+          highlighter.highlightCodeElement(code, codeText, language);
+        if (!highlighted) code.textContent = codeText;
+        label.textContent = highlighter?.normalizeCodeLanguage?.(language) ||
+          code.getAttribute("data-code-language") || language || "code";
         pre.appendChild(code);
         wrapper.append(toolbar, pre);
         container.appendChild(wrapper);
