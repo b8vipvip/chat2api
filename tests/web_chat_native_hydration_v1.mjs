@@ -356,6 +356,46 @@ await refreshDynamic();
 assert.equal(actions.length,beforeBackoff,"do not poll during Voice");
 
 
+// A small playback ACK must never make a stale tab authoritative for the
+// whole conversation. Preserve the original timestamp when promoting a
+// periodic checkpoint, and do not replay after an account switch.
+{
+  const extract=(name,next)=>{
+    const start=source.indexOf("  function "+name+"(");
+    const end=source.indexOf("  function "+next+"(",start+1);
+    assert.ok(start>=0 && end>start);
+    return source.slice(start,end);
+  };
+  const msg={id:"message_media_01",requestId:"req_media_123456",role:"assistant"};
+  const conv={id:"conv_media_01",serverRevision:3,messages:[msg]};
+  const playbackState={storageKey:"owner-a",user:{user_id:"owner-a"},conversations:[conv],remoteSyncReady:true};
+  const writes=[],syncs=[];
+  const options=vm.runInNewContext(
+    extract("normalizeMediaPlayback","mergeConversation")+"\n"+
+    extract("nativePlaybackOptions","nativeSnapshotForMessage")+"\nnativePlaybackOptions",
+    {state:playbackState,Date,Map,Number,JSON,encodeURIComponent,
+      persistHistorySnapshot(){},
+      scheduleConversationSync:id=>syncs.push(id),
+      fetch:async(url,opts)=>{writes.push({url,opts});return {ok:true,json:async()=>({revision:99})};}}
+  )(conv,msg);
+  const stamp=Date.now()-100;
+  options.onPlayback("gen_media_1234",12000,false,stamp);
+  assert.equal(writes.length,0);
+  options.onPlayback("gen_media_1234",12000,true,stamp);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].opts.keepalive,true);
+  assert.equal(JSON.parse(writes[0].opts.body).updated_at,stamp);
+  assert.equal(conv.serverRevision,3,"metadata ACK must not bypass full conversation CAS");
+  options.onPlayback("gen_media_1234",1000,true,stamp-1);
+  assert.equal(writes.length,1,"stale playback cannot overwrite newer progress");
+  playbackState.user={user_id:"owner-b"};
+  options.onPlayback("gen_media_1234",3000,true,stamp+1);
+  assert.equal(writes.length,1,"stale account must not send a checkpoint");
+  assert.equal(msg.mediaPlayback[0].positionMs,12000);
+}
+
+
 // Worker wall-clock to browser performance-clock conversion uses consistent
 // wall timestamps for NTP and performance timestamps only for elapsed RTT.
 {

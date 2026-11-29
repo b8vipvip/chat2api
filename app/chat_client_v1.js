@@ -75,9 +75,11 @@
   const NATIVE_SNAPSHOT_OBSERVER_MARGIN_PX = 1200;
   const NATIVE_SNAPSHOT_EVICTION_MARGIN_PX = 1800;
   const MAX_USER_MESSAGE_CHARS = 8000;
-  const MAX_ASSISTANT_MESSAGE_CHARS = 32000;
-  const MAX_LOCAL_MESSAGE_CHARS = 8000;
-  const ASSISTANT_TRUNCATION_NOTICE = "\n\n[回答超过 Web Chat 的 32,000 字符上限，后续内容未保存]";
+  const MAX_ASSISTANT_MESSAGE_CHARS = 256000;
+  const MAX_LOCAL_MESSAGE_CHARS = 256000;
+  const MAX_LOCAL_HISTORY_CHARS = 1200000;
+  const ASSISTANT_TRUNCATION_NOTICE = "\n\n[回答超过 Web Chat 的 256,000 字符上限，后续内容未保存]";
+  const LOCAL_TRUNCATION_NOTICE = "\n\n[本地缓存仅保留部分内容；完整回答会在服务端同步后恢复]";
   const MAX_VOICE_CONTEXT_CHARS = 8000;
   const DEFAULT_VOICE_INSTRUCTIONS = "请用自然、清晰、简洁的中文与用户进行实时语音对话。需要时结合用户提供的摄像头画面回答。";
   const MAX_IMAGES_PER_MESSAGE = 4;
@@ -992,12 +994,33 @@
 
   function persistHistorySnapshot() {
     if (!state.storageKey) return;
-    const payload = state.conversations.map((conversation) => ({
+    const conversations = state.conversations.slice(-MAX_CONVERSATIONS);
+    const priority = [...conversations].sort((a,b) => {
+      const activeA = a.id === state.activeConversationId ? 1 : 0;
+      const activeB = b.id === state.activeConversationId ? 1 : 0;
+      return activeB-activeA || String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
+    });
+    let remaining = MAX_LOCAL_HISTORY_CHARS;
+    const messagesByConversation = new Map();
+    for (const conversation of priority) {
+      const messages = [];
+      for (const message of (conversation.messages || []).slice(-MAX_LOCAL_MESSAGES).reverse()) {
+        const limit = Math.min(MAX_LOCAL_MESSAGE_CHARS, remaining);
+        if (limit <= 0) break;
+        let content = normalizeMessageContent(message.content, message.role, limit);
+        if (message.role === "assistant" && typeof message.content === "string" &&
+            message.content.length > limit && limit > LOCAL_TRUNCATION_NOTICE.length) {
+          content = message.content.slice(0,limit-LOCAL_TRUNCATION_NOTICE.length) + LOCAL_TRUNCATION_NOTICE;
+        }
+        const weight = typeof content === "string" ? content.length : JSON.stringify(content || "").length;
+        remaining = Math.max(0,remaining-weight);
+        messages.push({...message,content});
+      }
+      messagesByConversation.set(conversation.id,messages.reverse());
+    }
+    const payload = conversations.map(conversation => ({
       ...conversation,
-      messages: (conversation.messages || []).slice(-MAX_LOCAL_MESSAGES).map((message) => ({
-        ...message,
-        content: normalizeMessageContent(message.content, message.role, MAX_LOCAL_MESSAGE_CHARS),
-      })),
+      messages: messagesByConversation.get(conversation.id) || [],
     }));
     try {
       localStorage.setItem(state.storageKey, JSON.stringify(payload));
@@ -2241,6 +2264,11 @@
       }
       const article = document.createElement("article");
       article.className = "message " + message.role;
+      if(message.role==="assistant" && !message.pending &&
+          message.id!==state.streamingMessageId &&
+          typeof message.content==="string" && message.content.length>50000){
+        article.classList.add("long-text-layout-deferred");
+      }
       if(message.role==="assistant" && message.requestId){
         article.setAttribute("data-chat2api-native-request-id",message.requestId);
         article.setAttribute("data-chat2api-native-pending",message.pending?"true":"false");
@@ -5149,37 +5177,34 @@
     const owner=state.storageKey, userId=String(state.user?.user_id || ""), requestId=message.requestId;
     return {
       playback:normalizeMediaPlayback(message.mediaPlayback),
-      onPlayback(fileId,positionMs,force){
-        if(!owner || state.storageKey!==owner || !requestId) return;
+      onPlayback(fileId,positionMs,force,checkpointAt){
+        if(!owner || state.storageKey!==owner || String(state.user?.user_id || "")!==userId || !requestId) return;
         const current=state.conversations.find(row=>row.id===conversation.id);
         const live=current?.messages.find(row=>row.id===message.id && row.requestId===requestId);
         if(!live) return;
-        const updatedAt=Date.now();
-        const next=normalizeMediaPlayback([{fileId,positionMs,updatedAt},
-          ...normalizeMediaPlayback(live.mediaPlayback).filter(row=>row.fileId!==fileId)]);
-        if(!next.length || JSON.stringify(next)===JSON.stringify(live.mediaPlayback || [])) return;
-        live.mediaPlayback=next;
-        persistHistorySnapshot();
+        const updatedAt=Number.isSafeInteger(checkpointAt)?checkpointAt:Date.now();
+        const checkpoint=normalizeMediaPlayback([{fileId,positionMs,updatedAt}])[0];
+        if(!checkpoint)return;
+        const next=normalizeMediaPlayback([checkpoint,...normalizeMediaPlayback(live.mediaPlayback)]);
+        const selected=next.find(row=>row.fileId===fileId);
+        if(!selected || selected.updatedAt!==updatedAt || selected.positionMs!==positionMs)return;
+        const changed=JSON.stringify(next)!==JSON.stringify(live.mediaPlayback || []);
+        if(changed){
+          live.mediaPlayback=next;
+          persistHistorySnapshot();
+        }
         if(force===true && userId){
-          // Keepalive is deliberately a tiny, request-owned metadata write.
-          // The full conversation PUT remains the normal sync/reconciliation path.
+          // A metadata ACK does not prove that this tab has seen the complete
+          // conversation at that revision. Never advance the full-row CAS here.
+          // A later PUT must reconcile against the actual server row.
           void fetch("/api/user/chat/conversations/"+encodeURIComponent(current.id)+"/media-playback",{
             method:"POST",credentials:"same-origin",keepalive:true,
             headers:{"Content-Type":"application/json","Accept":"application/json","X-Chat2API-User-ID":userId},
             body:JSON.stringify({message_id:message.id,request_id:requestId,file_id:fileId,
               position_ms:positionMs,updated_at:updatedAt}),
-          }).then(async response=>{
-            if(!response.ok)return;
-            let result={};
-            try{result=await response.json();}catch{}
-            const latest=state.conversations.find(row=>row.id===conversation.id);
-            if(state.storageKey===owner && String(state.user?.user_id || "")===userId &&
-                latest && Number.isSafeInteger(result.revision)){
-              latest.serverRevision=Math.max(Number(latest.serverRevision || 0),result.revision);
-            }
           }).catch(()=>{});
         }
-        if(state.remoteSyncReady) scheduleConversationSync(current.id);
+        if(state.remoteSyncReady && (changed || force===true)) scheduleConversationSync(current.id);
       },
     };
   }
