@@ -138,7 +138,11 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert "limitAssistantText" in script.text
         assert "const limit = Math.min(MAX_LOCAL_MESSAGE_CHARS, remaining)" in script.text
         assert "MAX_LOCAL_HISTORY_CHARS = 1200000" in script.text
-        assert 'contentVisibility="auto"' in script.text
+        assert 'article.classList.add("long-text-layout-deferred")' in script.text
+        assert "message.id!==state.streamingMessageId" in script.text
+        css = client.get("/assets/chat2api-chat-client-v1.css")
+        assert css.status_code == 200
+        assert ".message.assistant.long-text-layout-deferred{content-visibility:auto;contain-intrinsic-block-size:auto 800px}" in css.text
         assert "5 * 1024 * 1024" in script.text
         assert "shouldAutoScroll(screen)" in script.text
         assert "state.forceScrollToBottom" in script.text
