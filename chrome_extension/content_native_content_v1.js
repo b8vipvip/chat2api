@@ -370,40 +370,55 @@
           !Number.isInteger(height) || width < 1 || height < 1 || width > 16384 || height > 16384) return null;
       const style = getComputedStyle(element);
       if (style.display==="none" || style.visibility==="hidden" || style.opacity==="0") return null;
+      const remaining=12*1024*1024-canvasPixels;
+      if(remaining<1)return null;
+      const maxScale=Math.min(1,4096/width,4096/height,Math.sqrt(remaining/(width*height)));
+      const surfaceWidth=Math.max(1,Math.floor(width*maxScale));
+      const surfaceHeight=Math.max(1,Math.floor(height*maxScale));
+      if(surfaceWidth*surfaceHeight>remaining)return null;
       try {
         const output = document.createElement("canvas");
-        const remaining=12*1024*1024-canvasPixels;
-        if(remaining<1) return null;
-        const maxScale=Math.min(1,4096/width,4096/height,Math.sqrt(remaining/(width*height)));
-        // Prefer HD pixels but bound total decoded area and encoded bytes.
-        // Keep the old smaller fallback resolutions for dense frames.
+        let sourcePixelsVerified=false;
+        // Never inspect or mutate the source WebGL/2D context. A successful
+        // readback from this detached 2D copy proves the source is origin-clean.
+        // If it is clean but between paints, retain a live-only surface so
+        // WebCodecs can sample the next normal browser paint.
         for(const factor of [1,0.75,0.5,0.375,0.25,0.1875]){
-        const scale=maxScale*factor;
-        output.width = Math.max(1,Math.round(width*scale));
-        output.height = Math.max(1,Math.round(height*scale));
-        if(output.width*output.height>remaining) continue;
-        const ctx = output.getContext("2d",{willReadFrequently:true});
-        if (!ctx) return null;
-        ctx.drawImage(element,0,0,output.width,output.height);
-        // A cleared WebGL drawing buffer can produce transparent/blank
-        // pixels. Never certify a uniform image as captured content.
-        const pixels = ctx.getImageData(0,0,output.width,output.height).data;
-        let visible = false, varied = false;
-        for (let i=0;i<pixels.length;i+=4) {
-          if (pixels[i+3]) visible=true;
-          if (pixels[i]!==pixels[0] || pixels[i+1]!==pixels[1] ||
-              pixels[i+2]!==pixels[2] || pixels[i+3]!==pixels[3]) varied=true;
-          if (visible && varied) break;
+          output.width = Math.max(1,Math.floor(surfaceWidth*factor));
+          output.height = Math.max(1,Math.floor(surfaceHeight*factor));
+          if(output.width*output.height>remaining)continue;
+          const ctx = output.getContext("2d",{willReadFrequently:true});
+          if (!ctx) return null;
+          ctx.drawImage(element,0,0,output.width,output.height);
+          let pixels;
+          try{pixels=ctx.getImageData(0,0,output.width,output.height).data;}
+          catch(_){return null;} // tainted/inaccessible buffers fail closed
+          sourcePixelsVerified=true;
+          let visible = false, varied = false;
+          for (let i=0;i<pixels.length;i+=4) {
+            if (pixels[i+3]) visible=true;
+            if (pixels[i]!==pixels[0] || pixels[i+1]!==pixels[1] ||
+                pixels[i+2]!==pixels[2] || pixels[i+3]!==pixels[3]) varied=true;
+            if (visible && varied) break;
+          }
+          if (!visible || !varied) break;
+          let uri="";
+          try{uri=output.toDataURL("image/png");}catch(_){return null;}
+          const png = uri.startsWith("data:image/png;base64,") ? uri.slice(22) : "";
+          if (!png || !/^[A-Za-z0-9+/]+={0,2}$/.test(png)) return null;
+          if(png.length>933336)continue;
+          const surfaceId=canvasElements.length;
+          canvasElements.push(element);
+          canvasRasters++;
+          canvasPixels+=output.width*output.height;
+          return {tag:"canvas_raster",png,width:output.width,height:output.height,surface_id:surfaceId};
         }
-        if (!visible || !varied) return null;
-        const uri = output.toDataURL("image/png");
-        const png = uri.startsWith("data:image/png;base64,") ? uri.slice(22) : "";
-        if (!png || !/^[A-Za-z0-9+/]+={0,2}$/.test(png)) return null;
-        if(png.length>933336) continue;
-        canvasRasters++;
-        canvasPixels+=output.width*output.height;
-        canvasElements.push(element);
-        return {tag:"canvas_raster",png,width:output.width,height:output.height};
+        if(sourcePixelsVerified && surfaceWidth>=2 && surfaceHeight>=2){
+          const surfaceId=canvasElements.length;
+          canvasElements.push(element);
+          canvasRasters++;
+          canvasPixels+=surfaceWidth*surfaceHeight;
+          return {tag:"canvas_surface",width:surfaceWidth,height:surfaceHeight,surface_id:surfaceId};
         }
         return null;
       } catch (_) { return null; } // tainted canvas, inaccessible or lost context
