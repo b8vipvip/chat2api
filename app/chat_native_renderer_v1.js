@@ -175,7 +175,52 @@
     link.addEventListener("keydown",event=>{if(event.key==="Escape")hide();});
   }
 
-  // Bounded language-neutral highlighting for canonical plain-text code.
+  // Only use a unique, bounded TeX annotation on a captured MathML tree.
+  // The original snapshot remains authoritative; unsupported TeX falls back
+  // to the original native MathML rather than a misleading error formula.
+  function renderAnnotatedMath(value) {
+    if(typeof window.katex?.render!=="function") return null;
+    const annotations=[],stack=[value];
+    while(stack.length){
+      const node=stack.pop();
+      if(node.math_attrs?.mathcolor || node.math_attrs?.mathbackground) return null;
+      if(node.tag==="annotation" && node.math_attrs?.encoding==="application/x-tex"){
+        if(typeof node.text!=="string" || (node.children || []).length) return null;
+        annotations.push(node.text);
+      }
+      stack.push(...(node.children || []));
+    }
+    if(annotations.length!==1 || !annotations[0].trim() || annotations[0].length>8192) return null;
+    const display=value.math_attrs?.display==="block";
+    const target=document.createElement(display?"div":"span");
+    target.className=display?"native-math-scroll native-katex":"native-katex";
+    if(display) target.setAttribute("tabindex","0");
+    try {
+      window.katex.render(annotations[0],target,{
+        displayMode:display,output:"htmlAndMathml",trust:false,throwOnError:true,
+        strict:"error",maxExpand:1000,maxSize:20,
+      });
+      return target;
+    } catch (_) { return null; }
+  }
+
+  // Infer only from characteristic syntax, never from isolated identifiers.
+  // This is a small bounded lexer, not a complete parser.
+  function codeLanguage(text) {
+    if(/^\s*[\[{]/.test(text)){
+      try { const parsed=JSON.parse(text); if(parsed && typeof parsed==="object")return "json"; } catch (_) {}
+    }
+    if(/^\s*#![^\n]*(?:python|python3)\b/m.test(text) ||
+       /^\s*(?:async\s+)?def\s+\w+\s*\([^)]*\)\s*:/m.test(text) ||
+       /^\s*from\s+[\w.]+\s+import\s+/m.test(text)) return "python";
+    if(/^\s*#![^\n]*(?:\/bash|\/sh|env\s+bash)\b/m.test(text)) return "shell";
+    if(/^\s*(?:SELECT\s+[\s\S]+?\s+FROM\s+|CREATE\s+TABLE\s+|INSERT\s+INTO\s+|UPDATE\s+\w+\s+SET\s+)/i.test(text)) return "sql";
+    if(/^\s*(?:export\s+)?(?:const|let|var)\s+[\w$]+\s*=/m.test(text) ||
+       /^\s*(?:async\s+)?function\s+[\w$]+\s*\(/m.test(text) ||
+       /^\s*import\s+.+\s+from\s+["']/m.test(text)) return "javascript";
+    return "plain";
+  }
+  // Bounded highlighting for canonical plain-text code.
   // Never interpret code as HTML or change its exact copyable text.
   function highlightPlainCode(element,value) {
     const children=value.children || [];
@@ -186,7 +231,18 @@
     if(!simple && !single) return false;
     const text=simple?value.text:children[0].text;
     if(text.length>30000) return false;
-    const pattern=/(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|\b(\d+(?:\.\d+)?)\b|\b(const|let|var|function|return|if|else|for|while|class|import|export|from|def|async|await|try|catch|except|throw|raise|true|false|null|None|True|False|print|new)\b/g;
+    const language=codeLanguage(text);
+    element.setAttribute("data-code-language",language);
+    const patterns={
+      python:/(#[^\n]*)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|\b(\d+(?:\.\d+)?)\b|\b(def|class|import|from|as|return|yield|if|elif|else|for|while|in|is|not|and|or|with|try|except|finally|raise|pass|lambda|async|await|True|False|None)\b/g,
+      javascript:/(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|\b(\d+(?:\.\d+)?)\b|\b(const|let|var|function|return|if|else|for|while|class|import|export|from|async|await|try|catch|finally|throw|true|false|null|undefined|new|typeof|interface|type)\b/g,
+      sql:/(--[^\n]*|\/\*[\s\S]*?\*\/)|('(?:''|[^'])*'|"(?:\"\"|[^"])*")|\b(\d+(?:\.\d+)?)\b|\b(select|from|where|join|inner|outer|left|right|group|by|order|having|limit|offset|insert|into|values|update|set|delete|create|table|alter|drop|and|or|not|as|null|distinct|union|on|case|when|then|end)\b/gi,
+      shell:/(#[^\n]*)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|\b(\d+(?:\.\d+)?)\b|\b(if|then|fi|for|do|done|case|esac|while|function|export|local|echo|return|exit)\b/g,
+    };
+    // JSON requires consistent capture group numbering, without empty
+    // alternative matches; use a separate expression with inert group 1.
+    const pattern=language==="json" ? /((?!))|("(?:\\.|[^"\\\n])*")|\b(-?\d+(?:\.\d+)?)\b|\b(true|false|null)\b/g : patterns[language];
+    if(!pattern) return false;
     let offset=0,count=0,match;
     const parts=[];
     while((match=pattern.exec(text))){
@@ -627,6 +683,10 @@
   function createNode(value,snapshot,depth,context) {
     if (depth > 64) throw new Error("native tree depth exceeded");
     const tag = value.tag;
+    if(tag==="math"){
+      const annotated=renderAnnotatedMath(value);
+      if(annotated) return annotated;
+    }
     let element;
     if (tag === "canvas_raster") {
       element = document.createElement("img");
