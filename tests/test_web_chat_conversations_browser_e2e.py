@@ -482,3 +482,61 @@ def test_static_native_history_defers_offscreen_layout_without_losing_content() 
             assert page.locator("#reply-0").text_content().startswith("Native reply 0")
         finally:
             browser.close()
+
+
+def test_web_chat_long_worker_reply_remains_complete_and_scrollable() -> None:
+    root = Path(__file__).resolve().parents[1]
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True, args=["--no-sandbox"])
+        try:
+            page = browser.new_page(viewport={"width": 960, "height": 700})
+            page.set_content(
+                '<main id="chatScreen" class="chat-screen" '
+                'style="height:620px;width:900px;overflow:auto">'
+                '<div id="messages"></div></main>'
+            )
+            page.add_style_tag(path=str(root / "app" / "chat_client_v1.css"))
+            page.evaluate("""() => {
+              const article=document.createElement("article");
+              article.id="long-worker-reply";
+              article.className="message assistant";
+              article.style.contentVisibility="auto";
+              article.style.containIntrinsicSize="800px";
+              article.style.minWidth="0";
+              article.style.maxWidth="100%";
+              article.style.width="100%";
+              article.style.boxSizing="border-box";
+              article.style.overflowWrap="anywhere";
+              article.style.wordBreak="break-word";
+              for(let i=0;i<5000;i++){
+                const paragraph=document.createElement("p");
+                paragraph.style.minWidth="0";
+                paragraph.style.maxWidth="100%";
+                paragraph.style.overflowWrap="anywhere";
+                paragraph.style.wordBreak="break-word";
+                paragraph.textContent="Worker rich reply block "+i+" "+("content ".repeat(5));
+                article.appendChild(paragraph);
+              }
+              document.querySelector("#messages").appendChild(article);
+            }""")
+            metrics = page.locator("#long-worker-reply").evaluate("""article => ({
+              paragraphs:article.querySelectorAll("p").length,
+              textLength:article.textContent.length,
+              contentVisibility:getComputedStyle(article).contentVisibility,
+              intrinsicSize:getComputedStyle(article).containIntrinsicSize,
+              horizontalOverflow:article.scrollWidth>article.clientWidth+1,
+            })""")
+            assert metrics["paragraphs"] == 5000
+            assert metrics["textLength"] > 200_000
+            assert metrics["contentVisibility"] == "auto"
+            assert "800px" in metrics["intrinsicSize"]
+            assert not metrics["horizontalOverflow"], metrics
+            last = page.locator("#long-worker-reply p").last
+            last.scroll_into_view_if_needed()
+            assert last.is_visible()
+            assert last.inner_text().endswith("content content content content content")
+            assert page.locator("#chatScreen").evaluate(
+                "node => node.scrollHeight > node.clientHeight"
+            )
+        finally:
+            browser.close()
