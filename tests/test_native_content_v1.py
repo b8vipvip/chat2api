@@ -971,6 +971,7 @@ def test_mathml_presentation_attributes_roundtrip_and_legacy_projection(tmp_path
     ("math", {"onclick": "alert(1)"}),
     ("math", {"scriptlevel": "999"}),
     ("math", {"mathsize": "1.25em;position:fixed"}),
+    ("math", {"mathsize": "-1em"}),
     ("math", {"mathsize": "thinmathspace"}),
     ("math", {"mathsize": "auto"}),
     ("mo", {"stretchy": "yes"}),
