@@ -458,10 +458,11 @@ def test_dot_policy_approval_and_tool_quota(tmp_path):
     store=DotStore(tmp_path)
     owner="account-a"
     owner_hash=store._owner_hash(owner)
-    store.admin_set_policy(owner_hash,{"enabled":True,"max_active_tasks":1,"max_daily_tasks":10,
-        "max_daily_tool_calls":1,"max_browser_actions_per_task":5,"require_approval_for_compute":True})
     task=store.create(owner,DotGoal(goal="browser task",model="default",idempotency_key=uuid.uuid4(),
                                     provider="browser_session"),"binding")
+    store.admin_set_policy(owner_hash,{"enabled":True,"max_active_tasks":1,"max_daily_tasks":10,
+        "max_daily_tool_calls":1,"max_browser_actions_per_task":5,"require_approval_for_compute":True})
+    task=store.list(owner)[0]
     assert task["status"]=="pending_approval" and task["approval_status"]=="pending"
     with pytest.raises(ValueError,match="not been approved"):
         store.claim(owner,task["id"])
@@ -485,9 +486,9 @@ def test_dot_user_quota_enforcement_and_disable(tmp_path):
     store=DotStore(tmp_path)
     owner="account-b"
     owner_hash=store._owner_hash(owner)
+    store.create(owner,DotGoal(goal="first",model="default",idempotency_key=uuid.uuid4()))
     store.admin_set_policy(owner_hash,{"enabled":True,"max_active_tasks":1,"max_daily_tasks":1,
         "max_daily_tool_calls":0,"max_browser_actions_per_task":1,"require_approval_for_compute":False})
-    store.create(owner,DotGoal(goal="first",model="default",idempotency_key=uuid.uuid4()))
     with pytest.raises(ValueError,match="daily Dot task quota"):
         store.create(owner,DotGoal(goal="second",model="default",idempotency_key=uuid.uuid4()))
     store.admin_set_policy(owner_hash,{"enabled":False,"max_active_tasks":1,"max_daily_tasks":1,
