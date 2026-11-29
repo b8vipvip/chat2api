@@ -291,6 +291,15 @@ jobs:
           node tests/web_chat_native_renderer_v1.mjs
           pytest -q tests/test_native_content_v1.py --timeout=30
 
+      - name: Native Canvas/WebGL WebCodecs stream lifecycle v1
+        run: |
+          node --check chrome_extension/content_native_content_v1.js
+          node --check app/chat_native_renderer_v1.js
+          node --check app/chat_client_v1.js
+          node tests/native_video_timeline_v1.mjs
+          node tests/native_video_worker_encoder_v1.mjs
+          pytest -q tests/test_native_video_stream_v1.py tests/test_web_chat_native_delivery_v1.py --timeout=120
+
       - name: Multi-turn external reply boundary regression v214
         run: node tests/multiturn_prompt_boundary_v214.mjs
 
