@@ -631,3 +631,33 @@ const hdCanvas={version:1,revision:18,finality:"verified-final",assets:[],files:
 assert.equal(renderer.validateSnapshot(hdCanvas),true);
 const excessiveCanvas={...hdCanvas,root:{tag:"div",children:[hdCanvas.root,hdCanvas.root]}};
 assert.equal(renderer.validateSnapshot(excessiveCanvas),false);
+
+
+const customControlsHost=new FakeElement("div");
+const customControlsSnapshot={version:1,revision:19,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:[
+    {tag:"button",interaction_id:"nc_1_1",
+      control:{kind:"action",label:"Next month",disabled:false}},
+    {tag:"button",interaction_id:"nc_1_2",
+      control:{kind:"toggle",label:"Show details",disabled:false,pressed:false,role:"checkbox"}}
+  ]}};
+const customCalls=[];
+assert(renderer.renderNativeSnapshot(customControlsHost,customControlsSnapshot,[],async action=>{
+  customCalls.push(action);
+  return {ok:true,persisted:true};
+}));
+const customButtons=findAll(customControlsHost,node=>node.tagName==="button");
+assert.equal(customButtons.length,2);
+assert.equal(customButtons[0].className,"native-action-control");
+await customButtons[0].events.click({preventDefault(){}});
+assert.deepEqual(JSON.parse(JSON.stringify(customCalls[0])),{
+  interaction_id:"nc_1_1",revision:19,action:"activate",value:null
+});
+assert.equal(customButtons[1].attributes.role,"checkbox");
+assert.equal(customButtons[1].attributes["aria-checked"],"false");
+assert.equal(customButtons[1].attributes["aria-pressed"],undefined);
+await customButtons[1].events.click();
+assert.deepEqual(JSON.parse(JSON.stringify(customCalls[1])),{
+  interaction_id:"nc_1_2",revision:19,action:"set_pressed",value:true
+});
+assert.equal(customButtons[1].attributes["aria-checked"],"true");
