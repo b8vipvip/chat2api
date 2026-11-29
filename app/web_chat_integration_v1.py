@@ -537,7 +537,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
                     action=="refresh_media" and canvas_count(snapshot.get("root"),"img")):
                     raise HTTPException(status_code=404, detail="native dynamic media not found", headers=_PRIVATE_HEADERS)
                 now = asyncio.get_running_loop().time()
-                if now - native_canvas_refresh_at.get(request_id, -1000) < 15:
+                if now - native_canvas_refresh_at.get(request_id, -1000) < 1.0:
                     raise HTTPException(status_code=429, detail="canvas refresh rate limit", headers=_PRIVATE_HEADERS)
                 native_canvas_refresh_at[request_id] = now
                 if len(native_canvas_refresh_at)>128:
