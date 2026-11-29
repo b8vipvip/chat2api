@@ -2,7 +2,7 @@
 (() => {
   const byId = id => document.getElementById(id);
   const base = "/api/user/chat/dot";
-  let owner = "", busy = false, pending = null;
+  let owner = "", busy = false, pending = null, frameTimer = null;
   const status = text => { byId("dotStatus").textContent = text; };
   async function api(path, method = "GET", payload) {
     const headers = { "Accept": "application/json" };
@@ -38,6 +38,7 @@
       byId("dotProfile").querySelector("button").disabled = false;
       byId("dotGoalForm").querySelector("button").disabled = !select.options.length;
     }
+    if (frameTimer) { clearInterval(frameTimer); frameTimer = null; }
     const list = byId("dotTasks"); list.replaceChildren();
     for (const task of data.tasks) {
       const card = document.createElement("article"); card.className = "utility-item";
@@ -56,7 +57,7 @@
       const manual = task.provider === "browser_session" && task.status === "paused";
       const action = (name, args) => api(base + "/tasks/" + task.id + "/browser/control","POST",{action:name,arguments:args,expected_updated:task.updated});
       if (task.has_frame) {
-        const frame = document.createElement("img"); frame.src = base + "/tasks/" + task.id + "/frame?v=" + encodeURIComponent(task.updated); frame.alt = "最近浏览器画面"; frame.width = 400; frame.loading = "lazy"; card.append(frame);
+        const frame = document.createElement("img"); frame.src = base + "/tasks/" + task.id + "/frame?v=" + encodeURIComponent(task.updated); frame.alt = "浏览器实时预览"; frame.width = 400; frame.loading = "lazy"; frame.dataset.dotFrame = task.id; card.append(frame);
         if (manual) frame.addEventListener("click", e => {
           if (!frame.complete || !frame.naturalWidth) return;
           const rect = frame.getBoundingClientRect();
@@ -108,6 +109,23 @@
       if (!["running","scheduled","paused","manual"].includes(task.status)) card.append(button("删除", async () => {if (confirm("删除该任务及结果？")) await api(base + "/tasks/" + task.id, "DELETE");}));
       list.append(card);
     }
+    const liveFrames = data.tasks.filter(task => task.provider === "browser_session" && task.status === "paused" && task.has_frame);
+    if (liveFrames.length) frameTimer = setInterval(async () => {
+      if (document.hidden || busy) return;
+      busy = true;
+      try {
+        for (const task of liveFrames) {
+          try {
+            const refreshed = await api(base + "/tasks/" + task.id + "/browser/refresh-frame","POST",{expected_updated:task.updated});
+            task.updated = refreshed.updated;
+            const frame = Array.from(document.querySelectorAll("img[data-dot-frame]")).find(img => img.dataset.dotFrame === task.id);
+            if (frame && refreshed.has_frame) frame.src = base + "/tasks/" + task.id + "/frame?v=" + encodeURIComponent(task.updated) + "&r=" + Date.now();
+          } catch (_) {
+            // A stale task version or a concurrent user action is reconciled by the next task refresh.
+          }
+        }
+      } finally { busy = false; }
+    },1800);
     if (!data.tasks.length) list.append(node("p", "暂无任务"));
   }
   async function execute(action, loadProfile = false) {

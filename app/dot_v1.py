@@ -108,6 +108,11 @@ def validated_frame(value):
         return ""
 
 
+class DotBrowserFrameRefresh(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_updated: float = Field(allow_inf_nan=False)
+
+
 class DotBrowserLoginGrant(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_updated: float = Field(allow_inf_nan=False)
@@ -154,6 +159,7 @@ class DotStore:
                 "calendar_start": "TEXT NOT NULL DEFAULT ''",
                 "manual_context": "TEXT NOT NULL DEFAULT '{}'",
                 "manual_count": "INTEGER NOT NULL DEFAULT 0",
+                "frame_refreshed": "REAL NOT NULL DEFAULT 0",
             }.items():
                 if name not in columns:
                     db.execute(f"ALTER TABLE dot_tasks ADD COLUMN {name} {definition}")
@@ -425,6 +431,41 @@ class DotStore:
                 error='Manual operation outcome uncertain; not replayed',updated=?,
                 browser_frame='' WHERE status='manual' AND lease_until<=?""",
                 (time.time(),time.time()))
+
+    def frame_refresh_claim(self, owner, task_id, expected_updated):
+        with self.tx() as db:
+            row=db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",(owner,task_id)).fetchone()
+            if not row:
+                raise KeyError(task_id)
+            if row["provider"]!="browser_session" or row["status"]!="paused" or row["stop_requested"]:
+                raise ValueError("Browser task must be paused before refreshing its live frame")
+            if row["updated"]!=expected_updated:
+                raise ValueError("Browser state changed; refresh the task list")
+            now=time.time()
+            if now-row["frame_refreshed"]<1.5:
+                raise ValueError("Live frame refresh is rate limited")
+            if db.execute("SELECT 1 FROM dot_tasks WHERE status IN ('running','manual') LIMIT 1").fetchone():
+                raise ValueError("Dot executor capacity reached")
+            request_id="frame_"+uuid.uuid4().hex
+            db.execute("""UPDATE dot_tasks SET status='manual',request_id=?,lease_until=?,
+                frame_refreshed=?,updated=? WHERE owner=? AND id=?""",
+                (request_id,now+25,now,now,owner,task_id))
+            return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",(owner,task_id)).fetchone())
+
+    def frame_refresh_finish(self, task, *, frame="", error=""):
+        with self.tx() as db:
+            row=db.execute("""SELECT * FROM dot_tasks WHERE owner=? AND id=?
+                AND request_id=? AND status='manual'""",
+                (task["owner"],task["id"],task["request_id"])).fetchone()
+            if not row or not str(task["request_id"]).startswith("frame_"):
+                raise ValueError("Live frame lease lost")
+            status="cancelled" if row["stop_requested"] else ("interrupted" if error else "paused")
+            db.execute("""UPDATE dot_tasks SET status=?,lease_until=0,updated=?,error=?,
+                browser_frame=COALESCE(NULLIF(?,''),browser_frame)
+                WHERE owner=? AND id=? AND request_id=?""",
+                (status,time.time(),error[:500],frame,task["owner"],task["id"],task["request_id"]))
+            return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",
+                                   (task["owner"],task["id"])).fetchone())
 
     def frame(self, owner, task_id, expected_updated=None):
         with self.tx() as db:
@@ -921,6 +962,47 @@ def install_dot_v1(app: FastAPI):
             if isinstance(error,HTTPException):
                 raise
             raise HTTPException(409,"Could not authorize browser login submission",headers=PRIVATE) from error
+
+    @app.post("/api/user/chat/dot/tasks/{task_id}/browser/refresh-frame")
+    async def dot_browser_refresh_frame(task_id: uuid.UUID, body: DotBrowserFrameRefresh, request: Request):
+        owner, principal = await identity(request, True)
+        try:
+            task=await asyncio.to_thread(store.frame_refresh_claim,owner,str(task_id),body.expected_updated)
+        except (KeyError,ValueError) as error:
+            raise conflict(error) from error
+        try:
+            check_dot_model(app,principal,task["model"])
+            verify_binding(app,task)
+            user,principal=await resolve_dot_task_principal(app,owner)
+            check_dot_model(app,principal,task["model"])
+            reply=await execute_compute(user,"browser_session","observe",{},
+                                        task_id=str(task_id),manual=True)
+            if not isinstance(reply,JSONResponse) or reply.status_code!=200:
+                raise HTTPException(502,"Browser frame refresh failed",headers=PRIVATE)
+            payload=json.loads(reply.body)
+            frame=validated_frame(payload.pop("frame",None))
+            verify_binding(app,task)
+            _,principal=await resolve_dot_task_principal(app,owner)
+            check_dot_model(app,principal,task["model"])
+            result=await asyncio.to_thread(store.frame_refresh_finish,task,frame=frame)
+            return JSONResponse({"updated":result["updated"],"has_frame":bool(result["browser_frame"])},
+                                headers=PRIVATE)
+        except asyncio.CancelledError:
+            try:
+                await asyncio.shield(asyncio.to_thread(store.frame_refresh_finish,task,
+                    error="Live frame refresh cancelled; browser session state uncertain"))
+            except ValueError:
+                pass
+            raise
+        except Exception as error:
+            try:
+                await asyncio.to_thread(store.frame_refresh_finish,task,
+                    error="Live frame refresh failed; browser session state uncertain")
+            except ValueError:
+                pass
+            if isinstance(error,HTTPException):
+                raise
+            raise HTTPException(409,"Live frame refresh failed; refresh task state",headers=PRIVATE) from error
 
     @app.delete("/api/user/chat/dot/browser/profile")
     async def dot_browser_profile_clear(request: Request):

@@ -345,3 +345,26 @@ def test_browser_action_restart_recovery_never_replays(tmp_path):
     assert recovered["manual_actions"]==1
     assert store.list("b")[0]["status"]=="interrupted"
     assert store.due()==[]
+
+
+def test_live_frame_refresh_is_leased_rate_limited_and_read_only(tmp_path,monkeypatch):
+    import uuid
+    import app.dot_v1 as dot
+    store=dot.DotStore(tmp_path)
+    task=store.create("a",dot.DotGoal(goal="browser",model="default",provider="browser_session",
+                                      idempotency_key=uuid.uuid4()),"binding")
+    store.schedule("a",task["id"])
+    paused=store.control("a",task["id"],"pause")
+    frame_task=store.frame_refresh_claim("a",task["id"],paused["updated"])
+    assert frame_task["status"]=="manual" and frame_task["request_id"].startswith("frame_")
+    with pytest.raises(ValueError):
+        store.manual_claim("a",task["id"],frame_task["updated"],"observe")
+    done=store.frame_refresh_finish(frame_task,frame="ZmFrZQ==")
+    assert done["status"]=="paused" and done["browser_frame"]=="ZmFrZQ=="
+    with pytest.raises(ValueError,match="rate limited"):
+        store.frame_refresh_claim("a",task["id"],done["updated"])
+    now=[dot.time.time()+2]
+    monkeypatch.setattr(dot.time,"time",lambda:now[0])
+    second=store.frame_refresh_claim("a",task["id"],done["updated"])
+    interrupted=store.frame_refresh_finish(second,error="runner disconnected")
+    assert interrupted["status"]=="interrupted"

@@ -45,3 +45,7 @@ Agent 任务必须先暂停；账户本人可接管私有画面、鼠标点击�
 
 ### 服务重启恢复边界
 API/runner 重启时，仍处于 manual 状态或处于 browser_session 工具步骤的任务被持久化标记为 interrupted，清除旧画面并禁止自动重放；用户可以创建新任务，runner 从最近一次成功动作写入的 AES-GCM 加密 profile checkpoint 恢复 Cookie/localStorage/可用 IndexedDB。模型阶段通过持久化 Worker telemetry 和事件日志对账；无法证明终态的请求最终标记 interrupted，不会盲目重复提交。该恢复保证登录状态与已完成浏览器步骤可恢复，不承诺恢复崩溃瞬间正在执行的动作或旧 Chromium 进程。
+
+
+### 连续浏览器画面预览（有界 JPEG 轮询）
+暂停的人工接管会话可通过认证的 refresh-frame 接口持续获取最新 JPEG 画面，前端约每1.8秒刷新一次（约0.5 FPS），服务端 SQLite 租约与用户操作互斥，单任务至少1.5秒刷新间隔；观察动作不修改页面、不增加人工点击次数。该功能是有界低帧率预览，不是 WebRTC 视频流，也不是完整远程桌面；浏览器会话中断或服务重启时不会重放动作。
