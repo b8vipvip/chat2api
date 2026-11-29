@@ -929,8 +929,11 @@
         ...toolEvents.flatMap(item => Array.isArray(item.references) ? item.references : []),
       ]) : [];
       const emptyPendingAssistant = message.role === "assistant" && pending && content === "";
-      if ((!content && !emptyPendingAssistant && !toolEvents.length)
-          || (message.role === "assistant" && !String(content).trim() && !pending && !toolEvents.length)) return null;
+      const nativeOnlyAssistant=message.role==="assistant" && !pending &&
+        message.recoveryStatus==="completed" && typeof message.requestId==="string" &&
+        /^req_[A-Za-z0-9_-]{8,120}$/.test(message.requestId);
+      if ((!content && !emptyPendingAssistant && !nativeOnlyAssistant && !toolEvents.length)
+          || (message.role === "assistant" && !String(content).trim() && !pending && !nativeOnlyAssistant && !toolEvents.length)) return null;
       const normalized = {
         id: String(message.id || id()),
         role: message.role,

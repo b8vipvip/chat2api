@@ -764,3 +764,22 @@ test("longer Voice checkpoints cannot overwrite the confirmed final transcript",
   const interrupted={...checkpoint,recoveryStatus:"voice_partial",content:"interrupted"};
   assert.equal(mergeConversation(row(checkpoint,"2"),row(interrupted,"1")).messages[0].content,"interrupted");
 });
+
+
+test("normalization retains request-bound native-only completed replies on reload",()=>{
+  const start=source.indexOf("  function normalizeConversationRow(");
+  const end=source.indexOf("  function loadHistory(",start);
+  const normalize=vm.runInNewContext(source.slice(start,end)+"\nnormalizeConversationRow",{
+    MAX_MESSAGES:100,state:{selectedModel:"default"},id:()=>"generated",
+    normalizeMessageContent:value=>value,normalizeToolEvents:()=>[],
+    normalizeToolReferences:()=>[],messageAttachmentIds:()=>[],
+  });
+  const row=normalize({id:"native-conversation",messages:[
+    {id:"native",role:"assistant",content:"",requestId:"req_native_only_123456",recoveryStatus:"completed"},
+    {id:"invalid",role:"assistant",content:"",recoveryStatus:"completed"},
+    {id:"user",role:"user",content:"question"},
+  ]});
+  assert.deepEqual(Array.from(row.messages,message=>message.id),["native","user"]);
+  assert.equal(row.messages[0].content,"");
+  assert.equal(row.messages[0].requestId,"req_native_only_123456");
+});

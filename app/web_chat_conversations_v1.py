@@ -302,13 +302,12 @@ def normalize_conversation(
                 ),
             ] if role == "assistant" else []
         )
-        if not content and not (role == "assistant" and pending) and not tool_events:
-            raise ValueError("conversation message content is empty")
         if role == "assistant" and isinstance(content, list):
             raise ValueError("assistant message content must be text")
         has_attachments = has_attachments or has_message_attachments
         created_at = _bounded_string(message.get("createdAt", ""), "message createdAt", 80, default="")
         request_id = _bounded_string(message.get("requestId", ""), "message requestId", 140, default="")
+        telemetry_row = None
         if request_id:
             if not _REQUEST_ID_RE.fullmatch(request_id):
                 raise ValueError("message request ID is invalid")
@@ -318,6 +317,15 @@ def normalize_conversation(
                 if not owner_key_id or not accounts.owns_key(user_id, owner_key_id):
                     raise LookupError("message request does not belong to this user")
         recovery_status = _bounded_string(message.get("recoveryStatus", ""), "message recovery status", 40)
+        # A completed reply may consist entirely of archived native media or
+        # controls. Retain its request identity, but never permit a blank
+        # completed turn to fabricate an unowned/nonexistent request.
+        native_only = (
+            role == "assistant" and not pending and recovery_status == "completed"
+            and bool(request_id) and bool(telemetry_row)
+        )
+        if not content and not (role == "assistant" and pending) and not native_only and not tool_events:
+            raise ValueError("conversation message content is empty")
         last_event_id = message.get("lastEventId", 0)
         if type(last_event_id) is not int or last_event_id < 0 or last_event_id > 9_007_199_254_740_991:
             raise ValueError("conversation message last event ID is invalid")
