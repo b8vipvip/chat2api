@@ -1806,6 +1806,10 @@
   });
 
   chrome.runtime.onMessage?.addListener?.((message, _sender, sendResponse) => {
+    if(message?.type==="chat2api.native.video.stop-all"){
+      Promise.all([...nativeVideoStreams.keys()].map(id=>stopNativeVideoStream(id))).then(()=>sendResponse({ok:true}));
+      return true;
+    }
     if(message?.type==="chat2api.native.video.control"){
       Promise.resolve(controlNativeVideoStream(message)).then(sendResponse,()=>sendResponse({ok:false,error:"native-video-control-failed"}));
       return true;

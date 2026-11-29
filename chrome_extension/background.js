@@ -610,6 +610,7 @@ async function connectSocket() {
   };
   connection.onclose = event => {
     rejectPendingNativeVideoAcks("socket-closed-before-video-ack",connection);
+    void stopNativeVideoStreamsOnDisconnect();
     rejectPendingVoiceEventAcks("socket-closed-before-broker-ack",connection);
     if (socket !== connection) return;
     socket = null;
@@ -620,6 +621,13 @@ async function connectSocket() {
     updateState("disconnected", `${detail} · server=${serverHost(settings.serverUrl)}`);
     scheduleReconnect();
   };
+}
+async function stopNativeVideoStreamsOnDisconnect(){
+  try{
+    const tabs=await chrome.tabs.query({url:["https://chatgpt.com/*","https://www.chatgpt.com/*","https://chat.openai.com/*"]});
+    await Promise.all(tabs.filter(tab=>Number.isInteger(tab.id)).map(tab=>
+      chrome.tabs.sendMessage(tab.id,{type:"chat2api.native.video.stop-all"}).catch(()=>null)));
+  }catch(_){}
 }
 function scheduleReconnect() {
   clearTimeout(reconnectTimer);
