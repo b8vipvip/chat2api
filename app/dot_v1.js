@@ -103,7 +103,7 @@
       if (task.status === "scheduled") card.append(button("暂停", () => api(path + "/control/pause", "POST")));
       if (task.status === "running" && task.provider && !task.stop_requested) card.append(button(task.pause_requested ? "撤销暂停" : (task.phase === "tool" ? "暂停读取" : "步骤结束后暂停"), () => api(path + "/control/" + (task.pause_requested ? "resume" : "pause"), "POST")));
       if (task.status === "paused") card.append(button("恢复", () => api(path + "/control/resume", "POST")));
-      if (["queued","scheduled","paused","running","manual"].includes(task.status) && !task.stop_requested)
+      if (["queued","scheduled","paused","running","manual","pending_approval"].includes(task.status) && !task.stop_requested)
         card.append(button("停止", () => api(path + "/control/stop", "POST")));
       if (!["running","scheduled","paused","manual"].includes(task.status)) card.append(button("删除", async () => {if (confirm("删除该任务及结果？")) await api(base + "/tasks/" + task.id, "DELETE");}));
       list.append(card);

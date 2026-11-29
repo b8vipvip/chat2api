@@ -535,3 +535,48 @@ def test_disabling_dot_cancels_queued_and_scheduled_tasks(tmp_path):
     rows={row["id"]:row for row in store.list(owner)}
     assert rows[queued["id"]]["status"]=="cancelled"
     assert rows[scheduled["id"]]["status"]=="cancelled"
+
+
+def test_dot_admission_budget_survives_delete_and_restart(tmp_path):
+    store=DotStore(tmp_path)
+    owner="budget"
+    first=store.create(owner,goal())
+    store.admin_set_policy(store._owner_hash(owner),{**store._default_policy(),"max_daily_tasks":1})
+    store.remove(owner,first["id"])
+    with pytest.raises(ValueError,match="daily Dot task quota"):
+        DotStore(tmp_path).create(owner,goal())
+
+
+def test_dot_recurring_compute_requires_fresh_approval(tmp_path,monkeypatch):
+    import app.dot_v1 as dot
+    now=[1800000000.0]
+    monkeypatch.setattr(dot.time,"time",lambda:now[0])
+    store=DotStore(tmp_path)
+    owner="repeat"
+    first=store.create(owner,DotGoal(goal="repeat",model="default",provider="browser_session",
+                       idempotency_key=uuid.uuid4()),"binding")
+    scheduled=store.schedule(owner,first["id"],60,86400)
+    policy={**store._default_policy(),"require_approval_for_compute":True}
+    store.admin_set_policy(store._owner_hash(owner),policy)
+    approved=store.admin_decide(store._owner_hash(owner),first["id"],True)
+    assert approved["status"]=="scheduled"
+    assert store.list(owner)[0]["run_at"]==scheduled["run_at"]
+    now[0]+=60
+    running=store.claim(owner,first["id"],scheduled=True)
+    done=store.finish(owner,first["id"],running["request_id"],"completed","ok")
+    child=next(row for row in store.list(owner) if row["id"]==done["successor_id"])
+    assert child["status"]=="pending_approval"
+    with pytest.raises(ValueError,match="not been approved"):
+        store.claim(owner,child["id"],scheduled=True)
+    assert store.admin_decide(store._owner_hash(owner),child["id"],True)["status"]=="scheduled"
+
+
+def test_dot_policy_change_fences_running_unapproved_compute(tmp_path):
+    store=DotStore(tmp_path)
+    owner="active"
+    row=store.create(owner,DotGoal(goal="test",model="default",provider="browser_session",
+                     idempotency_key=uuid.uuid4()),"binding")
+    running=store.claim(owner,row["id"])
+    store.admin_set_policy(store._owner_hash(owner),{**store._default_policy(),"require_approval_for_compute":True})
+    assert store.stopped(owner,row["id"],running["request_id"])
+    assert store.checkpoint(running,phase="model")=="cancelled"
