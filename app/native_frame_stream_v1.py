@@ -106,7 +106,8 @@ class NativeFrameStore:
         request_id = self._valid_request(request_id)
         if not isinstance(owner, str) or not owner or not isinstance(client_id, str) or not CLIENT_ID.fullmatch(client_id):
             raise ValueError("invalid native frame owner")
-        if not isinstance(payload, dict) or payload.get("type") != "chat.native.frame":
+        if (not isinstance(payload, dict) or payload.get("type") != "chat.native.frame"
+                or payload.get("request_id") != request_id):
             raise ValueError("invalid native frame envelope")
         frame_id = payload.get("frame_id")
         sequence, surface_id, revision = payload.get("sequence"), payload.get("surface_id"), payload.get("revision")

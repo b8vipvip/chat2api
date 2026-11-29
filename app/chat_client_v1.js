@@ -33,6 +33,7 @@
     nativeStreams: new Map(),
     nativeFrameUrls: new Map(),
     nativeFrameSequences: new Map(),
+    nativeFrameRequests: new Set(),
     pendingImages: [],
     pendingImagesConversationId: "",
     pendingFiles: [],
@@ -2289,7 +2290,8 @@
       article.append(avatar, content);
       if(cacheable && nativeRendered) {
         article.chat2apiNativeIdentity={conversation,message,snapshot,fingerprint,owner:state.storageKey};
-        if(nativeSnapshotCanDeferLayout(snapshot)) article.classList.add("native-layout-deferred");
+        if(nativeSnapshotCanDeferLayout(snapshot) && !state.nativeFrameRequests.has(message.requestId))
+          article.classList.add("native-layout-deferred");
       }
       articles.push(article);
     });
@@ -5170,7 +5172,8 @@
         image.alt="ChatGPT 原生动态画面";
         image.loading="eager";
         image.decoding="async";
-        host.appendChild(image);
+        host.closest(".message")?.classList.remove("native-layout-deferred");
+      host.appendChild(image);
       }
       if(state.nativeFrameSequences.get(key)!==sequence){URL.revokeObjectURL(objectUrl);return;}
       const previous=state.nativeFrameUrls.get(key);
@@ -5192,6 +5195,7 @@
     }
     if (eventName === "native.end") return true;
     if (eventName === "native.frame" && data.length) {
+      state.nativeFrameRequests.add(requestId);
       try { void updateNativeFrame(requestId,JSON.parse(data.join("\n"))); } catch (_) {}
       return false;
     }
@@ -6519,6 +6523,7 @@
     for(const url of state.nativeFrameUrls.values())try{URL.revokeObjectURL(url);}catch(_){}
     state.nativeFrameUrls.clear();
     state.nativeFrameSequences.clear();
+    state.nativeFrameRequests.clear();
     void flushClientDiagnostics(true);
     if (state.voiceAuthTimer !== null) window.clearInterval(state.voiceAuthTimer);
     if (state.voiceClient) void state.voiceClient.stop();

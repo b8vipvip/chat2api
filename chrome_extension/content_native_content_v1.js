@@ -1074,6 +1074,7 @@
               const frame=await encodeNativeVideoFrame(source);
               if(frame && !state.stopped){
                 const sequence=(state.sequences.get(index)||0)+1;
+                state.sequences.set(index,sequence);
                 const frameId=nativeFrameId();
                 if(frameId){
                   const event={
@@ -1081,8 +1082,7 @@
                     sequence,surface_id:index,revision:state.revision,
                     width:frame.width,height:frame.height,mime_type:"image/jpeg",data:frame.data,
                   };
-                  const ack=await chrome.runtime.sendMessage({type:"chat2api.native.frame",event});
-                  if(ack?.ok===true)state.sequences.set(index,sequence);
+                  await chrome.runtime.sendMessage({type:"chat2api.native.frame",event});
                 }
               }
             }
