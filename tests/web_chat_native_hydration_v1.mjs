@@ -199,9 +199,11 @@ const pollState = {user:{user_id:"owner"},nativeSnapshots:new Map(pollMessages.m
   message.requestId,{finality:"verified-final",root:{tag:"input",interaction_id:"nc_1_1"}}
 ]))};
 const polled = [],canvasPolled=[];
+const pollDocument={hidden:false};
+let afterRefresh=null;
 const poll = vm.runInNewContext(source.slice(pollStart,pollEnd)+"\nrefreshInteractiveNativeSnapshots",{
-  state:pollState,currentConversation:()=>pollConversation,document:{hidden:false},
-  refreshNativeSnapshot:async id=>{polled.push(id);},
+  state:pollState,currentConversation:()=>pollConversation,document:pollDocument,
+  refreshNativeSnapshot:async id=>{polled.push(id);afterRefresh?.();},
   submitNativeInteraction:async (id,action)=>{canvasPolled.push([id,action]);},
 });
 await poll();
@@ -226,6 +228,24 @@ await poll();
 assert.equal(canvasPolled.length,2);
 assert.equal(canvasPolled[1][1].action,"refresh_media");
 assert.equal(canvasPolled[1][1].revision,2);
+assert.equal(canvasPolled[1][0],"poll-4");
+for(let i=0;i<4;i++) await poll();
+assert.deepEqual(canvasPolled.map(row=>row[0]),["poll-5","poll-4","poll-3","poll-2","poll-1","poll-0"],"every media card receives a sample even with six cards");
+const beforeHidden=polled.length;
+pollDocument.hidden=true;
+await poll();
+assert.equal(polled.length,beforeHidden);
+pollDocument.hidden=false;
+afterRefresh=()=>{pollState.voiceActive=true;};
+await poll();
+assert.equal(canvasPolled.length,6,"Voice start during snapshot GET fences frame submission");
+assert.equal(polled.length,beforeHidden+1,"no more GETs after Voice starts");
+afterRefresh=null;
+pollState.voiceActive=false;
+pollState.user={user_id:"other-owner"};
+await poll();
+assert.equal(canvasPolled.at(-1)[0],"poll-5","account change resets the media cursor");
+
 
 console.log("web-chat-native-hydration-v1-passed");
 

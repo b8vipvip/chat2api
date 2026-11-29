@@ -5133,60 +5133,69 @@
   }
 
   async function refreshInteractiveNativeSnapshots() {
-    if (!state.user || state.streaming || state.voiceActive || state.nativeInteractionRefreshInFlight) return;
+    if (!state.user || state.streaming || state.voiceActive || document.hidden || state.nativeInteractionRefreshInFlight) return;
     const conversation = currentConversation();
     if (!conversation) return;
     const owner = String(state.user.user_id || "");
-    const candidates = [];
-    for (const message of [...(conversation.messages || [])].reverse()) {
-      if (message.role !== "assistant" || message.pending || !message.requestId) continue;
-      const snapshot = state.nativeSnapshots.get(message.requestId);
-      if (!snapshot || snapshot.finality !== "verified-final") continue;
+    const scope = String(state.storageKey || "");
+    const stillActive = () => String(state.user?.user_id || "") === owner &&
+      String(state.storageKey || "") === scope && currentConversation()?.id === conversation.id &&
+      !state.streaming && !state.voiceActive && !document.hidden;
+    const inspect = snapshot => {
+      if (!snapshot || snapshot.finality !== "verified-final") return null;
       const stack = [snapshot.root];
-      let interactive = false;
+      let interactive = false, canvas = false, image = false;
       while (stack.length) {
         const node = stack.pop();
         if (!node || typeof node !== "object") continue;
-        if (node.interaction_id || node.tag === "canvas_raster") { interactive = true; break; }
-        if (Array.isArray(node.children)) stack.push(...node.children);
+        if (node.interaction_id) interactive = true;
+        if (node.tag === "canvas_raster") canvas = true;
+        if (node.tag === "img") image = true;
+        if (Array.isArray(node.children)) for (const child of node.children) stack.push(child);
       }
-      if (interactive && !candidates.includes(message.requestId)) candidates.push(message.requestId);
+      return {interactive:interactive || canvas,canvas,image};
+    };
+    const candidates = [], media = [], seen = new Set();
+    for (const message of [...(conversation.messages || [])].reverse()) {
+      if (message.role !== "assistant" || message.pending || !message.requestId || seen.has(message.requestId)) continue;
+      seen.add(message.requestId);
+      const flags = inspect(state.nativeSnapshots.get(message.requestId));
+      if (!flags?.interactive) continue;
+      candidates.push(message.requestId);
+      if (flags.canvas || flags.image) media.push(message.requestId);
     }
-    if(!candidates.length) return;
-    // Round-robin completed cards, rather than starving every older card
-    // whenever the newest three contain interactive content.
-    const previousCursor=state.nativeRefreshCursor;
-    const offset=previousCursor?.conversationId===conversation.id?previousCursor.offset % candidates.length:0;
-    const selected=[...candidates.slice(offset),...candidates.slice(0,offset)].slice(0,3);
-    state.nativeRefreshCursor={conversationId:conversation.id,offset:(offset+selected.length)%candidates.length};
+    if (!candidates.length) return;
+    const rotation = state.nativeRefreshCursor;
+    const sameScope = rotation?.owner === owner && rotation?.scope === scope && rotation?.conversationId === conversation.id;
+    const offset = sameScope ? (candidates.indexOf(rotation.lastControl)+1)%candidates.length : 0;
+    const selected = candidates.slice(offset).concat(candidates.slice(0,offset)).slice(0,3);
+    const next = {owner,scope,conversationId:conversation.id,lastControl:rotation?.lastControl,lastMedia:sameScope?rotation.lastMedia:null};
+    state.nativeRefreshCursor = next;
     state.nativeInteractionRefreshInFlight = true;
     try {
-      let sampledCanvas = false;
       for (const requestId of selected) {
-        if (String(state.user?.user_id || "") !== owner || currentConversation()?.id !== conversation.id) return;
+        if (!stillActive()) return;
         await refreshNativeSnapshot(requestId);
-        if (String(state.user?.user_id || "") !== owner || currentConversation()?.id !== conversation.id) return;
-        const snapshot=state.nativeSnapshots.get(requestId);
-        if (sampledCanvas || !snapshot || snapshot.finality!=="verified-final" ||
-            state.streaming || state.voiceActive || document.hidden) continue;
-        const stack=[snapshot.root];
-        let hasCanvas=false,hasImage=false;
-        while(stack.length){
-          const node=stack.pop();
-          if(node?.tag==="canvas_raster")hasCanvas=true;
-          if(node?.tag==="img")hasImage=true;
-          if(Array.isArray(node?.children))stack.push(...node.children);
-        }
-        if (hasCanvas || hasImage) {
-          sampledCanvas=true;
-          try {
-            await submitNativeInteraction(requestId,{revision:snapshot.revision,
-              interaction_id:"native_refresh",action:hasCanvas?"refresh_canvas":"refresh_media",value:null});
-          } catch (_) {
-            // A closed/restarted Worker tab or a blank WebGL buffer does
-            // not invalidate the last verified raster. Do not replay.
-          }
-        }
+        if (!stillActive()) return;
+        next.lastControl = requestId;
+      }
+      // Separate media cursor: a three-card batch must not starve its second
+      // and third canvases when there are six (or another multiple of three).
+      if (!media.length || !stillActive()) return;
+      const mediaId = media[(media.indexOf(next.lastMedia)+1)%media.length];
+      next.lastMedia = mediaId;
+      if (!selected.includes(mediaId)) {
+        await refreshNativeSnapshot(mediaId);
+        if (!stillActive()) return;
+      }
+      const snapshot = state.nativeSnapshots.get(mediaId), flags = inspect(snapshot);
+      if (!flags?.interactive || !(flags.canvas || flags.image) || !stillActive()) return;
+      try {
+        await submitNativeInteraction(mediaId,{revision:snapshot.revision,
+          interaction_id:"native_refresh",action:flags.canvas?"refresh_canvas":"refresh_media",value:null});
+      } catch (_) {
+        // Preserve the last verified frame when the Worker is unavailable.
+        // A later bounded turn uses the authoritative revision, not a replay.
       }
     } finally {
       state.nativeInteractionRefreshInFlight = false;
