@@ -6,6 +6,7 @@ import copy
 import json
 import math
 import re
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -702,6 +703,16 @@ def install_web_chat_features_v1(app: Any) -> Any:
                    if acknowledgement.get("recapture_status") == "unavailable" else {}),
             }, headers={**_PRIVATE_HEADERS, "X-Content-Type-Options": "nosniff"})
 
+    @app.get("/api/user/chat/requests/{request_id}/native-frames")
+    async def user_chat_native_frame_index(request_id: str, request: Request) -> Response:
+        _, _, owner = owned_request(request_id, request)
+        store = getattr(request.app.state, "native_frames", None)
+        frames = store.list(request_id, owner) if store is not None else []
+        return JSONResponse(frames, headers={
+            **_PRIVATE_HEADERS, "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        })
+
     @app.get("/api/user/chat/requests/{request_id}/native-frames/{surface_id}")
     async def user_chat_native_frame(request_id: str, surface_id: int, request: Request) -> Response:
         _, _, owner = owned_request(request_id, request)
@@ -777,12 +788,12 @@ def install_web_chat_features_v1(app: Any) -> Any:
                     if status in _NATIVE_TERMINAL:
                         if status == "completed" and pending_archive_pollable and tick < 720:
                             terminal_since = None
-                        elif frame_store is not None and frame_store.is_recent(request_id, owner, 15.0):
+                        elif frame_store is not None and frame_store.is_recent(request_id, owner, 900.0):
                             terminal_since = None
                         else:
                             if terminal_since is None:
                                 terminal_since = time.monotonic()
-                            if time.monotonic() - terminal_since >= 8.0:
+                            if time.monotonic() - terminal_since >= 2.5:
                                 yield "event: native.end\ndata: {}\n\n"
                                 return
                 except (ValueError, OSError):

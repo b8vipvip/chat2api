@@ -384,8 +384,9 @@
       counts.rasterPixels=(counts.rasterPixels || 0)+value.width*value.height;
       return counts.rasterPixels<=8*1024*1024 && counts.rasters <= 4 && !MATH_TAGS.has(parentTag) && !SVG_TAGS.has(parentTag) &&
         !["select","option","input","button","img"].includes(parentTag) &&
-        (Object.keys(value).length === 4 ||
-          (Object.keys(value).length === 5 && Number.isInteger(value.surface_id) && value.surface_id>=0 && value.surface_id<4)) &&
+        (Object.keys(value).sort().join(",")==="height,png,tag,width" ||
+          (Object.keys(value).sort().join(",")==="height,png,surface_id,tag,width" &&
+            Number.isInteger(value.surface_id) && value.surface_id>=0 && value.surface_id<4)) &&
         typeof value.png === "string" && value.png.length <= 699052 &&
         value.png.startsWith("iVBORw0KGgo") && /^[A-Za-z0-9+/]+={0,2}$/.test(value.png);
     }

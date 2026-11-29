@@ -1045,6 +1045,8 @@
       state.revision=revision;
       return;
     }
+    if(nativeFrameStreams.size>=8)
+      stopNativeFrameStream(nativeFrameStreams.keys().next().value);
     state={context,revision,sources:new Map(),sequences:new Map(),cursor:0,stopped:false,busy:false};
     nativeFrameStreams.set(requestId,state);
     const run=async()=>{
@@ -1055,16 +1057,24 @@
           stopNativeFrameStream(requestId);
           return;
         }
-        const targets=(current.canvasTargets||[]).filter(canvas=>canvas?.isConnected);
+        const targets=(current.canvasTargets||[]).map((canvas,surfaceId)=>({canvas,surfaceId}))
+          .filter(item=>item.canvas?.isConnected);
         if(!targets.length){
           stopNativeFrameStream(requestId);
           return;
         }
+        const liveTargets=new Set(targets.map(item=>item.canvas));
+        for(const [canvas,source] of state.sources){
+          if(!liveTargets.has(canvas)){
+            for(const track of source.stream?.getTracks?.()||[])try{track.stop();}catch(_){}
+            try{source.video?.pause?.();source.video.srcObject=null;}catch(_){}
+            state.sources.delete(canvas);
+          }
+        }
         if(!document.hidden && !state.busy){
           state.busy=true;
           try{
-            const index=state.cursor++%targets.length;
-            const canvas=targets[index];
+            const {canvas,surfaceId}=targets[state.cursor++%targets.length];
             let source=state.sources.get(canvas);
             if(!source){
               source=await createNativeCanvasFrameSource(canvas);
@@ -1073,13 +1083,13 @@
             if(source && !state.stopped && canvas.isConnected){
               const frame=await encodeNativeVideoFrame(source);
               if(frame && !state.stopped){
-                const sequence=(state.sequences.get(index)||0)+1;
-                state.sequences.set(index,sequence);
+                const sequence=(state.sequences.get(surfaceId)||0)+1;
+                state.sequences.set(surfaceId,sequence);
                 const frameId=nativeFrameId();
                 if(frameId){
                   const event={
                     type:"chat.native.frame",request_id:requestId,frame_id:frameId,
-                    sequence,surface_id:index,revision:state.revision,
+                    sequence,surface_id:surfaceId,revision:state.revision,
                     width:frame.width,height:frame.height,mime_type:"image/jpeg",data:frame.data,
                   };
                   await chrome.runtime.sendMessage({type:"chat2api.native.frame",event});
@@ -1711,6 +1721,8 @@
     response.snapshot=tree;
     if(media.length)response.media=media;
     response.recapture_status="verified";
+    const nextContext=nativeControlCaptureContexts.get(requestId);
+    if(nextContext?.canvasTargets?.length)startNativeFrameStream(context.active,nextContext,tree.revision);
     trimInteractionMediaCache(String(message.action_id));
   }
 
@@ -1784,6 +1796,8 @@
       response={ok:true,revision,recapture_status:"unchanged"};
     }else response={ok:true,revision:revision+1,recapture_status:"verified",snapshot:tree,
       ...(media.length?{media}:{})};
+    const nextContext=nativeControlCaptureContexts.get(requestId);
+    if(nextContext?.canvasTargets?.length)startNativeFrameStream(context.active,nextContext,response.revision);
     nativeControlAppliedActions.set(actionId,{requestId,revision,action:message.action,response});
     trimInteractionMediaCache(actionId);
     while(nativeControlAppliedActions.size>64)

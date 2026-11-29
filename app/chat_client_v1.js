@@ -5205,6 +5205,20 @@
         void streamNativeContent(message.requestId);
   }
 
+  async function hydrateNativeFrameStream(requestId){
+    if(!/^req_[A-Za-z0-9_-]{8,120}$/.test(String(requestId||"")))return;
+    try{
+      const response=await fetch("/api/user/chat/requests/"+encodeURIComponent(requestId)+"/native-frames",
+        {method:"GET",credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"}});
+      if(!response.ok)return;
+      const frames=await response.json().catch(()=>[]);
+      if(Array.isArray(frames) && frames.length){
+        rememberNativeFrameRequest(requestId);
+        void streamNativeContent(requestId);
+      }
+    }catch(_){}
+  }
+
   function consumeNativeSseFrame(frame,requestId) {
     const lines = frame.split(/\r?\n/);
     let eventName = "message";
@@ -5380,6 +5394,7 @@
       await Promise.all(ordered.slice(index,index+6).map(async item=>{
         if(item.pending) void streamNativeContent(item.requestId);
         await refreshNativeSnapshot(item.requestId);
+        if(!item.pending && index<24) await hydrateNativeFrameStream(item.requestId);
       }));
     }
   }
@@ -6530,7 +6545,6 @@
     if (document.visibilityState === "visible") {
       startConversationChangeStream();
       void pullConversationDelta();
-      resumeNativeFrameStreams();
       void reconcileInterruptedPluginTasks();
     }
   }, 5000);
