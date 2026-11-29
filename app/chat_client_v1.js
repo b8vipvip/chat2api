@@ -5150,7 +5150,8 @@
     return true;
   }
   async function requestNativeVideoKeyframe(session,index){
-    if(!nativeVideoKeyframeRequestAllowed(session,index,Date.now()))return;
+    if(!session || session.stopped || nativeVideoSessions.get(session.requestId)!==session ||
+        !nativeVideoKeyframeRequestAllowed(session,index,Date.now()))return;
     try{
       await fetch("/api/user/chat/requests/"+encodeURIComponent(session.requestId)+"/native-content/video/keyframe",{
         method:"POST",credentials:"same-origin",cache:"no-store",
@@ -5311,8 +5312,10 @@
           },
           error(){if(!session.stopped)void requestNativeVideoKeyframe(session,index);},
         });
-        channel.decoder.configure(supported.config||config);
+        // Register the decoder before configure(): a synchronous configure
+        // failure must still be visible to stopNativeVideoPreview cleanup.
         session.channels.set(index,channel);
+        channel.decoder.configure(supported.config||config);
       }
     }catch(_){
       await stopNativeVideoPreview(requestId);
