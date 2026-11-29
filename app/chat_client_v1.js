@@ -5359,8 +5359,9 @@
     const requestId=session.requestId;
     const task=(async()=>{
       await stopNativeVideoPreview(requestId,false);
-      const delays=[250,500,1000,2000,4000,8000,15000,30000,30000];
-      for(const delay of delays){
+      let attempt=0;
+      while(nativeVideoRecoveryScopeActive(session)){
+        const delay=Math.min(30000,250*Math.pow(2,attempt++));
         await new Promise(resolve=>window.setTimeout(resolve,delay));
         if(!nativeVideoRecoveryScopeActive(session))return;
         const snapshot=state.nativeSnapshots.get(requestId);
@@ -5397,6 +5398,8 @@
     window.addEventListener("pagehide",()=>{
       for(const [requestId] of nativeVideoSessions)void stopNativeVideoPreview(requestId);
     });
+    window.addEventListener("pageshow",()=>resumeVisibleNativeVideo());
+    window.addEventListener("focus",()=>resumeVisibleNativeVideo());
     window.addEventListener("scroll",()=>resumeVisibleNativeVideo(),true);
   }
 
