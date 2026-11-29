@@ -496,7 +496,8 @@ def test_native_canvas_refresh_allows_bounded_live_frame_cadence(tmp_path: Path)
                 "client_id": "worker-native-canvas",
                 "status": "completed",
                 "diagnostics": {"native_snapshot_terminal_complete": True,
-                                "native_capture_revision": 1, "native_snapshot_received_revision": 1},
+                                "native_capture_revision": 1, "native_snapshot_received_revision": 1,
+                                "native_layout_summary": {"revision": 1, "images": 0, "archived_assets": 0}},
                 "response_media": [],
                 "response_generated_files": [],
             })
