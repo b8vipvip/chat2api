@@ -1494,16 +1494,10 @@
         if (!["checkbox","switch"].includes(role) || !["true","false"].includes(current)) {
           return {ok:false,error:"native-aria-toggle-no-longer-valid"};
         }
-        if ((current==="true") !== value) {
-          element.click();
-          // Custom ARIA controls may subscribe to input/change in addition to
-          // click. Never forge aria-checked: the subsequent DOM recapture must
-          // reflect the component's actual state, not a local presentation hack.
-          if (element.getAttribute?.("aria-checked") !== String(value)) {
-            element.dispatchEvent(new Event("input",{bubbles:true,composed:true}));
-            element.dispatchEvent(new Event("change",{bubbles:true,composed:true}));
-          }
-        }
+        // A semantic ARIA checkbox/switch is activated by its click handler.
+        // Never forge aria-checked or synthesize extra events: the subsequent
+        // DOM recapture must reflect the component's actual state.
+        if ((current==="true") !== value) element.click();
       } else if (target.kind === "action" && action === "activate" && value === null) {
         if (!(tag==="button" || (["div","span"].includes(tag) && element.getAttribute?.("role")==="button"))) {
           return {ok:false,error:"native-action-button-no-longer-valid"};
