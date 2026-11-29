@@ -1,34 +1,36 @@
-"""Persistent offline Chromium session inside mandatory outer runsc isolation."""
+"""Chromium in a networkless gVisor container; all HTTPS GET/HEAD is brokered."""
 import base64
 import json
 import sys
+import time
+from email.utils import parsedate_to_datetime
+from http.cookies import SimpleCookie
+from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 
-MAX_LINE = 400000
+MAX_LINE = 2 * 1024 * 1024 + 128 * 1024
+REQUEST_HEADERS = {"accept","accept-language","cookie","authorization","referer","origin","user-agent","range","x-requested-with"}
 
 
 def command(page, request):
     action = request["action"]
     if action == "navigate":
-        raw = base64.b64decode(request["html"], validate=True)
-        if len(raw) > 256*1024:
-            raise ValueError("HTML too large")
-        # Inline JS can run, but the browser has no network and all HTTP
-        # requests are aborted. Block nested frames, objects, and form submissions.
-        page.goto("about:blank",wait_until="commit")
-        csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; form-action \'none\'; frame-src \'none\'; object-src \'none\'">'
-        page.set_content(csp + raw.decode("utf-8","replace"),wait_until="domcontentloaded",timeout=8000)
+        page.goto(request["url"],wait_until="domcontentloaded",timeout=18000)
     elif action == "click":
         page.mouse.click(request["x"],request["y"])
     elif action == "type_text":
         page.keyboard.insert_text(request["text"])
+    elif action == "press_key":
+        page.keyboard.press(request["key"])
     elif action == "scroll":
         page.mouse.wheel(0,request["dy"])
     elif action != "observe":
         raise ValueError("Unknown action")
-    page.wait_for_timeout(150)
-    text = page.locator("body").inner_text(timeout=3000)[:8000] if page.locator("body").count() else ""
-    # Use real viewport coordinates, not guesses from a text-only model.
+    page.wait_for_timeout(350)
+    try:
+        text = page.locator("body").inner_text(timeout=3000)[:8000] if page.locator("body").count() else ""
+    except Exception:
+        text = ""
     elements = page.locator("a,button,input,textarea,select,[role=button],[contenteditable=true]").evaluate_all("""nodes => nodes.slice(0,100).map(node => {
         const r = node.getBoundingClientRect();
         const x = Math.round(r.left + r.width/2), y = Math.round(r.top + r.height/2);
@@ -38,7 +40,7 @@ def command(page, request):
     }).filter(row => row.visible).slice(0,16)""")
     shot = page.screenshot(type="jpeg",quality=35,timeout=4000)
     return {"text":text[:2400],"elements":elements,"width":800,"height":450,
-            "frame":base64.b64encode(shot).decode() if len(shot)<=24000 else ""}
+            "url":page.url,"frame":base64.b64encode(shot).decode() if len(shot)<=24000 else ""}
 
 
 def main():
@@ -48,7 +50,65 @@ def main():
                   "--disable-extensions","--disable-gpu"])
         context = browser.new_context(viewport={"width":800,"height":450},
                                       accept_downloads=False,service_workers="block")
-        context.route("**/*",lambda route: route.abort())
+        sequence = {"value":0}
+
+        def bridge(route):
+            request = route.request
+            if request.method not in {"GET","HEAD"} or not request.url.startswith("https://"):
+                route.abort()
+                return
+            sequence["value"] += 1
+            headers = {}
+            for key,value in request.headers.items():
+                if key.lower() in REQUEST_HEADERS and len(value)<=4096:
+                    headers[key.lower()] = value
+            event = {"event":"network_request","id":sequence["value"],"url":request.url,
+                     "method":request.method,"headers":headers}
+            sys.stdout.write(json.dumps(event,separators=(",",":"))+"\n")
+            sys.stdout.flush()
+            line = sys.stdin.buffer.readline(MAX_LINE+1)
+            if not line or len(line)>MAX_LINE or not line.endswith(b"\n"):
+                route.abort()
+                return
+            try:
+                response = json.loads(line)
+                if response.get("response_to") != sequence["value"]:
+                    route.abort()
+                    return
+                for raw_cookie in response.get("cookies",[])[:20]:
+                    cookie = SimpleCookie()
+                    cookie.load(raw_cookie)
+                    for morsel in cookie.values():
+                        host = (urlsplit(request.url).hostname or "").lower()
+                        domain = morsel["domain"].lstrip(".").lower()
+                        if domain and domain != host and not host.endswith("."+domain):
+                            continue
+                        item = {"name":morsel.key,"value":morsel.value,
+                                "path":morsel["path"] or "/",
+                                "secure":bool(morsel["secure"]),
+                                "httpOnly":bool(morsel["httponly"])}
+                        if domain:
+                            item["domain"] = domain
+                        else:
+                            item["url"] = "https://"+host+"/"
+                        same = morsel["samesite"].capitalize()
+                        if same in {"Strict","Lax","None"}:
+                            item["sameSite"] = same
+                        if morsel["max-age"].isdigit():
+                            item["expires"] = time.time()+int(morsel["max-age"])
+                        elif morsel["expires"]:
+                            try:
+                                item["expires"] = parsedate_to_datetime(morsel["expires"]).timestamp()
+                            except Exception:
+                                pass
+                        context.add_cookies([item])
+                body = base64.b64decode(response.get("body",""),validate=True)
+                route.fulfill(status=int(response["status"]),headers=response.get("headers",{}),body=body)
+            except Exception:
+                route.abort()
+
+        # Container has --network=none; this route is the only network path.
+        context.route("**/*",bridge)
         page = context.new_page()
         page.on("popup",lambda popup:popup.close())
         page.on("dialog",lambda dialog:dialog.dismiss())
@@ -60,7 +120,7 @@ def main():
                 result = command(page,json.loads(line))
                 response = {"ok":True,"data":[{"text":result["text"],
                     "width":result["width"],"height":result["height"],"elements":result["elements"],
-                    "mode":"offline_interactive"}],"frame":result["frame"]}
+                    "url":result["url"],"mode":"online_allowlisted"}],"frame":result["frame"]}
             except Exception:
                 response = {"ok":False,"status":502}
             print(json.dumps(response,ensure_ascii=False),flush=True)

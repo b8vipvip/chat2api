@@ -124,3 +124,45 @@ def test_interactive_capacity_fails_before_fetch(monkeypatch):
     monkeypatch.setattr(runner,"bounded_fetch",lambda *args:pytest.fail("fetch before admission"))
     with pytest.raises(runner.Rejected,match="capacity"):
         runner.session_command("a"*64,"d"*36,"navigate",{"url":"https://example.com"})
+
+
+def test_resource_proxy_allowlist_and_dns_pinning(monkeypatch):
+    monkeypatch.setenv("DOT_BROWSER_ALLOWED_HOSTS","example.com")
+    monkeypatch.setattr(runner,"public_addresses",lambda host:["93.184.216.34"])
+    captured={}
+    class Response:
+        status=200
+        def __init__(self): self.sent=False
+        def getheader(self,name,default=None):
+            return {"Content-Encoding":"identity","Content-Length":"4","Content-Type":"text/html"}.get(name,default)
+        def getheaders(self):
+            return [("Content-Type","text/html"),("Set-Cookie","sid=abc; Path=/; Secure")]
+        def read1(self,size):
+            if self.sent: return b""
+            self.sent=True
+            return b"data"
+    class Connection:
+        def __init__(self,*a,**kw): pass
+        def request(self,method,path,headers): captured.update({"method":method,"path":path,"headers":headers})
+        def getresponse(self): return Response()
+        def close(self): pass
+    monkeypatch.setattr(runner,"PinnedHTTPS",Connection)
+    budget={"count":0,"bytes":0}
+    result=runner.fetch_resource("https://example.com/app.js","GET",
+        {"accept":"text/javascript","cookie":"sid=abc","host":"evil.test"},budget)
+    assert result["status"]==200 and result["cookies"]==["sid=abc; Path=/; Secure"]
+    assert captured["path"]=="/app.js" and captured["headers"]["cookie"]=="sid=abc"
+    assert "host" not in captured["headers"] and budget=={"count":1,"bytes":4}
+    with pytest.raises(runner.Rejected):
+        runner.fetch_resource("https://127.0.0.1/admin","GET",{},budget)
+    with pytest.raises(runner.Rejected):
+        runner.fetch_resource("https://example.com/login","POST",{},budget)
+
+
+def test_resource_proxy_limits(monkeypatch):
+    monkeypatch.setenv("DOT_BROWSER_ALLOWED_HOSTS","example.com")
+    monkeypatch.setattr(runner,"public_addresses",lambda host:["93.184.216.34"])
+    with pytest.raises(runner.Rejected):
+        runner.fetch_resource("https://example.com/a","GET",{},{"count":48,"bytes":0})
+    with pytest.raises(runner.Rejected):
+        runner.fetch_resource("https://example.com/a","GET",{},{"count":0,"bytes":8*1024*1024})
