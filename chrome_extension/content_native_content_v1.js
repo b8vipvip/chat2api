@@ -1841,7 +1841,7 @@
     if(message.action==="start")return startNativeVideoStream(message,workerReceivedAtMs);
     return {ok:false,error:"unknown-native-video-action"};
   }
-  window.addEventListener("pagehide",()=>{
+  globalThis.addEventListener?.("pagehide",()=>{
     for(const streamId of [...nativeVideoStreams.keys()])void stopNativeVideoStream(streamId);
   });
 

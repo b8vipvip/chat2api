@@ -95,8 +95,16 @@ def install_web_chat_features_v1(app: Any) -> Any:
                 pass
             app.state.native_video_cleanup_task = None
 
-    app.add_event_handler("startup", start_native_video_cleanup)
-    app.add_event_handler("shutdown", stop_native_video_cleanup)
+    # FastAPI's app-level event-handler method is not present in all
+    # supported versions. Use the underlying router hooks when available.
+    # The stream store is bounded and also cleans lazily on create/poll.
+    router = getattr(app, "router", None)
+    startup_handlers = getattr(router, "on_startup", None)
+    shutdown_handlers = getattr(router, "on_shutdown", None)
+    if isinstance(startup_handlers, list):
+        startup_handlers.append(start_native_video_cleanup)
+    if isinstance(shutdown_handlers, list):
+        shutdown_handlers.append(stop_native_video_cleanup)
     pending_native_video_controls: dict[tuple[str, str, str, str], dict[str, Any]] = {}
 
     def current_user(request: Request):
