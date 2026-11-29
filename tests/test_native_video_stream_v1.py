@@ -1,7 +1,7 @@
 import base64
 import pytest
 
-from app.native_video_stream_v1 import NativeVideoStreamStore
+from app.native_video_stream_v1 import NativeVideoStreamStore, scale_native_video_channels
 
 
 def frame(sequence, timestamp, keyframe=True, payload=b"encoded-vp8"):
@@ -269,6 +269,21 @@ def test_single_canvas_4k_stream_dimensions_are_supported():
             client_id="worker",websocket=object(),revision=1,
             canvases=[{"index":0,"width":3840,"height":2160},
                       {"index":1,"width":3840,"height":2160}])
+
+
+def test_native_video_channel_scaler_preserves_4k_and_bounds_multi_canvas_pixels():
+    single=scale_native_video_channels([(0,3840,2160)])
+    assert single==[{"index":0,"width":3840,"height":2160}]
+
+    multi=scale_native_video_channels([(0,3840,2160),(1,3840,2160)])
+    assert len(multi)==2
+    assert sum(item["width"]*item["height"] for item in multi)<=12*1024*1024
+    assert all(item["width"]<=4096 and item["height"]<=2160 and
+               item["width"]%2==0 and item["height"]%2==0 for item in multi)
+
+    oversized=scale_native_video_channels([(0,5000,3000)])
+    assert oversized[0]["width"]<=4096 and oversized[0]["height"]<=2160
+    assert oversized[0]["width"]%2==0 and oversized[0]["height"]%2==0
 
 
 def test_idle_expiry_and_replaced_streams_notify_original_worker_for_cleanup():
