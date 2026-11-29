@@ -17,10 +17,14 @@ _MAX_BYTES = 4 * 1024 * 1024
 _MAX_TOTAL = 6 * 1024 * 1024
 MAX_INTERACTION_MEDIA_JSON = 8 * 1024 * 1024 + 8192
 INTERACTION_MEDIA_CHUNK = 128 * 1024
+MAX_INTERACTION_SNAPSHOT_JSON = 8 * 1024 * 1024
 
 
 class InteractionMediaChunks:
     """Bounded, idempotent reassembly for a single pending action/socket."""
+    max_json = MAX_INTERACTION_MEDIA_JSON
+    result_type = list
+
     def __init__(self):
         self.count = None
         self.parts = {}
@@ -30,7 +34,7 @@ class InteractionMediaChunks:
         if not isinstance(chunk,dict) or set(chunk)!={"index","count","data"}:
             raise ValueError("invalid media chunk")
         index,count,data=chunk["index"],chunk["count"],chunk["data"]
-        limit=(MAX_INTERACTION_MEDIA_JSON+INTERACTION_MEDIA_CHUNK-1)//INTERACTION_MEDIA_CHUNK
+        limit=(self.max_json+INTERACTION_MEDIA_CHUNK-1)//INTERACTION_MEDIA_CHUNK
         if (type(index) is not int or type(count) is not int or not 1<=count<=limit
                 or not 0<=index<count or not isinstance(data,str) or not data.isascii()
                 or not 1<=len(data)<=INTERACTION_MEDIA_CHUNK
@@ -43,7 +47,7 @@ class InteractionMediaChunks:
             if prior!=data:
                 raise ValueError("conflicting duplicate media chunk")
             return
-        if self.size+len(data)>MAX_INTERACTION_MEDIA_JSON or len(data)>available:
+        if self.size+len(data)>self.max_json or len(data)>available:
             raise ValueError("interaction media transfer capacity reached")
         self.count=count
         self.parts[index]=data
@@ -54,9 +58,15 @@ class InteractionMediaChunks:
         if type(count) is not int or count!=self.count or len(self.parts)!=count:
             raise ValueError("incomplete media transfer")
         result=json.loads("".join(self.parts[i] for i in range(count)))
-        if not isinstance(result,list):
+        if not isinstance(result,self.result_type):
             raise ValueError("invalid media transfer")
         return result
+
+
+class InteractionSnapshotChunks(InteractionMediaChunks):
+    """Separate, action-bound reassembly of a complete native DOM revision."""
+    max_json = MAX_INTERACTION_SNAPSHOT_JSON
+    result_type = dict
 
 
 def image_hashes(snapshot):

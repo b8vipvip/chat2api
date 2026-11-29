@@ -288,10 +288,26 @@
     }
     const ackScope={type:"chat.native.interaction.ack",request_id:requestId,
       action_id:actionId,revision,interaction_id:interactionId};
-    let mediaChunkCount=0;
+    let mediaChunkCount=0,snapshotChunkCount=0;
+    // Snapshot JSON is encoded as ASCII before splitting so surrogate pairs
+    // and non-ASCII text cannot be corrupted at chunk boundaries.
+    if(result?.ok===true && result.snapshot){
+      const serialized=JSON.stringify(result.snapshot).replace(/[^\x00-\x7f]/g,c=>"\\u"+c.charCodeAt(0).toString(16).padStart(4,"0"));
+      const chunkSize=128*1024;
+      if(serialized.length>8*1024*1024){
+        result={ok:false,error:"interaction-snapshot-size-limit"};
+      }else if(serialized.length>chunkSize){
+        snapshotChunkCount=Math.ceil(serialized.length/chunkSize);
+        for(let index=0;index<snapshotChunkCount;index++){
+          const sent=await trySendSocket({...ackScope,snapshot_chunk:{
+            index,count:snapshotChunkCount,data:serialized.slice(index*chunkSize,(index+1)*chunkSize)}});
+          if(!sent)return result;
+        }
+      }
+    }
     if(result?.ok===true && Array.isArray(result.media) && result.media.length){
       const serialized=JSON.stringify(result.media),chunkSize=128*1024;
-      if(serialized.length>768*1024){
+      if(serialized.length>128*1024){
         if(serialized.length>8*1024*1024+8192) {
           result={ok:false,error:"interaction-media-size-limit"};
         }else{
@@ -311,7 +327,8 @@
       error:String(result?.error || "").slice(0,120),
       ...(result?.ok===true && result?.recapture_status ? {
         recapture_status:result.recapture_status,
-        ...(result.snapshot ? {snapshot:result.snapshot} : {}),
+        ...(snapshotChunkCount ? {snapshot_chunk_count:snapshotChunkCount} :
+          result.snapshot ? {snapshot:result.snapshot} : {}),
         ...(mediaChunkCount ? {media_chunk_count:mediaChunkCount} :
           Array.isArray(result.media) && result.media.length ? {media:result.media} : {}),
       } : {}),
