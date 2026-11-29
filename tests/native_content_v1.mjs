@@ -1432,3 +1432,19 @@ assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
   canvasApi.snapshot(activeCanvas);
   assert.equal(activeCanvas.nativeCanvasOmitted,1);
 }
+
+// Duplicate ACK cache includes canvas snapshot bytes, not only image originals.
+{
+  const from=code.indexOf("  function trimInteractionMediaCache(");
+  const to=code.indexOf("  const nativeControlCaptureContexts",from);
+  const cache=new Map();
+  const trim=runInNewContext(code.slice(from,to)+"\ntrimInteractionMediaCache",{nativeControlAppliedActions:cache,TextEncoder});
+  for(let i=0;i<40;i++){
+    const id=String(i);
+    cache.set(id,{response:{snapshot:{root:{tag:"canvas_raster",png:"a".repeat(600000)}}}});
+    trim(id);
+  }
+  assert.ok(cache.size<40,"canvas-only cache must evict old payloads");
+  assert.ok(cache.has("39"));
+  assert.ok([...cache.values()].reduce((n,x)=>n+new TextEncoder().encode(JSON.stringify(x.response.snapshot)).length,0)<=16*1024*1024);
+}
