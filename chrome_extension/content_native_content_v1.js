@@ -556,6 +556,17 @@
         // is not a recognized graphical button (hidden/tiny/unsafe).
         const canvases=composedFind(element,node=>
           node.tagName?.toLowerCase()==="canvas",41);
+        // querySelectorAll is a cheap light-DOM fallback for browser/test DOM
+        // implementations where composedChildren does not expose descendants.
+        // Keep composed traversal first so open shadow roots are still covered.
+        if(canvases.length<41 && typeof element.querySelectorAll==="function"){
+          try{
+            for(const canvas of element.querySelectorAll("canvas")){
+              if(canvas instanceof Element && !canvases.includes(canvas))canvases.push(canvas);
+              if(canvases.length>=41)break;
+            }
+          }catch(_){}
+        }
         if (canvases.length>40) {
           active.nativeStructuralFailure="button-canvas-cap";
           truncated=true;
