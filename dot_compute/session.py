@@ -14,6 +14,12 @@ REQUEST_HEADERS = {"accept","accept-language","cookie","authorization","referer"
 
 def command(page, request):
     action = request["action"]
+    if action == "frame":
+        shot = page.screenshot(type="jpeg",quality=45,timeout=4000)
+        current = urlsplit(page.url)
+        safe_url = current.scheme + "://" + current.netloc + current.path if current.scheme and current.netloc else "about:blank"
+        return {"text":"","elements":[],"width":800,"height":450,"url":safe_url,
+                "frame":base64.b64encode(shot).decode() if len(shot)<=24000 else ""}
     if action == "navigate":
         page.goto(request["url"],wait_until="domcontentloaded",timeout=18000)
     elif action == "click":
@@ -135,17 +141,22 @@ def main():
         def respond(request):
             try:
                 result = command(page,request)
-                try:
-                    state = context.storage_state(indexed_db=True)
-                except TypeError:
-                    state = context.storage_state()
-                raw_state = json.dumps(state,ensure_ascii=False,separators=(",",":")).encode()
-                if len(raw_state)>512*1024:
-                    raise ValueError("Browser profile state too large")
-                response = {"ok":True,"data":[{"text":result["text"],
-                    "width":result["width"],"height":result["height"],"elements":result["elements"],
-                    "url":result["url"],"mode":"online_allowlisted"}],"frame":result["frame"],
-                    "profile_state":base64.b64encode(raw_state).decode("ascii")}
+                if request.get("action") == "frame":
+                    response = {"ok":True,"data":[{"text":"","width":result["width"],
+                        "height":result["height"],"elements":[],"url":result["url"],
+                        "mode":"online_allowlisted"}],"frame":result["frame"]}
+                else:
+                    try:
+                        state = context.storage_state(indexed_db=True)
+                    except TypeError:
+                        state = context.storage_state()
+                    raw_state = json.dumps(state,ensure_ascii=False,separators=(",",":")).encode()
+                    if len(raw_state)>512*1024:
+                        raise ValueError("Browser profile state too large")
+                    response = {"ok":True,"data":[{"text":result["text"],
+                        "width":result["width"],"height":result["height"],"elements":result["elements"],
+                        "url":result["url"],"mode":"online_allowlisted"}],"frame":result["frame"],
+                        "profile_state":base64.b64encode(raw_state).decode("ascii")}
             except Exception:
                 response = {"ok":False,"status":502}
             print(json.dumps(response,ensure_ascii=True),flush=True)

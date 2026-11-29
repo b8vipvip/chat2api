@@ -69,11 +69,24 @@
       if (task.stop_requested && task.status === "running") card.append(node("p", "已请求停止，等待 Worker 终态"));
       if (task.status === "scheduled" || task.status === "paused") card.append(node("p", "计划执行：" + new Date(task.run_at * 1000).toLocaleString()));
       if (task.request_id) card.append(node("p", "请求：" + task.request_id));
-      const manual = task.provider === "browser_session" && task.status === "paused";
+      const manual = task.provider === "browser_session" &&
+        (task.status === "paused" || (task.status === "manual" && liveTaskId === task.id));
       const preview = manual && liveTaskId === task.id;
       const action = (name, args) => api(base + "/tasks/" + task.id + "/browser/control","POST",{action:name,arguments:args,expected_updated:task.updated});
       if (task.has_frame) {
-        const frame = document.createElement("img"); frame.src = base + "/tasks/" + task.id + "/frame?v=" + encodeURIComponent(task.updated); frame.alt = "浏览器实时预览"; frame.width = 400; frame.loading = "lazy"; frame.dataset.dotFrame = task.id; card.append(frame);
+        const frame = document.createElement("img");
+        frame.src = preview
+          ? base + "/tasks/" + task.id + "/browser/stream?v=" + encodeURIComponent(task.updated) + "&r=" + Date.now()
+          : base + "/tasks/" + task.id + "/frame?v=" + encodeURIComponent(task.updated);
+        frame.alt = "浏览器实时预览"; frame.width = 400; frame.loading = "lazy"; frame.dataset.dotFrame = task.id;
+        if (preview) frame.onerror = () => {
+          if (liveTaskId === task.id) {
+            liveTaskId = "";
+            status("连续预览已停止，请重新获取任务状态");
+            refresh().catch(() => {});
+          }
+        };
+        card.append(frame);
         if (manual && !preview) frame.addEventListener("click", e => {
           if (!frame.complete || !frame.naturalWidth) return;
           const rect = frame.getBoundingClientRect();
@@ -84,6 +97,7 @@
       }
       if (manual && task.has_frame) card.append(button(preview ? "停止连续预览" : "开启连续预览（只读）", async () => {
         liveTaskId = preview ? "" : task.id;
+        await refresh();
       }));
       if (preview) card.append(node("p","连续预览不授予网站写权限；请先停止预览再操作或授权登录。"));
       if (manual && !preview) {
@@ -131,25 +145,6 @@
     }
     const liveFrames = data.tasks.filter(task => task.id === liveTaskId && task.provider === "browser_session" && task.status === "paused" && task.has_frame);
     if (!liveFrames.length) liveTaskId = "";
-    if (liveFrames.length) frameTimer = setInterval(async () => {
-      if (document.hidden || busy) return;
-      busy = true;
-      try {
-        for (const task of liveFrames) {
-          try {
-            const refreshed = await api(base + "/tasks/" + task.id + "/browser/refresh-frame","POST",{expected_updated:task.updated});
-            task.updated = refreshed.updated;
-            const frame = Array.from(document.querySelectorAll("img[data-dot-frame]")).find(img => img.dataset.dotFrame === task.id);
-            if (frame && refreshed.has_frame) frame.src = base + "/tasks/" + task.id + "/frame?v=" + encodeURIComponent(task.updated) + "&r=" + Date.now();
-            else { liveTaskId = ""; await refresh(); break; }
-          } catch (_) {
-            liveTaskId = "";
-            status("连续预览已停止，请重新获取任务状态");
-            break;
-          }
-        }
-      } finally { busy = false; }
-    },1800);
     if (!data.tasks.length) list.append(node("p", "暂无任务"));
   }
   async function execute(action, loadProfile = false) {
@@ -180,5 +175,11 @@
   });
   byId("dotRefresh").addEventListener("click", () => execute(async () => {}));
   execute(async () => {}, true);
-  setInterval(() => { if (!document.hidden && owner && !busy) execute(async () => {}); }, 4000);
+  setInterval(() => { if (!document.hidden && owner && !busy && !liveTaskId) execute(async () => {}); }, 4000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden && liveTaskId) {
+      liveTaskId = "";
+      refresh().catch(() => {});
+    }
+  });
 })();
