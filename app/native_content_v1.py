@@ -503,6 +503,7 @@ def validate_native_snapshot(payload: object) -> dict:
     tablist_groups: set[str] = set()
     tab_control_groups: set[str] = set()
     selected_tabs: dict[str, int] = {}
+    canvas_surface_ids: set[int] = {}
 
     def node(value: object, depth: int, parent_tag: str | None = None,
              parent_tab_group: str | None = None) -> dict:
@@ -518,8 +519,10 @@ def validate_native_snapshot(payload: object) -> dict:
                     or type(width) is not int or type(height) is not int
                     or not 2 <= width <= 4096 or not 2 <= height <= 4096
                     or type(surface_id) is not int or not 0 <= surface_id < 4
+                    or surface_id in canvas_surface_ids
                     or set(value) != {"tag", "width", "height", "surface_id"}):
                 raise ValueError("Invalid live canvas surface")
+            canvas_surface_ids.add(surface_id)
             raster_pixels += width * height
             if raster_pixels > 12 * 1024 * 1024:
                 raise ValueError("Canvas decoded pixel budget exceeded")
@@ -535,7 +538,12 @@ def validate_native_snapshot(payload: object) -> dict:
             raster_pixels+=width*height
             if raster_pixels>12*1024*1024:
                 raise ValueError("Canvas decoded pixel budget exceeded")
-            return _validate_canvas_raster(value)
+            raster = _validate_canvas_raster(value)
+            if "surface_id" in raster:
+                if raster["surface_id"] in canvas_surface_ids:
+                    raise ValueError("Duplicate canvas surface identity")
+                canvas_surface_ids.add(raster["surface_id"])
+            return raster
         if not isinstance(tag, str) or tag not in SAFE_TAGS:
             raise ValueError("Unsupported native element")
         # Rolling-upgrade compatibility: older Worker builds and durable
