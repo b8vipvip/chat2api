@@ -5177,7 +5177,10 @@
           "/native-content/video/next?stream_id="+encodeURIComponent(session.streamId)+
           "&canvas_index="+index+"&after="+channel.cursor+"&limit=8";
         const response=await fetch(url,{credentials:"same-origin",cache:"no-store",signal:session.controller.signal});
-        if(response.status===404 || response.status===401 || response.status===403){
+        if(response.status===404 || response.status===410){
+          void recoverNativeVideoPreview(session);return;
+        }
+        if(response.status===401 || response.status===403){
           void stopNativeVideoPreview(requestId,false);return;
         }
         if(!response.ok)throw new Error("native video poll unavailable");
@@ -5340,6 +5343,34 @@
       if(nativeVideoStartTasks.get(requestId)?.promise===task)nativeVideoStartTasks.delete(requestId);
     });
     nativeVideoStartTasks.set(requestId,{revision:snapshot.revision,promise:task});
+    return task;
+  }
+  const nativeVideoRecoveryTasks=new Map();
+  function nativeVideoRecoveryScopeActive(session) {
+    const host=nativeVideoHost(session.requestId);
+    return Boolean(state.user && String(state.user.user_id||"")===session.owner &&
+      String(state.storageKey||"")===session.scope &&
+      currentConversation()?.id===session.conversationId && !document.hidden &&
+      !state.streaming && !state.voiceActive && nativeVideoHostVisible(host) &&
+      Number(host?.getAttribute("data-chat2api-native-render-revision"))===session.revision);
+  }
+  function recoverNativeVideoPreview(session) {
+    if(!session || nativeVideoRecoveryTasks.has(session.requestId))return;
+    const requestId=session.requestId;
+    const task=(async()=>{
+      await stopNativeVideoPreview(requestId,false);
+      const delays=[250,500,1000,2000,4000,8000,15000,30000,30000];
+      for(const delay of delays){
+        await new Promise(resolve=>window.setTimeout(resolve,delay));
+        if(!nativeVideoRecoveryScopeActive(session))return;
+        const snapshot=state.nativeSnapshots.get(requestId);
+        if(!snapshot || snapshot.finality!=="verified-final" || snapshot.revision!==session.revision)return;
+        await startNativeVideoPreview(requestId,snapshot);
+        const current=nativeVideoSessions.get(requestId);
+        if(current && current.revision===session.revision && !current.stopped)return;
+      }
+    })().finally(()=>nativeVideoRecoveryTasks.delete(requestId));
+    nativeVideoRecoveryTasks.set(requestId,task);
     return task;
   }
   function resumeVisibleNativeVideo(){
