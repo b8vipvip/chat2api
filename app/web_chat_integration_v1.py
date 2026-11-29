@@ -325,17 +325,26 @@ def install_web_chat_features_v1(app: Any) -> Any:
     def native_video_channels(snapshot: dict[str, Any]) -> list[dict[str, int]]:
         stack = [snapshot.get("root")]
         sources: list[tuple[int, int, int]] = []
-        canvas_index = 0
+        used_indices: set[int] = set()
+        next_index = 0
         while stack and len(sources) < 4:
             node = stack.pop()
             if not isinstance(node, dict):
                 continue
-            if node.get("tag") == "canvas_raster":
-                index = canvas_index
-                canvas_index += 1
-                width, height = node.get("width"), node.get("height")
-                if type(width) is int and type(height) is int and width > 1 and height > 1:
-                    sources.append((index, width, height))
+            if node.get("tag") in {"canvas_raster", "canvas_surface"}:
+                explicit_index = node.get("surface_id")
+                if type(explicit_index) is int:
+                    index = explicit_index
+                else:
+                    while next_index in used_indices:
+                        next_index += 1
+                    index = next_index
+                if index not in used_indices:
+                    used_indices.add(index)
+                    next_index = max(next_index, index + 1)
+                    width, height = node.get("width"), node.get("height")
+                    if type(width) is int and type(height) is int and width > 1 and height > 1:
+                        sources.append((index, width, height))
             children = node.get("children")
             if isinstance(children, list):
                 stack.extend(reversed(children))
