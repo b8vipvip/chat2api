@@ -446,6 +446,8 @@ def session_command(owner, task, tool, args, client=None):
         return {"ok":True,"data":[{"text":"Browser profile cleared"}]}
     session = SESSIONS.get(owner)
     if session and session["task"] != task:
+        if tool != "navigate":
+            raise Rejected("Owner already has another browser task")
         close_session(owner)
         session = None
     if tool == "navigate" and set(args)=={"url"}:
