@@ -41,7 +41,10 @@
     nativeFrameUrls: new Map(),
     nativeFrameSequences: new Map(),
     nativeFramePendingSequences: new Map(),
+    nativeFrameHydrationAt: new Map(),
     nativeFrameRequests: new Set(),
+    visibleNativeRequestIds: new Set(),
+    virtualizedConversationId: "",
     pendingImages: [],
     pendingImagesConversationId: "",
     pendingFiles: [],
@@ -2209,6 +2212,18 @@
   // Keep media and interactive replies fully laid out. Static final
   // articles may use browser-managed offscreen layout deferral, without
   // removing content or its request-bound native DOM from the conversation.
+  function nativeSnapshotHasCanvas(snapshot){
+    const stack=[snapshot?.root];
+    let visited=0;
+    while(stack.length && visited++<2000){
+      const node=stack.pop();
+      if(!node || typeof node!=="object")continue;
+      if(node.tag==="canvas_raster" || node.tag==="canvas")return true;
+      if(Array.isArray(node.children))for(const child of node.children)stack.push(child);
+    }
+    return false;
+  }
+
   function nativeSnapshotCanDeferLayout(snapshot) {
     if(!snapshot || snapshot.finality!=="verified-final" || snapshot.files?.length) return false;
     const stack=[snapshot.root];
@@ -2230,6 +2245,8 @@
     const root = $("messages");
     const conversation = currentConversation();
     if (!conversation || !conversation.messages.length) {
+      state.virtualizedConversationId="";
+      state.visibleNativeRequestIds.clear();
       reconcileMessageArticles(root,[]);
       screen.classList.remove("virtualized-messages");
       showOnly("welcomeScreen");
@@ -2262,6 +2279,9 @@
          prefix:[0,...heights.reduce((sum,height)=>{sum.push(sum[sum.length-1]+height);return sum;},[0]).slice(1)],
          virtualized:false};
     screen.classList.toggle("virtualized-messages",plan.virtualized);
+    state.virtualizedConversationId=String(conversation.id||"");
+    state.visibleNativeRequestIds=new Set(plan.indices
+      .map(index=>String(messages[index]?.requestId||"")).filter(Boolean));
     const reusable=new Map();
     for(const child of root.children){
       const identity=child.chat2apiMessageIdentity || child.chat2apiNativeIdentity;
@@ -2517,7 +2537,8 @@
       if(message.role==="assistant" && message.requestId){
         if(!snapshots[index] && !message.pending && message.recoveryStatus==="completed")
           ensureNativeSnapshotForMessage(message);
-        if(state.nativeFrameRequests.has(message.requestId))void streamNativeContent(message.requestId);
+        if(nativeSnapshotHasCanvas(snapshots[index]))void hydrateNativeFrameStream(message.requestId);
+        else if(state.nativeFrameRequests.has(message.requestId))void streamNativeContent(message.requestId);
       }
     }
     if (stickToBottom) screen.scrollTop = screen.scrollHeight;
@@ -5415,6 +5436,7 @@
     if(!/^req_[A-Za-z0-9_-]{8,120}$/.test(String(requestId||"")) ||
         !Number.isInteger(surface) || surface<0 || surface>3 ||
         !Number.isInteger(sequence) || sequence<1)return;
+    if(state.virtualizedConversationId && !state.visibleNativeRequestIds.has(requestId))return;
     const key=requestId+":"+surface;
     const accepted=state.nativeFrameSequences.get(key)||0;
     const pending=state.nativeFramePendingSequences.get(key)||0;
@@ -5481,6 +5503,7 @@
       for(const map of [state.nativeFrameSequences,state.nativeFramePendingSequences]){
         for(const key of [...map.keys()])if(key.startsWith(oldest+":"))map.delete(key);
       }
+      state.nativeFrameHydrationAt.delete(oldest);
     }
     state.nativeFrameRequests.add(requestId);
   }
@@ -5491,6 +5514,12 @@
   }
   async function hydrateNativeFrameStream(requestId){
     if(!/^req_[A-Za-z0-9_-]{8,120}$/.test(String(requestId||"")))return;
+    if(state.virtualizedConversationId && !state.visibleNativeRequestIds.has(requestId))return;
+    const now=Date.now(),next=state.nativeFrameHydrationAt.get(requestId)||0;
+    if(next>now)return;
+    state.nativeFrameHydrationAt.set(requestId,now+3000);
+    while(state.nativeFrameHydrationAt.size>128)
+      state.nativeFrameHydrationAt.delete(state.nativeFrameHydrationAt.keys().next().value);
     try{
       const response=await fetch("/api/user/chat/requests/"+encodeURIComponent(requestId)+"/native-frames",
         {method:"GET",credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"}});
@@ -5498,6 +5527,7 @@
       const frames=await response.json().catch(()=>[]);
       if(Array.isArray(frames) && frames.length){
         rememberNativeFrameRequest(requestId);
+        for(const frame of frames)void updateNativeFrame(requestId,frame);
         void streamNativeContent(requestId);
       }
     }catch(_){}
@@ -6605,7 +6635,10 @@
       state.nativeFrameUrls.clear();
       state.nativeFrameSequences.clear();
       state.nativeFramePendingSequences.clear();
+      state.nativeFrameHydrationAt.clear();
       state.nativeFrameRequests.clear();
+      state.visibleNativeRequestIds.clear();
+      state.virtualizedConversationId="";
     }
     state.storageKey = nextStorageKey;
     state.conversations = loadHistory();
@@ -6933,7 +6966,10 @@
     state.nativeFrameUrls.clear();
     state.nativeFrameSequences.clear();
     state.nativeFramePendingSequences.clear();
+    state.nativeFrameHydrationAt.clear();
     state.nativeFrameRequests.clear();
+    state.visibleNativeRequestIds.clear();
+    state.virtualizedConversationId="";
     void flushClientDiagnostics(true);
     if (state.voiceAuthTimer !== null) window.clearInterval(state.voiceAuthTimer);
     if (state.voiceClient) void state.voiceClient.stop();
