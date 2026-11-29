@@ -5271,15 +5271,19 @@
       }
     }
   }
-  document.addEventListener("visibilitychange",()=>{
-    if(document.hidden){
+  if(typeof document!=="undefined" && typeof document.addEventListener==="function"){
+    document.addEventListener("visibilitychange",()=>{
+      if(document.hidden){
+        for(const [requestId] of nativeVideoSessions)void stopNativeVideoPreview(requestId);
+      }else resumeVisibleNativeVideo();
+    });
+  }
+  if(typeof window!=="undefined" && typeof window.addEventListener==="function"){
+    window.addEventListener("pagehide",()=>{
       for(const [requestId] of nativeVideoSessions)void stopNativeVideoPreview(requestId);
-    }else resumeVisibleNativeVideo();
-  });
-  window.addEventListener("pagehide",()=>{
-    for(const [requestId] of nativeVideoSessions)void stopNativeVideoPreview(requestId);
-  });
-  window.addEventListener("scroll",()=>resumeVisibleNativeVideo(),true);
+    });
+    window.addEventListener("scroll",()=>resumeVisibleNativeVideo(),true);
+  }
 
   function applyNativeSnapshot(requestId,snapshot) {
     const renderer = window.Chat2APINativeRendererV1;
