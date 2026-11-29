@@ -1659,19 +1659,24 @@
       }});
       if(result?.ok===true){
         state.lastAckSequence=Number.isInteger(result.last_sequence)?result.last_sequence:frames[frames.length-1].sequence;
+        state.successBatches++;
+        const now=performance.now();
+        if(now-state.lastAdaptAt>=5000 && state.currentFps<state.fps){state.currentFps=Math.min(state.fps,state.currentFps+2);state.lastAdaptAt=now;}
       }else{
+        state.currentFps=Math.max(10,state.currentFps-5);state.lastAdaptAt=performance.now();
         state.waitingKeyframe=true;state.forceKeyframe=true;state.pending.length=0;
       }
     }catch(_){
+      state.currentFps=Math.max(10,state.currentFps-5);state.lastAdaptAt=performance.now();
       state.waitingKeyframe=true;state.forceKeyframe=true;state.pending.length=0;
     }finally{state.flushInFlight=false;}
   }
   function scheduleNativeVideoFlush(state){
-    if(state.flushTimer!==null || state.stopped)return;
+    if(state.flushTimer!==null || state.stopped || state.stopping)return;
     state.flushTimer=setTimeout(async()=>{
       state.flushTimer=null;
       await flushNativeVideoBatch(state);
-      if(!state.stopped)scheduleNativeVideoFlush(state);
+      if(!state.stopped && !state.stopping)scheduleNativeVideoFlush(state);
     },100);
   }
   async function startNativeVideoStream(message){
@@ -1705,7 +1710,8 @@
         const support=await VideoEncoder.isConfigSupported(config);
         if(!support?.supported)throw new Error("vp8-encoder-config-unsupported");
         const state={streamId,requestId,revision,context,index,width,height,source,output,outputContext,
-          fps,encoder:null,pending:[],sequence:0,lastAckSequence:-1,lastTimestamp:-1,
+          fps,currentFps:fps,successBatches:0,lastAdaptAt:performance.now(),
+          encoder:null,pending:[],sequence:0,lastAckSequence:-1,lastTimestamp:-1,
           lastCapture:0,lastKeyframeAt:-Infinity,startedAt:performance.now(),
           forceKeyframe:true,waitingKeyframe:true,flushInFlight:false,flushTimer:null,
           raf:0,stopping:false,stopped:false};
@@ -1742,21 +1748,21 @@
         if(!nativeVideoRootsValid(context,requestId,revision,state.source) || document.visibilityState==="hidden"){
           void stopNativeVideoStream(streamId);return;
         }
-        const interval=1000/fps;
+        const interval=1000/state.currentFps;
         if(now-state.lastCapture>=interval){
           state.lastCapture=now;
           if(state.encoder.encodeQueueSize<3){
             try{
               state.outputContext.drawImage(state.source,0,0,state.width,state.height);
               const timestamp=Math.max(state.lastTimestamp+1,Math.round((now-state.startedAt)*1000));
-              const frame=new VideoFrame(state.output,{timestamp,duration:Math.round(1000000/fps)});
+              const frame=new VideoFrame(state.output,{timestamp,duration:Math.round(1000000/state.currentFps)});
               const keyFrame=state.forceKeyframe || state.sequence===0 || now-state.lastKeyframeAt>=1000;
               state.encoder.encode(frame,{keyFrame});
               frame.close();
               state.lastTimestamp=timestamp;
               if(keyFrame){state.lastKeyframeAt=now;state.forceKeyframe=false;}
             }catch(_){state.forceKeyframe=true;state.waitingKeyframe=true;}
-          }else state.forceKeyframe=true;
+          }else{state.currentFps=Math.max(10,state.currentFps-5);state.lastAdaptAt=now;state.forceKeyframe=true;}
         }
         state.raf=requestAnimationFrame(tick);
       };

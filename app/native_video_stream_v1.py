@@ -94,6 +94,9 @@ class NativeVideoStreamStore:
         websocket: Any, revision: int, canvases: list[dict[str, int]],
     ) -> dict[str, Any]:
         self.cleanup()
+        for old in list(self.sessions.values()):
+            if old.request_id == request_id and old.owner_key_id == owner_key_id:
+                self._release(old)
         if len(self.sessions) >= _MAX_SESSIONS:
             raise ValueError("video stream capacity reached")
         if (not request_id or not owner_key_id or not client_id or websocket is None
@@ -162,6 +165,7 @@ class NativeVideoStreamStore:
         if not session or session.client_id != client_id or session.websocket is not websocket:
             return {"accepted": False, "reason": "stream-owner-or-socket-mismatch"}
         if (message.get("type") != "chat.native.video.chunk"
+                or type(message.get("revision")) is not int
                 or message.get("revision") != session.revision
                 or message.get("codec") != "vp8"
                 or type(message.get("canvas_index")) is not int
@@ -178,9 +182,10 @@ class NativeVideoStreamStore:
             return {"accepted": True, "duplicate": True,
                     "last_sequence": channel.last_sequence}
         frames = message.get("frames")
-        if not isinstance(frames, list) or not 1 <= len(frames) <= _MAX_BATCH_FRAMES:
+        if (not isinstance(frames, list) or not 1 <= len(frames) <= _MAX_BATCH_FRAMES
+                or any(not isinstance(item, dict) or not isinstance(item.get("data"), str) for item in frames)):
             return {"accepted": False, "reason": "invalid-video-batch"}
-        encoded_total = sum(len(item.get("data", "")) for item in frames if isinstance(item, dict))
+        encoded_total = sum(len(item["data"]) for item in frames)
         if encoded_total > _MAX_BATCH_BYTES:
             return {"accepted": False, "reason": "video-batch-too-large"}
         now = self._clock()

@@ -5124,7 +5124,7 @@
       }
     }
   }
-  async function startNativeVideoPreview(requestId,snapshot){
+  async function startNativeVideoPreviewInner(requestId,snapshot){
     if(!requestId || !snapshot || snapshot.finality!=="verified-final" ||
         typeof VideoDecoder!=="function" || typeof EncodedVideoChunk!=="function" ||
         !state.user || state.streaming || state.voiceActive || document.hidden)return;
@@ -5150,7 +5150,10 @@
     let opened;
     try{opened=await response.json();}catch(_){return;}
     if(!/^[a-f0-9]{32}$/.test(opened.stream_id||"") || opened.codec!=="vp8" ||
-        opened.revision!==snapshot.revision || !Array.isArray(opened.canvases) || opened.canvases.length>4)return;
+        opened.revision!==snapshot.revision || !Array.isArray(opened.canvases) || !opened.canvases.length || opened.canvases.length>4){
+      if(/^[a-f0-9]{32}$/.test(opened.stream_id||""))try{await fetch("/api/user/chat/requests/"+encodeURIComponent(requestId)+"/native-content/video/stop",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({stream_id:opened.stream_id})});}catch(_){}
+      return;
+    }
     const session={requestId,streamId:opened.stream_id,revision:snapshot.revision,owner,scope,
       conversationId,controller,channels:new Map(),stopped:false,lastKeyframeRequestAt:0};
     nativeVideoSessions.set(requestId,session);
@@ -5191,6 +5194,15 @@
     }
     if(nativeVideoSessions.get(requestId)!==session || session.stopped)return;
     for(const channel of session.channels.values())void pollNativeVideoChannel(session,channel);
+  }
+  const nativeVideoStartTasks=new Map();
+  function startNativeVideoPreview(requestId,snapshot){
+    if(nativeVideoStartTasks.has(requestId))return nativeVideoStartTasks.get(requestId);
+    const task=startNativeVideoPreviewInner(requestId,snapshot).finally(()=>{
+      if(nativeVideoStartTasks.get(requestId)===task)nativeVideoStartTasks.delete(requestId);
+    });
+    nativeVideoStartTasks.set(requestId,task);
+    return task;
   }
   function resumeVisibleNativeVideo(){
     if(document.hidden || !state.user || state.streaming || state.voiceActive)return;

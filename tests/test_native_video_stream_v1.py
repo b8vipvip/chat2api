@@ -69,6 +69,29 @@ def test_video_stream_rejects_invalid_base64_and_bounded_payloads():
     assert store.total_bytes==0
 
 
+def test_video_stream_channel_memory_cap_applies_backpressure():
+    store=NativeVideoStreamStore()
+    socket=object()
+    opened=store.create(request_id="req_native_video123",owner_key_id="owner",
+        client_id="worker",websocket=socket,revision=1,
+        canvases=[{"index":0,"width":320,"height":240}])
+    payload=base64.b64encode(b"x"*128*1024).decode()
+    sequence=0
+    for batch in range(8):
+        frames=[]
+        for offset in range(4):
+            frames.append(frame(sequence,sequence+1,keyframe=(sequence==0),payload=payload.encode("ascii")))
+            sequence+=1
+        result=store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",
+            message=event(opened,batch=f"{batch+1:032x}",frames=frames))
+        assert result["accepted"],result
+    assert store.total_bytes==4*1024*1024
+    overflow=event(opened,batch="f"*32,frames=[frame(sequence,sequence+1,False,payload.encode("ascii"))])
+    result=store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",message=overflow)
+    assert result["accepted"] is False and result["reason"]=="video-backpressure"
+    assert store.total_bytes<=4*1024*1024
+
+
 def test_video_stream_close_and_idle_expiry():
     now=[0.0]
     store=NativeVideoStreamStore(clock=lambda:now[0])
