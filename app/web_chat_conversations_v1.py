@@ -339,6 +339,25 @@ def normalize_conversation(
             "recoveryStatus": recovery_status,
             "lastEventId": last_event_id,
         }
+        # Playback is small owner-scoped metadata, not an archive URL or
+        # authorization token. It never grants access to a generated file.
+        if role == "assistant" and request_id and telemetry_row:
+            playback = {}
+            rows = message.get("mediaPlayback")
+            for item in rows[:20] if isinstance(rows, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                file_id, position, updated = item.get("fileId"), item.get("positionMs"), item.get("updatedAt")
+                if (not isinstance(file_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{6,100}", file_id)
+                        or type(position) is not int or not 0 <= position <= 604800000
+                        or type(updated) is not int or not 1 <= updated <= int(time.time()*1000)+300000):
+                    continue
+                old = playback.get(file_id)
+                if old is None or (updated, position) > (old["updatedAt"], old["positionMs"]):
+                    playback[file_id] = {"fileId": file_id, "positionMs": position, "updatedAt": updated}
+            if playback:
+                normalized_message["mediaPlayback"] = sorted(
+                    playback.values(), key=lambda item: (-item["updatedAt"], item["fileId"]))[:10]
         if tool_events:
             normalized_message["toolEvents"] = tool_events
         if message_references:

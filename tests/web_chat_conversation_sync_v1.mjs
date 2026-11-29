@@ -772,7 +772,7 @@ test("normalization retains request-bound native-only completed replies on reloa
   const normalize=vm.runInNewContext(source.slice(start,end)+"\nnormalizeConversationRow",{
     MAX_MESSAGES:100,state:{selectedModel:"default"},id:()=>"generated",
     normalizeMessageContent:value=>value,normalizeToolEvents:()=>[],
-    normalizeToolReferences:()=>[],messageAttachmentIds:()=>[],
+    normalizeToolReferences:()=>[],messageAttachmentIds:()=>[],normalizeMediaPlayback:()=>[],
   });
   const row=normalize({id:"native-conversation",messages:[
     {id:"native",role:"assistant",content:"",requestId:"req_native_only_123456",recoveryStatus:"completed"},
@@ -782,4 +782,15 @@ test("normalization retains request-bound native-only completed replies on reloa
   assert.deepEqual(Array.from(row.messages,message=>message.id),["native","user"]);
   assert.equal(row.messages[0].content,"");
   assert.equal(row.messages[0].requestId,"req_native_only_123456");
+});
+
+
+test("native media resume merges per file without losing a newer seek on another device",()=>{
+  const row=(positionMs,updatedAt)=>({id:"conversation",messages:[
+    {id:"message",role:"assistant",requestId:"req_native_playback_1234",content:"video",recoveryStatus:"completed",
+      mediaPlayback:[{fileId:"file_1234",positionMs,updatedAt}]}
+  ]});
+  const merged=mergeConversation(row(42000,200),row(1000,300));
+  assert.deepEqual(JSON.parse(JSON.stringify(merged.messages[0].mediaPlayback)),
+    [{fileId:"file_1234",positionMs:1000,updatedAt:300}]);
 });

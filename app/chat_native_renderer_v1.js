@@ -893,7 +893,40 @@
     }
     return false;
   }
-  function renderNativeSnapshot(host,snapshot,sourceReferences=[],onInteraction=null) {
+  function bindPlayback(player,url,options) {
+    if(typeof options?.onPlayback!=="function") return;
+    const match=new URL(url).pathname.match(/^\/api\/generated-files\/(?:pending\/)?([A-Za-z0-9_-]{6,100})\/[A-Za-z0-9_-]+$/);
+    if(!match) return;
+    const fileId=match[1];
+    const saved=Array.isArray(options.playback)?options.playback.find(row=>row.fileId===fileId):null;
+    let lastPosition=-1,lastWrite=0,restoring=false;
+    player.addEventListener("loadedmetadata",()=>{
+      const duration=Number(player.duration);
+      if(!saved || !Number.isFinite(duration) || duration<=0 || !Number.isSafeInteger(saved.positionMs)) return;
+      const position=Math.max(0,Math.min(saved.positionMs/1000,duration));
+      if(position>0 && Math.abs(player.currentTime-position)>0.1){
+        restoring=true;
+        try {player.currentTime=position;} catch (_) {restoring=false;}
+      }
+      lastPosition=Math.round(position*1000);
+    });
+    const write=force=>{
+      if(restoring || !player.isConnected) return;
+      const seconds=Number(player.currentTime),duration=Number(player.duration);
+      if(!Number.isFinite(seconds) || !Number.isFinite(duration) || seconds<0 || seconds>duration+1) return;
+      const positionMs=Math.min(604800000,Math.round(seconds*1000));
+      if(positionMs===lastPosition || (!force && Date.now()-lastWrite<15000)) return;
+      lastPosition=positionMs;
+      lastWrite=Date.now();
+      options.onPlayback(fileId,positionMs);
+    };
+    player.addEventListener("timeupdate",()=>write(false));
+    player.addEventListener("seeked",()=>{if(restoring){restoring=false;return;}write(true);});
+    player.addEventListener("pause",()=>write(true));
+    player.addEventListener("ended",()=>write(true));
+    player.addEventListener("play",()=>{restoring=false;});
+  }
+  function renderNativeSnapshot(host,snapshot,sourceReferences=[],onInteraction=null,options=null) {
     if (!host || !validateSnapshot(snapshot)) return false;
     try {
       const state = document.createElement("div");
@@ -915,6 +948,7 @@
           const player = document.createElement("audio");
           player.controls = true; player.preload = "metadata";
           player.src = url; player.referrerPolicy = "no-referrer";
+          bindPlayback(player,url,options);
           card.appendChild(label); card.appendChild(player);
         } else if (url && VIDEO_MIMES.has(mime)) {
           const label = document.createElement("span");
@@ -922,6 +956,7 @@
           const player = document.createElement("video");
           player.controls = true; player.preload = "metadata"; player.playsInline = true;
           player.src = url; player.referrerPolicy = "no-referrer";
+          bindPlayback(player,url,options);
           card.appendChild(label); card.appendChild(player);
         } else if (url) {
           const link = document.createElement("a"); link.href = url; link.rel = "noopener noreferrer";

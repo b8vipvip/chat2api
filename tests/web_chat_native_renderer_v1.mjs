@@ -565,3 +565,25 @@ window.katex={render(){throw Error("invalid TeX");}};
 assert(renderer.renderNativeSnapshot(mathHost,annotated));
 assert.equal(findTag(mathHost,"math").attributes.display,"block");
 delete window.katex;
+
+
+const playbackHost=new FakeElement("div");
+const playbackSnapshot={version:1,revision:15,finality:"verified-final",assets:[],root:{tag:"p",text:"video"},
+  files:[{status:"ready",filename:"sample.mp4",mime_type:"video/mp4",url:"https://chat.example/api/generated-files/abcdef/token_12345678"}]};
+const savedProgress=[];
+assert(renderer.renderNativeSnapshot(playbackHost,playbackSnapshot,[],null,{
+  playback:[{fileId:"abcdef",positionMs:42000,updatedAt:1}],
+  onPlayback:(id,position)=>savedProgress.push([id,position]),
+}));
+const player=findTag(playbackHost,"video");
+player.isConnected=true;
+player.currentTime=0;
+player.duration=120;
+player.events.loadedmetadata();
+assert.equal(player.currentTime,42);
+assert.equal(player.autoplay,undefined);
+player.events.seeked();
+assert.equal(savedProgress.length,0);
+player.currentTime=15;
+player.events.seeked();
+assert.deepEqual(savedProgress,[["abcdef",15000]]);

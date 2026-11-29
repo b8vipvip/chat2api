@@ -1073,3 +1073,21 @@ def test_completed_native_only_turn_is_preserved_and_owner_checked(tmp_path: Pat
     with pytest.raises(ValueError,match="content is empty"):
         normalize_conversation(conversation["id"],conversation,accounts=accounts,
                                telemetry={},user_id="owner")
+
+
+def test_native_media_playback_is_owner_scoped_and_normalized():
+    from types import SimpleNamespace
+    from app.web_chat_conversations_v1 import normalize_conversation
+    conversation=_conversation("c2a_native_playback_001")
+    rid="req_native_playback_1234"
+    conversation["messages"][1].update(requestId=rid,mediaPlayback=[
+        {"fileId":"file_1234","positionMs":42000,"updatedAt":200,"url":"https://unsafe.example/token"},
+        {"fileId":"file_1234","positionMs":1000,"updatedAt":300},
+        {"fileId":"../unsafe","positionMs":5,"updatedAt":300},
+    ])
+    accounts=SimpleNamespace(owns_key=lambda user,key: user=="owner" and key=="native-key")
+    row=normalize_conversation(conversation["id"],conversation,accounts=accounts,
+                               telemetry={rid:{"api_key_id":"native-key"}},user_id="owner")
+    assert row["messages"][1]["mediaPlayback"]==[{"fileId":"file_1234","positionMs":1000,"updatedAt":300}]
+    row=normalize_conversation(conversation["id"],conversation,accounts=accounts,telemetry={},user_id="owner")
+    assert "mediaPlayback" not in row["messages"][1]
