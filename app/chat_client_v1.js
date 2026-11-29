@@ -5224,6 +5224,15 @@
       if(/^[a-f0-9]{32}$/.test(opened.stream_id||""))try{await fetch("/api/user/chat/requests/"+encodeURIComponent(requestId)+"/native-content/video/stop",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({stream_id:opened.stream_id})});}catch(_){}
       return;
     }
+    if(String(state.user?.user_id||"")!==owner || String(state.storageKey||"")!==scope ||
+        currentConversation()?.id!==conversationId || state.streaming || state.voiceActive ||
+        document.hidden || !nativeVideoHostVisible(nativeVideoHost(requestId))){
+      try{await fetch("/api/user/chat/requests/"+encodeURIComponent(requestId)+"/native-content/video/stop",{
+        method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({stream_id:opened.stream_id}),
+      });}catch(_){}
+      return;
+    }
     const presentationOriginSeed=nativeVideoPresentationOrigin(
       opened,clientSentAtMs,clientReceivedAtMs,clientSentPerfAtMs,clientReceivedPerfAtMs);
     const session={requestId,streamId:opened.stream_id,revision:snapshot.revision,owner,scope,
@@ -5286,7 +5295,13 @@
       await stopNativeVideoPreview(requestId);
       return;
     }
-    if(nativeVideoSessions.get(requestId)!==session || session.stopped)return;
+    if(nativeVideoSessions.get(requestId)!==session || session.stopped ||
+        String(state.user?.user_id||"")!==owner || String(state.storageKey||"")!==scope ||
+        currentConversation()?.id!==conversationId || state.streaming || state.voiceActive ||
+        document.hidden || !nativeVideoHostVisible(nativeVideoHost(requestId))){
+      await stopNativeVideoPreview(requestId);
+      return;
+    }
     for(const channel of session.channels.values())void pollNativeVideoChannel(session,channel);
   }
   const nativeVideoStartTasks=new Map();
