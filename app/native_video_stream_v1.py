@@ -109,7 +109,8 @@ class NativeVideoStreamStore:
     def cleanup(self) -> None:
         now = self._clock()
         for session in list(self.sessions.values()):
-            if session.closed or now - session.last_poll_mono > _SESSION_IDLE_SECONDS:
+            if (session.closed or now - session.last_poll_mono > _SESSION_IDLE_SECONDS
+                    or now - session.last_ingest_mono > _SESSION_IDLE_SECONDS):
                 self._release(session, notify_worker=True)
 
     def take_retired_streams(self) -> list[tuple[str, str, str]]:
@@ -201,6 +202,19 @@ class NativeVideoStreamStore:
                 or session.request_id != request_id):
             return None
         return session
+
+    def touch(
+        self, *, client_id: str, websocket: Any, owner_key_id: str,
+        request_id: str, stream_id: str, revision: int,
+    ) -> bool:
+        session = self._owned(
+            stream_id=stream_id, owner_key_id=owner_key_id, request_id=request_id,
+        )
+        if (not session or session.client_id != client_id or session.websocket is not websocket
+                or type(revision) is not int or session.revision != revision):
+            return False
+        session.last_ingest_mono = self._clock()
+        return True
 
     def ingest(
         self, *, client_id: str, websocket: Any, owner_key_id: str,

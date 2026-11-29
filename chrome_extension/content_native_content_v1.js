@@ -1932,7 +1932,7 @@
     const startedAt=performance.now();
     const startedWallAt=Number.isFinite(performance.timeOrigin)?performance.timeOrigin+startedAt:Date.now();
     const stream={streamId,requestId,revision,context,channels:[],stopped:false,
-      startedAt,startedWallAt,workerReceivedAtMs};
+      startedAt,startedWallAt,workerReceivedAtMs,heartbeatTimer:null};
     try{
       for(const target of message.canvases){
         const index=target?.index,width=target?.width,height=target?.height;
@@ -2048,6 +2048,15 @@
     }
     nativeVideoStartingStreams.delete(streamId);
     nativeVideoStreams.set(streamId,stream);
+    stream.heartbeatTimer=setInterval(()=>{
+      if(stream.stopped)return;
+      try{
+        const pending=chrome.runtime.sendMessage({type:"chat2api.native.video.heartbeat",event:{
+          type:"chat.native.video.heartbeat",request_id:requestId,stream_id:streamId,revision,
+        }});
+        pending?.catch?.(()=>{});
+      }catch(_){}
+    },5000);
     for(const state of stream.channels){
       const tick=now=>{
         if(state.stopped || stream.stopped)return;
@@ -2073,6 +2082,7 @@
       return {ok:true};
     }
     nativeVideoStreams.delete(streamId);stream.stopped=true;
+    if(stream.heartbeatTimer!==null){clearInterval(stream.heartbeatTimer);stream.heartbeatTimer=null;}
     for(const state of stream.channels){
       state.stopping=true;
       if(state.raf)cancelAnimationFrame(state.raf);

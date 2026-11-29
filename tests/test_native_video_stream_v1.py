@@ -112,6 +112,45 @@ def test_video_stream_close_and_idle_expiry():
     assert again["stream_id"] not in store.sessions
 
 
+def test_worker_heartbeat_keeps_static_stream_alive_and_expires_dead_worker():
+    now=[0.0]
+    store=NativeVideoStreamStore(clock=lambda:now[0])
+    socket=object()
+    opened=store.create(request_id="req_native_video123",owner_key_id="owner",
+        client_id="worker",websocket=socket,revision=1,
+        canvases=[{"index":0,"width":320,"height":240}])
+
+    now[0]=5.0
+    assert store.touch(client_id="worker",websocket=socket,owner_key_id="owner",
+        request_id=opened["request_id"],stream_id=opened["stream_id"],revision=1)
+    now[0]=10.0
+    assert store.poll(stream_id=opened["stream_id"],owner_key_id="owner",
+        request_id=opened["request_id"],canvas_index=0,after=-1) is not None
+
+    now[0]=15.0
+    assert store.touch(client_id="worker",websocket=socket,owner_key_id="owner",
+        request_id=opened["request_id"],stream_id=opened["stream_id"],revision=1)
+    now[0]=20.0
+    assert store.poll(stream_id=opened["stream_id"],owner_key_id="owner",
+        request_id=opened["request_id"],canvas_index=0,after=-1) is not None
+
+    now[0]=25.0
+    assert store.touch(client_id="worker",websocket=socket,owner_key_id="owner",
+        request_id=opened["request_id"],stream_id=opened["stream_id"],revision=1)
+    now[0]=30.0
+    assert store.poll(stream_id=opened["stream_id"],owner_key_id="owner",
+        request_id=opened["request_id"],canvas_index=0,after=-1) is not None
+
+    now[0]=36.0
+    assert store.poll(stream_id=opened["stream_id"],owner_key_id="owner",
+        request_id=opened["request_id"],canvas_index=0,after=-1) is not None
+    now[0]=46.0
+    assert store.poll(stream_id=opened["stream_id"],owner_key_id="owner",
+        request_id=opened["request_id"],canvas_index=0,after=-1) is None
+    assert opened["stream_id"] not in store.sessions
+    assert store.take_retired_streams()==[("worker","req_native_video123",opened["stream_id"])]
+
+
 def test_video_stream_keyframe_request_discards_stale_deltas_until_keyframe():
     store=NativeVideoStreamStore()
     socket=object()

@@ -644,6 +644,13 @@ def test_native_video_api_is_owner_bound_and_relays_verified_worker_frames(tmp_p
         assert socket.sent[-1]["type"]=="chat.native.video.control"
         assert socket.sent[-1]["action"]=="start"
 
+        heartbeat={"type":"chat.native.video.heartbeat","request_id":request_id,
+            "stream_id":opened["stream_id"],"revision":1}
+        assert asyncio.run(app.state.native_video_heartbeat_receiver(
+            "worker-native-video",socket,heartbeat)) is True
+        assert asyncio.run(app.state.native_video_heartbeat_receiver(
+            "worker-native-video",object(),heartbeat)) is False
+
         event={"type":"chat.native.video.chunk","request_id":request_id,
             "stream_id":opened["stream_id"],"revision":1,"codec":"vp8",
             "canvas_index":0,"width":2,"height":2,"batch_id":"a"*32,

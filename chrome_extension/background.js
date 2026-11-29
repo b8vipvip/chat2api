@@ -672,6 +672,19 @@ async function fetchAttachment(fileId, requestId) {
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message.type === "chat2api.native.video.heartbeat") {
+    const event=message.event;
+    if(event?.type!=="chat.native.video.heartbeat" ||
+        !/^[A-Za-z0-9_-]{6,120}$/.test(String(event.request_id||"")) ||
+        !/^[a-f0-9]{32}$/.test(String(event.stream_id||"")) ||
+        !Number.isInteger(event.revision) || event.revision<1){
+      sendResponse({ok:false,error:"invalid-video-heartbeat"});
+      return false;
+    }
+    trySendSocket(event).then(sent=>sendResponse({ok:sent}))
+      .catch(()=>sendResponse({ok:false}));
+    return true;
+  }
   if (message.type === "chat2api.native.video.batch") {
     awaitNativeVideoAck(message.event).then(sendResponse)
       .catch(error=>sendResponse({ok:false,error:String(error?.message || error)}));

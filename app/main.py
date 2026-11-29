@@ -4186,6 +4186,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         except Exception:
                             logger.exception("Native video control ACK failed client_id=%s", client_id)
                     continue
+                if message_type == "chat.native.video.heartbeat":
+                    receiver = getattr(app.state, "native_video_heartbeat_receiver", None)
+                    if callable(receiver) and registry.sockets.get(client_id) is websocket:
+                        try:
+                            await receiver(client_id, websocket, message)
+                        except Exception:
+                            logger.exception("Native video heartbeat failed client_id=%s", client_id)
+                    continue
                 if message_type == "chat.native.video.chunk":
                     receiver = getattr(app.state, "native_video_chunk_receiver", None)
                     if callable(receiver) and registry.sockets.get(client_id) is websocket:

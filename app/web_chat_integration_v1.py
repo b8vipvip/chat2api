@@ -567,6 +567,26 @@ def install_web_chat_features_v1(app: Any) -> Any:
 
     app.state.native_video_chunk_receiver = receive_native_video_chunk
 
+    async def receive_native_video_heartbeat(client_id: str, websocket: Any, message: dict[str, Any]) -> bool:
+        if not isinstance(message, dict) or message.get("type") != "chat.native.video.heartbeat":
+            return False
+        request_id = str(message.get("request_id") or "")
+        stream_id = str(message.get("stream_id") or "")
+        revision = message.get("revision")
+        row = app.state.telemetry.get(request_id) if request_id else None
+        if (not row or row.get("status") != "completed"
+                or str(row.get("client_id") or "") != client_id
+                or app.state.registry.sockets.get(client_id) is not websocket
+                or type(revision) is not int or not re.fullmatch(r"[a-f0-9]{32}", stream_id)):
+            return False
+        return video_streams.touch(
+            client_id=client_id, websocket=websocket,
+            owner_key_id=str(row.get("api_key_id") or ""),
+            request_id=request_id, stream_id=stream_id, revision=revision,
+        )
+
+    app.state.native_video_heartbeat_receiver = receive_native_video_heartbeat
+
     async def receive_native_video_control_ack(client_id: str, websocket: Any, message: dict[str, Any]) -> bool:
         action = str(message.get("action") or "") if isinstance(message, dict) else ""
         if (not isinstance(message, dict) or message.get("type") != "chat.native.video.control.ack"

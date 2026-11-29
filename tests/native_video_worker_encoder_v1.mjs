@@ -109,4 +109,6 @@ assert.equal(invalidState.forceKeyframe,true);
 assert.ok(source.includes("source.captureStream(fps)"));
 assert.ok(source.includes("new MediaStreamTrackProcessor({track})"));
 assert.ok(source.includes("else state.raf=requestAnimationFrame(tick)"));
+assert.ok(source.includes("type:\"chat.native.video.heartbeat\""));
+assert.ok(source.includes("clearInterval(stream.heartbeatTimer)"));
 console.log("Native WebCodecs encoder cadence, timestamp, deduplication and backpressure tests passed");
