@@ -587,7 +587,8 @@ def test_native_video_api_is_owner_bound_and_relays_verified_worker_frames(tmp_p
         }))
         png="iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAGElEQVR4nAXBAQEAAAjDIG7/zhMWKafAA0LzBf5cKv1OAAAAAElFTkSuQmCC"
         initial={"version":1,"revision":1,"root":{"tag":"div","children":[
-            {"tag":"canvas_raster","width":2,"height":2,"png":png}]}}
+            {"tag":"canvas_raster","width":2,"height":2,"png":png},
+            {"tag":"canvas_surface","width":640,"height":360,"surface_id":1}]}}
         assert app.state.native_content.publish(request_id,owner_key,initial)
         assert app.state.native_content.persist(request_id,owner_key)
         socket=VideoSocket()
@@ -609,7 +610,10 @@ def test_native_video_api_is_owner_bound_and_relays_verified_worker_frames(tmp_p
         assert opened["timebase"]=="worker-monotonic-us"
         assert opened["server_received_at_ms"]>0 and opened["server_sent_at_ms"]>=opened["server_received_at_ms"]
         assert "worker_clock" in opened
-        assert opened["canvases"]==[{"index":0,"width":2,"height":2}]
+        assert opened["canvases"]==[
+            {"index":0,"width":2,"height":2},
+            {"index":1,"width":640,"height":360},
+        ]
         assert socket.sent[-1]["type"]=="chat.native.video.control"
         assert socket.sent[-1]["action"]=="start"
 
