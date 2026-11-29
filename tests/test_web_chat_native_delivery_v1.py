@@ -440,3 +440,110 @@ def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists
         )
         assert cross_owner.status_code == 404
 
+
+
+def test_native_canvas_refresh_allows_bounded_live_frame_cadence(tmp_path: Path) -> None:
+    import base64
+    import io
+    import time
+    from types import SimpleNamespace
+    from PIL import Image
+
+    settings = Settings(
+        CHAT2API_API_KEY="web-chat-native-canvas-master-key",
+        CHAT2API_DATA_DIR=str(tmp_path),
+    )
+    app = create_app(settings)
+    shared_key = _install_shared_web_chat(app)
+
+    class CanvasAckSocket:
+        def __init__(self):
+            self.sent = []
+
+        async def send_json(self, payload):
+            self.sent.append(dict(payload))
+            if payload.get("type") == "chat.native.interaction":
+                await app.state.native_interaction_ack_receiver(
+                    "worker-native-canvas", self, {
+                        "type": "chat.native.interaction.ack",
+                        "request_id": payload["request_id"],
+                        "action_id": payload["action_id"],
+                        "revision": payload["revision"],
+                        "interaction_id": payload["interaction_id"],
+                        "ok": True,
+                        "recapture_status": "unchanged",
+                    },
+                )
+
+    with TestClient(app) as client:
+        registered = client.post(
+            "/api/user/register",
+            headers={"Origin": "http://testserver"},
+            json={"email": "native-canvas-owner@example.test", "password": "native-canvas-owner-password"},
+        )
+        assert registered.status_code == 200, registered.text
+        session = client.get("/api/user/chat/session")
+        assert session.status_code == 200, session.text
+        owner_key = session.json()["key_id"]
+        request_id = "req_canvas_rate_123456"
+
+        async def record():
+            await app.state.telemetry.upsert({
+                "request_id": request_id,
+                "api_key_id": owner_key,
+                "shared_api_key_id": shared_key["key_id"],
+                "web_chat_mode": True,
+                "client_id": "worker-native-canvas",
+                "status": "completed",
+                "diagnostics": {"native_snapshot_terminal_complete": True,
+                                "native_capture_revision": 1, "native_snapshot_received_revision": 1,
+                                "native_layout_summary": {"revision": 1, "images": 0, "archived_assets": 0}},
+                "response_media": [],
+                "response_generated_files": [],
+            })
+        asyncio.run(record())
+
+        image = Image.new("RGBA", (2, 2), "white")
+        image.putpixel((0, 0), (255, 0, 0, 255))
+        stream = io.BytesIO()
+        image.save(stream, "PNG")
+        raster = {"tag": "canvas_raster", "width": 2, "height": 2,
+                  "png": base64.b64encode(stream.getvalue()).decode("ascii")}
+        initial = {"version": 1, "revision": 1, "root": {"tag": "div", "children": [raster]}}
+        assert app.state.native_content.publish(request_id, owner_key, initial)
+        assert app.state.native_content.persist(request_id, owner_key)
+
+        socket = CanvasAckSocket()
+        registry = app.state.registry
+        registry.clients["worker-native-canvas"] = SimpleNamespace(connection_enabled=True)
+        registry.sockets["worker-native-canvas"] = socket
+        registry.native_interaction_routes[request_id] = {
+            "client_id": "worker-native-canvas", "websocket": socket,
+            "expires_mono": time.monotonic() + 300,
+        }
+        headers = {"Origin": "http://testserver"}
+        body = {"revision": 1, "interaction_id": "native_refresh",
+                "action": "refresh_canvas", "value": None}
+        first = client.post(
+            f"/api/user/chat/requests/{request_id}/native-content/interactions",
+            headers=headers, json=body,
+        )
+        assert first.status_code == 200, first.text
+        assert first.json()["unchanged"] is True
+
+        too_fast = client.post(
+            f"/api/user/chat/requests/{request_id}/native-content/interactions",
+            headers=headers, json=body,
+        )
+        assert too_fast.status_code == 429
+
+        # The same request can receive its next live frame after the bounded
+        # one-second interval used by the 1.5-second Web Chat refresh loop.
+        time.sleep(1.2)
+        next_frame = client.post(
+            f"/api/user/chat/requests/{request_id}/native-content/interactions",
+            headers=headers, json=body,
+        )
+        assert next_frame.status_code == 200, next_frame.text
+        assert next_frame.json()["unchanged"] is True
+        assert len(socket.sent) == 2
