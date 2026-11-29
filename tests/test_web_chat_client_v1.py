@@ -107,6 +107,9 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert "hydrateNativeSnapshotOnce" in script.text
         assert "selectNativeSnapshotEvictions" in script.text
         assert "flushPlaybackWithin" in script.text
+        assert "onPlayback(fileId,positionMs,force)" in script.text
+        assert "/media-playback" in script.text
+        assert "keepalive:true" in script.text
         assert 'selectedModel: "default"' in script.text
         assert "const preferred = conversation?.model || state.selectedModel;" in script.text
         assert 'state.selectedModel = preferredRow?.id || textRows[0]?.id || "";' in script.text
