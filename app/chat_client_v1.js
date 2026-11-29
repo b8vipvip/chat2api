@@ -5143,8 +5143,9 @@
   }
   async function requestNativeVideoKeyframe(session,index){
     const now=Date.now();
-    if(now-session.lastKeyframeRequestAt<500)return;
-    session.lastKeyframeRequestAt=now;
+    const lastRequested=session.lastKeyframeRequestAt.get(index)||0;
+    if(now-lastRequested<500)return;
+    session.lastKeyframeRequestAt.set(index,now);
     try{
       await fetch("/api/user/chat/requests/"+encodeURIComponent(session.requestId)+"/native-content/video/keyframe",{
         method:"POST",credentials:"same-origin",cache:"no-store",
@@ -5251,7 +5252,7 @@
     const presentationOriginSeed=nativeVideoPresentationOrigin(
       opened,clientSentAtMs,clientReceivedAtMs,clientSentPerfAtMs,clientReceivedPerfAtMs);
     const session={requestId,streamId:opened.stream_id,revision:snapshot.revision,owner,scope,
-      conversationId,controller,channels:new Map(),stopped:false,lastKeyframeRequestAt:0,
+      conversationId,controller,channels:new Map(),stopped:false,lastKeyframeRequestAt:new Map(),
       presentationOriginSeed,presentationOrigin:presentationOriginSeed?{...presentationOriginSeed}:null,
       presentationEpoch:0};
     nativeVideoSessions.set(requestId,session);

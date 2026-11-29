@@ -668,6 +668,10 @@ def test_native_video_api_is_owner_bound_and_relays_verified_worker_frames(tmp_p
         keyframe=client.post(f"/api/user/chat/requests/{request_id}/native-content/video/keyframe",
             headers=headers,json={"stream_id":opened["stream_id"],"canvas_index":0})
         assert keyframe.status_code==200,keyframe.text
+        after_keyframe=client.get(poll_url,params=query)
+        assert after_keyframe.status_code==200
+        assert after_keyframe.json()["frames"]==[]
+        assert after_keyframe.json()["need_keyframe"] is True
         stopped=client.post(f"/api/user/chat/requests/{request_id}/native-content/video/stop",
             headers=headers,json={"stream_id":opened["stream_id"]})
         assert stopped.status_code==200,stopped.text

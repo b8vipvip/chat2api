@@ -172,11 +172,26 @@ class NativeVideoStreamStore:
                 closed += 1
         return closed
 
-    def close(self, *, stream_id: str, owner_key_id: str, request_id: str) -> bool:
+    def close(self, *, stream_id: str, owner_key_id: str, request_id: str,
+              notify_worker: bool = False) -> bool:
         session = self.sessions.get(stream_id)
         if not session or session.owner_key_id != owner_key_id or session.request_id != request_id:
             return False
-        self._release(session)
+        self._release(session, notify_worker=notify_worker)
+        return True
+
+    def require_keyframe(self, *, stream_id: str, owner_key_id: str, request_id: str,
+                         canvas_index: int) -> bool:
+        session = self._owned(stream_id=stream_id, owner_key_id=owner_key_id, request_id=request_id)
+        if not session or type(canvas_index) is not int:
+            return False
+        channel = session.channels.get(canvas_index)
+        if channel is None:
+            return False
+        session.last_poll_mono = self._clock()
+        # Drop deltas already queued at the decoder. Until a fresh keyframe
+        # arrives, the relay refuses deltas from any in-flight Worker batch.
+        self._clear_channel(session, channel)
         return True
 
     def _owned(self, *, stream_id: str, owner_key_id: str, request_id: str) -> _Session | None:

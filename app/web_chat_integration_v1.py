@@ -415,8 +415,13 @@ def install_web_chat_features_v1(app: Any) -> Any:
             control_ack = await asyncio.wait_for(control_future, timeout=3.0)
             if control_ack.get("ok") is not True:
                 raise RuntimeError(str(control_ack.get("error") or "Worker rejected native video start"))
+        except asyncio.CancelledError:
+            video_streams.close(stream_id=opened["stream_id"], owner_key_id=owner,
+                                 request_id=request_id, notify_worker=True)
+            raise
         except Exception as error:
-            video_streams.close(stream_id=opened["stream_id"], owner_key_id=owner, request_id=request_id)
+            video_streams.close(stream_id=opened["stream_id"], owner_key_id=owner,
+                                 request_id=request_id, notify_worker=True)
             raise HTTPException(status_code=503, detail=str(error)[:120] or "Worker native video start timed out", headers=_PRIVATE_HEADERS) from None
         finally:
             pending_native_video_controls.pop(control_key, None)
@@ -455,18 +460,19 @@ def install_web_chat_features_v1(app: Any) -> Any:
                 or not isinstance(body["stream_id"], str) or not re.fullmatch(r"[a-f0-9]{32}", body["stream_id"])
                 or type(body["canvas_index"]) is not int or not 0 <= body["canvas_index"] < 4):
             raise HTTPException(status_code=422, detail="invalid keyframe envelope", headers=_PRIVATE_HEADERS)
-        probe = video_streams.poll(
+        if not video_streams.require_keyframe(
             stream_id=body["stream_id"], owner_key_id=owner, request_id=request_id,
-            canvas_index=body["canvas_index"], after=-1, limit=1,
-        )
-        if probe is None:
+            canvas_index=body["canvas_index"],
+        ):
             raise HTTPException(status_code=404, detail="native video stream unavailable", headers=_PRIVATE_HEADERS)
+        probe_revision = body["canvas_index"]
         row = app.state.telemetry.get(request_id) or {}
         try:
             await app.state.registry.send(str(row.get("client_id") or ""), {
                 "type": "chat.native.video.control", "action": "keyframe",
                 "request_id": request_id, "stream_id": body["stream_id"],
-                "revision": probe["revision"], "canvas_index": body["canvas_index"],
+                "revision": video_streams.sessions[body["stream_id"]].revision,
+                "canvas_index": body["canvas_index"],
             })
         except Exception:
             raise HTTPException(status_code=503, detail="Worker keyframe control unavailable", headers=_PRIVATE_HEADERS) from None

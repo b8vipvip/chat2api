@@ -112,6 +112,37 @@ def test_video_stream_close_and_idle_expiry():
     assert again["stream_id"] not in store.sessions
 
 
+def test_video_stream_keyframe_request_discards_stale_deltas_until_keyframe():
+    store=NativeVideoStreamStore()
+    socket=object()
+    opened=store.create(request_id="req_native_video123",owner_key_id="owner",
+        client_id="worker",websocket=socket,revision=1,
+        canvases=[{"index":0,"width":320,"height":240}])
+    initial=event(opened,frames=[frame(0,1000,True),frame(1,2000,False)])
+    assert store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",
+        message=initial)["accepted"]
+    assert len(store.poll(stream_id=opened["stream_id"],owner_key_id="owner",
+        request_id=opened["request_id"],canvas_index=0,after=-1)["frames"])==2
+
+    assert store.require_keyframe(stream_id=opened["stream_id"],owner_key_id="owner",
+        request_id=opened["request_id"],canvas_index=0)
+    waiting=store.poll(stream_id=opened["stream_id"],owner_key_id="owner",
+        request_id=opened["request_id"],canvas_index=0,after=1)
+    assert waiting["frames"]==[] and waiting["need_keyframe"] is True
+
+    stale_delta=event(opened,batch="b"*32,frames=[frame(2,3000,False)])
+    rejected=store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",
+        message=stale_delta)
+    assert rejected["accepted"] is False and rejected["reason"]=="keyframe-required"
+    fresh_key=event(opened,batch="c"*32,frames=[frame(3,4000,True),frame(4,5000,False)])
+    assert store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",
+        message=fresh_key)["accepted"]
+    recovered=store.poll(stream_id=opened["stream_id"],owner_key_id="owner",
+        request_id=opened["request_id"],canvas_index=0,after=-1)
+    assert [item["sequence"] for item in recovered["frames"]]==[3,4]
+    assert recovered["frames"][0]["keyframe"] is True
+
+
 def test_video_stream_duplicate_create_replaces_prior_owner_session_and_socket_close_releases():
     store=NativeVideoStreamStore()
     socket=object()
