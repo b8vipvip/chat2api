@@ -170,3 +170,11 @@ def test_four_canvas_channels_sustain_30fps_for_five_minutes_without_buffer_grow
     assert len(store.sessions)==1
     assert store.close_socket(socket)==1
     assert store.total_bytes==0 and not store.sessions
+
+
+def test_ntp_clock_offset_and_uncertainty_estimate():
+    from app.native_video_stream_v1 import estimate_ntp_offset
+    assert estimate_ntp_offset(1000,1130,1140,1070)=={"offset_ms":100.0,"uncertainty_ms":30.0}
+    assert estimate_ntp_offset(1000,1130,1140,1005) is None
+    assert estimate_ntp_offset(1000,1140,1130,1070) is None
+    assert estimate_ntp_offset(1000,None,1140,1070) is None

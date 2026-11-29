@@ -66,6 +66,18 @@ class _Session:
     closed: bool = False
 
 
+def estimate_ntp_offset(t0: int | float, t1: int | float, t2: int | float, t3: int | float) -> dict[str, float] | None:
+    """Estimate remote-minus-local clock offset and path uncertainty (NTP four timestamps)."""
+    values = (t0, t1, t2, t3)
+    if any(type(value) not in (int, float) or not 0 <= value < 10**14 for value in values):
+        return None
+    delay = (t3 - t0) - (t2 - t1)
+    if t2 < t1 or t3 < t0 or delay < 0 or delay > 10_000:
+        return None
+    return {"offset_ms": ((t1 - t0) + (t2 - t3)) / 2,
+            "uncertainty_ms": delay / 2}
+
+
 class NativeVideoStreamStore:
     """In-memory latest-frame relay. Video is never persisted to conversation history."""
 
