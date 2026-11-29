@@ -527,6 +527,12 @@ def install_web_chat_features_v1(app: Any) -> Any:
             })
             stop_ack = await asyncio.wait_for(control_future, timeout=2.0)
             worker_stopped = stop_ack.get("ok") is True
+        except asyncio.CancelledError:
+            video_streams.close(
+                stream_id=body["stream_id"], owner_key_id=owner,
+                request_id=request_id, notify_worker=True,
+            )
+            raise
         except Exception:
             worker_stopped = False
         finally:
