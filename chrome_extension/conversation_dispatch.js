@@ -248,6 +248,38 @@
     }
   }
 
+  async function dispatchNativeVideoControl(message) {
+    await hydrateNativeRequestTabs();
+    const requestId=String(message?.request_id || "");
+    const streamId=String(message?.stream_id || "");
+    const action=String(message?.action || "");
+    const target=state.nativeRequestTabs.get(requestId);
+    if(!target || target.expiresAt<=Date.now() || !/^[a-f0-9]{32}$/.test(streamId) ||
+        !["start","stop","keyframe"].includes(action))return {ok:false,error:"native-video-route-unavailable"};
+    const revision=Number(message?.revision);
+    if(action!=="stop" && (!Number.isInteger(revision) || revision<1))return {ok:false,error:"invalid-native-video-revision"};
+    if(action==="start" && (!Array.isArray(message.canvases) || !message.canvases.length || message.canvases.length>4 ||
+        message.codec!=="vp8" || !Number.isInteger(message.fps) || message.fps<10 || message.fps>30))return {ok:false,error:"invalid-native-video-config"};
+    if(action==="keyframe" && (!Number.isInteger(message.canvas_index) || message.canvas_index<0 || message.canvas_index>=4))
+      return {ok:false,error:"invalid-native-video-channel"};
+    try{
+      const tab=await chrome.tabs.get(target.tabId);
+      if(tab?.id!==target.tabId || tab.windowId!==target.windowId ||
+          !isChatGptUrl(tab.url || tab.pendingUrl || ""))return {ok:false,error:"original-Worker-tab-unavailable"};
+      const result=await chrome.tabs.sendMessage(tab.id,{
+        type:"chat2api.native.video.control",action,request_id:requestId,stream_id:streamId,
+        ...(Number.isInteger(revision)?{revision}:{}),
+        ...(action==="start"?{codec:"vp8",fps:message.fps,canvases:message.canvases}:{}),
+        ...(action==="keyframe"?{canvas_index:message.canvas_index}:{}),
+      });
+      return result?.ok===true?{ok:true,
+        worker_received_at_ms:result.worker_received_at_ms,
+        worker_wall_start_ms:result.worker_wall_start_ms,
+        worker_monotonic_start_ms:result.worker_monotonic_start_ms,
+      }:{ok:false,error:String(result?.error||"native-video-control-rejected").slice(0,120)};
+    }catch(_){return {ok:false,error:"original-Worker-tab-unavailable"};}
+  }
+
   async function dispatchNativeInteraction(message) {
     await hydrateNativeRequestTabs();
     const requestId = String(message?.request_id || "");
@@ -350,6 +382,19 @@
   }
 
   handleServerMessage = async function handleConversationAwareServerMessage(message) {
+    if (message?.type === "chat.native.video.control") {
+      return enqueueDispatch(async()=>{
+        const result=await dispatchNativeVideoControl(message);
+        await trySendSocket({type:"chat.native.video.control.ack",request_id:String(message.request_id||""),
+          stream_id:String(message.stream_id||""),action:String(message.action||""),
+          ok:result?.ok===true,error:String(result?.error||"").slice(0,120),
+          ...(Number.isFinite(result?.worker_received_at_ms)?{worker_received_at_ms:result.worker_received_at_ms}:{}),
+          ...(Number.isFinite(result?.worker_wall_start_ms)?{worker_wall_start_ms:result.worker_wall_start_ms}:{}),
+          ...(Number.isFinite(result?.worker_monotonic_start_ms)?{worker_monotonic_start_ms:result.worker_monotonic_start_ms}:{}),
+          worker_sent_at_ms:Date.now()});
+        return result;
+      });
+    }
     if (message?.type === "chat.native.interaction") {
       return enqueueDispatch(() => dispatchNativeInteraction(message));
     }
