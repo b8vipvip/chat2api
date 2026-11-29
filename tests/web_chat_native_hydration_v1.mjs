@@ -366,3 +366,32 @@ assert.equal(actions.length,beforeBackoff,"do not poll during Voice");
   assert.equal(helper({...opened,worker_clock:{...opened.worker_clock,uncertainty_ms:200}},
     1999999999900,2000000000050,5000,5150),null,"high uncertainty falls back to local playout anchoring");
 }
+
+
+// Stopping a live preview releases its decoder canvas and restores the
+// verified static PNG fallback instead of leaving a stale last video frame.
+{
+  const canvas={hidden:false,width:640,height:360,parentElement:{
+    querySelector:()=>image,
+  }};
+  const image={style:{visibility:"hidden"}};
+  const decoder={closed:false,close(){this.closed=true;}};
+  const controller={aborted:false,abort(){this.aborted=true;}};
+  const sessions=new Map([["req_stop_video",{stopped:false,channels:new Map([
+    [0,{index:0,decoder}],
+  ]),controller,streamId:"a".repeat(32)}]]);
+  const start=source.indexOf("  async function stopNativeVideoPreview(");
+  const end=source.indexOf("  async function requestNativeVideoKeyframe(",start);
+  assert.ok(start>=0 && end>start);
+  const stop=vm.runInNewContext(source.slice(start,end)+"\nstopNativeVideoPreview",{
+    nativeVideoSessions:sessions,nativeVideoCanvas:()=>canvas,
+  });
+  await stop("req_stop_video",false);
+  assert.equal(sessions.size,0);
+  assert.equal(decoder.closed,true);
+  assert.equal(controller.aborted,true);
+  assert.equal(canvas.hidden,true);
+  assert.equal(canvas.width,0);
+  assert.equal(canvas.height,0);
+  assert.equal(image.style.visibility,"");
+}

@@ -5090,6 +5090,12 @@
     session.controller.abort();
     for(const channel of session.channels.values()){
       try{channel.decoder.close();}catch(_){}
+      const canvas=nativeVideoCanvas(requestId,channel.index);
+      if(canvas){
+        canvas.hidden=true;canvas.width=0;canvas.height=0;
+        const image=canvas.parentElement?.querySelector("img.native-canvas-preview");
+        if(image)image.style.visibility="";
+      }
     }
     if(sendStop){
       try{
