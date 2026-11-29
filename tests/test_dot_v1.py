@@ -488,3 +488,48 @@ def test_multi_agent_idempotency_and_account_isolation(tmp_path):
     assert first==store.create("a",body)
     with pytest.raises(KeyError):
         store.claim("b",first["id"])
+
+
+def test_multi_agent_runtime_runs_parallel_roles_and_synthesis(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from fastapi.responses import JSONResponse
+    from app.dot_v1 import DotGoal,DotRuntime,DotStore
+
+    store=DotStore(tmp_path)
+    task=store.create("a",DotGoal(goal="Compare two designs",model="default",
+        idempotency_key=uuid.uuid4(),multi_agent=True))
+    task=store.claim("a",task["id"])
+    runtime=DotRuntime(SimpleNamespace(state=SimpleNamespace()),store)
+    calls=[]
+    async def adapter(body,request,receive,request_id,principal):
+        calls.append(request_id)
+        content="synthesized answer" if request_id==task["request_id"] else "independent finding"
+        return JSONResponse({"choices":[{"message":{"content":content}}]})
+    async def scenario():
+        result=await runtime.multi_agent_analysis(task,adapter,None,None,"")
+        assert result=="synthesized answer"
+    asyncio.run(scenario())
+    assert len(calls)==4
+    assert store.list("a")[0]["agent_state"]=="completed"
+
+
+def test_multi_agent_requires_two_successful_subagents(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from fastapi.responses import JSONResponse
+    from app.dot_v1 import DotGoal,DotRuntime,DotStore
+
+    store=DotStore(tmp_path)
+    task=store.create("a",DotGoal(goal="Review",model="default",
+        idempotency_key=uuid.uuid4(),multi_agent=True))
+    task=store.claim("a",task["id"])
+    runtime=DotRuntime(SimpleNamespace(state=SimpleNamespace()),store)
+    async def adapter(body,request,receive,request_id,principal):
+        if request_id.startswith("dot_agent_"):
+            return JSONResponse({"error":"failed"},status_code=503)
+        raise AssertionError("Synthesis must not run with fewer than two agents")
+    async def scenario():
+        assert await runtime.multi_agent_analysis(task,adapter,None,None,"") is None
+    asyncio.run(scenario())
+    assert store.list("a")[0]["status"]=="failed"

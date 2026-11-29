@@ -661,7 +661,8 @@ class DotRuntime:
                 await self.finish(task,"cancelled",error="Multi-agent analysis stopped by user")
                 return None
             if len(results)<2:
-                raise RuntimeError("Fewer than two sub-agents completed successfully")
+                await self.finish(task,"failed",error="Fewer than two sub-agents completed successfully")
+                return None
             await asyncio.to_thread(self.store.save_agent_results,task,results)
             task["agent_state"]="ready"
             task["agent_results"]=json.dumps(results,ensure_ascii=False)
@@ -678,12 +679,21 @@ class DotRuntime:
                      ("\n\n用户参考记忆：\n"+memory if memory else "")},
                 ]
             body=ChatCompletionRequest(model=task["model"],messages=synthesis_messages,stream=False,timeout=120)
-            result=await adapter(body,request,None,task["request_id"],principal)
+            try:
+                result=await adapter(body,request,None,task["request_id"],principal)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                if not await self.reconcile(task):
+                    await self.finish(task,"interrupted",error="Multi-agent synthesis outcome uncertain; not replayed")
+                return None
             if not isinstance(result,JSONResponse) or result.status_code!=200:
-                raise RuntimeError("Multi-agent synthesis failed")
+                await self.finish(task,"failed",error="Multi-agent synthesis request failed")
+                return None
             content=json.loads(result.body)["choices"][0]["message"]["content"]
             if not isinstance(content,str) or not content.strip():
-                raise RuntimeError("Multi-agent synthesis returned empty output")
+                await self.finish(task,"failed",error="Multi-agent synthesis returned empty output")
+                return None
             await asyncio.to_thread(self.store.complete_agent_synthesis,task)
             task["agent_state"]="completed"
             return content
