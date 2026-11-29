@@ -10,3 +10,9 @@
 允许单任务显式选 GitHub + Gmail；两者 OAuth 绑定均固定，任一改变即拒绝后续执行。工具仍只读，模型不得把私有内容复制到另一供应商查询；选择联合模式意味着允许模型综合两方资料，不能把提示词约束视为数据防泄漏保证。单工具最多3次持久化领取（临时 429/502/503/504、超时或过期只读租约）；新领取 ID 防旧结果覆盖，模型请求不自动重放。每日/每周分别为固定24小时/7天间隔，不处理时区夏令时；成功且未停止才事务创建下一轮，错过的周期跳过，错误/100条上限停止续建。停止下一轮即可停止系列；不支持日历时区调度。用户可手动保存/清空独立记忆，每次任务显式勾选才读取最新笔记，不自动提炼；清除笔记不会删除既有模型历史。云电脑、执行中即时暂停及管理员审批仍未实现。
 
 联合模式更新：按供应商分开规划（各最多2次读取），规划上下文仅含当前供应商证据，不含另一供应商证据或记忆；最终无工具合成阶段才综合两者。此隔离依赖 Worker 独立请求上下文；不等于完整 DLP。运行中的本地只读工具可请求取消其协程，保留待执行计划，恢复时受同一持久化重试预算约束；模型请求仍只在步骤边界暂停，跨执行器的远程协程不会被直接冻结。
+
+## D-06/D-08 独立计算运行器（首批）
+默认关闭。仅部署在专用计算主机或经安全验收的隔离环境：安装 Docker + gVisor runsc，预先构建 dot_compute/Dockerfile.browser（构建上下文 dot_compute）并推送到可信镜像仓库，预拉取浏览器镜像及 Python 镜像，使用固定 registry/image@sha256:... 引用。禁止把 Web Chat 的 Docker socket 或 data 目录挂载给任务容器。运行 scripts/dot_compute_runner.py 的可信操作员服务（DOT_RUNNER_SOCKET、DOT_CODE_IMAGE、DOT_BROWSER_IMAGE、DOT_BROWSER_ALLOWED_HOSTS）；Socket 所在目录仅操作员与 Web Chat 服务账户可访问，专用 Unix group、0660 socket，非共享目录。若 Web Chat 在容器内，挂载该私有 socket 目录，不挂载 Docker socket。设置 CHAT2API_DOT_COMPUTE_SOCKET、CHAT2API_DOT_COMPUTE_REVISION（管理员更新配置时轮换）、CHAT2API_DOT_COMPUTE_PROVIDERS=browser,code。先在测试环境执行真实 runsc smoke；不支持远程网络 socket。
+每次调用新建独立无网络容器，gVisor 强制、固定镜像、无宿主机挂载、非 root、只读根文件系统、512MiB、1 CPU、128 PID、35秒及输出上限；进程结束后清理容器。浏览器仅取明确允许的 HTTPS 主机，拒绝非公开 DNS 地址、重定向、非 HTML 和超大内容，固定解析 IP 验证 TLS，再在网络隔离 Chromium 中渲染静态快照；没有登录、Cookie、外部子资源或持久化浏览器会话。Python 仅标准库/镜像已有依赖，不允许联网或用户宿主机文件。真实环境还须检查 DNS 及网络出口策略、gVisor兼容性、容器清理和资源压力；不应将首批代码视为生产隔离验收。当前仅允许单独 browser 或 code 任务，禁止与 OAuth 插件混合；无实时画面/远程操作/交互浏览器，未实现 per-user 长期桌面。部署仍须遵守 GPTAuto 手动门禁。
+
+运行器必须独占专用 Docker daemon；启动清理带产品 ephemeral 标签的遗留任务，清理不可验证时拒绝新任务。内部30秒 timeout 与外部35秒 watchdog（仍需隔离验收），网页抓取子进程整体25秒上限。需管理员配置独立网络出口及资源预算。崩溃残留 socket 时，管理员确认旧服务退出后才能清除再启动。单步暂停仅断开 Web Chat 请求，已进入 runner 的容器可能继续至 watchdog 清理，尚无即时远程取消协议。
