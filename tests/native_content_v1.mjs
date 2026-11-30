@@ -24,6 +24,10 @@ class Element {
   matches(s){return false;}
   closest(s){
     const selector=String(s);
+    if(selector.includes("[role='radiogroup']")){
+      for(let node=this;node;node=node.parentElement)
+        if(node.getAttribute?.("role")==="radiogroup")return node;
+    }
     if(selector.includes("[role='tablist']")){
       for(let node=this;node;node=node.parentElement)
         if(node.getAttribute?.("role")==="tablist")return node;
@@ -1673,4 +1677,40 @@ assert.match(code,/new MediaStreamTrackProcessor\(\{track\}\)/);
   assert.equal(encoded[0].frame.options.timestamp,33000);
   assert.equal(encoded[1].frame.options.timestamp,66333,
     "capture PTS spacing must survive Worker delivery jitter");
+}
+
+
+// Custom semantic radio groups preserve distinct group IDs and exact DOM
+// activation; a moved radio or changed group is rejected before dispatch.
+{
+  const a=new Element("DIV",[],{role:"radio","aria-label":"Monthly","aria-checked":"true"});
+  const b=new Element("BUTTON",[],{role:"radio","aria-label":"Annual","aria-checked":"false"});
+  const c=new Element("SPAN",[],{role:"radio","aria-label":"Other","aria-checked":"false"});
+  const group1=new Element("DIV",[a,b],{role:"radiogroup"});
+  const group2=new Element("DIV",[c],{role:"radiogroup"});
+  const nativeRadio=new Element("INPUT",[],{"aria-label":"Native option"});
+  nativeRadio.type="radio";nativeRadio.name="aria_1";nativeRadio.checked=false;
+  const root=new Element("DIV",[group1,group2,nativeRadio]);
+  const requestId="req_nativeariaradio123";
+  b.click=()=>{
+    a.attributes["aria-checked"]="false";b.attributes["aria-checked"]="true";
+    b.dispatchEvent({type:"click"});
+  };
+  const tree=interactionApi.snapshot({requestId,submitStartedAt:Date.now(),lastCandidateNode:root});
+  const [first,second,native]=tree.root.children;
+  const [aa,bb]=first.children;
+  assert.equal(aa.control.kind,"radio");
+  assert.equal(bb.control.group,aa.control.group);
+  assert.match(bb.control.group,/^aria:/);
+  assert.notEqual(bb.control.group,second.children[0].control.group);
+  assert.notEqual(bb.control.group,native.control.group);
+  assert.deepEqual(dispatchNativeAction("set_checked",bb.interaction_id,true,1,requestId),
+    {ok:true,revision:2});
+  assert.equal(b.getAttribute("aria-checked"),"true");
+  assert.equal(a.getAttribute("aria-checked"),"false");
+  const count=b.dispatchedEvents.length;
+  b.parentElement=group2;
+  assert.equal(dispatchNativeAction("set_checked",bb.interaction_id,true,2,requestId).error,
+    "native-control-kind-changed");
+  assert.equal(b.dispatchedEvents.length,count);
 }

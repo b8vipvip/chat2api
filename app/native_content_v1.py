@@ -366,7 +366,7 @@ def _validate_native_control(tag: str, control: object) -> dict:
             if set(control) != allowed or type(control.get("checked")) is not bool:
                 raise ValueError("Invalid choice control")
             if kind == "radio" and (not isinstance(control.get("group"), str)
-                    or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", control["group"])):
+                    or not re.fullmatch(r"(?:[A-Za-z0-9_-]{1,64}|aria:[1-9][0-9]{0,3})", control["group"])):
                 raise ValueError("Invalid radio group")
         elif kind == "range":
             if set(control) != common | {"min", "max", "step", "value"}:

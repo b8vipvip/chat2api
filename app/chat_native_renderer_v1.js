@@ -487,7 +487,7 @@
         typeof control.checked==="boolean";
       if (control.kind==="radio") return exact(["kind","label","disabled","checked","group"]) &&
         typeof control.checked==="boolean" && typeof control.group==="string" &&
-        /^[A-Za-z0-9_-]{1,64}$/.test(control.group);
+        /^(?:[A-Za-z0-9_-]{1,64}|aria:[1-9][0-9]{0,3})$/.test(control.group);
       if (control.kind==="range") return exact(["kind","label","disabled","min","max","step","value"]) &&
         [control.min,control.max,control.step,control.value].every(Number.isFinite) &&
         [control.min,control.max,control.step,control.value].every(value=>Math.abs(value)<=1000000) &&
