@@ -110,7 +110,7 @@ class DotProactiveControl(BaseModel):
 
 class DotBrowserAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["navigate", "click", "type_text", "scroll", "observe", "press_key", "restore", "start", "open_app", "close", "save_workspace", "restore_workspace", "clear_workspace"]
+    action: Literal["navigate", "click", "type_text", "scroll", "observe", "press_key", "restore", "start", "open_app", "close", "save_workspace", "restore_workspace", "clear_workspace", "save_close"]
     arguments: dict[str, Any]
     expected_updated: float = Field(allow_inf_nan=False)
 
@@ -125,7 +125,7 @@ def browser_arguments(action, args):
         return
     if action == "scroll" and set(args)=={"dy"} and type(args["dy"]) is int and -2000<=args["dy"]<=2000:
         return
-    if action in {"observe", "restore", "start", "close", "save_workspace", "restore_workspace", "clear_workspace"} and not args:
+    if action in {"observe", "restore", "start", "close", "save_workspace", "restore_workspace", "clear_workspace", "save_close"} and not args:
         return
     if action == "open_app" and set(args)=={"app"} and isinstance(args["app"],str) and args["app"] in {"terminal","editor","files","calculator"}:
         return
@@ -1229,9 +1229,9 @@ class DotStore:
             can_restore = row["status"] == "interrupted" and (action in {"start","restore_workspace","clear_workspace"} if desktop else action == "restore")
             if provider not in {"browser_session","desktop_session"} or (row["status"] != "paused" and not can_restore) or row["stop_requested"]:
                 raise ValueError("Pause the interactive task before taking control")
-            if desktop and action not in {"start","open_app","close","observe","click","type_text","scroll","press_key","save_workspace","restore_workspace","clear_workspace"}:
+            if desktop and action not in {"start","open_app","close","observe","click","type_text","scroll","press_key","save_workspace","restore_workspace","clear_workspace","save_close"}:
                 raise ValueError("Action not permitted for offline desktop")
-            if not desktop and action in {"start","open_app","close","save_workspace","restore_workspace","clear_workspace"}:
+            if not desktop and action in {"start","open_app","close","save_workspace","restore_workspace","clear_workspace","save_close"}:
                 raise ValueError("Action not permitted for browser task")
             if row["updated"] != expected_updated:
                 raise ValueError("Browser state changed; refresh before operating")
@@ -1257,7 +1257,7 @@ class DotStore:
                 (rid,now+120,now,int(action in {"restore","start","close","restore_workspace"}),owner,task_id))
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",(owner,task_id)).fetchone())
 
-    def manual_finish(self, task, *, evidence=None, frame="", error=""):
+    def manual_finish(self, task, *, evidence=None, frame="", error="", clear_frame=False):
         with self.tx() as db:
             row = db.execute("""SELECT * FROM dot_tasks WHERE owner=? AND id=? AND
                 request_id=? AND status='manual'""",
@@ -1269,9 +1269,9 @@ class DotStore:
             now=time.time()
             db.execute("""UPDATE dot_tasks SET status=?,phase='model',pending_call='',
                 lease_until=0,pause_requested=0,tool_attempt=0,updated=?,error=?,
-                manual_context=?,browser_frame=COALESCE(NULLIF(?,''),browser_frame) WHERE owner=? AND id=?""",
+                manual_context=?,browser_frame=CASE WHEN ? THEN '' ELSE COALESCE(NULLIF(?,''),browser_frame) END WHERE owner=? AND id=?""",
                 (status,now,error[:500],json.dumps(evidence or {},ensure_ascii=False),
-                 frame,task["owner"],task["id"]))
+                 int(clear_frame),frame,task["owner"],task["id"]))
             self._notify_terminal(db,task["owner"],task["id"],status,"",error,now)
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",
                                    (task["owner"],task["id"])).fetchone())
@@ -2026,7 +2026,8 @@ def install_dot_v1(app: FastAPI):
             verify_binding(app,task)
             _, principal = await resolve_dot_task_principal(app,owner)
             check_dot_model(app,principal,task["model"])
-            result = await asyncio.to_thread(store.manual_finish,task,evidence=bounded_evidence(payload),frame=frame)
+            result = await asyncio.to_thread(store.manual_finish,task,evidence=bounded_evidence(payload),frame=frame,
+                                             clear_frame=body.action in {"close","save_close"})
             return response(result)
         except asyncio.CancelledError:
             try:
@@ -2036,7 +2037,7 @@ def install_dot_v1(app: FastAPI):
             raise
         except Exception as error:
             try:
-                if (task["provider"]=="desktop_session" and body.action in {"save_workspace","restore_workspace","clear_workspace"}
+                if (task["provider"]=="desktop_session" and body.action in {"save_workspace","restore_workspace","clear_workspace","save_close"}
                         and isinstance(error,HTTPException) and error.status_code==422):
                     await asyncio.to_thread(store.manual_finish,task,evidence={"data":[{"text":"Workspace request rejected; no successful checkpoint transition"}]})
                 else:

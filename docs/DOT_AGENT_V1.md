@@ -129,3 +129,7 @@ Runner 将最近一次成功浏览器动作的可恢复 HTTPS 页面 URL 与当�
 
 ### 独立桌面部署检查
 运行器启动时验证启用的 desktop 镜像必须为固定 digest，启用持久化时检查专用密钥与目录。使用 `bash scripts/init-dot-desktop-state.sh` 初始化；重复运行不会替换已有密钥。桌面容器单文件 ulimit 提升至2MiB，其他 provider 不变。Production image smoke 新增独立桌面镜像构建和实际 Xvfb、JPEG、嵌套工作区 IPC 检查（GitHub hosted runner 使用 runc，仅验证包装，不代表生产安全隔离验收）。在专用 gVisor 主机可运行 `python3 scripts/smoke_dot_desktop.py --image registry/image@sha256:... --runtime runsc`，生产 runner 始终强制 runsc。
+
+
+### 独立桌面运行环境检查点
+同一加密任务存档现在额外保存最多6个仍运行的预设应用名称和最多128KiB的受控应用配置（mousepad/mousepadrc、pcmanfm/default/pcmanfm.conf）。恢复新桌面时只按固定命令打开预设应用，不重放终端命令或任意程序，不恢复未保存编辑、进程内存、窗口几何、完整 HOME 或系统安装状态。配置采用逐层目录句柄和 O_NOFOLLOW、禁止硬链接及覆盖，排除 autostart、shell 启动脚本、任意可执行文件。旧检查点无环境元数据时兼容恢复。用户可显式保存并关闭，先提交加密存档，再关闭容器；失败保留桌面。此功能需要新 runner 与桌面镜像同步更新。

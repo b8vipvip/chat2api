@@ -75,10 +75,11 @@ def main():
         assert started["data"][0]["width"]==800 and started["data"][0]["height"]==450
         files=[{"name":"project","directory":True},{"name":"project/note.txt",
                 "data":base64.b64encode(b"desktop packaging smoke").decode("ascii")}]
-        exchange(process,{"action":"restore_workspace","files":files})
+        environment={"apps":["editor"],"config":[]}
+        exchange(process,{"action":"restore_workspace","files":files,"environment":environment})
         saved=exchange(process,{"action":"save_workspace"})
         assert saved["workspace"]==files
-        exchange(process,{"action":"open_app","app":"editor"})
+        assert "editor" in saved["environment"]["apps"]
         exchange(process,{"action":"frame"})
         print("Dot desktop image, X11 and workspace IPC smoke passed ("+args.runtime+")")
     finally:
