@@ -1046,11 +1046,15 @@ def test_desktop_autosave_requires_opt_in_is_task_bound_and_does_not_extend_idle
         runner.desktop_command(owner,"c"*36,"enable_autosave",{},manual=True)
     runner.desktop_command(owner,task,"enable_autosave",{},manual=True)
     runner.desktop_autosave_tick()
+    session["autosave_thread"].join(timeout=2)
+    assert not session["autosave_thread"].is_alive()
     assert saves[0][0]==(owner,task) and session["last"]==100
     runner.desktop_autosave_tick()
     assert len(saves)==1
     clock[0]+=60
     runner.desktop_autosave_tick()
+    session["autosave_thread"].join(timeout=2)
+    assert not session["autosave_thread"].is_alive()
     assert len(saves)==2
     runner.desktop_command(owner,task,"clear_workspace",{},manual=True)
     assert session["autosave"] is False and saves[-1][1]=={"clear":True}
@@ -1076,8 +1080,50 @@ def test_desktop_autosave_rejection_preserves_last_committed_checkpoint(monkeypa
     monkeypatch.setattr(runner,"desktop_exchange",reject)
     monkeypatch.setattr(runner,"desktop_checkpoint",lambda *args,**kwargs:pytest.fail("rejected snapshot committed"))
     runner.desktop_autosave_tick()
+    session["autosave_thread"].join(timeout=2)
+    assert not session["autosave_thread"].is_alive()
     assert runner.DESKTOP_SESSIONS[owner] is session
     assert session["autosave_status"]=="rejected"
+
+
+def test_desktop_autosave_runs_off_loop_and_revocation_interrupts_ipc(monkeypatch):
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    owner,task="a"*64,"b"*36
+    session={"task":task,"process":SimpleNamespace(poll=lambda:None),"last":100,"created":90,
+             "autosave":True,"autosave_at":0,"autosave_until":190}
+    monkeypatch.setenv("DOT_DESKTOP_SESSION_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_AUTOSAVE_ENABLED","1")
+    monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{owner:session})
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    monkeypatch.setattr(runner,"desktop_state_config",lambda:None)
+    monkeypatch.setattr(runner.time,"monotonic",lambda:100)
+    entered=threading.Event()
+    cancelled=threading.Event()
+    saved=[]
+
+    def blocked_exchange(process,command,client,cancel_event=None):
+        entered.set()
+        assert cancel_event is not None
+        assert cancel_event.wait(2)
+        cancelled.set()
+        raise runner.Cancelled()
+
+    monkeypatch.setattr(runner,"desktop_exchange",blocked_exchange)
+    monkeypatch.setattr(runner,"desktop_checkpoint",lambda *args,**kwargs:saved.append((args,kwargs)))
+    started=time.perf_counter()
+    runner.desktop_autosave_tick()
+    assert time.perf_counter()-started<0.2,"server-loop autosave scheduling must not wait for desktop IPC"
+    assert entered.wait(1),"background autosave worker did not start"
+    runner.desktop_command(owner,task,"disable_autosave",{},manual=True)
+    assert cancelled.is_set()
+    assert session["autosave"] is False
+    assert saved==[],"revoked autosave must not commit a checkpoint after its acknowledgement"
+    session["autosave_thread"].join(timeout=1)
+    assert not session["autosave_thread"].is_alive()
 
 
 def test_autosave_lease_expires_and_renewal_never_reenables(monkeypatch):

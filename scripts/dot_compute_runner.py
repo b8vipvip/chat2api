@@ -24,6 +24,7 @@ import stat
 import subprocess
 import tempfile
 import time
+import threading
 import uuid
 import unicodedata
 from pathlib import Path
@@ -325,20 +326,54 @@ def fetch_resource(url, method, headers, budget, client=None, *, allow_post=Fals
         conn.close()
 
 
-def close_session(owner, *, sessions=None):
+def desktop_session_lock(session):
+    lock=session.get("io_lock")
+    if lock is None:
+        lock=threading.Lock()
+        session["io_lock"]=lock
+    return lock
+
+
+def cancel_desktop_autosave(session):
+    cancel=session.get("autosave_cancel")
+    if cancel is not None:
+        cancel.set()
+
+
+def close_session(owner, *, sessions=None, lock_held=False, wait=True):
     sessions = SESSIONS if sessions is None else sessions
-    session = sessions.pop(owner,None)
+    session = sessions.get(owner)
     if session is None:
-        return
-    proc = session["process"]
+        return True
+    acquired=False
+    lock=None
+    if sessions is DESKTOP_SESSIONS:
+        session["autosave"]=False
+        cancel_desktop_autosave(session)
+        lock=desktop_session_lock(session)
+        if not lock_held:
+            acquired=lock.acquire(timeout=2 if wait else 0)
+            if not acquired:
+                if wait:
+                    raise TimeoutError("Desktop autosave did not stop")
+                return False
     try:
-        if proc.poll() is None:
-            proc.kill()
-        proc.wait(timeout=5)
+        session=sessions.pop(owner,None)
+        if session is None:
+            return True
+        proc = session["process"]
+        try:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=5)
+        finally:
+            proc.stdin.close()
+            proc.stdout.close()
+            ensure_removed(session["name"])
+        return True
     finally:
-        proc.stdin.close()
-        proc.stdout.close()
-        ensure_removed(session["name"])
+        if acquired:
+            lock.release()
 
 
 def reap_sessions():
@@ -350,7 +385,7 @@ def reap_sessions():
     for owner,session in list(DESKTOP_SESSIONS.items()):
         if (session["process"].poll() is not None or now-session["last"]>SESSION_IDLE
                 or now-session["created"]>SESSION_LIFETIME):
-            close_session(owner,sessions=DESKTOP_SESSIONS)
+            close_session(owner,sessions=DESKTOP_SESSIONS,wait=False)
 
 
 def profile_config(directory_var="DOT_BROWSER_STATE_DIR", key_var="DOT_BROWSER_STATE_KEY_FILE"):
@@ -922,7 +957,7 @@ def desktop_arguments(tool, args, manual=False):
     raise Rejected("Invalid or unauthorized desktop action")
 
 
-def desktop_exchange(process, command, client):
+def desktop_exchange(process, command, client, cancel_event=None):
     wire=(json.dumps(command,ensure_ascii=True)+"\n").encode()
     if len(wire)>MAX_DESKTOP_IPC:
         raise Rejected("Desktop IPC request exceeds budget")
@@ -930,6 +965,8 @@ def desktop_exchange(process, command, client):
     offset=0
     output=bytearray()
     while offset<len(wire):
+        if cancel_event is not None and cancel_event.is_set():
+            raise Cancelled()
         check_client(client)
         if process.poll() is not None or time.monotonic()>=deadline:
             raise TimeoutError("Desktop IPC write deadline")
@@ -938,17 +975,23 @@ def desktop_exchange(process, command, client):
             if client is not None:
                 selector.register(client,selectors.EVENT_READ)
             ready=selector.select(.25)
+        if cancel_event is not None and cancel_event.is_set():
+            raise Cancelled()
         if any(key.fileobj is client for key,_ in ready):
             raise Cancelled()
         if ready:
             offset+=os.write(process.stdin.fileno(),wire[offset:])
     while time.monotonic()<deadline:
+        if cancel_event is not None and cancel_event.is_set():
+            raise Cancelled()
         check_client(client)
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout,selectors.EVENT_READ)
             if client is not None:
                 selector.register(client,selectors.EVENT_READ)
             ready=selector.select(.25)
+        if cancel_event is not None and cancel_event.is_set():
+            raise Cancelled()
         if any(key.fileobj is client for key,_ in ready):
             raise Cancelled()
         if not ready:
@@ -994,42 +1037,50 @@ def desktop_autosave_enabled():
             and os.environ.get("DOT_DESKTOP_AUTOSAVE_ENABLED")=="1")
 
 
-def desktop_autosave_tick():
-    """Run serially on the runner's own server loop, never alongside IPC.
-
-    User consent is session-local and deliberately does not survive restart.
-    Saving does not refresh the interactive idle/lifetime budget.
-    """
-    now=time.monotonic()
-    for owner,session in list(DESKTOP_SESSIONS.items()):
-        if not session.get("autosave"):
-            continue
+def desktop_autosave_worker(owner,session,cancel_event):
+    lock=desktop_session_lock(session)
+    if not lock.acquire(timeout=1):
+        if session.get("autosave_cancel") is cancel_event:
+            session["autosave_cancel"]=None
+        session["autosave_status"]="deferred"
+        return
+    try:
+        if (cancel_event.is_set() or DESKTOP_SESSIONS.get(owner) is not session
+                or not session.get("autosave")):
+            return
+        now=time.monotonic()
         if not desktop_autosave_enabled() or now>=session.get("autosave_until",0):
             session["autosave"]=False
             session["autosave_status"]="expired"
-            continue
-        if now-session.get("autosave_at",0)<DESKTOP_AUTOSAVE_INTERVAL:
-            continue
+            return
         if (session["process"].poll() is not None or now-session["last"]>=SESSION_IDLE
                 or now-session["created"]>=SESSION_LIFETIME):
-            continue
-        session["autosave_at"]=now
+            return
         try:
             desktop_state_config()
         except (Rejected,ValueError,OSError):
             session["autosave"]=False
             session["autosave_status"]="storage_unavailable"
-            continue
+            return
         try:
-            result=desktop_exchange(session["process"],{"action":"save_workspace"},None)
+            result=desktop_exchange(session["process"],{"action":"save_workspace"},None,cancel_event)
         except WorkspaceRejected:
             session["autosave_status"]="rejected"
             return
+        except Cancelled:
+            if session.get("autosave"):
+                session["autosave_status"]="deferred"
+            return
         except Exception:
             # A broken or timed-out IPC stream must not be reused.
-            close_session(owner,sessions=DESKTOP_SESSIONS)
+            if not cancel_event.is_set():
+                close_session(owner,sessions=DESKTOP_SESSIONS,lock_held=True)
             return
-        if not desktop_autosave_enabled() or time.monotonic()>=session.get("autosave_until",0):
+        if cancel_event.is_set() or DESKTOP_SESSIONS.get(owner) is not session:
+            return
+        now=time.monotonic()
+        if (not session.get("autosave") or not desktop_autosave_enabled()
+                or now>=session.get("autosave_until",0)):
             session["autosave"]=False
             session["autosave_status"]="expired"
             return
@@ -1039,7 +1090,48 @@ def desktop_autosave_tick():
             session["autosave_status"]="saved"
         except (Rejected,ValueError,OSError):
             session["autosave_status"]="rejected"
-        # Bound background work to one session per server-loop iteration.
+    finally:
+        lock.release()
+        if session.get("autosave_cancel") is cancel_event:
+            session["autosave_cancel"]=None
+
+
+def desktop_autosave_tick():
+    """Schedule bounded autosave work off the IPC server loop.
+
+    Each desktop has one lock shared by manual IPC, autosave and checkpoint
+    writes. Revocation sets the cancellation event before waiting for that
+    lock, so a long export cannot block the runner's request loop.
+    """
+    now=time.monotonic()
+    for owner,session in list(DESKTOP_SESSIONS.items()):
+        if not session.get("autosave"):
+            continue
+        if not desktop_autosave_enabled() or now>=session.get("autosave_until",0):
+            session["autosave"]=False
+            session["autosave_status"]="expired"
+            cancel_desktop_autosave(session)
+            continue
+        if now-session.get("autosave_at",0)<DESKTOP_AUTOSAVE_INTERVAL:
+            continue
+        if (session["process"].poll() is not None or now-session["last"]>=SESSION_IDLE
+                or now-session["created"]>=SESSION_LIFETIME):
+            continue
+        thread=session.get("autosave_thread")
+        if thread is not None and thread.is_alive():
+            continue
+        session["autosave_at"]=now
+        cancel_event=threading.Event()
+        thread=threading.Thread(target=desktop_autosave_worker,
+            args=(owner,session,cancel_event),daemon=True)
+        session["autosave_cancel"]=cancel_event
+        session["autosave_thread"]=thread
+        try:
+            thread.start()
+        except RuntimeError:
+            session["autosave_cancel"]=None
+            session["autosave_status"]="unavailable"
+        # One background export at a time; never block this server-loop turn.
         return
 
 
@@ -1061,32 +1153,49 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
     if session is not None and session["task"]!=task:
         raise Rejected("Owner already has another desktop task")
     if tool=="clear_workspace":
-        # Do not silently recreate an explicitly deleted checkpoint.
+        # Do not silently recreate an explicitly deleted checkpoint. Cancel
+        # and drain any in-flight autosave before removing the committed file.
         if session is not None:
             session["autosave"]=False
-        desktop_checkpoint(owner,task,clear=True)
+            session["autosave_status"]="disabled"
+            cancel_desktop_autosave(session)
+            with desktop_session_lock(session):
+                desktop_checkpoint(owner,task,clear=True)
+        else:
+            desktop_checkpoint(owner,task,clear=True)
         return {"ok":True,"data":[{"text":"Workspace checkpoint cleared","mode":"isolated_offline_desktop"}],"frame":""}
     if tool in {"enable_autosave","disable_autosave","renew_autosave"}:
         if session is None:
             raise Rejected("Desktop session missing; start first")
         if tool=="enable_autosave":
-            if not desktop_autosave_enabled():
-                raise Rejected("Desktop autosave disabled by administrator")
-            desktop_state_config()
-            session["autosave"]=True
-            session["autosave_at"]=time.monotonic()-DESKTOP_AUTOSAVE_INTERVAL
-            session["autosave_until"]=time.monotonic()+DESKTOP_AUTOSAVE_LEASE
-            session["autosave_status"]="scheduled"
+            cancel_desktop_autosave(session)
+            with desktop_session_lock(session):
+                if not desktop_autosave_enabled():
+                    raise Rejected("Desktop autosave disabled by administrator")
+                desktop_state_config()
+                session["autosave"]=True
+                session["autosave_at"]=time.monotonic()-DESKTOP_AUTOSAVE_INTERVAL
+                session["autosave_until"]=time.monotonic()+DESKTOP_AUTOSAVE_LEASE
+                session["autosave_status"]="scheduled"
         elif tool=="renew_autosave":
             now=time.monotonic()
             if not desktop_autosave_enabled() or not session.get("autosave") or now>=session.get("autosave_until",0):
                 session["autosave"]=False
+                session["autosave_status"]="expired"
+                cancel_desktop_autosave(session)
+                with desktop_session_lock(session):
+                    pass
                 raise Rejected("Desktop autosave authorization expired")
             session["autosave_until"]=now+DESKTOP_AUTOSAVE_LEASE
             session.setdefault("autosave_status","scheduled")
         else:
             session["autosave"]=False
             session["autosave_status"]="disabled"
+            cancel_desktop_autosave(session)
+            # A successful revoke ACK means no background checkpoint writer
+            # still owns this task's I/O lock.
+            with desktop_session_lock(session):
+                pass
         return {"ok":True,"data":[{"text":"Desktop autosave "+session["autosave_status"],
             "autosave_enabled":session["autosave"],"mode":"isolated_offline_desktop"}],"frame":""}
     restored = None
@@ -1120,50 +1229,54 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
         os.set_blocking(proc.stdin.fileno(),False)
         os.set_blocking(proc.stdout.fileno(),False)
         session={"task":task,"name":name,"process":proc,"created":time.monotonic(),"last":time.monotonic(),
-                 "image":image_digest}
+                 "image":image_digest,"io_lock":threading.Lock(),"autosave_thread":None,"autosave_cancel":None}
         DESKTOP_SESSIONS[owner]=session
     try:
-        command_action=("restore_workspace" if restored is not None else
-                        "save_workspace" if tool=="save_close" else tool)
-        command = {"action":command_action,**args}
-        if input_action:
-            if not manual:
-                # The child compares a fresh screenshot immediately before input.
-                command["expected_frame"] = command.pop("frame_sha256")
-            else:
-                command["expected_frame"] = expected_frame
-        if restored is not None:
-            command["files"] = restored["files"]
-            if restored["environment"]!={"apps":[],"config":[]}:
-                command["environment"]=restored["environment"]
-        result=desktop_exchange(session["process"],command,client)
-        if restored is not None:
-            result["data"][0]["workspace_restored"]=True
-            result["data"][0]["text"]="Desktop started and the last committed workspace checkpoint was restored"
-        files = result.pop("workspace",None)
-        environment=result.pop("environment",None)
-        if tool in {"save_workspace","save_close"}:
-            try:
-                saved=desktop_checkpoint(owner,task,files=workspace_files(files),environment=environment,
-                                         image_digest=session.get("image",""))
-            except (Rejected,ValueError,OSError) as exc:
-                # Saving is read-only in the child. Preserve the open desktop
-                # and existing committed checkpoint on admission/storage failure.
-                raise WorkspaceRejected("Workspace checkpoint rejected") from exc
-            result["data"][0]={"text":"Desktop checkpoint saved","file_count":len(saved),
-                               "app_count":len(environment["apps"]) if environment is not None else 0,
-                               "mode":"isolated_offline_desktop"}
-            if tool=="save_close":
-                # Only destroy the live session after encrypted atomic commit.
-                close_session(owner,sessions=DESKTOP_SESSIONS)
-                return {"ok":True,"data":[{**result["data"][0],"text":"Desktop checkpoint saved and desktop closed","closed":True}],"frame":""}
-        elif files is not None or environment is not None:
-            raise Rejected("Unexpected workspace payload")
-        session["last"]=time.monotonic()
-        if tool=="observe":
-            result["data"][0]["autosave_enabled"]=bool(session.get("autosave"))
-            result["data"][0]["autosave_status"]=session.get("autosave_status","disabled")
-        return result
+        # A foreground operation preempts autosave. The shared lock keeps the
+        # child IPC stream and encrypted checkpoint transaction single-writer.
+        cancel_desktop_autosave(session)
+        with desktop_session_lock(session):
+            command_action=("restore_workspace" if restored is not None else
+                            "save_workspace" if tool=="save_close" else tool)
+            command = {"action":command_action,**args}
+            if input_action:
+                if not manual:
+                    # The child compares a fresh screenshot immediately before input.
+                    command["expected_frame"] = command.pop("frame_sha256")
+                else:
+                    command["expected_frame"] = expected_frame
+            if restored is not None:
+                command["files"] = restored["files"]
+                if restored["environment"]!={"apps":[],"config":[]}:
+                    command["environment"]=restored["environment"]
+            result=desktop_exchange(session["process"],command,client)
+            if restored is not None:
+                result["data"][0]["workspace_restored"]=True
+                result["data"][0]["text"]="Desktop started and the last committed workspace checkpoint was restored"
+            files = result.pop("workspace",None)
+            environment=result.pop("environment",None)
+            if tool in {"save_workspace","save_close"}:
+                try:
+                    saved=desktop_checkpoint(owner,task,files=workspace_files(files),environment=environment,
+                                             image_digest=session.get("image",""))
+                except (Rejected,ValueError,OSError) as exc:
+                    # Saving is read-only in the child. Preserve the open desktop
+                    # and existing committed checkpoint on admission/storage failure.
+                    raise WorkspaceRejected("Workspace checkpoint rejected") from exc
+                result["data"][0]={"text":"Desktop checkpoint saved","file_count":len(saved),
+                                   "app_count":len(environment["apps"]) if environment is not None else 0,
+                                   "mode":"isolated_offline_desktop"}
+                if tool=="save_close":
+                    # Only destroy the live session after encrypted atomic commit.
+                    close_session(owner,sessions=DESKTOP_SESSIONS,lock_held=True)
+                    return {"ok":True,"data":[{**result["data"][0],"text":"Desktop checkpoint saved and desktop closed","closed":True}],"frame":""}
+            elif files is not None or environment is not None:
+                raise Rejected("Unexpected workspace payload")
+            session["last"]=time.monotonic()
+            if tool=="observe":
+                result["data"][0]["autosave_enabled"]=bool(session.get("autosave"))
+                result["data"][0]["autosave_status"]=session.get("autosave_status","disabled")
+            return result
     except WorkspaceRejected:
         session["last"]=time.monotonic()
         raise
@@ -1301,7 +1414,7 @@ def main():
                 for owner in list(SESSIONS):
                     close_session(owner)
                 for owner in list(DESKTOP_SESSIONS):
-                    close_session(owner,sessions=DESKTOP_SESSIONS)
+                    close_session(owner,sessions=DESKTOP_SESSIONS,wait=False)
                 path.unlink(missing_ok=True)
     finally:
         os.close(fd)
