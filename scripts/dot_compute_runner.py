@@ -25,6 +25,7 @@ import subprocess
 import tempfile
 import time
 import uuid
+import unicodedata
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -42,9 +43,9 @@ SESSION_IDLE = 600
 SESSION_LIFETIME = 1800
 SESSIONS = {}
 DESKTOP_SESSIONS = {}
-MAX_DESKTOP_IPC = 4 * 1024 * 1024
-MAX_DESKTOP_WORKSPACE = 2 * 1024 * 1024
-MAX_DESKTOP_FILES = 128
+MAX_DESKTOP_IPC = 16 * 1024 * 1024
+MAX_DESKTOP_WORKSPACE = 8 * 1024 * 1024
+MAX_DESKTOP_FILES = 512
 MAX_DESKTOP_CHECKPOINTS_PER_OWNER = 8
 MAX_DESKTOP_STORAGE = 128 * 1024 * 1024
 DESKTOP_MAGIC = b'DOTD1'
@@ -681,6 +682,20 @@ DESKTOP_KEYS = {"Tab","Shift+Tab","Enter","Escape","Backspace","Delete",
                 "ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Home","End","PageUp","PageDown","Space"}
 
 
+def workspace_component(name):
+    # Preserve Linux user filenames without permitting traversal, control
+    # characters, surrogate escapes, or ambiguous Windows separators.
+    return (isinstance(name, str) and name not in {"", ".", ".."}
+            and "/" not in name and "\\" not in name
+            and not any(unicodedata.category(ch).startswith("C") for ch in name)
+            and len(name.encode("utf-8")) <= 255)
+
+
+def workspace_path(name):
+    return (isinstance(name, str) and all(workspace_component(part) for part in name.split("/"))
+            and len(name.split("/")) <= 12 and len(name.encode("utf-8")) <= 1024)
+
+
 def workspace_files(files):
     """Validate a bounded tree independently of the untrusted child."""
     if not isinstance(files, list) or len(files) > MAX_DESKTOP_FILES:
@@ -691,10 +706,7 @@ def workspace_files(files):
         if not isinstance(item, dict) or set(item) not in ({"name","data"},{"name","directory"}):
             raise Rejected("Invalid workspace entry")
         name = item["name"]
-        if not isinstance(name,str) or len(name)>320:
-            raise Rejected("Invalid workspace path")
-        parts=name.split("/")
-        if len(parts)>5 or any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,79}",part) for part in parts) or name in names:
+        if not workspace_path(name) or name in names:
             raise Rejected("Invalid or duplicate workspace path")
         if "directory" in item:
             if item["directory"] is not True:
@@ -951,7 +963,7 @@ def desktop_sandbox_command(name,image):
     command=sandbox_command(name,image)
     # Match the workspace's aggregate file budget. Other providers retain
     # the original smaller per-file ulimit.
-    command[command.index("--ulimit=fsize=1048576:1048576")]="--ulimit=fsize=2097152:2097152"
+    command[command.index("--ulimit=fsize=1048576:1048576")]="--ulimit=fsize=8388608:8388608"
     return command
 
 

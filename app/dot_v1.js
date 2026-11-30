@@ -221,7 +221,7 @@
         if(task.status==="paused"){
           for(const [app,label] of [["editor","文本编辑器"],["files","文件管理器"],["terminal","终端"],["calculator","计算器"]])
             card.append(button(label,() => action("open_app",{app})));
-          card.append(button("保存工作区",async()=>{if(confirm("保存 workspace 中最多128个文件及目录、合计2MiB；仅替换当前任务检查点。确认保存？"))await action("save_workspace",{});}));
+          card.append(button("保存工作区",async()=>{if(confirm("保存 workspace 中最多512个文件及目录、合计8MiB；仅替换当前任务检查点。确认保存？"))await action("save_workspace",{});}));
           card.append(button("保存并关闭桌面",async()=>{if(confirm("加密保存当前工作区、受控应用配置及应用列表后关闭；未保存的编辑内容及进程内存不会保留。确认？"))await action("save_close",{});}));
           card.append(button("关闭桌面",async()=>{if(confirm("未保存的临时文件将丢失，确认关闭？"))await action("close",{});}));
         }

@@ -603,11 +603,11 @@ def test_desktop_workspace_encrypted_task_isolated_and_bounded(tmp_path, monkeyp
     for other,other_task in [("c"*64,task),(owner,"d"*36)]:
         with pytest.raises(runner.Rejected):
             runner.desktop_checkpoint(other,other_task)
-    for invalid in ["../bad","/etc/passwd",".hidden","a/b"]:
+    for invalid in ["../bad","/etc/passwd","a/../b","a/b","a\\\\b","\x00bad"]:
         with pytest.raises(runner.Rejected):
             runner.desktop_checkpoint(owner,task,files=[{"name":invalid,"data":""}])
     with pytest.raises(runner.Rejected):
-        runner.desktop_checkpoint(owner,task,files=[{"name":"too-big","data":"A"*(3*1024*1024)}])
+        runner.desktop_checkpoint(owner,task,files=[{"name":"too-big","data":"A"*(12*1024*1024)}])
     assert runner.desktop_checkpoint(owner,task)==files
     with pytest.raises(runner.Rejected):
         runner.desktop_checkpoint(owner,"d"*36,clear=True)
@@ -850,7 +850,7 @@ def test_workspace_legacy_checkpoint_migration_does_not_erase_other_task(tmp_pat
 def test_desktop_sandbox_file_limit_matches_workspace_and_preserves_isolation():
     image="registry.example/desktop@sha256:"+"a"*64
     command=runner.desktop_sandbox_command("dot-"+"a"*32,image)
-    assert "--ulimit=fsize=2097152:2097152" in command
+    assert "--ulimit=fsize=8388608:8388608" in command
     assert "--ulimit=fsize=1048576:1048576" in runner.sandbox_command("dot-"+"a"*32,image)
     assert "--runtime=runsc" in command and "--network=none" in command
     assert "--read-only" in command and "--cap-drop=ALL" in command
@@ -943,3 +943,35 @@ def test_desktop_save_close_rejection_preserves_live_session(monkeypatch):
     with pytest.raises(runner.WorkspaceRejected):
         runner.desktop_command(owner,task,"save_close",{},manual=True)
     assert runner.DESKTOP_SESSIONS[owner] is session
+
+
+def test_desktop_workspace_unicode_hidden_deep_tree_and_expanded_quota(tmp_path, monkeypatch):
+    import base64
+    import importlib.util
+    import os
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("desktop_child", Path(__file__).resolve().parents[1] / "dot_compute/desktop.py")
+    child = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(child)
+    root = tmp_path / "workspace"
+    root.mkdir()
+    desk = child.Desktop.__new__(child.Desktop)
+    desk.workspace_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    folder = "资料"
+    files = [{"name": folder, "directory": True}]
+    for part in range(8):
+        folder += "/层" + str(part)
+        files.append({"name": folder, "directory": True})
+    files.append({"name": folder + "/.设置", "data": base64.b64encode(b"x" * (3 * 1024 * 1024)).decode()})
+    try:
+        assert runner.workspace_files(files) == files
+        desk.import_workspace(files)
+        assert desk.export_workspace() == files
+        for invalid in ("../x", "a/../b", "/x", "a//b", "a\\b", "x\u202e", "x\ud800", "界"*86, "/".join(["a"]*13)):
+            assert not child.workspace_path(invalid)
+            assert not runner.workspace_path(invalid)
+        assert child.MAX_WORKSPACE == runner.MAX_DESKTOP_WORKSPACE == 8 * 1024 * 1024
+        assert child.MAX_FILES == runner.MAX_DESKTOP_FILES == 512
+        assert child.MAX_LINE == runner.MAX_DESKTOP_IPC == 16 * 1024 * 1024
+    finally:
+        os.close(desk.workspace_fd)

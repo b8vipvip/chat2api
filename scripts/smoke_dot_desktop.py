@@ -36,7 +36,7 @@ def exchange(process, command):
         if not data:
             raise RuntimeError("desktop exited during smoke")
         output.extend(data)
-        if len(output)>4*1024*1024:
+        if len(output)>16*1024*1024:
             raise RuntimeError("desktop smoke response exceeded budget")
         if b"\n" in output:
             line,_,extra=output.partition(b"\n")
@@ -64,7 +64,7 @@ def main():
          "--runtime="+args.runtime,"--network=none","--read-only","--init",
          "--cap-drop=ALL","--security-opt=no-new-privileges","--user=65532:65532",
          "--pids-limit=128","--memory=512m","--memory-swap=512m","--cpus=1",
-         "--ulimit=nofile=256:256","--ulimit=fsize=2097152:2097152",
+         "--ulimit=nofile=256:256","--ulimit=fsize=8388608:8388608",
          "--tmpfs","/tmp:rw,nosuid,nodev,noexec,size=96m,mode=1777","--env","HOME=/tmp",
          "--entrypoint","python3",args.image,"-I","-B","/opt/dot/desktop.py"]
     process=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE)
@@ -73,8 +73,8 @@ def main():
         os.set_blocking(process.stdout.fileno(),False)
         started=exchange(process,{"action":"start"})
         assert started["data"][0]["width"]==800 and started["data"][0]["height"]==450
-        files=[{"name":"project","directory":True},{"name":"project/note.txt",
-                "data":base64.b64encode(b"desktop packaging smoke").decode("ascii")}]
+        files=[{"name":"project","directory":True},{"name":"project/.配置",
+                "data":base64.b64encode(b"x"*(3*1024*1024)).decode("ascii")}]
         environment={"apps":["editor"],"config":[]}
         exchange(process,{"action":"restore_workspace","files":files,"environment":environment})
         saved=exchange(process,{"action":"save_workspace"})

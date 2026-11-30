@@ -11,12 +11,12 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 WIDTH, HEIGHT = 800, 450
-MAX_LINE = 4 * 1024 * 1024
-MAX_WORKSPACE = 2 * 1024 * 1024
-MAX_FILES = 128
-WORKSPACE_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._ -]{0,79}')
+MAX_LINE = 16 * 1024 * 1024
+MAX_WORKSPACE = 8 * 1024 * 1024
+MAX_FILES = 512
 APPS = {"terminal": ["xterm"], "editor": ["mousepad"],
         "files": ["pcmanfm", "--no-desktop"], "calculator": ["xcalc"]}
 CONFIG_FILES = {"mousepad/mousepadrc", "pcmanfm/default/pcmanfm.conf"}
@@ -25,6 +25,20 @@ KEYS = {"Tab":"Tab","Shift+Tab":"shift+Tab","Enter":"Return","Escape":"Escape",
         "Backspace":"BackSpace","Delete":"Delete","ArrowUp":"Up","ArrowDown":"Down",
         "ArrowLeft":"Left","ArrowRight":"Right","Home":"Home","End":"End",
         "PageUp":"Prior","PageDown":"Next","Space":"space"}
+
+
+def workspace_component(name):
+    # Preserve Linux user filenames without permitting traversal, control
+    # characters, surrogate escapes, or ambiguous Windows separators.
+    return (isinstance(name, str) and name not in {"", ".", ".."}
+            and "/" not in name and "\\" not in name
+            and not any(unicodedata.category(ch).startswith("C") for ch in name)
+            and len(name.encode("utf-8")) <= 255)
+
+
+def workspace_path(name):
+    return (isinstance(name, str) and all(workspace_component(part) for part in name.split("/"))
+            and len(name.split("/")) <= 12 and len(name.encode("utf-8")) <= 1024)
 
 
 def run(argv, *, output=False):
@@ -139,10 +153,10 @@ class Desktop:
                         raise ValueError("Workspace entry quota exceeded")
                     names.append(item.name)
             for name in sorted(names):
-                if depth>5 or not WORKSPACE_NAME.fullmatch(name):
+                if depth>12 or not workspace_component(name):
                     raise ValueError("Invalid workspace path")
                 path=prefix+name
-                if len(path)>320 or len(entries)>=MAX_FILES:
+                if not workspace_path(path) or len(entries)>=MAX_FILES:
                     raise ValueError("Workspace entry quota exceeded")
                 fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent)
                 try:
@@ -181,10 +195,7 @@ class Desktop:
             if not isinstance(item,dict) or set(item) not in ({"name","data"},{"name","directory"}):
                 raise ValueError("Invalid workspace entry")
             name=item["name"]
-            if not isinstance(name,str) or len(name)>320:
-                raise ValueError("Invalid workspace path")
-            parts=name.split("/")
-            if len(parts)>5 or any(not WORKSPACE_NAME.fullmatch(part) for part in parts) or name in decoded:
+            if not workspace_path(name) or name in decoded:
                 raise ValueError("Invalid workspace path")
             if "directory" in item:
                 if item["directory"] is not True:
