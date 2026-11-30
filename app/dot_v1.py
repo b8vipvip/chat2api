@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .admin_auth import same_origin_admin_request
 from .private_storage import secure_private_sqlite_files
+from .dot_device_crypto_v1 import DeviceResultCipher
 from .models import ChatCompletionRequest
 from .web_chat_identity_v1 import (
     resolve_dot_task_principal, resolve_web_chat_principal, web_chat_model_decision,
@@ -266,6 +267,12 @@ class DotStore:
                 result TEXT NOT NULL DEFAULT '', created REAL NOT NULL, updated REAL NOT NULL,
                 expires REAL NOT NULL, PRIMARY KEY(owner,id))""")
             db.execute("CREATE INDEX IF NOT EXISTS dot_device_job_target ON dot_device_jobs(owner,device_id,status,created)")
+            if "result_encrypted" not in {row[1] for row in db.execute("PRAGMA table_info(dot_device_jobs)")}:
+                db.execute("ALTER TABLE dot_device_jobs ADD COLUMN result_encrypted INTEGER NOT NULL DEFAULT 0")
+            # The database write lock serializes first-time key creation and
+            # legacy migration across application instances.
+            self.device_cipher=DeviceResultCipher(data_dir,db)
+            self.device_cipher.migrate(db)
             db.execute("""CREATE TABLE IF NOT EXISTS dot_turn_grants (
                 owner TEXT PRIMARY KEY, task_id TEXT NOT NULL, task_updated REAL NOT NULL,
                 ticket_hash TEXT NOT NULL, expires REAL NOT NULL, used INTEGER NOT NULL DEFAULT 0)""")
@@ -1407,6 +1414,10 @@ class DotStore:
                 browser_frame='' WHERE status='manual' AND lease_until<=?""",
                 (time.time(),time.time()))
 
+    def prune_device_retention(self):
+        with self.tx() as db:
+            self._prune_devices(db,time.time())
+
     def _prune_devices(self, db, now):
         db.execute("DELETE FROM dot_device_pairings WHERE expires<=?",(now,))
         db.execute("DELETE FROM dot_local_devices WHERE expires<=?",(now,))
@@ -1584,24 +1595,38 @@ class DotStore:
                     raise ValueError("Invalid screenshot") from error
             else:
                 raise ValueError("Unknown device action")
-            db.execute("""UPDATE dot_device_jobs SET status=?,result=?,claim_hash='',updated=?
-                WHERE owner=? AND id=?""",(body.status,data,now,owner,job_id))
+            encrypted=self.device_cipher.seal(owner,job_id,row["device_id"],row["action"],data) if body.status=="completed" else ""
+            db.execute("""UPDATE dot_device_jobs SET status=?,result=?,result_encrypted=?,claim_hash='',updated=?
+                WHERE owner=? AND id=?""",(body.status,encrypted,int(body.status=="completed"),now,owner,job_id))
 
     def list_device_jobs(self,owner):
         with self.tx() as db:
             self._prune_devices(db,time.time())
-            rows=db.execute("""SELECT id,device_id,action,status,created,updated,
+            rows=db.execute("""SELECT id,device_id,action,status,created,updated,result_encrypted,
                 CASE WHEN action='read_text' THEN result ELSE '' END AS text_result
                 FROM dot_device_jobs WHERE owner=? AND status!='deleted' ORDER BY created DESC LIMIT 32""",(owner,)).fetchall()
-            return [dict(row) for row in rows]
+            result=[]
+            for row in rows:
+                item=dict(row)
+                encrypted=item.pop("result_encrypted")
+                if item["action"]=="read_text" and item["status"]=="completed":
+                    try:
+                        if encrypted!=1:
+                            raise ValueError("Unencrypted device result")
+                        item["text_result"]=self.device_cipher.open(owner,item["id"],item["device_id"],item["action"],item["text_result"])
+                    except ValueError:
+                        item["text_result"]=""
+                        item["result_unavailable"]=True
+                result.append(item)
+            return result
 
     def device_job_image(self,owner,job_id):
         with self.tx() as db:
-            row=db.execute("""SELECT result FROM dot_device_jobs WHERE owner=? AND id=?
+            row=db.execute("""SELECT result,device_id,action,result_encrypted FROM dot_device_jobs WHERE owner=? AND id=?
                 AND action='screenshot' AND status='completed' AND updated>?""",(owner,job_id,time.time()-86400)).fetchone()
-            if not row:
+            if not row or row["result_encrypted"]!=1:
                 raise KeyError(job_id)
-            return base64.b64decode(row["result"],validate=True)
+            return base64.b64decode(self.device_cipher.open(owner,job_id,row["device_id"],row["action"],row["result"]),validate=True)
 
     def cancel_device_job(self,owner,job_id):
         with self.tx() as db:
@@ -1761,6 +1786,7 @@ class DotRuntime:
         self.jobs = {}
         self.loop_task = None
         self.next_autosave_renewal=0.0
+        self.next_device_retention=0.0
 
     async def start(self):
         # A process restart severs in-flight browser RPC ownership. Keep the
@@ -2337,6 +2363,9 @@ class DotRuntime:
 
     async def tick(self):
         await asyncio.to_thread(self.store.expire_manual)
+        if time.monotonic()>=self.next_device_retention:
+            self.next_device_retention=time.monotonic()+60
+            await asyncio.to_thread(self.store.prune_device_retention)
         await self.renew_desktop_autosave()
         for rule in await asyncio.to_thread(self.store.due_proactive_rules):
             current_binding=selection_binding(self.app,rule["owner"],rule["provider"]) if rule["provider"] else ""
@@ -2553,6 +2582,8 @@ def install_dot_v1(app: FastAPI):
             raw=await asyncio.to_thread(store.device_job_image,owner,str(job_id))
         except KeyError as error:
             raise conflict(error) from error
+        except ValueError as error:
+            raise HTTPException(409,"Device result unavailable",headers=PRIVATE) from error
         return Response(raw,media_type="image/jpeg",headers={**PRIVATE,"X-Content-Type-Options":"nosniff"})
 
     @app.post("/api/dot-local/v1/devices/{device_id}/claim")

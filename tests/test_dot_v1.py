@@ -1368,3 +1368,34 @@ def test_autosave_task_stop_and_restart_clear_renewal_authority(tmp_path):
         db.execute("UPDATE dot_tasks SET status='paused',desktop_autosave=1 WHERE owner=? AND id=?",("a",row["id"]))
     store.recover_after_restart()
     assert store.autosave_candidates()==[]
+
+
+def test_device_result_encryption_migration_and_context_binding(tmp_path,monkeypatch):
+    from app.dot_v1 import DotDeviceJobRequest, DotDeviceJobResult
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    store=DotStore(tmp_path)
+    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC")
+    jid=store.create_device_job("a",device["id"],DotDeviceJobRequest(action="read_text",idempotency_key=uuid.uuid4()))
+    claim=store.claim_device_job("a",device["id"],device["token"])
+    store.complete_device_job("a",device["id"],device["token"],jid,
+        DotDeviceJobResult(claim=claim["claim"],status="completed",data="private text"))
+    with store.tx() as db:
+        row=db.execute("SELECT result,result_encrypted FROM dot_device_jobs WHERE id=?",(jid,)).fetchone()
+        assert row["result_encrypted"]==1 and "private text" not in row["result"]
+        envelope=row["result"]
+        with pytest.raises(ValueError):
+            store.device_cipher.open("b",jid,device["id"],"read_text",envelope)
+        with pytest.raises(ValueError):
+            store.device_cipher.open("a",jid,device["id"],"screenshot",envelope)
+        db.execute("UPDATE dot_device_jobs SET result='legacy private text',result_encrypted=0 WHERE id=?",(jid,))
+    store=DotStore(tmp_path)
+    assert store.list_device_jobs("a")[0]["text_result"]=="legacy private text"
+    with store.tx() as db:
+        row=db.execute("SELECT result,result_encrypted FROM dot_device_jobs WHERE id=?",(jid,)).fetchone()
+        assert row["result_encrypted"]==1 and "legacy private text" not in row["result"]
+        db.execute("UPDATE dot_device_jobs SET result=? WHERE id=?",("v1:bad",jid))
+    item=store.list_device_jobs("a")[0]
+    assert item["result_unavailable"] and not item["text_result"]
+    (tmp_path/"dot_device_result.key").unlink()
+    with pytest.raises(RuntimeError,match="key"):
+        DotStore(tmp_path)
