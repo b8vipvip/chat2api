@@ -306,7 +306,7 @@ class Desktop:
             with os.fdopen(fd,"w",encoding="utf-8") as stream:
                 for variable,target in aliases.items():
                     suffix="/"+target if target else ""
-                    stream.write('XDG_'+variable+'_DIR="$HOME'+suffix+'"\\n')
+                    stream.write('XDG_'+variable+'_DIR="$HOME'+suffix+'"\n')
         finally:
             os.close(config_fd)
         self.user_folders_ready=True
