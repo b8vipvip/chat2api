@@ -362,7 +362,8 @@ def install_web_chat_features_v1(app: Any) -> Any:
             body = await request.json()
         except (ValueError, TypeError):
             raise HTTPException(status_code=400, detail="invalid video start body", headers=_PRIVATE_HEADERS)
-        if (not isinstance(body, dict) or set(body) != {"revision", "client_sent_at_ms"}
+        if (not isinstance(body, dict) or set(body) not in ({"revision", "client_sent_at_ms"}, {"revision", "client_sent_at_ms", "codec"})
+                or body.get("codec", "vp8") not in ("vp8", "jpeg")
                 or type(body["revision"]) is not int
                 or type(body["client_sent_at_ms"]) not in (int, float)
                 or not 0 <= body["client_sent_at_ms"] < 10**14):
@@ -375,6 +376,15 @@ def install_web_chat_features_v1(app: Any) -> Any:
                 or snapshot.get("revision") != body["revision"]):
             raise HTTPException(status_code=409, detail="verified native snapshot changed", headers=_PRIVATE_HEADERS)
         canvases = native_video_channels(snapshot)
+        codec = body.get("codec", "vp8")
+        if codec == "jpeg":
+            # Cap individual and aggregate JPEG pixel budgets before Worker allocation.
+            total = sum(item["width"] * item["height"] for item in canvases)
+            factor = min(1.0, (2 * 1024 * 1024 / max(1, total)) ** 0.5)
+            canvases = [{"index": item["index"],
+                         "width": max(2, int(item["width"] * min(factor, 1280 / item["width"], 720 / item["height"])) // 2 * 2),
+                         "height": max(2, int(item["height"] * min(factor, 1280 / item["width"], 720 / item["height"])) // 2 * 2)}
+                        for item in canvases]
         if not canvases:
             raise HTTPException(status_code=404, detail="native Canvas frames unavailable", headers=_PRIVATE_HEADERS)
         client_id = str(row.get("client_id") or "")
@@ -388,7 +398,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
         try:
             opened = video_streams.create(
                 request_id=request_id, owner_key_id=owner, client_id=client_id,
-                websocket=socket, revision=body["revision"], canvases=canvases,
+                websocket=socket, revision=body["revision"], canvases=canvases, codec=codec,
             )
         except ValueError as error:
             raise HTTPException(status_code=429, detail=str(error), headers=_PRIVATE_HEADERS) from None

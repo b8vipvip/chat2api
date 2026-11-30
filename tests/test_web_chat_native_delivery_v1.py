@@ -690,6 +690,30 @@ def test_native_video_api_is_owner_bound_and_relays_verified_worker_frames(tmp_p
         assert [item.get("action") for item in socket.sent if item.get("type")=="chat.native.video.control"]==[
             "start","keyframe","stop","stop"]
 
+        # The same exact owner/socket/revision protocol also negotiates the
+        # bounded independent JPEG fallback; old clients default to VP8.
+        assert client.post(start_url, json={"revision":1,"client_sent_at_ms":100,"codec":"invalid"}, headers=headers).status_code == 422
+        jpeg = client.post(start_url, json={"revision":1,"client_sent_at_ms":100,"codec":"jpeg"},headers=headers)
+        assert jpeg.status_code == 200, jpeg.text
+        fallback = jpeg.json()
+        assert fallback["codec"] == "jpeg" and fallback["fps"] == 5
+        assert socket.sent[-1]["codec"] == "jpeg" and socket.sent[-1]["fps"] == 5
+        import io
+        from PIL import Image
+        out = io.BytesIO()
+        Image.new("RGB",(2,2),"red").save(out,format="JPEG")
+        jpeg_event={**event,"stream_id":fallback["stream_id"],"codec":"jpeg","batch_id":"b"*32,
+            "frames":[{"sequence":0,"timestamp_us":1000,"keyframe":True,
+                       "data":base64.b64encode(out.getvalue()).decode("ascii")}]}
+        assert asyncio.run(app.state.native_video_chunk_receiver("worker-native-video",socket,jpeg_event))["accepted"]
+        fallback_query={**query,"stream_id":fallback["stream_id"]}
+        fallback_result=client.get(poll_url,params=fallback_query)
+        assert fallback_result.status_code == 200
+        assert fallback_result.json()["codec"] == "jpeg"
+        assert fallback_result.json()["frames"][0]["data"] == jpeg_event["frames"][0]["data"]
+        assert client.post(f"/api/user/chat/requests/{request_id}/native-content/video/stop",
+            headers=headers,json={"stream_id":fallback["stream_id"]}).status_code == 200
+
 
 def test_native_video_cleanup_scheduler_is_owned_by_custom_lifespan(tmp_path: Path) -> None:
     settings = Settings(

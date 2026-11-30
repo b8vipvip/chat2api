@@ -389,3 +389,44 @@ def test_gap_inside_batch_retains_only_recovery_keyframe_suffix():
     assert [item["sequence"] for item in result["frames"]] == [4, 5]
     assert result["frames"][0]["keyframe"]
     assert store.total_bytes == sum(len(item["data"]) for item in frames[2:])
+
+
+def test_jpeg_fallback_owner_codec_dimensions_and_latest_frame():
+    import io
+    from PIL import Image
+    store = NativeVideoStreamStore()
+    socket = object()
+    opened = store.create(request_id="req_jpeg_fallback123", owner_key_id="owner",
+        client_id="worker", websocket=socket, revision=1, codec="jpeg",
+        canvases=[{"index":0,"width":320,"height":240}])
+    assert opened["fps"] == 5 and opened["codec"] == "jpeg"
+    def jpeg(width, height, color):
+        out = io.BytesIO()
+        Image.new("RGB", (width, height), color).save(out, format="JPEG")
+        return out.getvalue()
+    def send(sequence, payload, codec="jpeg", keyframe=True, owner="owner"):
+        msg = event(opened, batch=f"{sequence+1:032x}",
+                    frames=[frame(sequence,sequence+1,keyframe,payload)])
+        msg["codec"] = codec
+        return store.ingest(client_id="worker", websocket=socket, owner_key_id=owner, message=msg)
+    assert not send(0,b"not an image")["accepted"]
+    assert not send(0,jpeg(321,240,"red"))["accepted"]
+    assert not send(0,jpeg(320,240,"red"),codec="vp8")["accepted"]
+    assert not send(0,jpeg(320,240,"red"),owner="other")["accepted"]
+    assert not send(0,jpeg(320,240,"red"),keyframe=False)["accepted"]
+    too_many = event(opened, frames=[frame(0,1,payload=jpeg(320,240,"red")),
+                                     frame(1,2,payload=jpeg(320,240,"red"))])
+    too_many["codec"] = "jpeg"
+    assert store.ingest(client_id="worker",websocket=socket,owner_key_id="owner",message=too_many)["reason"] == "invalid-video-batch"
+    assert send(0,jpeg(320,240,"red"))["accepted"]
+    assert send(3,jpeg(320,240,"blue"))["accepted"]
+    result = store.poll(stream_id=opened["stream_id"], owner_key_id="owner",
+        request_id=opened["request_id"], canvas_index=0, after=-1)
+    assert result["codec"] == "jpeg"
+    assert [f["sequence"] for f in result["frames"]] == [3]
+    assert store.total_bytes == len(result["frames"][0]["data"])
+    with pytest.raises(ValueError):
+        store.create(request_id=opened["request_id"],owner_key_id="owner",
+            client_id="worker",websocket=socket,revision=1,codec="jpeg",
+            canvases=[{"index":0,"width":1920,"height":1080}])
+    assert opened["stream_id"] in store.sessions
