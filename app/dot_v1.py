@@ -126,8 +126,18 @@ class DotDevicePair(BaseModel):
 
 class DotDeviceJobRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["screenshot","read_text"]
+    action: Literal["screenshot","read_text","preview"]
     idempotency_key: uuid.UUID
+
+
+class DotDeviceClaimCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    claim: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class DotDevicePreviewFrame(DotDeviceClaimCheck):
+    sequence: int = Field(ge=1,le=8,strict=True)
+    data: str = Field(min_length=1,max_length=180000)
 
 
 class DotDeviceJobResult(BaseModel):
@@ -280,6 +290,10 @@ class DotStore:
                 db.execute("ALTER TABLE dot_device_jobs ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'not_required'")
             if "parent_task_id" not in {row[1] for row in db.execute("PRAGMA table_info(dot_device_jobs)")}:
                 db.execute("ALTER TABLE dot_device_jobs ADD COLUMN parent_task_id TEXT NOT NULL DEFAULT ''")
+            for name,definition in {"preview_started":"REAL NOT NULL DEFAULT 0","frame_seq":"INTEGER NOT NULL DEFAULT 0",
+                                    "frame_at":"REAL NOT NULL DEFAULT 0"}.items():
+                if name not in {row[1] for row in db.execute("PRAGMA table_info(dot_device_jobs)")}:
+                    db.execute(f"ALTER TABLE dot_device_jobs ADD COLUMN {name} {definition}")
             self.device_cipher=DeviceResultCipher(data_dir,db)
             self.device_cipher.migrate(db)
             db.execute("""CREATE TABLE IF NOT EXISTS dot_turn_grants (
@@ -1284,7 +1298,10 @@ class DotStore:
         with self.tx() as db:
             db.execute("UPDATE dot_tasks SET desktop_autosave=0 WHERE desktop_autosave!=0")
             # Never re-dispatch a request that may have executed on a device.
-            db.execute("UPDATE dot_device_jobs SET status='interrupted',claim_hash='',updated=? WHERE status='claimed'",(now,))
+            db.execute("""UPDATE dot_device_jobs SET status='interrupted',claim_hash='',updated=?,
+                result=CASE WHEN action='preview' THEN '' ELSE result END,
+                result_encrypted=CASE WHEN action='preview' THEN 0 ELSE result_encrypted END
+                WHERE status='claimed'""",(now,))
             resumable=db.execute("""UPDATE dot_tasks SET status=CASE WHEN stop_requested THEN 'cancelled' ELSE 'scheduled' END,
                 request_id='',run_at=?,lease_until=0,updated=?,error='Resuming persisted multi-agent analysis'
                 WHERE status='running' AND multi_agent=1 AND agent_state IN ('pending','ready')
@@ -1456,6 +1473,10 @@ class DotStore:
         db.execute("""UPDATE dot_device_jobs SET status=CASE WHEN status='claimed' THEN 'interrupted' ELSE 'cancelled' END,
             claim_hash='',updated=? WHERE status IN ('queued','claimed','pending_approval') AND
             (expires<=? OR NOT EXISTS(SELECT 1 FROM dot_local_devices d WHERE d.id=dot_device_jobs.device_id AND d.owner=dot_device_jobs.owner))""",(now,now))
+        db.execute("""UPDATE dot_device_jobs SET status='interrupted',claim_hash='',result='',result_encrypted=0,updated=?
+            WHERE action='preview' AND status='claimed' AND preview_started>0 AND preview_started+12<=?""",(now,now))
+        db.execute("""UPDATE dot_device_jobs SET result='',result_encrypted=0
+            WHERE action='preview' AND status!='claimed' AND result!=''""")
         db.execute("DELETE FROM dot_device_jobs WHERE updated<? AND status NOT IN ('queued','claimed','pending_approval')",(now-86400,))
 
     def create_device_pairing(self, owner):
@@ -1649,6 +1670,79 @@ class DotStore:
                 WHERE owner=? AND id=?""",(hashlib.sha256(claim.encode()).hexdigest(),now+120,now,owner,row["id"]))
             return {"id":row["id"],"action":row["action"],"claim":claim,"expires_in":120,"share_with_model":bool(row["parent_task_id"])}
 
+    @staticmethod
+    def _sanitize_device_jpeg(data):
+        # Decode and re-encode a bounded JPEG; do not serve arbitrary
+        # device-provided content types, metadata or decompression bombs.
+        import io
+        from PIL import Image
+        try:
+            raw=base64.b64decode(data,validate=True)
+            if len(raw)>120000:
+                raise ValueError("Screenshot exceeds budget")
+            with Image.open(io.BytesIO(raw)) as source:
+                if source.format!="JPEG" or not (1<=source.width<=800 and 1<=source.height<=450):
+                    raise ValueError("Invalid screenshot dimensions")
+                buffer=io.BytesIO()
+                source.convert("RGB").save(buffer,format="JPEG",quality=70)
+            if buffer.tell()>120000:
+                raise ValueError("Screenshot exceeds budget")
+            return base64.b64encode(buffer.getvalue()).decode("ascii")
+        except Exception as error:
+            raise ValueError("Invalid screenshot") from error
+
+    def _checked_device_claim(self,db,owner,device_id,token,job_id,claim,now):
+        self._device_job_authority(db,owner,device_id,token)
+        policy=self._policy(db,owner)
+        row=db.execute("""SELECT * FROM dot_device_jobs WHERE owner=? AND device_id=? AND id=?
+            AND status='claimed' AND expires>? AND (?=0 OR approval_status='approved')
+            AND (parent_task_id='' OR EXISTS(SELECT 1 FROM dot_tasks t
+                WHERE t.owner=dot_device_jobs.owner AND t.id=dot_device_jobs.parent_task_id
+                AND t.phase='device_wait' AND t.status='scheduled' AND t.stop_requested=0
+                AND t.local_device_job_id=dot_device_jobs.id))""",
+            (owner,device_id,job_id,now,int(policy["require_approval_for_compute"]))).fetchone()
+        if not row or not secrets.compare_digest(row["claim_hash"],hashlib.sha256(claim.encode()).hexdigest()):
+            raise ValueError("Device job claim unavailable")
+        return row
+
+    def check_device_claim(self,owner,device_id,token,job_id,claim):
+        now=time.time()
+        with self.tx() as db:
+            row=self._checked_device_claim(db,owner,device_id,token,job_id,claim,now)
+            if row["action"]=="preview":
+                if row["parent_task_id"] or row["frame_seq"]>=8 or (row["preview_started"] and now>=row["preview_started"]+12):
+                    raise ValueError("Preview expired")
+                if not row["preview_started"]:
+                    db.execute("UPDATE dot_device_jobs SET preview_started=? WHERE owner=? AND id=?",(now,owner,job_id))
+            return {"ok":True}
+
+    def upload_device_preview(self,owner,device_id,token,job_id,body):
+        now=time.time()
+        with self.tx() as db:
+            row=self._checked_device_claim(db,owner,device_id,token,job_id,body.claim,now)
+            if (row["action"]!="preview" or row["parent_task_id"] or not row["preview_started"]
+                    or now>=row["preview_started"]+12 or body.sequence!=row["frame_seq"]+1
+                    or (row["frame_seq"] and now-row["frame_at"]<0.8)):
+                raise ValueError("Preview frame outside authorized window")
+            frame=self._sanitize_device_jpeg(body.data)
+            encrypted=self.device_cipher.seal(owner,job_id,device_id,"preview",frame)
+            db.execute("""UPDATE dot_device_jobs SET result=?,result_encrypted=1,frame_seq=?,frame_at=?
+                WHERE owner=? AND id=?""",(encrypted,body.sequence,now,owner,job_id))
+
+    def device_preview_image(self,owner,job_id):
+        now=time.time()
+        with self.tx() as db:
+            if not local_device_enabled() or not self._policy(db,owner)["enabled"]:
+                raise KeyError(job_id)
+            row=db.execute("""SELECT j.* FROM dot_device_jobs j JOIN dot_local_devices d
+                ON j.owner=d.owner AND j.device_id=d.id WHERE j.owner=? AND j.id=?
+                AND j.action='preview' AND j.status='claimed' AND j.result_encrypted=1
+                AND j.preview_started>0 AND j.preview_started+12>? AND j.expires>? AND d.expires>?""",
+                (owner,job_id,now,now,now)).fetchone()
+            if not row or (self._policy(db,owner)["require_approval_for_compute"] and row["approval_status"]!="approved"):
+                raise KeyError(job_id)
+            return base64.b64decode(self.device_cipher.open(owner,job_id,row["device_id"],"preview",row["result"]),validate=True)
+
     def complete_device_job(self,owner,device_id,token,job_id,body):
         now=time.time()
         with self.tx() as db:
@@ -1671,34 +1765,21 @@ class DotStore:
                 if len(data.encode("utf-8"))>8192 or "\x00" in data:
                     raise ValueError("Text result exceeds budget")
             elif row["action"]=="screenshot":
-                # Decode and re-encode a bounded JPEG; do not serve arbitrary
-                # device-provided content types, metadata or decompression bombs.
-                import io
-                from PIL import Image
-                try:
-                    raw=base64.b64decode(data,validate=True)
-                    if len(raw)>120000:
-                        raise ValueError("Screenshot exceeds budget")
-                    with Image.open(io.BytesIO(raw)) as source:
-                        if source.format!="JPEG" or not (1<=source.width<=800 and 1<=source.height<=450):
-                            raise ValueError("Invalid screenshot dimensions")
-                        buffer=io.BytesIO()
-                        source.convert("RGB").save(buffer,format="JPEG",quality=70)
-                    if buffer.tell()>120000:
-                        raise ValueError("Screenshot exceeds budget")
-                    data=base64.b64encode(buffer.getvalue()).decode("ascii")
-                except Exception as error:
-                    raise ValueError("Invalid screenshot") from error
+                data=self._sanitize_device_jpeg(data)
+            elif row["action"]=="preview":
+                if data or row["parent_task_id"] or row["frame_seq"]<1:
+                    raise ValueError("Invalid preview completion")
             else:
                 raise ValueError("Unknown device action")
-            encrypted=self.device_cipher.seal(owner,job_id,row["device_id"],row["action"],data) if body.status=="completed" else ""
+            keep_result=body.status=="completed" and row["action"]!="preview"
+            encrypted=self.device_cipher.seal(owner,job_id,row["device_id"],row["action"],data) if keep_result else ""
             db.execute("""UPDATE dot_device_jobs SET status=?,result=?,result_encrypted=?,claim_hash='',updated=?
-                WHERE owner=? AND id=?""",(body.status,encrypted,int(body.status=="completed"),now,owner,job_id))
+                WHERE owner=? AND id=?""",(body.status,encrypted,int(keep_result),now,owner,job_id))
 
     def list_device_jobs(self,owner):
         with self.tx() as db:
             self._prune_devices(db,time.time())
-            rows=db.execute("""SELECT id,device_id,action,status,approval_status,created,updated,result_encrypted,parent_task_id,
+            rows=db.execute("""SELECT id,device_id,action,status,approval_status,created,updated,result_encrypted,parent_task_id,frame_seq,
                 CASE WHEN action='read_text' THEN result ELSE '' END AS text_result
                 FROM dot_device_jobs WHERE owner=? AND status!='deleted' ORDER BY created DESC LIMIT 32""",(owner,)).fetchall()
             result=[]
@@ -2764,6 +2845,33 @@ def install_dot_v1(app: FastAPI):
         except ValueError as error:
             raise HTTPException(409,"Device result unavailable",headers=PRIVATE) from error
         return Response(raw,media_type="image/jpeg",headers={**PRIVATE,"X-Content-Type-Options":"nosniff"})
+
+    @app.get("/api/user/chat/dot/device-jobs/{job_id}/preview")
+    async def dot_device_preview_image(job_id: uuid.UUID,request: Request):
+        owner,_=await identity(request)
+        try:
+            raw=await asyncio.to_thread(store.device_preview_image,owner,str(job_id))
+        except (KeyError,ValueError) as error:
+            raise HTTPException(404,"Preview unavailable",headers=PRIVATE) from error
+        return Response(raw,media_type="image/jpeg",headers={**PRIVATE,"X-Content-Type-Options":"nosniff"})
+
+    @app.post("/api/dot-local/v1/devices/{device_id}/jobs/{job_id}/check")
+    async def dot_device_claim_check(device_id: str,job_id: uuid.UUID,body: DotDeviceClaimCheck,request: Request):
+        owner,token=await device_identity(device_id,request)
+        try:
+            result=await asyncio.to_thread(store.check_device_claim,owner,device_id,token,str(job_id),body.claim)
+        except ValueError as error:
+            raise HTTPException(409,"Device claim unavailable",headers=PRIVATE) from error
+        return JSONResponse(result,headers=PRIVATE)
+
+    @app.post("/api/dot-local/v1/devices/{device_id}/jobs/{job_id}/preview")
+    async def dot_device_preview_upload(device_id: str,job_id: uuid.UUID,body: DotDevicePreviewFrame,request: Request):
+        owner,token=await device_identity(device_id,request)
+        try:
+            await asyncio.to_thread(store.upload_device_preview,owner,device_id,token,str(job_id),body)
+        except ValueError as error:
+            raise HTTPException(409,"Preview frame rejected",headers=PRIVATE) from error
+        return JSONResponse({"ok":True},headers=PRIVATE)
 
     @app.post("/api/dot-local/v1/devices/{device_id}/claim")
     async def dot_device_job_claim(device_id: str,request: Request):

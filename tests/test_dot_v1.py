@@ -1519,3 +1519,47 @@ def test_agent_local_request_stop_and_uncertain_restart_never_replay(tmp_path,mo
     assert store.due()==[]
     assert store.claim_device_job("a",device["id"],device["token"]) is None
     assert next(t for t in store.list("a") if t["id"]==row["id"])["status"]=="interrupted"
+
+
+def test_local_short_preview_is_bounded_encrypted_and_revocable(tmp_path,monkeypatch):
+    import base64
+    import io
+    from PIL import Image
+    import app.dot_v1 as module
+    from app.dot_v1 import DotDeviceJobRequest,DotDevicePreviewFrame,DotDeviceJobResult
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    clock=[1000.0]
+    monkeypatch.setattr(module.time,"time",lambda:clock[0])
+    store=DotStore(tmp_path)
+    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC")
+    jid=store.create_device_job("a",device["id"],DotDeviceJobRequest(action="preview",idempotency_key=uuid.uuid4()))
+    claim=store.claim_device_job("a",device["id"],device["token"])["claim"]
+    out=io.BytesIO()
+    Image.new("RGB",(32,32)).save(out,format="JPEG")
+    data=base64.b64encode(out.getvalue()).decode()
+    frame=DotDevicePreviewFrame(claim=claim,sequence=1,data=data)
+    with pytest.raises(ValueError):
+        store.upload_device_preview("a",device["id"],device["token"],jid,frame)
+    store.check_device_claim("a",device["id"],device["token"],jid,claim)
+    store.upload_device_preview("a",device["id"],device["token"],jid,frame)
+    assert store.device_preview_image("a",jid).startswith(b"\xff\xd8")
+    with pytest.raises(KeyError):
+        store.device_preview_image("b",jid)
+    with pytest.raises(ValueError):
+        store.upload_device_preview("a",device["id"],device["token"],jid,frame)
+    with pytest.raises(ValueError):
+        store.upload_device_preview("a",device["id"],device["token"],jid,frame.model_copy(update={"sequence":2}))
+    clock[0]+=1
+    store.upload_device_preview("a",device["id"],device["token"],jid,frame.model_copy(update={"sequence":2}))
+    with store.tx() as db:
+        assert db.execute("SELECT result FROM dot_device_jobs WHERE id=?",(jid,)).fetchone()[0].startswith("v1:")
+    clock[0]+=12
+    with pytest.raises(KeyError):
+        store.device_preview_image("a",jid)
+    with pytest.raises(ValueError):
+        store.check_device_claim("a",device["id"],device["token"],jid,claim)
+    store.prune_device_retention()
+    with store.tx() as db:
+        assert not db.execute("SELECT result FROM dot_device_jobs WHERE id=?",(jid,)).fetchone()[0]
+    with pytest.raises(ValueError):
+        store.create("a",DotGoal(goal="analyze",model="default",idempotency_key=uuid.uuid4(),device_evidence_id=uuid.UUID(jid)))

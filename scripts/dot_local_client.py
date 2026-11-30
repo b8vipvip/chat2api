@@ -42,31 +42,51 @@ def post(opener, origin, path, payload=None, token=None):
         return json.loads(raw)
 
 
-def execute_local_job(job):
+def capture_jpeg():
+    from PIL import ImageGrab
+    image=ImageGrab.grab()
+    image.thumbnail((800,450))
+    out=io.BytesIO()
+    image.convert("RGB").save(out,format="JPEG",quality=65)
+    data=out.getvalue()
+    if len(data)>120000:
+        raise ValueError("Image too large")
+    return base64.b64encode(data).decode("ascii")
+
+
+def execute_local_job(job, check, upload):
     action=job.get("action")
-    if action not in ("screenshot","read_text"):
+    if action not in ("screenshot","read_text","preview"):
         return "denied",""
     # No remote path, command, coordinates, or credential is ever accepted.
     print("Dot request:",action,". Results are sent to the paired account.")
     if job.get("share_with_model") is True:
         print("The result will also be sent to the Worker model for this Dot task.")
+    if action=="preview":
+        print("Screen preview: at most 8 images over 12 seconds, visible to the paired account. Ctrl+C stops.")
     if input("Approve this specific request? Type YES: ").strip()!="YES":
         return "denied",""
     try:
         if action=="screenshot":
-            from PIL import ImageGrab
-            image=ImageGrab.grab()
-            image.thumbnail((800,450))
-            out=io.BytesIO()
-            image.convert("RGB").save(out,format="JPEG",quality=65)
-            data=out.getvalue()
-            if len(data)>120000:
-                raise ValueError("Image too large")
-            return "completed",base64.b64encode(data).decode("ascii")
+            check()
+            return "completed",capture_jpeg()
+        if action=="preview":
+            started=time.monotonic()
+            for sequence in range(1,9):
+                if time.monotonic()-started>=10:
+                    break
+                check()
+                upload(sequence,capture_jpeg())
+                if sequence<8:
+                    time.sleep(1)
+            # Keep the latest frame visible briefly before terminal erasure.
+            time.sleep(1)
+            return "completed",""
         path=Path(input("Enter the local text file you explicitly choose to share: ").strip()).expanduser()
         # Local human selects the path; remote request cannot supply it.
         if path.is_symlink() or not path.is_file():
             raise ValueError("Not a regular file")
+        check()
         with path.open("rb") as source:
             if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
                 raise ValueError("Not a regular file")
@@ -118,7 +138,12 @@ def main():
                     if not re.fullmatch(r"[0-9a-f-]{36}",job_id) or not re.fullmatch(r"[0-9a-f]{64}",claim):
                         raise ValueError("Invalid job")
                     started=time.monotonic()
-                    status,data=execute_local_job(job)
+                    endpoint=target+"/jobs/"+job_id
+                    def check():
+                        post(opener,origin,endpoint+"/check",{"claim":claim},token)
+                    def upload(sequence,data):
+                        post(opener,origin,endpoint+"/preview",{"claim":claim,"sequence":sequence,"data":data},token)
+                    status,data=execute_local_job(job,check,upload)
                     if time.monotonic()-started<115:
                         # A lost completion acknowledgement never triggers
                         # another capture or a duplicate upload.

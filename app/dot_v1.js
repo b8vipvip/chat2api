@@ -206,7 +206,7 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
       row.append(node("h3",device.name),node("p",device.online?"在线（本地确认后执行）":"离线"));
       if(device.online && data.local_device_enabled){
         agentDeviceSelect.append(new Option(device.name,device.id));
-        for(const [action,label] of [["screenshot","请求截图"],["read_text","请求本地选择文本文件"]]){
+        for(const [action,label] of [["screenshot","请求截图"],["read_text","请求本地选择文本文件"],["preview","请求短时画面预览"]]){
           row.append(button(label,async()=>{
             if(confirm("设备操作者必须在本机确认；结果仅保存至此账户，24小时后过期。"))
               await api(base+"/devices/"+device.id+"/jobs","POST",{action,idempotency_key:crypto.randomUUID()});
@@ -227,7 +227,12 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
     for(const job of data.local_device_jobs||[]){
       const row=node("article","");
       row.className="utility-item";
-      row.append(node("p",(job.action==="screenshot"?"截图":"本地文本")+" · "+job.status));
+      row.append(node("p",({screenshot:"截图",read_text:"本地文本",preview:"短时画面"}[job.action]||job.action)+" · "+job.status));
+      if(job.action==="preview"&&job.status==="claimed"&&job.frame_seq){
+        const image=document.createElement("img");image.width=400;image.alt="本机授权短时预览";
+        image.dataset.localPreview=job.id;image.src=base+"/device-jobs/"+job.id+"/preview?r="+Date.now();
+        image.onerror=()=>image.remove();row.append(image);
+      }
       if(job.status==="completed" && job.action==="screenshot"){
         const image=document.createElement("img");
         image.src=base+"/device-jobs/"+job.id+"/image";
@@ -237,7 +242,7 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
       }else if(job.status==="completed"){
         row.append(node("pre",job.text_result));
       }
-      if(job.status==="completed"&&!job.result_unavailable && data.local_device_enabled
+      if(job.status==="completed"&&["screenshot","read_text"].includes(job.action)&&!job.result_unavailable && data.local_device_enabled
           && (data.local_devices||[]).some(device=>device.id===job.device_id)){
         evidenceSelect.append(new Option((job.action==="screenshot"?"截图":"文本")+" · "+new Date(job.updated*1000).toLocaleString(),job.id));
       }
@@ -388,7 +393,7 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
           await api(path+"/run","POST",{repeat_seconds:interval,timezone:zone.trim(),local_start:start.trim()});
         }));
       }
-      if (task.status === "scheduled") card.append(button("暂停", () => api(path + "/control/pause", "POST")));
+      if (task.status === "scheduled" && task.phase!=="device_wait") card.append(button("暂停", () => api(path + "/control/pause", "POST")));
       if (task.status === "running" && task.provider && !task.stop_requested) card.append(button(task.pause_requested ? "撤销暂停" : (task.phase === "tool" ? "暂停读取" : "步骤结束后暂停"), () => api(path + "/control/" + (task.pause_requested ? "resume" : "pause"), "POST")));
       if (task.status === "paused") card.append(button("恢复", () => api(path + "/control/resume", "POST")));
       if (["queued","scheduled","paused","running","manual","pending_approval"].includes(task.status) && !task.stop_requested)
@@ -467,6 +472,7 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
   });
   execute(async () => {}, true);
   setInterval(() => { if (!document.hidden && owner && !busy && !liveTaskId && !rtcPreview) execute(async () => {}); }, 4000);
+  setInterval(()=>{if(!document.hidden)for(const image of document.querySelectorAll("img[data-local-preview]"))image.src=base+"/device-jobs/"+image.dataset.localPreview+"/preview?r="+Date.now();},1000);
   window.addEventListener("pagehide",()=>{
     const preview=rtcPreview;
     rtcEpoch++;visibilityEpoch++;
