@@ -158,6 +158,11 @@
       if (task.tool_attempt && task.phase === "tool") card.append(node("p", "当前工具尝试：" + task.tool_attempt + "/3"));
       if (task.provider) card.append(node("p", "自主工具：" + task.provider + " · " + task.phase));
       if (task.multi_agent) card.append(node("p",(task.agent_tool_mode?"多 Agent 独立只读取证":"多 Agent 协作")+" · " + task.agent_state));
+      if(task.dynamic_agents){
+        card.append(node("p","动态分工 · "+task.agent_allocation_state));
+        for(const item of task.agent_assignments||[])
+          card.append(node("p","Agent "+(item.agent+1)+"（"+(item.provider||"分析")+"）："+item.focus+"；交付："+item.deliverable));
+      }
       if (task.desktop_vision) card.append(node("p","已授权本任务的桌面截图输入及模型操作（独立沙箱）"));
       if (task.origin === "proactive") card.append(node("p","主动监测触发的任务"));
       if (task.pause_requested && task.status === "running") card.append(node("p", task.phase === "tool" ? "正在请求暂停读取" : "将在当前步骤结束后暂停"));
@@ -293,9 +298,12 @@
     e.preventDefault(); execute(async () => {
       const goal = byId("dotGoal").value, model = byId("dotModel").value, provider = byId("dotProvider").value, use_memory = byId("dotUseMemory").checked, multi_agent = byId("dotMultiAgent").checked;
       const desktop_vision=byId("dotDesktopVision").checked;
+      const dynamic_agents=byId("dotDynamicAgents").checked;
+      if(dynamic_agents && (!multi_agent || !provider || !provider.split(",").every(p=>["github","gmail","slack"].includes(p))))
+        throw new Error("动态任务分配需要开启多 Agent 并选择只读插件");
       if(desktop_vision && provider!=="desktop_session")throw new Error("视觉操作只能用于独立云桌面任务");
       if(desktop_vision && !confirm("此任务会把云桌面截图作为图片输入发送给模型，并允许模型在隔离桌面操作。不要在该任务中输入不希望模型看到的秘密。是否授权？"))return;
-      if (!pending || pending.goal !== goal || pending.model !== model || pending.provider !== provider || pending.use_memory !== use_memory || pending.multi_agent !== multi_agent || pending.desktop_vision !== desktop_vision) pending = {goal, model, provider, use_memory, multi_agent, desktop_vision, idempotency_key: crypto.randomUUID()};
+      if (!pending || pending.goal !== goal || pending.model !== model || pending.provider !== provider || pending.use_memory !== use_memory || pending.multi_agent !== multi_agent || pending.desktop_vision !== desktop_vision || pending.dynamic_agents !== dynamic_agents) pending = {goal, model, provider, use_memory, multi_agent, desktop_vision, dynamic_agents, idempotency_key: crypto.randomUUID()};
       await api(base + "/tasks", "POST", pending); pending = null; byId("dotGoal").value = ""; await loadLearnedMemory();
     });
   });

@@ -66,6 +66,36 @@ def read_agent_providers(selection):
     return sorted(providers) if providers and providers <= AGENT_READ_PROVIDERS else []
 
 
+def default_agent_work_plan(selection):
+    providers=read_agent_providers(selection)
+    return [{"agent":i,"provider":providers[i] if i<len(providers) else "",
+             "focus":"Read evidence relevant to the user goal" if i<len(providers) else "Independently identify gaps and constraints",
+             "deliverable":"Facts with source references and unresolved questions"}
+            for i in range(3)]
+
+
+def validate_agent_work_plan(value, selection):
+    if not isinstance(value,dict) or set(value)!={"assignments"}:
+        raise ValueError("Invalid agent allocation")
+    rows=value["assignments"]
+    defaults=default_agent_work_plan(selection)
+    if not isinstance(rows,list) or len(rows)!=3:
+        raise ValueError("Expected exactly three bounded assignments")
+    result=[]
+    for expected,row in zip(defaults,rows):
+        if not isinstance(row,dict) or set(row)!={"agent","provider","focus","deliverable"}:
+            raise ValueError("Invalid agent assignment")
+        if type(row["agent"]) is not int or row["agent"]!=expected["agent"] or row["provider"]!=expected["provider"]:
+            raise ValueError("Agent allocation cannot change provider authority")
+        for key in ("focus","deliverable"):
+            value=row[key]
+            if not isinstance(value,str) or not value.strip() or len(value)>600 or "\x00" in value:
+                raise ValueError("Invalid agent assignment text")
+        result.append({"agent":row["agent"],"provider":row["provider"],
+                       "focus":row["focus"].strip(),"deliverable":row["deliverable"].strip()})
+    return result
+
+
 def selection_binding(app, owner, selection):
     providers = sorted(selected_providers(selection))
     values = {provider: binding(app, owner, provider) for provider in providers}

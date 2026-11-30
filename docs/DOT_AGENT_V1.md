@@ -137,3 +137,7 @@ Runner 将最近一次成功浏览器动作的可恢复 HTTPS 页面 URL 与当�
 
 ### 可选 WebRTC 桌面只读预览
 服务端安装 aiortc，管理员设置 CHAT2API_DOT_RTC_ENABLED=1 和 CHAT2API_DOT_RTC_CLIENT_CIDRS（最多16个精确 /24 或更窄 IPv4、/64 或更窄 IPv6 网段；默认禁用）。Web Chat 暂停的独立桌面任务可主动开启单路接收视频。同源认证、owner/task/preview lease、审批、配额、300秒生命周期、连接超时及断线清理复用现有 Dot 边界；每次捕获重新授权，JPEG 转换成实时视频帧，目标20fps，不积压帧。拒绝音频、数据通道、发送轨道、未批准 IP、mDNS、relay、低端口和任意 ICE 服务器；不开放 trickle。仅用于管理员明确配置的直连可信网络，需要浏览器提供允许的字面 UDP candidate 和可达的服务端 UDP host candidate。浏览器 mDNS、NAT、反代或防火墙可能导致无法直连；此时使用 MJPEG。未实现 TURN/公网穿透、实测高帧率和双向控制。默认不开放任何 WebRTC 会话。
+
+
+### 动态多 Agent 子任务分配
+新任务可显式开启 dynamic_agents（必须多 Agent 且选定 GitHub/Gmail/Slack 只读 provider）。额外一次无工具协调模型调用为固定三个槽位分配具体子目标和交付要求；provider/agent 序号由服务端锁定、不能由模型重新授权，实际工具预算和读隔离不变。计划在父任务租约下持久化后才允许工具 dispatch，已保存计划跨重启复用；分配失败或请求结果不确定时使用确定性的本地默认分工，不重放未知模型请求。独立只读 Agent 仅得到自己分配的子目标，工具免费分析角色不获得插件；最终综合看到分工和证据。此版本尚非任意动态创建/迁移 Agent、跨可变桌面协作或无限任务图。
