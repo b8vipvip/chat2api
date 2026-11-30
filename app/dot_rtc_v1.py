@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import importlib.util
+import hashlib
+import hmac
 import io
 import ipaddress
 import os
@@ -31,11 +33,97 @@ def rtc_networks():
         return ()
 
 
+def public_rtc_ip(ip):
+    return (ip.is_global and not ip.is_multicast and not ip.is_reserved
+            and not ip.is_loopback and not ip.is_link_local
+            and getattr(ip,"ipv4_mapped",None) is None)
+
+
+def turn_config():
+    """Operator-only TURN REST settings; never accept a user supplied URL."""
+    if os.environ.get("CHAT2API_DOT_RTC_TURN_ENABLED") != "1":
+        return None
+    try:
+        raw=os.environ["CHAT2API_DOT_RTC_TURN_IP"]
+        if "%" in raw:
+            return None
+        ip=ipaddress.ip_address(raw)
+        port=int(os.environ.get("CHAT2API_DOT_RTC_TURN_PORT","3478"))
+        secret=os.environ["CHAT2API_DOT_RTC_TURN_SECRET"].encode("utf-8")
+        raw_ranges=os.environ["CHAT2API_DOT_RTC_TURN_RELAY_CIDRS"]
+        if not public_rtc_ip(ip) or not 1024<=port<=65535 or not 32<=len(secret)<=256 or len(raw_ranges)>1024:
+            return None
+        ranges=tuple(ipaddress.ip_network(item.strip(),strict=True) for item in raw_ranges.split(","))
+        if not ranges or len(ranges)>16 or any(
+                n.prefixlen < (24 if n.version==4 else 64) or
+                not public_rtc_ip(n.network_address) or not public_rtc_ip(n.broadcast_address)
+                for n in ranges):
+            return None
+        host="["+str(ip)+"]" if ip.version==6 else str(ip)
+        return ("turn:"+host+":"+str(port)+"?transport=udp","stun:"+host+":"+str(port),secret,ranges)
+    except (ValueError,KeyError,UnicodeError):
+        return None
+
+
 def rtc_enabled():
+    if os.environ.get("CHAT2API_DOT_RTC_TURN_ENABLED")=="1" and turn_config() is None:
+        return False
     return bool(rtc_networks()) and importlib.util.find_spec("aiortc") is not None
 
 
-def allowed_offer(sdp, networks):
+def rtc_stun_url():
+    config=turn_config()
+    return config[1] if config and rtc_enabled() else ""
+
+
+def turn_credential(config, peer_id, now=None):
+    # coturn REST API: the shared secret never leaves the server. Only the
+    # server's ICE agent receives a short-lived per-peer username/password.
+    expiration=int(time.time() if now is None else now)+MAX_DURATION+60
+    username=str(expiration)+":dot-"+peer_id
+    password=base64.b64encode(hmac.new(config[2],username.encode("ascii"),hashlib.sha1).digest()).decode("ascii")
+    return username,password
+
+
+def relay_answer(sdp, networks):
+    """Expose only approved public TURN relay candidates, never host IPs."""
+    output=[]
+    accepted=[]
+    for line in sdp.splitlines():
+        if line.startswith("a=candidate:"):
+            parts=line.split()
+            if len(parts)<8 or parts[1]!="1" or parts[2].lower()!="udp" or parts[6:8]!=["typ","relay"]:
+                continue
+            try:
+                ip=ipaddress.ip_address(parts[4])
+                port=int(parts[5])
+            except ValueError:
+                continue
+            if "%" in parts[4] or not public_rtc_ip(ip) or not 1024<=port<=65535 or not any(ip in net for net in networks):
+                continue
+            if (ip,port) in accepted:
+                continue
+            if len(accepted)>=MAX_CANDIDATES:
+                raise ValueError("Too many TURN relay candidates")
+            accepted.append((ip,port))
+            # Drop related host address and extensions from browser-visible SDP.
+            output.append("a=candidate:"+str(len(accepted))+" 1 UDP "+parts[3]+" "+str(ip)+" "+str(port)+" typ relay")
+        elif line:
+            output.append(line)
+    if not accepted:
+        raise ValueError("No approved TURN relay candidate")
+    ip,port=accepted[0]
+    for index,line in enumerate(output):
+        if line.startswith("c=IN "):
+            output[index]="c=IN IP"+str(ip.version)+" "+str(ip)
+        elif line.startswith("m=video "):
+            parts=line.split()
+            parts[1]=str(port)
+            output[index]=" ".join(parts)
+    return "\r\n".join(output)+"\r\n"
+
+
+def allowed_offer(sdp, networks, *, public_only=False):
     """Only one receive-only video section and bounded literal UDP candidates.
     
     Reject relay, multicast, loopback, link-local, mDNS and non-approved IPs.
@@ -72,6 +160,7 @@ def allowed_offer(sdp, networks):
                 continue
             if (ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved
                     or getattr(ip,"ipv4_mapped",None) is not None or "%" in parts[4]
+                    or (public_only and not public_rtc_ip(ip))
                     or not 1024<=port<=65535 or not any(
                         ip in net and (net.version==6 or net.prefixlen>=31 or ip not in {net.network_address,net.broadcast_address})
                         for net in networks)):
@@ -125,8 +214,9 @@ class DesktopRTC:
         if len(self.peers)>=MAX_PEERS or any(row["owner"]==owner for row in self.peers.values()):
             raise ValueError("Desktop WebRTC capacity reached")
         networks=rtc_networks()
-        sdp=allowed_offer(sdp,networks)
-        from aiortc import RTCPeerConnection, RTCConfiguration, RTCSessionDescription, VideoStreamTrack
+        turn=turn_config()
+        sdp=allowed_offer(sdp,networks,public_only=turn is not None)
+        from aiortc import RTCPeerConnection, RTCConfiguration, RTCIceServer, RTCSessionDescription, VideoStreamTrack
         from aiortc.mediastreams import MediaStreamError
         from av import VideoFrame
         from PIL import Image
@@ -148,7 +238,7 @@ class DesktopRTC:
                 try:
                     await asyncio.sleep(max(0.0,0.05-(time.monotonic()-self.last_at)))
                     self.last_at=time.monotonic()
-                    if rtc_networks()!=networks:
+                    if (rtc_networks()!=networks or turn_config()!=turn or not rtc_enabled()):
                         raise RuntimeError("WebRTC network authorization changed")
                     encoded=await capture()
                     if peer_id not in manager.peers:
@@ -178,8 +268,13 @@ class DesktopRTC:
                     raise MediaStreamError
 
         try:
-            # No third-party STUN/TURN and no application data channels.
-            pc=RTCPeerConnection(RTCConfiguration(iceServers=[]))
+            # Only the operator-configured public TURN endpoint is used.
+            # In direct mode no STUN/TURN requests are made by the server.
+            servers=[]
+            if turn:
+                username,password=turn_credential(turn,peer_id)
+                servers.append(RTCIceServer(urls=turn[0],username=username,credential=password))
+            pc=RTCPeerConnection(RTCConfiguration(iceServers=servers))
             row["pc"]=pc
             track=DesktopTrack()
             row["track"]=track
@@ -200,15 +295,16 @@ class DesktopRTC:
                 try:
                     while peer_id in manager.peers:
                         elapsed=time.monotonic()-row["created"]
-                        if rtc_networks()!=networks or elapsed>=MAX_DURATION or (elapsed>=25 and pc.connectionState!="connected"):
+                        if (rtc_networks()!=networks or turn_config()!=turn or not rtc_enabled()) or elapsed>=MAX_DURATION or (elapsed>=25 and pc.connectionState!="connected"):
                             await manager.stop(peer_id)
                             return
                         await asyncio.sleep(1)
                 except asyncio.CancelledError:
                     return
 
+            answer_sdp=relay_answer(pc.localDescription.sdp,turn[3]) if turn else pc.localDescription.sdp
             row["watchdog"]=asyncio.create_task(watchdog())
-            return {"peer_id":peer_id,"sdp":pc.localDescription.sdp,"type":"answer"}
+            return {"peer_id":peer_id,"sdp":answer_sdp,"type":"answer"}
         except BaseException:
             await asyncio.shield(self.stop(peer_id))
             raise

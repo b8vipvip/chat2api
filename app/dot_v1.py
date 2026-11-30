@@ -35,7 +35,7 @@ from .web_chat_identity_v1 import (
 from .web_chat_recovery_api import _completed_delivery_text
 from .dot_calendar_v1 import initial_calendar, next_calendar
 from .dot_compute_v1 import execute_compute
-from .dot_rtc_v1 import DesktopRTC, rtc_enabled, allowed_offer, rtc_networks
+from .dot_rtc_v1 import DesktopRTC, rtc_enabled, allowed_offer, rtc_networks, turn_config, rtc_stun_url
 from .dot_agent_v1 import (
     MAX_TOOL_ATTEMPTS, selection_binding, verify_binding, planner_messages, parse_plan, bounded_evidence,
     selected_providers, planning_provider, desktop_vision_enabled, read_agent_providers, MAX_AGENT_READ_STEPS,
@@ -2115,7 +2115,7 @@ def install_dot_v1(app: FastAPI):
         return JSONResponse({"user_id": owner, "profile": profile,
                              "memory": await asyncio.to_thread(store.memory, owner),
                              "tasks": [clean(row) for row in tasks],
-                             "desktop_rtc_enabled": rtc_enabled()}, headers=PRIVATE)
+                             "desktop_rtc_enabled": rtc_enabled(), "desktop_rtc_stun_url":rtc_stun_url()}, headers=PRIVATE)
 
     @app.get("/api/user/chat/dot/tasks/{task_id}/frame")
     async def dot_frame(task_id: uuid.UUID, request: Request, v: float | None = None):
@@ -2245,7 +2245,7 @@ def install_dot_v1(app: FastAPI):
             raise HTTPException(403,"Desktop WebRTC disabled",headers=PRIVATE)
         try:
             # Reject unsafe offers before consuming a task lease.
-            allowed_offer(body.sdp,rtc_networks())
+            allowed_offer(body.sdp,rtc_networks(),public_only=turn_config() is not None)
         except ValueError as error:
             raise HTTPException(422,str(error),headers=PRIVATE) from error
         try:

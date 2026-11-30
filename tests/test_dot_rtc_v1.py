@@ -116,3 +116,45 @@ def test_real_receive_only_rtc_decodes_video_and_releases_peer(monkeypatch):
             await manager.close()
             await client.close()
     asyncio.run(scenario())
+
+
+def test_operator_turn_configuration_is_fail_closed_and_credentials_are_per_peer(monkeypatch):
+    import base64
+    import hashlib
+    import hmac
+    from app.dot_rtc_v1 import turn_config, turn_credential, rtc_stun_url, rtc_enabled
+    monkeypatch.setenv("CHAT2API_DOT_RTC_ENABLED","1")
+    monkeypatch.setenv("CHAT2API_DOT_RTC_CLIENT_CIDRS","8.8.4.4/32")
+    monkeypatch.setenv("CHAT2API_DOT_RTC_TURN_ENABLED","1")
+    monkeypatch.setenv("CHAT2API_DOT_RTC_TURN_IP","8.8.8.8")
+    monkeypatch.setenv("CHAT2API_DOT_RTC_TURN_SECRET","s"*32)
+    monkeypatch.setenv("CHAT2API_DOT_RTC_TURN_RELAY_CIDRS","8.8.8.0/24")
+    config=turn_config()
+    assert config[0]=="turn:8.8.8.8:3478?transport=udp"
+    assert rtc_stun_url()=="stun:8.8.8.8:3478"
+    user,password=turn_credential(config,"a"*32,now=1000)
+    assert user=="1360:dot-"+"a"*32
+    assert password==base64.b64encode(hmac.new(b"s"*32,user.encode(),hashlib.sha1).digest()).decode()
+    assert turn_credential(config,"b"*32,now=1000)!=(user,password)
+    for bad in ("127.0.0.1","10.0.0.1","169.254.169.254","example.org","8.8.8.8:3478"):
+        monkeypatch.setenv("CHAT2API_DOT_RTC_TURN_IP",bad)
+        assert turn_config() is None and not rtc_enabled() and not rtc_stun_url()
+
+
+def test_turn_public_offer_and_relay_only_answer():
+    from app.dot_rtc_v1 import relay_answer
+    direct=(ipaddress.ip_network("192.168.50.0/24"),ipaddress.ip_network("8.8.4.4/32"))
+    value=offer("a=candidate:1 1 UDP 100 192.168.50.12 50000 typ host",
+                "a=candidate:2 1 UDP 100 8.8.4.4 50001 typ srflx")
+    sanitized=allowed_offer(value,direct,public_only=True)
+    assert "192.168.50.12" not in sanitized and "8.8.4.4" in sanitized
+    networks=(ipaddress.ip_network("8.8.8.0/24"),)
+    answer=offer("a=candidate:1 1 UDP 100 192.168.50.12 50000 typ host",
+                 "a=candidate:2 1 UDP 100 8.8.8.9 50001 typ relay raddr 192.168.50.12 rport 50000",
+                 "a=candidate:3 1 UDP 100 8.8.4.4 50002 typ relay").replace("a=recvonly","a=sendonly")
+    sanitized=relay_answer(answer,networks)
+    assert sanitized.count("a=candidate:")==1 and "8.8.8.9 50001 typ relay" in sanitized
+    assert "192.168.50.12" not in sanitized and "8.8.4.4" not in sanitized and "raddr" not in sanitized
+    assert "m=video 50001 " in sanitized and "c=IN IP4 8.8.8.9" in sanitized
+    with pytest.raises(ValueError):
+        relay_answer(offer("a=candidate:1 1 UDP 100 192.168.50.12 50000 typ host"),networks)

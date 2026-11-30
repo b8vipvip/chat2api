@@ -11,10 +11,10 @@
     preview.video.srcObject=null;
     if(preview.peer_id)await api(base+"/tasks/"+preview.taskId+"/desktop/rtc/"+preview.peer_id,"DELETE").catch(()=>{});
   }
-  async function startRtc(task){
+  async function startRtc(task,stunUrl=""){
     if(typeof RTCPeerConnection!=="function")throw new Error("浏览器不支持 WebRTC，请使用 MJPEG");
     if(rtcPreview||liveTaskId)throw new Error("请先关闭当前预览");
-    const pc=new RTCPeerConnection({iceServers:[]});
+    const pc=new RTCPeerConnection({iceServers:stunUrl?[{urls:stunUrl}]:[]});
     const video=document.createElement("video");
     video.autoplay=true;video.playsInline=true;video.muted=true;video.width=400;
     const preview={pc,video,taskId:task.id,peer_id:""};
@@ -200,7 +200,7 @@
         });
       }
       if(desktop && manual && task.has_frame && !preview && !rtcPreview && !liveTaskId && data.desktop_rtc_enabled)
-        card.append(button("开启 WebRTC 视频预览（只读）",()=>startRtc(task)));
+        card.append(button("开启 WebRTC 视频预览（只读）",()=>startRtc(task,data.desktop_rtc_stun_url||"")));
       if (manual && task.has_frame && !rtcActive && !rtcPreview) card.append(button(preview ? "停止连续预览" : "开启连续预览（只读）", async () => {
         liveTaskId = preview ? "" : task.id;
         await refresh();

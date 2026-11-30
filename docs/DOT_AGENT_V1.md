@@ -145,3 +145,7 @@ Runner 将最近一次成功浏览器动作的可恢复 HTTPS 页面 URL 与当�
 ### 扩展工作区文件持久化
 
 工作区检查点扩展至512个文件/目录、合计8MiB、12层目录、1024 UTF-8 字节路径（单个名称最多255字节）。支持中文等 Unicode 文件名及工作区内隐藏文件，拒绝控制字符、反斜线、空路径和 `.`/`..`。仍拒绝符号链接、硬链接、特殊文件、越界父目录与覆盖现有文件。仅工作区文件可恢复；不恢复 HOME 启动脚本、任意可执行权限或进程内存。IPC 16MiB，桌面容器单文件8MiB，部署总存储配额仍为128MiB。旧检查点可继续读取；升级 runner 与桌面镜像必须同步。
+
+### 管理员控制的 TURN 中继（第一阶段）
+
+默认关闭。已有 CHAT2API_DOT_RTC_ENABLED=1 和明确的 CHAT2API_DOT_RTC_CLIENT_CIDRS 白名单之外，管理员可设置 CHAT2API_DOT_RTC_TURN_ENABLED=1、CHAT2API_DOT_RTC_TURN_IP（固定公网字面 IP）、CHAT2API_DOT_RTC_TURN_PORT（默认3478）、CHAT2API_DOT_RTC_TURN_SECRET（32–256字节 coturn REST 共享密钥）、CHAT2API_DOT_RTC_TURN_RELAY_CIDRS（实际公开中继地址的精确 CIDR，最多16个）。必须由管理员部署专用 coturn，启用 REST 临时认证、TLS/UDP 对应网络防火墙策略、客户端/总分配配额及严格的对端 IP ACL；禁止私网、环回、链路本地及非批准客户端地址。浏览器仅获得 STUN URL，不获得 TURN 共享密钥或凭证；服务端每个 peer 使用360秒有效的临时凭证。TURN 模式仅接受白名单内公网 UDP host/srflx candidate；响应 SDP 仅包含批准的公网 relay candidate，去除相关本地地址。配置非法时禁用 WebRTC，用户可用 MJPEG。此阶段不提供浏览器 TURN 分配、通用对称 NAT 穿透或无白名单公网连接；真实 coturn 网络与 ACL 需部署验收。
