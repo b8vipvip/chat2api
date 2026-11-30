@@ -18,7 +18,7 @@ MAX_REPLY = 65536
 
 
 def compute_binding(provider: str) -> str | None:
-    if provider not in {"browser", "code", "browser_session"}:
+    if provider not in {"browser", "code", "browser_session", "desktop_session"}:
         return None
     path = os.environ.get("CHAT2API_DOT_COMPUTE_SOCKET", "")
     revision = os.environ.get("CHAT2API_DOT_COMPUTE_REVISION", "")
@@ -37,12 +37,15 @@ async def execute_compute(user, provider, tool, arguments, *, task_id=None, manu
     if not compute_binding(provider):
         raise HTTPException(503, "Dot compute runner disabled")
     allowed = {("browser", "open_url"), ("code", "run_python")} | {("browser_session",name) for name in ("navigate","click","type_text","scroll","observe","frame","press_key","clear_profile","grant_login","restore")}
+    allowed |= {("desktop_session",name) for name in ("start","open_app","observe","frame","close","click","type_text","scroll","press_key")}
+    if provider == "desktop_session" and tool in {"click","type_text","scroll","press_key"} and not manual:
+        raise HTTPException(403, "Desktop input requires manual takeover")
     if tool == "restore" and (provider != "browser_session" or not manual or arguments):
         raise HTTPException(403, "Browser recovery requires manual approval")
     if (provider, tool) not in allowed:
         raise HTTPException(403, "Unsupported compute tool")
     request = {"provider":provider,"tool":tool,"arguments":arguments}
-    if provider == "browser_session":
+    if provider in {"browser_session","desktop_session"}:
         if not task_id or not user.get("user_id"):
             raise HTTPException(403, "Missing authenticated session owner")
         request.update(owner=hashlib.sha256(str(user["user_id"]).encode()).hexdigest(),task=str(task_id),manual=bool(manual))
@@ -73,7 +76,7 @@ async def execute_compute(user, provider, tool, arguments, *, task_id=None, manu
                                     "Isolated compute request failed")
             if not isinstance(result.get("data"), list):
                 raise ValueError("Missing compute result")
-            return JSONResponse({"data":result["data"],**({"frame":result.get("frame","")} if provider=="browser_session" else {})})
+            return JSONResponse({"data":result["data"],**({"frame":result.get("frame","")} if provider in {"browser_session","desktop_session"} else {})})
     except asyncio.CancelledError as exc:
         cancel_ack = writer is None
         if writer is not None:

@@ -40,6 +40,8 @@ MAX_SESSIONS = 2
 SESSION_IDLE = 600
 SESSION_LIFETIME = 1800
 SESSIONS = {}
+DESKTOP_SESSIONS = {}
+MAX_DESKTOP_IPC = 65536
 POISONED = False
 IMAGE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9./:_-]*@sha256:[0-9a-f]{64}$")
 
@@ -310,8 +312,9 @@ def fetch_resource(url, method, headers, budget, client=None, *, allow_post=Fals
         conn.close()
 
 
-def close_session(owner):
-    session = SESSIONS.pop(owner,None)
+def close_session(owner, *, sessions=None):
+    sessions = SESSIONS if sessions is None else sessions
+    session = sessions.pop(owner,None)
     if session is None:
         return
     proc = session["process"]
@@ -331,6 +334,10 @@ def reap_sessions():
         if (session["process"].poll() is not None or now-session["last"]>SESSION_IDLE
                 or now-session["created"]>SESSION_LIFETIME):
             close_session(owner)
+    for owner,session in list(DESKTOP_SESSIONS.items()):
+        if (session["process"].poll() is not None or now-session["last"]>SESSION_IDLE
+                or now-session["created"]>SESSION_LIFETIME):
+            close_session(owner,sessions=DESKTOP_SESSIONS)
 
 
 def profile_config():
@@ -516,7 +523,7 @@ def session_command(owner, task, tool, args, client=None, *, manual=False):
         session["write_grant_until"] = time.monotonic()+60
         return {"ok":True,"data":[{"text":"One same-origin POST login submission granted for 60 seconds"}]}
     if tool == "navigate" and set(args)=={"url"}:
-        if session is None and len(SESSIONS)>=MAX_SESSIONS:
+        if session is None and len(SESSIONS)+len(DESKTOP_SESSIONS)>=MAX_SESSIONS:
             raise Rejected("Browser capacity reached")
         approved_url(args["url"],allow)
         profile_state = (restore_profile if restoring else load_browser_profile(owner)) if session is None else None
@@ -545,7 +552,7 @@ def session_command(owner, task, tool, args, client=None, *, manual=False):
     if session is None:
         if tool != "navigate":
             raise Rejected("Browser session missing; navigate first")
-        if len(SESSIONS)>=MAX_SESSIONS:
+        if len(SESSIONS)+len(DESKTOP_SESSIONS)>=MAX_SESSIONS:
             raise Rejected("Browser capacity reached")
         name = "dot-"+uuid.uuid4().hex
         cmd = sandbox_command(name,configured_image("DOT_BROWSER_SESSION_IMAGE"),browser=True)
@@ -659,6 +666,121 @@ def session_command(owner, task, tool, args, client=None, *, manual=False):
         raise
 
 
+DESKTOP_APPS = {"terminal", "editor", "files", "calculator"}
+DESKTOP_KEYS = {"Tab","Shift+Tab","Enter","Escape","Backspace","Delete",
+                "ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Home","End","PageUp","PageDown","Space"}
+
+
+def desktop_arguments(tool, args, manual=False):
+    if not isinstance(args,dict):
+        raise Rejected("Invalid desktop arguments")
+    if tool in {"start","observe","frame","close"} and not args:
+        return
+    if tool == "open_app" and set(args)=={"app"} and isinstance(args["app"],str) and args["app"] in DESKTOP_APPS:
+        return
+    if manual:
+        if tool == "click" and set(args)=={"x","y"} and all(type(args[k]) is int for k in ("x","y")) and 0<=args["x"]<800 and 0<=args["y"]<450:
+            return
+        if tool == "type_text" and set(args)=={"text"} and isinstance(args["text"],str) and 1<=len(args["text"].encode())<=4096 and "\\x00" not in args["text"]:
+            return
+        if tool == "scroll" and set(args)=={"dy"} and type(args["dy"]) is int and -2000<=args["dy"]<=2000:
+            return
+        if tool == "press_key" and set(args)=={"key"} and isinstance(args["key"],str) and args["key"] in DESKTOP_KEYS:
+            return
+    raise Rejected("Invalid or unauthorized desktop action")
+
+
+def desktop_exchange(process, command, client):
+    wire=(json.dumps(command,ensure_ascii=True)+"\n").encode()
+    deadline=time.monotonic()+20
+    offset=0
+    output=bytearray()
+    while offset<len(wire):
+        check_client(client)
+        if process.poll() is not None or time.monotonic()>=deadline:
+            raise TimeoutError("Desktop IPC write deadline")
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdin,selectors.EVENT_WRITE)
+            if client is not None:
+                selector.register(client,selectors.EVENT_READ)
+            ready=selector.select(.25)
+        if any(key.fileobj is client for key,_ in ready):
+            raise Cancelled()
+        if ready:
+            offset+=os.write(process.stdin.fileno(),wire[offset:])
+    while time.monotonic()<deadline:
+        check_client(client)
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout,selectors.EVENT_READ)
+            if client is not None:
+                selector.register(client,selectors.EVENT_READ)
+            ready=selector.select(.25)
+        if any(key.fileobj is client for key,_ in ready):
+            raise Cancelled()
+        if not ready:
+            if process.poll() is not None:
+                raise RuntimeError("Desktop exited")
+            continue
+        data=os.read(process.stdout.fileno(),8192)
+        if not data:
+            raise RuntimeError("Desktop exited")
+        output.extend(data)
+        if len(output)>MAX_DESKTOP_IPC:
+            raise Rejected("Desktop response exceeds budget")
+        if b"\n" in output:
+            line,_,remainder=output.partition(b"\n")
+            if remainder:
+                raise Rejected("Invalid desktop response framing")
+            result=json.loads(line)
+            if (not isinstance(result,dict) or result.get("ok") is not True
+                    or not isinstance(result.get("data"),list) or len(result["data"])!=1
+                    or not isinstance(result["data"][0],dict)
+                    or not isinstance(result.get("frame"),str)):
+                raise RuntimeError("Desktop operation failed")
+            frame=base64.b64decode(result["frame"],validate=True)
+            if not frame.startswith(b"\xff\xd8") or len(frame)>30000:
+                raise Rejected("Invalid desktop frame")
+            return result
+    raise TimeoutError("Desktop IPC deadline")
+
+
+def desktop_command(owner,task,tool,args,client=None,*,manual=False):
+    if not isinstance(owner,str) or not isinstance(task,str) or not re.fullmatch(r"[0-9a-f]{64}",owner) or not re.fullmatch(r"[0-9a-f-]{36}",task):
+        raise Rejected("Invalid desktop identity")
+    if os.environ.get("DOT_DESKTOP_SESSION_ENABLED")!="1":
+        raise Rejected("Desktop session disabled")
+    desktop_arguments(tool,args,manual)
+    reap_sessions()
+    session=DESKTOP_SESSIONS.get(owner)
+    if session is not None and session["task"]!=task:
+        raise Rejected("Owner already has another desktop task")
+    if tool=="close":
+        close_session(owner,sessions=DESKTOP_SESSIONS)
+        return {"ok":True,"data":[{"text":"Desktop closed","mode":"isolated_offline_desktop"}],"frame":""}
+    if session is None:
+        if tool!="start":
+            raise Rejected("Desktop session missing; start first")
+        if len(SESSIONS)+len(DESKTOP_SESSIONS)>=MAX_SESSIONS:
+            raise Rejected("Desktop capacity reached")
+        name="dot-"+uuid.uuid4().hex
+        cmd=sandbox_command(name,configured_image("DOT_DESKTOP_SESSION_IMAGE"))
+        idx=cmd.index("30s")
+        cmd[idx:]=["1800s","python3","-I","-B","/opt/dot/desktop.py"]
+        proc=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL,close_fds=True)
+        os.set_blocking(proc.stdin.fileno(),False)
+        os.set_blocking(proc.stdout.fileno(),False)
+        session={"task":task,"name":name,"process":proc,"created":time.monotonic(),"last":time.monotonic()}
+        DESKTOP_SESSIONS[owner]=session
+    try:
+        result=desktop_exchange(session["process"],{"action":tool,**args},client)
+        session["last"]=time.monotonic()
+        return result
+    except BaseException:
+        close_session(owner,sessions=DESKTOP_SESSIONS)
+        raise
+
+
 def bounded_fetch(url,client=None):
     proc = subprocess.Popen([sys.executable,__file__,"--fetch"],stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
@@ -692,14 +814,15 @@ def handle(value,client=None):
     if not isinstance(value,dict):
         raise Rejected("Invalid request")
     fields = {"provider","tool","arguments"}
-    if value.get("provider") == "browser_session":
+    if value.get("provider") in {"browser_session","desktop_session"}:
         expected = fields|{"owner","task"}
         if set(value) not in (expected,expected|{"manual"}) or not isinstance(value["arguments"],dict):
             raise Rejected("Invalid session request")
         manual = value.get("manual",False)
         if type(manual) is not bool:
             raise Rejected("Invalid manual flag")
-        return session_command(value["owner"],value["task"],value["tool"],value["arguments"],client,manual=manual)
+        dispatch = desktop_command if value["provider"] == "desktop_session" else session_command
+        return dispatch(value["owner"],value["task"],value["tool"],value["arguments"],client,manual=manual)
     if set(value)!=fields:
         raise Rejected("Invalid request")
     args = value["arguments"]
@@ -780,6 +903,8 @@ def main():
             finally:
                 for owner in list(SESSIONS):
                     close_session(owner)
+                for owner in list(DESKTOP_SESSIONS):
+                    close_session(owner,sessions=DESKTOP_SESSIONS)
                 path.unlink(missing_ok=True)
     finally:
         os.close(fd)

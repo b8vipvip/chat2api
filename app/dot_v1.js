@@ -122,7 +122,8 @@
       if (task.stop_requested && task.status === "running") card.append(node("p", "已请求停止，等待 Worker 终态"));
       if (task.status === "scheduled" || task.status === "paused") card.append(node("p", "计划执行：" + new Date(task.run_at * 1000).toLocaleString()));
       if (task.request_id) card.append(node("p", "请求：" + task.request_id));
-      const manual = task.provider === "browser_session" &&
+      const desktop = task.provider === "desktop_session";
+      const manual = (task.provider === "browser_session" || desktop) &&
         (task.status === "paused" || (task.status === "manual" && liveTaskId === task.id));
       const preview = manual && liveTaskId === task.id;
       const action = (name, args) => api(base + "/tasks/" + task.id + "/browser/control","POST",{action:name,arguments:args,expected_updated:task.updated});
@@ -131,7 +132,7 @@
         frame.src = preview
           ? base + "/tasks/" + task.id + "/browser/stream?v=" + encodeURIComponent(task.updated) + "&r=" + Date.now()
           : base + "/tasks/" + task.id + "/frame?v=" + encodeURIComponent(task.updated);
-        frame.alt = "浏览器实时预览"; frame.width = 400; frame.loading = "lazy"; frame.dataset.dotFrame = task.id;
+        frame.alt = desktop ? "独立云桌面预览" : "浏览器实时预览"; frame.width = 400; frame.loading = "lazy"; frame.dataset.dotFrame = task.id;
         if (preview) frame.onerror = () => {
           if (liveTaskId === task.id) {
             liveTaskId = "";
@@ -160,15 +161,26 @@
           await action("restore",{});
         }));
       }
+      if (desktop && !preview && !task.stop_requested && ["paused","interrupted"].includes(task.status)) {
+        card.append(node("p","独立离线 Linux 沙箱，不连接宿主机；重启创建新桌面，沙箱文件不持久化。"));
+        card.append(button("启动独立桌面",() => action("start",{})));
+        if(task.status==="paused"){
+          for(const [app,label] of [["editor","文本编辑器"],["files","文件管理器"],["terminal","终端"],["calculator","计算器"]])
+            card.append(button(label,() => action("open_app",{app})));
+          card.append(button("关闭桌面",async()=>{if(confirm("关闭桌面将清除临时文件，确认？"))await action("close",{});}));
+        }
+      }
       if (manual && !preview) {
+        if(!desktop){
         card.append(node("p","人工接管：可手动输入账号密码；输入仅经服务端计算通道转发，不进入 Agent 工具历史。仅在信任的网站使用登录授权。"));
         card.append(button("打开网页",async () => {const url=prompt("管理员允许的 HTTPS 网页"); if(url) await action("navigate",{url});}));
+        }
         card.append(button("输入文字",async () => {const text=prompt("输入到当前焦点"); if(text) await action("type_text",{text});}));
         card.append(button("键盘",async () => {const key=prompt("按键（Tab / Enter / Escape / ArrowDown 等）","Tab"); if(key) await action("press_key",{key});}));
         card.append(button("向上滚动",() => action("scroll",{dy:-400})));
         card.append(button("向下滚动",() => action("scroll",{dy:400})));
         card.append(button("刷新画面",() => action("observe",{})));
-        card.append(button("允许当前站点一次登录提交",async () => {
+        if(!desktop)card.append(button("允许当前站点一次登录提交",async () => {
           if (!confirm("仅允许当前页面域名的一次 POST 请求，60秒内有效。请确认你信任该网站，且只用于登录。")) return;
           await api(base + "/tasks/" + task.id + "/browser/login-grant","POST",{expected_updated:task.updated,confirm:true});
         }));
@@ -203,7 +215,7 @@
       if (!["running","scheduled","paused","manual"].includes(task.status)) card.append(button("删除", async () => {if (confirm("删除该任务及结果？")) await api(base + "/tasks/" + task.id, "DELETE");}));
       list.append(card);
     }
-    const liveFrames = data.tasks.filter(task => task.id === liveTaskId && task.provider === "browser_session" && task.status === "paused" && task.has_frame);
+    const liveFrames = data.tasks.filter(task => task.id === liveTaskId && ["browser_session","desktop_session"].includes(task.provider) && task.status === "paused" && task.has_frame);
     if (!liveFrames.length) liveTaskId = "";
     if (!data.tasks.length) list.append(node("p", "暂无任务"));
   }

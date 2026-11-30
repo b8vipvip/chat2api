@@ -1,0 +1,7 @@
+FROM python:3.12-slim
+RUN apt-get update && apt-get install -y --no-install-recommends xvfb openbox xdotool scrot xterm mousepad pcmanfm x11-apps fonts-liberation \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir pillow==11.3.0
+COPY desktop.py /opt/dot/desktop.py
+USER 65532:65532
+ENTRYPOINT ["python3","-I","-B","/opt/dot/desktop.py"]
