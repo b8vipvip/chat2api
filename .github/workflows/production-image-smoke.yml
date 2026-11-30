@@ -10,6 +10,10 @@ on:
       - 'app/**'
       - 'chrome_extension/**'
       - 'scripts/bootstrap_linux_worker.sh'
+      - 'dot_compute/**'
+      - 'scripts/dot_compute_runner.py'
+      - 'scripts/init-dot-desktop-state.sh'
+      - 'scripts/smoke_dot_desktop.py'
       - 'scripts/linux_worker_*.py'
       - 'scripts/linux_worker_*.sh'
       - 'scripts/linux_extension_autoreload.sh'
@@ -529,3 +533,36 @@ jobs:
           assert restored.read_text(encoding="utf-8") == "{\"p01\":\"backup-restore-smoke\"}\n"
           print("production-image-backup-restore-verified")
           '
+
+  dot-desktop-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Classify desktop image inputs
+        id: plan
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+          FORCE_IMAGE: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          set -euo pipefail
+          target="$(git rev-parse HEAD)"
+          base="$BASE_SHA"
+          if [[ ! "$base" =~ ^[a-f0-9]{40}$ ]] || [[ "$base" == 0000000000000000000000000000000000000000 ]]; then
+            base="$(git rev-parse HEAD^)"
+          fi
+          changed="$(git diff --name-only "$base" "$target")"
+          if [[ "$FORCE_IMAGE" == "true" ]] || grep -Eq '^(dot_compute/|scripts/(dot_compute_runner.py|init-dot-desktop-state.sh|smoke_dot_desktop.py)|.github/workflows/production-image-smoke.yml)' <<<"$changed"; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "required=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build independent Linux desktop
+        if: steps.plan.outputs.required == 'true'
+        run: docker build --file dot_compute/Dockerfile.desktop --tag chat2api-dot-desktop-smoke dot_compute
+      - name: Exercise isolated desktop IPC and nested workspace
+        if: steps.plan.outputs.required == 'true'
+        run: python3 scripts/smoke_dot_desktop.py --image chat2api-dot-desktop-smoke --runtime runc

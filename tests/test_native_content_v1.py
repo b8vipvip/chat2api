@@ -1287,3 +1287,22 @@ def test_live_only_canvas_surface_is_bounded_and_private():
     }
     with pytest.raises(ValueError, match="Invalid live canvas surface"):
         validate_native_snapshot(invalid)
+
+
+def test_custom_aria_radio_group_namespace():
+    node={"tag":"input","interaction_id":"nc_1_1","control":{"kind":"radio","label":"Annual",
+          "disabled":False,"checked":True,"group":"aria:1"}}
+    doc={"version":1,"revision":1,"root":{"tag":"div","children":[node]}}
+    assert validate_native_snapshot(doc)["root"]["children"][0]["control"]["group"]=="aria:1"
+    for invalid in ["aria:0","aria:12345","aria:foo","aria:1/2"]:
+        node["control"]["group"]=invalid
+        with pytest.raises(ValueError):
+            validate_native_snapshot(doc)
+
+
+def test_custom_aria_radio_rejects_multiple_selected_options():
+    def radio(n):
+        return {"tag":"input","interaction_id":f"nc_1_{n}","control":{"kind":"radio","label":str(n),
+            "disabled":False,"checked":True,"group":"aria:1"}}
+    with pytest.raises(ValueError,match="multiple selected"):
+        validate_native_snapshot({"version":1,"revision":1,"root":{"tag":"div","children":[radio(1),radio(2)]}})

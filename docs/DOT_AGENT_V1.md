@@ -117,3 +117,15 @@ Runner 将最近一次成功浏览器动作的可恢复 HTTPS 页面 URL 与当�
 
 ### 桌面连续预览提速
 独立桌面 MJPEG 目标采样周期 50ms（20fps 上限），Chromium 保持 100ms；优先 Pillow XCB 内存截屏，失败回退安全临时目录中的 scrot；相同 RGB 像素复用上一次 JPEG，重复帧仅每秒保活。逐帧仍验证 owner、模型、runner binding、任务租约和配额；无无限帧队列。目标采样频率不代表实际 gVisor/网络达到 20fps，尚不具备 WebRTC 高帧率编码、拥塞控制和音视频轨道。
+
+
+### 工作区目录树及按任务隔离（后续版本）
+支持最多128个文件/目录、合计2MiB、5层目录、320字符路径。仅普通文件和目录，拒绝符号/硬链接、设备、隐含父目录及路径穿越。目录句柄逐层 O_NOFOLLOW，检查读取期间的元数据变更；恢复只进入新沙箱空工作区，失败不覆盖现有文件。每账户最多8个独立任务检查点，部署总上限128MiB/256个存档；AES-GCM AAD 绑定账户和任务。旧单账户存档仍可由所属任务恢复/删除，下一次同任务保存迁移为独立存档。仍非完整 HOME、系统安装或进程内存恢复，镜像与 runner 需要同步升级。
+
+
+### 只读取证 Agent 跨重启接续
+同一父任务保留各 provider 已提交的证据、消耗过的步骤序号和独立子 Agent 最终结果。服务重启时，仅允许已选只读插件的多 Agent 任务重新规划（最多3次恢复），已完成角色直接复用，未确认工具意图记为 uncertain 并占用原步骤预算，不自动重发相同计划；旧 lease 不能更新新结果。暂停/取消意图优先。综合阶段已发送的模型请求仍按原请求 ID 对账，不盲目重发。交互桌面、浏览器和纯文字分析原有中断边界不变。
+
+
+### 独立桌面部署检查
+运行器启动时验证启用的 desktop 镜像必须为固定 digest，启用持久化时检查专用密钥与目录。使用 `bash scripts/init-dot-desktop-state.sh` 初始化；重复运行不会替换已有密钥。桌面容器单文件 ulimit 提升至2MiB，其他 provider 不变。Production image smoke 新增独立桌面镜像构建和实际 Xvfb、JPEG、嵌套工作区 IPC 检查（GitHub hosted runner 使用 runc，仅验证包装，不代表生产安全隔离验收）。在专用 gVisor 主机可运行 `python3 scripts/smoke_dot_desktop.py --image registry/image@sha256:... --runtime runsc`，生产 runner 始终强制 runsc。

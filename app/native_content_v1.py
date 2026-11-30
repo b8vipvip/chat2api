@@ -366,7 +366,7 @@ def _validate_native_control(tag: str, control: object) -> dict:
             if set(control) != allowed or type(control.get("checked")) is not bool:
                 raise ValueError("Invalid choice control")
             if kind == "radio" and (not isinstance(control.get("group"), str)
-                    or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", control["group"])):
+                    or not re.fullmatch(r"(?:[A-Za-z0-9_-]{1,64}|aria:[1-9][0-9]{0,3})", control["group"])):
                 raise ValueError("Invalid radio group")
         elif kind == "range":
             if set(control) != common | {"min", "max", "step", "value"}:
@@ -516,6 +516,7 @@ def validate_native_snapshot(payload: object) -> dict:
     tablist_groups: set[str] = set()
     tab_control_groups: set[str] = set()
     selected_tabs: dict[str, int] = {}
+    selected_aria_radios: set[str] = set()
     canvas_surface_ids: set[int] = set()
 
     def node(value: object, depth: int, parent_tag: str | None = None,
@@ -632,6 +633,10 @@ def validate_native_snapshot(payload: object) -> dict:
             chars += len(control.get("label", ""))
             if chars > MAX_TEXT:
                 raise ValueError("Native interactive content too large")
+            if tag == "input" and control.get("kind")=="radio" and control["group"].startswith("aria:") and control["checked"]:
+                if control["group"] in selected_aria_radios:
+                    raise ValueError("Native ARIA radio group has multiple selected options")
+                selected_aria_radios.add(control["group"])
             if tag == "div" and control.get("kind") == "tablist":
                 group = control["group"]
                 if group in tablist_groups:

@@ -435,10 +435,17 @@
       if (!tabGroupIds.has(tabList)) tabGroupIds.set(tabList,"tg_"+(++tabGroupIndex));
       return tabGroupIds.get(tabList);
     };
-    const bindControl = (element, kind) => {
+    const ariaRadioGroups=new Map();
+    const selectedAriaRadios=new Set();
+    const ariaRadioGroupId=group=>{
+      if(!group || ariaRadioGroups.size>=9999)return "";
+      if(!ariaRadioGroups.has(group))ariaRadioGroups.set(group,"aria:"+(ariaRadioGroups.size+1));
+      return ariaRadioGroups.get(group);
+    };
+    const bindControl = (element, kind, group=null) => {
       if (revision > 999999 || controlIndex >= 9999) return null;
       const id = "nc_" + revision + "_" + (++controlIndex);
-      controlTargets.set(id, {element, kind});
+      controlTargets.set(id, {element, kind, group});
       return id;
     };
     // 17b4 exceeded the previous 3,200-node budget while the rich reply
@@ -475,6 +482,37 @@
       // duplicating graphics and exhausting the 40-candidate cap before a
       // later image. Apply visibility before the bounded match limit.
       const semanticRole=String(element.getAttribute?.("role") || "").toLowerCase();
+      if(semanticRole==="radio"){
+        const group=element.closest?.("[role='radiogroup']");
+        const checked=element.getAttribute?.("aria-checked");
+        const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
+        const computed=getComputedStyle(element);
+        if(!["button","div","span"].includes(tag) || !group || group===element ||
+            !["true","false"].includes(checked) || !label || label.length>160 ||
+            element.form || element.closest?.("form,nav,aside,footer,header,[role='menu'],[role='dialog'],[contenteditable='true']") ||
+            element.parentElement?.closest?.("a[href],button,[role='button'],[role='link']") ||
+            computed.display==="none" || computed.visibility==="hidden")return null;
+        const groupId=ariaRadioGroupId(group);
+        if(!groupId)return null;
+        if(checked==="true"){
+          if(selectedAriaRadios.has(groupId)){
+            active.nativeStructuralFailure="interactive-radio-multiple-selection";
+            truncated=true;return null;
+          }
+          selectedAriaRadios.add(groupId);
+        }
+        if(chars+label.length>textBudget){
+          active.nativeStructuralFailure="interactive-radio-label-budget";
+          truncated=true;return null;
+        }
+        chars+=label.length;nodes++;
+        const disabled=Boolean(element.disabled || element.matches?.(":disabled") ||
+            element.getAttribute?.("aria-disabled")==="true" || group.getAttribute?.("aria-disabled")==="true");
+        const interactionId=bindControl(element,"aria-radio",group);
+        if(!interactionId)return null;
+        return {tag:"input",interaction_id:interactionId,style:safeStyle(element),
+          control:{kind:"radio",label,disabled,checked:checked==="true",group:groupId}};
+      }
       if (semanticRole === "tab") {
         const tabList=element.closest?.("[role='tablist']");
         const selectedRaw=element.getAttribute?.("aria-selected");
@@ -1455,6 +1493,10 @@
         || element.parentElement?.closest?.("a[href],button,[role='button'],[role='link']"))
       return {ok:false,error:"native-control-no-longer-in-safe-scope"};
     if ((["checkbox","radio","range"].includes(target.kind) && (tag!=="input" || liveType!==target.kind))
+        || (target.kind==="aria-radio" && (!["button","div","span"].includes(tag)
+            || element.getAttribute?.("role")!=="radio" || element.closest?.("[role='radiogroup']")!==target.group
+            || !target.group?.isConnected || target.group.getAttribute?.("aria-disabled")==="true"
+            || !["true","false"].includes(element.getAttribute?.("aria-checked"))))
         || (target.kind==="select" && (tag!=="select" || element.multiple))
         || (target.kind==="disclosure" && tag!=="details")
         || (target.kind==="action" && !(tag==="button" || (["div","span"].includes(tag) && element.getAttribute?.("role")==="button")))
@@ -1467,6 +1509,10 @@
         if (Boolean(element.checked) !== value) element.click();
       } else if (target.kind === "radio" && action === "set_checked" && value === true) {
         if (!element.checked) element.click();
+      } else if (target.kind === "aria-radio" && action === "set_checked" && value === true) {
+        // Only the upstream component may change selection; do not forge
+        // aria-checked or activate another radio on its behalf.
+        if(element.getAttribute("aria-checked")!=="true")element.click();
       } else if (target.kind === "range" && action === "set_value"
           && typeof value === "number" && Number.isFinite(value)) {
         const min = Number(element.min || 0), max = Number(element.max || 100);
