@@ -429,7 +429,7 @@ def _validate_native_control(tag: str, control: object) -> dict:
             if (not _control_text(control.get("label"), 160) or not control["label"].strip()
                     or type(control.get("disabled")) is not bool
                     or type(control.get("pressed")) is not bool
-                    or ("role" in control and control["role"] not in {"checkbox", "switch"})):
+                    or ("role" in control and control["role"] not in {"checkbox", "switch", "disclosure"})):
                 raise ValueError("Invalid native toggle control")
         elif kind == "action":
             if set(control) != {"kind", "label", "disabled"}:

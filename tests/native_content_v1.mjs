@@ -1714,3 +1714,33 @@ assert.match(code,/new MediaStreamTrackProcessor\(\{track\}\)/);
     "native-control-kind-changed");
   assert.equal(b.dispatchedEvents.length,count);
 }
+
+
+// Custom disclosure is bound to its exact in-reply panel, never a popup or
+// a new aria-controls target that appeared after capture.
+{
+  const button=new Element("BUTTON",[],{"aria-label":"More details","aria-expanded":"false","aria-controls":"panel1"});
+  const panel=new Element("DIV",[{nodeType:3,nodeValue:"details"}],{id:"panel1"});
+  const other=new Element("DIV",[],{id:"panel2"});
+  const root=new Element("DIV",[button,panel,other]);
+  root.contains=node=>[button,panel,other].includes(node);
+  button.getRootNode=()=>({getElementById:id=>id==="panel1"?panel:id==="panel2"?other:null});
+  button.click=()=>{
+    button.attributes["aria-expanded"]="true";
+    button.dispatchEvent({type:"click"});
+  };
+  const requestId="req_nativecustomdisclosure123";
+  const tree=interactionApi.snapshot({requestId,submitStartedAt:Date.now(),lastCandidateNode:root});
+  const control=tree.root.children[0];
+  assert.equal(control.control.role,"disclosure");
+  assert.equal(control.control.pressed,false);
+  assert.deepEqual(dispatchNativeAction("set_pressed",control.interaction_id,true,1,requestId),{ok:true,revision:2});
+  assert.equal(button.getAttribute("aria-expanded"),"true");
+  const count=button.dispatchedEvents.length;
+  button.attributes["aria-controls"]="panel2";
+  assert.equal(dispatchNativeAction("set_pressed",control.interaction_id,false,2,requestId).error,"native-control-kind-changed");
+  assert.equal(button.dispatchedEvents.length,count);
+  button.attributes["aria-controls"]="panel1";
+  button.attributes["aria-haspopup"]="dialog";
+  assert.equal(dispatchNativeAction("set_pressed",control.interaction_id,false,2,requestId).error,"native-control-kind-changed");
+}
