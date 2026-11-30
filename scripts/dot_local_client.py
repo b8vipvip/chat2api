@@ -54,11 +54,13 @@ def capture_jpeg():
     return base64.b64encode(data).decode("ascii")
 
 
-def execute_local_job(job, check, upload):
+def execute_local_job(job, check, upload, *, allow_input=False):
     action=job.get("action")
-    if action not in ("screenshot","read_text","preview"):
+    if action not in ("screenshot","read_text","preview","click_once","navigation_key"):
         return "denied",""
-    # No remote path, command, coordinates, or credential is ever accepted.
+    if action in ("click_once","navigation_key") and (not allow_input or job.get("share_with_model")):
+        return "denied",""
+    # No remote path, command, coordinates, keystroke text or credential is accepted.
     print("Dot request:",action,". Results are sent to the paired account.")
     if job.get("share_with_model") is True:
         print("The result will also be sent to the Worker model for this Dot task.")
@@ -67,6 +69,26 @@ def execute_local_job(job, check, upload):
     if input("Approve this specific request? Type YES: ").strip()!="YES":
         return "denied",""
     try:
+        if action in ("click_once","navigation_key"):
+            # The local operator chooses the exact target and (if applicable)
+            # navigation key. No remote coordinates or sequences are accepted.
+            import pyautogui
+            pyautogui.FAILSAFE=True
+            key=""
+            if action=="navigation_key":
+                key=input("Choose local navigation key (up/down/left/right/pageup/pagedown/escape): ").strip().lower()
+                if key not in ("up","down","left","right","pageup","pagedown","escape"):
+                    return "denied",""
+            print("Choose the foreground target now. For a click, move the pointer to the exact target. One action in 5 seconds. Move pointer to a screen corner to abort.")
+            for seconds in range(5,0,-1):
+                print(seconds,flush=True)
+                time.sleep(1)
+            check()
+            if action=="click_once":
+                pyautogui.click()
+            else:
+                pyautogui.press(key)
+            return "completed",""
         if action=="screenshot":
             check()
             return "completed",capture_jpeg()
@@ -97,7 +119,7 @@ def execute_local_job(job, check, upload):
         if input("Share the selected file contents with the paired account? Type YES: ").strip()!="YES":
             return "denied",""
         return "completed",text
-    except (OSError,ValueError,ImportError):
+    except Exception:
         print("Local action failed; nothing uploaded.")
         return "failed",""
 
@@ -106,6 +128,7 @@ def main():
     parser=argparse.ArgumentParser(description="Authorize a local Dot device; each read-only request needs local approval")
     parser.add_argument("--server",required=True)
     parser.add_argument("--name",required=True)
+    parser.add_argument("--allow-input",action="store_true",help="Allow individually confirmed local navigation/click requests")
     args=parser.parse_args()
     origin=server_origin(args.server)
     opener=urllib.request.build_opener(NoRedirect(),urllib.request.HTTPSHandler(context=ssl.create_default_context()))
@@ -143,7 +166,7 @@ def main():
                         post(opener,origin,endpoint+"/check",{"claim":claim},token)
                     def upload(sequence,data):
                         post(opener,origin,endpoint+"/preview",{"claim":claim,"sequence":sequence,"data":data},token)
-                    status,data=execute_local_job(job,check,upload)
+                    status,data=execute_local_job(job,check,upload,allow_input=args.allow_input)
                     if time.monotonic()-started<115:
                         # A lost completion acknowledgement never triggers
                         # another capture or a duplicate upload.

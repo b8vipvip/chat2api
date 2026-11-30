@@ -1563,3 +1563,68 @@ def test_local_short_preview_is_bounded_encrypted_and_revocable(tmp_path,monkeyp
         assert not db.execute("SELECT result FROM dot_device_jobs WHERE id=?",(jid,)).fetchone()[0]
     with pytest.raises(ValueError):
         store.create("a",DotGoal(goal="analyze",model="default",idempotency_key=uuid.uuid4(),device_evidence_id=uuid.UUID(jid)))
+
+
+def test_local_input_needs_admin_approval_and_is_not_agent_accessible(tmp_path,monkeypatch):
+    from app.dot_v1 import DotDeviceJobRequest,DotDeviceJobResult
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    monkeypatch.delenv("CHAT2API_DOT_LOCAL_INPUT_ENABLED",raising=False)
+    store=DotStore(tmp_path)
+    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC")
+    body=DotDeviceJobRequest(action="click_once",idempotency_key=uuid.uuid4())
+    with pytest.raises(ValueError):
+        store.create_device_job("a",device["id"],body)
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_INPUT_ENABLED","1")
+    jid=store.create_device_job("a",device["id"],body)
+    assert store.claim_device_job("a",device["id"],device["token"]) is None
+    store.admin_decide_device_job(store._owner_hash("a"),jid,True)
+    claim=store.claim_device_job("a",device["id"],device["token"])
+    assert claim["action"]=="click_once" and not claim["share_with_model"]
+    store.check_device_claim("a",device["id"],device["token"],jid,claim["claim"])
+    with pytest.raises(ValueError):
+        store.complete_device_job("a",device["id"],device["token"],jid,
+            DotDeviceJobResult(claim=claim["claim"],status="completed",data="no data"))
+    store.complete_device_job("a",device["id"],device["token"],jid,
+        DotDeviceJobResult(claim=claim["claim"],status="completed"))
+    row=store.create("a",DotGoal(goal="inspect",model="default",idempotency_key=uuid.uuid4(),local_device_id=device["id"]))
+    task=store.claim("a",row["id"])
+    with pytest.raises(ValueError):
+        store.request_agent_device_job(task,"click_once")
+    jid=store.create_device_job("a",device["id"],DotDeviceJobRequest(action="navigation_key",idempotency_key=uuid.uuid4()))
+    store.admin_decide_device_job(store._owner_hash("a"),jid,True)
+    claim=store.claim_device_job("a",device["id"],device["token"])
+    monkeypatch.delenv("CHAT2API_DOT_LOCAL_INPUT_ENABLED")
+    with pytest.raises(ValueError):
+        store.check_device_claim("a",device["id"],device["token"],jid,claim["claim"])
+
+
+def test_agent_local_runtime_plans_waits_and_analyzes_after_approval(tmp_path,monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from fastapi.responses import JSONResponse
+    import app.dot_v1 as module
+    from app.dot_v1 import DotDeviceJobResult
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    store=DotStore(tmp_path)
+    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC")
+    row=store.create("a",DotGoal(goal="read chosen document",model="default",idempotency_key=uuid.uuid4(),local_device_id=device["id"]))
+    async def identity(app,owner):
+        return {"user_id":owner},None
+    monkeypatch.setattr(module,"resolve_dot_task_principal",identity)
+    monkeypatch.setattr(module,"check_dot_model",lambda *args:None)
+    calls=[]
+    async def adapter(body,request,unused,rid,principal):
+        serialized=json.dumps([m.model_dump() for m in body.messages],ensure_ascii=False)
+        calls.append(serialized)
+        content=json.dumps({"action":"request","tool":"read_text"}) if len(calls)==1 else "verified analysis"
+        return JSONResponse({"choices":[{"message":{"content":content}}]})
+    runtime=module.DotRuntime(SimpleNamespace(state=SimpleNamespace(chat_completions_adapter=adapter)),store)
+    asyncio.run(runtime.run(store.claim("a",row["id"])))
+    assert len(calls)==1 and "approved evidence" not in calls[0]
+    claim=store.claim_device_job("a",device["id"],device["token"])
+    store.complete_device_job("a",device["id"],device["token"],claim["id"],
+        DotDeviceJobResult(claim=claim["claim"],status="completed",data="approved evidence"))
+    store.advance_device_waiters()
+    asyncio.run(runtime.run(store.claim("a",row["id"],scheduled=True)))
+    assert len(calls)==2 and "approved evidence" in calls[1]
+    assert store.list("a")[0]["result"]=="verified analysis"

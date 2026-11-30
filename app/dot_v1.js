@@ -206,9 +206,11 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
       row.append(node("h3",device.name),node("p",device.online?"在线（本地确认后执行）":"离线"));
       if(device.online && data.local_device_enabled){
         agentDeviceSelect.append(new Option(device.name,device.id));
-        for(const [action,label] of [["screenshot","请求截图"],["read_text","请求本地选择文本文件"],["preview","请求短时画面预览"]]){
+        const actions=[["screenshot","请求截图"],["read_text","请求本地选择文本文件"],["preview","请求短时画面预览"]];
+        if(data.local_input_enabled)actions.push(["click_once","请求本机选点单击"],["navigation_key","请求本机导航键"]);
+        for(const [action,label] of actions){
           row.append(button(label,async()=>{
-            if(confirm("设备操作者必须在本机确认；结果仅保存至此账户，24小时后过期。"))
+            if(confirm(["click_once","navigation_key"].includes(action)?"必须经过管理员审批及本机逐次确认；本机操作者自行选择目标。":"设备操作者必须在本机确认；截图/文本结果保留24小时，短时预览结束即清理。"))
               await api(base+"/devices/"+device.id+"/jobs","POST",{action,idempotency_key:crypto.randomUUID()});
           }));
         }
@@ -227,7 +229,7 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
     for(const job of data.local_device_jobs||[]){
       const row=node("article","");
       row.className="utility-item";
-      row.append(node("p",({screenshot:"截图",read_text:"本地文本",preview:"短时画面"}[job.action]||job.action)+" · "+job.status));
+      row.append(node("p",({screenshot:"截图",read_text:"本地文本",preview:"短时画面",click_once:"本机单击",navigation_key:"本机导航键"}[job.action]||job.action)+" · "+job.status));
       if(job.action==="preview"&&job.status==="claimed"&&job.frame_seq){
         const image=document.createElement("img");image.width=400;image.alt="本机授权短时预览";
         image.dataset.localPreview=job.id;image.src=base+"/device-jobs/"+job.id+"/preview?r="+Date.now();
@@ -239,7 +241,7 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
         image.alt="本地用户授权截图";
         image.width=400;
         row.append(image);
-      }else if(job.status==="completed"){
+      }else if(job.status==="completed"&&job.action==="read_text"){
         row.append(node("pre",job.text_result));
       }
       if(job.status==="completed"&&["screenshot","read_text"].includes(job.action)&&!job.result_unavailable && data.local_device_enabled
@@ -376,6 +378,7 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
       const path = base + "/tasks/" + task.id;
       if (task.status === "queued") {
         card.append(button("后台执行", () => api(path + "/run", "POST")));
+        if(!task.local_device_id&&!task.device_evidence_id){
         for (const [label, interval] of [["定时执行",0],["每24小时",86400],["每7天",604800]]) card.append(button(label, async () => {
           const value = prompt("多少分钟后执行？（0–43200）", "60");
           if (value === null) return;
@@ -392,6 +395,7 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
           if (start === null) return;
           await api(path+"/run","POST",{repeat_seconds:interval,timezone:zone.trim(),local_start:start.trim()});
         }));
+        }
       }
       if (task.status === "scheduled" && task.phase!=="device_wait") card.append(button("暂停", () => api(path + "/control/pause", "POST")));
       if (task.status === "running" && task.provider && !task.stop_requested) card.append(button(task.pause_requested ? "撤销暂停" : (task.phase === "tool" ? "暂停读取" : "步骤结束后暂停"), () => api(path + "/control/" + (task.pause_requested ? "resume" : "pause"), "POST")));

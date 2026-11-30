@@ -118,6 +118,13 @@ def local_device_enabled():
     return os.environ.get("CHAT2API_DOT_LOCAL_DEVICE_ENABLED")=="1"
 
 
+LOCAL_INPUT_ACTIONS={"click_once","navigation_key"}
+
+
+def local_input_enabled():
+    return local_device_enabled() and os.environ.get("CHAT2API_DOT_LOCAL_INPUT_ENABLED")=="1"
+
+
 class DotDevicePair(BaseModel):
     model_config = ConfigDict(extra="forbid")
     code: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -126,7 +133,7 @@ class DotDevicePair(BaseModel):
 
 class DotDeviceJobRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["screenshot","read_text","preview"]
+    action: Literal["screenshot","read_text","preview","click_once","navigation_key"]
     idempotency_key: uuid.UUID
 
 
@@ -1571,7 +1578,7 @@ class DotStore:
         job_id=str(body.idempotency_key)
         self._prune_devices(db,now)
         policy=self._policy(db,owner)
-        if not local_device_enabled() or not policy["enabled"]:
+        if not local_device_enabled() or not policy["enabled"] or (body.action in LOCAL_INPUT_ACTIONS and (parent_task_id or not local_input_enabled())):
             raise ValueError("Local device execution not permitted")
         old=db.execute("SELECT * FROM dot_device_jobs WHERE owner=? AND id=?",(owner,job_id)).fetchone()
         if old:
@@ -1590,7 +1597,7 @@ class DotStore:
         if db.execute("SELECT count(*) FROM dot_device_jobs").fetchone()[0]>=512:
             raise ValueError("Device job storage capacity reached")
         self._consume_tool_quota(db,owner,now,policy)
-        approval=policy["require_approval_for_compute"]
+        approval=policy["require_approval_for_compute"] or body.action in LOCAL_INPUT_ACTIONS
         db.execute("""INSERT INTO dot_device_jobs(owner,id,device_id,action,status,approval_status,created,updated,expires,parent_task_id)
             VALUES(?,?,?,?,?,?,?,?,?,?)""",(owner,job_id,device_id,body.action,
                 "pending_approval" if approval else "queued","pending" if approval else "not_required",
@@ -1658,11 +1665,12 @@ class DotStore:
             approval=self._policy(db,owner)["require_approval_for_compute"]
             row=db.execute("""SELECT id,action,parent_task_id FROM dot_device_jobs WHERE owner=? AND device_id=?
                 AND status='queued' AND expires>? AND (?=0 OR approval_status='approved')
+                AND (action NOT IN ('click_once','navigation_key') OR (?=1 AND approval_status='approved' AND parent_task_id=''))
                 AND (parent_task_id='' OR EXISTS(SELECT 1 FROM dot_tasks t
                     WHERE t.owner=dot_device_jobs.owner AND t.id=dot_device_jobs.parent_task_id
                     AND t.phase='device_wait' AND t.status='scheduled' AND t.stop_requested=0
                     AND t.local_device_job_id=dot_device_jobs.id))
-                ORDER BY created LIMIT 1""",(owner,device_id,now,int(approval))).fetchone()
+                ORDER BY created LIMIT 1""",(owner,device_id,now,int(approval),int(local_input_enabled()))).fetchone()
             if not row:
                 return None
             claim=secrets.token_hex(32)
@@ -1701,7 +1709,9 @@ class DotStore:
                 AND t.phase='device_wait' AND t.status='scheduled' AND t.stop_requested=0
                 AND t.local_device_job_id=dot_device_jobs.id))""",
             (owner,device_id,job_id,now,int(policy["require_approval_for_compute"]))).fetchone()
-        if not row or not secrets.compare_digest(row["claim_hash"],hashlib.sha256(claim.encode()).hexdigest()):
+        if (not row or not secrets.compare_digest(row["claim_hash"],hashlib.sha256(claim.encode()).hexdigest())
+                or (row["action"] in LOCAL_INPUT_ACTIONS and
+                    (not local_input_enabled() or row["approval_status"]!="approved" or row["parent_task_id"]))):
             raise ValueError("Device job claim unavailable")
         return row
 
@@ -1746,17 +1756,7 @@ class DotStore:
     def complete_device_job(self,owner,device_id,token,job_id,body):
         now=time.time()
         with self.tx() as db:
-            self._device_job_authority(db,owner,device_id,token)
-            approval=self._policy(db,owner)["require_approval_for_compute"]
-            row=db.execute("""SELECT * FROM dot_device_jobs WHERE owner=? AND id=? AND device_id=?
-                AND status='claimed' AND expires>? AND (?=0 OR approval_status='approved')
-                AND (parent_task_id='' OR EXISTS(SELECT 1 FROM dot_tasks t
-                    WHERE t.owner=dot_device_jobs.owner AND t.id=dot_device_jobs.parent_task_id
-                    AND t.phase='device_wait' AND t.status='scheduled' AND t.stop_requested=0
-                    AND t.local_device_job_id=dot_device_jobs.id))""",
-                (owner,job_id,device_id,now,int(approval))).fetchone()
-            if not row or not secrets.compare_digest(row["claim_hash"],hashlib.sha256(body.claim.encode()).hexdigest()):
-                raise ValueError("Device job claim unavailable")
+            row=self._checked_device_claim(db,owner,device_id,token,job_id,body.claim,now)
             data=body.data
             if body.status!="completed":
                 if data:
@@ -1769,9 +1769,12 @@ class DotStore:
             elif row["action"]=="preview":
                 if data or row["parent_task_id"] or row["frame_seq"]<1:
                     raise ValueError("Invalid preview completion")
+            elif row["action"] in LOCAL_INPUT_ACTIONS:
+                if data:
+                    raise ValueError("Input request must not return local data")
             else:
                 raise ValueError("Unknown device action")
-            keep_result=body.status=="completed" and row["action"]!="preview"
+            keep_result=body.status=="completed" and row["action"] in {"screenshot","read_text"}
             encrypted=self.device_cipher.seal(owner,job_id,row["device_id"],row["action"],data) if keep_result else ""
             db.execute("""UPDATE dot_device_jobs SET status=?,result=?,result_encrypted=?,claim_hash='',updated=?
                 WHERE owner=? AND id=?""",(body.status,encrypted,int(keep_result),now,owner,job_id))
@@ -1848,6 +1851,9 @@ class DotStore:
             owner=self._owner_for_hash(db,owner_hash)
             if approve and (not local_device_enabled() or not self._policy(db,owner)["enabled"]):
                 raise ValueError("Device execution disabled")
+            job=db.execute("SELECT action FROM dot_device_jobs WHERE owner=? AND id=?",(owner,job_id)).fetchone()
+            if approve and job and job["action"] in LOCAL_INPUT_ACTIONS and not local_input_enabled():
+                raise ValueError("Local input disabled")
             decision="approved" if approve else "rejected"
             changed=db.execute("""UPDATE dot_device_jobs SET status=?,approval_status=?,updated=?,expires=?
                 WHERE owner=? AND id=? AND status='pending_approval' AND approval_status='pending' AND expires>?
@@ -2761,7 +2767,7 @@ def install_dot_v1(app: FastAPI):
                              "memory": await asyncio.to_thread(store.memory, owner),
                              "tasks": [clean(row) for row in tasks],
                              "desktop_rtc_enabled": rtc_enabled(), "desktop_rtc_stun_url":rtc_stun_url(), "desktop_rtc_browser_turn":browser_turn_enabled(),
-                             "local_device_enabled":local_device_enabled(),
+                             "local_device_enabled":local_device_enabled(), "local_input_enabled":local_input_enabled(),
                              "local_devices":await asyncio.to_thread(store.list_local_devices,owner),
                              "local_device_jobs":await asyncio.to_thread(store.list_device_jobs,owner)}, headers=PRIVATE)
 
