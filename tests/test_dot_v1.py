@@ -1887,6 +1887,18 @@ def test_agent_local_visual_input_requires_explicit_consent_approval_and_exact_f
         store.request_agent_device_job(task,"screenshot")
 
 
+def test_agent_local_input_arguments_cannot_be_submitted_as_manual_jobs(tmp_path,monkeypatch):
+    import uuid
+    from app.dot_v1 import DotDeviceJobRequest
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_INPUT_ENABLED","1")
+    store=DotStore(tmp_path)
+    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC",protocol=2)
+    with pytest.raises(ValueError,match="Invalid screenshot-bound input"):
+        store.create_device_job("a",device["id"],DotDeviceJobRequest(
+            action="click_once",idempotency_key=uuid.uuid4(),x=10,y=20,frame_sha256="a"*64))
+
+
 def test_agent_local_visual_input_cannot_be_enabled_without_server_flag(tmp_path,monkeypatch):
     import uuid
     monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
