@@ -914,6 +914,14 @@ def desktop_exchange(process, command, client):
     raise TimeoutError("Desktop IPC deadline")
 
 
+def desktop_sandbox_command(name,image):
+    command=sandbox_command(name,image)
+    # Match the workspace's aggregate file budget. Other providers retain
+    # the original smaller per-file ulimit.
+    command[command.index("--ulimit=fsize=1048576:1048576")]="--ulimit=fsize=2097152:2097152"
+    return command
+
+
 def desktop_command(owner,task,tool,args,client=None,*,manual=False):
     if not isinstance(owner,str) or not isinstance(task,str) or not re.fullmatch(r"[0-9a-f]{64}",owner) or not re.fullmatch(r"[0-9a-f-]{36}",task):
         raise Rejected("Invalid desktop identity")
@@ -943,7 +951,7 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
         if len(SESSIONS)+len(DESKTOP_SESSIONS)>=MAX_SESSIONS:
             raise Rejected("Desktop capacity reached")
         name="dot-"+uuid.uuid4().hex
-        cmd=sandbox_command(name,configured_image("DOT_DESKTOP_SESSION_IMAGE"))
+        cmd=desktop_sandbox_command(name,configured_image("DOT_DESKTOP_SESSION_IMAGE"))
         idx=cmd.index("30s")
         cmd[idx:]=["1800s","python3","-I","-B","/opt/dot/desktop.py"]
         proc=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
@@ -1076,6 +1084,10 @@ class RunnerServer(socketserver.UnixStreamServer):
 def main():
     if os.environ.get("DOT_BROWSER_SESSION_ENABLED") == "1":
         profile_config()
+    if os.environ.get("DOT_DESKTOP_SESSION_ENABLED") == "1":
+        configured_image("DOT_DESKTOP_SESSION_IMAGE")
+        if os.environ.get("DOT_DESKTOP_PERSISTENCE_ENABLED") == "1":
+            desktop_state_config()
     path = Path(os.environ["DOT_RUNNER_SOCKET"])
     if not path.is_absolute() or path.exists() or path.is_symlink():
         raise RuntimeError("Use an absent absolute socket in a private operator-owned directory")

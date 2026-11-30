@@ -125,3 +125,7 @@ Runner 将最近一次成功浏览器动作的可恢复 HTTPS 页面 URL 与当�
 
 ### 只读取证 Agent 跨重启接续
 同一父任务保留各 provider 已提交的证据、消耗过的步骤序号和独立子 Agent 最终结果。服务重启时，仅允许已选只读插件的多 Agent 任务重新规划（最多3次恢复），已完成角色直接复用，未确认工具意图记为 uncertain 并占用原步骤预算，不自动重发相同计划；旧 lease 不能更新新结果。暂停/取消意图优先。综合阶段已发送的模型请求仍按原请求 ID 对账，不盲目重发。交互桌面、浏览器和纯文字分析原有中断边界不变。
+
+
+### 独立桌面部署检查
+运行器启动时验证启用的 desktop 镜像必须为固定 digest，启用持久化时检查专用密钥与目录。使用 `bash scripts/init-dot-desktop-state.sh` 初始化；重复运行不会替换已有密钥。桌面容器单文件 ulimit 提升至2MiB，其他 provider 不变。Production image smoke 新增独立桌面镜像构建和实际 Xvfb、JPEG、嵌套工作区 IPC 检查（GitHub hosted runner 使用 runc，仅验证包装，不代表生产安全隔离验收）。在专用 gVisor 主机可运行 `python3 scripts/smoke_dot_desktop.py --image registry/image@sha256:... --runtime runsc`，生产 runner 始终强制 runsc。

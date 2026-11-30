@@ -845,3 +845,13 @@ def test_workspace_legacy_checkpoint_migration_does_not_erase_other_task(tmp_pat
     assert not legacy.exists()
     assert runner.desktop_checkpoint(owner,first)==files
     assert runner.desktop_checkpoint(owner,second)==[]
+
+
+def test_desktop_sandbox_file_limit_matches_workspace_and_preserves_isolation():
+    image="registry.example/desktop@sha256:"+"a"*64
+    command=runner.desktop_sandbox_command("dot-"+"a"*32,image)
+    assert "--ulimit=fsize=2097152:2097152" in command
+    assert "--ulimit=fsize=1048576:1048576" in runner.sandbox_command("dot-"+"a"*32,image)
+    assert "--runtime=runsc" in command and "--network=none" in command
+    assert "--read-only" in command and "--cap-drop=ALL" in command
+    assert "--mount" not in command and "-v" not in command
