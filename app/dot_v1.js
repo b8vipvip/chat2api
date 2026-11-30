@@ -133,6 +133,19 @@
     owner = data.user_id;
     await loadNotifications();
     await loadProactiveRules();
+    const deviceList=byId("dotLocalDevices");
+    byId("dotDevicePair").disabled=!data.local_device_enabled;
+    deviceList.replaceChildren();
+    for(const device of data.local_devices||[]){
+      const row=node("article","");
+      row.className="utility-item";
+      row.append(node("h3",device.name),node("p",device.online?"在线（仅授权心跳）":"离线"));
+      row.append(button("撤销授权",async()=>{
+        if(confirm("撤销该设备的授权？"))await api(base+"/devices/"+device.id,"DELETE");
+      }));
+      deviceList.append(row);
+    }
+    if(!(data.local_devices||[]).length)deviceList.append(node("p","暂无已授权设备"));
     if (loadProfile) {
       byId("dotMemory").value = data.memory || "";
       byId("dotMemoryForm").querySelector("button").disabled = false;
@@ -294,6 +307,10 @@
     catch (err) { status(err.message); }
     finally { busy = false; }
   }
+  byId("dotDevicePair").addEventListener("click",()=>execute(async()=>{
+    const grant=await api(base+"/devices/pairing","POST");
+    prompt("请仅在你自己的电脑上输入此一次性配对码（5分钟有效）：",grant.code);
+  }));
   byId("dotProfile").addEventListener("submit", e => {
     e.preventDefault(); execute(() => api(base + "/profile", "PUT", {name: byId("dotName").value, instructions: byId("dotInstructions").value}));
   });

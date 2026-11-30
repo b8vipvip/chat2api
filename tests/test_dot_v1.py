@@ -1290,3 +1290,32 @@ def test_browser_turn_grant_is_owner_task_version_bound_and_single_use(tmp_path,
     with store.tx() as db:
         grant=db.execute("SELECT * FROM dot_turn_grants WHERE owner='owner'").fetchone()
         assert grant["used"]==1 and grant["ticket_hash"]!=ticket
+
+
+def test_local_device_pairing_one_use_account_bound_and_revocable(tmp_path,monkeypatch):
+    from app.dot_v1 import DotStore
+    store=DotStore(tmp_path)
+    monkeypatch.delenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED",raising=False)
+    with pytest.raises(ValueError):
+        store.create_device_pairing("a")
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    grant=store.create_device_pairing("a")
+    with pytest.raises(ValueError):
+        store.create_device_pairing("a")
+    with pytest.raises(ValueError):
+        store.pair_local_device("0"*64,"wrong")
+    device=store.pair_local_device(grant["code"],"Windows PC")
+    with pytest.raises(ValueError):
+        store.pair_local_device(grant["code"],"replay")
+    assert store.list_local_devices("b")==[]
+    assert store.list_local_devices("a")[0]["name"]=="Windows PC"
+    assert "token" not in store.list_local_devices("a")[0]
+    assert store.local_device_owner(device["id"],device["token"])=="a"
+    assert store.heartbeat_local_device("a",device["id"],device["token"])["ok"]
+    with pytest.raises(KeyError):
+        store.revoke_local_device("b",device["id"])
+    with pytest.raises(ValueError):
+        store.local_device_owner(device["id"],"0"*64)
+    store.revoke_local_device("a",device["id"])
+    with pytest.raises(ValueError):
+        store.heartbeat_local_device("a",device["id"],device["token"])

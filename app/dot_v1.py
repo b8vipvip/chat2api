@@ -111,6 +111,16 @@ class DotProactiveControl(BaseModel):
     action: Literal["pause", "resume"]
 
 
+def local_device_enabled():
+    return os.environ.get("CHAT2API_DOT_LOCAL_DEVICE_ENABLED")=="1"
+
+
+class DotDevicePair(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: str = Field(pattern=r"^[0-9a-f]{64}$")
+    name: str = Field(min_length=1,max_length=80)
+
+
 class DotBrowserAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["navigate", "click", "type_text", "scroll", "observe", "press_key", "restore", "start", "open_app", "close", "save_workspace", "restore_workspace", "clear_workspace", "save_close", "enable_autosave", "disable_autosave"]
@@ -229,6 +239,13 @@ class DotStore:
                     db.execute(f"ALTER TABLE dot_tasks ADD COLUMN {name} {definition}")
             db.execute("CREATE INDEX IF NOT EXISTS dot_owner_created ON dot_tasks(owner,created)")
             db.execute("CREATE INDEX IF NOT EXISTS dot_due ON dot_tasks(status,run_at,created)")
+            db.execute("""CREATE TABLE IF NOT EXISTS dot_device_pairings (
+                owner TEXT PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, expires REAL NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS dot_local_devices (
+                id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL,
+                token_hash TEXT NOT NULL, created REAL NOT NULL, expires REAL NOT NULL,
+                last_seen REAL NOT NULL)""")
+            db.execute("CREATE INDEX IF NOT EXISTS dot_devices_owner ON dot_local_devices(owner)")
             db.execute("""CREATE TABLE IF NOT EXISTS dot_turn_grants (
                 owner TEXT PRIMARY KEY, task_id TEXT NOT NULL, task_updated REAL NOT NULL,
                 ticket_hash TEXT NOT NULL, expires REAL NOT NULL, used INTEGER NOT NULL DEFAULT 0)""")
@@ -1341,6 +1358,85 @@ class DotStore:
                 browser_frame='' WHERE status='manual' AND lease_until<=?""",
                 (time.time(),time.time()))
 
+    def _prune_devices(self, db, now):
+        db.execute("DELETE FROM dot_device_pairings WHERE expires<=?",(now,))
+        db.execute("DELETE FROM dot_local_devices WHERE expires<=?",(now,))
+
+    def create_device_pairing(self, owner):
+        if not local_device_enabled():
+            raise ValueError("Local devices disabled")
+        now=time.time()
+        code=secrets.token_hex(32)
+        with self.tx() as db:
+            self._prune_devices(db,now)
+            if not self._policy(db,owner)["enabled"]:
+                raise ValueError("Dot access disabled")
+            if db.execute("SELECT count(*) FROM dot_local_devices WHERE owner=?",(owner,)).fetchone()[0]>=4:
+                raise ValueError("Local device limit reached")
+            if db.execute("SELECT 1 FROM dot_device_pairings WHERE owner=?",(owner,)).fetchone():
+                raise ValueError("An unexpired pairing code already exists")
+            if db.execute("SELECT count(*) FROM dot_device_pairings").fetchone()[0]>=256:
+                raise ValueError("Pairing capacity reached")
+            db.execute("INSERT INTO dot_device_pairings VALUES(?,?,?)",
+                       (owner,hashlib.sha256(code.encode()).hexdigest(),now+300))
+        return {"code":code,"expires_in":300}
+
+    def pair_local_device(self, code, name):
+        if not local_device_enabled() or not re.fullmatch(r"[0-9a-f]{64}",code):
+            raise ValueError("Pairing unavailable")
+        if not isinstance(name,str) or not 1<=len(name.strip())<=80 or any(ord(ch)<32 or ord(ch)==127 for ch in name):
+            raise ValueError("Invalid device name")
+        now=time.time()
+        token=secrets.token_hex(32)
+        device_id=uuid.uuid4().hex
+        with self.tx() as db:
+            self._prune_devices(db,now)
+            row=db.execute("SELECT owner FROM dot_device_pairings WHERE code_hash=?",
+                           (hashlib.sha256(code.encode()).hexdigest(),)).fetchone()
+            if not row or not self._policy(db,row["owner"])["enabled"]:
+                raise ValueError("Pairing unavailable")
+            owner=row["owner"]
+            if (db.execute("SELECT count(*) FROM dot_local_devices WHERE owner=?",(owner,)).fetchone()[0]>=4
+                    or db.execute("SELECT count(*) FROM dot_local_devices").fetchone()[0]>=256):
+                raise ValueError("Device capacity reached")
+            db.execute("DELETE FROM dot_device_pairings WHERE owner=?",(owner,))
+            db.execute("INSERT INTO dot_local_devices VALUES(?,?,?,?,?,?,?)",
+                       (device_id,owner,name.strip(),hashlib.sha256(token.encode()).hexdigest(),now,now+86400,now))
+        return {"id":device_id,"token":token,"expires_in":86400,"heartbeat_seconds":30}
+
+    def local_device_owner(self, device_id, token):
+        if not local_device_enabled() or not re.fullmatch(r"[0-9a-f]{32}",device_id) or not re.fullmatch(r"[0-9a-f]{64}",token):
+            raise ValueError("Device authorization unavailable")
+        with self.tx() as db:
+            row=db.execute("SELECT * FROM dot_local_devices WHERE id=? AND expires>?",(device_id,time.time())).fetchone()
+            if not row or not secrets.compare_digest(row["token_hash"],hashlib.sha256(token.encode()).hexdigest()) or not self._policy(db,row["owner"])["enabled"]:
+                raise ValueError("Device authorization unavailable")
+            return row["owner"]
+
+    def heartbeat_local_device(self, owner, device_id, token):
+        # Recheck in the update transaction to fence revocation races.
+        now=time.time()
+        with self.tx() as db:
+            row=db.execute("SELECT * FROM dot_local_devices WHERE id=? AND owner=? AND expires>?",(device_id,owner,now)).fetchone()
+            if (not local_device_enabled() or not row or not self._policy(db,owner)["enabled"]
+                    or not secrets.compare_digest(row["token_hash"],hashlib.sha256(token.encode()).hexdigest())):
+                raise ValueError("Device authorization unavailable")
+            if now-row["last_seen"]>=10:
+                db.execute("UPDATE dot_local_devices SET last_seen=? WHERE owner=? AND id=?",(now,owner,device_id))
+            return {"ok":True,"expires_in":max(0,int(row["expires"]-now))}
+
+    def list_local_devices(self, owner):
+        now=time.time()
+        with self.tx() as db:
+            self._prune_devices(db,now)
+            rows=db.execute("SELECT id,name,created,expires,last_seen FROM dot_local_devices WHERE owner=? ORDER BY created DESC",(owner,)).fetchall()
+            return [{**dict(row),"online":local_device_enabled() and now-row["last_seen"]<=90} for row in rows]
+
+    def revoke_local_device(self, owner, device_id):
+        with self.tx() as db:
+            if db.execute("DELETE FROM dot_local_devices WHERE owner=? AND id=?",(owner,device_id)).rowcount!=1:
+                raise KeyError(device_id)
+
     def issue_turn_grant(self, owner, task_id, expected_updated, ticket):
         with self.tx() as db:
             row=db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",(owner,task_id)).fetchone()
@@ -2183,7 +2279,49 @@ def install_dot_v1(app: FastAPI):
         return JSONResponse({"user_id": owner, "profile": profile,
                              "memory": await asyncio.to_thread(store.memory, owner),
                              "tasks": [clean(row) for row in tasks],
-                             "desktop_rtc_enabled": rtc_enabled(), "desktop_rtc_stun_url":rtc_stun_url(), "desktop_rtc_browser_turn":browser_turn_enabled()}, headers=PRIVATE)
+                             "desktop_rtc_enabled": rtc_enabled(), "desktop_rtc_stun_url":rtc_stun_url(), "desktop_rtc_browser_turn":browser_turn_enabled(),
+                             "local_device_enabled":local_device_enabled(),
+                             "local_devices":await asyncio.to_thread(store.list_local_devices,owner)}, headers=PRIVATE)
+
+    @app.post("/api/user/chat/dot/devices/pairing")
+    async def dot_device_pairing(request: Request):
+        owner,_=await identity(request,True)
+        try:
+            grant=await asyncio.to_thread(store.create_device_pairing,owner)
+        except ValueError as error:
+            raise conflict(error) from error
+        return JSONResponse(grant,headers=PRIVATE)
+
+    @app.delete("/api/user/chat/dot/devices/{device_id}")
+    async def dot_device_revoke(device_id: str, request: Request):
+        owner,_=await identity(request,True)
+        try:
+            await asyncio.to_thread(store.revoke_local_device,owner,device_id)
+        except KeyError as error:
+            raise HTTPException(404,"Device not found",headers=PRIVATE) from error
+        return JSONResponse({"ok":True},headers=PRIVATE)
+
+    @app.post("/api/dot-local/v1/pair")
+    async def dot_device_pair(body: DotDevicePair):
+        try:
+            result=await asyncio.to_thread(store.pair_local_device,body.code,body.name)
+        except ValueError as error:
+            raise HTTPException(403,"Pairing unavailable",headers=PRIVATE) from error
+        return JSONResponse(result,headers=PRIVATE)
+
+    @app.post("/api/dot-local/v1/devices/{device_id}/heartbeat")
+    async def dot_device_heartbeat(device_id: str, request: Request):
+        auth=request.headers.get("authorization","")
+        if not re.fullmatch(r"Bearer [0-9a-f]{64}",auth):
+            raise HTTPException(401,"Device authorization unavailable",headers=PRIVATE)
+        token=auth[7:]
+        try:
+            owner=await asyncio.to_thread(store.local_device_owner,device_id,token)
+            await resolve_dot_task_principal(app,owner)
+            result=await asyncio.to_thread(store.heartbeat_local_device,owner,device_id,token)
+        except (ValueError,HTTPException) as error:
+            raise HTTPException(403,"Device authorization unavailable",headers=PRIVATE) from error
+        return JSONResponse(result,headers=PRIVATE)
 
     @app.get("/api/user/chat/dot/tasks/{task_id}/frame")
     async def dot_frame(task_id: uuid.UUID, request: Request, v: float | None = None):
