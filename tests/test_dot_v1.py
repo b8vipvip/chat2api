@@ -1839,3 +1839,61 @@ def test_dot_runtime_delivers_autosave_revocation_and_retries_runner_outage(tmp_
     monkeypatch.setattr(module,"execute_compute",unavailable)
     asyncio.run(runtime.revoke_desktop_autosave())
     assert len(store.autosave_revocation_candidates())==1
+
+
+def test_agent_local_visual_input_requires_explicit_consent_approval_and_exact_frame(tmp_path,monkeypatch):
+    import base64,hashlib,io,uuid
+    from PIL import Image
+    from app.dot_v1 import DotDeviceJobResult
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_INPUT_ENABLED","1")
+    store=DotStore(tmp_path)
+    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC",protocol=2)
+    body=DotGoal(goal="inspect and click the selected control",model="default",
+        idempotency_key=uuid.uuid4(),local_device_id=device["id"],local_device_budget=2,
+        local_device_input_enabled=True)
+    row=store.create("a",body)
+    task=store.claim("a",row["id"])
+    store.request_agent_device_job(task,"screenshot")
+    screenshot=store.claim_device_job("a",device["id"],device["token"])
+    assert screenshot["action"]=="screenshot" and screenshot["share_with_model"] is True
+    image=Image.new("RGB",(800,450),(20,80,120))
+    pixel_hash=hashlib.sha256(image.tobytes()).hexdigest()
+    out=io.BytesIO();image.save(out,format="JPEG",quality=65)
+    encoded=base64.b64encode(out.getvalue()).decode()
+    store.complete_device_job("a",device["id"],device["token"],screenshot["id"],
+        DotDeviceJobResult(claim=screenshot["claim"],status="completed",data=encoded,frame_sha256=pixel_hash))
+    store.advance_device_waiters()
+    task=store.claim("a",row["id"],scheduled=True)
+    with pytest.raises(ValueError,match="Screenshot changed"):
+        store.request_agent_device_job(task,"click_once",{"x":300,"y":200,"frame_sha256":"0"*64})
+    store.request_agent_device_job(task,"click_once",{"x":300,"y":200,"frame_sha256":pixel_hash})
+    job=store.claim_device_job("a",device["id"],device["token"])
+    assert job["action"]=="click_once" and job["share_with_model"] is True
+    assert job["arguments"]=={"x":300,"y":200,"frame_sha256":pixel_hash}
+    assert store.list_device_jobs("a")[0]["approval_status"]=="pending"
+    with pytest.raises(ValueError):
+        store.claim_device_job("a",device["id"],device["token"])
+    store.admin_decide_device_job(store._owner_hash("a"),job["id"],True)
+    job=store.claim_device_job("a",device["id"],device["token"])
+    assert job["arguments"]["frame_sha256"]==pixel_hash
+    store.complete_device_job("a",device["id"],device["token"],job["id"],
+        DotDeviceJobResult(claim=job["claim"],status="completed"))
+    store.advance_device_waiters()
+    task=store.claim("a",row["id"],scheduled=True)
+    history=store.task_device_history_with_hash(task)
+    assert history[0][0]=="screenshot" and history[0][2]==pixel_hash
+    assert history[1][0]=="click_once" and "operator approved" in history[1][1]
+    with pytest.raises(ValueError,match="budget"):
+        store.request_agent_device_job(task,"screenshot")
+
+
+def test_agent_local_visual_input_cannot_be_enabled_without_server_flag(tmp_path,monkeypatch):
+    import uuid
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    monkeypatch.delenv("CHAT2API_DOT_LOCAL_INPUT_ENABLED",raising=False)
+    store=DotStore(tmp_path)
+    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC",protocol=2)
+    with pytest.raises(ValueError,match="administrator enablement"):
+        store.create("a",DotGoal(goal="inspect",model="default",idempotency_key=uuid.uuid4(),
+            local_device_id=device["id"],local_device_budget=2,local_device_input_enabled=True))

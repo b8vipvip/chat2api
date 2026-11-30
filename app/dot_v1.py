@@ -1677,9 +1677,9 @@ class DotStore:
             raise ValueError("Local device execution not permitted")
         has_input_args=any(value is not None for value in (body.x,body.y,body.key,body.frame_sha256))
         if body.action=="click_once":
-            valid_args=(body.x is not None and body.y is not None and body.frame_sha256 is not None and body.key is None) if has_input_args else not parent_task_id
+            valid_args=(bool(parent_task_id) and body.x is not None and body.y is not None and body.frame_sha256 is not None and body.key is None) if has_input_args else not parent_task_id
         elif body.action=="navigation_key":
-            valid_args=(body.key is not None and body.frame_sha256 is not None and body.x is None and body.y is None) if has_input_args else not parent_task_id
+            valid_args=(bool(parent_task_id) and body.key is not None and body.frame_sha256 is not None and body.x is None and body.y is None) if has_input_args else not parent_task_id
         else:
             valid_args=not has_input_args
         if not valid_args:
