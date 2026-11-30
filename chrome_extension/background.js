@@ -197,8 +197,44 @@ function awaitNativeAck(event) {
   });
 }
 const pendingNativeVideoAcks = new Map();
+const pendingNativeVideoHeartbeats = new Map();
+const nativeVideoHeartbeatKey = event => [event?.request_id,event?.stream_id,event?.heartbeat_id].join(":");
+function handleNativeVideoHeartbeatAck(message,sourceSocket){
+  const key=nativeVideoHeartbeatKey(message),pending=pendingNativeVideoHeartbeats.get(key);
+  if(!pending || pending.socket!==sourceSocket || pending.revision!==message.revision)return false;
+  clearTimeout(pending.timer);pendingNativeVideoHeartbeats.delete(key);
+  pending.resolve({ok:message.accepted===true,rejected:message.accepted===false});
+  return true;
+}
+function awaitNativeVideoHeartbeat(event){
+  if(!socketReady() || pendingNativeVideoHeartbeats.size>=16 || socket.bufferedAmount>2*1024*1024)
+    return Promise.resolve({ok:false});
+  const key=nativeVideoHeartbeatKey(event);
+  if(pendingNativeVideoHeartbeats.has(key))return Promise.resolve({ok:false});
+  const sentOn=socket;
+  return new Promise(resolve=>{
+    const timer=setTimeout(()=>{
+      pendingNativeVideoHeartbeats.delete(key);resolve({ok:false});
+    },2500);
+    pendingNativeVideoHeartbeats.set(key,{resolve,timer,socket:sentOn,revision:event.revision});
+    if(sentOn!==socket || !socketReady()){
+      clearTimeout(timer);pendingNativeVideoHeartbeats.delete(key);resolve({ok:false});return;
+    }
+    try{sentOn.send(JSON.stringify(event));}
+    catch(_){clearTimeout(timer);pendingNativeVideoHeartbeats.delete(key);resolve({ok:false});}
+  });
+}
+async function renewNativeVideoTabRoute(requestId,sender){
+  if(sender?.frameId!==0 || !sender.tab)return false;
+  return globalThis.__CHAT2API_CONVERSATION_DISPATCH_V1__?.renewNativeVideoRoute?.(requestId,sender.tab);
+}
 const nativeVideoAckKey = event => [event?.request_id,event?.stream_id,event?.batch_id].join(":");
 function rejectPendingNativeVideoAcks(reason,targetSocket=null){
+  for(const [key,row] of pendingNativeVideoHeartbeats){
+    if(targetSocket && row.socket!==targetSocket)continue;
+    clearTimeout(row.timer);pendingNativeVideoHeartbeats.delete(key);
+    row.resolve({ok:false});
+  }
   for(const [key,row] of pendingNativeVideoAcks){
     if(targetSocket && row.socket!==targetSocket)continue;
     clearTimeout(row.timer);pendingNativeVideoAcks.delete(key);
@@ -575,6 +611,10 @@ async function connectSocket() {
     if (socket !== connection) return;
     try {
       const message = JSON.parse(event.data);
+      if (message?.type === "chat.native.video.heartbeat.ack") {
+        handleNativeVideoHeartbeatAck(message,event.target);
+        return;
+      }
       if (message?.type === "chat.native.video.ack") {
         handleNativeVideoAck(message,event.target);
         return;
@@ -677,16 +717,22 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if(event?.type!=="chat.native.video.heartbeat" ||
         !/^[A-Za-z0-9_-]{6,120}$/.test(String(event.request_id||"")) ||
         !/^[a-f0-9]{32}$/.test(String(event.stream_id||"")) ||
-        !Number.isInteger(event.revision) || event.revision<1){
+        !Number.isInteger(event.revision) || event.revision<1 ||
+        !/^[a-f0-9]{32}$/.test(String(event.heartbeat_id||""))){
       sendResponse({ok:false,error:"invalid-video-heartbeat"});
       return false;
     }
-    trySendSocket(event).then(sent=>sendResponse({ok:sent}))
-      .catch(()=>sendResponse({ok:false}));
+    awaitNativeVideoHeartbeat(event).then(async result=>{
+      if(result.ok)await renewNativeVideoTabRoute(event.request_id,_sender);
+      sendResponse(result);
+    }).catch(()=>sendResponse({ok:false}));
     return true;
   }
   if (message.type === "chat2api.native.video.batch") {
-    awaitNativeVideoAck(message.event).then(sendResponse)
+    awaitNativeVideoAck(message.event).then(async result=>{
+      if(result.ok)await renewNativeVideoTabRoute(message.event.request_id,_sender);
+      sendResponse(result);
+    })
       .catch(error=>sendResponse({ok:false,error:String(error?.message || error)}));
     return true;
   }

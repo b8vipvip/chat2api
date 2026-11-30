@@ -2090,8 +2090,11 @@
       try{
         const pending=chrome.runtime.sendMessage({type:"chat2api.native.video.heartbeat",event:{
           type:"chat.native.video.heartbeat",request_id:requestId,stream_id:streamId,revision,
+          heartbeat_id:crypto.randomUUID().replace(/-/g,""),
         }});
-        pending?.catch?.(()=>{});
+        pending?.then?.(result=>{
+          if(result?.rejected===true && !stream.stopped)void stopNativeVideoStream(streamId);
+        }).catch(()=>{});
       }catch(_){}
     },5000);
     for(const state of stream.channels){
