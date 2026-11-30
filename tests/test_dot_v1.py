@@ -1765,7 +1765,8 @@ def test_dynamic_agent_scheduler_supports_six_bounded_nodes_and_dependencies(tmp
     with pytest.raises(ValueError):
         validate_agent_work_plan({"assignments":bad},"github,gmail")
     row=DotStore(tmp_path).create("a",DotGoal(goal="six-agent review",model="default",provider="github,gmail",
-        multi_agent=True,dynamic_agents=True,agent_tool_mode=True,idempotency_key=uuid.uuid4()),"binding")
+        multi_agent=True,dynamic_agents=True,idempotency_key=uuid.uuid4()),"binding")
+    assert row["agent_tool_mode"] == 1
     task=DotStore(tmp_path).claim("a",row["id"])
     ids=DotRuntime.agent_request_ids(task)
     assert len(ids)==MAX_DYNAMIC_AGENTS+6+1 and len(set(ids))==len(ids)
@@ -1868,14 +1869,13 @@ def test_agent_local_visual_input_requires_explicit_consent_approval_and_exact_f
     with pytest.raises(ValueError,match="Screenshot changed"):
         store.request_agent_device_job(task,"click_once",{"x":300,"y":200,"frame_sha256":"0"*64})
     store.request_agent_device_job(task,"click_once",{"x":300,"y":200,"frame_sha256":pixel_hash})
-    job=store.claim_device_job("a",device["id"],device["token"])
-    assert job["action"]=="click_once" and job["share_with_model"] is True
-    assert job["arguments"]=={"x":300,"y":200,"frame_sha256":pixel_hash}
-    assert store.list_device_jobs("a")[0]["approval_status"]=="pending"
+    pending=next(job for job in store.list_device_jobs("a") if job["action"]=="click_once")
+    assert pending["status"]=="pending_approval" and pending["approval_status"]=="pending"
     assert store.claim_device_job("a",device["id"],device["token"]) is None
-    store.admin_decide_device_job(store._owner_hash("a"),job["id"],True)
+    store.admin_decide_device_job(store._owner_hash("a"),pending["id"],True)
     job=store.claim_device_job("a",device["id"],device["token"])
-    assert job["arguments"]["frame_sha256"]==pixel_hash
+    assert job["id"]==pending["id"] and job["action"]=="click_once" and job["share_with_model"] is True
+    assert job["arguments"]=={"x":300,"y":200,"frame_sha256":pixel_hash}
     store.complete_device_job("a",device["id"],device["token"],job["id"],
         DotDeviceJobResult(claim=job["claim"],status="completed"))
     store.advance_device_waiters()
