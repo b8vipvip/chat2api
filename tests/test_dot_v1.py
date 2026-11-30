@@ -1806,3 +1806,36 @@ def test_admin_disable_and_stop_queue_cross_service_autosave_revocation(tmp_path
         db.execute("UPDATE dot_tasks SET status='paused',desktop_autosave=1 WHERE owner=? AND id=?",("a",row["id"]))
     store.control("a",row["id"],"stop")
     assert len(store.autosave_revocation_candidates())==1
+
+
+def test_dot_runtime_delivers_autosave_revocation_and_retries_runner_outage(tmp_path,monkeypatch):
+    import asyncio,uuid
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from fastapi.responses import JSONResponse
+    import app.dot_v1 as module
+    store=DotStore(tmp_path)
+    row=store.create("a",DotGoal(goal="desktop",model="default",provider="desktop_session",
+        idempotency_key=uuid.uuid4()),"binding")
+    with store.tx() as db:
+        db.execute("UPDATE dot_tasks SET desktop_autosave_revocation_pending=1 WHERE owner=? AND id=?",("a",row["id"]))
+    calls=[]
+    async def resolve(app,owner):
+        return {"user_id":"a"},None
+    async def execute(user,provider,tool,args,**kwargs):
+        calls.append((provider,tool,kwargs.get("task_id"),kwargs.get("manual")))
+        return JSONResponse({"data":[{"autosave_enabled":False}]})
+    monkeypatch.setattr(module,"resolve_dot_task_principal",resolve)
+    monkeypatch.setattr(module,"execute_compute",execute)
+    runtime=module.DotRuntime(SimpleNamespace(state=SimpleNamespace()),store)
+    asyncio.run(runtime.revoke_desktop_autosave())
+    assert calls==[("desktop_session","disable_autosave",row["id"],True)]
+    assert store.autosave_revocation_candidates()==[]
+
+    with store.tx() as db:
+        db.execute("UPDATE dot_tasks SET desktop_autosave_revocation_pending=1 WHERE owner=? AND id=?",("a",row["id"]))
+    async def unavailable(*args,**kwargs):
+        raise HTTPException(502,"runner unavailable")
+    monkeypatch.setattr(module,"execute_compute",unavailable)
+    asyncio.run(runtime.revoke_desktop_autosave())
+    assert len(store.autosave_revocation_candidates())==1
