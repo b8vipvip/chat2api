@@ -644,7 +644,7 @@ def test_desktop_workspace_child_rejects_links_and_restores_files(tmp_path):
 
 
 def test_workspace_controls_not_available_to_agent():
-    for tool in ("save_workspace","restore_workspace","clear_workspace"):
+    for tool in ("save_workspace","restore_workspace","clear_workspace","save_close"):
         with pytest.raises(runner.Rejected):
             runner.desktop_arguments(tool,{})
         runner.desktop_arguments(tool,{},manual=True)
@@ -855,3 +855,91 @@ def test_desktop_sandbox_file_limit_matches_workspace_and_preserves_isolation():
     assert "--runtime=runsc" in command and "--network=none" in command
     assert "--read-only" in command and "--cap-drop=ALL" in command
     assert "--mount" not in command and "-v" not in command
+
+
+def test_desktop_environment_checkpoint_is_encrypted_and_validated(tmp_path,monkeypatch):
+    import base64
+    directory=tmp_path/"state"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"key"
+    key.write_bytes(b"k"*32)
+    key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+    owner,task="a"*64,"b"*36
+    env={"apps":["editor","files"],"config":[{"name":"mousepad/mousepadrc","data":base64.b64encode(b"private setting").decode()}]}
+    runner.desktop_checkpoint(owner,task,files=[],environment=env)
+    saved=runner.desktop_checkpoint(owner,task,include_environment=True)
+    assert saved["environment"]==env
+    assert b"mousepad" not in next(directory.glob("*.bin")).read_bytes()
+    for bad in [{"apps":["sh"],"config":[]},{"apps":[],"config":[{"name":"autostart/evil.desktop","data":""}]}]:
+        with pytest.raises(runner.Rejected):
+            runner.desktop_checkpoint(owner,task,files=[],environment=bad)
+    assert runner.desktop_checkpoint(owner,task,include_environment=True)==saved
+
+
+def test_desktop_save_close_only_after_checkpoint_commit(monkeypatch):
+    owner,task="a"*64,"b"*36
+    session={"task":task,"process":object(),"last":0}
+    monkeypatch.setenv("DOT_DESKTOP_SESSION_ENABLED","1")
+    monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{owner:session})
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    monkeypatch.setattr(runner,"desktop_state_config",lambda:None)
+    monkeypatch.setattr(runner,"desktop_exchange",lambda *args:{"ok":True,"data":[{}],"frame":"frame","workspace":[],"environment":{"apps":["editor"],"config":[]}})
+    events=[]
+    def checkpoint(*args,**kwargs):
+        events.append("save")
+        assert kwargs["environment"]["apps"]==["editor"]
+        return []
+    def close(*args,**kwargs):
+        events.append("close")
+        runner.DESKTOP_SESSIONS.pop(owner)
+    monkeypatch.setattr(runner,"desktop_checkpoint",checkpoint)
+    monkeypatch.setattr(runner,"close_session",close)
+    with pytest.raises(runner.Rejected):
+        runner.desktop_command(owner,task,"save_close",{})
+    result=runner.desktop_command(owner,task,"save_close",{},manual=True)
+    assert events==["save","close"] and result["frame"]=="" and result["data"][0]["closed"]
+
+
+def test_desktop_configuration_child_only_restores_allowlisted_files(tmp_path,monkeypatch):
+    import base64
+    import importlib.util
+    spec=importlib.util.spec_from_file_location("desktop_child",Path(__file__).resolve().parents[1]/"dot_compute/desktop.py")
+    child=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(child)
+    desktop=child.Desktop.__new__(child.Desktop)
+    desktop.config=tmp_path/"config"
+    desktop.config.mkdir()
+    desktop.apps=[]
+    desktop.app_names={}
+    opened=[]
+    desktop.open_app=lambda app:opened.append(app)
+    env={"apps":["editor"],"config":[{"name":"pcmanfm/default/pcmanfm.conf",
+           "data":base64.b64encode(b"[config]\nshow_hidden=1").decode()}]}
+    desktop.import_environment(env)
+    assert opened==["editor"]
+    assert desktop.export_environment()["config"]==env["config"]
+    with pytest.raises((ValueError,OSError)):
+        desktop.import_environment(env)
+    with pytest.raises(ValueError):
+        desktop.import_environment({"apps":["editor"],"config":[{"name":"autostart/x.desktop","data":""}]})
+    assert not (desktop.config/"autostart").exists()
+
+
+def test_desktop_save_close_rejection_preserves_live_session(monkeypatch):
+    owner,task="a"*64,"b"*36
+    session={"task":task,"process":object(),"last":0}
+    monkeypatch.setenv("DOT_DESKTOP_SESSION_ENABLED","1")
+    monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{owner:session})
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    monkeypatch.setattr(runner,"desktop_state_config",lambda:None)
+    monkeypatch.setattr(runner,"desktop_exchange",lambda *args:{"ok":True,"data":[{}],"frame":"frame","workspace":[]})
+    def refuse(*args,**kwargs):
+        raise runner.Rejected("storage full")
+    monkeypatch.setattr(runner,"desktop_checkpoint",refuse)
+    monkeypatch.setattr(runner,"close_session",lambda *args,**kwargs:pytest.fail("failed save destroyed desktop"))
+    with pytest.raises(runner.WorkspaceRejected):
+        runner.desktop_command(owner,task,"save_close",{},manual=True)
+    assert runner.DESKTOP_SESSIONS[owner] is session

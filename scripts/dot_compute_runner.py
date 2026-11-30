@@ -724,7 +724,39 @@ def desktop_state_config():
     return profile_config("DOT_DESKTOP_STATE_DIR", "DOT_DESKTOP_STATE_KEY_FILE")
 
 
-def desktop_checkpoint(owner, task, *, files=None, clear=False):
+DESKTOP_CONFIG_FILES = {"mousepad/mousepadrc", "pcmanfm/default/pcmanfm.conf"}
+MAX_DESKTOP_CONFIG = 128 * 1024
+
+
+def desktop_environment(value):
+    if not isinstance(value,dict) or set(value)!={"apps","config"}:
+        raise Rejected("Invalid desktop environment")
+    apps,config=value["apps"],value["config"]
+    if (not isinstance(apps,list) or len(apps)>6 or
+            any(not isinstance(app,str) or app not in DESKTOP_APPS for app in apps)):
+        raise Rejected("Invalid desktop applications")
+    if not isinstance(config,list) or len(config)>len(DESKTOP_CONFIG_FILES):
+        raise Rejected("Invalid desktop configuration")
+    seen=set()
+    total=0
+    for item in config:
+        if not isinstance(item,dict) or set(item)!={"name","data"}:
+            raise Rejected("Invalid desktop configuration entry")
+        name,data=item["name"],item["data"]
+        if (not isinstance(name,str) or name not in DESKTOP_CONFIG_FILES or name in seen
+                or not isinstance(data,str) or len(data)>4*((MAX_DESKTOP_CONFIG+2)//3)):
+            raise Rejected("Invalid desktop configuration path or data")
+        try:
+            total+=len(base64.b64decode(data,validate=True))
+        except (ValueError,TypeError) as exc:
+            raise Rejected("Invalid desktop configuration encoding") from exc
+        if total>MAX_DESKTOP_CONFIG:
+            raise Rejected("Desktop configuration exceeds budget")
+        seen.add(name)
+    return {"apps":list(apps),"config":list(config)}
+
+
+def desktop_checkpoint(owner, task, *, files=None, clear=False, environment=None, include_environment=False):
     """Encrypted per-task snapshot with legacy read/clear compatibility."""
     if not re.fullmatch(r"[0-9a-f]{64}", owner) or not re.fullmatch(r"[0-9a-f-]{36}", task):
         raise Rejected("Invalid workspace identity")
@@ -752,9 +784,10 @@ def desktop_checkpoint(owner, task, *, files=None, clear=False):
             raise Rejected("Invalid desktop checkpoint")
         try:
             state=json.loads(AESGCM(key).decrypt(encrypted[5:17],encrypted[17:],binding))
-            if not isinstance(state,dict) or set(state)!={"task","files"}:
+            if not isinstance(state,dict) or set(state) not in ({"task","files"},{"task","files","environment"}):
                 raise ValueError("Invalid workspace checkpoint")
             workspace_files(state["files"])
+            state["environment"]=desktop_environment(state.get("environment",{"apps":[],"config":[]}))
             return state
         except Exception as exc:
             raise Rejected("Desktop checkpoint authentication failed") from exc
@@ -783,13 +816,13 @@ def desktop_checkpoint(owner, task, *, files=None, clear=False):
         sync_directory()
         return []
     if files is None:
-        if old is not None:
-            return old["files"]
-        if legacy_matches:
-            return previous["files"]
-        raise Rejected("No workspace checkpoint for this task")
+        state=old if old is not None else (previous if legacy_matches else None)
+        if state is None:
+            raise Rejected("No workspace checkpoint for this task")
+        return state if include_environment else state["files"]
     files=workspace_files(files)
-    plain=json.dumps({"task":task,"files":files},separators=(",",":")).encode()
+    environment=desktop_environment(environment if environment is not None else {"apps":[],"config":[]})
+    plain=json.dumps({"task":task,"files":files,"environment":environment},separators=(",",":")).encode()
     nonce=os.urandom(12)
     encrypted=DESKTOP_MAGIC+nonce+AESGCM(key).encrypt(nonce,plain,aad)
     if len(encrypted)>MAX_DESKTOP_IPC:
@@ -835,7 +868,7 @@ def desktop_arguments(tool, args, manual=False):
         return
     if tool == "open_app" and set(args)=={"app"} and isinstance(args["app"],str) and args["app"] in DESKTOP_APPS:
         return
-    if manual and tool in {"save_workspace","restore_workspace","clear_workspace"} and not args:
+    if manual and tool in {"save_workspace","restore_workspace","clear_workspace","save_close"} and not args:
         return
     if not manual and tool in {"click","type_text","scroll","press_key"}:
         expected=args.get("frame_sha256")
@@ -939,8 +972,8 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
     if tool=="restore_workspace":
         if session is not None:
             raise Rejected("Close the existing desktop before restoring")
-        restored = desktop_checkpoint(owner,task)
-    if tool=="save_workspace":
+        restored = desktop_checkpoint(owner,task,include_environment=True)
+    if tool in {"save_workspace","save_close"}:
         desktop_state_config()
     if tool=="close":
         close_session(owner,sessions=DESKTOP_SESSIONS)
@@ -961,24 +994,32 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
         session={"task":task,"name":name,"process":proc,"created":time.monotonic(),"last":time.monotonic()}
         DESKTOP_SESSIONS[owner]=session
     try:
-        command = {"action":tool,**args}
+        command = {"action":"save_workspace" if tool=="save_close" else tool,**args}
         if not manual and tool in {"click","type_text","scroll","press_key"}:
             # The child compares a fresh screenshot immediately before input.
             command["expected_frame"] = command.pop("frame_sha256")
         if restored is not None:
-            command["files"] = restored
+            command["files"] = restored["files"]
+            if restored["environment"]!={"apps":[],"config":[]}:
+                command["environment"]=restored["environment"]
         result=desktop_exchange(session["process"],command,client)
         files = result.pop("workspace",None)
-        if tool=="save_workspace":
+        environment=result.pop("environment",None)
+        if tool in {"save_workspace","save_close"}:
             try:
-                saved=desktop_checkpoint(owner,task,files=workspace_files(files))
+                saved=desktop_checkpoint(owner,task,files=workspace_files(files),environment=environment)
             except (Rejected,ValueError,OSError) as exc:
                 # Saving is read-only in the child. Preserve the open desktop
                 # and existing committed checkpoint on admission/storage failure.
                 raise WorkspaceRejected("Workspace checkpoint rejected") from exc
-            result["data"][0]={"text":"Workspace checkpoint saved","file_count":len(saved),
+            result["data"][0]={"text":"Desktop checkpoint saved","file_count":len(saved),
+                               "app_count":len(environment["apps"]) if environment is not None else 0,
                                "mode":"isolated_offline_desktop"}
-        elif files is not None:
+            if tool=="save_close":
+                # Only destroy the live session after encrypted atomic commit.
+                close_session(owner,sessions=DESKTOP_SESSIONS)
+                return {"ok":True,"data":[{**result["data"][0],"text":"Desktop checkpoint saved and desktop closed","closed":True}],"frame":""}
+        elif files is not None or environment is not None:
             raise Rejected("Unexpected workspace payload")
         session["last"]=time.monotonic()
         return result

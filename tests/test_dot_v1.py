@@ -1,3 +1,4 @@
+import json
 import uuid
 
 import pytest
@@ -1086,3 +1087,59 @@ def test_read_agents_pause_fences_new_calls_and_preserves_completed_roles(tmp_pa
     resumed=store.claim("a",row["id"],scheduled=True)
     assert store.start_agents(resumed)
     assert store.partial_agent_result(resumed,2)["content"]=="saved"
+
+
+def test_dynamic_agent_allocation_is_durable_and_cannot_expand_provider_scope(tmp_path):
+    import uuid
+    from app.dot_v1 import DotStore,DotGoal
+    from app.dot_agent_v1 import default_agent_work_plan,validate_agent_work_plan
+    store=DotStore(tmp_path)
+    goal=DotGoal(goal="investigate",model="default",provider="github,gmail",multi_agent=True,
+        dynamic_agents=True,idempotency_key=uuid.uuid4())
+    row=store.create("a",goal,"binding")
+    assert row["dynamic_agents"]==1
+    with pytest.raises(ValueError):
+        store.create("a",goal.model_copy(update={"dynamic_agents":False}),"binding")
+    task=store.claim("a",row["id"])
+    assert store.start_agents(task)
+    assert store.begin_agent_allocation(task)
+    assert not store.begin_agent_allocation(task)
+    plan=default_agent_work_plan("github,gmail")
+    invalid=[dict(x) for x in plan]
+    invalid[0]["provider"]="slack"
+    with pytest.raises(ValueError):
+        validate_agent_work_plan({"assignments":invalid},"github,gmail")
+    with pytest.raises(ValueError):
+        store.save_agent_allocation(task,invalid)
+    plan[0]["focus"]="Inspect release evidence"
+    plan[1]["focus"]="Find relevant correspondence"
+    assert store.save_agent_allocation(task,plan)==plan
+    store.recover_after_restart()
+    resumed=store.claim("a",row["id"],scheduled=True)
+    assert resumed["agent_allocation_state"]=="ready"
+    assert json.loads(resumed["agent_work_plan"])==plan
+    assert store.start_agents(resumed)
+    assert not store.begin_agent_allocation(resumed)
+    with pytest.raises(ValueError):
+        store.save_agent_allocation(task,plan)
+
+
+def test_dynamic_agent_uncertain_allocation_is_not_replayed(tmp_path):
+    import uuid
+    from app.dot_v1 import DotStore,DotGoal
+    store=DotStore(tmp_path)
+    row=store.create("a",DotGoal(goal="research",model="default",provider="github",multi_agent=True,
+        dynamic_agents=True,idempotency_key=uuid.uuid4()),"binding")
+    task=store.claim("a",row["id"])
+    assert store.start_agents(task) and store.begin_agent_allocation(task)
+    store.recover_after_restart()
+    resumed=store.claim("a",row["id"],scheduled=True)
+    assert resumed["agent_allocation_state"]=="fallback"
+    assert store.start_agents(resumed) and not store.begin_agent_allocation(resumed)
+    tool={"action":"tool","name":"github.get_repository","arguments":{"repository":"a/b"}}
+    with pytest.raises(ValueError):
+        store.reserve_agent_tool(resumed,0,0,tool)
+    assert len(store.save_agent_allocation(resumed,None,fallback=True))==3
+    with pytest.raises(ValueError):
+        store.save_agent_allocation(resumed,None,fallback=True)
+    store.reserve_agent_tool(resumed,0,0,tool)

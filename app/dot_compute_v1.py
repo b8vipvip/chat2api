@@ -37,9 +37,9 @@ async def execute_compute(user, provider, tool, arguments, *, task_id=None, manu
     if not compute_binding(provider):
         raise HTTPException(503, "Dot compute runner disabled")
     allowed = {("browser", "open_url"), ("code", "run_python")} | {("browser_session",name) for name in ("navigate","click","type_text","scroll","observe","frame","press_key","clear_profile","grant_login","restore")}
-    allowed |= {("desktop_session",name) for name in ("start","open_app","observe","frame","close","click","type_text","scroll","press_key","save_workspace","restore_workspace","clear_workspace")}
+    allowed |= {("desktop_session",name) for name in ("start","open_app","observe","frame","close","click","type_text","scroll","press_key","save_workspace","restore_workspace","clear_workspace","save_close")}
     if provider == "desktop_session" and not manual:
-        if tool in {"save_workspace","restore_workspace","clear_workspace"}:
+        if tool in {"save_workspace","restore_workspace","clear_workspace","save_close"}:
             raise HTTPException(403,"Workspace checkpoint requires manual takeover")
         if tool in {"click","type_text","scroll","press_key"}:
             if not visual or os.environ.get("CHAT2API_DOT_DESKTOP_VISION_ENABLED")!="1":

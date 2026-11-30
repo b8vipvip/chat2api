@@ -517,7 +517,7 @@
           ? ["kind","label","disabled","pressed"] : ["kind","label","disabled","pressed","role"];
         return exact(allowed) && safeControlText(control.label,160) && control.label.trim().length>0 &&
           typeof control.disabled==="boolean" && typeof control.pressed==="boolean" &&
-          (control.role===undefined || ["checkbox","switch"].includes(control.role));
+          (control.role===undefined || ["checkbox","switch","disclosure"].includes(control.role));
       }
       return control.kind==="action" && exact(["kind","label","disabled"]) &&
         safeControlText(control.label,160) && control.label.trim().length>0 &&
@@ -803,6 +803,7 @@
         accepted=next;
         if(control.role==="checkbox" || control.role==="switch")
           element.setAttribute("aria-checked",String(next));
+        else if(control.role==="disclosure")element.setAttribute("aria-expanded",String(next));
         else element.setAttribute("aria-pressed",String(next));
         element.removeAttribute?.("aria-invalid");
         if (result?.persisted===false) {
@@ -1027,6 +1028,8 @@
       if(value.control.role==="checkbox" || value.control.role==="switch") {
         element.setAttribute("role",value.control.role);
         element.setAttribute("aria-checked",String(value.control.pressed));
+      } else if(value.control.role==="disclosure"){
+        element.setAttribute("aria-expanded",String(value.control.pressed));
       } else {
         element.setAttribute("aria-pressed",String(value.control.pressed));
       }

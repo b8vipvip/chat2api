@@ -1302,6 +1302,24 @@ assert.equal(dispatchNativeAction("set_selected",lateFormTabNode.interaction_id,
 assert.equal(lateFormTab.dispatchedEvents.includes("click"),false);
 
 
+// Reparenting or changing the captured ARIA state must never click a stale tab.
+for(const [suffix,mutate] of [
+  ["moved",(tab,group)=>{new Element("DIV",[tab],{role:"tablist"});group.childNodes=[];}],
+  ["disabled",(tab,group)=>group.setAttribute("aria-disabled","true")],
+  ["invalid",(tab)=>tab.setAttribute("aria-selected","mixed")],
+  ["detached",(tab,group)=>{group.isConnected=false;}],
+]){
+  const tab=new Element("DIV",[],{role:"tab","aria-selected":"false","aria-label":"Safe tab"});
+  const group=new Element("DIV",[tab],{role:"tablist"});
+  const requestId="req_tabgroup_"+suffix+"123456789";
+  const snapshot=interactionApi.snapshot({requestId,submitStartedAt:Date.now(),
+    lastCandidateNode:new Element("DIV",[group])});
+  const captured=snapshot.root.children[0].children[0];
+  mutate(tab,group);
+  assert.equal(dispatchNativeAction("set_selected",captured.interaction_id,true,snapshot.revision,requestId).ok,false);
+  assert.equal(tab.dispatchedEvents.includes("click"),false);
+}
+
 const chartLegendToggle=new Element("BUTTON",[],{"aria-label":"Revenue series","aria-pressed":"false"});
 chartLegendToggle.type="button";chartLegendToggle.disabled=false;
 const toggleSnapshot=interactionApi.snapshot({
@@ -1713,4 +1731,34 @@ assert.match(code,/new MediaStreamTrackProcessor\(\{track\}\)/);
   assert.equal(dispatchNativeAction("set_checked",bb.interaction_id,true,2,requestId).error,
     "native-control-kind-changed");
   assert.equal(b.dispatchedEvents.length,count);
+}
+
+
+// Custom disclosure is bound to its exact in-reply panel, never a popup or
+// a new aria-controls target that appeared after capture.
+{
+  const button=new Element("BUTTON",[],{"aria-label":"More details","aria-expanded":"false","aria-controls":"panel1"});
+  const panel=new Element("DIV",[{nodeType:3,nodeValue:"details"}],{id:"panel1"});
+  const other=new Element("DIV",[],{id:"panel2"});
+  const root=new Element("DIV",[button,panel,other]);
+  root.contains=node=>[button,panel,other].includes(node);
+  button.getRootNode=()=>({getElementById:id=>id==="panel1"?panel:id==="panel2"?other:null});
+  button.click=()=>{
+    button.attributes["aria-expanded"]="true";
+    button.dispatchEvent({type:"click"});
+  };
+  const requestId="req_nativecustomdisclosure123";
+  const tree=interactionApi.snapshot({requestId,submitStartedAt:Date.now(),lastCandidateNode:root});
+  const control=tree.root.children[0];
+  assert.equal(control.control.role,"disclosure");
+  assert.equal(control.control.pressed,false);
+  assert.deepEqual(dispatchNativeAction("set_pressed",control.interaction_id,true,1,requestId),{ok:true,revision:2});
+  assert.equal(button.getAttribute("aria-expanded"),"true");
+  const count=button.dispatchedEvents.length;
+  button.attributes["aria-controls"]="panel2";
+  assert.equal(dispatchNativeAction("set_pressed",control.interaction_id,false,2,requestId).error,"native-control-kind-changed");
+  assert.equal(button.dispatchedEvents.length,count);
+  button.attributes["aria-controls"]="panel1";
+  button.attributes["aria-haspopup"]="dialog";
+  assert.equal(dispatchNativeAction("set_pressed",control.interaction_id,false,2,requestId).error,"native-control-kind-changed");
 }

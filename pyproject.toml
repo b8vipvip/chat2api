@@ -16,6 +16,7 @@ dependencies = [
   "python-multipart>=0.0.9,<1.0",
   "Pillow>=10.4,<13",
   "boto3>=1.35,<2",
+  "aiortc>=1.14,<2",
 ]
 
 [project.optional-dependencies]

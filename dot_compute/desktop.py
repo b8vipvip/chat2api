@@ -19,6 +19,8 @@ MAX_FILES = 128
 WORKSPACE_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._ -]{0,79}')
 APPS = {"terminal": ["xterm"], "editor": ["mousepad"],
         "files": ["pcmanfm", "--no-desktop"], "calculator": ["xcalc"]}
+CONFIG_FILES = {"mousepad/mousepadrc", "pcmanfm/default/pcmanfm.conf"}
+MAX_CONFIG = 128 * 1024
 KEYS = {"Tab":"Tab","Shift+Tab":"shift+Tab","Enter":"Return","Escape":"Escape",
         "Backspace":"BackSpace","Delete":"Delete","ArrowUp":"Up","ArrowDown":"Down",
         "ArrowLeft":"Left","ArrowRight":"Right","Home":"Home","End":"End",
@@ -35,11 +37,17 @@ class Desktop:
     def __init__(self):
         self.children=[]
         self.apps=[]
+        self.app_names={}
         os.environ["DISPLAY"]=":97"
         home=Path("/tmp/dot-desktop-home")
         home.mkdir(mode=0o700,exist_ok=True)
         os.environ["HOME"]=str(home)
-        os.environ["XDG_RUNTIME_DIR"]=str(home)
+        self.config=home/".config"
+        self.config.mkdir(mode=0o700,exist_ok=True)
+        os.environ["XDG_CONFIG_HOME"]=str(self.config)
+        runtime=home/"runtime"
+        runtime.mkdir(mode=0o700,exist_ok=True)
+        os.environ["XDG_RUNTIME_DIR"]=str(runtime)
         self.workspace=home/"workspace"
         self.workspace.mkdir(mode=0o700,exist_ok=True)
         self.workspace_fd=os.open(self.workspace,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
@@ -237,6 +245,112 @@ class Desktop:
                     pass
             raise
 
+    def open_app(self,app):
+        self.apps=[p for p in self.apps if p.poll() is None]
+        self.app_names={p.pid:self.app_names[p.pid] for p in self.apps}
+        if app not in APPS or len(self.apps)>=6:
+            raise ValueError("Desktop app limit or invalid app")
+        argv=list(APPS[app])
+        if app=="files":
+            argv.append(str(self.workspace))
+        child=self.spawn(argv)
+        self.apps.append(child)
+        self.app_names[child.pid]=app
+        time.sleep(.25)
+
+    def config_parent(self,root,name,create=False):
+        # All paths originate in CONFIG_FILES, not user input. Walk dirfds
+        # without following links, including on restoration.
+        fd=os.dup(root)
+        try:
+            for part in name.split("/")[:-1]:
+                if create:
+                    try:
+                        os.mkdir(part,0o700,dir_fd=fd)
+                    except FileExistsError:
+                        pass
+                child=os.open(part,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd)
+                os.close(fd)
+                fd=child
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def export_environment(self):
+        root=os.open(self.config,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        config=[]
+        total=0
+        try:
+            for name in sorted(CONFIG_FILES):
+                try:
+                    parent=self.config_parent(root,name)
+                except FileNotFoundError:
+                    continue
+                try:
+                    try:
+                        fd=os.open(name.rsplit("/",1)[-1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent)
+                    except FileNotFoundError:
+                        continue
+                    try:
+                        before=os.fstat(fd)
+                        if not stat.S_ISREG(before.st_mode) or before.st_nlink!=1 or before.st_size>MAX_CONFIG-total:
+                            raise ValueError("Unsupported configuration file")
+                        with os.fdopen(os.dup(fd),"rb") as source:
+                            raw=source.read(MAX_CONFIG-total+1)
+                        after=os.fstat(fd)
+                        if len(raw)>MAX_CONFIG-total or (before.st_size,before.st_mtime_ns,before.st_ctime_ns)!=(after.st_size,after.st_mtime_ns,after.st_ctime_ns):
+                            raise ValueError("Configuration changed during save")
+                        total+=len(raw)
+                        config.append({"name":name,"data":base64.b64encode(raw).decode("ascii")})
+                    finally:
+                        os.close(fd)
+                finally:
+                    os.close(parent)
+        finally:
+            os.close(root)
+        return {"apps":[self.app_names[p.pid] for p in self.apps if p.poll() is None],"config":config}
+
+    def import_environment(self,environment):
+        if not isinstance(environment,dict) or set(environment)!={"apps","config"}:
+            raise ValueError("Invalid desktop environment")
+        apps,config=environment["apps"],environment["config"]
+        if not isinstance(apps,list) or len(apps)>6 or any(not isinstance(app,str) or app not in APPS for app in apps):
+            raise ValueError("Invalid saved applications")
+        if not isinstance(config,list) or len(config)>len(CONFIG_FILES):
+            raise ValueError("Invalid saved configuration")
+        decoded={}
+        total=0
+        for item in config:
+            if not isinstance(item,dict) or set(item)!={"name","data"}:
+                raise ValueError("Invalid configuration")
+            name,data=item["name"],item["data"]
+            if not isinstance(name,str) or name not in CONFIG_FILES or name in decoded or not isinstance(data,str) or len(data)>4*((MAX_CONFIG+2)//3):
+                raise ValueError("Invalid configuration path")
+            raw=base64.b64decode(data,validate=True)
+            total+=len(raw)
+            if total>MAX_CONFIG:
+                raise ValueError("Configuration quota exceeded")
+            decoded[name]=raw
+        if self.apps:
+            raise ValueError("Restore requires a new desktop")
+        root=os.open(self.config,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:
+            for name,raw in decoded.items():
+                parent=self.config_parent(root,name,create=True)
+                try:
+                    fd=os.open(name.rsplit("/",1)[-1],os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=parent)
+                    with os.fdopen(fd,"wb") as stream:
+                        stream.write(raw)
+                finally:
+                    os.close(parent)
+        finally:
+            os.close(root)
+        # Relaunch only fixed allowlisted apps. No shell history, command line,
+        # unsaved window state or arbitrary program is ever replayed.
+        for app in apps:
+            self.open_app(app)
+
     def command(self,request):
         if not isinstance(request,dict) or not isinstance(request.get("action"),str):
             raise ValueError("Invalid desktop request")
@@ -253,21 +367,18 @@ class Desktop:
                 return {"ok":True,"data":[{"text":"Desktop changed; input not applied. Re-plan using the new screenshot.",
                                            "action_applied":False,"mode":"isolated_offline_desktop"}],"frame":current}
         workspace=None
+        environment=None
         if action=="save_workspace" and not args:
             workspace=self.export_workspace()
-        elif action=="restore_workspace" and set(args)=={"files"}:
+            environment=self.export_environment()
+        elif action=="restore_workspace" and set(args) in ({"files"},{"files","environment"}):
             self.import_workspace(args["files"])
+            if "environment" in args:
+                self.import_environment(args["environment"])
         elif action in {"start","observe","frame"} and not args:
             pass
         elif action=="open_app" and set(args)=={"app"} and args["app"] in APPS:
-            self.apps=[p for p in self.apps if p.poll() is None]
-            if len(self.apps)>=6:
-                raise ValueError("Desktop app limit")
-            argv=list(APPS[args["app"]])
-            if args["app"]=="files":
-                argv.append(str(self.workspace))
-            self.apps.append(self.spawn(argv))
-            time.sleep(.25)
+            self.open_app(args["app"])
         elif action=="click" and set(args)=={"x","y"} and all(type(args[k]) is int for k in ("x","y")) and 0<=args["x"]<WIDTH and 0<=args["y"]<HEIGHT:
             run(["xdotool","mousemove",str(args["x"]),str(args["y"]),"click","1"])
         elif action=="type_text" and set(args)=={"text"} and isinstance(args["text"],str) and 1<=len(args["text"].encode())<=4096 and "\x00" not in args["text"]:
@@ -288,7 +399,7 @@ class Desktop:
         return {"ok":True,"data":[{"text":"Offline Linux desktop","active_window":title,
                                     "width":WIDTH,"height":HEIGHT,"mode":"isolated_offline_desktop",
                                     **({"action_applied":True} if expected is not None else {})}],
-                "frame":self.screenshot(),**({"workspace":workspace} if workspace is not None else {})}
+                "frame":self.screenshot(),**({"workspace":workspace,"environment":environment} if workspace is not None else {})}
 
 
 def main():

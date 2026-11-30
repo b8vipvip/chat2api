@@ -129,3 +129,15 @@ Runner 将最近一次成功浏览器动作的可恢复 HTTPS 页面 URL 与当�
 
 ### 独立桌面部署检查
 运行器启动时验证启用的 desktop 镜像必须为固定 digest，启用持久化时检查专用密钥与目录。使用 `bash scripts/init-dot-desktop-state.sh` 初始化；重复运行不会替换已有密钥。桌面容器单文件 ulimit 提升至2MiB，其他 provider 不变。Production image smoke 新增独立桌面镜像构建和实际 Xvfb、JPEG、嵌套工作区 IPC 检查（GitHub hosted runner 使用 runc，仅验证包装，不代表生产安全隔离验收）。在专用 gVisor 主机可运行 `python3 scripts/smoke_dot_desktop.py --image registry/image@sha256:... --runtime runsc`，生产 runner 始终强制 runsc。
+
+
+### 独立桌面运行环境检查点
+同一加密任务存档现在额外保存最多6个仍运行的预设应用名称和最多128KiB的受控应用配置（mousepad/mousepadrc、pcmanfm/default/pcmanfm.conf）。恢复新桌面时只按固定命令打开预设应用，不重放终端命令或任意程序，不恢复未保存编辑、进程内存、窗口几何、完整 HOME 或系统安装状态。配置采用逐层目录句柄和 O_NOFOLLOW、禁止硬链接及覆盖，排除 autostart、shell 启动脚本、任意可执行文件。旧检查点无环境元数据时兼容恢复。用户可显式保存并关闭，先提交加密存档，再关闭容器；失败保留桌面。此功能需要新 runner 与桌面镜像同步更新。
+
+
+### 可选 WebRTC 桌面只读预览
+服务端安装 aiortc，管理员设置 CHAT2API_DOT_RTC_ENABLED=1 和 CHAT2API_DOT_RTC_CLIENT_CIDRS（最多16个精确 /24 或更窄 IPv4、/64 或更窄 IPv6 网段；默认禁用）。Web Chat 暂停的独立桌面任务可主动开启单路接收视频。同源认证、owner/task/preview lease、审批、配额、300秒生命周期、连接超时及断线清理复用现有 Dot 边界；每次捕获重新授权，JPEG 转换成实时视频帧，目标20fps，不积压帧。拒绝音频、数据通道、发送轨道、未批准 IP、mDNS、relay、低端口和任意 ICE 服务器；不开放 trickle。仅用于管理员明确配置的直连可信网络，需要浏览器提供允许的字面 UDP candidate 和可达的服务端 UDP host candidate。浏览器 mDNS、NAT、反代或防火墙可能导致无法直连；此时使用 MJPEG。未实现 TURN/公网穿透、实测高帧率和双向控制。默认不开放任何 WebRTC 会话。
+
+
+### 动态多 Agent 子任务分配
+新任务可显式开启 dynamic_agents（必须多 Agent 且选定 GitHub/Gmail/Slack 只读 provider）。额外一次无工具协调模型调用为固定三个槽位分配具体子目标和交付要求；provider/agent 序号由服务端锁定、不能由模型重新授权，实际工具预算和读隔离不变。计划在父任务租约下持久化后才允许工具 dispatch，已保存计划跨重启复用；分配失败或请求结果不确定时使用确定性的本地默认分工，不重放未知模型请求。独立只读 Agent 仅得到自己分配的子目标，工具免费分析角色不获得插件；最终综合看到分工和证据。此版本尚非任意动态创建/迁移 Agent、跨可变桌面协作或无限任务图。

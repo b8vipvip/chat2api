@@ -314,6 +314,23 @@
     }
     return found;
   }
+  function nativeDisclosurePanel(element) {
+    const id=element.getAttribute?.("aria-controls");
+    const role=String(element.getAttribute?.("role") || "").toLowerCase();
+    const tag=element.tagName?.toLowerCase();
+    const popup=element.getAttribute?.("aria-haspopup");
+    if (!(tag==="button" && (!role || role==="button") || ["div","span"].includes(tag) && role==="button")
+        || (popup!==null && popup!==undefined && popup!=="false")
+        || !["true","false"].includes(element.getAttribute?.("aria-expanded"))
+        || typeof id!=="string" || !/^[A-Za-z0-9_:-]{1,128}$/.test(id))return null;
+    const panel=element.getRootNode?.().getElementById?.(id);
+    if (!(panel instanceof Element) || panel===element || !panel.isConnected ||
+        panel.getAttribute?.("id")!==id || panel.contains?.(element) ||
+        panel.closest?.("form,nav,aside,header,footer,[role='menu'],[role='dialog'],[role='listbox'],[data-message-author-role='user'],[contenteditable='true']") ||
+        ["menu","dialog","listbox","tree","grid"].includes(panel.getAttribute?.("role")))return null;
+    return panel;
+  }
+
   function controlLabel(element) {
     const labelled=[...(element.labels || [])]
       .map(label=>String(label.innerText || label.textContent || "").replace(/\s+/g," ").trim())
@@ -442,10 +459,10 @@
       if(!ariaRadioGroups.has(group))ariaRadioGroups.set(group,"aria:"+(ariaRadioGroups.size+1));
       return ariaRadioGroups.get(group);
     };
-    const bindControl = (element, kind, group=null) => {
+    const bindControl = (element, kind, group=null, roots=null) => {
       if (revision > 999999 || controlIndex >= 9999) return null;
       const id = "nc_" + revision + "_" + (++controlIndex);
-      controlTargets.set(id, {element, kind, group});
+      controlTargets.set(id, {element, kind, group, roots});
       return id;
     };
     // 17b4 exceeded the previous 3,200-node budget while the rich reply
@@ -482,6 +499,29 @@
       // duplicating graphics and exhausting the 40-candidate cap before a
       // later image. Apply visibility before the bounded match limit.
       const semanticRole=String(element.getAttribute?.("role") || "").toLowerCase();
+      if(element.getAttribute?.("aria-expanded")!==null && element.getAttribute?.("aria-expanded")!==undefined &&
+          (tag==="button" || ["div","span"].includes(tag) && semanticRole==="button")){
+        const panel=nativeDisclosurePanel(element);
+        const roots=scopedRoots?.length?scopedRoots:[reply];
+        const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
+        const computed=getComputedStyle(element);
+        if(!panel || !roots.some(root=>root===panel || root.contains?.(panel)) ||
+            !roots.some(root=>root===element || root.contains?.(element)) ||
+            !label || label.length>160 || element.form ||
+            element.closest?.("form,nav,aside,footer,header,[role='menu'],[role='dialog'],[contenteditable='true']") ||
+            element.parentElement?.closest?.("a[href],button,[role='button'],[role='link']") ||
+            computed.display==="none" || computed.visibility==="hidden")return null;
+        if(chars+label.length>textBudget){
+          active.nativeStructuralFailure="interactive-disclosure-label-budget";truncated=true;return null;
+        }
+        chars+=label.length;nodes++;
+        const interactionId=bindControl(element,"aria-disclosure",panel,[...roots]);
+        if(!interactionId)return null;
+        return {tag:"button",interaction_id:interactionId,style:safeStyle(element),
+          control:{kind:"toggle",role:"disclosure",label,
+            disabled:Boolean(element.disabled || element.matches?.(":disabled") || element.getAttribute?.("aria-disabled")==="true"),
+            pressed:element.getAttribute("aria-expanded")==="true"}};
+      }
       if(semanticRole==="radio"){
         const group=element.closest?.("[role='radiogroup']");
         const checked=element.getAttribute?.("aria-checked");
@@ -517,10 +557,11 @@
         const tabList=element.closest?.("[role='tablist']");
         const selectedRaw=element.getAttribute?.("aria-selected");
         const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
-        if (!tabList || !label || label.length>160
+        if (!tabList || tabList===element || !label || label.length>160
             || !["true","false"].includes(selectedRaw)
-            || (tag==="button" && element.form)
-            || element.closest?.("nav,aside,footer,header,form,[role='menu'],[role='dialog']")) return null;
+            || element.form
+            || element.closest?.("nav,aside,footer,header,form,[role='menu'],[role='dialog'],[contenteditable='true'],[data-message-author-role='user']")
+            || element.parentElement?.closest?.("a[href],button,[role='button'],[role='link']")) return null;
         const group=tabGroupId(tabList);
         if (!group) return null;
         if(chars+label.length>textBudget) {
@@ -531,8 +572,8 @@
         chars+=label.length;
         nodes+=1;
         const disabled=Boolean(element.disabled || element.matches?.(":disabled")
-          || element.getAttribute?.("aria-disabled")==="true");
-        const interactionId=bindControl(element,"tab");
+          || element.getAttribute?.("aria-disabled")==="true" || tabList.getAttribute?.("aria-disabled")==="true");
+        const interactionId=bindControl(element,"tab",tabList);
         if(!interactionId)return null;
         return {
           tag:"button",
@@ -1498,6 +1539,9 @@
             || !target.group?.isConnected || target.group.getAttribute?.("aria-disabled")==="true"
             || !["true","false"].includes(element.getAttribute?.("aria-checked"))))
         || (target.kind==="select" && (tag!=="select" || element.multiple))
+        || (target.kind==="aria-disclosure" && (nativeDisclosurePanel(element)!==target.group ||
+            !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group))) ||
+            !target.roots?.some(root=>root.isConnected && (root===element || root.contains?.(element)))))
         || (target.kind==="disclosure" && tag!=="details")
         || (target.kind==="action" && !(tag==="button" || (["div","span"].includes(tag) && element.getAttribute?.("role")==="button")))
         || (target.kind==="aria-toggle" && !(["button","div","span"].includes(tag) && ["checkbox","switch"].includes(element.getAttribute?.("role")))))
@@ -1540,9 +1584,10 @@
       } else if (target.kind === "tab" && action === "set_selected" && value === true) {
         if (element.getAttribute?.("role") !== "tab"
             || (element.tagName?.toLowerCase() === "button" && element.form)
-            || !element.closest?.("[role='tablist']")
+            || element.closest?.("[role='tablist']") !== target.group
+            || !target.group?.isConnected || target.group.getAttribute?.("aria-disabled")==="true"
             || element.getAttribute?.("aria-disabled") === "true"
-            || element.getAttribute?.("aria-selected") === null) {
+            || !["true","false"].includes(element.getAttribute?.("aria-selected"))) {
           return {ok:false,error:"native-tab-no-longer-valid"};
         }
         if (element.getAttribute("aria-selected") !== "true") element.click();
@@ -1555,6 +1600,8 @@
           return {ok:false,error:"native-toggle-no-longer-valid"};
         }
         if ((current==="true") !== value) element.click();
+      } else if (target.kind === "aria-disclosure" && action === "set_pressed" && typeof value === "boolean") {
+        if((element.getAttribute("aria-expanded")==="true")!==value)element.click();
       } else if (target.kind === "aria-toggle" && action === "set_pressed" && typeof value === "boolean") {
         const role=element.getAttribute?.("role");
         const current=element.getAttribute?.("aria-checked");

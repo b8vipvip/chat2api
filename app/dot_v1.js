@@ -2,7 +2,48 @@
 (() => {
   const byId = id => document.getElementById(id);
   const base = "/api/user/chat/dot";
-  let owner = "", busy = false, pending = null, frameTimer = null, liveTaskId = "";
+  let owner = "", busy = false, pending = null, frameTimer = null, liveTaskId = "", rtcPreview = null;
+  async function stopRtc(){
+    const preview=rtcPreview;
+    rtcPreview=null;
+    if(!preview)return;
+    preview.pc.close();
+    preview.video.srcObject=null;
+    if(preview.peer_id)await api(base+"/tasks/"+preview.taskId+"/desktop/rtc/"+preview.peer_id,"DELETE").catch(()=>{});
+  }
+  async function startRtc(task){
+    if(typeof RTCPeerConnection!=="function")throw new Error("浏览器不支持 WebRTC，请使用 MJPEG");
+    if(rtcPreview||liveTaskId)throw new Error("请先关闭当前预览");
+    const pc=new RTCPeerConnection({iceServers:[]});
+    const video=document.createElement("video");
+    video.autoplay=true;video.playsInline=true;video.muted=true;video.width=400;
+    const preview={pc,video,taskId:task.id,peer_id:""};
+    rtcPreview=preview;
+    pc.ontrack=event=>{
+      if(rtcPreview!==preview||event.track.kind!=="video")return;
+      video.srcObject=new MediaStream([event.track]);
+      video.play().catch(()=>{});
+    };
+    pc.onconnectionstatechange=()=>{
+      if(rtcPreview===preview&&["failed","closed"].includes(pc.connectionState)){
+        stopRtc().then(()=>refresh()).catch(()=>{});
+        status("WebRTC 已停止，可改用 MJPEG");
+      }
+    };
+    try{
+      pc.addTransceiver("video",{direction:"recvonly"});
+      await pc.setLocalDescription(await pc.createOffer());
+      if(pc.iceGatheringState!=="complete")await new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>{pc.removeEventListener("icegatheringstatechange",changed);reject(new Error("ICE 收集超时，请使用 MJPEG"));},8000);
+        function changed(){if(pc.iceGatheringState==="complete"){clearTimeout(timer);pc.removeEventListener("icegatheringstatechange",changed);resolve();}}
+        pc.addEventListener("icegatheringstatechange",changed);changed();
+      });
+      const answer=await api(base+"/tasks/"+task.id+"/desktop/rtc","POST",{sdp:pc.localDescription.sdp,expected_updated:task.updated});
+      preview.peer_id=answer.peer_id;
+      if(rtcPreview!==preview){await api(base+"/tasks/"+task.id+"/desktop/rtc/"+answer.peer_id,"DELETE").catch(()=>{});throw new Error("预览已停止");}
+      await pc.setRemoteDescription({type:"answer",sdp:answer.sdp});
+    }catch(error){if(rtcPreview===preview)await stopRtc();throw error;}
+  }
   const status = text => { byId("dotStatus").textContent = text; };
   async function api(path, method = "GET", payload) {
     const headers = { "Accept": "application/json" };
@@ -117,6 +158,11 @@
       if (task.tool_attempt && task.phase === "tool") card.append(node("p", "当前工具尝试：" + task.tool_attempt + "/3"));
       if (task.provider) card.append(node("p", "自主工具：" + task.provider + " · " + task.phase));
       if (task.multi_agent) card.append(node("p",(task.agent_tool_mode?"多 Agent 独立只读取证":"多 Agent 协作")+" · " + task.agent_state));
+      if(task.dynamic_agents){
+        card.append(node("p","动态分工 · "+task.agent_allocation_state));
+        for(const item of task.agent_assignments||[])
+          card.append(node("p","Agent "+(item.agent+1)+"（"+(item.provider||"分析")+"）："+item.focus+"；交付："+item.deliverable));
+      }
       if (task.desktop_vision) card.append(node("p","已授权本任务的桌面截图输入及模型操作（独立沙箱）"));
       if (task.origin === "proactive") card.append(node("p","主动监测触发的任务"));
       if (task.pause_requested && task.status === "running") card.append(node("p", task.phase === "tool" ? "正在请求暂停读取" : "将在当前步骤结束后暂停"));
@@ -124,11 +170,14 @@
       if (task.status === "scheduled" || task.status === "paused") card.append(node("p", "计划执行：" + new Date(task.run_at * 1000).toLocaleString()));
       if (task.request_id) card.append(node("p", "请求：" + task.request_id));
       const desktop = task.provider === "desktop_session";
+      const rtcActive=rtcPreview?.taskId===task.id;
       const manual = (task.provider === "browser_session" || desktop) &&
-        (task.status === "paused" || (task.status === "manual" && liveTaskId === task.id));
-      const preview = manual && liveTaskId === task.id;
+        (task.status === "paused" || (task.status === "manual" && (liveTaskId === task.id || rtcActive)));
+      const preview = manual && (liveTaskId === task.id || rtcActive);
       const action = (name, args) => api(base + "/tasks/" + task.id + "/browser/control","POST",{action:name,arguments:args,expected_updated:task.updated});
-      if (task.has_frame) {
+      if(rtcActive){
+        card.append(rtcPreview.video,button("停止 WebRTC 预览",stopRtc));
+      }else if (task.has_frame) {
         const frame = document.createElement("img");
         frame.src = preview
           ? base + "/tasks/" + task.id + "/browser/stream?v=" + encodeURIComponent(task.updated) + "&r=" + Date.now()
@@ -150,7 +199,9 @@
           execute(() => action("click",{x,y}));
         });
       }
-      if (manual && task.has_frame) card.append(button(preview ? "停止连续预览" : "开启连续预览（只读）", async () => {
+      if(desktop && manual && task.has_frame && !preview && !rtcPreview && !liveTaskId && data.desktop_rtc_enabled)
+        card.append(button("开启 WebRTC 视频预览（只读）",()=>startRtc(task)));
+      if (manual && task.has_frame && !rtcActive && !rtcPreview) card.append(button(preview ? "停止连续预览" : "开启连续预览（只读）", async () => {
         liveTaskId = preview ? "" : task.id;
         await refresh();
       }));
@@ -165,12 +216,13 @@
       if (desktop && !preview && !task.stop_requested && ["paused","interrupted"].includes(task.status)) {
         card.append(node("p","独立离线 Linux 沙箱。仅 workspace 文件夹中明确保存的检查点可在新桌面恢复（需管理员启用），不保存进程和窗口。"));
         card.append(button("启动独立桌面",() => action("start",{})));
-        card.append(button("恢复工作区",async()=>{if(confirm("关闭当前桌面后，可在同一任务的新桌面恢复已加密保存的文件。确认恢复？"))await action("restore_workspace",{});}));
+        card.append(button("恢复工作区",async()=>{if(confirm("关闭当前桌面后，可在同一任务的新桌面恢复已加密保存的文件、受控配置及应用列表。确认恢复？"))await action("restore_workspace",{});}));
         card.append(button("清除工作区检查点",async()=>{if(confirm("永久删除当前任务的已保存检查点？不会删除正在运行的桌面文件。"))await action("clear_workspace",{});}));
         if(task.status==="paused"){
           for(const [app,label] of [["editor","文本编辑器"],["files","文件管理器"],["terminal","终端"],["calculator","计算器"]])
             card.append(button(label,() => action("open_app",{app})));
           card.append(button("保存工作区",async()=>{if(confirm("保存 workspace 中最多128个文件及目录、合计2MiB；仅替换当前任务检查点。确认保存？"))await action("save_workspace",{});}));
+          card.append(button("保存并关闭桌面",async()=>{if(confirm("加密保存当前工作区、受控应用配置及应用列表后关闭；未保存的编辑内容及进程内存不会保留。确认？"))await action("save_close",{});}));
           card.append(button("关闭桌面",async()=>{if(confirm("未保存的临时文件将丢失，确认关闭？"))await action("close",{});}));
         }
       }
@@ -246,9 +298,12 @@
     e.preventDefault(); execute(async () => {
       const goal = byId("dotGoal").value, model = byId("dotModel").value, provider = byId("dotProvider").value, use_memory = byId("dotUseMemory").checked, multi_agent = byId("dotMultiAgent").checked;
       const desktop_vision=byId("dotDesktopVision").checked;
+      const dynamic_agents=byId("dotDynamicAgents").checked;
+      if(dynamic_agents && (!multi_agent || !provider || !provider.split(",").every(p=>["github","gmail","slack"].includes(p))))
+        throw new Error("动态任务分配需要开启多 Agent 并选择只读插件");
       if(desktop_vision && provider!=="desktop_session")throw new Error("视觉操作只能用于独立云桌面任务");
       if(desktop_vision && !confirm("此任务会把云桌面截图作为图片输入发送给模型，并允许模型在隔离桌面操作。不要在该任务中输入不希望模型看到的秘密。是否授权？"))return;
-      if (!pending || pending.goal !== goal || pending.model !== model || pending.provider !== provider || pending.use_memory !== use_memory || pending.multi_agent !== multi_agent || pending.desktop_vision !== desktop_vision) pending = {goal, model, provider, use_memory, multi_agent, desktop_vision, idempotency_key: crypto.randomUUID()};
+      if (!pending || pending.goal !== goal || pending.model !== model || pending.provider !== provider || pending.use_memory !== use_memory || pending.multi_agent !== multi_agent || pending.desktop_vision !== desktop_vision || pending.dynamic_agents !== dynamic_agents) pending = {goal, model, provider, use_memory, multi_agent, desktop_vision, dynamic_agents, idempotency_key: crypto.randomUUID()};
       await api(base + "/tasks", "POST", pending); pending = null; byId("dotGoal").value = ""; await loadLearnedMemory();
     });
   });
@@ -272,11 +327,19 @@
     });
   });
   execute(async () => {}, true);
-  setInterval(() => { if (!document.hidden && owner && !busy && !liveTaskId) execute(async () => {}); }, 4000);
+  setInterval(() => { if (!document.hidden && owner && !busy && !liveTaskId && !rtcPreview) execute(async () => {}); }, 4000);
+  window.addEventListener("pagehide",()=>{
+    const preview=rtcPreview;
+    if(!preview)return;
+    rtcPreview=null;preview.pc.close();
+    if(preview.peer_id)fetch(base+"/tasks/"+preview.taskId+"/desktop/rtc/"+preview.peer_id,{
+      method:"DELETE",headers:{"X-Chat2API-User-ID":owner},credentials:"same-origin",keepalive:true
+    }).catch(()=>{});
+  });
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden && liveTaskId) {
+    if (document.hidden && (liveTaskId||rtcPreview)) {
       liveTaskId = "";
-      refresh().catch(() => {});
+      stopRtc().then(()=>refresh()).catch(()=>{});
     }
   });
 })();

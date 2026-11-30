@@ -1306,3 +1306,13 @@ def test_custom_aria_radio_rejects_multiple_selected_options():
             "disabled":False,"checked":True,"group":"aria:1"}}
     with pytest.raises(ValueError,match="multiple selected"):
         validate_native_snapshot({"version":1,"revision":1,"root":{"tag":"div","children":[radio(1),radio(2)]}})
+
+
+def test_custom_disclosure_control_is_typed_without_arbitrary_target():
+    node={"tag":"button","interaction_id":"nc_1_1","control":{"kind":"toggle","role":"disclosure",
+          "label":"Details","disabled":False,"pressed":False}}
+    doc={"version":1,"revision":1,"root":{"tag":"div","children":[node]}}
+    assert validate_native_snapshot(doc)["root"]["children"][0]["control"]["role"]=="disclosure"
+    node["control"]["target"]="arbitrary-dom-id"
+    with pytest.raises(ValueError):
+        validate_native_snapshot(doc)
