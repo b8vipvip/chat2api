@@ -1399,3 +1399,32 @@ def test_device_result_encryption_migration_and_context_binding(tmp_path,monkeyp
     (tmp_path/"dot_device_result.key").unlink()
     with pytest.raises(RuntimeError,match="key"):
         DotStore(tmp_path)
+
+
+def test_local_device_admin_approval_and_policy_revocation(tmp_path,monkeypatch):
+    from app.dot_v1 import DotDeviceJobRequest, DotDeviceJobResult
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    store=DotStore(tmp_path)
+    device=store.pair_local_device(store.create_device_pairing("device-only")["code"],"PC")
+    owner="device-only"
+    hashed=store._owner_hash(owner)
+    policy={**store._default_policy(),"require_approval_for_compute":True}
+    store.admin_set_policy(hashed,policy)
+    job_id=store.create_device_job(owner,device["id"],DotDeviceJobRequest(action="read_text",idempotency_key=uuid.uuid4()))
+    assert store.claim_device_job(owner,device["id"],device["token"]) is None
+    pending=store.admin_device_jobs()
+    assert pending[0]["id"]==job_id and pending[0]["owner_hash"]==hashed
+    assert "result" not in pending[0] and "device_id" not in pending[0]
+    store.admin_decide_device_job(hashed,job_id,True)
+    with pytest.raises(ValueError):
+        store.admin_decide_device_job(hashed,job_id,True)
+    claim=store.claim_device_job(owner,device["id"],device["token"])
+    store.complete_device_job(owner,device["id"],device["token"],job_id,
+        DotDeviceJobResult(claim=claim["claim"],status="completed",data="approved"))
+    assert store.list_device_jobs(owner)[0]["text_result"]=="approved"
+    job2=store.create_device_job(owner,device["id"],DotDeviceJobRequest(action="screenshot",idempotency_key=uuid.uuid4()))
+    store.admin_set_policy(hashed,{**policy,"enabled":False})
+    assert not store.admin_device_jobs()
+    with pytest.raises(ValueError):
+        store.admin_decide_device_job(hashed,job2,True)
+    assert next(row for row in store.list_device_jobs(owner) if row["id"]==job2)["status"]=="cancelled"

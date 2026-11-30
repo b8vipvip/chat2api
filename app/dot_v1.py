@@ -271,6 +271,8 @@ class DotStore:
                 db.execute("ALTER TABLE dot_device_jobs ADD COLUMN result_encrypted INTEGER NOT NULL DEFAULT 0")
             # The database write lock serializes first-time key creation and
             # legacy migration across application instances.
+            if "approval_status" not in {row[1] for row in db.execute("PRAGMA table_info(dot_device_jobs)")}:
+                db.execute("ALTER TABLE dot_device_jobs ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'not_required'")
             self.device_cipher=DeviceResultCipher(data_dir,db)
             self.device_cipher.migrate(db)
             db.execute("""CREATE TABLE IF NOT EXISTS dot_turn_grants (
@@ -375,7 +377,7 @@ class DotStore:
     def _owner_for_hash(self, db, owner_hash):
         if not isinstance(owner_hash,str) or len(owner_hash)!=64 or any(c not in "0123456789abcdef" for c in owner_hash):
             raise ValueError("invalid account hash")
-        rows=db.execute("SELECT owner FROM dot_tasks UNION SELECT owner FROM dot_user_policy").fetchall()
+        rows=db.execute("SELECT owner FROM dot_tasks UNION SELECT owner FROM dot_user_policy UNION SELECT owner FROM dot_local_devices UNION SELECT owner FROM dot_device_jobs").fetchall()
         for row in rows:
             if secrets.compare_digest(self._owner_hash(row["owner"]),owner_hash):
                 return row["owner"]
@@ -408,7 +410,7 @@ class DotStore:
         with self.tx() as db:
             counts={row["status"]:row["count"] for row in db.execute(
                 "SELECT status,count(*) AS count FROM dot_tasks GROUP BY status")}
-            users=db.execute("SELECT count(*) FROM (SELECT owner FROM dot_tasks UNION SELECT owner FROM dot_user_policy)").fetchone()[0]
+            users=db.execute("SELECT count(*) FROM (SELECT owner FROM dot_tasks UNION SELECT owner FROM dot_user_policy UNION SELECT owner FROM dot_local_devices UNION SELECT owner FROM dot_device_jobs)").fetchone()[0]
             return {"users":users,"tasks":db.execute("SELECT count(*) FROM dot_tasks").fetchone()[0],
                     "tasks_24h":db.execute("SELECT count(*) FROM dot_tasks WHERE created>=?",(time.time()-86400,)).fetchone()[0],
                     "active":counts.get("running",0)+counts.get("manual",0),
@@ -418,7 +420,7 @@ class DotStore:
         now=time.time(); day=time.strftime("%Y-%m-%d",time.gmtime(now))
         with self.tx() as db:
             owners=[row["owner"] for row in db.execute(
-                "SELECT owner FROM dot_tasks UNION SELECT owner FROM dot_user_policy ORDER BY owner")]
+                "SELECT owner FROM dot_tasks UNION SELECT owner FROM dot_user_policy UNION SELECT owner FROM dot_local_devices UNION SELECT owner FROM dot_device_jobs ORDER BY owner")]
             result=[]
             for owner in owners:
                 policy=self._policy(db,owner)
@@ -466,7 +468,8 @@ class DotStore:
                 db.execute("""UPDATE dot_tasks SET desktop_autosave=0 WHERE owner=?
                     AND (? OR approval_status!='approved')""",(owner,int(not policy["enabled"])))
                 db.execute("""UPDATE dot_device_jobs SET status='cancelled',claim_hash='',result='',updated=?
-                    WHERE owner=? AND status IN ('queued','claimed')""",(now,owner))
+                    WHERE owner=? AND status IN ('queued','claimed','pending_approval')
+                    AND (? OR approval_status='not_required')""",(now,owner,int(not policy["enabled"])))
             if not policy["enabled"]:
                 db.execute("""UPDATE dot_tasks SET stop_requested=1,updated=?
                     WHERE owner=? AND status IN ('running','manual')""",(now,owner))
@@ -1422,9 +1425,9 @@ class DotStore:
         db.execute("DELETE FROM dot_device_pairings WHERE expires<=?",(now,))
         db.execute("DELETE FROM dot_local_devices WHERE expires<=?",(now,))
         db.execute("""UPDATE dot_device_jobs SET status=CASE WHEN status='claimed' THEN 'interrupted' ELSE 'cancelled' END,
-            claim_hash='',updated=? WHERE status IN ('queued','claimed') AND
+            claim_hash='',updated=? WHERE status IN ('queued','claimed','pending_approval') AND
             (expires<=? OR NOT EXISTS(SELECT 1 FROM dot_local_devices d WHERE d.id=dot_device_jobs.device_id AND d.owner=dot_device_jobs.owner))""",(now,now))
-        db.execute("DELETE FROM dot_device_jobs WHERE updated<? AND status NOT IN ('queued','claimed')",(now-86400,))
+        db.execute("DELETE FROM dot_device_jobs WHERE updated<? AND status NOT IN ('queued','claimed','pending_approval')",(now-86400,))
 
     def create_device_pairing(self, owner):
         if not local_device_enabled():
@@ -1501,7 +1504,7 @@ class DotStore:
             if db.execute("DELETE FROM dot_local_devices WHERE owner=? AND id=?",(owner,device_id)).rowcount!=1:
                 raise KeyError(device_id)
             db.execute("""UPDATE dot_device_jobs SET status='cancelled',claim_hash='',result='',updated=?
-                WHERE owner=? AND device_id=? AND status IN ('queued','claimed')""",(time.time(),owner,device_id))
+                WHERE owner=? AND device_id=? AND status IN ('queued','claimed','pending_approval')""",(time.time(),owner,device_id))
 
     def _device_job_authority(self,db,owner,device_id,token):
         row=db.execute("SELECT * FROM dot_local_devices WHERE owner=? AND id=? AND expires>?",
@@ -1516,9 +1519,7 @@ class DotStore:
         with self.tx() as db:
             self._prune_devices(db,now)
             policy=self._policy(db,owner)
-            # Device operations are deliberately unavailable under mandatory
-            # admin compute approval until an explicit device approval flow exists.
-            if not local_device_enabled() or not policy["enabled"] or policy["require_approval_for_compute"]:
+            if not local_device_enabled() or not policy["enabled"]:
                 raise ValueError("Local device execution not permitted")
             old=db.execute("SELECT * FROM dot_device_jobs WHERE owner=? AND id=?",(owner,job_id)).fetchone()
             if old:
@@ -1529,7 +1530,7 @@ class DotStore:
                               (owner,device_id,now)).fetchone()
             if not device:
                 raise KeyError(device_id)
-            if db.execute("SELECT 1 FROM dot_device_jobs WHERE owner=? AND device_id=? AND status IN ('queued','claimed')",
+            if db.execute("SELECT 1 FROM dot_device_jobs WHERE owner=? AND device_id=? AND status IN ('queued','claimed','pending_approval')",
                           (owner,device_id)).fetchone():
                 raise ValueError("Device already has an active request")
             if db.execute("SELECT count(*) FROM dot_device_jobs WHERE owner=?",(owner,)).fetchone()[0]>=32:
@@ -1537,8 +1538,11 @@ class DotStore:
             if db.execute("SELECT count(*) FROM dot_device_jobs").fetchone()[0]>=512:
                 raise ValueError("Device job storage capacity reached")
             self._consume_tool_quota(db,owner,now,policy)
-            db.execute("""INSERT INTO dot_device_jobs(owner,id,device_id,action,status,created,updated,expires)
-                VALUES(?,?,?,?,'queued',?,?,?)""",(owner,job_id,device_id,body.action,now,now,now+300))
+            approval=policy["require_approval_for_compute"]
+            db.execute("""INSERT INTO dot_device_jobs(owner,id,device_id,action,status,approval_status,created,updated,expires)
+                VALUES(?,?,?,?,?,?,?,?,?)""",(owner,job_id,device_id,body.action,
+                    "pending_approval" if approval else "queued","pending" if approval else "not_required",
+                    now,now,now+(900 if approval else 300)))
             return job_id
 
     def claim_device_job(self,owner,device_id,token):
@@ -1546,10 +1550,10 @@ class DotStore:
         with self.tx() as db:
             self._prune_devices(db,now)
             self._device_job_authority(db,owner,device_id,token)
-            if self._policy(db,owner)["require_approval_for_compute"]:
-                raise ValueError("Device execution not permitted")
+            approval=self._policy(db,owner)["require_approval_for_compute"]
             row=db.execute("""SELECT id,action FROM dot_device_jobs WHERE owner=? AND device_id=?
-                AND status='queued' AND expires>? ORDER BY created LIMIT 1""",(owner,device_id,now)).fetchone()
+                AND status='queued' AND expires>? AND (?=0 OR approval_status='approved')
+                ORDER BY created LIMIT 1""",(owner,device_id,now,int(approval))).fetchone()
             if not row:
                 return None
             claim=secrets.token_hex(32)
@@ -1561,10 +1565,10 @@ class DotStore:
         now=time.time()
         with self.tx() as db:
             self._device_job_authority(db,owner,device_id,token)
-            if self._policy(db,owner)["require_approval_for_compute"]:
-                raise ValueError("Device execution not permitted")
+            approval=self._policy(db,owner)["require_approval_for_compute"]
             row=db.execute("""SELECT * FROM dot_device_jobs WHERE owner=? AND id=? AND device_id=?
-                AND status='claimed' AND expires>?""",(owner,job_id,device_id,now)).fetchone()
+                AND status='claimed' AND expires>? AND (?=0 OR approval_status='approved')""",
+                (owner,job_id,device_id,now,int(approval))).fetchone()
             if not row or not secrets.compare_digest(row["claim_hash"],hashlib.sha256(body.claim.encode()).hexdigest()):
                 raise ValueError("Device job claim unavailable")
             data=body.data
@@ -1602,7 +1606,7 @@ class DotStore:
     def list_device_jobs(self,owner):
         with self.tx() as db:
             self._prune_devices(db,time.time())
-            rows=db.execute("""SELECT id,device_id,action,status,created,updated,result_encrypted,
+            rows=db.execute("""SELECT id,device_id,action,status,approval_status,created,updated,result_encrypted,
                 CASE WHEN action='read_text' THEN result ELSE '' END AS text_result
                 FROM dot_device_jobs WHERE owner=? AND status!='deleted' ORDER BY created DESC LIMIT 32""",(owner,)).fetchall()
             result=[]
@@ -1635,6 +1639,33 @@ class DotStore:
             if db.execute("""UPDATE dot_device_jobs SET status='deleted',claim_hash='',result='',updated=?
                 WHERE owner=? AND id=? AND status!='deleted'""",(time.time(),owner,job_id)).rowcount!=1:
                 raise KeyError(job_id)
+
+    def admin_device_jobs(self):
+        with self.tx() as db:
+            self._prune_devices(db,time.time())
+            rows=db.execute("""SELECT owner,id,action,status,approval_status,created,expires
+                FROM dot_device_jobs WHERE status='pending_approval' ORDER BY created LIMIT 200""").fetchall()
+            return [{"owner_hash":self._owner_hash(row["owner"]),
+                     **{k:row[k] for k in ("id","action","status","approval_status","created","expires")}}
+                    for row in rows]
+
+    def admin_decide_device_job(self,owner_hash,job_id,approve,reason=""):
+        now=time.time()
+        with self.tx() as db:
+            owner=self._owner_for_hash(db,owner_hash)
+            if approve and (not local_device_enabled() or not self._policy(db,owner)["enabled"]):
+                raise ValueError("Device execution disabled")
+            decision="approved" if approve else "rejected"
+            changed=db.execute("""UPDATE dot_device_jobs SET status=?,approval_status=?,updated=?,expires=?
+                WHERE owner=? AND id=? AND status='pending_approval' AND approval_status='pending' AND expires>?
+                AND EXISTS(SELECT 1 FROM dot_local_devices d WHERE d.owner=dot_device_jobs.owner
+                    AND d.id=dot_device_jobs.device_id AND d.expires>?)""",
+                ("queued" if approve else "cancelled",decision,now,now+300,owner,job_id,now,now)).rowcount
+            if changed!=1:
+                raise ValueError("Device job is no longer awaiting approval")
+            db.execute("INSERT INTO dot_approval_audit VALUES(?,?,?,?,?,?,?)",
+                (str(uuid.uuid4()),owner,job_id,"device_"+decision,reason[:500],"master-admin",now))
+            return {"id":job_id,"approval_status":decision}
 
     def issue_turn_grant(self, owner, task_id, expected_updated, ticket):
         with self.tx() as db:
