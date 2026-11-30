@@ -2,6 +2,7 @@
 """Foreground Dot pairing and locally approved bounded read-only requests."""
 import argparse
 import base64
+import hashlib
 import io
 from pathlib import Path
 import stat
@@ -42,44 +43,114 @@ def post(opener, origin, path, payload=None, token=None):
         return json.loads(raw)
 
 
-def capture_jpeg():
-    from PIL import ImageGrab
-    image=ImageGrab.grab()
-    image.thumbnail((800,450))
+def capture_frame():
+    from PIL import Image, ImageGrab
+    source=ImageGrab.grab().convert("RGB")
+    screen_size=source.size
+    scale=min(800/source.width,450/source.height)
+    width=max(1,round(source.width*scale))
+    height=max(1,round(source.height*scale))
+    resized=source.resize((width,height),Image.Resampling.LANCZOS)
+    canvas=Image.new("RGB",(800,450),(0,0,0))
+    canvas.paste(resized,((800-width)//2,(450-height)//2))
+    pixel_sha256=hashlib.sha256(canvas.tobytes()).hexdigest()
     out=io.BytesIO()
-    image.convert("RGB").save(out,format="JPEG",quality=65)
+    canvas.save(out,format="JPEG",quality=65)
     data=out.getvalue()
     if len(data)>120000:
         raise ValueError("Image too large")
-    return base64.b64encode(data).decode("ascii")
+    return base64.b64encode(data).decode("ascii"),pixel_sha256,screen_size
+
+
+def capture_jpeg():
+    return capture_frame()[0]
+
+
+def map_frame_coordinates(x,y,screen_size):
+    screen_width,screen_height=screen_size
+    scale=min(800/screen_width,450/screen_height)
+    width=max(1,round(screen_width*scale))
+    height=max(1,round(screen_height*scale))
+    left=(800-width)//2
+    top=(450-height)//2
+    if not left<=x<left+width or not top<=y<top+height:
+        raise ValueError("Target is outside the visible screen area")
+    return (round((x-left)*screen_width/width),round((y-top)*screen_height/height))
 
 
 def execute_local_job(job, check, upload, *, allow_input=False):
     action=job.get("action")
     if action not in ("screenshot","read_text","preview","click_once","navigation_key"):
-        return "denied",""
-    if action in ("click_once","navigation_key") and (not allow_input or job.get("share_with_model")):
-        return "denied",""
-    # No remote path, command, coordinates, keystroke text or credential is accepted.
+        return "denied","",""
+    arguments=job.get("arguments") or {}
+    agent_input=bool(job.get("share_with_model"))
+    if action in ("click_once","navigation_key"):
+        if not allow_input or (agent_input and not arguments) or (not agent_input and arguments):
+            return "denied","",""
+    elif arguments:
+        return "denied","",""
     print("Dot request:",action,". Results are sent to the paired account.")
-    if job.get("share_with_model") is True:
+    if agent_input:
         print("The result will also be sent to the Worker model for this Dot task.")
     if action=="preview":
         print("Screen preview: at most 8 images over 12 seconds, visible to the paired account. Ctrl+C stops.")
     if input("Approve this specific request? Type YES: ").strip()!="YES":
-        return "denied",""
+        return "denied","",""
     try:
         if action in ("click_once","navigation_key"):
-            # The local operator chooses the exact target and (if applicable)
-            # navigation key. No remote coordinates or sequences are accepted.
             import pyautogui
             pyautogui.FAILSAFE=True
+            if agent_input:
+                check()
+                current_data,current_hash,screen_size=capture_frame()
+                expected=arguments.get("frame_sha256")
+                if not isinstance(expected,str) or current_hash!=expected:
+                    print("The local screen changed since the model saw it; no input was sent.")
+                    return "denied","",""
+                if tuple(pyautogui.size())!=tuple(screen_size):
+                    print("Screen geometry changed; no input was sent.")
+                    return "denied","",""
+                if action=="click_once":
+                    if set(arguments)!={"x","y","frame_sha256"}:
+                        return "denied","",""
+                    x,y=arguments["x"],arguments["y"]
+                    px,py=map_frame_coordinates(x,y,screen_size)
+                    print(f"Model proposes one click at screenshot coordinate ({x},{y}), mapped to local ({px},{py}).")
+                else:
+                    if set(arguments)!={"key","frame_sha256"}:
+                        return "denied","",""
+                    key=arguments["key"]
+                    keymap={"tab":"tab","enter":"enter","escape":"esc","backspace":"backspace",
+                            "delete":"delete","up":"up","down":"down","left":"left","right":"right",
+                            "home":"home","end":"end","pageup":"pageup","pagedown":"pagedown","space":"space"}
+                    if key not in keymap:
+                        return "denied","",""
+                    key=keymap[key]
+                    print("Model proposes one navigation key:",key)
+                print("Inspect the actual local screen. The target must still match the screenshot shown to the model.")
+                if input("Approve this exact one-step input? Type YES: ").strip()!="YES":
+                    return "denied","",""
+                for seconds in range(3,0,-1):
+                    print(seconds,flush=True)
+                    time.sleep(1)
+                check()
+                _,second_hash,second_size=capture_frame()
+                if second_hash!=expected or tuple(second_size)!=tuple(screen_size) or tuple(pyautogui.size())!=tuple(screen_size):
+                    print("The local screen changed before execution; no input was sent.")
+                    return "denied","",""
+                if action=="click_once":
+                    pyautogui.moveTo(px,py,duration=0.1)
+                    pyautogui.click()
+                else:
+                    pyautogui.press(key)
+                return "completed","",""
+            # Non-Agent manual requests retain local target/key selection.
             key=""
             if action=="navigation_key":
                 key=input("Choose local navigation key (up/down/left/right/pageup/pagedown/escape): ").strip().lower()
                 if key not in ("up","down","left","right","pageup","pagedown","escape"):
-                    return "denied",""
-            print("Choose the foreground target now. For a click, move the pointer to the exact target. One action in 5 seconds. Move pointer to a screen corner to abort.")
+                    return "denied","",""
+            print("Choose the foreground target now. One action in 5 seconds. Move pointer to a screen corner to abort.")
             for seconds in range(5,0,-1):
                 print(seconds,flush=True)
                 time.sleep(1)
@@ -88,10 +159,11 @@ def execute_local_job(job, check, upload, *, allow_input=False):
                 pyautogui.click()
             else:
                 pyautogui.press(key)
-            return "completed",""
+            return "completed","",""
         if action=="screenshot":
             check()
-            return "completed",capture_jpeg()
+            data,pixel_sha256,_=capture_frame()
+            return "completed",data,pixel_sha256
         if action=="preview":
             started=time.monotonic()
             for sequence in range(1,9):
@@ -101,11 +173,9 @@ def execute_local_job(job, check, upload, *, allow_input=False):
                 upload(sequence,capture_jpeg())
                 if sequence<8:
                     time.sleep(1)
-            # Keep the latest frame visible briefly before terminal erasure.
             time.sleep(1)
-            return "completed",""
+            return "completed","",""
         path=Path(input("Enter the local text file you explicitly choose to share: ").strip()).expanduser()
-        # Local human selects the path; remote request cannot supply it.
         if path.is_symlink() or not path.is_file():
             raise ValueError("Not a regular file")
         check()
@@ -117,11 +187,11 @@ def execute_local_job(job, check, upload, *, allow_input=False):
             raise ValueError("Text too large or binary")
         text=raw.decode("utf-8")
         if input("Share the selected file contents with the paired account? Type YES: ").strip()!="YES":
-            return "denied",""
-        return "completed",text
+            return "denied","",""
+        return "completed",text,""
     except Exception:
         print("Local action failed; nothing uploaded.")
-        return "failed",""
+        return "failed","",""
 
 
 def main():
@@ -166,12 +236,14 @@ def main():
                         post(opener,origin,endpoint+"/check",{"claim":claim},token)
                     def upload(sequence,data):
                         post(opener,origin,endpoint+"/preview",{"claim":claim,"sequence":sequence,"data":data},token)
-                    status,data=execute_local_job(job,check,upload,allow_input=args.allow_input)
+                    status,data,frame_sha256=execute_local_job(job,check,upload,allow_input=args.allow_input)
                     if time.monotonic()-started<115:
                         # A lost completion acknowledgement never triggers
                         # another capture or a duplicate upload.
-                        post(opener,origin,target+"/jobs/"+job_id,
-                             {"claim":claim,"status":status,"data":data},token)
+                        payload={"claim":claim,"status":status,"data":data}
+                        if frame_sha256:
+                            payload["frame_sha256"]=frame_sha256
+                        post(opener,origin,target+"/jobs/"+job_id,payload,token)
                     else:
                         print("Request expired; discarded result.")
             except urllib.error.HTTPError as error:
