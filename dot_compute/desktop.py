@@ -1,6 +1,7 @@
 """Standalone networkless X11 desktop child. Only bounded JSON IPC."""
 import base64
 import io
+import hashlib
 import json
 import os
 import re
@@ -155,6 +156,16 @@ class Desktop:
             raise ValueError("Invalid desktop request")
         action=request["action"]
         args={k:v for k,v in request.items() if k!="action"}
+        expected=args.pop("expected_frame",None)
+        if expected is not None:
+            if (action not in {"click","type_text","scroll","press_key"} or not isinstance(expected,str)
+                    or not re.fullmatch(r"[0-9a-f]{64}",expected)):
+                raise ValueError("Invalid observed frame")
+            current=self.screenshot()
+            digest=hashlib.sha256(base64.b64decode(current,validate=True)).hexdigest()
+            if digest!=expected:
+                return {"ok":True,"data":[{"text":"Desktop changed; input not applied. Re-plan using the new screenshot.",
+                                           "action_applied":False,"mode":"isolated_offline_desktop"}],"frame":current}
         workspace=None
         if action=="save_workspace" and not args:
             workspace=self.export_workspace()
@@ -189,7 +200,8 @@ class Desktop:
             except (OSError,subprocess.SubprocessError):
                 pass
         return {"ok":True,"data":[{"text":"Offline Linux desktop","active_window":title,
-                                    "width":WIDTH,"height":HEIGHT,"mode":"isolated_offline_desktop"}],
+                                    "width":WIDTH,"height":HEIGHT,"mode":"isolated_offline_desktop",
+                                    **({"action_applied":True} if expected is not None else {})}],
                 "frame":self.screenshot(),**({"workspace":workspace} if workspace is not None else {})}
 
 

@@ -651,3 +651,81 @@ def test_workspace_controls_not_available_to_agent():
         with pytest.raises(ValueError):
             parse_plan(json.dumps({"action":"tool","name":"desktop_session."+tool,"arguments":{}}),
                 {"provider":"desktop_session","steps":"[]","goal":"test","instructions":""})
+
+
+def test_desktop_vision_requires_consent_and_binds_exact_frame(monkeypatch):
+    import base64
+    import hashlib
+    from app.dot_agent_v1 import planner_messages,parse_plan
+    raw=b"\xff\xd8test-frame"
+    frame=base64.b64encode(raw).decode()
+    digest=hashlib.sha256(raw).hexdigest()
+    task={"provider":"desktop_session","steps":"[]","goal":"desktop","instructions":"",
+          "desktop_vision":True,"browser_frame":frame}
+    plan=json.dumps({"action":"tool","name":"desktop_session.click",
+                     "arguments":{"x":1,"y":2,"frame_sha256":digest}})
+    monkeypatch.delenv("CHAT2API_DOT_DESKTOP_VISION_ENABLED",raising=False)
+    assert isinstance(planner_messages(task)[-1]["content"],str)
+    with pytest.raises(ValueError):
+        parse_plan(plan,task)
+    monkeypatch.setenv("CHAT2API_DOT_DESKTOP_VISION_ENABLED","1")
+    content=planner_messages(task)[-1]["content"]
+    assert content[1]["image_url"]["url"]=="data:image/jpeg;base64,"+frame
+    assert digest in content[0]["text"]
+    assert parse_plan(plan,task)["arguments"]["frame_sha256"]==digest
+    for other in [{**task,"desktop_vision":False},{**task,"browser_frame":""}]:
+        assert isinstance(planner_messages(other)[-1]["content"],str)
+        with pytest.raises(ValueError):
+            parse_plan(plan,other)
+    with pytest.raises(ValueError):
+        parse_plan(plan.replace(digest,"a"*64),task)
+    from app.models import ChatCompletionRequest
+    body=ChatCompletionRequest(model="default",messages=planner_messages(task))
+    assert body.messages[-1].has_user_content()
+
+
+def test_desktop_visual_input_fails_closed_on_changed_frame(monkeypatch):
+    import base64
+    import hashlib
+    import importlib.util
+    from pathlib import Path
+    spec=importlib.util.spec_from_file_location("desktop_child",Path(__file__).resolve().parents[1]/"dot_compute/desktop.py")
+    child=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(child)
+    desktop=child.Desktop.__new__(child.Desktop)
+    raw=b"\xff\xd8new-frame"
+    desktop.screenshot=lambda:base64.b64encode(raw).decode()
+    calls=[]
+    monkeypatch.setattr(child,"run",lambda argv,**kwargs: calls.append(argv) or b"window")
+    args={"action":"click","x":1,"y":2,"expected_frame":"a"*64}
+    stale=desktop.command(args)
+    assert stale["data"][0]["action_applied"] is False
+    assert calls==[]
+    args["expected_frame"]=hashlib.sha256(raw).hexdigest()
+    done=desktop.command(args)
+    assert done["data"][0]["action_applied"] is True
+    assert calls[0]==["xdotool","mousemove","1","2","click","1"]
+    monkeypatch.delenv("DOT_DESKTOP_AGENT_INPUT_ENABLED",raising=False)
+    with pytest.raises(runner.Rejected):
+        runner.desktop_arguments("click",{"x":1,"y":2,"frame_sha256":args["expected_frame"]})
+    monkeypatch.setenv("DOT_DESKTOP_AGENT_INPUT_ENABLED","1")
+    runner.desktop_arguments("click",{"x":1,"y":2,"frame_sha256":args["expected_frame"]})
+    with pytest.raises(runner.Rejected):
+        runner.desktop_arguments("click",{"x":800,"y":2,"frame_sha256":args["expected_frame"]})
+
+
+def test_desktop_vision_consent_persisted_and_idempotent(tmp_path,monkeypatch):
+    import uuid
+    from app.dot_v1 import DotStore,DotGoal
+    store=DotStore(tmp_path)
+    goal=DotGoal(goal="desktop",model="default",provider="desktop_session",
+                 desktop_vision=True,idempotency_key=uuid.uuid4())
+    monkeypatch.delenv("CHAT2API_DOT_DESKTOP_VISION_ENABLED",raising=False)
+    with pytest.raises(ValueError):
+        store.create("a",goal,"binding")
+    monkeypatch.setenv("CHAT2API_DOT_DESKTOP_VISION_ENABLED","1")
+    row=store.create("a",goal,"binding")
+    assert row["desktop_vision"]==1
+    assert store.create("a",goal,"binding")["id"]==row["id"]
+    with pytest.raises(ValueError):
+        store.create("a",goal.model_copy(update={"desktop_vision":False}),"binding")

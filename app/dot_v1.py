@@ -16,6 +16,7 @@ import re
 import sqlite3
 import time
 import math
+import os
 import uuid
 from contextlib import asynccontextmanager, contextmanager
 import logging
@@ -36,7 +37,7 @@ from .dot_calendar_v1 import initial_calendar, next_calendar
 from .dot_compute_v1 import execute_compute
 from .dot_agent_v1 import (
     MAX_TOOL_ATTEMPTS, selection_binding, verify_binding, planner_messages, parse_plan, bounded_evidence,
-    selected_providers, planning_provider,
+    selected_providers, planning_provider, desktop_vision_enabled,
 )
 from typing import Any, Literal
 
@@ -61,6 +62,7 @@ class DotGoal(BaseModel):
     provider: Literal["", "github", "gmail", "github,gmail", "slack", "github,slack", "gmail,slack", "github,gmail,slack", "browser", "code", "browser_session", "desktop_session"] = ""
     use_memory: bool = False
     multi_agent: bool = False
+    desktop_vision: bool = False
 
 
 class DotSchedule(BaseModel):
@@ -192,6 +194,7 @@ class DotStore:
                 "frame_stream_started": "REAL NOT NULL DEFAULT 0",
                 "frame_last_quota_at": "REAL NOT NULL DEFAULT 0",
                 "multi_agent": "INTEGER NOT NULL DEFAULT 0",
+                "desktop_vision": "INTEGER NOT NULL DEFAULT 0",
                 "agent_state": "TEXT NOT NULL DEFAULT 'disabled'",
                 "agent_results": "TEXT NOT NULL DEFAULT '[]'",
                 "origin": "TEXT NOT NULL DEFAULT 'manual'",
@@ -791,10 +794,12 @@ class DotStore:
     def create(self, owner, body, connection_binding=""):
         now = time.time()
         task_id = str(body.idempotency_key)
+        if body.desktop_vision and not desktop_vision_enabled({"provider":body.provider,"desktop_vision":True}):
+            raise ValueError("Desktop visual control is disabled or provider is not desktop_session")
         with self.tx() as db:
             old = db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone()
             if old:
-                if old["goal"] != body.goal or old["model"] != body.model or old["provider"] != body.provider or old["binding"] != connection_binding or bool(old["use_memory"]) != body.use_memory or bool(old["multi_agent"]) != body.multi_agent:
+                if old["goal"] != body.goal or old["model"] != body.model or old["provider"] != body.provider or old["binding"] != connection_binding or bool(old["use_memory"]) != body.use_memory or bool(old["multi_agent"]) != body.multi_agent or bool(old["desktop_vision"]) != body.desktop_vision:
                     raise ValueError("idempotency key already used")
                 return dict(old)
             policy=self._policy(db,owner)
@@ -814,8 +819,8 @@ class DotStore:
                 VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
                 (owner, task_id, body.goal, body.model, profile[0] if profile else "", status, now, now,
                  approval_status,int(body.multi_agent),"pending" if body.multi_agent else "disabled"))
-            db.execute("UPDATE dot_tasks SET provider=?,binding=?,use_memory=? WHERE owner=? AND id=?",
-                       (body.provider, connection_binding, int(body.use_memory), owner, task_id))
+            db.execute("UPDATE dot_tasks SET provider=?,binding=?,use_memory=?,desktop_vision=? WHERE owner=? AND id=?",
+                       (body.provider, connection_binding, int(body.use_memory), int(body.desktop_vision), owner, task_id))
             self._learn_memory_from_goal(db,owner,task_id,body.goal,now)
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone())
 
@@ -886,6 +891,8 @@ class DotStore:
                          row["provider"], row["binding"], next_at, interval, next_at, row["use_memory"],
                          row["calendar_zone"],row["calendar_start"],"pending" if needs_approval else "not_required",
                          resume_status,row["multi_agent"],"pending" if row["multi_agent"] else "disabled"))
+                    db.execute("UPDATE dot_tasks SET desktop_vision=? WHERE owner=? AND id=?",
+                               (row["desktop_vision"],owner,successor))
                     db.execute("UPDATE dot_tasks SET successor_id=? WHERE owner=? AND id=?", (successor, owner, task_id))
                 else:
                     db.execute("UPDATE dot_tasks SET error=? WHERE owner=? AND id=?",
@@ -1297,7 +1304,11 @@ class DotRuntime:
             raise HTTPException(503, "Plugin executor unavailable")
         frame = None
         try:
-            invocation = executor(user,provider,tool,plan["arguments"],task_id=task["id"]) if provider in {"browser_session","desktop_session"} else executor(user,provider,tool,plan["arguments"])
+            if provider=="desktop_session" and tool in {"click","type_text","scroll","press_key"}:
+                invocation=executor(user,provider,tool,plan["arguments"],task_id=task["id"],
+                                    visual=desktop_vision_enabled(task))
+            else:
+                invocation = executor(user,provider,tool,plan["arguments"],task_id=task["id"]) if provider in {"browser_session","desktop_session"} else executor(user,provider,tool,plan["arguments"])
             response = await asyncio.wait_for(invocation,timeout=180)
             if not isinstance(response, JSONResponse) or response.status_code != 200:
                 raise HTTPException(502)
@@ -1440,6 +1451,9 @@ class DotRuntime:
             user, principal = await resolve_dot_task_principal(self.app, owner)
             verify_binding(self.app, task)
             check_dot_model(self.app, principal, task["model"])
+            if task.get("desktop_vision") and not desktop_vision_enabled(task):
+                await self.finish(task,"interrupted",error="Desktop visual authorization disabled; not replayed")
+                return
             if task["phase"] == "tool":
                 if await asyncio.to_thread(self.store.stopped, owner, task["id"], rid):
                     await self.finish(task, "cancelled")

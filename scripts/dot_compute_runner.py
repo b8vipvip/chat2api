@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import http.client
+import hashlib
 import ipaddress
 import json
 import os
@@ -781,9 +782,16 @@ def desktop_arguments(tool, args, manual=False):
         return
     if tool == "open_app" and set(args)=={"app"} and isinstance(args["app"],str) and args["app"] in DESKTOP_APPS:
         return
+    if manual and tool in {"save_workspace","restore_workspace","clear_workspace"} and not args:
+        return
+    if not manual and tool in {"click","type_text","scroll","press_key"}:
+        expected=args.get("frame_sha256")
+        if (os.environ.get("DOT_DESKTOP_AGENT_INPUT_ENABLED")!="1"
+                or not isinstance(expected,str) or not re.fullmatch(r"[0-9a-f]{64}",expected)):
+            raise Rejected("Desktop visual authorization or observed frame missing")
+        args={k:v for k,v in args.items() if k!="frame_sha256"}
+        manual=True  # reuse the exact input bounds after visual admission
     if manual:
-        if tool in {"save_workspace","restore_workspace","clear_workspace"} and not args:
-            return
         if tool == "click" and set(args)=={"x","y"} and all(type(args[k]) is int for k in ("x","y")) and 0<=args["x"]<800 and 0<=args["y"]<450:
             return
         if tool == "type_text" and set(args)=={"text"} and isinstance(args["text"],str) and 1<=len(args["text"].encode())<=4096 and "\x00" not in args["text"]:
@@ -891,6 +899,9 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
         DESKTOP_SESSIONS[owner]=session
     try:
         command = {"action":tool,**args}
+        if not manual and tool in {"click","type_text","scroll","press_key"}:
+            # The child compares a fresh screenshot immediately before input.
+            command["expected_frame"] = command.pop("frame_sha256")
         if restored is not None:
             command["files"] = restored
         result=desktop_exchange(session["process"],command,client)

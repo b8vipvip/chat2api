@@ -105,3 +105,7 @@ Runner 将最近一次成功浏览器动作的可恢复 HTTPS 页面 URL 与当�
 
 ### 独立桌面文件检查点
 管理员可额外开启 DOT_DESKTOP_PERSISTENCE_ENABLED=1，并配置 DOT_DESKTOP_STATE_DIR（专用 0700 目录）与 DOT_DESKTOP_STATE_KEY_FILE（32 字节、0600 AES-GCM 密钥文件）。用户在暂停任务中显式保存 /tmp/dot-desktop-home/workspace 内的最多 16 个普通文件、合计 128 KiB。仅允许简单文件名，不接受目录、符号链接、硬链接、特殊文件、压缩包解包或宿主机路径；恢复时仅写入全新沙箱的空工作区，文件权限 0600。每账户仅保留一个检查点（最多 256 个账户检查点），再次保存将替换旧检查点，恢复和清除必须匹配同一任务 ID。文件字节不返回 API 或模型，只有保存文件数；持久存储采用 AES-GCM、独立 AAD、原子替换和 fsync。旧镜像不支持新操作，需重新构建固定 digest。未保存文件、整个 HOME、进程、窗口和系统安装状态仍不持久化。
+
+
+### 自主视觉操作（显式授权）
+服务端 CHAT2API_DOT_DESKTOP_VISION_ENABLED=1、Runner DOT_DESKTOP_AGENT_INPUT_ENABLED=1 双重开启后，用户创建 desktop_session 任务可单独授权模型读取该任务桌面截图与操作。默认关闭；截图只在同一任务主规划器中以现有 Mode 1 图片输入协议发送，最多 12 次工具步骤，仍受管理员审批/每日工具预算限制。每次 click/type_text/scroll/press_key 必须绑定上一张已观察 JPEG 的 SHA-256，子进程操作前立即重新截屏，变化则只返回新画面和 action_applied=false，不执行旧坐标。人工接管仍可中断并清除旧计划。工作区存档、清除、恢复不进入自主工具列表；模型不得读取存档原始字节。授权撤销后中断任务，不重放。屏幕内容为非可信信息；用户不应在已授权视觉的任务中输入不希望模型看到的秘密。新镜像需要支持 expected_frame 字段。实际视觉模型兼容性与动态界面操作成功率仍须真实 Worker 验证。
