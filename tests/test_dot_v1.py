@@ -1222,3 +1222,40 @@ def test_dynamic_dependency_graph_runtime_keeps_provider_isolation(tmp_path,monk
         return reply(json.dumps({"action":"final","answer":"combined"}))
     asyncio.run(runtime.multi_agent_analysis(task,adapter,None,None,""))
     assert calls[-1]=="analysis"
+
+
+def test_dynamic_dependency_graph_skips_failed_upstream(tmp_path,monkeypatch):
+    import asyncio
+    import json
+    import uuid
+    from types import SimpleNamespace
+    from fastapi.responses import JSONResponse
+    import app.dot_v1 as module
+    from app.dot_agent_v1 import default_agent_work_plan
+    store=module.DotStore(tmp_path)
+    row=store.create("a",module.DotGoal(goal="compare",model="default",provider="github,gmail",
+        multi_agent=True,dynamic_agents=True,idempotency_key=uuid.uuid4()),"binding")
+    task=store.claim("a",row["id"])
+    monkeypatch.setattr(module,"verify_binding",lambda *args:None)
+    monkeypatch.setattr(module,"check_dot_model",lambda *args:None)
+    async def identity(*args): return {"user_id":"a"},None
+    monkeypatch.setattr(module,"resolve_dot_task_principal",identity)
+    runtime=module.DotRuntime(SimpleNamespace(state=SimpleNamespace()),store)
+    plan=default_agent_work_plan("github,gmail")
+    plan[2]["depends_on"]=[0,1]
+    calls=[]
+    def reply(content):
+        return JSONResponse({"choices":[{"message":{"content":content}}]})
+    async def adapter(body,request,unused,rid,principal):
+        ids=runtime.agent_request_ids(task)
+        calls.append(rid)
+        if rid==ids[-1]:
+            return reply(json.dumps({"assignments":plan}))
+        if rid==ids[0]:
+            return JSONResponse({"error":"upstream failed"},status_code=502)
+        if rid==ids[1]:
+            return reply(json.dumps({"action":"final","answer":"gmail finding"}))
+        pytest.fail("Blocked dependent or synthesis was dispatched")
+    assert asyncio.run(runtime.multi_agent_analysis(task,adapter,None,None,"")) is None
+    assert set(calls)=={runtime.agent_request_ids(task)[i] for i in (0,1,-1)}
+    assert store.list("a")[0]["status"]=="failed"
