@@ -985,7 +985,9 @@ class DotStore:
                      for item in db.execute("""SELECT plan,evidence FROM dot_agent_tool_steps
                          WHERE owner=? AND task_id=? AND lease_id=? AND agent=? AND status IN ('completed','failed')
                          ORDER BY ordinal""",(row["owner"],row["id"],row["request_id"],agent))]
-            if len(history)!=ordinal:
+            if len(history)!=ordinal or db.execute("""SELECT 1 FROM dot_agent_tool_steps
+                WHERE owner=? AND task_id=? AND lease_id=? AND agent=? AND ordinal=?""",
+                (row["owner"],row["id"],row["request_id"],agent,ordinal)).fetchone():
                 raise ValueError("Sub-agent checkpoint order changed")
             context={"provider":provider,"steps":json.dumps(history),"goal":row["goal"],"instructions":row["instructions"]}
             checked=parse_plan(json.dumps(plan,ensure_ascii=False),context)
@@ -1927,7 +1929,11 @@ def install_dot_v1(app: FastAPI):
             raise
         except Exception as error:
             try:
-                await asyncio.to_thread(store.manual_finish,task,error="Manual action failed; state uncertain")
+                if (task["provider"]=="desktop_session" and body.action in {"save_workspace","restore_workspace","clear_workspace"}
+                        and isinstance(error,HTTPException) and error.status_code==422):
+                    await asyncio.to_thread(store.manual_finish,task,evidence={"data":[{"text":"Workspace request rejected; no successful checkpoint transition"}]})
+                else:
+                    await asyncio.to_thread(store.manual_finish,task,error="Manual action failed; state uncertain")
             except ValueError:
                 pass
             if isinstance(error,HTTPException):

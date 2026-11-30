@@ -58,6 +58,10 @@ class Cancelled(Exception):
     pass
 
 
+class WorkspaceRejected(Rejected):
+    """The read-only export was explicitly refused without changing the desktop."""
+
+
 def check_client(client):
     if client is not None:
         with selectors.DefaultSelector() as sel:
@@ -847,6 +851,8 @@ def desktop_exchange(process, command, client):
             if remainder:
                 raise Rejected("Invalid desktop response framing")
             result=json.loads(line)
+            if command.get("action")=="save_workspace" and result=={"ok":False,"status":422,"workspace_rejected":True}:
+                raise WorkspaceRejected("Workspace rejected by desktop")
             if (not isinstance(result,dict) or result.get("ok") is not True
                     or not isinstance(result.get("data"),list) or len(result["data"])!=1
                     or not isinstance(result["data"][0],dict)
@@ -907,13 +913,21 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
         result=desktop_exchange(session["process"],command,client)
         files = result.pop("workspace",None)
         if tool=="save_workspace":
-            saved=desktop_checkpoint(owner,task,files=workspace_files(files))
+            try:
+                saved=desktop_checkpoint(owner,task,files=workspace_files(files))
+            except (Rejected,ValueError,OSError) as exc:
+                # Saving is read-only in the child. Preserve the open desktop
+                # and existing committed checkpoint on admission/storage failure.
+                raise WorkspaceRejected("Workspace checkpoint rejected") from exc
             result["data"][0]={"text":"Workspace checkpoint saved","file_count":len(saved),
                                "mode":"isolated_offline_desktop"}
         elif files is not None:
             raise Rejected("Unexpected workspace payload")
         session["last"]=time.monotonic()
         return result
+    except WorkspaceRejected:
+        session["last"]=time.monotonic()
+        raise
     except BaseException:
         close_session(owner,sessions=DESKTOP_SESSIONS)
         raise

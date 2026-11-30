@@ -212,8 +212,15 @@ def main():
             raw=sys.stdin.buffer.readline(MAX_LINE+1)
             if not raw or len(raw)>MAX_LINE or not raw.endswith(b"\n"):
                 break
+            request=None
             try:
-                result=desktop.command(json.loads(raw))
+                request=json.loads(raw)
+                result=desktop.command(request)
+            except (ValueError,OSError):
+                if isinstance(request,dict) and request.get("action")=="save_workspace":
+                    result={"ok":False,"status":422,"workspace_rejected":True}
+                else:
+                    result={"ok":False,"status":502}
             except Exception:
                 result={"ok":False,"status":502}
             print(json.dumps(result,ensure_ascii=True,separators=(",",":")),flush=True)

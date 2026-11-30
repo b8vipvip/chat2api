@@ -729,3 +729,19 @@ def test_desktop_vision_consent_persisted_and_idempotent(tmp_path,monkeypatch):
     assert store.create("a",goal,"binding")["id"]==row["id"]
     with pytest.raises(ValueError):
         store.create("a",goal.model_copy(update={"desktop_vision":False}),"binding")
+
+
+def test_workspace_save_rejection_does_not_close_live_desktop(monkeypatch):
+    owner,task="a"*64,"b"*36
+    session={"task":task,"process":object(),"last":0}
+    monkeypatch.setenv("DOT_DESKTOP_SESSION_ENABLED","1")
+    monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{owner:session})
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    monkeypatch.setattr(runner,"desktop_state_config",lambda:None)
+    def rejected(*args):
+        raise runner.WorkspaceRejected("too big")
+    monkeypatch.setattr(runner,"desktop_exchange",rejected)
+    monkeypatch.setattr(runner,"close_session",lambda *args,**kwargs:pytest.fail("save refusal closed desktop"))
+    with pytest.raises(runner.Rejected):
+        runner.desktop_command(owner,task,"save_workspace",{},manual=True)
+    assert runner.DESKTOP_SESSIONS[owner] is session
