@@ -20,6 +20,7 @@ DESKTOP_VISUAL_TOOLS = {
 MAX_TOOL_ATTEMPTS = 3
 AGENT_READ_PROVIDERS = {"github","gmail","slack"}
 MAX_AGENT_READ_STEPS = 2
+MAX_DYNAMIC_AGENTS = 6
 TOOLS = {
     "browser.open_url": ("url",),
     "browser_session.navigate": ("url",),
@@ -66,21 +67,31 @@ def read_agent_providers(selection):
     return sorted(providers) if providers and providers <= AGENT_READ_PROVIDERS else []
 
 
-def default_agent_work_plan(selection):
+def default_agent_work_plan(selection, *, count=3):
     providers=read_agent_providers(selection)
+    if type(count) is not int or not 3<=count<=MAX_DYNAMIC_AGENTS:
+        raise ValueError("Invalid bounded Agent count")
+    roles=[
+        ("Identify the core facts and questions","Evidence with source references and unknowns"),
+        ("Find contradictions and counterexamples","Risks, exceptions and contradictory evidence"),
+        ("Build the execution plan and acceptance criteria","Ordered steps, dependencies and verification"),
+        ("Investigate overlooked constraints","Additional evidence, edge cases and constraints"),
+        ("Independently validate assumptions","Independent checks and unresolved assumptions"),
+        ("Review failure modes and recovery paths","Failure cases, recovery and residual risks"),
+    ]
     return [{"agent":i,"provider":providers[i] if i<len(providers) else "",
-             "focus":"Read evidence relevant to the user goal" if i<len(providers) else "Independently identify gaps and constraints",
-             "deliverable":"Facts with source references and unresolved questions"}
-            for i in range(3)]
+             "focus":roles[i][0] if i<len(providers) else roles[i][0],
+             "deliverable":roles[i][1]}
+            for i in range(count)]
 
 
 def validate_agent_work_plan(value, selection):
     if not isinstance(value,dict) or set(value)!={"assignments"}:
         raise ValueError("Invalid agent allocation")
     rows=value["assignments"]
-    defaults=default_agent_work_plan(selection)
-    if not isinstance(rows,list) or len(rows)!=3:
-        raise ValueError("Expected exactly three bounded assignments")
+    if not isinstance(rows,list) or not 3<=len(rows)<=MAX_DYNAMIC_AGENTS:
+        raise ValueError("Expected three to six bounded assignments")
+    defaults=default_agent_work_plan(selection,count=MAX_DYNAMIC_AGENTS)
     result=[]
     for expected,row in zip(defaults,rows):
         if not isinstance(row,dict) or set(row) not in ({"agent","provider","focus","deliverable"}, {"agent","provider","focus","deliverable","depends_on"}):
@@ -95,8 +106,8 @@ def validate_agent_work_plan(value, selection):
               "focus":row["focus"].strip(),"deliverable":row["deliverable"].strip()}
         if "depends_on" in row:
             deps=row["depends_on"]
-            if (not isinstance(deps,list) or len(deps)>2
-                    or any(type(dep) is not int or not 0<=dep<3 or dep==row["agent"] for dep in deps)
+            if (not isinstance(deps,list) or len(deps)>=len(rows)
+                    or any(type(dep) is not int or not 0<=dep<len(rows) or dep==row["agent"] for dep in deps)
                     or len(set(deps))!=len(deps) or (row["provider"] and deps)):
                 raise ValueError("Invalid or unauthorized agent dependencies")
             item["depends_on"]=sorted(deps)

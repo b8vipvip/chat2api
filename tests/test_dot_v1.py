@@ -1743,3 +1743,29 @@ def test_desktop_manual_input_requires_exact_current_frame(tmp_path):
         store.manual_claim("a",row["id"],current["updated"],"click",expected_frame_sha256="0"*64)
     claimed=store.manual_claim("a",row["id"],current["updated"],"click",expected_frame_sha256=digest)
     assert claimed["status"]=="manual"
+
+
+def test_dynamic_agent_scheduler_supports_six_bounded_nodes_and_dependencies(tmp_path):
+    import copy,uuid
+    from app.dot_agent_v1 import MAX_DYNAMIC_AGENTS,default_agent_work_plan,validate_agent_work_plan,agent_execution_waves
+    from app.dot_v1 import DotRuntime,DotStore,DotGoal
+    plan=default_agent_work_plan("github,gmail",count=MAX_DYNAMIC_AGENTS)
+    assert len(plan)==6 and [x["provider"] for x in plan]==["github","gmail","","","",""]
+    plan[3]["depends_on"]=[0,1]
+    plan[4]["depends_on"]=[3]
+    plan[5]["depends_on"]=[3,4]
+    checked=validate_agent_work_plan({"assignments":plan},"github,gmail")
+    assert agent_execution_waves(checked)==[[0,1,2],[3],[4],[5]]
+    for invalid in (plan+[{"agent":6,"provider":"","focus":"x","deliverable":"y"}],
+                   [dict(x) for x in plan[:2]]):
+        with pytest.raises(ValueError):
+            validate_agent_work_plan({"assignments":invalid},"github,gmail")
+    bad=copy.deepcopy(plan)
+    bad[5]["depends_on"]=[6]
+    with pytest.raises(ValueError):
+        validate_agent_work_plan({"assignments":bad},"github,gmail")
+    row=DotStore(tmp_path).create("a",DotGoal(goal="six-agent review",model="default",provider="github,gmail",
+        multi_agent=True,dynamic_agents=True,agent_tool_mode=True,idempotency_key=uuid.uuid4()),"binding")
+    task=DotStore(tmp_path).claim("a",row["id"])
+    ids=DotRuntime.agent_request_ids(task)
+    assert len(ids)==MAX_DYNAMIC_AGENTS+6+1 and len(set(ids))==len(ids)

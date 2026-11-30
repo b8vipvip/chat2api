@@ -39,7 +39,7 @@ from .dot_compute_v1 import execute_compute
 from .dot_rtc_v1 import DesktopRTC, rtc_enabled, allowed_offer, rtc_networks, turn_config, rtc_stun_url, browser_turn_enabled, turn_credential, MAX_DURATION, MAX_PEERS
 from .dot_agent_v1 import (
     MAX_TOOL_ATTEMPTS, selection_binding, verify_binding, planner_messages, parse_plan, bounded_evidence,
-    selected_providers, planning_provider, desktop_vision_enabled, read_agent_providers, MAX_AGENT_READ_STEPS,
+    selected_providers, planning_provider, desktop_vision_enabled, read_agent_providers, MAX_AGENT_READ_STEPS, MAX_DYNAMIC_AGENTS,
     default_agent_work_plan, validate_agent_work_plan, agent_execution_waves,
 )
 from typing import Any, Literal
@@ -1234,18 +1234,21 @@ class DotStore:
             return dict(row) if row else None
 
     def save_partial_agent_result(self, task, agent, result):
-        if type(agent) is not int or not 0<=agent<3 or not isinstance(result,dict) or not isinstance(result.get("role"),str) or not isinstance(result.get("content"),str):
+        if type(agent) is not int or agent<0 or not isinstance(result,dict) or not isinstance(result.get("role"),str) or not isinstance(result.get("content"),str):
             raise ValueError("Invalid partial agent result")
         with self.tx() as db:
             row=db.execute("""SELECT provider,dynamic_agents,agent_work_plan FROM dot_tasks WHERE owner=? AND id=? AND request_id=?
                 AND status='running' AND agent_state='running' AND agent_tool_mode=1 AND stop_requested=0""",
                 (task["owner"],task["id"],task["request_id"])).fetchone()
-            if not row or db.execute("""SELECT 1 FROM dot_agent_tool_steps
+            if (not row or agent >= (MAX_DYNAMIC_AGENTS if row["dynamic_agents"] else 3)
+                    or db.execute("""SELECT 1 FROM dot_agent_tool_steps
                 WHERE owner=? AND task_id=? AND agent=? AND status='pending'""",
-                (task["owner"],task["id"],agent)).fetchone():
+                (task["owner"],task["id"],agent)).fetchone()):
                 raise ValueError("Partial agent lease lost")
             if row["dynamic_agents"]:
                 plan=validate_agent_work_plan({"assignments":json.loads(row["agent_work_plan"])},row["provider"])
+                if agent>=len(plan):
+                    raise ValueError("Partial agent is outside the persisted allocation")
                 for dep in plan[agent].get("depends_on",[]):
                     if not db.execute("""SELECT 1 FROM dot_agent_partial_results
                         WHERE owner=? AND task_id=? AND agent=?""",
@@ -1280,14 +1283,18 @@ class DotStore:
                     for row in rows]
 
     def save_agent_results(self, task, results):
-        if not isinstance(results,list) or not 2<=len(results)<=3:
-            raise ValueError("Multi-agent run requires two or three successful agents")
+        if not isinstance(results,list) or not 2<=len(results)<=MAX_DYNAMIC_AGENTS:
+            raise ValueError("Multi-agent run requires two to six successful agents")
         safe=[]
         for item in results:
             if not isinstance(item,dict) or not isinstance(item.get("role"),str) or not isinstance(item.get("content"),str):
                 raise ValueError("Invalid multi-agent result")
             safe.append({"role":item["role"][:40],"content":item["content"][:4000]})
         with self.tx() as db:
+            row=db.execute("SELECT dynamic_agents FROM dot_tasks WHERE owner=? AND id=? AND request_id=? AND status='running' AND multi_agent=1 AND agent_state='running'",
+                           (task["owner"],task["id"],task["request_id"])).fetchone()
+            if not row or len(safe)>(MAX_DYNAMIC_AGENTS if row["dynamic_agents"] else 3):
+                raise ValueError("Multi-agent task lease lost or result count exceeded")
             changed=db.execute("""UPDATE dot_tasks SET agent_state='ready',agent_results=?,updated=?
                 WHERE owner=? AND id=? AND request_id=? AND status='running'
                 AND multi_agent=1 AND agent_state='running'""",
@@ -2223,7 +2230,8 @@ class DotRuntime:
     @staticmethod
     def agent_request_ids(task):
         # Derive the same IDs for cancellation from the persisted parent lease.
-        ids=["req_"+uuid.uuid5(uuid.NAMESPACE_URL,task["request_id"]+":"+str(i)).hex for i in range(3)]
+        base_count=MAX_DYNAMIC_AGENTS if task.get("dynamic_agents") else 3
+        ids=["req_"+uuid.uuid5(uuid.NAMESPACE_URL,task["request_id"]+":"+str(i)).hex for i in range(base_count)]
         if task.get("agent_tool_mode"):
             ids.extend("req_"+uuid.uuid5(uuid.NAMESPACE_URL,task["request_id"]+":"+str(i)+":"+str(step)).hex
                        for step in range(1,MAX_AGENT_READ_STEPS+1) for i in range(3))
@@ -2232,7 +2240,7 @@ class DotRuntime:
         return ids
 
     async def allocate_agent_work(self, task, adapter, request, principal):
-        defaults=default_agent_work_plan(task["provider"])
+        defaults=default_agent_work_plan(task["provider"],count=MAX_DYNAMIC_AGENTS)
         state=task["agent_allocation_state"]
         if state in {"ready","fallback"}:
             saved=json.loads(task.get("agent_work_plan") or "[]")
@@ -2252,7 +2260,7 @@ class DotRuntime:
             verify_binding(self.app,task)
             if await asyncio.to_thread(self.store.read_agent_intent,task)!="continue":
                 return None
-            messages=[{"role":"system","content":"You are a tool-free Dot task coordinator. Break the user goal into three complementary assignments. Return JSON only: {\"assignments\":[{\"agent\":0,\"provider\":\"exact supplied provider\",\"focus\":\"specific subgoal\",\"deliverable\":\"specific evidence or analysis\"},...]}. Exactly preserve all three agent indices and provider strings in the supplied slots; empty provider means no tools. Never request broader permissions, external writes, credentials, or tools from another provider. Do not perform any tool calls. Each focus and deliverable at most 600 characters. Optionally add depends_on (array of agent indices) to assignments without a provider; use it when analysis should wait for upstream findings. Provider agents must never depend on other agents. No self-dependency or cycles. Independent agents run in parallel."},
+            messages=[{"role":"system","content":"You are a tool-free Dot task coordinator. Allocate three to six complementary assignments. Return JSON only: {\"assignments\":[{\"agent\":0,\"provider\":\"exact supplied provider\",\"focus\":\"specific subgoal\",\"deliverable\":\"specific evidence or analysis\"},...]}. Indices must be contiguous from zero. Preserve every supplied provider slot exactly and never add tools or providers; empty provider means no tools. Use three to six assignments, omitting only trailing unused analysis slots. Never request broader permissions, external writes, credentials, or tools from another provider. Do not perform tool calls. Each focus and deliverable at most 600 characters. Optional depends_on arrays may reference other in-range analysis-only assignments; provider agents cannot depend on other agents. No self-dependency or cycles. Independent agents run in parallel."},
                 {"role":"user","content":json.dumps({"goal":task["goal"],"instructions":task["instructions"],
                                                       "slots":defaults},ensure_ascii=False)}]
             body=ChatCompletionRequest(model=task["model"],messages=messages,stream=False,timeout=120)
@@ -2302,7 +2310,8 @@ class DotRuntime:
                     {"role":"user","content":json.dumps({"goal":goal,"provider":provider,"evidence":history},ensure_ascii=False)}]
             body=ChatCompletionRequest(model=task["model"],messages=messages,stream=False,timeout=120)
             ids=self.agent_request_ids(task)
-            sub_id=ids[index+ordinal*3]
+            base_count=MAX_DYNAMIC_AGENTS if task.get("dynamic_agents") else 3
+            sub_id=ids[index] if ordinal==0 else ids[base_count+(ordinal-1)*3+index]
             sub_request=Request(dict(request.scope,headers=list(request.scope["headers"]))) if request is not None else None
             response=await adapter(body,sub_request,None,sub_id,current_principal)
             if not isinstance(response,JSONResponse) or response.status_code!=200:
@@ -2350,6 +2359,9 @@ class DotRuntime:
                 ("调查员","识别目标中的事实、关键问题、依赖条件和未知信息。"),
                 ("批判审查员","独立寻找逻辑漏洞、反例、风险和可能被忽略的约束。"),
                 ("执行规划员","提出清晰步骤、验收标准和仍需证据支持的结论。"),
+                ("补充研究员","补充独立证据，寻找容易遗漏的边界条件。"),
+                ("验证员","独立核对关键假设、证据强度和结论适用范围。"),
+                ("风险分析员","识别失败模式、恢复路径和残余风险。"),
             ]
             providers=read_agent_providers(task["provider"]) if task.get("agent_tool_mode") else []
             assignments=None
