@@ -4190,7 +4190,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     receiver = getattr(app.state, "native_video_heartbeat_receiver", None)
                     if callable(receiver) and registry.sockets.get(client_id) is websocket:
                         try:
-                            await receiver(client_id, websocket, message)
+                            accepted = await receiver(client_id, websocket, message)
+                            heartbeat_id = message.get("heartbeat_id")
+                            if (registry.sockets.get(client_id) is websocket and isinstance(heartbeat_id, str)
+                                    and re.fullmatch(r"[a-f0-9]{32}", heartbeat_id)):
+                                await websocket.send_json({
+                                    "type": "chat.native.video.heartbeat.ack",
+                                    "request_id": request_id,
+                                    "stream_id": str(message.get("stream_id") or "")[:32],
+                                    "revision": message.get("revision"),
+                                    "heartbeat_id": heartbeat_id,
+                                    "accepted": accepted is True,
+                                })
                         except Exception:
                             logger.exception("Native video heartbeat failed client_id=%s", client_id)
                     continue

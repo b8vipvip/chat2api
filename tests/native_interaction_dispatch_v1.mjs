@@ -153,6 +153,14 @@ const rejectedJpeg=await restartedContext.handleServerMessage({type:"chat.native
   canvases:[{index:0,width:640,height:360}]});
 assert.equal(rejectedJpeg.ok,false);
 assert.equal(videoCalls.length,2);
+const nearExpiry=Date.now()+1000;
+restartedState.nativeRequestTabs.get(requestId).expiresAt=nearExpiry;
+assert.equal(await restartedState.renewNativeVideoRoute(requestId,{...tab,id:99}),false);
+assert.equal(restartedState.nativeRequestTabs.get(requestId).expiresAt,nearExpiry);
+assert.equal(await restartedState.renewNativeVideoRoute(requestId,tab),true);
+assert.ok(restartedState.nativeRequestTabs.get(requestId).expiresAt>Date.now()+1700000);
+restartedState.nativeRequestTabs.get(requestId).expiresAt=Date.now()-1;
+assert.equal(await restartedState.renewNativeVideoRoute(requestId,tab),false);
 removedAfterRestart[0](tab.id);
 assert.equal(restartedState.nativeRequestTabs.has(requestId),false);
 assert.equal(storageData.nativeRequestTabsV1.length,0);

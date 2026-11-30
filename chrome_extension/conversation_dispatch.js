@@ -115,6 +115,22 @@
     } catch (_) {}
   }
 
+  state.renewNativeVideoRoute=async function renewNativeVideoRoute(requestId, senderTab){
+    await hydrateNativeRequestTabs();
+    const target=state.nativeRequestTabs.get(requestId);
+    const now=Date.now();
+    if(!target || target.expiresAt<=now || senderTab?.id!==target.tabId ||
+        senderTab?.windowId!==target.windowId || !isChatGptUrl(senderTab.url||""))return false;
+    if(target.expiresAt-now>=NATIVE_ROUTE_TTL_MS/2)return true;
+    const live=await chrome.tabs.get(target.tabId).catch(()=>null);
+    if(state.nativeRequestTabs.get(requestId)!==target || target.expiresAt<=Date.now() ||
+        live?.id!==target.tabId || live.windowId!==target.windowId || !isChatGptUrl(live.url||""))return false;
+    state.nativeRequestTabs.delete(requestId);
+    state.nativeRequestTabs.set(requestId,{...target,expiresAt:Date.now()+NATIVE_ROUTE_TTL_MS});
+    await persistNativeRequestTabs();
+    return true;
+  };
+
   async function persistNativeRequestTabs() {
     try {
       await chrome.storage.local.set({

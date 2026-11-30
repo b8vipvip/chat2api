@@ -646,18 +646,24 @@ def test_native_video_api_is_owner_bound_and_relays_verified_worker_frames(tmp_p
 
         heartbeat={"type":"chat.native.video.heartbeat","request_id":request_id,
             "stream_id":opened["stream_id"],"revision":1}
-        assert asyncio.run(app.state.native_video_heartbeat_receiver(
-            "worker-native-video",socket,heartbeat)) is True
+        before = time.monotonic()+2
+        registry.native_interaction_routes[request_id]["expires_mono"] = before
         assert asyncio.run(app.state.native_video_heartbeat_receiver(
             "worker-native-video",object(),heartbeat)) is False
+        assert registry.native_interaction_routes[request_id]["expires_mono"] == before
+        assert asyncio.run(app.state.native_video_heartbeat_receiver(
+            "worker-native-video",socket,heartbeat)) is True
+        assert registry.native_interaction_routes[request_id]["expires_mono"] > time.monotonic()+1700
 
         event={"type":"chat.native.video.chunk","request_id":request_id,
             "stream_id":opened["stream_id"],"revision":1,"codec":"vp8",
             "canvas_index":0,"width":2,"height":2,"batch_id":"a"*32,
             "frames":[{"sequence":0,"timestamp_us":1000,"keyframe":True,
                 "data":base64.b64encode(b"encoded-vp8").decode("ascii")}]}
+        registry.native_interaction_routes[request_id]["expires_mono"] = time.monotonic()+2
         ack=asyncio.run(app.state.native_video_chunk_receiver("worker-native-video",socket,event))
         assert ack["accepted"] is True
+        assert registry.native_interaction_routes[request_id]["expires_mono"] > time.monotonic()+1700
         poll_url=f"/api/user/chat/requests/{request_id}/native-content/video/next"
         query={"stream_id":opened["stream_id"],"canvas_index":0,"after":-1}
         next_frame=client.get(poll_url,params=query)
@@ -713,6 +719,11 @@ def test_native_video_api_is_owner_bound_and_relays_verified_worker_frames(tmp_p
         assert fallback_result.json()["frames"][0]["data"] == jpeg_event["frames"][0]["data"]
         assert client.post(f"/api/user/chat/requests/{request_id}/native-content/video/stop",
             headers=headers,json={"stream_id":fallback["stream_id"]}).status_code == 200
+        expired=time.monotonic()-1
+        registry.native_interaction_routes[request_id]["expires_mono"]=expired
+        assert asyncio.run(app.state.native_video_heartbeat_receiver(
+            "worker-native-video",socket,{**heartbeat,"stream_id":fallback["stream_id"]})) is False
+        assert registry.native_interaction_routes[request_id]["expires_mono"] == expired
 
 
 def test_native_video_cleanup_scheduler_is_owned_by_custom_lifespan(tmp_path: Path) -> None:

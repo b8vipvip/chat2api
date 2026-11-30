@@ -546,18 +546,36 @@ def install_web_chat_features_v1(app: Any) -> Any:
         )
         return JSONResponse({"ok": True, "worker_stopped": worker_stopped}, headers=_PRIVATE_HEADERS)
 
+    def native_video_route_active(request_id, client_id, websocket, *, renew=False):
+        registry = app.state.registry
+        route = registry.native_interaction_routes.get(request_id)
+        now = time.monotonic()
+        if (not route or route.get("client_id") != client_id or route.get("websocket") is not websocket
+                or registry.sockets.get(client_id) is not websocket
+                or float(route.get("expires_mono") or 0) <= now):
+            return False
+        if renew and float(route["expires_mono"]) - now < 900:
+            # Renew only the original, unexpired route after verified stream
+            # activity. Never resurrect expired or replaced socket bindings.
+            route["expires_mono"] = now + 1800
+            registry.native_interaction_routes.pop(request_id, None)
+            registry.native_interaction_routes[request_id] = route
+        return True
+
     async def receive_native_video_chunk(client_id: str, websocket: Any, message: dict[str, Any]) -> dict[str, Any]:
         request_id = str(message.get("request_id") or "") if isinstance(message, dict) else ""
         row = app.state.telemetry.get(request_id) if request_id else None
         if (not row or row.get("status") != "completed"
                 or str(row.get("client_id") or "") != client_id
-                or app.state.registry.sockets.get(client_id) is not websocket):
+                or not native_video_route_active(request_id, client_id, websocket)):
             result = {"accepted": False, "reason": "request-or-socket-not-active"}
         else:
             result = video_streams.ingest(
                 client_id=client_id, websocket=websocket,
                 owner_key_id=str(row.get("api_key_id") or ""), message=message,
             )
+        if result.get("accepted") is True:
+            native_video_route_active(request_id, client_id, websocket, renew=True)
         if result.get("reason") in {"stream-owner-or-socket-mismatch", "request-or-socket-not-active"}:
             try:
                 await app.state.registry.send(client_id, {
@@ -585,7 +603,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
         row = app.state.telemetry.get(request_id) if request_id else None
         if (not row or row.get("status") != "completed"
                 or str(row.get("client_id") or "") != client_id
-                or app.state.registry.sockets.get(client_id) is not websocket
+                or not native_video_route_active(request_id, client_id, websocket)
                 or type(revision) is not int or not re.fullmatch(r"[a-f0-9]{32}", stream_id)):
             return False
         touched = video_streams.touch(
@@ -593,6 +611,8 @@ def install_web_chat_features_v1(app: Any) -> Any:
             owner_key_id=str(row.get("api_key_id") or ""),
             request_id=request_id, stream_id=stream_id, revision=revision,
         )
+        if touched:
+            native_video_route_active(request_id, client_id, websocket, renew=True)
         if not touched:
             # The relay may have expired while the extension socket remained
             # connected. Stop the orphaned Worker encoder instead of letting a
