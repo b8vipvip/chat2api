@@ -21,6 +21,9 @@ APPS = {"terminal": ["xterm"], "editor": ["mousepad"],
         "files": ["pcmanfm", "--no-desktop"], "calculator": ["xcalc"]}
 CONFIG_FILES = {"mousepad/mousepadrc", "pcmanfm/default/pcmanfm.conf"}
 MAX_CONFIG = 128 * 1024
+USER_FOLDERS = {"DESKTOP":"Desktop","DOCUMENTS":"Documents","DOWNLOAD":"Downloads",
+                "PICTURES":"Pictures","MUSIC":"Music","VIDEOS":"Videos",
+                "TEMPLATES":"Templates","PUBLICSHARE":"Public"}
 KEYS = {"Tab":"Tab","Shift+Tab":"shift+Tab","Enter":"Return","Escape":"Escape",
         "Backspace":"BackSpace","Delete":"Delete","ArrowUp":"Up","ArrowDown":"Down",
         "ArrowLeft":"Left","ArrowRight":"Right","Home":"Home","End":"End",
@@ -56,6 +59,8 @@ class Desktop:
         home=Path("/tmp/dot-desktop-home")
         home.mkdir(mode=0o700,exist_ok=True)
         os.environ["HOME"]=str(home)
+        self.home=home
+        self.user_folders_ready=False
         self.config=home/".config"
         self.config.mkdir(mode=0o700,exist_ok=True)
         os.environ["XDG_CONFIG_HOME"]=str(self.config)
@@ -83,8 +88,8 @@ class Desktop:
             self.close()
             raise
 
-    def spawn(self,argv):
-        child=subprocess.Popen(argv,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+    def spawn(self,argv,*,cwd=None):
+        child=subprocess.Popen(argv,cwd=cwd,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL,close_fds=True)
         self.children.append(child)
         return child
@@ -256,15 +261,51 @@ class Desktop:
                     pass
             raise
 
+    def ensure_user_folders(self):
+        """Expose conventional HOME/XDG data paths inside the checkpoint tree.
+
+        Generated aliases and XDG config are never imported from a checkpoint.
+        Restore old snapshots first, then initialize missing directories. If a
+        legacy file occupies a standard directory name, retain it and point
+        that alias at workspace instead of overwriting it.
+        """
+        if self.user_folders_ready:
+            return
+        aliases={}
+        for variable,name in USER_FOLDERS.items():
+            try:
+                os.mkdir(name,0o700,dir_fd=self.workspace_fd)
+            except FileExistsError:
+                pass
+            info=os.stat(name,dir_fd=self.workspace_fd,follow_symlinks=False)
+            if stat.S_ISDIR(info.st_mode):
+                target="workspace/"+name
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink==1:
+                target="workspace"
+            else:
+                raise ValueError("Unsafe desktop user folder")
+            (self.home/name).symlink_to(target,target_is_directory=True)
+            aliases[variable]=target
+        config_fd=os.open(self.config,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:
+            fd=os.open("user-dirs.dirs",os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=config_fd)
+            with os.fdopen(fd,"w",encoding="utf-8") as stream:
+                for variable,target in aliases.items():
+                    stream.write('XDG_'+variable+'_DIR="$HOME/'+target+'"\n')
+        finally:
+            os.close(config_fd)
+        self.user_folders_ready=True
+
     def open_app(self,app):
         self.apps=[p for p in self.apps if p.poll() is None]
         self.app_names={p.pid:self.app_names[p.pid] for p in self.apps}
         if app not in APPS or len(self.apps)>=6:
             raise ValueError("Desktop app limit or invalid app")
+        self.ensure_user_folders()
         argv=list(APPS[app])
         if app=="files":
             argv.append(str(self.workspace))
-        child=self.spawn(argv)
+        child=self.spawn(argv,cwd=str(self.workspace))
         self.apps.append(child)
         self.app_names[child.pid]=app
         time.sleep(.25)
@@ -384,10 +425,12 @@ class Desktop:
             environment=self.export_environment()
         elif action=="restore_workspace" and set(args) in ({"files"},{"files","environment"}):
             self.import_workspace(args["files"])
+            self.ensure_user_folders()
             if "environment" in args:
                 self.import_environment(args["environment"])
         elif action in {"start","observe","frame"} and not args:
-            pass
+            if action=="start":
+                self.ensure_user_folders()
         elif action=="open_app" and set(args)=={"app"} and args["app"] in APPS:
             self.open_app(args["app"])
         elif action=="click" and set(args)=={"x","y"} and all(type(args[k]) is int for k in ("x","y")) and 0<=args["x"]<WIDTH and 0<=args["y"]<HEIGHT:

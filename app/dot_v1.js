@@ -161,7 +161,7 @@
       if(task.dynamic_agents){
         card.append(node("p","动态分工 · "+task.agent_allocation_state));
         for(const item of task.agent_assignments||[])
-          card.append(node("p","Agent "+(item.agent+1)+"（"+(item.provider||"分析")+"）："+item.focus+"；交付："+item.deliverable));
+          card.append(node("p","Agent "+(item.agent+1)+"（"+(item.provider||"分析")+"）："+item.focus+"；交付："+item.deliverable+((item.depends_on||[]).length?"；依赖："+item.depends_on.map(i=>"Agent "+(i+1)).join("、"):"")));
       }
       if (task.desktop_vision) card.append(node("p","已授权本任务的桌面截图输入及模型操作（独立沙箱）"));
       if (task.origin === "proactive") card.append(node("p","主动监测触发的任务"));

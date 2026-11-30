@@ -71,14 +71,15 @@ def main():
     try:
         os.set_blocking(process.stdin.fileno(),False)
         os.set_blocking(process.stdout.fileno(),False)
-        started=exchange(process,{"action":"start"})
-        assert started["data"][0]["width"]==800 and started["data"][0]["height"]==450
         files=[{"name":"project","directory":True},{"name":"project/.配置",
                 "data":base64.b64encode(b"x"*(3*1024*1024)).decode("ascii")}]
         environment={"apps":["editor"],"config":[]}
-        exchange(process,{"action":"restore_workspace","files":files,"environment":environment})
+        started=exchange(process,{"action":"restore_workspace","files":files,"environment":environment})
+        assert started["data"][0]["width"]==800 and started["data"][0]["height"]==450
         saved=exchange(process,{"action":"save_workspace"})
-        assert saved["workspace"]==files
+        expected=files+[{"name":name,"directory":True} for name in
+            ("Desktop","Documents","Downloads","Pictures","Music","Videos","Templates","Public")]
+        assert sorted(saved["workspace"],key=lambda item:item["name"])==sorted(expected,key=lambda item:item["name"])
         assert "editor" in saved["environment"]["apps"]
         exchange(process,{"action":"frame"})
         print("Dot desktop image, X11 and workspace IPC smoke passed ("+args.runtime+")")

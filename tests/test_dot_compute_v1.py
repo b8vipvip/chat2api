@@ -975,3 +975,37 @@ def test_desktop_workspace_unicode_hidden_deep_tree_and_expanded_quota(tmp_path,
         assert child.MAX_LINE == runner.MAX_DESKTOP_IPC == 16 * 1024 * 1024
     finally:
         os.close(desk.workspace_fd)
+
+
+def test_desktop_standard_user_folders_are_checkpointed_without_home_scripts(tmp_path):
+    import base64
+    import importlib.util
+    import os
+    from pathlib import Path
+    spec=importlib.util.spec_from_file_location("desktop_child",Path(__file__).resolve().parents[1]/"dot_compute/desktop.py")
+    child=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(child)
+    desk=child.Desktop.__new__(child.Desktop)
+    desk.home=tmp_path/"home"
+    desk.home.mkdir()
+    desk.workspace=desk.home/"workspace"
+    desk.workspace.mkdir()
+    desk.config=desk.home/".config"
+    desk.config.mkdir()
+    desk.user_folders_ready=False
+    desk.workspace_fd=os.open(desk.workspace,os.O_RDONLY|os.O_DIRECTORY)
+    try:
+        desk.import_workspace([{"name":"Desktop","data":base64.b64encode(b"legacy").decode()}])
+        desk.ensure_user_folders()
+        desk.ensure_user_folders()
+        assert (desk.home/"Desktop").resolve()==desk.workspace
+        assert (desk.home/"Documents").resolve()==desk.workspace/"Documents"
+        (desk.home/"Documents"/"报告.txt").write_text("saved")
+        (desk.home/".profile").write_text("do not persist")
+        snapshot={item["name"]:item for item in desk.export_workspace()}
+        assert snapshot["Documents/报告.txt"]["data"]==base64.b64encode(b"saved").decode()
+        assert snapshot["Desktop"]["data"]==base64.b64encode(b"legacy").decode()
+        assert ".profile" not in snapshot
+        assert 'XDG_DOCUMENTS_DIR="$HOME/workspace/Documents"' in (desk.config/"user-dirs.dirs").read_text()
+    finally:
+        os.close(desk.workspace_fd)
