@@ -42,9 +42,11 @@ SESSION_IDLE = 600
 SESSION_LIFETIME = 1800
 SESSIONS = {}
 DESKTOP_SESSIONS = {}
-MAX_DESKTOP_IPC = 384 * 1024
-MAX_DESKTOP_WORKSPACE = 128 * 1024
-MAX_DESKTOP_FILES = 16
+MAX_DESKTOP_IPC = 4 * 1024 * 1024
+MAX_DESKTOP_WORKSPACE = 2 * 1024 * 1024
+MAX_DESKTOP_FILES = 128
+MAX_DESKTOP_CHECKPOINTS_PER_OWNER = 8
+MAX_DESKTOP_STORAGE = 128 * 1024 * 1024
 DESKTOP_MAGIC = b'DOTD1'
 POISONED = False
 IMAGE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9./:_-]*@sha256:[0-9a-f]{64}$")
@@ -680,22 +682,39 @@ DESKTOP_KEYS = {"Tab","Shift+Tab","Enter","Escape","Backspace","Delete",
 
 
 def workspace_files(files):
+    """Validate a bounded tree independently of the untrusted child."""
     if not isinstance(files, list) or len(files) > MAX_DESKTOP_FILES:
-        raise Rejected("Invalid workspace file list")
-    names = set()
+        raise Rejected("Invalid workspace entries")
+    names = {}
     size = 0
     for item in files:
-        if not isinstance(item, dict) or set(item) != {"name", "data"}:
+        if not isinstance(item, dict) or set(item) not in ({"name","data"},{"name","directory"}):
             raise Rejected("Invalid workspace entry")
-        name, data = item["name"], item["data"]
-        if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,79}", name)
-                or name in names or not isinstance(data, str) or len(data) > 4 * (MAX_DESKTOP_WORKSPACE // 3 + 1)):
-            raise Rejected("Invalid workspace filename or data")
-        raw = base64.b64decode(data, validate=True)
-        size += len(raw)
-        if size > MAX_DESKTOP_WORKSPACE:
+        name = item["name"]
+        if not isinstance(name,str) or len(name)>320:
+            raise Rejected("Invalid workspace path")
+        parts=name.split("/")
+        if len(parts)>5 or any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,79}",part) for part in parts) or name in names:
+            raise Rejected("Invalid or duplicate workspace path")
+        if "directory" in item:
+            if item["directory"] is not True:
+                raise Rejected("Invalid directory entry")
+            names[name]=True
+            continue
+        data=item["data"]
+        if not isinstance(data,str) or len(data)>4*((MAX_DESKTOP_WORKSPACE+2)//3):
+            raise Rejected("Invalid workspace data")
+        try:
+            raw=base64.b64decode(data,validate=True)
+        except (ValueError,TypeError) as exc:
+            raise Rejected("Invalid workspace encoding") from exc
+        size+=len(raw)
+        if size>MAX_DESKTOP_WORKSPACE:
             raise Rejected("Workspace byte quota exceeded")
-        names.add(name)
+        names[name]=False
+    for name in names:
+        if "/" in name and names.get(name.rsplit("/",1)[0]) is not True:
+            raise Rejected("Workspace parent directory missing")
     return files
 
 
@@ -706,74 +725,104 @@ def desktop_state_config():
 
 
 def desktop_checkpoint(owner, task, *, files=None, clear=False):
-    """One bounded encrypted checkpoint per owner, with exact task binding."""
+    """Encrypted per-task snapshot with legacy read/clear compatibility."""
     if not re.fullmatch(r"[0-9a-f]{64}", owner) or not re.fullmatch(r"[0-9a-f-]{36}", task):
         raise Rejected("Invalid workspace identity")
-    directory, key, AESGCM = desktop_state_config()
-    target = directory / ("desktop-" + owner + ".bin")
-    aad = b"chat2api-dot-desktop:" + owner.encode()
-    old = None
-    try:
-        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    directory,key,AESGCM=desktop_state_config()
+    target=directory/("desktop-"+owner+"-"+task+".bin")
+    legacy=directory/("desktop-"+owner+".bin")
+    aad=b"chat2api-dot-desktop-v2:"+owner.encode()+b":"+task.encode()
+    legacy_aad=b"chat2api-dot-desktop:"+owner.encode()
+
+    def read_checkpoint(path,binding):
         try:
-            info = os.fstat(fd)
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                    or info.st_mode & 0o077 or info.st_size > MAX_DESKTOP_IPC):
+            fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        except FileNotFoundError:
+            return None
+        try:
+            info=os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
+                    or info.st_mode&0o077 or info.st_size>MAX_DESKTOP_IPC):
                 raise Rejected("Unsafe desktop checkpoint")
-            encrypted = os.read(fd, MAX_DESKTOP_IPC + 1)
+            with os.fdopen(os.dup(fd),"rb") as source:
+                encrypted=source.read(MAX_DESKTOP_IPC+1)
         finally:
             os.close(fd)
-        if len(encrypted) < 33 or encrypted[:5] != DESKTOP_MAGIC:
+        if len(encrypted)<33 or len(encrypted)>MAX_DESKTOP_IPC or encrypted[:5]!=DESKTOP_MAGIC:
             raise Rejected("Invalid desktop checkpoint")
         try:
-            old = json.loads(AESGCM(key).decrypt(encrypted[5:17], encrypted[17:], aad))
-            if not isinstance(old, dict) or set(old) != {"task","files"}:
+            state=json.loads(AESGCM(key).decrypt(encrypted[5:17],encrypted[17:],binding))
+            if not isinstance(state,dict) or set(state)!={"task","files"}:
                 raise ValueError("Invalid workspace checkpoint")
-            workspace_files(old["files"])
+            workspace_files(state["files"])
+            return state
         except Exception as exc:
             raise Rejected("Desktop checkpoint authentication failed") from exc
-    except FileNotFoundError:
-        pass
-    if clear:
-        if old is None or old["task"] != task:
-            raise Rejected("No workspace checkpoint for this task")
-        target.unlink()
-        dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+    def sync_directory():
+        fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
         try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
-        return []
-    if files is None:
-        if old is None or old["task"] != task:
-            raise Rejected("No workspace checkpoint for this task")
-        return old["files"]
-    files = workspace_files(files)
-    # Explicit user save replaces the previous owner checkpoint. Bound the
-    # directory globally; never accept user-selected paths or archive extraction.
-    if old is None and sum(1 for _ in directory.glob("desktop-*.bin")) >= 256:
-        raise Rejected("Desktop checkpoint storage capacity reached")
-    plain = json.dumps({"task":task,"files":files},separators=(",",":")).encode()
-    nonce = os.urandom(12)
-    encrypted = DESKTOP_MAGIC + nonce + AESGCM(key).encrypt(nonce, plain, aad)
-    if len(encrypted) > MAX_DESKTOP_IPC:
-        raise Rejected("Desktop checkpoint exceeds storage budget")
-    temp = directory / ("." + owner + "." + uuid.uuid4().hex + ".tmp")
-    try:
-        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        try:
-            view = memoryview(encrypted)
-            while view:
-                view = view[os.write(fd, view):]
             os.fsync(fd)
         finally:
             os.close(fd)
-        os.replace(temp, target)
-        dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+    old=read_checkpoint(target,aad)
+    if old is not None and old["task"]!=task:
+        raise Rejected("Desktop checkpoint task mismatch")
+    previous=read_checkpoint(legacy,legacy_aad) if old is None or clear else None
+    legacy_matches=previous is not None and previous["task"]==task
+    if clear:
+        if old is None and not legacy_matches:
+            raise Rejected("No workspace checkpoint for this task")
+        # Delete the matching legacy copy first, so an interrupted clear
+        # cannot accidentally resurrect it after removing the new record.
+        if legacy_matches:
+            legacy.unlink()
+        if old is not None:
+            target.unlink()
+        sync_directory()
+        return []
+    if files is None:
+        if old is not None:
+            return old["files"]
+        if legacy_matches:
+            return previous["files"]
+        raise Rejected("No workspace checkpoint for this task")
+    files=workspace_files(files)
+    plain=json.dumps({"task":task,"files":files},separators=(",",":")).encode()
+    nonce=os.urandom(12)
+    encrypted=DESKTOP_MAGIC+nonce+AESGCM(key).encrypt(nonce,plain,aad)
+    if len(encrypted)>MAX_DESKTOP_IPC:
+        raise Rejected("Desktop checkpoint exceeds storage budget")
+    records=[]
+    for entry in directory.glob("desktop-*.bin"):
+        info=entry.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077:
+            raise Rejected("Unsafe desktop checkpoint storage")
+        records.append((entry,info.st_size))
+    owned=sum(1 for entry,_ in records if entry.name.startswith("desktop-"+owner+"-") or entry==legacy)
+    replacing={target}
+    if legacy_matches:
+        replacing.add(legacy)
+    retained=[(entry,size) for entry,size in records if entry not in replacing]
+    if (len(retained)>=256 or sum(size for _,size in retained)+len(encrypted)>MAX_DESKTOP_STORAGE
+            or (old is None and not legacy_matches and owned>=MAX_DESKTOP_CHECKPOINTS_PER_OWNER)):
+        raise Rejected("Desktop checkpoint storage capacity reached")
+    temp=directory/("."+owner+"."+uuid.uuid4().hex+".tmp")
+    try:
+        fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
         try:
-            os.fsync(dir_fd)
+            view=memoryview(encrypted)
+            while view:
+                view=view[os.write(fd,view):]
+            os.fsync(fd)
         finally:
-            os.close(dir_fd)
+            os.close(fd)
+        os.replace(temp,target)
+        sync_directory()
+        if legacy_matches:
+            legacy.unlink()
+            sync_directory()
     finally:
         temp.unlink(missing_ok=True)
     return files

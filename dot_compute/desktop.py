@@ -13,9 +13,9 @@ import tempfile
 import time
 
 WIDTH, HEIGHT = 800, 450
-MAX_LINE = 384 * 1024
-MAX_WORKSPACE = 128 * 1024
-MAX_FILES = 16
+MAX_LINE = 4 * 1024 * 1024
+MAX_WORKSPACE = 2 * 1024 * 1024
+MAX_FILES = 128
 WORKSPACE_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._ -]{0,79}')
 APPS = {"terminal": ["xterm"], "editor": ["mousepad"],
         "files": ["pcmanfm", "--no-desktop"], "calculator": ["xcalc"]}
@@ -116,55 +116,125 @@ class Desktop:
         raise RuntimeError("Desktop frame exceeds budget")
 
     def export_workspace(self):
-        names=os.listdir(self.workspace_fd)
-        if len(names)>MAX_FILES:
-            raise ValueError("Workspace file count exceeded")
-        total=0
-        files=[]
-        for name in sorted(names):
-            if not WORKSPACE_NAME.fullmatch(name):
-                raise ValueError("Invalid workspace name")
-            fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=self.workspace_fd)
-            try:
-                info=os.fstat(fd)
-                if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_size>MAX_WORKSPACE-total:
-                    raise ValueError("Workspace contains unsupported file or exceeds quota")
-                with os.fdopen(os.dup(fd),"rb") as stream:
-                    raw=stream.read(MAX_WORKSPACE-total+1)
-                total+=len(raw)
-                if total>MAX_WORKSPACE:
-                    raise ValueError("Workspace byte quota exceeded")
-                files.append({"name":name,"data":base64.b64encode(raw).decode("ascii")})
-            finally:
-                os.close(fd)
-        return files
+        entries=[]
+        def signature(info):
+            return (info.st_dev,info.st_ino,info.st_mode,info.st_nlink,info.st_size,
+                    info.st_mtime_ns,info.st_ctime_ns)
+        def visit(parent,prefix,depth):
+            before=signature(os.fstat(parent))
+            # scandir yields entries incrementally; refuse an oversized tree
+            # before building an unbounded directory listing.
+            with os.scandir(parent) as scan:
+                names=[]
+                for item in scan:
+                    if len(entries)+len(names)>=MAX_FILES:
+                        raise ValueError("Workspace entry quota exceeded")
+                    names.append(item.name)
+            for name in sorted(names):
+                if depth>5 or not WORKSPACE_NAME.fullmatch(name):
+                    raise ValueError("Invalid workspace path")
+                path=prefix+name
+                if len(path)>320 or len(entries)>=MAX_FILES:
+                    raise ValueError("Workspace entry quota exceeded")
+                fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent)
+                try:
+                    info=os.fstat(fd)
+                    if stat.S_ISDIR(info.st_mode):
+                        entries.append({"name":path,"directory":True})
+                        visit(fd,path+"/",depth+1)
+                    elif stat.S_ISREG(info.st_mode) and info.st_nlink==1 and info.st_size<=MAX_WORKSPACE-total_bytes[0]:
+                        with os.fdopen(os.dup(fd),"rb") as stream:
+                            raw=stream.read(MAX_WORKSPACE-total_bytes[0]+1)
+                        if signature(os.fstat(fd))!=signature(info):
+                            raise ValueError("Workspace file changed during save")
+                        total_bytes[0]+=len(raw)
+                        if total_bytes[0]>MAX_WORKSPACE:
+                            raise ValueError("Workspace byte quota exceeded")
+                        entries.append({"name":path,"data":base64.b64encode(raw).decode("ascii")})
+                    else:
+                        raise ValueError("Unsupported workspace file")
+                finally:
+                    os.close(fd)
+            if signature(os.fstat(parent))!=before:
+                raise ValueError("Workspace directory changed during save")
+        total_bytes=[0]
+        visit(self.workspace_fd,"",1)
+        return entries
 
     def import_workspace(self,files):
-        if os.listdir(self.workspace_fd) or not isinstance(files,list) or len(files)>MAX_FILES:
-            raise ValueError("Restore requires an empty workspace")
+        with os.scandir(self.workspace_fd) as scan:
+            if next(scan,None) is not None:
+                raise ValueError("Restore requires an empty workspace")
+        if not isinstance(files,list) or len(files)>MAX_FILES:
+            raise ValueError("Invalid workspace entries")
         decoded={}
         total=0
         for item in files:
-            if not isinstance(item,dict) or set(item)!={"name","data"}:
-                raise ValueError("Invalid workspace file")
-            name,data=item["name"],item["data"]
-            if not isinstance(name,str) or not WORKSPACE_NAME.fullmatch(name) or name in decoded or not isinstance(data,str):
-                raise ValueError("Invalid workspace name or data")
+            if not isinstance(item,dict) or set(item) not in ({"name","data"},{"name","directory"}):
+                raise ValueError("Invalid workspace entry")
+            name=item["name"]
+            if not isinstance(name,str) or len(name)>320:
+                raise ValueError("Invalid workspace path")
+            parts=name.split("/")
+            if len(parts)>5 or any(not WORKSPACE_NAME.fullmatch(part) for part in parts) or name in decoded:
+                raise ValueError("Invalid workspace path")
+            if "directory" in item:
+                if item["directory"] is not True:
+                    raise ValueError("Invalid workspace directory")
+                decoded[name]=None
+                continue
+            data=item["data"]
+            if not isinstance(data,str) or len(data)>4*((MAX_WORKSPACE+2)//3):
+                raise ValueError("Invalid workspace data")
             raw=base64.b64decode(data,validate=True)
             total+=len(raw)
             if total>MAX_WORKSPACE:
                 raise ValueError("Workspace byte quota exceeded")
             decoded[name]=raw
+        for name in decoded:
+            if "/" in name and (name.rsplit("/",1)[0] not in decoded or decoded[name.rsplit("/",1)[0]] is not None):
+                raise ValueError("Workspace parent directory missing")
+        def parent_fd(path):
+            fd=os.dup(self.workspace_fd)
+            try:
+                for part in path.split("/")[:-1]:
+                    child=os.open(part,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd)
+                    os.close(fd)
+                    fd=child
+                return fd
+            except BaseException:
+                os.close(fd)
+                raise
         created=[]
         try:
-            for name,raw in decoded.items():
-                fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=self.workspace_fd)
-                created.append(name)
-                with os.fdopen(fd,"wb") as stream:
-                    stream.write(raw)
+            for name,raw in sorted(decoded.items(),key=lambda item:(item[0].count("/"),item[0])):
+                parent=parent_fd(name)
+                leaf=name.rsplit("/",1)[-1]
+                try:
+                    if raw is None:
+                        os.mkdir(leaf,0o700,dir_fd=parent)
+                        created.append((name,True))
+                    else:
+                        fd=os.open(leaf,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=parent)
+                        created.append((name,False))
+                        with os.fdopen(fd,"wb") as stream:
+                            stream.write(raw)
+                finally:
+                    os.close(parent)
         except BaseException:
-            for name in created:
-                os.unlink(name,dir_fd=self.workspace_fd)
+            for name,is_directory in reversed(created):
+                try:
+                    parent=parent_fd(name)
+                    try:
+                        leaf=name.rsplit("/",1)[-1]
+                        if is_directory:
+                            os.rmdir(leaf,dir_fd=parent)
+                        else:
+                            os.unlink(leaf,dir_fd=parent)
+                    finally:
+                        os.close(parent)
+                except OSError:
+                    pass
             raise
 
     def command(self,request):

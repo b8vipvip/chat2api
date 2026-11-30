@@ -597,7 +597,7 @@ def test_desktop_workspace_encrypted_task_isolated_and_bounded(tmp_path, monkeyp
     owner,task="a"*64,"b"*36
     files=[{"name":"note.txt","data":base64.b64encode(b"private desktop contents").decode()}]
     assert runner.desktop_checkpoint(owner,task,files=files)==files
-    target=directory/("desktop-"+owner+".bin")
+    target=directory/("desktop-"+owner+"-"+task+".bin")
     assert b"note.txt" not in target.read_bytes()
     assert runner.desktop_checkpoint(owner,task)==files
     for other,other_task in [("c"*64,task),(owner,"d"*36)]:
@@ -607,7 +607,7 @@ def test_desktop_workspace_encrypted_task_isolated_and_bounded(tmp_path, monkeyp
         with pytest.raises(runner.Rejected):
             runner.desktop_checkpoint(owner,task,files=[{"name":invalid,"data":""}])
     with pytest.raises(runner.Rejected):
-        runner.desktop_checkpoint(owner,task,files=[{"name":"too-big","data":"A"*(200*1024)}])
+        runner.desktop_checkpoint(owner,task,files=[{"name":"too-big","data":"A"*(3*1024*1024)}])
     assert runner.desktop_checkpoint(owner,task)==files
     with pytest.raises(runner.Rejected):
         runner.desktop_checkpoint(owner,"d"*36,clear=True)
@@ -773,3 +773,75 @@ def test_desktop_preview_pacing_and_duplicate_keepalive():
     assert dot_frame_should_send("old","new",0.05)
     assert not dot_frame_should_send("same","same",0.05)
     assert dot_frame_should_send("same","same",1.0)
+
+
+def test_workspace_nested_tree_and_independent_task_checkpoints(tmp_path,monkeypatch):
+    import base64
+    import importlib.util
+    import os
+    from pathlib import Path
+    directory=tmp_path/"state"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"key"
+    key.write_bytes(b"k"*32)
+    key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+    owner,first,second="a"*64,"b"*36,"c"*36
+    tree=[{"name":"project","directory":True},{"name":"project/empty","directory":True},
+          {"name":"project/file.txt","data":base64.b64encode(b"x"*(1024*1024)).decode()}]
+    other=[{"name":"notes.txt","data":""}]
+    runner.desktop_checkpoint(owner,first,files=tree)
+    runner.desktop_checkpoint(owner,second,files=other)
+    assert runner.desktop_checkpoint(owner,first)==tree
+    assert runner.desktop_checkpoint(owner,second)==other
+    runner.desktop_checkpoint(owner,second,clear=True)
+    assert runner.desktop_checkpoint(owner,first)==tree
+    for bad in [[{"name":"a/b","data":""}],[{"name":"a","data":""},{"name":"a/b","data":""}],
+                [{"name":"a","directory":True},{"name":"a/../b","data":""}]]:
+        with pytest.raises(runner.Rejected):
+            runner.workspace_files(bad)
+    spec=importlib.util.spec_from_file_location("desktop_child",Path(__file__).resolve().parents[1]/"dot_compute/desktop.py")
+    child=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(child)
+    root=tmp_path/"workspace"
+    root.mkdir()
+    desk=child.Desktop.__new__(child.Desktop)
+    desk.workspace_fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY)
+    try:
+        desk.import_workspace(tree)
+        assert desk.export_workspace()==tree
+        assert (root/"project/empty").is_dir()
+        assert (root/"project/file.txt").stat().st_mode&0o777==0o600
+        (root/"project/link").symlink_to("/etc/passwd")
+        with pytest.raises((OSError,ValueError)):
+            desk.export_workspace()
+    finally:
+        os.close(desk.workspace_fd)
+
+
+def test_workspace_legacy_checkpoint_migration_does_not_erase_other_task(tmp_path,monkeypatch):
+    import json
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    directory=tmp_path/"state"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"key"
+    key.write_bytes(b"k"*32)
+    key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+    owner,first,second="a"*64,"b"*36,"c"*36
+    files=[{"name":"legacy.txt","data":""}]
+    legacy=directory/("desktop-"+owner+".bin")
+    nonce=b"n"*12
+    legacy.write_bytes(runner.DESKTOP_MAGIC+nonce+AESGCM(b"k"*32).encrypt(nonce,
+        json.dumps({"task":first,"files":files}).encode(),b"chat2api-dot-desktop:"+owner.encode()))
+    legacy.chmod(0o600)
+    runner.desktop_checkpoint(owner,second,files=[])
+    assert runner.desktop_checkpoint(owner,first)==files and legacy.exists()
+    runner.desktop_checkpoint(owner,first,files=files)
+    assert not legacy.exists()
+    assert runner.desktop_checkpoint(owner,first)==files
+    assert runner.desktop_checkpoint(owner,second)==[]
