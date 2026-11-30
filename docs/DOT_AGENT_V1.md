@@ -133,3 +133,7 @@ Runner 将最近一次成功浏览器动作的可恢复 HTTPS 页面 URL 与当�
 
 ### 独立桌面运行环境检查点
 同一加密任务存档现在额外保存最多6个仍运行的预设应用名称和最多128KiB的受控应用配置（mousepad/mousepadrc、pcmanfm/default/pcmanfm.conf）。恢复新桌面时只按固定命令打开预设应用，不重放终端命令或任意程序，不恢复未保存编辑、进程内存、窗口几何、完整 HOME 或系统安装状态。配置采用逐层目录句柄和 O_NOFOLLOW、禁止硬链接及覆盖，排除 autostart、shell 启动脚本、任意可执行文件。旧检查点无环境元数据时兼容恢复。用户可显式保存并关闭，先提交加密存档，再关闭容器；失败保留桌面。此功能需要新 runner 与桌面镜像同步更新。
+
+
+### 可选 WebRTC 桌面只读预览
+服务端安装 aiortc，管理员设置 CHAT2API_DOT_RTC_ENABLED=1 和 CHAT2API_DOT_RTC_CLIENT_CIDRS（最多16个精确 /24 或更窄 IPv4、/64 或更窄 IPv6 网段；默认禁用）。Web Chat 暂停的独立桌面任务可主动开启单路接收视频。同源认证、owner/task/preview lease、审批、配额、300秒生命周期、连接超时及断线清理复用现有 Dot 边界；每次捕获重新授权，JPEG 转换成实时视频帧，目标20fps，不积压帧。拒绝音频、数据通道、发送轨道、未批准 IP、mDNS、relay、低端口和任意 ICE 服务器；不开放 trickle。仅用于管理员明确配置的直连可信网络，需要浏览器提供允许的字面 UDP candidate 和可达的服务端 UDP host candidate。浏览器 mDNS、NAT、反代或防火墙可能导致无法直连；此时使用 MJPEG。未实现 TURN/公网穿透、实测高帧率和双向控制。默认不开放任何 WebRTC 会话。

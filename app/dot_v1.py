@@ -35,6 +35,7 @@ from .web_chat_identity_v1 import (
 from .web_chat_recovery_api import _completed_delivery_text
 from .dot_calendar_v1 import initial_calendar, next_calendar
 from .dot_compute_v1 import execute_compute
+from .dot_rtc_v1 import DesktopRTC, rtc_enabled, allowed_offer, rtc_networks
 from .dot_agent_v1 import (
     MAX_TOOL_ATTEMPTS, selection_binding, verify_binding, planner_messages, parse_plan, bounded_evidence,
     selected_providers, planning_provider, desktop_vision_enabled, read_agent_providers, MAX_AGENT_READ_STEPS,
@@ -150,6 +151,12 @@ def validated_frame(value):
 class DotBrowserFrameRefresh(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_updated: float = Field(allow_inf_nan=False)
+
+
+class DotRTCOffer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_updated: float = Field(allow_inf_nan=False)
+    sdp: str = Field(min_length=1,max_length=32768)
 
 
 class DotBrowserLoginGrant(BaseModel):
@@ -1934,6 +1941,7 @@ def install_dot_v1(app: FastAPI):
     store = DotStore(Path(app.state.settings.data_dir))
     app.state.dot_store = store
     runtime = DotRuntime(app, store)
+    rtc=DesktopRTC()
     app.state.dot_runtime = runtime
     previous_lifespan = app.router.lifespan_context
 
@@ -1944,6 +1952,7 @@ def install_dot_v1(app: FastAPI):
             try:
                 yield state
             finally:
+                await rtc.close()
                 await runtime.close()
 
     app.router.lifespan_context = lifespan
@@ -1995,7 +2004,8 @@ def install_dot_v1(app: FastAPI):
         tasks = await asyncio.to_thread(store.list, owner)
         return JSONResponse({"user_id": owner, "profile": profile,
                              "memory": await asyncio.to_thread(store.memory, owner),
-                             "tasks": [clean(row) for row in tasks]}, headers=PRIVATE)
+                             "tasks": [clean(row) for row in tasks],
+                             "desktop_rtc_enabled": rtc_enabled()}, headers=PRIVATE)
 
     @app.get("/api/user/chat/dot/tasks/{task_id}/frame")
     async def dot_frame(task_id: uuid.UUID, request: Request, v: float | None = None):
@@ -2117,6 +2127,71 @@ def install_dot_v1(app: FastAPI):
             if isinstance(error,HTTPException):
                 raise
             raise HTTPException(409,"Live frame refresh failed; refresh task state",headers=PRIVATE) from error
+
+    @app.post("/api/user/chat/dot/tasks/{task_id}/desktop/rtc")
+    async def dot_desktop_rtc(task_id: uuid.UUID, body: DotRTCOffer, request: Request):
+        owner,principal=await identity(request,True)
+        if not rtc_enabled():
+            raise HTTPException(403,"Desktop WebRTC disabled",headers=PRIVATE)
+        try:
+            # Reject unsafe offers before consuming a task lease.
+            allowed_offer(body.sdp,rtc_networks())
+        except ValueError as error:
+            raise HTTPException(422,str(error),headers=PRIVATE) from error
+        try:
+            task=await asyncio.to_thread(store.frame_refresh_claim,owner,str(task_id),body.expected_updated)
+        except (KeyError,ValueError) as error:
+            raise conflict(error) from error
+        finished=False
+
+        async def finish(frame,error):
+            nonlocal finished
+            if finished:
+                return
+            finished=True
+            try:
+                await asyncio.to_thread(store.frame_refresh_finish,task,frame=frame,error=error)
+            except ValueError:
+                pass
+
+        async def capture():
+            if not rtc_enabled():
+                raise RuntimeError("WebRTC authorization revoked")
+            await asyncio.to_thread(store.frame_refresh_heartbeat,task)
+            verify_binding(app,task)
+            user,current=await resolve_dot_task_principal(app,owner)
+            check_dot_model(app,current,task["model"])
+            reply=await execute_compute(user,"desktop_session","frame",{},task_id=str(task_id),manual=False)
+            if not isinstance(reply,JSONResponse) or reply.status_code!=200:
+                raise RuntimeError("Desktop frame capture failed")
+            frame=validated_frame(json.loads(reply.body).get("frame"))
+            if not frame:
+                raise RuntimeError("Desktop frame unavailable")
+            return frame
+
+        try:
+            if task["provider"]!="desktop_session" or not task["browser_frame"]:
+                raise HTTPException(409,"A paused desktop with a frame is required",headers=PRIVATE)
+            verify_binding(app,task)
+            check_dot_model(app,principal,task["model"])
+            answer=await rtc.open(owner,str(task_id),body.sdp,capture,finish,task["browser_frame"])
+            return JSONResponse(answer,headers=PRIVATE)
+        except asyncio.CancelledError:
+            await asyncio.shield(finish(task["browser_frame"],""))
+            raise
+        except HTTPException:
+            await finish(task["browser_frame"],"")
+            raise
+        except Exception as error:
+            await finish(task["browser_frame"],"")
+            raise HTTPException(409,"Desktop WebRTC negotiation failed; use MJPEG preview",headers=PRIVATE) from error
+
+    @app.delete("/api/user/chat/dot/tasks/{task_id}/desktop/rtc/{peer_id}")
+    async def dot_desktop_rtc_stop(task_id: uuid.UUID, peer_id: str, request: Request):
+        owner,_=await identity(request,True)
+        if not re.fullmatch(r"[a-f0-9]{32}",peer_id) or not await rtc.stop(peer_id,owner=owner,task_id=str(task_id)):
+            raise HTTPException(404,"Preview not found",headers=PRIVATE)
+        return JSONResponse({"ok":True},headers=PRIVATE)
 
     @app.get("/api/user/chat/dot/tasks/{task_id}/browser/stream")
     async def dot_browser_stream(task_id: uuid.UUID, request: Request, v: float):
