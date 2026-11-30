@@ -224,6 +224,10 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
       deviceList.append(row);
     }
     if([...agentDeviceSelect.options].some(option=>option.value===previousDevice))agentDeviceSelect.value=previousDevice;
+    const deviceInputConsent=byId("dotAgentDeviceInput");
+    agentDeviceSelect.dataset.inputEnabled=data.local_input_enabled?"1":"0";
+    deviceInputConsent.disabled=!data.local_input_enabled||!agentDeviceSelect.value;
+    if(deviceInputConsent.disabled)deviceInputConsent.checked=false;
     if(!(data.local_devices||[]).length)deviceList.append(node("p","暂无已授权设备"));
     const jobList=byId("dotDeviceJobs");
     jobList.replaceChildren();
@@ -232,7 +236,7 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
     for(const job of data.local_device_jobs||[]){
       const row=node("article","");
       row.className="utility-item";
-      row.append(node("p",({screenshot:"截图",read_text:"本地文本",preview:"短时画面",click_once:"本机单击",navigation_key:"本机导航键"}[job.action]||job.action)+" · "+job.status));
+      row.append(node("p",({screenshot:"截图",read_text:"本地文本",preview:"短时画面",click_once:(job.parent_task_id?"模型建议单击":"本机选点单击"),navigation_key:(job.parent_task_id?"模型建议导航键":"本机导航键")}[job.action]||job.action)+" · "+job.status));
       if(job.action==="preview"&&job.status==="claimed"&&job.frame_seq){
         const image=document.createElement("img");image.width=400;image.alt="本机授权短时预览";
         image.dataset.localPreview=job.id;image.src=base+"/device-jobs/"+job.id+"/preview?r="+Date.now();
@@ -453,9 +457,12 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
       const device_evidence_id=byId("dotDeviceEvidence").value||null;
       const local_device_id=byId("dotAgentDevice").value;
       const local_device_budget=local_device_id?Number(byId("dotAgentBudget").value):1;
+      const local_device_input_enabled=byId("dotAgentDeviceInput").checked;
+      if(local_device_input_enabled&&(!local_device_id||local_device_budget<2||byId("dotAgentDevice").dataset.inputEnabled!=="1"))throw new Error("截图绑定输入需要已启用本机输入的设备，并至少授权2次请求");
       if(local_device_id){
         if(device_evidence_id||provider||multi_agent||use_memory||desktop_vision||dynamic_agents)throw new Error("本地自主请求仅支持单模型、无插件、无长期记忆");
-        if(!confirm("授权 Dot 为此任务向所选电脑最多申请 "+local_device_budget+" 次截图或本机选择的文本，每次均需本机确认，结果将发送给模型？"))return;
+        const scope=local_device_input_enabled?"截图、文本以及一次截图绑定的单击或导航键（每次需管理员审批及本机确认）":"截图或本机选择的文本（每次需本机确认）";
+        if(!confirm("授权 Dot 为此任务向所选电脑最多申请 "+local_device_budget+" 次"+scope+"？截图和文本将发送给模型。"))return;
       }
       if(device_evidence_id){
         if(provider||multi_agent||use_memory||desktop_vision||dynamic_agents)throw new Error("本地设备结果仅支持单模型、无插件、无长期记忆分析");
@@ -465,9 +472,14 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
         throw new Error("动态任务分配需要开启多 Agent 并选择只读插件");
       if(desktop_vision && provider!=="desktop_session")throw new Error("视觉操作只能用于独立云桌面任务");
       if(desktop_vision && !confirm("此任务会把云桌面截图作为图片输入发送给模型，并允许模型在隔离桌面操作。不要在该任务中输入不希望模型看到的秘密。是否授权？"))return;
-      if (!pending || pending.goal !== goal || pending.model !== model || pending.provider !== provider || pending.use_memory !== use_memory || pending.multi_agent !== multi_agent || pending.desktop_vision !== desktop_vision || pending.dynamic_agents !== dynamic_agents || pending.device_evidence_id !== device_evidence_id || pending.local_device_id !== local_device_id || pending.local_device_budget !== local_device_budget) pending = {goal, model, provider, use_memory, multi_agent, desktop_vision, dynamic_agents, device_evidence_id, local_device_id, local_device_budget, idempotency_key: crypto.randomUUID()};
-      await api(base + "/tasks", "POST", pending); pending = null; byId("dotGoal").value = ""; byId("dotDeviceEvidence").value=""; byId("dotAgentDevice").value=""; await loadLearnedMemory();
+      if (!pending || pending.goal !== goal || pending.model !== model || pending.provider !== provider || pending.use_memory !== use_memory || pending.multi_agent !== multi_agent || pending.desktop_vision !== desktop_vision || pending.dynamic_agents !== dynamic_agents || pending.device_evidence_id !== device_evidence_id || pending.local_device_id !== local_device_id || pending.local_device_budget !== local_device_budget || pending.local_device_input_enabled !== local_device_input_enabled) pending = {goal, model, provider, use_memory, multi_agent, desktop_vision, dynamic_agents, device_evidence_id, local_device_id, local_device_budget, local_device_input_enabled, idempotency_key: crypto.randomUUID()};
+      await api(base + "/tasks", "POST", pending); pending = null; byId("dotGoal").value = ""; byId("dotDeviceEvidence").value=""; byId("dotAgentDevice").value=""; byId("dotAgentDeviceInput").checked=false; await loadLearnedMemory();
     });
+  });
+  byId("dotAgentDevice").addEventListener("change",()=>{
+    const input=byId("dotAgentDeviceInput"),enabled=byId("dotAgentDevice").dataset.inputEnabled==="1"&&!!byId("dotAgentDevice").value;
+    input.disabled=!enabled;
+    if(!enabled)input.checked=false;
   });
   byId("dotRefresh").addEventListener("click", () => execute(async () => {}));
   byId("dotMarkAllRead").addEventListener("click", () => execute(
