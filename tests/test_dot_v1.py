@@ -1688,8 +1688,9 @@ def test_device_revoke_erases_completed_evidence_and_stops_waiters(tmp_path,monk
     with store.tx() as db:
         row=db.execute("SELECT status,result,result_encrypted,claim_hash FROM dot_device_jobs WHERE id=?",(job,)).fetchone()
         assert tuple(row)==("cancelled","",0,"")
-    with pytest.raises(ValueError):
-        store._device_evidence(store.connection(),"a",job)
+    with store.tx() as db:
+        with pytest.raises(ValueError):
+            store._device_evidence(db,"a",job)
     # Revoking a device while its agent is waiting cancels the parent task.
     second=store.pair_local_device(store.create_device_pairing("a")["code"],"PC2",protocol=2)
     task=store.create("a",DotGoal(goal="inspect",model="default",idempotency_key=uuid.uuid4(),local_device_id=second["id"]))
@@ -1711,5 +1712,6 @@ def test_admin_disable_erases_completed_device_evidence_and_stops_tasks(tmp_path
     with store.tx() as db:
         row=db.execute("SELECT status,result,result_encrypted FROM dot_device_jobs WHERE id=?",(job,)).fetchone()
         assert tuple(row)==("cancelled","",0)
-    with pytest.raises(ValueError):
-        store._device_evidence(store.connection(),"a",job)
+    with store.tx() as db:
+        with pytest.raises(ValueError):
+            store._device_evidence(db,"a",job)
