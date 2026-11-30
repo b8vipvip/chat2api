@@ -109,3 +109,7 @@ Runner 将最近一次成功浏览器动作的可恢复 HTTPS 页面 URL 与当�
 
 ### 自主视觉操作（显式授权）
 服务端 CHAT2API_DOT_DESKTOP_VISION_ENABLED=1、Runner DOT_DESKTOP_AGENT_INPUT_ENABLED=1 双重开启后，用户创建 desktop_session 任务可单独授权模型读取该任务桌面截图与操作。默认关闭；截图只在同一任务主规划器中以现有 Mode 1 图片输入协议发送，最多 12 次工具步骤，仍受管理员审批/每日工具预算限制。每次 click/type_text/scroll/press_key 必须绑定上一张已观察 JPEG 的 SHA-256，子进程操作前立即重新截屏，变化则只返回新画面和 action_applied=false，不执行旧坐标。人工接管仍可中断并清除旧计划。工作区存档、清除、恢复不进入自主工具列表；模型不得读取存档原始字节。授权撤销后中断任务，不重放。屏幕内容为非可信信息；用户不应在已授权视觉的任务中输入不希望模型看到的秘密。新镜像需要支持 expected_frame 字段。实际视觉模型兼容性与动态界面操作成功率仍须真实 Worker 验证。
+
+
+### 多 Agent 独立只读取证
+新建 multi_agent 任务若选择 GitHub/Gmail/Slack（含组合），每个已选 provider 分配一个独立只读 Agent，其余角色仅文字分析，最多 3 个并行角色；每个 provider Agent 最多 2 次工具调用。工具计划和每日配额扣减在父任务 lease 下事务持久化，结果仅进入同 provider 后续规划；最终综合不再拥有任何外部工具，避免跨 provider 证据泄露或重复串行执行。失败和中断保留证据状态，未知结果不重放。取消使用确定性的子请求 ID 集合。旧任务维持原先分析模式；交互式浏览器、桌面和代码执行不交给并行子 Agent，避免并发状态冲突。

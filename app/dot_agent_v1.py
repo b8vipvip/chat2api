@@ -18,6 +18,8 @@ DESKTOP_VISUAL_TOOLS = {
     "desktop_session.press_key": ("key", "frame_sha256"),
 }
 MAX_TOOL_ATTEMPTS = 3
+AGENT_READ_PROVIDERS = {"github","gmail","slack"}
+MAX_AGENT_READ_STEPS = 2
 TOOLS = {
     "browser.open_url": ("url",),
     "browser_session.navigate": ("url",),
@@ -57,6 +59,11 @@ def binding(app, owner, provider):
 
 def selected_providers(selection):
     return set(selection.split(",")) if selection else set()
+
+
+def read_agent_providers(selection):
+    providers=selected_providers(selection)
+    return sorted(providers) if providers and providers <= AGENT_READ_PROVIDERS else []
 
 
 def selection_binding(app, owner, selection):

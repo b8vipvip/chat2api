@@ -116,7 +116,7 @@
       if (task.successor_id) card.append(node("p", "下一轮任务：" + task.successor_id));
       if (task.tool_attempt && task.phase === "tool") card.append(node("p", "当前工具尝试：" + task.tool_attempt + "/3"));
       if (task.provider) card.append(node("p", "自主工具：" + task.provider + " · " + task.phase));
-      if (task.multi_agent) card.append(node("p","多 Agent 协作 · " + task.agent_state));
+      if (task.multi_agent) card.append(node("p",(task.agent_tool_mode?"多 Agent 独立只读取证":"多 Agent 协作")+" · " + task.agent_state));
       if (task.desktop_vision) card.append(node("p","已授权本任务的桌面截图输入及模型操作（独立沙箱）"));
       if (task.origin === "proactive") card.append(node("p","主动监测触发的任务"));
       if (task.pause_requested && task.status === "running") card.append(node("p", task.phase === "tool" ? "正在请求暂停读取" : "将在当前步骤结束后暂停"));
