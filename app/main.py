@@ -57,7 +57,6 @@ from .native_content_v1 import (NativeContentStore, NativeChunkAssembler, native
                                 native_image_identity_candidates, native_visible_asset_projection,
                                 native_public_v1_tree)
 from .native_dom_evidence_v1 import NativeDomEvidenceStore
-from .native_frame_stream_v1 import NativeFrameStore
 from .native_capture_audit_v281 import capture_comparison
 from .native_snapshot_finality_v282 import native_snapshot_finality, native_terminal_view, native_interaction_digest
 from .native_dynamic_media_v1 import interaction_image_projection
@@ -169,7 +168,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     native_dom_evidence = NativeDomEvidenceStore(config.data_dir)
     native_content = NativeContentStore(config.data_dir)
     native_chunks = NativeChunkAssembler(native_content)
-    native_frames = NativeFrameStore(config.data_dir)
     api_keys = ApiKeyStore(config.data_dir, config.api_key)
     telemetry.usage_accounting = api_keys.account_completed_usage
     file_store = FileStore(config.data_dir)
@@ -487,9 +485,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             from .web_chat_plugin_recovery_v1 import run_plugin_recovery_scheduler, run_plugin_cancellation_scheduler
             plugin_recovery_task = asyncio.create_task(run_plugin_recovery_scheduler(app))
             plugin_cancel_task = asyncio.create_task(run_plugin_cancellation_scheduler(app))
+        native_video_cleanup_start = getattr(app.state, "start_native_video_cleanup", None)
+        if callable(native_video_cleanup_start):
+            await native_video_cleanup_start()
         try:
             yield
         finally:
+            native_video_cleanup_stop = getattr(app.state, "stop_native_video_cleanup", None)
+            if callable(native_video_cleanup_stop):
+                await native_video_cleanup_stop()
             recovery_watchdog.cancel()
             file_retention_task.cancel()
             for plugin_task in (plugin_recovery_task,plugin_cancel_task):
@@ -520,7 +524,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.worker_probes = worker_probes
     app.state.native_dom_evidence = native_dom_evidence
     app.state.native_content = native_content
-    app.state.native_frames = native_frames
     app.state.api_keys = api_keys
     app.state.file_store = file_store
     app.state.media_archive = media_archive
@@ -4175,6 +4178,48 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if callable(receiver) and registry.sockets.get(client_id) is websocket:
                         await receiver(client_id, websocket, message)
                     continue
+                if message_type == "chat.native.video.control.ack":
+                    receiver = getattr(app.state, "native_video_control_ack_receiver", None)
+                    if callable(receiver) and registry.sockets.get(client_id) is websocket:
+                        try:
+                            await receiver(client_id, websocket, message)
+                        except Exception:
+                            logger.exception("Native video control ACK failed client_id=%s", client_id)
+                    continue
+                if message_type == "chat.native.video.heartbeat":
+                    receiver = getattr(app.state, "native_video_heartbeat_receiver", None)
+                    if callable(receiver) and registry.sockets.get(client_id) is websocket:
+                        try:
+                            accepted = await receiver(client_id, websocket, message)
+                            heartbeat_id = message.get("heartbeat_id")
+                            if (registry.sockets.get(client_id) is websocket and isinstance(heartbeat_id, str)
+                                    and re.fullmatch(r"[a-f0-9]{32}", heartbeat_id)):
+                                await websocket.send_json({
+                                    "type": "chat.native.video.heartbeat.ack",
+                                    "request_id": request_id,
+                                    "stream_id": str(message.get("stream_id") or "")[:32],
+                                    "revision": message.get("revision"),
+                                    "heartbeat_id": heartbeat_id,
+                                    "accepted": accepted is True,
+                                })
+                        except Exception:
+                            logger.exception("Native video heartbeat failed client_id=%s", client_id)
+                    continue
+                if message_type == "chat.native.video.chunk":
+                    receiver = getattr(app.state, "native_video_chunk_receiver", None)
+                    if callable(receiver) and registry.sockets.get(client_id) is websocket:
+                        try:
+                            ack = await receiver(client_id, websocket, message)
+                        except Exception:
+                            logger.exception("Native video frame ingestion failed client_id=%s", client_id)
+                            ack = {"type":"chat.native.video.ack",
+                                   "request_id":request_id,
+                                   "stream_id":str(message.get("stream_id") or "")[:32],
+                                   "batch_id":str(message.get("batch_id") or "")[:32],
+                                   "accepted":False,"reason":"video-ingest-failed"}
+                        if registry.sockets.get(client_id) is websocket:
+                            await websocket.send_json(ack)
+                    continue
                 if message_type == "chat.file.chunk":
                     # A successful socket.send is NOT a persisted chunk ACK.
                     # The server replies to the same authenticated socket only
@@ -4239,32 +4284,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             native_dom_evidence.save(request_id,owner,message.get("report"))
                         except (ValueError, TypeError, OSError):
                             logger.info("Worker native DOM evidence rejected request=%s", request_id)
-                    continue
-                if message_type == "chat.native.frame":
-                    row = telemetry.get(request_id) or {}
-                    owner = str(row.get("api_key_id") or "")
-                    accepted, reason = False, "request-or-socket-not-owned"
-                    try:
-                        authorized = (
-                            bool(owner)
-                            and str(row.get("client_id") or "") == client_id
-                            and registry.sockets.get(client_id) is websocket
-                            and native_content.get(request_id, owner) is not None
-                        )
-                        if authorized:
-                            native_frames.publish(request_id, owner, client_id, message)
-                            accepted, reason = True, ""
-                    except (ValueError, TypeError, OSError):
-                        reason = "native-frame-validation-rejected"
-                    await websocket.send_json({
-                        "type": "chat.native.frame.ack",
-                        "request_id": request_id,
-                        "frame_id": str(message.get("frame_id") or "")[:32],
-                        "surface_id": message.get("surface_id"),
-                        "sequence": message.get("sequence"),
-                        "ok": accepted,
-                        "error": reason,
-                    })
                     continue
                 if message_type in {"chat.native.chunk", "chat.native.snapshot"} and request_id:
                     # Sidecar-only transport ACK: a local socket.send never
@@ -4868,6 +4887,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except Exception:
             logger.exception("Extension WebSocket failed: %s", client_id)
         finally:
+            video_store = getattr(app.state, "native_video_streams", None)
+            close_video_socket = getattr(video_store, "close_socket", None)
+            if callable(close_video_socket):
+                try:
+                    close_video_socket(websocket)
+                except Exception:
+                    logger.exception("Failed to release native video streams for client_id=%s", client_id)
             await registry.detach(client_id, websocket)
             # Capacity can dispatch multiple distinct API keys on one Worker.
             # Only this socket's requests lost transport; never borrow the

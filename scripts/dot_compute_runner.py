@@ -219,10 +219,10 @@ def fetch_html(url):
         conn.close()
 
 
-def fetch_resource(url, method, headers, budget, client=None):
+def fetch_resource(url, method, headers, budget, client=None, *, allow_post=False, body=None):
     """Fetch allowlisted HTTPS resources through DNS-pinned TLS."""
     check_client(client)
-    if method not in {"GET","HEAD","OPTIONS"}:
+    if method not in {"GET","HEAD","OPTIONS"} and not (method=="POST" and allow_post):
         raise Rejected("Browser network writes are disabled")
     allow = {s.strip().lower() for s in os.environ.get("DOT_BROWSER_ALLOWED_HOSTS","").split(",") if s.strip()}
     parsed = approved_url(url,allow)
@@ -235,7 +235,7 @@ def fetch_resource(url, method, headers, budget, client=None):
     safe = {}
     allowed_headers = {"accept","accept-language","cookie","authorization","referer",
                        "origin","user-agent","range","x-requested-with",
-                       "access-control-request-method","access-control-request-headers"}
+                       "access-control-request-method","access-control-request-headers","content-type"}
     for key,value in (headers or {}).items():
         name = str(key).lower()
         value = str(value)
@@ -253,13 +253,22 @@ def fetch_resource(url, method, headers, budget, client=None):
                 if referer and referer.lower()!=parsed.hostname.lower():
                     continue
             safe[name] = value
+    if method == "POST":
+        content_type = (headers or {}).get("content-type","").split(";",1)[0].strip().lower()
+        if not allow_post or not isinstance(body,bytes) or len(body)>65536 or content_type not in {"application/x-www-form-urlencoded","multipart/form-data","application/json"}:
+            raise Rejected("Browser POST requires a one-time human login grant")
+    elif body not in (None,b""):
+        raise Rejected("Unexpected browser request body")
     safe["accept-encoding"] = "identity"
     safe["connection"] = "close"
     path = parsed.path or "/"
     if parsed.query:
         path += "?" + parsed.query
     try:
-        conn.request(method,path,headers=safe)
+        if method == "POST":
+            conn.request(method,path,body=body,headers=safe)
+        else:
+            conn.request(method,path,headers=safe)
         response = conn.getresponse()
         encoding = response.getheader("Content-Encoding","identity").lower()
         if encoding not in {"","identity"}:
@@ -434,7 +443,39 @@ def clear_browser_profile(owner):
         pass
 
 
-def session_command(owner, task, tool, args, client=None):
+def browser_checkpoint(owner, task, allow):
+    """Return the last encrypted, task-bound safe GET checkpoint, never a replay."""
+    state = load_browser_profile(owner)
+    checkpoint = state.get("dot_checkpoint_v1") if isinstance(state, dict) else None
+    if not isinstance(checkpoint, dict) or checkpoint.get("task") != task:
+        raise Rejected("No recoverable checkpoint for this browser task")
+    url = checkpoint.get("url")
+    parsed = approved_url(url, allow)
+    if parsed.query or parsed.fragment:
+        raise Rejected("Browser checkpoint contains a non-recoverable URL")
+    profile = dict(state)
+    profile.pop("dot_checkpoint_v1", None)
+    return url, profile
+
+
+def add_browser_checkpoint(state, task, url, allow):
+    # Only the trusted runner can attach task metadata. The child cannot
+    # provide a checkpoint task ID or restore a URL outside the allowlist.
+    state = dict(state)
+    state.pop("dot_checkpoint_v1", None)
+    if url:
+        try:
+            parsed = approved_url(url, allow)
+            if not parsed.query and not parsed.fragment:
+                state["dot_checkpoint_v1"] = {"task": task, "url": url}
+                if len(json.dumps(state, ensure_ascii=False, separators=(",", ":")).encode()) > MAX_PROFILE_STATE:
+                    state.pop("dot_checkpoint_v1", None)
+        except (Rejected, ValueError):
+            pass
+    return state
+
+
+def session_command(owner, task, tool, args, client=None, *, manual=False):
     if not re.fullmatch(r"[0-9a-f]{64}",owner) or not re.fullmatch(r"[0-9a-f-]{36}",task):
         raise Rejected("Invalid session identity")
     if os.environ.get("DOT_BROWSER_SESSION_ENABLED") != "1":
@@ -445,17 +486,45 @@ def session_command(owner, task, tool, args, client=None):
         clear_browser_profile(owner)
         return {"ok":True,"data":[{"text":"Browser profile cleared"}]}
     session = SESSIONS.get(owner)
-    if session and session["task"] != task:
-        if tool != "navigate":
+    allow = {s.strip().lower() for s in os.environ.get("DOT_BROWSER_ALLOWED_HOSTS","").split(",") if s.strip()}
+    restore_profile = None
+    restoring = tool == "restore"
+    if restoring:
+        if not manual or args:
+            raise Rejected("Browser recovery requires explicit manual action")
+        if session and session["task"] != task:
             raise Rejected("Owner already has another browser task")
+        url, restore_profile = browser_checkpoint(owner, task, allow)
+        # Reopen only a verified safe GET checkpoint, even if the old browser
+        # is still alive. Never replay the unacknowledged action or login POST.
+        if session is not None:
+            close_session(owner)
+            session = None
+        tool, args = "navigate", {"url": url}
+    if session and session["task"] != task:
+        if tool != "navigate" or set(args) != {"url"}:
+            raise Rejected("Owner already has another browser task")
+        approved_url(args["url"], allow)
         close_session(owner)
         session = None
+    if session is not None and not manual:
+        session["write_grant_until"] = 0
+    if tool == "grant_login" and not args:
+        if not manual or session is None or not session.get("current_host"):
+            raise Rejected("Login grant requires an active user takeover")
+        session["write_grant_host"] = session["current_host"]
+        session["write_grant_until"] = time.monotonic()+60
+        return {"ok":True,"data":[{"text":"One same-origin POST login submission granted for 60 seconds"}]}
     if tool == "navigate" and set(args)=={"url"}:
         if session is None and len(SESSIONS)>=MAX_SESSIONS:
             raise Rejected("Browser capacity reached")
-        allow = {s.strip().lower() for s in os.environ.get("DOT_BROWSER_ALLOWED_HOSTS","").split(",") if s.strip()}
         approved_url(args["url"],allow)
-        profile_state = load_browser_profile(owner) if session is None else None
+        profile_state = (restore_profile if restoring else load_browser_profile(owner)) if session is None else None
+        if isinstance(profile_state, dict):
+            profile_state = dict(profile_state)
+            profile_state.pop("dot_checkpoint_v1", None)
+        if session is not None:
+            session["write_grant_until"] = 0
         command = {"action":"navigate","url":args["url"]}
         if session is None:
             command["profile_state"] = profile_state
@@ -465,8 +534,12 @@ def session_command(owner, task, tool, args, client=None):
         command = {"action":"type_text",**args}
     elif tool == "scroll" and set(args)=={"dy"} and type(args["dy"]) is int and -2000<=args["dy"]<=2000:
         command = {"action":"scroll",**args}
+    elif tool == "press_key" and set(args)=={"key"} and isinstance(args["key"],str) and args["key"] in {"Tab","Shift+Tab","Enter","Escape","Backspace","Delete","ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Home","End","PageUp","PageDown","Space"}:
+        command = {"action":"press_key",**args}
     elif tool == "observe" and not args:
         command = {"action":"observe"}
+    elif tool == "frame" and not args:
+        command = {"action":"frame"}
     else:
         raise Rejected("Invalid browser action")
     if session is None:
@@ -534,8 +607,18 @@ def session_command(owner, task, tool, args, client=None):
                 message = json.loads(line)
                 if isinstance(message,dict) and message.get("event")=="network_request":
                     try:
-                        response = fetch_resource(message.get("url",""),message.get("method",""),
-                                                  message.get("headers",{}),budget,client)
+                        method = message.get("method","")
+                        if method == "POST":
+                            host = urlsplit(message.get("url","")).hostname
+                            if (not manual or session.get("write_grant_until",0)<=time.monotonic()
+                                    or host != session.get("write_grant_host")):
+                                raise Rejected("No active same-origin human login grant")
+                            body = base64.b64decode(message.get("body",""),validate=True)
+                            session["write_grant_until"] = 0
+                            response = fetch_resource(message.get("url",""),method,message.get("headers",{}),
+                                                      budget,client,allow_post=True,body=body)
+                        else:
+                            response = fetch_resource(message.get("url",""),method,message.get("headers",{}),budget,client)
                     except Cancelled:
                         raise
                     except Exception:
@@ -547,16 +630,24 @@ def session_command(owner, task, tool, args, client=None):
                 if not isinstance(message,dict) or message.get("ok") is not True:
                     raise RuntimeError("Browser action failed")
                 session["last"] = time.monotonic()
+                current_url = message["data"][0].get("url","")
+                session["current_host"] = (urlsplit(current_url).hostname or "").lower()
                 encoded_profile = message.pop("profile_state",None)
-                if not isinstance(encoded_profile,str):
+                checkpoint_url = message.pop("restore_url", None)
+                if encoded_profile is not None:
+                    if not isinstance(encoded_profile,str):
+                        raise RuntimeError("Invalid browser profile checkpoint")
+                    profile_raw = base64.b64decode(encoded_profile,validate=True)
+                    if len(profile_raw)>MAX_PROFILE_STATE:
+                        raise Rejected("Browser profile exceeds size limit")
+                    profile_state = json.loads(profile_raw)
+                    if not isinstance(profile_state,dict):
+                        raise Rejected("Invalid browser profile checkpoint")
+                    save_browser_profile(owner,add_browser_checkpoint(profile_state,task,checkpoint_url,allow))
+                    if restoring:
+                        message["data"][0]["restored_checkpoint"] = True
+                elif tool != "frame":
                     raise RuntimeError("Browser profile checkpoint missing")
-                profile_raw = base64.b64decode(encoded_profile,validate=True)
-                if len(profile_raw)>MAX_PROFILE_STATE:
-                    raise Rejected("Browser profile exceeds size limit")
-                profile_state = json.loads(profile_raw)
-                if not isinstance(profile_state,dict):
-                    raise Rejected("Invalid browser profile checkpoint")
-                save_browser_profile(owner,profile_state)
                 message["data"][0]["mode"] = "online_allowlisted"
                 message["data"][0]["network_requests"] = budget["count"]
                 message["data"][0]["network_bytes"] = budget["bytes"]
@@ -602,9 +693,13 @@ def handle(value,client=None):
         raise Rejected("Invalid request")
     fields = {"provider","tool","arguments"}
     if value.get("provider") == "browser_session":
-        if set(value)!=fields|{"owner","task"} or not isinstance(value["arguments"],dict):
+        expected = fields|{"owner","task"}
+        if set(value) not in (expected,expected|{"manual"}) or not isinstance(value["arguments"],dict):
             raise Rejected("Invalid session request")
-        return session_command(value["owner"],value["task"],value["tool"],value["arguments"],client)
+        manual = value.get("manual",False)
+        if type(manual) is not bool:
+            raise Rejected("Invalid manual flag")
+        return session_command(value["owner"],value["task"],value["tool"],value["arguments"],client,manual=manual)
     if set(value)!=fields:
         raise Rejected("Invalid request")
     args = value["arguments"]
@@ -636,7 +731,7 @@ class Handler(socketserver.StreamRequestHandler):
                 raise Rejected("Invalid message")
             result = handle(json.loads(raw),self.connection)
         except Cancelled:
-            result = {"ok":False,"status":409,"cancelled":True}
+            result = {"ok":False,"status":409,"cancelled":True,"cleanup_confirmed":not POISONED}
         except (Rejected,ValueError,TypeError):
             result = {"ok":False,"status":422}
         except (TimeoutError,socket.timeout,subprocess.TimeoutExpired):

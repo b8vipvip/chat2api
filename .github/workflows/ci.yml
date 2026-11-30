@@ -291,16 +291,14 @@ jobs:
           node tests/web_chat_native_renderer_v1.mjs
           pytest -q tests/test_native_content_v1.py --timeout=30
 
-      - name: Independent native Canvas/WebGL frame transport v1
+      - name: Native Canvas/WebGL WebCodecs stream lifecycle v1
         run: |
-          node --check chrome_extension/background.js
           node --check chrome_extension/content_native_content_v1.js
           node --check app/chat_native_renderer_v1.js
           node --check app/chat_client_v1.js
-          node tests/native_frame_stream_v1.mjs
-          node tests/native_interaction_dispatch_v1.mjs
-          node tests/web_chat_message_virtualization_v1.mjs
-          pytest -q tests/test_native_frame_stream_v1.py tests/test_web_chat_native_delivery_v1.py --timeout=30
+          node tests/native_video_timeline_v1.mjs
+          node tests/native_video_worker_encoder_v1.mjs
+          pytest -q tests/test_native_video_stream_v1.py tests/test_web_chat_native_delivery_v1.py --timeout=120
 
       - name: Multi-turn external reply boundary regression v214
         run: node tests/multiturn_prompt_boundary_v214.mjs
@@ -377,8 +375,10 @@ jobs:
                   print(f"{index}: {items[index]}")
           PY
 
-      - name: Install Chromium for Web Chat and delegated-admin browser E2E
-        run: python -m playwright install --with-deps chromium
+      - name: Install Chromium, Firefox and WebKit for browser E2E
+        run: python -m playwright install --with-deps chromium firefox webkit
+      - name: Web Chat MathML and KaTeX cross-browser E2E
+        run: pytest -q tests/test_web_chat_mathml_browser_e2e.py --timeout=240
       - name: Web Chat document attachment browser E2E
         run: pytest -q tests/test_web_chat_document_attachments_e2e.py --timeout=180
       - name: C-track delegated admin browser E2E

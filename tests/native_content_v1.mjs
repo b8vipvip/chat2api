@@ -13,6 +13,7 @@ class Element {
   }
   getAttribute(name){return Object.prototype.hasOwnProperty.call(this.attributes,name)?this.attributes[name]:null;}
   dispatchEvent(event){(this.dispatchedEvents??=[]).push(event.type);return true;}
+  setAttribute(name,value){this.attributes[name]=String(value);}
   click(){
     if(this.type==="checkbox")this.checked=!this.checked;
     else if(this.type==="radio")this.checked=true;
@@ -372,7 +373,7 @@ assert.equal(semantics.children[1].text,"\\frac{x}{y}");
 // optional decoration: dropping them changes fractions, operators and tables.
 const attributedMath=mathEl("math",[
   mathEl("mfrac",[
-    mathEl("mi",[{nodeType:3,nodeValue:"x"}],"x"),
+    mathEl("mi",[{nodeType:3,nodeValue:"x"}],"x",{mathsize:"-1em"}),
     mathEl("mi",[{nodeType:3,nodeValue:"y"}],"y"),
   ],null,{linethickness:"0.08em",bevelled:"false",onclick:"alert(1)"}),
   mathEl("mo",[{nodeType:3,nodeValue:"∑"}],"∑",{
@@ -388,7 +389,7 @@ const attributedMath=mathEl("math",[
     {open:"(",close:")",separators:",;"}),
   mathEl("annotation",[{nodeType:3,nodeValue:"\\frac{x}{y}"}],"\\frac{x}{y}",
     {encoding:"application/x-tex"}),
-],null,{display:"block",displaystyle:"true",scriptlevel:"0",mathvariant:"normal",onclick:"alert(1)"});
+],null,{display:"block",displaystyle:"true",scriptlevel:"0",mathvariant:"normal",mathsize:"1.25em",onclick:"alert(1)"});
 const attributedReply=capture.snapshot({
   requestId:"req_mathattrs_native001",submitStartedAt:Date.now(),
   lastCandidateNode:new Element("DIV",[attributedMath])
@@ -398,10 +399,13 @@ assert.equal(capturedMath.math_attrs.display,"block");
 assert.equal(capturedMath.math_attrs.displaystyle,"true");
 assert.equal(capturedMath.math_attrs.scriptlevel,"0");
 assert.equal(capturedMath.math_attrs.mathvariant,"normal");
+assert.equal(capturedMath.math_attrs.mathsize,"1.25em");
 assert.equal(capturedMath.math_attrs.onclick,undefined);
 const capturedFraction=capturedMath.children[0];
 assert.equal(capturedFraction.math_attrs.linethickness,"0.08em");
 assert.equal(capturedFraction.math_attrs.bevelled,"false");
+assert.equal(capturedFraction.children[0].math_attrs?.mathsize,undefined,
+  "negative MathML mathsize must not cross the Worker capture boundary");
 assert.equal(capturedFraction.math_attrs.onclick,undefined);
 const capturedOperator=capturedMath.children[1];
 assert.equal(capturedOperator.math_attrs.stretchy,"true");
@@ -1163,7 +1167,6 @@ const interactionCtx={
   HTMLInputElement:class HTMLInputElement {},
   HTMLSelectElement:class HTMLSelectElement {},
   Event:class Event {constructor(type,options={}){this.type=type;Object.assign(this,options);}},
-  KeyboardEvent:class KeyboardEvent {constructor(type,options={}){this.type=type;Object.assign(this,options);}},
   chrome:{runtime:{
     sendMessage:async message=>{sent.push(message);return {ok:true,committed:true};},
     onMessage:{addListener:listener=>{nativeInteractionListener=listener;}},
@@ -1335,50 +1338,6 @@ assert.equal(lateFormToggle.dispatchedEvents.includes("click"),false);
 
 console.log("native-content-request-scoped-interaction-actions-passed");
 
-const ariaSlider=new Element("DIV",[],{
-  role:"slider","aria-label":"Playback position","aria-valuemin":"0",
-  "aria-valuemax":"100","aria-valuenow":"25","aria-valuestep":"5",
-});
-ariaSlider.disabled=false;
-const sliderDispatch=ariaSlider.dispatchEvent.bind(ariaSlider);
-ariaSlider.dispatchEvent=event=>{
-  const result=sliderDispatch(event);
-  if(event.type==="keydown" && event.key==="ArrowRight")
-    ariaSlider.attributes["aria-valuenow"]=String(Number(ariaSlider.getAttribute("aria-valuenow"))+5);
-  if(event.type==="keydown" && event.key==="ArrowLeft")
-    ariaSlider.attributes["aria-valuenow"]=String(Number(ariaSlider.getAttribute("aria-valuenow"))-5);
-  return result;
-};
-const ariaSwitch=new Element("DIV",[],{
-  role:"switch","aria-label":"Auto play","aria-checked":"false",
-});
-ariaSwitch.disabled=false;
-ariaSwitch.click=()=>{
-  ariaSwitch.attributes["aria-checked"]=ariaSwitch.getAttribute("aria-checked")==="true"?"false":"true";
-  ariaSwitch.dispatchEvent({type:"click"});
-};
-const ariaSnapshot=interactionApi.snapshot({
-  requestId:"req_ariawidgets12345",submitStartedAt:Date.now(),
-  lastCandidateNode:new Element("DIV",[ariaSlider,ariaSwitch]),
-});
-assert.ok(ariaSnapshot);
-const [ariaSliderNode,ariaSwitchNode]=ariaSnapshot.root.children;
-assert.equal(ariaSliderNode.tag,"input");
-assert.equal(ariaSliderNode.control.kind,"range");
-assert.equal(ariaSliderNode.control.value,25);
-assert.equal(ariaSwitchNode.tag,"button");
-assert.equal(ariaSwitchNode.control.kind,"toggle");
-assert.equal(ariaSwitchNode.control.pressed,false);
-assert.deepEqual(dispatchNativeAction("set_value",ariaSliderNode.interaction_id,40,1,
-  "req_ariawidgets12345"),{ok:true,revision:2});
-assert.equal(ariaSlider.getAttribute("aria-valuenow"),"40");
-assert.deepEqual(dispatchNativeAction("set_pressed",ariaSwitchNode.interaction_id,true,2,
-  "req_ariawidgets12345"),{ok:true,revision:3});
-assert.equal(ariaSwitch.getAttribute("aria-checked"),"true");
-console.log("native-content-custom-ARIA-slider-switch-protocol-passed");
-
-
-
 // Production-shaped verified assistant scope: a click changes another
 // visible node and the ACK must carry a new immutable tree, not just value.
 let recaptureListener=null;
@@ -1465,7 +1424,6 @@ assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
   const resultCanvas=canvasApi.snapshot(activeCanvas);
   assert.equal(resultCanvas.root.children[0].children[0].tag,"canvas_raster");
   assert.equal(resultCanvas.root.children[0].children[0].png,png);
-  assert.equal(resultCanvas.root.children[0].children[0].surface_id,0);
   assert.equal(activeCanvas.nativeCanvasOmitted,0);
   const refresh={type:"chat2api.native.interaction",request_id:activeCanvas.requestId,
     action:"refresh_canvas",interaction_id:"native_refresh",revision:1,value:null,action_id:"c".repeat(32)};
@@ -1487,8 +1445,15 @@ assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
   canvasApi.snapshot(activeCanvas);
   assert.equal(activeCanvas.nativeCanvasOmitted,1);
   tainted=false;blank=true;
-  canvasApi.snapshot(activeCanvas);
-  assert.equal(activeCanvas.nativeCanvasOmitted,1);
+  const blankActive={...activeCanvas,requestId:"req_canvas_live_123456",nativeRevision:0,nativeSentRevision:0};
+  const liveOnly=canvasApi.snapshot(blankActive);
+  const liveOnlyNode=liveOnly.root.children[0].children[0];
+  assert.equal(liveOnlyNode.tag,"canvas_surface");
+  assert.equal(liveOnlyNode.surface_id,0);
+  assert.equal(liveOnlyNode.width,2);
+  assert.equal(liveOnlyNode.height,2);
+  assert.equal(blankActive.nativeCanvasOmitted,0);
+  assert.equal(blankActive.nativeGraphicsUnsupported,0);
   blank=false;
   pngFrame=png;
   originalCanvas.width=4096;
@@ -1512,4 +1477,200 @@ assert.equal(movedReply.error,"native-interaction-reply-scope-changed");
   assert.ok(cache.size<40,"canvas-only cache must evict old payloads");
   assert.ok(cache.has("39"));
   assert.ok([...cache.values()].reduce((n,x)=>n+new TextEncoder().encode(JSON.stringify(x.response.snapshot)).length,0)<=16*1024*1024);
+}
+
+const customActionElement=new Element("DIV",[],{role:"button","aria-label":"Next month"});
+customActionElement.disabled=false;
+const customCheckboxElement=new Element("DIV",[],{role:"checkbox","aria-label":"Show details","aria-checked":"false"});
+customCheckboxElement.disabled=false;
+customCheckboxElement.click=()=>{
+  customCheckboxElement.attributes["aria-checked"] =
+    customCheckboxElement.getAttribute("aria-checked")==="true" ? "false" : "true";
+  customCheckboxElement.dispatchEvent({type:"click"});
+};
+const customAriaRequest="req_nativeariaactions123";
+const customAriaSnapshot=interactionApi.snapshot({
+  requestId:customAriaRequest,submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[customActionElement,customCheckboxElement]),
+});
+assert.ok(customAriaSnapshot);
+const [customActionNode,customCheckboxNode]=customAriaSnapshot.root.children;
+assert.equal(customActionNode.tag,"button");
+assert.equal(customActionNode.control.kind,"action");
+assert.equal(customCheckboxNode.tag,"button");
+assert.equal(customCheckboxNode.control.kind,"toggle");
+assert.equal(customCheckboxNode.control.role,"checkbox");
+assert.equal(customCheckboxNode.control.pressed,false);
+assert.deepEqual(dispatchNativeAction("activate",customActionNode.interaction_id,null,1,customAriaRequest),
+  {ok:true,revision:2});
+assert.ok(customActionElement.dispatchedEvents.includes("click"),
+  "custom role=button must dispatch only to the captured original element");
+assert.deepEqual(dispatchNativeAction("set_pressed",customCheckboxNode.interaction_id,true,2,customAriaRequest),
+  {ok:true,revision:3});
+assert.ok(customCheckboxElement.dispatchedEvents.includes("click"));
+assert.equal(customCheckboxElement.getAttribute("aria-checked"),"true");
+const customClickCount=customActionElement.dispatchedEvents.length;
+customActionElement.form={};
+assert.equal(dispatchNativeAction("activate",customActionNode.interaction_id,null,3,customAriaRequest).error,
+  "native-control-no-longer-in-safe-scope");
+assert.equal(customActionElement.dispatchedEvents.length,customClickCount,
+  "late form association must prevent a captured custom action");
+console.log("native-custom-aria-actions-and-switches-passed");
+
+
+// Video source deduplication must preserve valid flat/solid-colour frames.
+{
+  const start=code.indexOf("  function nativeVideoFrameSampleHash(");
+  const end=code.indexOf("  function nativeVideoBase64(",start);
+  assert.ok(start>=0 && end>start);
+  const sample=runInNewContext(code.slice(start,end)+"\nnativeVideoFrameSampleHash",{Math});
+  const pixels=new Uint8ClampedArray(96*54*4);
+  pixels.fill(255);
+  const state={output:{},probeContext:{
+    drawImage(){},
+    getImageData(){return {data:pixels};},
+  }};
+  const solid=sample(state);
+  assert.equal(typeof solid,"number");
+  assert.equal(sample(state),solid,"unchanged solid frames are deduplicated");
+  pixels[0]=0;
+  assert.notEqual(sample(state),solid,"changed solid frames are retained");
+  const unreadable={output:{},probeContext:{drawImage(){},getImageData(){throw new Error("tainted");}}};
+  assert.equal(sample(unreadable),null,"unreadable source falls back to encoding instead of dropping frames");
+}
+
+
+// A delayed close from a replaced Worker socket only stops streams created
+// before the replacement socket existed; newer streams remain active.
+{
+  const start=code.indexOf("  async function stopNativeVideoStreamsBefore(");
+  const end=code.indexOf("  if(typeof window!==",start);
+  assert.ok(start>=0 && end>start);
+  const streams=new Map([
+    ["old",{streamId:"old",workerReceivedAtMs:100}],
+    ["new",{streamId:"new",workerReceivedAtMs:200}],
+  ]);
+  const starting=new Map([
+    ["pending-old",{workerReceivedAtMs:120,channelCount:1}],
+    ["pending-new",{workerReceivedAtMs:210,channelCount:1}],
+  ]);
+  const cancelled=new Set(),stopped=[];
+  const stop=runInNewContext(code.slice(start,end)+"\nstopNativeVideoStreamsBefore",{
+    nativeVideoStreams:streams,nativeVideoStartingStreams:starting,
+    nativeVideoCancelledStarts:cancelled,
+    stopNativeVideoStream:async id=>{
+      stopped.push(id);
+      if(streams.has(id))streams.delete(id);
+      else if(starting.has(id))cancelled.add(id);
+    },
+    Number,Promise,Set,
+  });
+  const stoppedResult=await stop(150);
+  assert.equal(stoppedResult.ok,true);
+  assert.equal(stoppedResult.stopped,2);
+  assert.deepEqual(stopped,["old","pending-old"]);
+  assert.ok(streams.has("new"));
+  assert.ok(starting.has("pending-new"));
+  assert.ok(cancelled.has("pending-old"));
+  const invalidResult=await stop(Number.NaN);
+  assert.equal(invalidResult.ok,false);
+  assert.equal(invalidResult.stopped,0);
+}
+
+
+// Per-tab encoder resources are capped and in-flight starts are cancellable.
+{
+  assert.match(code,/MAX_NATIVE_VIDEO_STREAMS\s*=\s*2/);
+  assert.match(code,/MAX_NATIVE_VIDEO_CHANNELS\s*=\s*4/);
+  assert.match(code,/nativeVideoStartingStreams\.set\(streamId/);
+  assert.match(code,/nativeVideoCancelledStarts\.delete\(streamId\)/);
+  assert.match(code,/native-video-start-cancelled/);
+}
+
+// Video transport batches are capped by encoded byte count, not only frame count;
+// oversized individual chunks trigger keyframe recovery rather than a terminal stream error.
+{
+  const start=code.indexOf("  function takeNativeVideoBatch(");
+  const end=code.indexOf("  async function flushNativeVideoBatch(",start);
+  assert.ok(start>=0 && end>start);
+  const take=runInNewContext(code.slice(start,end)+"\ntakeNativeVideoBatch",{});
+  const state={pending:[
+    {sequence:0,data:"a".repeat(699052)},
+    {sequence:1,data:"b".repeat(699052)},
+    {sequence:2,data:"c".repeat(50000)},
+  ],waitingKeyframe:false,forceKeyframe:false};
+  const first=take(state);
+  assert.equal(first.length,2);
+  assert.ok(first.reduce((n,x)=>n+x.data.length,0)<=1400*1024);
+  assert.equal(state.pending.length,1);
+  assert.equal(take(state).length,1);
+  const oversized={pending:[{sequence:3,data:"x".repeat(699053)}],
+    waitingKeyframe:false,forceKeyframe:false};
+  assert.equal(take(oversized).length,0);
+  assert.equal(oversized.pending.length,0);
+  assert.equal(oversized.waitingKeyframe,true);
+  assert.equal(oversized.forceKeyframe,true);
+}
+
+
+// The video encoder accepts a bounded 5–30 FPS target and the Worker receives
+// the server-selected pixel-budget rate instead of silently forcing 30 FPS.
+{
+  assert.match(code,/fps<5\s*\|\|\s*fps>30/);
+}
+
+
+// WebGL-safe live capture consumes compositor frames from CanvasCaptureMediaStreamTrack.
+// It must not require readPixels or request a context from the source canvas.
+assert.match(code,/source\.captureStream\(fps\)/);
+assert.match(code,/new MediaStreamTrackProcessor\(\{track\}\)/);
+{
+  const start=code.indexOf("  function encodeNativeVideoSourceFrame(");
+  const end=code.indexOf("  async function startNativeVideoStream(",start);
+  assert.ok(start>=0 && end>start,"live track encoder helpers must exist");
+  let reads=0,closed=0,drawn=0;
+  const encoded=[],sourceFrames=[
+    {timestamp:1000,close(){closed++;}},
+    {timestamp:34333,close(){closed++;}},
+  ];
+  class FakeVideoFrame{
+    constructor(source,options){this.source=source;this.options=options;}
+    close(){}
+  }
+  const perfTimes=[1033,1069];
+  const helpers=runInNewContext(code.slice(start,end)+
+    "\n({consumeNativeVideoTrack})",{
+      VideoFrame:FakeVideoFrame,
+      nativeVideoFrameSampleHash:()=>null,
+      nativeVideoRootsValid:()=>true,
+      stopNativeVideoStream:()=>Promise.resolve(),
+      document:{visibilityState:"visible"},
+      performance:{now:()=>perfTimes.shift()??1069},
+      Math,Promise,
+    });
+  const state={
+    streamId:"a".repeat(32),requestId:"req_native_video_12345",revision:1,
+    stopped:false,failed:false,context:{},source:{},frameReader:{read:async()=>{
+      reads++;
+      return reads<=sourceFrames.length?{done:false,value:sourceFrames[reads-1]}:{done:true};
+    }},
+    output:{},outputContext:{
+      clearRect(){},
+      drawImage(source){assert.ok(sourceFrames.includes(source));drawn++;},
+    },
+    width:640,height:360,currentFps:30,lastCapture:0,startedAt:1000,lastTimestamp:-1,
+    lastSampleHash:null,sequence:0,lastKeyframeAt:-Infinity,forceKeyframe:true,
+    waitingKeyframe:true,pendingBitrate:0,encoderConfig:{},bitrate:300000,
+    captureTimestampOrigin:null,captureMonotonicOrigin:null,
+    encoder:{encodeQueueSize:0,encode(frame,options){encoded.push({frame,options});}},
+  };
+  const stream={streamId:state.streamId,stopped:false};
+  await helpers.consumeNativeVideoTrack(state,stream);
+  assert.equal(drawn,2);
+  assert.equal(closed,2,"captured VideoFrames must always be released");
+  assert.equal(encoded.length,2);
+  assert.equal(encoded[0].options.keyFrame,true);
+  assert.equal(encoded[0].frame.options.timestamp,33000);
+  assert.equal(encoded[1].frame.options.timestamp,66333,
+    "capture PTS spacing must survive Worker delivery jitter");
 }

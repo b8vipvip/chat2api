@@ -192,8 +192,8 @@ a{color:inherit}
 .native-rich-root .native-table-scroll :is(th,td) p{margin:0;min-width:0;max-width:100%;height:auto}
 .native-rich-root .native-table-scroll :is(th,td) :is(span,strong,em,a){max-width:100%}
 .native-rich-root button{color:var(--text)}
-.native-rich-root .native-tab-control,.native-rich-root .native-toggle-control{max-width:100%;padding:5px 9px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--text);cursor:pointer}
-.native-rich-root .native-tab-control[aria-selected="true"],.native-rich-root .native-toggle-control[aria-pressed="true"]{border-color:var(--accent);background:var(--plugin-active-bg);color:var(--plugin-active-text)}
+.native-rich-root .native-tab-control,.native-rich-root .native-toggle-control,.native-rich-root .native-action-control{max-width:100%;padding:5px 9px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--text);cursor:pointer}
+.native-rich-root .native-tab-control[aria-selected="true"],.native-rich-root .native-toggle-control[aria-pressed="true"],.native-rich-root .native-toggle-control[aria-checked="true"]{border-color:var(--accent);background:var(--plugin-active-bg);color:var(--plugin-active-text)}
 .native-rich-root button:disabled{opacity:.55;cursor:not-allowed}
 .native-rich-root pre.native-code-pre{display:block;min-width:0;max-width:100%;height:auto;max-height:none;margin:12px 0 16px;padding:14px;border:1px solid var(--line);border-radius:10px;background:var(--code);overflow:auto;white-space:pre;word-break:normal;overflow-wrap:normal;font:13px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace}
 .native-rich-root pre.native-code-pre :is(code,span){white-space:inherit;word-break:normal;overflow-wrap:normal;background:transparent;padding:0;font-family:inherit;font-size:inherit;line-height:inherit}
@@ -414,16 +414,40 @@ body.sidebar-collapsed .sidebar{display:none}
 .native-rich-root a.native-inline-reference{display:inline-block;max-width:100%;padding:0 6px;border:1px solid var(--line);border-radius:999px;color:var(--link);background:var(--panel2);font-size:.78em;line-height:1.5;text-decoration:none;vertical-align:baseline;overflow-wrap:anywhere}
 .native-inline-reference:hover,.native-inline-reference:focus-visible,.native-source-reference:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .native-math-scroll{display:block;width:100%;min-width:0;max-width:100%;overflow-x:auto;overflow-y:hidden;margin:12px 0;padding:4px 0}
-.native-math-scroll math{margin-inline:auto;color:inherit}
-.native-rich-root pre.native-code-pre .native-code-comment{color:#a3a3a3}
-.native-rich-root pre.native-code-pre .native-code-string{color:#a9dc76}
-.native-rich-root pre.native-code-pre .native-code-number{color:#f6bd78}
-.native-rich-root pre.native-code-pre .native-code-keyword{color:#c3a7ff}
-:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-comment{color:#626262}
-:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-string{color:#286a2d}
-:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-number{color:#955313}
-:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-keyword{color:#7041a6}
+.native-rich-root math.native-mathml:not([mathsize]){font-size:1.02em;line-height:1.35}
+.native-rich-root math.native-mathml[display="block"]{display:block;width:max-content;max-width:100%;margin:0 auto;text-align:center}
+.native-rich-root math.native-mathml:not([display="block"]){display:inline-block;max-width:100%;vertical-align:middle}
+.native-rich-root math.native-mathml mtext:not([mathsize]){font-size:.94em}
+.native-math-scroll math.native-mathml{margin-inline:auto}
+.native-rich-root pre.native-code-pre .native-code-comment,.code-block code .native-code-comment{color:#a3a3a3}
+.native-rich-root pre.native-code-pre .native-code-string,.code-block code .native-code-string{color:#a9dc76}
+.native-rich-root pre.native-code-pre .native-code-number,.code-block code .native-code-number{color:#f6bd78}
+.native-rich-root pre.native-code-pre .native-code-keyword,.code-block code .native-code-keyword{color:#c3a7ff}
+.native-rich-root pre.native-code-pre .native-code-key,.code-block code .native-code-key{color:#8cc8ff}
+.native-rich-root pre.native-code-pre .native-code-tag,.code-block code .native-code-tag{color:#80c7e8}
+.native-rich-root pre.native-code-pre .native-code-attribute,.code-block code .native-code-attribute{color:#d7a6ff}
+.native-rich-root pre.native-code-pre .native-code-property,.code-block code .native-code-property{color:#8cc8ff}
+.native-rich-root pre.native-code-pre .native-code-entity,.code-block code .native-code-entity{color:#f6bd78}
+.native-rich-root pre.native-code-pre .native-code-added,.code-block code .native-code-added{color:#8fd19e}
+.native-rich-root pre.native-code-pre .native-code-removed,.code-block code .native-code-removed{color:#f08b8b}
+.native-rich-root pre.native-code-pre .native-code-diff-hunk,.code-block code .native-code-diff-hunk{color:#9c9cff}
+:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-comment,:root[data-theme="light"] .code-block code .native-code-comment{color:#626262}
+:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-string,:root[data-theme="light"] .code-block code .native-code-string{color:#286a2d}
+:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-number,:root[data-theme="light"] .code-block code .native-code-number{color:#955313}
+:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-keyword,:root[data-theme="light"] .code-block code .native-code-keyword{color:#7041a6}
+:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-key,:root[data-theme="light"] .code-block code .native-code-key{color:#175b9a}
+:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-tag,:root[data-theme="light"] .code-block code .native-code-tag{color:#17647f}
+:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-attribute,:root[data-theme="light"] .code-block code .native-code-attribute{color:#75428e}
+:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-property,:root[data-theme="light"] .code-block code .native-code-property{color:#175b9a}
+:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-added,:root[data-theme="light"] .code-block code .native-code-added{color:#176b37}
+:root[data-theme="light"] .native-rich-root pre.native-code-pre .native-code-removed,:root[data-theme="light"] .code-block code .native-code-removed{color:#a12c2c}
+.native-canvas-frame{position:relative;display:inline-block;max-width:100%;vertical-align:top}
 .native-canvas-preview{display:block;max-width:100%;height:auto}
+.native-canvas-video-preview{position:absolute;inset:0;display:block;width:100%;height:100%;max-width:100%;object-fit:contain;background:transparent}
+.native-canvas-video-preview[hidden]{display:none}
+.native-canvas-live-only{width:min(100%,960px);aspect-ratio:16/9;overflow:hidden;border:1px solid var(--line);border-radius:8px;background:var(--panel2)}
+.native-canvas-live-placeholder{display:grid;place-items:center;width:100%;height:100%;min-height:180px;padding:24px;box-sizing:border-box;color:var(--muted);font-size:13px;text-align:center}
+.native-canvas-live-placeholder[hidden]{display:none}
 
 .native-reference-overlay{position:fixed;z-index:1000;width:min(320px,calc(100vw - 16px));padding:12px;display:grid;gap:6px;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--text);box-shadow:0 8px 30px rgba(0,0,0,.24);font-size:13px;line-height:1.45;overflow-wrap:anywhere;pointer-events:none}
 .native-reference-overlay small,.native-reference-overlay span{color:var(--muted)}
@@ -439,7 +463,8 @@ body.sidebar-collapsed .sidebar{display:none}
   .message.assistant.native-layout-deferred{content-visibility:auto;contain-intrinsic-block-size:auto 480px}
 }
 
-.native-live-canvas-frame{display:block;max-width:100%;height:auto;object-fit:contain}
-
-.message-virtual-spacer{display:block;width:100%;min-height:1px;overflow:hidden;contain:strict;pointer-events:none}
-.chat-screen.virtualized-messages{scroll-behavior:auto}
+/* Defer only block-axis layout of completed long text, not inline sizing. */
+.message.assistant.long-text-layout-deferred{min-width:0;max-width:100%;overflow-wrap:anywhere}
+@supports (content-visibility:auto) and (contain-intrinsic-block-size:auto 800px){
+  .message.assistant.long-text-layout-deferred{content-visibility:auto;contain-intrinsic-block-size:auto 800px}
+}

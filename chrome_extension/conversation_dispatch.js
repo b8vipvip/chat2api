@@ -93,35 +93,43 @@
     return task;
   }
 
-  let nativeRequestTabsHydration = null;
   async function hydrateNativeRequestTabs() {
     if (state.nativeRequestTabsHydrated) return;
-    if (nativeRequestTabsHydration) return nativeRequestTabsHydration;
-    nativeRequestTabsHydration = (async()=>{
-      try {
-        const stored = await chrome.storage.local.get("nativeRequestTabsV1");
-        const rows = Array.isArray(stored?.nativeRequestTabsV1) ? stored.nativeRequestTabsV1 : [];
-        for (const row of rows) {
-          if (!Array.isArray(row) || row.length !== 2) continue;
-          const [requestId,target] = row;
-          if (!/^req_[A-Za-z0-9_-]{8,120}$/.test(String(requestId || ""))
-              || !target || !Number.isInteger(target.tabId) || !Number.isInteger(target.windowId)
-              || !Number.isFinite(target.expiresAt) || target.expiresAt <= Date.now()) continue;
-          state.nativeRequestTabs.set(String(requestId), {
-            tabId:target.tabId, windowId:target.windowId, expiresAt:target.expiresAt,
-          });
-        }
-        while (state.nativeRequestTabs.size > 64) {
-          state.nativeRequestTabs.delete(state.nativeRequestTabs.keys().next().value);
-        }
-      } catch (_) {}
-      finally {
-        state.nativeRequestTabsHydrated = true;
-        nativeRequestTabsHydration = null;
+    state.nativeRequestTabsHydrated = true;
+    try {
+      const stored = await chrome.storage.local.get("nativeRequestTabsV1");
+      const rows = Array.isArray(stored?.nativeRequestTabsV1) ? stored.nativeRequestTabsV1 : [];
+      for (const row of rows) {
+        if (!Array.isArray(row) || row.length !== 2) continue;
+        const [requestId,target] = row;
+        if (!/^req_[A-Za-z0-9_-]{8,120}$/.test(String(requestId || ""))
+            || !target || !Number.isInteger(target.tabId) || !Number.isInteger(target.windowId)
+            || !Number.isFinite(target.expiresAt) || target.expiresAt <= Date.now()) continue;
+        state.nativeRequestTabs.set(String(requestId), {
+          tabId:target.tabId, windowId:target.windowId, expiresAt:target.expiresAt,
+        });
       }
-    })();
-    return nativeRequestTabsHydration;
+      while (state.nativeRequestTabs.size > 64) {
+        state.nativeRequestTabs.delete(state.nativeRequestTabs.keys().next().value);
+      }
+    } catch (_) {}
   }
+
+  state.renewNativeVideoRoute=async function renewNativeVideoRoute(requestId, senderTab){
+    await hydrateNativeRequestTabs();
+    const target=state.nativeRequestTabs.get(requestId);
+    const now=Date.now();
+    if(!target || target.expiresAt<=now || senderTab?.id!==target.tabId ||
+        senderTab?.windowId!==target.windowId || !isChatGptUrl(senderTab.url||""))return false;
+    if(target.expiresAt-now>=NATIVE_ROUTE_TTL_MS/2)return true;
+    const live=await chrome.tabs.get(target.tabId).catch(()=>null);
+    if(state.nativeRequestTabs.get(requestId)!==target || target.expiresAt<=Date.now() ||
+        live?.id!==target.tabId || live.windowId!==target.windowId || !isChatGptUrl(live.url||""))return false;
+    state.nativeRequestTabs.delete(requestId);
+    state.nativeRequestTabs.set(requestId,{...target,expiresAt:Date.now()+NATIVE_ROUTE_TTL_MS});
+    await persistNativeRequestTabs();
+    return true;
+  };
 
   async function persistNativeRequestTabs() {
     try {
@@ -130,25 +138,6 @@
       });
     } catch (_) {}
   }
-  state.getNativeRequestRoute = async requestId => {
-    await hydrateNativeRequestTabs();
-    const key=String(requestId||"");
-    const target=state.nativeRequestTabs.get(key);
-    if(!target || target.expiresAt<=Date.now())return null;
-    return {...target};
-  };
-  state.renewNativeRequestRoute = async requestId => {
-    await hydrateNativeRequestTabs();
-    const key=String(requestId||"");
-    const target=state.nativeRequestTabs.get(key);
-    if(!target || target.expiresAt<=Date.now())return false;
-    if(target.expiresAt-Date.now()<NATIVE_ROUTE_TTL_MS/2){
-      state.nativeRequestTabs.delete(key);
-      state.nativeRequestTabs.set(key,{...target,expiresAt:Date.now()+NATIVE_ROUTE_TTL_MS});
-      await persistNativeRequestTabs();
-    }
-    return true;
-  };
 
   function terminalTypeFor(message) {
     if (message?.type === "image.request") return "image.error";
@@ -275,6 +264,38 @@
     }
   }
 
+  async function dispatchNativeVideoControl(message) {
+    await hydrateNativeRequestTabs();
+    const requestId=String(message?.request_id || "");
+    const streamId=String(message?.stream_id || "");
+    const action=String(message?.action || "");
+    const target=state.nativeRequestTabs.get(requestId);
+    if(!target || target.expiresAt<=Date.now() || !/^[a-f0-9]{32}$/.test(streamId) ||
+        !["start","stop","keyframe"].includes(action))return {ok:false,error:"native-video-route-unavailable"};
+    const revision=Number(message?.revision);
+    if(action!=="stop" && (!Number.isInteger(revision) || revision<1))return {ok:false,error:"invalid-native-video-revision"};
+    if(action==="start" && (!Array.isArray(message.canvases) || !message.canvases.length || message.canvases.length>4 ||
+        !["vp8","jpeg"].includes(message.codec) || !Number.isInteger(message.fps) || message.fps<5 || message.fps>30 || (message.codec==="jpeg" && message.fps!==5)))return {ok:false,error:"invalid-native-video-config"};
+    if(action==="keyframe" && (!Number.isInteger(message.canvas_index) || message.canvas_index<0 || message.canvas_index>=4))
+      return {ok:false,error:"invalid-native-video-channel"};
+    try{
+      const tab=await chrome.tabs.get(target.tabId);
+      if(tab?.id!==target.tabId || tab.windowId!==target.windowId ||
+          !isChatGptUrl(tab.url || tab.pendingUrl || ""))return {ok:false,error:"original-Worker-tab-unavailable"};
+      const result=await chrome.tabs.sendMessage(tab.id,{
+        type:"chat2api.native.video.control",action,request_id:requestId,stream_id:streamId,
+        ...(Number.isInteger(revision)?{revision}:{}),
+        ...(action==="start"?{codec:message.codec,fps:message.fps,canvases:message.canvases}:{}),
+        ...(action==="keyframe"?{canvas_index:message.canvas_index}:{}),
+      });
+      return result?.ok===true?{ok:true,
+        worker_received_at_ms:result.worker_received_at_ms,
+        worker_wall_start_ms:result.worker_wall_start_ms,
+        worker_monotonic_start_ms:result.worker_monotonic_start_ms,
+      }:{ok:false,error:String(result?.error||"native-video-control-rejected").slice(0,120)};
+    }catch(_){return {ok:false,error:"original-Worker-tab-unavailable"};}
+  }
+
   async function dispatchNativeInteraction(message) {
     await hydrateNativeRequestTabs();
     const requestId = String(message?.request_id || "");
@@ -377,6 +398,19 @@
   }
 
   handleServerMessage = async function handleConversationAwareServerMessage(message) {
+    if (message?.type === "chat.native.video.control") {
+      return enqueueDispatch(async()=>{
+        const result=await dispatchNativeVideoControl(message);
+        await trySendSocket({type:"chat.native.video.control.ack",request_id:String(message.request_id||""),
+          stream_id:String(message.stream_id||""),action:String(message.action||""),
+          ok:result?.ok===true,error:String(result?.error||"").slice(0,120),
+          ...(Number.isFinite(result?.worker_received_at_ms)?{worker_received_at_ms:result.worker_received_at_ms}:{}),
+          ...(Number.isFinite(result?.worker_wall_start_ms)?{worker_wall_start_ms:result.worker_wall_start_ms}:{}),
+          ...(Number.isFinite(result?.worker_monotonic_start_ms)?{worker_monotonic_start_ms:result.worker_monotonic_start_ms}:{}),
+          worker_sent_at_ms:Date.now()});
+        return result;
+      });
+    }
     if (message?.type === "chat.native.interaction") {
       return enqueueDispatch(() => dispatchNativeInteraction(message));
     }

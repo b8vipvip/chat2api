@@ -9,11 +9,17 @@ from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 
 MAX_LINE = 2 * 1024 * 1024 + 128 * 1024
-REQUEST_HEADERS = {"accept","accept-language","cookie","authorization","referer","origin","user-agent","range","x-requested-with"}
+REQUEST_HEADERS = {"accept","accept-language","cookie","authorization","referer","origin","user-agent","range","x-requested-with","content-type"}
 
 
 def command(page, request):
     action = request["action"]
+    if action == "frame":
+        shot = page.screenshot(type="jpeg",quality=35,timeout=4000)
+        current = urlsplit(page.url)
+        safe_url = current.scheme + "://" + current.netloc + current.path if current.scheme and current.netloc else "about:blank"
+        return {"text":"","elements":[],"width":800,"height":450,"url":safe_url,
+                "frame":base64.b64encode(shot).decode() if len(shot)<=24000 else ""}
     if action == "navigate":
         page.goto(request["url"],wait_until="domcontentloaded",timeout=18000)
     elif action == "click":
@@ -63,7 +69,7 @@ def main():
 
         def bridge(route):
             request = route.request
-            if request.method not in {"GET","HEAD","OPTIONS"} or not request.url.startswith("https://"):
+            if request.method not in {"GET","HEAD","OPTIONS","POST"} or not request.url.startswith("https://"):
                 route.abort()
                 return
             sequence["value"] += 1
@@ -71,8 +77,13 @@ def main():
             for key,value in request.headers.items():
                 if key.lower() in REQUEST_HEADERS and len(value)<=4096:
                     headers[key.lower()] = value
+            post_data = request.post_data_buffer if request.method=="POST" else None
+            if post_data is not None and len(post_data)>65536:
+                route.abort()
+                return
             event = {"event":"network_request","id":sequence["value"],"url":request.url,
-                     "method":request.method,"headers":headers}
+                     "method":request.method,"headers":headers,
+                     "body":base64.b64encode(post_data or b"").decode("ascii") if request.method=="POST" else ""}
             sys.stdout.write(json.dumps(event,separators=(",",":"))+"\n")
             sys.stdout.flush()
             line = sys.stdin.buffer.readline(MAX_LINE+1)
@@ -130,17 +141,25 @@ def main():
         def respond(request):
             try:
                 result = command(page,request)
-                try:
-                    state = context.storage_state(indexed_db=True)
-                except TypeError:
-                    state = context.storage_state()
-                raw_state = json.dumps(state,ensure_ascii=False,separators=(",",":")).encode()
-                if len(raw_state)>512*1024:
-                    raise ValueError("Browser profile state too large")
-                response = {"ok":True,"data":[{"text":result["text"],
-                    "width":result["width"],"height":result["height"],"elements":result["elements"],
-                    "url":result["url"],"mode":"online_allowlisted"}],"frame":result["frame"],
-                    "profile_state":base64.b64encode(raw_state).decode("ascii")}
+                if request.get("action") == "frame":
+                    response = {"ok":True,"data":[{"text":"","width":result["width"],
+                        "height":result["height"],"elements":[],"url":result["url"],
+                        "mode":"online_allowlisted"}],"frame":result["frame"]}
+                else:
+                    try:
+                        state = context.storage_state(indexed_db=True)
+                    except TypeError:
+                        state = context.storage_state()
+                    raw_state = json.dumps(state,ensure_ascii=False,separators=(",",":")).encode()
+                    if len(raw_state)>512*1024:
+                        raise ValueError("Browser profile state too large")
+                    current = urlsplit(page.url)
+                    restore_url = page.url if (current.scheme == "https" and not current.query and not current.fragment
+                        and current.username is None and current.password is None) else ""
+                    response = {"ok":True,"restore_url":restore_url,"data":[{"text":result["text"],
+                        "width":result["width"],"height":result["height"],"elements":result["elements"],
+                        "url":result["url"],"mode":"online_allowlisted"}],"frame":result["frame"],
+                        "profile_state":base64.b64encode(raw_state).decode("ascii")}
             except Exception:
                 response = {"ok":False,"status":502}
             print(json.dumps(response,ensure_ascii=True),flush=True)

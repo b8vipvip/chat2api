@@ -149,61 +149,6 @@ function awaitFileChunkAck(event) {
 // successful local WebSocket enqueue for server-side snapshot publication.
 // The ACK is tied to the original socket and the exact request/revision/chunk.
 const pendingNativeAcks = new Map();
-const pendingNativeFrameAcks = new Map();
-const nativeFrameAckKey = event => [
-  event?.request_id,event?.surface_id,event?.sequence,event?.frame_id,
-].join(":");
-function rejectPendingNativeFrameAcks(reason){
-  for(const [key,row] of pendingNativeFrameAcks){
-    clearTimeout(row.timer);
-    pendingNativeFrameAcks.delete(key);
-    row.resolve({ok:false,error:reason});
-  }
-}
-async function awaitNativeFrameAck(event,sender){
-  if(!socketReady())return {ok:false,error:"socket-disconnected"};
-  const requestId=String(event?.request_id||"");
-  if(event?.type!=="chat.native.frame" || !/^[a-zA-Z0-9_-]{6,120}$/.test(requestId) ||
-      !sender?.tab?.id ||
-      !/^[a-f0-9]{32}$/.test(String(event?.frame_id||"")) ||
-      !Number.isInteger(event?.sequence) || event.sequence<1 ||
-      !Number.isInteger(event?.surface_id) || event.surface_id<0 || event.surface_id>3 ||
-      !Number.isInteger(event?.revision) || event.revision<1 ||
-      !Number.isInteger(event?.width) || event.width<1 || event.width>2048 ||
-      !Number.isInteger(event?.height) || event.height<1 || event.height>2048 ||
-      event.width*event.height>8*1024*1024 || event.mime_type!=="image/jpeg" ||
-      typeof event.data!=="string" || event.data.length<1 || event.data.length>1398104 ||
-      !/^[A-Za-z0-9+/]+={0,2}$/.test(event.data))
-    return {ok:false,error:"invalid-native-frame-or-worker-tab"};
-  const dispatcher=globalThis.__CHAT2API_CONVERSATION_DISPATCH_V1__;
-  const route=typeof dispatcher?.getNativeRequestRoute==="function"
-    ? await dispatcher.getNativeRequestRoute(requestId)
-    : dispatcher?.nativeRequestTabs?.get(requestId);
-  if(!route || route.tabId!==sender.tab.id || route.expiresAt<=Date.now())
-    return {ok:false,error:"invalid-native-frame-or-worker-tab"};
-  if(!socketReady())return {ok:false,error:"socket-disconnected"};
-  if(pendingNativeFrameAcks.size>=32)
-    return Promise.resolve({ok:false,error:"native-frame-ack-backpressure"});
-  const key=nativeFrameAckKey(event);
-  if(pendingNativeFrameAcks.has(key))return Promise.resolve({ok:false,error:"native-frame-ack-pending"});
-  const sentOn=socket;
-  return new Promise(resolve=>{
-    const timer=setTimeout(()=>{
-      pendingNativeFrameAcks.delete(key);
-      resolve({ok:false,error:"native-frame-server-ack-timeout"});
-    },2000);
-    pendingNativeFrameAcks.set(key,{resolve,timer,socket:sentOn});
-    if(sentOn!==socket || !socketReady()){
-      clearTimeout(timer);pendingNativeFrameAcks.delete(key);
-      resolve({ok:false,error:"native-frame-socket-replaced"});return;
-    }
-    try{sentOn.send(JSON.stringify(event));}
-    catch(_){
-      clearTimeout(timer);pendingNativeFrameAcks.delete(key);
-      resolve({ok:false,error:"native-frame-send-failed"});
-    }
-  });
-}
 // Snapshot revisions are carried inside snapshot.revision, while chunk
 // revisions (and server ACK revisions) are top-level. A previous v639 check
 // rejected every ordinary snapshot as invalid-native-envelope before send.
@@ -248,6 +193,89 @@ function awaitNativeAck(event) {
     catch (_) {
       clearTimeout(timer);pendingNativeAcks.delete(key);
       resolve({ok:false,committed:false,error:"native-send-failed"});
+    }
+  });
+}
+const pendingNativeVideoAcks = new Map();
+const pendingNativeVideoHeartbeats = new Map();
+const nativeVideoHeartbeatKey = event => [event?.request_id,event?.stream_id,event?.heartbeat_id].join(":");
+function handleNativeVideoHeartbeatAck(message,sourceSocket){
+  const key=nativeVideoHeartbeatKey(message),pending=pendingNativeVideoHeartbeats.get(key);
+  if(!pending || pending.socket!==sourceSocket || pending.revision!==message.revision)return false;
+  clearTimeout(pending.timer);pendingNativeVideoHeartbeats.delete(key);
+  pending.resolve({ok:message.accepted===true,rejected:message.accepted===false});
+  return true;
+}
+function awaitNativeVideoHeartbeat(event){
+  if(!socketReady() || pendingNativeVideoHeartbeats.size>=16 || socket.bufferedAmount>2*1024*1024)
+    return Promise.resolve({ok:false});
+  const key=nativeVideoHeartbeatKey(event);
+  if(pendingNativeVideoHeartbeats.has(key))return Promise.resolve({ok:false});
+  const sentOn=socket;
+  return new Promise(resolve=>{
+    const timer=setTimeout(()=>{
+      pendingNativeVideoHeartbeats.delete(key);resolve({ok:false});
+    },2500);
+    pendingNativeVideoHeartbeats.set(key,{resolve,timer,socket:sentOn,revision:event.revision});
+    if(sentOn!==socket || !socketReady()){
+      clearTimeout(timer);pendingNativeVideoHeartbeats.delete(key);resolve({ok:false});return;
+    }
+    try{sentOn.send(JSON.stringify(event));}
+    catch(_){clearTimeout(timer);pendingNativeVideoHeartbeats.delete(key);resolve({ok:false});}
+  });
+}
+async function renewNativeVideoTabRoute(requestId,sender){
+  if(sender?.frameId!==0 || !sender.tab)return false;
+  return globalThis.__CHAT2API_CONVERSATION_DISPATCH_V1__?.renewNativeVideoRoute?.(requestId,sender.tab);
+}
+const nativeVideoAckKey = event => [event?.request_id,event?.stream_id,event?.batch_id].join(":");
+function rejectPendingNativeVideoAcks(reason,targetSocket=null){
+  for(const [key,row] of pendingNativeVideoHeartbeats){
+    if(targetSocket && row.socket!==targetSocket)continue;
+    clearTimeout(row.timer);pendingNativeVideoHeartbeats.delete(key);
+    row.resolve({ok:false});
+  }
+  for(const [key,row] of pendingNativeVideoAcks){
+    if(targetSocket && row.socket!==targetSocket)continue;
+    clearTimeout(row.timer);pendingNativeVideoAcks.delete(key);
+    row.resolve({ok:false,error:String(reason||"video-ack-unavailable")});
+  }
+}
+function handleNativeVideoAck(message,sourceSocket){
+  const key=nativeVideoAckKey(message),pending=pendingNativeVideoAcks.get(key);
+  if(!pending || pending.socket!==sourceSocket)return false;
+  clearTimeout(pending.timer);pendingNativeVideoAcks.delete(key);
+  pending.resolve({ok:message.accepted===true,error:String(message.reason||"").slice(0,100),
+    last_sequence:Number.isInteger(message.last_sequence)?message.last_sequence:-1});
+  return true;
+}
+function awaitNativeVideoAck(event){
+  if(!socketReady())return Promise.resolve({ok:false,error:"socket-disconnected"});
+  if(event?.type!=="chat.native.video.chunk" ||
+      !/^[A-Za-z0-9_-]{6,120}$/.test(String(event.request_id||"")) ||
+      !/^[a-f0-9]{32}$/.test(String(event.stream_id||"")) ||
+      !/^[a-f0-9]{32}$/.test(String(event.batch_id||"")) ||
+      !Array.isArray(event.frames) || event.frames.length<1 || event.frames.length>8)
+    return Promise.resolve({ok:false,error:"invalid-video-envelope"});
+  if(pendingNativeVideoAcks.size>=8 || socket.bufferedAmount>2*1024*1024)
+    return Promise.resolve({ok:false,error:"video-transport-backpressure"});
+  const key=nativeVideoAckKey(event);
+  if(pendingNativeVideoAcks.has(key))return Promise.resolve({ok:false,error:"video-batch-pending"});
+  const sentOn=socket;
+  return new Promise(resolve=>{
+    const timer=setTimeout(()=>{
+      pendingNativeVideoAcks.delete(key);
+      resolve({ok:false,error:"video-server-ack-timeout"});
+    },2500);
+    pendingNativeVideoAcks.set(key,{resolve,timer,socket:sentOn});
+    if(sentOn!==socket || !socketReady()){
+      clearTimeout(timer);pendingNativeVideoAcks.delete(key);
+      resolve({ok:false,error:"video-socket-replaced"});return;
+    }
+    try{sentOn.send(JSON.stringify(event));}
+    catch(_){
+      clearTimeout(timer);pendingNativeVideoAcks.delete(key);
+      resolve({ok:false,error:"video-send-failed"});
     }
   });
 }
@@ -544,6 +572,7 @@ async function connectSocket() {
   let connection;
   try {
     connection = new WebSocket(wsUrl(settings.serverUrl, settings.clientId, settings.clientToken));
+    connection.chat2apiCreatedAt = Date.now();
     socket = connection;
   } catch (error) {
     await updateState("error", `${String(error?.message || error)} · server=${serverHost(settings.serverUrl)}`);
@@ -582,19 +611,16 @@ async function connectSocket() {
     if (socket !== connection) return;
     try {
       const message = JSON.parse(event.data);
-      if (message?.type === "voice.event.ack") {
-        handleVoiceEventAck(message,event.target);
+      if (message?.type === "chat.native.video.heartbeat.ack") {
+        handleNativeVideoHeartbeatAck(message,event.target);
         return;
       }
-      if(message?.type==="chat.native.frame.ack"){
-        const key=nativeFrameAckKey(message);
-        const pending=pendingNativeFrameAcks.get(key);
-        if(!pending || pending.socket!==event.target)return;
-        clearTimeout(pending.timer);
-        pendingNativeFrameAcks.delete(key);
-        if(message.ok===true)
-          void globalThis.__CHAT2API_CONVERSATION_DISPATCH_V1__?.renewNativeRequestRoute?.(message.request_id);
-        pending.resolve({ok:message.ok===true,error:String(message.error||"").slice(0,80)});
+      if (message?.type === "chat.native.video.ack") {
+        handleNativeVideoAck(message,event.target);
+        return;
+      }
+      if (message?.type === "voice.event.ack") {
+        handleVoiceEventAck(message,event.target);
         return;
       }
       if (message?.type === "chat.native.ack") {
@@ -624,17 +650,28 @@ async function connectSocket() {
     updateState("error", `WebSocket connection error · server=${serverHost(settings.serverUrl)}`);
   };
   connection.onclose = event => {
+    rejectPendingNativeVideoAcks("socket-closed-before-video-ack",connection);
     rejectPendingVoiceEventAcks("socket-closed-before-broker-ack",connection);
-    if (socket !== connection) return;
+    const isCurrentConnection = socket === connection;
+    const cutoffWallMs = isCurrentConnection ? Date.now() : Number(socket?.chat2apiCreatedAt || Date.now());
+    void stopNativeVideoStreamsOnDisconnect(cutoffWallMs);
+    if (!isCurrentConnection) return;
     socket = null;
     rejectPendingFileChunks("socket-closed-before-server-ack");
     rejectPendingNativeAcks("socket-closed-before-native-ack");
-    rejectPendingNativeFrameAcks("socket-closed-before-native-frame-ack");
     clearInterval(keepAliveTimer);
     const detail = event.reason || `WebSocket closed (${event.code}${event.wasClean ? ", clean" : ", abnormal"})`;
     updateState("disconnected", `${detail} · server=${serverHost(settings.serverUrl)}`);
     scheduleReconnect();
   };
+}
+async function stopNativeVideoStreamsOnDisconnect(cutoffWallMs){
+  try{
+    const tabs=await chrome.tabs.query({url:["https://chatgpt.com/*","https://www.chatgpt.com/*","https://chat.openai.com/*"]});
+    await Promise.all(tabs.filter(tab=>Number.isInteger(tab.id)).map(tab=>
+      chrome.tabs.sendMessage(tab.id,{type:"chat2api.native.video.stop-before",
+        cutoff_wall_ms:Number(cutoffWallMs)}).catch(()=>null)));
+  }catch(_){}
 }
 function scheduleReconnect() {
   clearTimeout(reconnectTimer);
@@ -674,10 +711,29 @@ async function fetchAttachment(fileId, requestId) {
   return { file_id: fileId, filename, mime_type: mimeType, size: buffer.byteLength, base64: arrayBufferToBase64(buffer) };
 }
 
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if(message.type==="chat2api.native.frame"){
-    awaitNativeFrameAck(message.event,sender).then(sendResponse)
-      .catch(error=>sendResponse({ok:false,error:String(error?.message||error)}));
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message.type === "chat2api.native.video.heartbeat") {
+    const event=message.event;
+    if(event?.type!=="chat.native.video.heartbeat" ||
+        !/^[A-Za-z0-9_-]{6,120}$/.test(String(event.request_id||"")) ||
+        !/^[a-f0-9]{32}$/.test(String(event.stream_id||"")) ||
+        !Number.isInteger(event.revision) || event.revision<1 ||
+        !/^[a-f0-9]{32}$/.test(String(event.heartbeat_id||""))){
+      sendResponse({ok:false,error:"invalid-video-heartbeat"});
+      return false;
+    }
+    awaitNativeVideoHeartbeat(event).then(async result=>{
+      if(result.ok)await renewNativeVideoTabRoute(event.request_id,_sender);
+      sendResponse(result);
+    }).catch(()=>sendResponse({ok:false}));
+    return true;
+  }
+  if (message.type === "chat2api.native.video.batch") {
+    awaitNativeVideoAck(message.event).then(async result=>{
+      if(result.ok)await renewNativeVideoTabRoute(message.event.request_id,_sender);
+      sendResponse(result);
+    })
+      .catch(error=>sendResponse({ok:false,error:String(error?.message || error)}));
     return true;
   }
   if (message.type === "chat2api.native.ack") {

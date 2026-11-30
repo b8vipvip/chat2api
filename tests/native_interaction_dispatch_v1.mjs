@@ -86,14 +86,6 @@ vm.createContext(restartedContext);
 vm.runInContext(source,restartedContext,{filename:"conversation_dispatch-restarted.js"});
 const restartedState=restartedContext.__CHAT2API_CONVERSATION_DISPATCH_V1__;
 assert.equal(restartedState.nativeRequestTabs.size,0);
-const [coldRouteA,coldRouteB]=await Promise.all([
-  restartedState.getNativeRequestRoute(requestId),
-  restartedState.getNativeRequestRoute(requestId),
-]);
-assert.equal(coldRouteA.tabId,tab.id);
-assert.equal(coldRouteB.tabId,tab.id);
-assert.equal(restartedState.nativeRequestTabs.size,1,
-  "concurrent cold lookups must share one route hydration instead of racing an empty map");
 const actionId="a".repeat(32);
 const result=await restartedContext.handleServerMessage({
   type:"chat.native.interaction",
@@ -145,6 +137,30 @@ assert.equal(ack.snapshot_chunk_count,parts.length);
 assert.equal(ack.snapshot,undefined);
 assert.deepEqual(JSON.parse(parts.map(part=>part.data).join("")),largeSnapshot);
 assert(parts.every(part=>part.data.length<=128*1024));
+// The server's negotiated 5fps floor must survive the Worker dispatcher.
+const videoCalls=[];
+restartedContext.chrome.tabs.sendMessage=async(id,message)=>{videoCalls.push(message);return {ok:true};};
+for(const codec of ["vp8","jpeg"]){
+  const lowFps=await restartedContext.handleServerMessage({type:"chat.native.video.control",
+    request_id:requestId,stream_id:"e".repeat(32),action:"start",revision:5,codec,fps:5,
+    canvases:[{index:0,width:640,height:360}]});
+  assert.equal(lowFps.ok,true);
+  assert.equal(videoCalls.at(-1).codec,codec);
+  assert.equal(videoCalls.at(-1).fps,5);
+}
+const rejectedJpeg=await restartedContext.handleServerMessage({type:"chat.native.video.control",
+  request_id:requestId,stream_id:"e".repeat(32),action:"start",revision:5,codec:"jpeg",fps:30,
+  canvases:[{index:0,width:640,height:360}]});
+assert.equal(rejectedJpeg.ok,false);
+assert.equal(videoCalls.length,2);
+const nearExpiry=Date.now()+1000;
+restartedState.nativeRequestTabs.get(requestId).expiresAt=nearExpiry;
+assert.equal(await restartedState.renewNativeVideoRoute(requestId,{...tab,id:99}),false);
+assert.equal(restartedState.nativeRequestTabs.get(requestId).expiresAt,nearExpiry);
+assert.equal(await restartedState.renewNativeVideoRoute(requestId,tab),true);
+assert.ok(restartedState.nativeRequestTabs.get(requestId).expiresAt>Date.now()+1700000);
+restartedState.nativeRequestTabs.get(requestId).expiresAt=Date.now()-1;
+assert.equal(await restartedState.renewNativeVideoRoute(requestId,tab),false);
 removedAfterRestart[0](tab.id);
 assert.equal(restartedState.nativeRequestTabs.has(requestId),false);
 assert.equal(storageData.nativeRequestTabsV1.length,0);

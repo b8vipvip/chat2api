@@ -30,21 +30,12 @@
     activeRequestRecord: null,
     recoveryInFlight: new Set(),
     nativeSnapshots: new Map(),
-    nativeSnapshotFetches: new Set(),
-    nativeSnapshotRetryAt: new Map(),
     nativeStreams: new Map(),
-    messageHeightCache: new Map(),
-    messageResizeObserver: null,
-    messageVirtualScrollPending: false,
-    messageScrollHandlerInstalled: false,
-    pinnedMessageKeys: new Set(),
-    nativeFrameUrls: new Map(),
-    nativeFrameSequences: new Map(),
-    nativeFramePendingSequences: new Map(),
-    nativeFrameHydrationAt: new Map(),
-    nativeFrameRequests: new Set(),
-    visibleNativeRequestIds: new Set(),
-    virtualizedConversationId: "",
+    nativeSnapshotHydrationInFlight: new Set(),
+    nativeSnapshotNotFound: new Set(),
+    nativeSnapshotObserver: null,
+    nativeSnapshotObserverRoot: null,
+    nativeSnapshotPruneFrame: 0,
     pendingImages: [],
     pendingImagesConversationId: "",
     pendingFiles: [],
@@ -79,16 +70,16 @@
   const MAX_CONVERSATIONS = 15;
   const MAX_MESSAGES = 100;
   const MAX_LOCAL_MESSAGES = 30;
-  const MESSAGE_VIRTUALIZE_THRESHOLD = 48;
-  const MESSAGE_VIRTUAL_OVERSCAN = 900;
-  const MESSAGE_VIRTUAL_KEEP_RECENT = 8;
-  const MAX_MESSAGE_HEIGHT_CACHE = 512;
-  const MAX_CURRENT_NATIVE_SNAPSHOTS = 32;
-  const MAX_CURRENT_NATIVE_SNAPSHOT_BYTES = 16 * 1024 * 1024;
+  const MAX_ACTIVE_NATIVE_SNAPSHOTS = 8;
+  const MAX_ACTIVE_NATIVE_SNAPSHOT_BYTES = 24 * 1024 * 1024;
+  const NATIVE_SNAPSHOT_OBSERVER_MARGIN_PX = 1200;
+  const NATIVE_SNAPSHOT_EVICTION_MARGIN_PX = 1800;
   const MAX_USER_MESSAGE_CHARS = 8000;
-  const MAX_ASSISTANT_MESSAGE_CHARS = 32000;
-  const MAX_LOCAL_MESSAGE_CHARS = 8000;
-  const ASSISTANT_TRUNCATION_NOTICE = "\n\n[回答超过 Web Chat 的 32,000 字符上限，后续内容未保存]";
+  const MAX_ASSISTANT_MESSAGE_CHARS = 256000;
+  const MAX_LOCAL_MESSAGE_CHARS = 256000;
+  const MAX_LOCAL_HISTORY_CHARS = 1200000;
+  const ASSISTANT_TRUNCATION_NOTICE = "\n\n[回答超过 Web Chat 的 256,000 字符上限，后续内容未保存]";
+  const LOCAL_TRUNCATION_NOTICE = "\n\n[本地缓存仅保留部分内容；完整回答会在服务端同步后恢复]";
   const MAX_VOICE_CONTEXT_CHARS = 8000;
   const DEFAULT_VOICE_INSTRUCTIONS = "请用自然、清晰、简洁的中文与用户进行实时语音对话。需要时结合用户提供的摄像头画面回答。";
   const MAX_IMAGES_PER_MESSAGE = 4;
@@ -278,6 +269,7 @@
     }
     updateVoiceControls();
     resizeComposer();
+    if(status==="closed" && typeof window.setTimeout==="function")window.setTimeout(()=>resumeVisibleNativeVideo(),0);
   }
 
   function appendVoiceTranscript(role, value) {
@@ -1002,12 +994,33 @@
 
   function persistHistorySnapshot() {
     if (!state.storageKey) return;
-    const payload = state.conversations.map((conversation) => ({
+    const conversations = state.conversations.slice(-MAX_CONVERSATIONS);
+    const priority = [...conversations].sort((a,b) => {
+      const activeA = a.id === state.activeConversationId ? 1 : 0;
+      const activeB = b.id === state.activeConversationId ? 1 : 0;
+      return activeB-activeA || String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
+    });
+    let remaining = MAX_LOCAL_HISTORY_CHARS;
+    const messagesByConversation = new Map();
+    for (const conversation of priority) {
+      const messages = [];
+      for (const message of (conversation.messages || []).slice(-MAX_LOCAL_MESSAGES).reverse()) {
+        const limit = Math.min(MAX_LOCAL_MESSAGE_CHARS, remaining);
+        if (limit <= 0) break;
+        let content = normalizeMessageContent(message.content, message.role, limit);
+        if (message.role === "assistant" && typeof message.content === "string" &&
+            message.content.length > limit && limit > LOCAL_TRUNCATION_NOTICE.length) {
+          content = message.content.slice(0,limit-LOCAL_TRUNCATION_NOTICE.length) + LOCAL_TRUNCATION_NOTICE;
+        }
+        const weight = typeof content === "string" ? content.length : JSON.stringify(content || "").length;
+        remaining = Math.max(0,remaining-weight);
+        messages.push({...message,content});
+      }
+      messagesByConversation.set(conversation.id,messages.reverse());
+    }
+    const payload = conversations.map(conversation => ({
       ...conversation,
-      messages: (conversation.messages || []).slice(-MAX_LOCAL_MESSAGES).map((message) => ({
-        ...message,
-        content: normalizeMessageContent(message.content, message.role, MAX_LOCAL_MESSAGE_CHARS),
-      })),
+      messages: messagesByConversation.get(conversation.id) || [],
     }));
     try {
       localStorage.setItem(state.storageKey, JSON.stringify(payload));
@@ -1939,7 +1952,6 @@
         const toolbar = document.createElement("div");
         toolbar.className = "code-toolbar";
         const label = document.createElement("span");
-        label.textContent = language;
         const copy = document.createElement("button");
         copy.type = "button";
         copy.textContent = "复制代码";
@@ -1950,7 +1962,13 @@
         toolbar.append(label, copy);
         const pre = document.createElement("pre");
         const code = document.createElement("code");
-        code.textContent = codeLines.join("\n");
+        const codeText = codeLines.join("\n");
+        const highlighter = window.Chat2APINativeRendererV1;
+        const highlighted = typeof highlighter?.highlightCodeElement === "function" &&
+          highlighter.highlightCodeElement(code, codeText, language);
+        if (!highlighted) code.textContent = codeText;
+        label.textContent = highlighter?.normalizeCodeLanguage?.(language) ||
+          code.getAttribute("data-code-language") || language || "code";
         pre.appendChild(code);
         wrapper.append(toolbar, pre);
         container.appendChild(wrapper);
@@ -2047,142 +2065,6 @@
     }
   }
 
-  function calculateMessageVirtualization(heights,virtualizable,scrollTop,viewportHeight,overscan,stickToBottom,pinnedIndices=[]) {
-    const count=heights.length;
-    const prefix=new Array(count+1).fill(0);
-    for(let index=0;index<count;index++)
-      prefix[index+1]=prefix[index]+Math.max(1,Number(heights[index])||1);
-    const totalHeight=prefix[count];
-    if(count<=MESSAGE_VIRTUALIZE_THRESHOLD)
-      return {indices:Array.from({length:count},(_,index)=>index),prefix,totalHeight,virtualized:false};
-    const viewport=Math.max(1,Number(viewportHeight)||600);
-    const extra=Math.max(0,Number(overscan)||0);
-    let start=0,end=count;
-    if(stickToBottom){
-      start=count;
-      let covered=0;
-      while(start>0 && (covered<viewport+extra*2 || count-start<MESSAGE_VIRTUAL_KEEP_RECENT)){
-        start--;
-        covered+=Math.max(1,Number(heights[start])||1);
-      }
-    }else{
-      const top=Math.max(0,(Number(scrollTop)||0)-extra);
-      const bottom=Math.max(top+viewport,(Number(scrollTop)||0)+viewport+extra);
-      start=0;
-      while(start<count && prefix[start+1]<top)start++;
-      end=start;
-      while(end<count && prefix[end]<bottom)end++;
-      if(end===start && start<count)end++;
-    }
-    const selected=new Set();
-    for(let index=start;index<end;index++)selected.add(index);
-    for(let index=0;index<count;index++)if(virtualizable[index]===false)selected.add(index);
-    for(const index of pinnedIndices||[])
-      if(Number.isInteger(index) && index>=0 && index<count)selected.add(index);
-    for(let index=Math.max(0,count-MESSAGE_VIRTUAL_KEEP_RECENT);index<count;index++)selected.add(index);
-    const indices=[...selected].sort((a,b)=>a-b);
-    return {indices,prefix,totalHeight,virtualized:indices.length<count};
-  }
-
-  function messageCacheKey(conversation,message,index){
-    return String(conversation?.id||"conversation")+":"+String(message?.id||index);
-  }
-
-  function estimateNativeTreeHeight(root){
-    const stack=[root];
-    let height=0,nodes=0;
-    while(stack.length && nodes<600){
-      const node=stack.pop();
-      if(!node || typeof node!=="object")continue;
-      nodes++;
-      switch(node.tag){
-        case "p": height+=44;break;
-        case "h1":case "h2":case "h3":case "h4": height+=48;break;
-        case "pre":case "code":case "code_block": height+=160;break;
-        case "table": height+=190;break;
-        case "img":case "canvas_raster":case "video":case "audio": height+=230;break;
-        case "svg": height+=180;break;
-        case "ul":case "ol": height+=88;break;
-        case "blockquote": height+=72;break;
-        case "input":case "select":case "button":case "details": height+=58;break;
-        case "math":case "math_block": height+=96;break;
-      }
-      if(Array.isArray(node.children))for(const child of node.children)stack.push(child);
-    }
-    return Math.min(3200,Math.max(0,height));
-  }
-
-  function estimateMessageHeight(message,snapshot){
-    const text=message?.role==="user"?messageText(message):String(message?.content||"");
-    let height=message?.role==="user"?86:116;
-    height+=Math.min(2200,Math.ceil(text.length/90)*21);
-    height+=Math.min(520,(Array.isArray(message?.references)?message.references.length:0)*46);
-    height+=Math.min(520,(Array.isArray(message?.toolEvents)?message.toolEvents.length:0)*54);
-    height+=Math.min(720,messageImageIds(message).length*180);
-    height+=Math.min(420,messageFileAttachments(message).length*72);
-    if(snapshot?.root)height=Math.max(height,estimateNativeTreeHeight(snapshot.root)+80);
-    return Math.max(96,Math.min(3400,height+28));
-  }
-
-  function ensureMessageResizeObserver(){
-    if(state.messageResizeObserver || typeof ResizeObserver!=="function")return;
-    state.messageResizeObserver=new ResizeObserver(entries=>{
-      const screen=$("chatScreen");
-      if(!screen)return;
-      const viewportTop=screen.getBoundingClientRect().top;
-      let scrollAdjustment=0;
-      for(const entry of entries){
-        const key=entry.target?.dataset?.messageCacheKey;
-        if(!key)continue;
-        const rect=entry.target.getBoundingClientRect();
-        const margin=Number.parseFloat(getComputedStyle(entry.target).marginBottom||"0")||0;
-        const measured=rect.height+margin;
-        if(!Number.isFinite(measured) || measured<24)continue;
-        const previous=state.messageHeightCache.get(key);
-        if(previous && Math.abs(previous-measured)>0.5 && rect.bottom<viewportTop)
-          scrollAdjustment+=measured-previous;
-        state.messageHeightCache.set(key,measured);
-      }
-      while(state.messageHeightCache.size>MAX_MESSAGE_HEIGHT_CACHE)
-        state.messageHeightCache.delete(state.messageHeightCache.keys().next().value);
-      if(scrollAdjustment)screen.scrollTop=Math.max(0,screen.scrollTop+scrollAdjustment);
-    });
-  }
-
-  function installMessageVirtualScrollHandler(screen){
-    if(state.messageScrollHandlerInstalled || !screen?.addEventListener)return;
-    screen.addEventListener("scroll",()=>{
-      if(state.messageVirtualScrollPending ||
-          (currentConversation()?.messages?.length||0)<=MESSAGE_VIRTUALIZE_THRESHOLD)return;
-      state.messageVirtualScrollPending=true;
-      const schedule=window.requestAnimationFrame||((callback)=>window.setTimeout(callback,16));
-      schedule(()=>{
-        state.messageVirtualScrollPending=false;
-        if(currentConversation()?.messages?.length>MESSAGE_VIRTUALIZE_THRESHOLD)renderMessages();
-      });
-    },{passive:true});
-    state.messageScrollHandlerInstalled=true;
-  }
-
-  function pinMessageWhileLocallyExpanded(article,key){
-    const update=()=>{
-      const playing=[...article.querySelectorAll("audio,video")].some(media=>!media.paused&&!media.ended);
-      const expanded=[...article.querySelectorAll("details")].some(details=>details.open);
-      if(playing || expanded){
-        state.pinnedMessageKeys.add(key);
-        while(state.pinnedMessageKeys.size>128)
-          state.pinnedMessageKeys.delete(state.pinnedMessageKeys.values().next().value);
-      }else state.pinnedMessageKeys.delete(key);
-    };
-    article.querySelectorAll("audio,video").forEach(media=>{
-      media.addEventListener("play",update);
-      media.addEventListener("pause",update);
-      media.addEventListener("ended",update);
-    });
-    article.querySelectorAll("details").forEach(details=>details.addEventListener("toggle",update));
-    update();
-  }
-
   function shouldAutoScroll(screen, threshold = 96) {
     if (!screen) return true;
     const remaining = Number(screen.scrollHeight || 0) -
@@ -2193,48 +2075,155 @@
   // Remove obsolete articles before inserting replacements. Unchanged
   // native articles stay attached, preserving focus, local disclosure
   // state, media playback and horizontal scroll during unrelated updates.
-  function reconcileMessageArticles(root,elements) {
-    const retained=new Set(elements);
+  function reconcileMessageArticles(root,articles) {
+    const retained=new Set(articles);
     for(const child of Array.from(root.children)) {
-      if(!retained.has(child)){
-        if(child.classList?.contains("message"))state.messageResizeObserver?.unobserve(child);
+      if(!retained.has(child)) {
+        state.nativeSnapshotObserver?.unobserve(child);
+        window.Chat2APINativeRendererV1?.flushPlaybackWithin?.(child);
         child.remove();
       }
     }
-    elements.forEach((element,index)=>{
+    articles.forEach((article,index)=>{
       const current=root.children[index] || null;
-      if(current!==element)root.insertBefore(element,current);
-      if(element.classList?.contains("message") && element.dataset?.messageCacheKey)
-        state.messageResizeObserver?.observe(element);
+      if(current!==article) root.insertBefore(article,current);
     });
   }
 
   // Keep media and interactive replies fully laid out. Static final
   // articles may use browser-managed offscreen layout deferral, without
   // removing content or its request-bound native DOM from the conversation.
-  function nativeSnapshotHasCanvas(snapshot){
-    const stack=[snapshot?.root];
-    let visited=0;
-    while(stack.length && visited++<2000){
-      const node=stack.pop();
-      if(!node || typeof node!=="object")continue;
-      if(node.tag==="canvas_raster" || node.tag==="canvas")return true;
-      if(Array.isArray(node.children))for(const child of node.children)stack.push(child);
-    }
-    return false;
-  }
-
   function nativeSnapshotCanDeferLayout(snapshot) {
     if(!snapshot || snapshot.finality!=="verified-final" || snapshot.files?.length) return false;
     const stack=[snapshot.root];
     while(stack.length){
       const node=stack.pop();
       if(!node || typeof node!=="object") continue;
-      if(node.interaction_id || ["img","canvas_raster","input","select","details"].includes(node.tag) ||
+      if(node.interaction_id || ["img","audio","video","canvas","canvas_raster","canvas_surface","input","select","details"].includes(node.tag) ||
         (node.tag==="button" && node.control?.kind!=="copy")) return false;
       if(Array.isArray(node.children)) for(const child of node.children) stack.push(child);
     }
     return true;
+  }
+
+
+  // Measure serialized snapshot payloads consistently so the active rich-DOM budget
+  // does not depend on browser-specific node-count or heap-size estimates.
+  function nativeSnapshotByteSize(snapshot) {
+    if(!snapshot || typeof snapshot!=="object")return 0;
+    const sizes=state.nativeSnapshotSizes || (state.nativeSnapshotSizes=new WeakMap());
+    let size=sizes.get(snapshot);
+    if(size===undefined){size=JSON.stringify(snapshot).length*2;sizes.set(snapshot,size);}
+    return size;
+  }
+
+  // Keep the visible rich replies resident; evict the farthest offscreen
+  // static snapshots first when the active DOM or snapshot budget is exceeded.
+  function selectNativeSnapshotEvictions(candidates,maxCount=MAX_ACTIVE_NATIVE_SNAPSHOTS,
+      maxBytes=MAX_ACTIVE_NATIVE_SNAPSHOT_BYTES) {
+    const rows=Array.isArray(candidates)?candidates:[];
+    let remainingCount=rows.length;
+    let remainingBytes=rows.reduce((sum,row)=>sum+Math.max(0,Number(row?.bytes)||0),0);
+    const eligible=rows.filter(row=>row && typeof row.requestId==="string" &&
+      Number.isFinite(row.distance) && row.distance>NATIVE_SNAPSHOT_EVICTION_MARGIN_PX &&
+      Number.isFinite(row.bytes) && row.bytes>=0)
+      .sort((a,b)=>b.distance-a.distance || b.bytes-a.bytes);
+    const evictions=[];
+    for(const row of eligible){
+      if(remainingCount<=maxCount && remainingBytes<=maxBytes)break;
+      evictions.push(row.requestId);
+      remainingCount-=1;
+      remainingBytes-=row.bytes;
+    }
+    return evictions;
+  }
+
+  function ensureNativeSnapshotObserver(screen) {
+    if(state.nativeSnapshotObserver && state.nativeSnapshotObserverRoot===screen)
+      return state.nativeSnapshotObserver;
+    state.nativeSnapshotObserver?.disconnect();
+    state.nativeSnapshotObserver=null;
+    state.nativeSnapshotObserverRoot=screen;
+    if(typeof IntersectionObserver!=="function")return null;
+    state.nativeSnapshotObserver=new IntersectionObserver(entries=>{
+      for(const entry of entries){
+        if(!entry.isIntersecting)continue;
+        const article=entry.target;
+        state.nativeSnapshotObserver?.unobserve(article);
+        if(!article.isConnected)continue;
+        const requestId=article.getAttribute("data-chat2api-native-request-id");
+        if(!requestId)continue;
+        void hydrateNativeSnapshotOnce(requestId).then(()=>{
+          if(!article.isConnected || state.nativeSnapshots.get(requestId)?.finality==="verified-final" ||
+             state.nativeSnapshotNotFound.has(requestId))return;
+          window.setTimeout(()=>{
+            if(article.isConnected && state.nativeSnapshotObserver)
+              state.nativeSnapshotObserver.observe(article);
+          },5000);
+        });
+      }
+    },{root:screen,rootMargin:NATIVE_SNAPSHOT_OBSERVER_MARGIN_PX+"px 0px",threshold:0});
+    return state.nativeSnapshotObserver;
+  }
+
+  function observeNativeSnapshotArticle(article,observer) {
+    const requestId=article?.getAttribute?.("data-chat2api-native-request-id");
+    if(!requestId || article.getAttribute("data-chat2api-native-pending")==="true")return;
+    if(state.nativeSnapshotNotFound.has(requestId))return;
+    const message=article.chat2apiMessage;
+    if(message && nativeSnapshotForMessage(message))return;
+    if(observer)observer.observe(article);
+  }
+
+  function hydrateNativeSnapshotsNearViewport(screen) {
+    const root=$("messages");
+    if(!root || !screen?.getBoundingClientRect)return;
+    const viewport=screen.getBoundingClientRect();
+    const margin=NATIVE_SNAPSHOT_OBSERVER_MARGIN_PX;
+    for(const article of Array.from(root.children)){
+      const requestId=article.getAttribute("data-chat2api-native-request-id");
+      if(!requestId || article.getAttribute("data-chat2api-native-pending")==="true" ||
+         state.nativeSnapshotNotFound.has(requestId))continue;
+      if(article.chat2apiMessage && nativeSnapshotForMessage(article.chat2apiMessage))continue;
+      const rect=article.getBoundingClientRect();
+      if(rect.bottom>=viewport.top-margin && rect.top<=viewport.bottom+margin)
+        void hydrateNativeSnapshotOnce(requestId);
+    }
+  }
+
+  function pruneActiveNativeSnapshots(screen) {
+    const root=$("messages");
+    if(!root || !state.nativeSnapshots?.size || !screen?.getBoundingClientRect)return false;
+    const viewport=screen.getBoundingClientRect();
+    const records=[];
+    for(const article of Array.from(root.children)){
+      if(article.chat2apiNativeDeferrable!==true)continue;
+      const requestId=article.getAttribute("data-chat2api-native-request-id");
+      const snapshot=requestId?state.nativeSnapshots.get(requestId):null;
+      if(!snapshot || snapshot.finality!=="verified-final")continue;
+      const rect=article.getBoundingClientRect();
+      const distance=rect.bottom<viewport.top ? viewport.top-rect.bottom :
+        rect.top>viewport.bottom ? rect.top-viewport.bottom : 0;
+      records.push({requestId,bytes:nativeSnapshotByteSize(snapshot),distance});
+    }
+    const evictions=selectNativeSnapshotEvictions(records);
+    if(!evictions.length)return false;
+    for(const requestId of evictions)state.nativeSnapshots.delete(requestId);
+    return true;
+  }
+
+  function bindNativeSnapshotScrollPruning(screen) {
+    if(screen.chat2apiNativePruneBound)return;
+    screen.chat2apiNativePruneBound=true;
+    screen.addEventListener("scroll",()=>{
+      if(state.nativeSnapshotPruneFrame)return;
+      const schedule=window.requestAnimationFrame || (callback=>window.setTimeout(callback,16));
+      state.nativeSnapshotPruneFrame=schedule(()=>{
+        state.nativeSnapshotPruneFrame=0;
+        if(pruneActiveNativeSnapshots(screen))renderMessages();
+        if(!state.nativeSnapshotObserver)hydrateNativeSnapshotsNearViewport(screen);
+      });
+    },{passive:true});
   }
 
   function renderMessages() {
@@ -2245,68 +2234,46 @@
     const root = $("messages");
     const conversation = currentConversation();
     if (!conversation || !conversation.messages.length) {
-      state.virtualizedConversationId="";
-      state.visibleNativeRequestIds.clear();
-      reconcileMessageArticles(root,[]);
-      screen.classList.remove("virtualized-messages");
+      for(const child of Array.from(root.children)){
+        state.nativeSnapshotObserver?.unobserve(child);
+        window.Chat2APINativeRendererV1?.flushPlaybackWithin?.(child);
+      }
+      root.replaceChildren();
       showOnly("welcomeScreen");
       return;
     }
-    ensureMessageResizeObserver();
-    installMessageVirtualScrollHandler(screen);
-    const messages=conversation.messages;
-    const snapshots=messages.map(message=>
-      message.role==="assistant" ? nativeSnapshotForMessage(message) : null);
-    const keys=messages.map((message,index)=>messageCacheKey(conversation,message,index));
-    const heights=messages.map((message,index)=>{
-      const cached=state.messageHeightCache.get(keys[index]);
-      if(cached)return cached;
-      const estimate=estimateMessageHeight(message,snapshots[index]);
-      state.messageHeightCache.set(keys[index],estimate);
-      return estimate;
-    });
-    const virtualizable=messages.map((message,index)=>
-      !message.pending && message.id!==state.streamingMessageId &&
-      !state.pinnedMessageKeys.has(keys[index]));
-    const focusedArticle=document.activeElement?.closest?.(".message");
-    const focusedKey=focusedArticle?.dataset?.messageCacheKey;
-    const focusedIndex=focusedKey?keys.indexOf(focusedKey):-1;
-    const pinnedIndices=focusedIndex>=0?[focusedIndex]:[];
-    const plan=typeof ResizeObserver==="function"
-      ? calculateMessageVirtualization(heights,virtualizable,screen.scrollTop,
-          screen.clientHeight,MESSAGE_VIRTUAL_OVERSCAN,stickToBottom,pinnedIndices)
-      : {indices:Array.from({length:messages.length},(_,index)=>index),
-         prefix:[0,...heights.reduce((sum,height)=>{sum.push(sum[sum.length-1]+height);return sum;},[0]).slice(1)],
-         virtualized:false};
-    screen.classList.toggle("virtualized-messages",plan.virtualized);
-    state.virtualizedConversationId=String(conversation.id||"");
-    state.visibleNativeRequestIds=new Set(plan.indices
-      .map(index=>String(messages[index]?.requestId||"")).filter(Boolean));
     const reusable=new Map();
     for(const child of root.children){
-      const identity=child.chat2apiMessageIdentity || child.chat2apiNativeIdentity;
+      const identity=child.chat2apiNativeIdentity;
       if(identity && identity.conversation===conversation && identity.owner===state.storageKey)
-        reusable.set(String(identity.messageId || identity.message?.id || ""),child);
+        reusable.set(identity.message.id,child);
     }
-    const articlesByIndex=new Map();
+    const articles=[];
     showOnly("chatScreen");
-    plan.indices.forEach((index) => {
-      const message=messages[index];
-      const snapshot=snapshots[index];
-      const messageKey=keys[index];
+    conversation.messages.forEach((message) => {
+      const snapshot=message.role==="assistant" ? nativeSnapshotForMessage(message) : null;
       const cacheable=Boolean(snapshot?.finality==="verified-final" && !message.pending &&
         message.recoveryStatus==="completed" && message.id!==state.streamingMessageId);
-      const fingerprint=JSON.stringify([message.role,message.content,message.createdAt,message.pending,
-        message.references,message.toolEvents,message.recoveryStatus,messageImageIds(message),
-        messageFileAttachments(message),referencesForMessage(message)]);
-      const existing=reusable.get(String(message.id||index));
-      const previous=existing?.chat2apiMessageIdentity || existing?.chat2apiNativeIdentity;
+      const fingerprint=cacheable?JSON.stringify([message.content,message.createdAt,message.references,
+        message.toolEvents,message.recoveryStatus,referencesForMessage(message)]):"";
+      const existing=cacheable?reusable.get(message.id):null;
+      const previous=existing?.chat2apiNativeIdentity;
       if(previous?.message===message && previous.snapshot===snapshot && previous.fingerprint===fingerprint){
-        articlesByIndex.set(index,existing);
+        articles.push(existing);
         return;
       }
       const article = document.createElement("article");
       article.className = "message " + message.role;
+      if(message.role==="assistant" && !message.pending &&
+          message.id!==state.streamingMessageId &&
+          typeof message.content==="string" && message.content.length>50000){
+        article.classList.add("long-text-layout-deferred");
+      }
+      if(message.role==="assistant" && message.requestId){
+        article.setAttribute("data-chat2api-native-request-id",message.requestId);
+        article.setAttribute("data-chat2api-native-pending",message.pending?"true":"false");
+        article.chat2apiMessage=message;
+      }
       const avatar = document.createElement("div");
       avatar.className = "message-avatar";
       avatar.textContent = message.role === "user" ? "你" : "c";
@@ -2434,7 +2401,8 @@
             const status = document.createElement("div");
             status.className = "native-delivery-state";
             status.textContent = message.nativeFinality==="verified-final"
-              ? "正在恢复原生内容…" : "没有可显示的文本 · 原生内容尚未到达";
+              ? "原生富内容已延迟加载，滚动到此处自动恢复"
+              : "没有可显示的文本 · 原生内容尚未到达";
             body.appendChild(status);
           }
         }
@@ -2449,11 +2417,6 @@
         caret.setAttribute("aria-label", "正在生成");
         body.appendChild(caret);
       }
-      article.dataset.messageCacheKey=messageKey;
-      article.dataset.messageIndex=String(index);
-      article.dataset.messageRequestId=String(message.requestId||"");
-      article.chat2apiMessageIdentity={conversation,message,messageId:String(message.id||index),
-        snapshot,fingerprint,owner:state.storageKey};
       const actions = document.createElement("div");
       actions.className = "message-actions";
       if (message.role === "assistant" && message.pending && message.requestId) {
@@ -2500,47 +2463,19 @@
       actions.appendChild(copy);
       content.append(header, body, actions);
       article.append(avatar, content);
-      pinMessageWhileLocallyExpanded(article,messageKey);
       if(cacheable && nativeRendered) {
-        article.chat2apiNativeIdentity={conversation,message,messageId:String(message.id||index),
-          snapshot,fingerprint,owner:state.storageKey};
-        if(nativeSnapshotCanDeferLayout(snapshot) && !state.nativeFrameRequests.has(message.requestId))
-          article.classList.add("native-layout-deferred");
+        article.chat2apiNativeIdentity={conversation,message,snapshot,fingerprint,owner:state.storageKey};
+        article.chat2apiNativeDeferrable=nativeSnapshotCanDeferLayout(snapshot);
+        if(article.chat2apiNativeDeferrable) article.classList.add("native-layout-deferred");
       }
-      articlesByIndex.set(index,article);
+      articles.push(article);
     });
     document.querySelector(".native-reference-overlay")?.remove();
-    const spacerCache=new Map([...root.children]
-      .filter(child=>child.classList?.contains("message-virtual-spacer"))
-      .map(child=>[child.dataset.virtualSpacerKey,child]));
-    const elements=[];
-    let cursor=0;
-    const spacerFor=(start,end)=>{
-      const spacerKey=String(conversation.id||"")+":"+start+"-"+end;
-      const spacer=spacerCache.get(spacerKey)||document.createElement("div");
-      spacer.className="message-virtual-spacer";
-      spacer.dataset.virtualSpacerKey=spacerKey;
-      spacer.setAttribute("aria-hidden","true");
-      spacer.style.height=Math.max(0,plan.prefix[end]-plan.prefix[start])+"px";
-      return spacer;
-    };
-    for(const index of plan.indices){
-      if(index>cursor)elements.push(spacerFor(cursor,index));
-      const article=articlesByIndex.get(index);
-      if(article)elements.push(article);
-      cursor=index+1;
-    }
-    if(cursor<messages.length)elements.push(spacerFor(cursor,messages.length));
-    reconcileMessageArticles(root,elements);
-    for(const index of plan.indices){
-      const message=messages[index];
-      if(message.role==="assistant" && message.requestId){
-        if(!snapshots[index] && !message.pending && message.recoveryStatus==="completed")
-          ensureNativeSnapshotForMessage(message);
-        if(nativeSnapshotHasCanvas(snapshots[index]))void hydrateNativeFrameStream(message.requestId);
-        else if(state.nativeFrameRequests.has(message.requestId))void streamNativeContent(message.requestId);
-      }
-    }
+    reconcileMessageArticles(root,articles);
+    const nativeObserver=ensureNativeSnapshotObserver(screen);
+    for(const article of articles)observeNativeSnapshotArticle(article,nativeObserver);
+    if(!nativeObserver)hydrateNativeSnapshotsNearViewport(screen);
+    bindNativeSnapshotScrollPruning(screen);
     if (stickToBottom) screen.scrollTop = screen.scrollHeight;
     else screen.scrollTop = previousScrollTop;
   }
@@ -5239,20 +5174,37 @@
     return rows;
   }
   function nativePlaybackOptions(conversation,message) {
-    const owner=state.storageKey, requestId=message.requestId;
+    const owner=state.storageKey, userId=String(state.user?.user_id || ""), requestId=message.requestId;
     return {
       playback:normalizeMediaPlayback(message.mediaPlayback),
-      onPlayback(fileId,positionMs){
-        if(!owner || state.storageKey!==owner || !requestId) return;
+      onPlayback(fileId,positionMs,force,checkpointAt){
+        if(!owner || state.storageKey!==owner || String(state.user?.user_id || "")!==userId || !requestId) return;
         const current=state.conversations.find(row=>row.id===conversation.id);
         const live=current?.messages.find(row=>row.id===message.id && row.requestId===requestId);
         if(!live) return;
-        const next=normalizeMediaPlayback([{fileId,positionMs,updatedAt:Date.now()},
-          ...normalizeMediaPlayback(live.mediaPlayback).filter(row=>row.fileId!==fileId)]);
-        if(!next.length || JSON.stringify(next)===JSON.stringify(live.mediaPlayback || [])) return;
-        live.mediaPlayback=next;
-        persistHistorySnapshot();
-        if(state.remoteSyncReady) scheduleConversationSync(current.id);
+        const updatedAt=Number.isSafeInteger(checkpointAt)?checkpointAt:Date.now();
+        const checkpoint=normalizeMediaPlayback([{fileId,positionMs,updatedAt}])[0];
+        if(!checkpoint)return;
+        const next=normalizeMediaPlayback([checkpoint,...normalizeMediaPlayback(live.mediaPlayback)]);
+        const selected=next.find(row=>row.fileId===fileId);
+        if(!selected || selected.updatedAt!==updatedAt || selected.positionMs!==positionMs)return;
+        const changed=JSON.stringify(next)!==JSON.stringify(live.mediaPlayback || []);
+        if(changed){
+          live.mediaPlayback=next;
+          persistHistorySnapshot();
+        }
+        if(force===true && userId){
+          // A metadata ACK does not prove that this tab has seen the complete
+          // conversation at that revision. Never advance the full-row CAS here.
+          // A later PUT must reconcile against the actual server row.
+          void fetch("/api/user/chat/conversations/"+encodeURIComponent(current.id)+"/media-playback",{
+            method:"POST",credentials:"same-origin",keepalive:true,
+            headers:{"Content-Type":"application/json","Accept":"application/json","X-Chat2API-User-ID":userId},
+            body:JSON.stringify({message_id:message.id,request_id:requestId,file_id:fileId,
+              position_ms:positionMs,updated_at:updatedAt}),
+          }).catch(()=>{});
+        }
+        if(state.remoteSyncReady && (changed || force===true)) scheduleConversationSync(current.id);
       },
     };
   }
@@ -5289,6 +5241,394 @@
     const merged = {...snapshot,assets,files,finality};
     return JSON.stringify(merged) === JSON.stringify(previous) ? null : merged;
   }
+  function nativeSnapshotHasCanvas(snapshot){
+    if(!snapshot || typeof snapshot!=="object")return false;
+    const stack=[snapshot.root];
+    while(stack.length){
+      const node=stack.pop();
+      if(!node || typeof node!=="object")continue;
+      if(node.tag==="canvas_raster" || node.tag==="canvas_surface")return true;
+      if(Array.isArray(node.children))stack.push(...node.children);
+    }
+    return false;
+  }
+
+  function nativeVideoChannelListValid(canvases){
+    if(!Array.isArray(canvases) || !canvases.length || canvases.length>4)return false;
+    const maxWidth=4096,maxHeight=2160;
+    const indexes=new Set();
+    let totalPixels=0;
+    for(const channel of canvases){
+      if(!channel || !Number.isInteger(channel.index) || channel.index<0 || channel.index>=4 ||
+          indexes.has(channel.index) || !Number.isInteger(channel.width) || !Number.isInteger(channel.height) ||
+          channel.width<2 || channel.height<2 || channel.width>maxWidth || channel.height>maxHeight)return false;
+      indexes.add(channel.index);
+      totalPixels+=channel.width*channel.height;
+      if(totalPixels>12*1024*1024)return false;
+    }
+    return true;
+  }
+
+  function nativeVideoPresentationOrigin(opened,clientSentWallMs,clientReceivedWallMs,clientSentPerfMs,clientReceivedPerfMs){
+    const clock=opened?.worker_clock;
+    const serverReceived=Number(opened?.server_received_at_ms);
+    const serverSent=Number(opened?.server_sent_at_ms);
+    const values=[clientSentWallMs,clientReceivedWallMs,clientSentPerfMs,clientReceivedPerfMs,
+      serverReceived,serverSent,clock?.offset_ms,clock?.uncertainty_ms,clock?.worker_wall_start_ms];
+    if(values.some(value=>typeof value!=="number" || !Number.isFinite(value)) ||
+        clock.uncertainty_ms<0 || serverSent<serverReceived)return null;
+    const clientRtt=clientReceivedPerfMs-clientSentPerfMs;
+    const clientWallElapsed=clientReceivedWallMs-clientSentWallMs;
+    const serverWork=serverSent-serverReceived;
+    const networkRtt=clientRtt-serverWork;
+    if(clientRtt<0 || Math.abs(clientWallElapsed-clientRtt)>50 ||
+        networkRtt<0 || networkRtt>10000)return null;
+    const serverMinusClient=((serverReceived-clientSentWallMs)+(serverSent-clientReceivedWallMs))/2;
+    const uncertainty=clock.uncertainty_ms+networkRtt/2;
+    if(!Number.isFinite(serverMinusClient) || uncertainty>100)return null;
+    const workerStartClientWall=clock.worker_wall_start_ms-clock.offset_ms-serverMinusClient;
+    const clientPerfOrigin=clientReceivedPerfMs+(workerStartClientWall-clientReceivedWallMs);
+    if(!Number.isFinite(clientPerfOrigin))return null;
+    return {timestamp:0,wall:clientPerfOrigin+160,uncertainty_ms:uncertainty};
+  }
+
+  const nativeVideoSessions=new Map();
+  function nativeVideoHost(requestId){
+    for(const host of document.querySelectorAll('[data-chat2api-native-render-request-id]')){
+      if(host.getAttribute("data-chat2api-native-render-request-id")===requestId &&
+          host.getAttribute("data-chat2api-native-render-finality")==="verified-final")return host;
+    }
+    return null;
+  }
+  function nativeVideoCanvas(requestId,index){
+    const host=nativeVideoHost(requestId);
+    if(!host)return null;
+    for(const canvas of host.querySelectorAll("canvas.native-canvas-video-preview[data-native-frame-index]"))
+      if(Number(canvas.getAttribute("data-native-frame-index"))===index)return canvas;
+    return null;
+  }
+  function nativeVideoHostVisible(host){
+    if(!host?.isConnected)return false;
+    const rect=host.getBoundingClientRect();
+    return rect.width>0 && rect.height>0 && rect.bottom>0 && rect.top<window.innerHeight;
+  }
+  async function stopNativeVideoPreview(requestId,sendStop=true){
+    const session=nativeVideoSessions.get(requestId);
+    if(!session)return;
+    session.stopped=true;
+    nativeVideoSessions.delete(requestId);
+    session.controller.abort();
+    for(const channel of session.channels.values()){
+      try{channel.decoder.close();}catch(_){}
+      const canvas=nativeVideoCanvas(requestId,channel.index);
+      if(canvas){
+        canvas.hidden=true;canvas.width=0;canvas.height=0;
+          const image=canvas.parentElement?.querySelector("img.native-canvas-preview");
+        if(image)image.style.visibility="";
+        const placeholder=canvas.parentElement?.querySelector(".native-canvas-live-placeholder");
+        if(placeholder)placeholder.hidden=false;
+      }
+    }
+    if(sendStop){
+      try{
+        await fetch("/api/user/chat/requests/"+encodeURIComponent(requestId)+"/native-content/video/stop",{
+          method:"POST",credentials:"same-origin",cache:"no-store",
+          headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({stream_id:session.streamId}),keepalive:true,
+        });
+      }catch(_){}
+    }
+  }
+  function nativeVideoKeyframeRequestAllowed(session,index,now){
+    if(!session || !(session.lastKeyframeRequestAt instanceof Map) ||
+        !Number.isInteger(index) || index<0 || index>=4 || !Number.isFinite(now))return false;
+    const lastRequested=session.lastKeyframeRequestAt.get(index)||0;
+    if(now-lastRequested<500)return false;
+    session.lastKeyframeRequestAt.set(index,now);
+    return true;
+  }
+  async function requestNativeVideoKeyframe(session,index){
+    if(!session || session.stopped || nativeVideoSessions.get(session.requestId)!==session ||
+        !nativeVideoKeyframeRequestAllowed(session,index,Date.now()))return;
+    try{
+      await fetch("/api/user/chat/requests/"+encodeURIComponent(session.requestId)+"/native-content/video/keyframe",{
+        method:"POST",credentials:"same-origin",cache:"no-store",
+        headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({stream_id:session.streamId,canvas_index:index}),
+      });
+    }catch(_){}
+  }
+  async function pollNativeVideoChannel(session,channel){
+    const requestId=session.requestId,index=channel.index;
+    while(!session.stopped){
+      const host=nativeVideoHost(requestId);
+      const active=state.user && String(state.user.user_id||"")===session.owner &&
+        String(state.storageKey||"")===session.scope &&
+        currentConversation()?.id===session.conversationId && !document.hidden &&
+        !state.streaming && !state.voiceActive && nativeVideoHostVisible(host) &&
+        Number(host?.getAttribute("data-chat2api-native-render-revision"))===session.revision;
+      if(!active){void stopNativeVideoPreview(requestId);return;}
+      if(channel.decoder?.decodeQueueSize>8){
+        await new Promise(resolve=>window.setTimeout(resolve,40));continue;
+      }
+      try{
+        const url="/api/user/chat/requests/"+encodeURIComponent(requestId)+
+          "/native-content/video/next?stream_id="+encodeURIComponent(session.streamId)+
+          "&canvas_index="+index+"&after="+channel.cursor+"&limit=8";
+        const response=await fetch(url,{credentials:"same-origin",cache:"no-store",signal:session.controller.signal});
+        if(response.status===404 || response.status===410){
+          void recoverNativeVideoPreview(session);return;
+        }
+        if(response.status===401 || response.status===403){
+          void stopNativeVideoPreview(requestId,false);return;
+        }
+        if(!response.ok)throw new Error("native video poll unavailable");
+        const result=await response.json();
+        if(result.stream_id!==session.streamId || result.revision!==session.revision ||
+            result.timebase!=="worker-monotonic-us" || result.codec!==(session.codec||"vp8") || result.canvas_index!==index || !Array.isArray(result.frames))throw new Error("invalid native video response");
+        if(result.reset_required){
+          try{channel.decoder.reset();channel.decoder.configure(channel.config);}catch(_){}
+          channel.cursor=-1;channel.lastPresented=-1;channel.presentationEpoch++;
+        }
+        if(result.need_keyframe && !result.frames.length)void requestNativeVideoKeyframe(session,index);
+        for(const item of result.frames){
+          if(!Number.isInteger(item.sequence) || !Number.isInteger(item.timestamp_us) ||
+              typeof item.keyframe!=="boolean" || typeof item.data!=="string" || item.data.length>699052)
+            throw new Error("invalid encoded video frame");
+          const binary=atob(item.data),bytes=new Uint8Array(binary.length);
+          for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
+          if(session.codec==="jpeg"){
+            if(!item.keyframe)throw new Error("invalid JPEG frame");
+            const bitmap=await createImageBitmap(new Blob([bytes],{type:"image/jpeg"}));
+            try{
+              if(session.stopped || nativeVideoSessions.get(requestId)!==session || !nativeVideoRecoveryScopeActive(session))return;
+              const canvas=nativeVideoCanvas(requestId,index);
+              if(!canvas?.isConnected || bitmap.width!==channel.width || bitmap.height!==channel.height)throw new Error("invalid JPEG dimensions");
+              if(canvas.width!==channel.width)canvas.width=channel.width;
+              if(canvas.height!==channel.height)canvas.height=channel.height;
+              const ctx=canvas.getContext("2d",{alpha:false});
+              if(ctx){ctx.drawImage(bitmap,0,0);canvas.hidden=false;
+                const image=canvas.parentElement?.querySelector("img.native-canvas-preview");if(image)image.style.visibility="hidden";
+                const placeholder=canvas.parentElement?.querySelector(".native-canvas-live-placeholder");if(placeholder)placeholder.hidden=true;}
+            }finally{bitmap.close();}
+            channel.cursor=item.sequence;continue;
+          }
+          channel.decoder.decode(new EncodedVideoChunk({
+            type:item.keyframe?"key":"delta",timestamp:item.timestamp_us,data:bytes,
+          }));
+          channel.cursor=item.sequence;
+        }
+        await new Promise(resolve=>window.setTimeout(resolve,session.codec==="jpeg"?180:result.frames.length?8:80));
+      }catch(error){
+        if(session.controller.signal.aborted)return;
+        try{channel.decoder.reset();channel.decoder.configure(channel.config);}catch(_){}
+        void requestNativeVideoKeyframe(session,index);
+        await new Promise(resolve=>window.setTimeout(resolve,250));
+      }
+    }
+  }
+  async function startNativeVideoPreviewInner(requestId,snapshot,preferredCodec){
+    if(!requestId || !snapshot || snapshot.finality!=="verified-final" || !nativeSnapshotHasCanvas(snapshot) ||
+        !state.user || state.streaming || state.voiceActive || document.hidden)return;
+    const host=nativeVideoHost(requestId);
+    if(!nativeVideoHostVisible(host))return;
+    const existing=nativeVideoSessions.get(requestId);
+    if(existing && existing.revision===snapshot.revision)return;
+    if(existing)await stopNativeVideoPreview(requestId);
+    for(const [otherId] of nativeVideoSessions)await stopNativeVideoPreview(otherId);
+    const owner=String(state.user.user_id||""),scope=String(state.storageKey||"");
+    const conversationId=currentConversation()?.id;
+    if(!owner || !scope || !conversationId)return;
+    const codec=preferredCodec||(typeof VideoDecoder==="function" && typeof EncodedVideoChunk==="function"?"vp8":"jpeg");
+    if(codec==="jpeg" && typeof createImageBitmap!=="function")return;
+    const controller=new AbortController();
+    const clientSentAtMs=Date.now();
+    const clientSentPerfAtMs=performance.now();
+    let response;
+    try{
+      response=await fetch("/api/user/chat/requests/"+encodeURIComponent(requestId)+"/native-content/video/start",{
+        method:"POST",credentials:"same-origin",cache:"no-store",signal:controller.signal,
+        headers:{"Content-Type":"application/json","X-Chat2API-User-ID":owner},
+        body:JSON.stringify({revision:snapshot.revision,client_sent_at_ms:clientSentAtMs,...(codec==="jpeg"?{codec}:{})}),
+      });
+    }catch(_){return;}
+    const clientReceivedAtMs=Date.now();
+    const clientReceivedPerfAtMs=performance.now();
+    if(!response.ok){
+      if(codec==="vp8" && response.status===503 && state.storageKey===scope && currentConversation()?.id===conversationId)
+        return startNativeVideoPreviewInner(requestId,snapshot,"jpeg");
+      return;
+    }
+    let opened;
+    try{opened=await response.json();}catch(_){return;}
+    if(!/^[a-f0-9]{32}$/.test(opened.stream_id||"") || opened.codec!==codec ||
+        opened.timebase!=="worker-monotonic-us" || !Number.isInteger(opened.fps) || opened.fps<5 || opened.fps>30 ||
+        opened.revision!==snapshot.revision ||
+        !nativeVideoChannelListValid(opened.canvases)){
+      if(/^[a-f0-9]{32}$/.test(opened.stream_id||""))try{await fetch("/api/user/chat/requests/"+encodeURIComponent(requestId)+"/native-content/video/stop",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({stream_id:opened.stream_id})});}catch(_){}
+      return;
+    }
+    if(String(state.user?.user_id||"")!==owner || String(state.storageKey||"")!==scope ||
+        currentConversation()?.id!==conversationId || state.streaming || state.voiceActive ||
+        document.hidden || !nativeVideoHostVisible(nativeVideoHost(requestId))){
+      try{await fetch("/api/user/chat/requests/"+encodeURIComponent(requestId)+"/native-content/video/stop",{
+        method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({stream_id:opened.stream_id}),
+      });}catch(_){}
+      return;
+    }
+    const presentationOriginSeed=nativeVideoPresentationOrigin(
+      opened,clientSentAtMs,clientReceivedAtMs,clientSentPerfAtMs,clientReceivedPerfAtMs);
+    const session={requestId,streamId:opened.stream_id,revision:snapshot.revision,owner,scope,
+      conversationId,controller,codec,channels:new Map(),stopped:false,lastKeyframeRequestAt:new Map(),
+      presentationOriginSeed,presentationOrigin:presentationOriginSeed?{...presentationOriginSeed}:null,
+      presentationEpoch:0};
+    nativeVideoSessions.set(requestId,session);
+    try{
+      for(const target of opened.canvases){
+        const index=target.index,width=target.width,height=target.height;
+        if(codec==="jpeg"){
+          if(width>1280 || height>720)throw new Error("invalid JPEG channel");
+          session.channels.set(index,{index,width,height,cursor:-1,decoder:null,lastPresented:-1,presentationEpoch:0});continue;
+        }
+        const config={codec:"vp8",codedWidth:width,codedHeight:height,optimizeForLatency:true};
+        const supported=await VideoDecoder.isConfigSupported(config);
+        if(!supported?.supported)throw new Error("vp8 decoder unsupported");
+        const channel={index,width,height,cursor:-1,config,decoder:null,
+          lastPresented:-1,pendingPresentations:0,presentationEpoch:0};
+        channel.decoder=new VideoDecoder({
+          output(frame){
+            const timestamp=Number(frame.timestamp),epoch=channel.presentationEpoch;
+            let timelineEpoch=session.presentationEpoch;
+            const now=performance.now();
+            if(!Number.isFinite(timestamp)){frame.close();return;}
+            if(channel.lastPresented>=timestamp){frame.close();return;}
+            if(!session.presentationOrigin)session.presentationOrigin={timestamp,wall:now+35};
+            let target=session.presentationOrigin.wall+(timestamp-session.presentationOrigin.timestamp)/1000;
+            if(target-now>250 || target-now < -100){
+              session.presentationOrigin={timestamp,wall:now+35};
+              session.presentationEpoch++;timelineEpoch=session.presentationEpoch;target=now+35;
+            }
+            const draw=()=>{
+              try{
+                if(session.stopped || epoch!==channel.presentationEpoch ||
+                    timelineEpoch!==session.presentationEpoch || timestamp<=channel.lastPresented)return;
+                const canvas=nativeVideoCanvas(requestId,index);
+                if(!canvas?.isConnected)return;
+                if(canvas.width!==width)canvas.width=width;
+                if(canvas.height!==height)canvas.height=height;
+                const ctx=canvas.getContext("2d",{alpha:false,desynchronized:true});
+                if(ctx){
+                  ctx.drawImage(frame,0,0,width,height);
+                  canvas.hidden=false;
+                  const image=canvas.parentElement?.querySelector("img.native-canvas-preview");
+                  if(image)image.style.visibility="hidden";
+                  const placeholder=canvas.parentElement?.querySelector(".native-canvas-live-placeholder");
+                  if(placeholder)placeholder.hidden=true;
+                  channel.lastPresented=timestamp;
+                }
+              }catch(_){}finally{frame.close();}
+            };
+            const delay=target-now;
+            if(delay>8 && channel.pendingPresentations<8){
+              channel.pendingPresentations++;
+              window.setTimeout(()=>{channel.pendingPresentations--;draw();},delay);
+            }else if(delay>8){frame.close();}
+            else draw();
+          },
+          error(){if(!session.stopped)void requestNativeVideoKeyframe(session,index);},
+        });
+        // Register the decoder before configure(): a synchronous configure
+        // failure must still be visible to stopNativeVideoPreview cleanup.
+        session.channels.set(index,channel);
+        channel.decoder.configure(supported.config||config);
+      }
+    }catch(_){
+      await stopNativeVideoPreview(requestId);
+      if(codec==="vp8" && state.storageKey===scope && currentConversation()?.id===conversationId)
+        return startNativeVideoPreviewInner(requestId,snapshot,"jpeg");
+      return;
+    }
+    if(nativeVideoSessions.get(requestId)!==session || session.stopped ||
+        String(state.user?.user_id||"")!==owner || String(state.storageKey||"")!==scope ||
+        currentConversation()?.id!==conversationId || state.streaming || state.voiceActive ||
+        document.hidden || !nativeVideoHostVisible(nativeVideoHost(requestId))){
+      await stopNativeVideoPreview(requestId);
+      return;
+    }
+    for(const channel of session.channels.values())void pollNativeVideoChannel(session,channel);
+  }
+  const nativeVideoStartTasks=new Map();
+  function startNativeVideoPreview(requestId,snapshot){
+    const pending=nativeVideoStartTasks.get(requestId);
+    if(pending){
+      if(pending.revision===snapshot.revision)return pending.promise;
+      return pending.promise.catch(()=>{}).then(()=>startNativeVideoPreview(requestId,snapshot));
+    }
+    const task=startNativeVideoPreviewInner(requestId,snapshot).finally(()=>{
+      if(nativeVideoStartTasks.get(requestId)?.promise===task)nativeVideoStartTasks.delete(requestId);
+    });
+    nativeVideoStartTasks.set(requestId,{revision:snapshot.revision,promise:task});
+    return task;
+  }
+  const nativeVideoRecoveryTasks=new Map();
+  function nativeVideoRecoveryScopeActive(session) {
+    const host=nativeVideoHost(session.requestId);
+    return Boolean(state.user && String(state.user.user_id||"")===session.owner &&
+      String(state.storageKey||"")===session.scope &&
+      currentConversation()?.id===session.conversationId && !document.hidden &&
+      !state.streaming && !state.voiceActive && nativeVideoHostVisible(host) &&
+      Number(host?.getAttribute("data-chat2api-native-render-revision"))===session.revision);
+  }
+  function recoverNativeVideoPreview(session) {
+    if(!session || nativeVideoRecoveryTasks.has(session.requestId))return;
+    const requestId=session.requestId;
+    const task=(async()=>{
+      await stopNativeVideoPreview(requestId,false);
+      let attempt=0;
+      while(nativeVideoRecoveryScopeActive(session)){
+        const delay=Math.min(30000,250*Math.pow(2,attempt++));
+        await new Promise(resolve=>window.setTimeout(resolve,delay));
+        if(!nativeVideoRecoveryScopeActive(session))return;
+        const snapshot=state.nativeSnapshots.get(requestId);
+        if(!snapshot || snapshot.finality!=="verified-final" || snapshot.revision!==session.revision)return;
+        await startNativeVideoPreview(requestId,snapshot);
+        const current=nativeVideoSessions.get(requestId);
+        if(current && current.revision===session.revision && !current.stopped)return;
+      }
+    })().finally(()=>nativeVideoRecoveryTasks.delete(requestId));
+    nativeVideoRecoveryTasks.set(requestId,task);
+    return task;
+  }
+  function resumeVisibleNativeVideo(){
+    if(document.hidden || !state.user || state.streaming || state.voiceActive)return;
+    const conversation=currentConversation();
+    if(!conversation)return;
+    for(const message of [...(conversation.messages||[])].reverse()){
+      if(message.role!=="assistant" || !message.requestId)continue;
+      const snapshot=state.nativeSnapshots.get(message.requestId);
+      if(snapshot?.finality==="verified-final" && nativeSnapshotHasCanvas(snapshot) &&
+          nativeVideoHostVisible(nativeVideoHost(message.requestId))){
+        void startNativeVideoPreview(message.requestId,snapshot);break;
+      }
+    }
+  }
+  if(typeof document!=="undefined" && typeof document.addEventListener==="function"){
+    document.addEventListener("visibilitychange",()=>{
+      if(document.hidden){
+        for(const [requestId] of nativeVideoSessions)void stopNativeVideoPreview(requestId);
+      }else resumeVisibleNativeVideo();
+    });
+  }
+  if(typeof window!=="undefined" && typeof window.addEventListener==="function"){
+    window.addEventListener("pagehide",()=>{
+      for(const [requestId] of nativeVideoSessions)void stopNativeVideoPreview(requestId);
+    });
+    window.addEventListener("pageshow",()=>resumeVisibleNativeVideo());
+    window.addEventListener("focus",()=>resumeVisibleNativeVideo());
+    window.addEventListener("scroll",()=>resumeVisibleNativeVideo(),true);
+  }
+
   function applyNativeSnapshot(requestId,snapshot) {
     const renderer = window.Chat2APINativeRendererV1;
     if (!renderer || typeof renderer.validateSnapshot !== "function" || !renderer.validateSnapshot(snapshot)) return false;
@@ -5296,76 +5636,35 @@
     const accepted = mergeNativeSnapshot(previous,snapshot);
     if (!accepted) return false;
     state.nativeSnapshots.set(requestId,accepted);
+    state.nativeSnapshotNotFound.delete(requestId);
     pruneInactiveNativeSnapshots();
     const found = assistantMessageForRequest(requestId);
     if (found) found.message.nativeFinality = accepted.finality;
     if (found && currentConversation()?.id === found.conversation.id) renderMessages();
+    if(accepted.finality==="verified-final" && nativeSnapshotHasCanvas(accepted))void startNativeVideoPreview(requestId,accepted);
+    else void stopNativeVideoPreview(requestId);
     return true;
   }
   function pruneInactiveNativeSnapshots(){
-    if(!state.nativeSnapshots)return;
-    const currentMessages=currentConversation()?.messages||[];
-    const activeRequests=new Set(currentMessages
+    if(!state.nativeSnapshots) return;
+    const activeRequests = new Set((currentConversation()?.messages || [])
       .filter(item=>item.role==="assistant" && item.requestId).map(item=>item.requestId));
-    const sizes=state.nativeSnapshotSizes || (state.nativeSnapshotSizes=new WeakMap());
-    const bytes=requestId=>{
-      const snapshot=state.nativeSnapshots.get(requestId);
-      if(!snapshot)return 0;
-      let size=sizes.get(snapshot);
-      if(size===undefined){size=JSON.stringify(snapshot).length*2;sizes.set(snapshot,size);}
-      return size;
-    };
-    const visibleRequests=new Set([...($("messages")?.children||[])]
-      .map(item=>String(item.dataset?.messageRequestId||"")).filter(Boolean));
-    const protectedRequests=new Set(currentMessages.slice(-12)
-      .map(item=>item.role==="assistant"?item.requestId:"").filter(Boolean));
-    for(const requestId of visibleRequests)protectedRequests.add(requestId);
-    const streaming=currentMessages.find(item=>item.id===state.streamingMessageId);
-    if(streaming?.requestId)protectedRequests.add(streaming.requestId);
-
-    const currentEntries=currentMessages.map((message,index)=>({
-      requestId:message.role==="assistant"?message.requestId:"",
-      index,
-    })).filter(item=>item.requestId && state.nativeSnapshots.has(item.requestId));
-    let currentBytes=currentEntries.reduce((sum,item)=>sum+bytes(item.requestId),0);
-    let currentCount=currentEntries.length;
-    for(const item of currentEntries){
-      if(currentCount<=MAX_CURRENT_NATIVE_SNAPSHOTS &&
-          currentBytes<=MAX_CURRENT_NATIVE_SNAPSHOT_BYTES)break;
-      if(protectedRequests.has(item.requestId))continue;
-      currentBytes-=bytes(item.requestId);
-      currentCount--;
-      state.nativeSnapshots.delete(item.requestId);
-    }
-
-    const inactive=[...state.nativeSnapshots.keys()].filter(requestId=>!activeRequests.has(requestId));
-    let inactiveBytes=inactive.reduce((sum,requestId)=>sum+bytes(requestId),0);
+    const inactive = [...state.nativeSnapshots.keys()].filter(id=>!activeRequests.has(id));
+    let inactiveBytes=inactive.reduce((sum,id)=>sum+nativeSnapshotByteSize(state.nativeSnapshots.get(id)),0);
     while(inactive.length && (inactive.length>24 || inactiveBytes>12*1024*1024)){
-      const requestId=inactive.shift();
-      inactiveBytes-=bytes(requestId);
-      state.nativeSnapshots.delete(requestId);
+      const id=inactive.shift();
+      inactiveBytes-=nativeSnapshotByteSize(state.nativeSnapshots.get(id));
+      state.nativeSnapshots.delete(id);
     }
-    for(const requestId of [...state.nativeSnapshotRetryAt.keys()])
-      if(!activeRequests.has(requestId))state.nativeSnapshotRetryAt.delete(requestId);
-    while(state.nativeSnapshotRetryAt.size>128)
-      state.nativeSnapshotRetryAt.delete(state.nativeSnapshotRetryAt.keys().next().value);
   }
-  function ensureNativeSnapshotForMessage(message){
-    const requestId=String(message?.requestId||"");
-    if(!requestId || message?.role!=="assistant" || message.pending ||
-        message.recoveryStatus!=="completed" || state.nativeSnapshots.has(requestId) ||
-        state.nativeSnapshotFetches.has(requestId))return;
-    const retryAt=state.nativeSnapshotRetryAt.get(requestId)||0;
-    if(retryAt>Date.now())return;
-    state.nativeSnapshotFetches.add(requestId);
-    void refreshNativeSnapshot(requestId).then(ok=>{
-      if(ok)state.nativeSnapshotRetryAt.delete(requestId);
-      else state.nativeSnapshotRetryAt.set(requestId,Date.now()+15000);
-    }).catch(()=>{
-      state.nativeSnapshotRetryAt.set(requestId,Date.now()+15000);
-    }).finally(()=>state.nativeSnapshotFetches.delete(requestId));
+  async function hydrateNativeSnapshotOnce(requestId) {
+    if(!requestId || state.nativeSnapshotHydrationInFlight.has(requestId) ||
+       state.nativeSnapshotNotFound.has(requestId))return false;
+    if(state.nativeSnapshots.get(requestId)?.finality==="verified-final")return false;
+    state.nativeSnapshotHydrationInFlight.add(requestId);
+    try {return await refreshNativeSnapshot(requestId);}
+    finally {state.nativeSnapshotHydrationInFlight.delete(requestId);}
   }
-
   async function refreshNativeSnapshot(requestId) {
     const before = state.nativeSnapshots.get(requestId);
     const owner = String(state.user?.user_id || "");
@@ -5376,6 +5675,7 @@
         {method:"GET",credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json",...(owner ? {"X-Chat2API-User-ID":owner} : {})}});
       if (!sameAccount()) return false;
       if (response.status === 404) {
+        state.nativeSnapshotNotFound.add(requestId);
         const previous = state.nativeSnapshots.get(requestId);
         if (previous && previous === before && previous.finality !== "verified-final") {
           state.nativeSnapshots.delete(requestId);
@@ -5431,108 +5731,6 @@
     return {ok:true,revision:Number(result.revision || 0),persisted:result.persisted === true};
   }
 
-  async function updateNativeFrame(requestId,frame){
-    const surface=Number(frame?.surface_id),sequence=Number(frame?.sequence);
-    if(!/^req_[A-Za-z0-9_-]{8,120}$/.test(String(requestId||"")) ||
-        !Number.isInteger(surface) || surface<0 || surface>3 ||
-        !Number.isInteger(sequence) || sequence<1)return;
-    if(state.virtualizedConversationId && !state.visibleNativeRequestIds.has(requestId))return;
-    const key=requestId+":"+surface;
-    const accepted=state.nativeFrameSequences.get(key)||0;
-    const pending=state.nativeFramePendingSequences.get(key)||0;
-    if(sequence<=Math.max(accepted,pending))return;
-    state.nativeFramePendingSequences.set(key,sequence);
-    const url="/api/user/chat/requests/"+encodeURIComponent(requestId)+
-      "/native-frames/"+surface+"?sequence="+sequence;
-    let objectUrl="";
-    try{
-      const response=await fetch(url,{method:"GET",credentials:"same-origin",cache:"no-store",
-        headers:{Accept:"image/jpeg"}});
-      if(!response.ok || !String(response.headers.get("content-type")||"").toLowerCase().startsWith("image/jpeg"))return;
-      const blob=await response.blob();
-      if(!blob.size || blob.size>1024*1024 ||
-          state.nativeFramePendingSequences.get(key)!==sequence ||
-          sequence<=(state.nativeFrameSequences.get(key)||0))return;
-      let host=null;
-      for(let attempt=0;attempt<10 && !host;attempt++){
-        const hosts=[...document.querySelectorAll("[data-chat2api-native-render-request-id]")];
-        host=hosts.find(item=>item.getAttribute("data-chat2api-native-render-request-id")===requestId)||null;
-        if(!host)await new Promise(resolve=>window.setTimeout(resolve,50));
-      }
-      if(!host || state.nativeFramePendingSequences.get(key)!==sequence)return;
-      objectUrl=URL.createObjectURL(blob);
-      let image=host.querySelector('img[data-native-surface-id="'+surface+'"]');
-      if(!image){
-        image=document.createElement("img");
-        image.className="native-canvas-preview native-live-canvas-frame";
-        image.dataset.nativeSurfaceId=String(surface);
-        image.alt="ChatGPT 原生动态画面";
-        image.loading="eager";
-        image.decoding="async";
-        host.appendChild(image);
-      }
-      host.closest(".message")?.classList.remove("native-layout-deferred");
-      if(state.nativeFramePendingSequences.get(key)!==sequence ||
-          sequence<=(state.nativeFrameSequences.get(key)||0)){
-        URL.revokeObjectURL(objectUrl);objectUrl="";return;
-      }
-      const previous=state.nativeFrameUrls.get(key);
-      image.src=objectUrl;
-      state.nativeFrameUrls.set(key,objectUrl);
-      state.nativeFrameSequences.set(key,sequence);
-      if(previous)URL.revokeObjectURL(previous);
-      objectUrl="";
-    }catch(_){}
-    finally{
-      if(objectUrl)URL.revokeObjectURL(objectUrl);
-      if(state.nativeFramePendingSequences.get(key)===sequence)
-        state.nativeFramePendingSequences.delete(key);
-    }
-  }
-
-  function rememberNativeFrameRequest(requestId){
-    if(!state.nativeFrameRequests.has(requestId) && state.nativeFrameRequests.size>=128){
-      const oldest=state.nativeFrameRequests.values().next().value;
-      state.nativeFrameRequests.delete(oldest);
-      for(const key of [...state.nativeFrameUrls.keys()]){
-        if(key.startsWith(oldest+":")){
-          try{URL.revokeObjectURL(state.nativeFrameUrls.get(key));}catch(_){}
-          state.nativeFrameUrls.delete(key);
-        }
-      }
-      for(const map of [state.nativeFrameSequences,state.nativeFramePendingSequences]){
-        for(const key of [...map.keys()])if(key.startsWith(oldest+":"))map.delete(key);
-      }
-      state.nativeFrameHydrationAt.delete(oldest);
-    }
-    state.nativeFrameRequests.add(requestId);
-  }
-  function resumeNativeFrameStreams(){
-    for(const message of currentConversation()?.messages||[])
-      if(message.requestId && state.nativeFrameRequests.has(message.requestId))
-        void streamNativeContent(message.requestId);
-  }
-  async function hydrateNativeFrameStream(requestId){
-    if(!/^req_[A-Za-z0-9_-]{8,120}$/.test(String(requestId||"")))return;
-    if(state.virtualizedConversationId && !state.visibleNativeRequestIds.has(requestId))return;
-    const now=Date.now(),next=state.nativeFrameHydrationAt.get(requestId)||0;
-    if(next>now)return;
-    state.nativeFrameHydrationAt.set(requestId,now+3000);
-    while(state.nativeFrameHydrationAt.size>128)
-      state.nativeFrameHydrationAt.delete(state.nativeFrameHydrationAt.keys().next().value);
-    try{
-      const response=await fetch("/api/user/chat/requests/"+encodeURIComponent(requestId)+"/native-frames",
-        {method:"GET",credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"}});
-      if(!response.ok)return;
-      const frames=await response.json().catch(()=>[]);
-      if(Array.isArray(frames) && frames.length){
-        rememberNativeFrameRequest(requestId);
-        for(const frame of frames)void updateNativeFrame(requestId,frame);
-        void streamNativeContent(requestId);
-      }
-    }catch(_){}
-  }
-
   function consumeNativeSseFrame(frame,requestId) {
     const lines = frame.split(/\r?\n/);
     let eventName = "message";
@@ -5542,11 +5740,6 @@
       else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
     }
     if (eventName === "native.end") return true;
-    if (eventName === "native.frame" && data.length) {
-      rememberNativeFrameRequest(requestId);
-      try { void updateNativeFrame(requestId,JSON.parse(data.join("\n"))); } catch (_) {}
-      return false;
-    }
     if (eventName !== "native.snapshot" || !data.length) return false;
     try { applyNativeSnapshot(requestId,JSON.parse(data.join("\n"))); } catch (_) {}
     return false;
@@ -5631,7 +5824,7 @@
       while (stack.length) {
         const node = stack.pop();
         if (!node || typeof node !== "object") continue;
-        if (node.tag === "canvas_raster") { found = true; break; }
+        if (node.tag === "canvas_raster" || node.tag === "canvas_surface") { found = true; break; }
         if (Array.isArray(node.children)) stack.push(...node.children);
       }
       canvasFlags.set(snapshot,found);
@@ -5640,9 +5833,11 @@
     for (let index=messages.length-1;index>=0;index--) {
       const message = messages[index];
       if (message.role !== "assistant" || message.pending || !message.requestId ||
-          state.nativeFrameRequests.has(message.requestId) || seen.has(message.requestId)) continue;
+          seen.has(message.requestId)) continue;
       seen.add(message.requestId);
       const snapshot = state.nativeSnapshots.get(message.requestId);
+      if ((typeof nativeVideoSessions!=="undefined" && nativeVideoSessions.has(message.requestId)) ||
+          (typeof nativeVideoStartTasks!=="undefined" && nativeVideoStartTasks.has(message.requestId))) continue;
       if (snapshot?.finality !== "verified-final" || !hasCanvasRaster(snapshot)) continue;
       candidates.push(message.requestId);
       if (candidates.length >= 6) break;
@@ -5700,12 +5895,12 @@
     for (const message of [...(conversation.messages || [])].reverse()) {
       if (message.role !== "assistant" || message.pending || !message.requestId || seen.has(message.requestId)) continue;
       seen.add(message.requestId);
+      if ((typeof nativeVideoSessions!=="undefined" && nativeVideoSessions.has(message.requestId)) ||
+          (typeof nativeVideoStartTasks!=="undefined" && nativeVideoStartTasks.has(message.requestId))) continue;
       const flags = inspect(state.nativeSnapshots.get(message.requestId));
       if (!flags?.interactive) continue;
-      const liveCanvas=state.nativeFrameRequests.has(message.requestId) && flags.canvas;
-      if(liveCanvas && !flags.controls && !flags.image) continue;
       candidates.push(message.requestId);
-      if ((flags.canvas && !liveCanvas) || flags.image) media.push(message.requestId);
+      if (flags.canvas || flags.image) media.push(message.requestId);
       else if(flags.controls) controls.push(message.requestId);
     }
     if (!candidates.length) return;
@@ -5742,7 +5937,7 @@
       if (!flags?.interactive || !stillActive() || !Number.isInteger(snapshot.revision)) return;
       try {
         await submitNativeInteraction(mediaId,{revision:snapshot.revision,
-          interaction_id:"native_refresh",action:flags.controls?"refresh_controls":flags.canvas?"refresh_canvas":"refresh_media",value:null});
+          interaction_id:"native_refresh",action:flags.canvas?"refresh_canvas":flags.image?"refresh_media":"refresh_controls",value:null});
       } catch (_) {
         // Preserve the last verified frame when the Worker is unavailable.
         // A later bounded turn uses the authoritative revision, not a replay.
@@ -5768,16 +5963,14 @@
     const owner=String(state.user?.user_id || ""), storageKey=state.storageKey;
     const active=()=>state.activeConversationId===conversationId &&
       String(state.user?.user_id || "")===owner && state.storageKey===storageKey;
-    const ordered=[];
-    for(let end=candidates.length;end>0;end-=24) {
-      ordered.push(...candidates.slice(Math.max(0,end-24),end));
-    }
+    // Keep the initial hydration bounded. Older replies are fetched only when
+    // their article approaches the viewport, then evicted again when far away.
+    const ordered=[...candidates.filter(item=>item.pending),...candidates.filter(item=>!item.pending).slice(-8)];
     for(let index=0;index<ordered.length;index+=6) {
       if(!active()) return;
       await Promise.all(ordered.slice(index,index+6).map(async item=>{
         if(item.pending) void streamNativeContent(item.requestId);
-        await refreshNativeSnapshot(item.requestId);
-        if(!item.pending && index<24) await hydrateNativeFrameStream(item.requestId);
+        await hydrateNativeSnapshotOnce(item.requestId);
       }));
     }
   }
@@ -6629,16 +6822,12 @@
       state.nativeStreams.forEach(controller=>controller.abort());
       state.nativeStreams.clear();
       state.nativeSnapshots.clear();
-      state.nativeSnapshotFetches.clear();
-      state.nativeSnapshotRetryAt.clear();
-      for(const url of state.nativeFrameUrls.values())try{URL.revokeObjectURL(url);}catch(_){}
-      state.nativeFrameUrls.clear();
-      state.nativeFrameSequences.clear();
-      state.nativeFramePendingSequences.clear();
-      state.nativeFrameHydrationAt.clear();
-      state.nativeFrameRequests.clear();
-      state.visibleNativeRequestIds.clear();
-      state.virtualizedConversationId="";
+      state.nativeSnapshotObserver?.disconnect();
+      state.nativeSnapshotObserver=null;
+      state.nativeSnapshotObserverRoot=null;
+      state.nativeSnapshotHydrationInFlight.clear();
+      state.nativeSnapshotNotFound.clear();
+      state.nativeSnapshotPruneFrame=0;
     }
     state.storageKey = nextStorageKey;
     state.conversations = loadHistory();
@@ -6914,21 +7103,14 @@
       void pullConversationDelta();
     }
   });
-  window.addEventListener("visibilitychange", () => {
-    if(document.visibilityState==="visible") resumeNativeFrameStreams();
-  });
   window.addEventListener("focus", () => {
     if (state.user) {
       void loadModels();
       void retryInitialConversationSync();
       void pullConversationDelta();
-      resumeNativeFrameStreams();
     }
   });
-  window.addEventListener("pageshow", () => {
-    startConversationChangeStream();
-    resumeNativeFrameStreams();
-  });
+  window.addEventListener("pageshow", () => startConversationChangeStream());
   window.addEventListener("online", () => {
     startConversationChangeStream();
     if (state.user) void loadModels(true);
@@ -6939,7 +7121,6 @@
     if (document.visibilityState === "visible") {
       startConversationChangeStream();
       void pullConversationDelta();
-      resumeNativeFrameStreams();
       void reconcileInterruptedPluginTasks();
     }
   }, 5000);
@@ -6962,14 +7143,6 @@
   }, 15000);
   window.addEventListener("beforeunload", () => {
     checkpointVoiceTranscript();
-    for(const url of state.nativeFrameUrls.values())try{URL.revokeObjectURL(url);}catch(_){}
-    state.nativeFrameUrls.clear();
-    state.nativeFrameSequences.clear();
-    state.nativeFramePendingSequences.clear();
-    state.nativeFrameHydrationAt.clear();
-    state.nativeFrameRequests.clear();
-    state.visibleNativeRequestIds.clear();
-    state.virtualizedConversationId="";
     void flushClientDiagnostics(true);
     if (state.voiceAuthTimer !== null) window.clearInterval(state.voiceAuthTimer);
     if (state.voiceClient) void state.voiceClient.stop();

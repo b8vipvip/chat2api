@@ -23,6 +23,8 @@ from .control_plane_integration_v1 import (
     install_control_plane_features_v1,
 )
 from .web_chat_integration_v1 import install_web_chat_features_v1
+from .dot_v1 import install_dot_v1
+from .dot_admin_v1 import install_dot_admin_v1
 from .quota_reservation_runtime_v1 import install_quota_reservation_runtime_v1
 from .voice_patch import install_voice_patch
 from .live_voice_patch import install_live_voice_patch
@@ -337,6 +339,10 @@ install_native_page_diagnostics(app)
 install_control_plane_features_v1(app)
 install_quota_reservation_runtime_v1(app)
 install_web_chat_features_v1(app)
+# Dot's background task runtime depends on authenticated Web Chat accounts and
+# the final plugin/compute bindings, so install it only after Web Chat wiring.
+install_dot_v1(app)
+install_dot_admin_v1(app)
 # The transport-only SSE guard is the final ASGI middleware installation, after
 # every patch that can register a BaseHTTPMiddleware wrapper. The trailing
 # idempotent request-history call only reasserts its table ownership.

@@ -24,6 +24,23 @@ def test_chat_client_stream_terminal_handling() -> None:
     subprocess.run([node, "--test", "tests/web_chat_stream_terminal_v1.mjs"], cwd=root, check=True, timeout=20)
 
 
+def test_chat_client_native_snapshot_virtualization_and_playback_flush() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is required for native-content virtualization regressions")
+    root = Path(__file__).resolve().parents[1]
+    subprocess.run([node, "--test", "tests/web_chat_native_virtualization_v1.mjs"], cwd=root, check=True, timeout=20)
+    subprocess.run([node, "--test", "tests/web_chat_native_renderer_v1.mjs"], cwd=root, check=True, timeout=20)
+
+
+def test_web_chat_real_worker_long_reply_capture_and_relay() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is required for Worker long-reply regressions")
+    root = Path(__file__).resolve().parents[1]
+    subprocess.run([node, "--test", "tests/web_chat_long_reply_worker_v1.mjs"], cwd=root, check=True, timeout=20)
+
+
 def test_chat_client_autonomous_plugin_tool_loop() -> None:
     node = shutil.which("node")
     if node is None:
@@ -89,9 +106,18 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert "/native-content/interactions" in script.text
         assert "submitNativeInteraction" in script.text
         assert "MAX_USER_MESSAGE_CHARS = 8000" in script.text
-        assert "MAX_ASSISTANT_MESSAGE_CHARS = 32000" in script.text
-        assert "MAX_LOCAL_MESSAGE_CHARS = 8000" in script.text
+        assert "MAX_ASSISTANT_MESSAGE_CHARS = 256000" in script.text
+        assert "MAX_LOCAL_MESSAGE_CHARS = 256000" in script.text
         assert "MAX_MESSAGES = 100" in script.text
+        assert "MAX_ACTIVE_NATIVE_SNAPSHOTS = 8" in script.text
+        assert "MAX_ACTIVE_NATIVE_SNAPSHOT_BYTES = 24 * 1024 * 1024" in script.text
+        assert "IntersectionObserver" in script.text
+        assert "hydrateNativeSnapshotOnce" in script.text
+        assert "selectNativeSnapshotEvictions" in script.text
+        assert "flushPlaybackWithin" in script.text
+        assert "onPlayback(fileId,positionMs,force,checkpointAt)" in script.text
+        assert "/media-playback" in script.text
+        assert "keepalive:true" in script.text
         assert 'selectedModel: "default"' in script.text
         assert "const preferred = conversation?.model || state.selectedModel;" in script.text
         assert 'state.selectedModel = preferredRow?.id || textRows[0]?.id || "";' in script.text
@@ -110,7 +136,13 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert "slice(-MAX_MESSAGES)" in script.text
         assert "ASSISTANT_TRUNCATION_NOTICE" in script.text
         assert "limitAssistantText" in script.text
-        assert "normalizeMessageContent(message.content, message.role, MAX_LOCAL_MESSAGE_CHARS)" in script.text
+        assert "const limit = Math.min(MAX_LOCAL_MESSAGE_CHARS, remaining)" in script.text
+        assert "MAX_LOCAL_HISTORY_CHARS = 1200000" in script.text
+        assert 'article.classList.add("long-text-layout-deferred")' in script.text
+        assert "message.id!==state.streamingMessageId" in script.text
+        css = client.get("/assets/chat2api-chat-client-v1.css")
+        assert css.status_code == 200
+        assert ".message.assistant.long-text-layout-deferred{content-visibility:auto;contain-intrinsic-block-size:auto 800px}" in css.text
         assert "5 * 1024 * 1024" in script.text
         assert "shouldAutoScroll(screen)" in script.text
         assert "state.forceScrollToBottom" in script.text

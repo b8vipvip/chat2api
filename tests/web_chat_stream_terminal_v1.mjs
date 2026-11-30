@@ -5,6 +5,15 @@ import vm from "node:vm";
 
 const source = readFileSync("app/chat_client_v1.js", "utf8");
 const recoverySource = readFileSync("app/chat_stream_recovery_v1.js", "utf8");
+const assistantLimit = Number(source.match(/const MAX_ASSISTANT_MESSAGE_CHARS = (\d+);/)[1]);
+const assistantNotice = JSON.parse(source.match(/const ASSISTANT_TRUNCATION_NOTICE = ("(?:\\.|[^"\\])*");/)[1]);
+const limitStart = source.indexOf("  function limitAssistantText(");
+const limitEnd = source.indexOf("\n  function ", limitStart + 1);
+assert.ok(limitStart >= 0 && limitEnd > limitStart);
+const productionLimit = vm.runInNewContext(source.slice(limitStart, limitEnd) + "\nlimitAssistantText", {
+  MAX_ASSISTANT_MESSAGE_CHARS:assistantLimit, ASSISTANT_TRUNCATION_NOTICE:assistantNotice,
+});
+
 const start = source.indexOf("  function appendDelta(");
 const end = source.indexOf("  async function loadModels(", start);
 assert.ok(start >= 0 && end > start);
@@ -28,9 +37,9 @@ async function send(chunks, close = true, onCancel = () => {}, scenario = {}) {
   });
   const node = {value: "", classList: {add() {}, remove() {}}, focus() {}};
   const context = vm.createContext({
-    MAX_ASSISTANT_MESSAGE_CHARS:32000,
-    ASSISTANT_TRUNCATION_NOTICE:"\n\n[回答超过 Web Chat 的 32,000 字符上限，后续内容未保存]",
-    limitAssistantText:value=>String(value || "").slice(0,32000),
+    MAX_ASSISTANT_MESSAGE_CHARS:assistantLimit,
+    ASSISTANT_TRUNCATION_NOTICE:assistantNotice,
+    limitAssistantText:productionLimit,
     appendAssistantText:(assistant,value)=>{assistant.content=String(assistant.content || "")+String(value || "");},
     state: {
       webChatKeyId: "test-key", webChatScopes: ["chat", "models", "files", "audio"],
@@ -176,7 +185,7 @@ test("does not advance the durable SSE cursor on malformed or empty unknown fram
     source.slice(start,end) + "\nconsumeSseFrame",
     {
       appendDelta:(assistant,value)=>{assistant.content += String(value || "");},
-      limitAssistantText:value=>String(value || "").slice(0,32000),
+      limitAssistantText:productionLimit,
       Number,JSON,Array,String,Object,
     },
   );
@@ -271,9 +280,9 @@ test("preserves request-scoped tool calls and results as safe presentation state
   assert.ok(referenceStart >= 0 && referenceEnd > referenceStart);
   const context = vm.createContext({
     saveHistory() { saved += 1; }, document, URL,
-    MAX_ASSISTANT_MESSAGE_CHARS:32000,
-    ASSISTANT_TRUNCATION_NOTICE:"\n\n[回答超过 Web Chat 的 32,000 字符上限，后续内容未保存]",
-    limitAssistantText:value=>String(value || "").slice(0,32000),
+    MAX_ASSISTANT_MESSAGE_CHARS:assistantLimit,
+    ASSISTANT_TRUNCATION_NOTICE:assistantNotice,
+    limitAssistantText:productionLimit,
     appendAssistantText:(assistant,value)=>{assistant.content=String(assistant.content || "")+String(value || "");},
     safeToolName(value) { return String(value || "tool").slice(0,80); },
   });
@@ -400,9 +409,9 @@ test("keeps nonterminal recovery-unavailable turns pending for a later retry", a
   };
   const context = vm.createContext({
     state:{recoveryInFlight:new Set()},
-    MAX_ASSISTANT_MESSAGE_CHARS:32000,
-    ASSISTANT_TRUNCATION_NOTICE:"\n\n[回答超过 Web Chat 的 32,000 字符上限，后续内容未保存]",
-    limitAssistantText:value=>String(value || "").slice(0,32000),
+    MAX_ASSISTANT_MESSAGE_CHARS:assistantLimit,
+    ASSISTANT_TRUNCATION_NOTICE:assistantNotice,
+    limitAssistantText:productionLimit,
     currentConversation:() => conversation,
     makeRecoveryController:() => null,
     saveHistory() {},
@@ -446,9 +455,9 @@ test("hydrates the authoritative answer snapshot after a replay terminal marker"
   let snapshotCalls = 0;
   const context = vm.createContext({
     state:{recoveryInFlight:new Set()},
-    MAX_ASSISTANT_MESSAGE_CHARS:32000,
-    ASSISTANT_TRUNCATION_NOTICE:"\n\n[回答超过 Web Chat 的 32,000 字符上限，后续内容未保存]",
-    limitAssistantText:value=>String(value || "").slice(0,32000),
+    MAX_ASSISTANT_MESSAGE_CHARS:assistantLimit,
+    ASSISTANT_TRUNCATION_NOTICE:assistantNotice,
+    limitAssistantText:productionLimit,
     currentConversation:() => conversation,
     makeRecoveryController:() => null,
     saveHistory() {},
@@ -712,9 +721,9 @@ test("persists longer assistant responses while keeping user and local-cache bou
     return source.slice(start, next < 0 ? source.length : start + 1 + next);
   };
   const context = vm.createContext({
-    MAX_ASSISTANT_MESSAGE_CHARS:32000,
+    MAX_ASSISTANT_MESSAGE_CHARS:assistantLimit,
     MAX_USER_MESSAGE_CHARS:8000,
-    ASSISTANT_TRUNCATION_NOTICE:"\n\n[回答超过 Web Chat 的 32,000 字符上限，后续内容未保存]",
+    ASSISTANT_TRUNCATION_NOTICE:assistantNotice,
   });
   const helpers = vm.runInNewContext([
     extractFunction("limitAssistantText"),
@@ -728,14 +737,18 @@ test("persists longer assistant responses while keeping user and local-cache bou
   assert.equal(helpers.normalizeMessageContent("u".repeat(9000),"user").length,8000);
   assert.equal(helpers.normalizeMessageContent("a".repeat(20000),"assistant",8000).length,8000);
 
-  const truncated = helpers.limitAssistantText("a".repeat(40000));
-  assert.equal(truncated.length,32000);
+  const longReply = "长".repeat(200000);
+  assert.equal(helpers.limitAssistantText(longReply),longReply,
+    "200k-character Worker replies must survive the Web Chat client limit");
+
+  const truncated = helpers.limitAssistantText("a".repeat(300000));
+  assert.equal(truncated.length,256000);
   assert.ok(truncated.includes("后续内容未保存"));
 
   const assistant = {content:""};
-  helpers.appendDelta(assistant,"a".repeat(20000));
-  helpers.appendDelta(assistant,"b".repeat(20000));
-  assert.equal(assistant.content.length,32000);
+  helpers.appendDelta(assistant,"a".repeat(200000));
+  helpers.appendDelta(assistant,"b".repeat(100000));
+  assert.equal(assistant.content.length,256000);
   assert.ok(assistant.content.includes("后续内容未保存"));
 });
 
@@ -890,4 +903,51 @@ test("interrupted plugin recovery restores a server checkpoint missed by the deb
   assert.equal(message.toolEvents[0].status,"completed");
   assert.equal(message.toolEvents[0].resultPreview,durable.resultPreview);
   assert.equal(saved,1);
+});
+
+
+test("local cache keeps the active long reply first within a bounded global text budget", () => {
+  const start=source.indexOf("  function persistHistorySnapshot(");
+  const next=source.slice(start+1).search(/\n  (?:(?:async )?function |class )/);
+  assert.ok(start>=0 && next>0,"persistHistorySnapshot must exist");
+  const persistSource=source.slice(start,next<0?source.length:start+1+next);
+  let saved="";
+  const state={
+    storageKey:"chat-history-test",
+    activeConversationId:"current",
+    conversations:[
+      {id:"older",updatedAt:"2026-01-01T00:00:00Z",messages:[
+        {id:"old-1",role:"assistant",content:"o".repeat(256000)},
+      ]},
+      {id:"current",updatedAt:"2026-01-02T00:00:00Z",messages:
+        Array.from({length:6},(_,index)=>({
+          id:"current-"+index,role:"assistant",content:String(index).repeat(256000),
+        }))},
+    ],
+  };
+  const persist=vm.runInNewContext(
+    persistSource+"\npersistHistorySnapshot",
+    {
+      state,
+      MAX_CONVERSATIONS:15,
+      MAX_LOCAL_MESSAGES:30,
+      MAX_LOCAL_MESSAGE_CHARS:256000,
+      MAX_LOCAL_HISTORY_CHARS:1200000,
+      LOCAL_TRUNCATION_NOTICE:"\n\n[本地缓存仅保留部分内容；完整回答会在服务端同步后恢复]",
+      normalizeMessageContent:(content,_role,limit)=>String(content||"").slice(0,limit),
+      localStorage:{setItem:(_key,value)=>{saved=value;}},
+      toast:()=>{},
+      JSON,Map,Math,String,
+    },
+  );
+  persist();
+  const payload=JSON.parse(saved);
+  const current=payload.find(row=>row.id==="current");
+  const older=payload.find(row=>row.id==="older");
+  assert.equal(current.messages.length,5);
+  assert.equal(current.messages[4].content.length,256000);
+  assert.ok(current.messages[0].content.includes("本地缓存仅保留部分内容"));
+  assert.deepEqual(older.messages,[]);
+  const storedChars=payload.flatMap(row=>row.messages).reduce((sum,message)=>sum+message.content.length,0);
+  assert.ok(storedChars<=1200000,"local cache must stay inside the global text budget");
 });
