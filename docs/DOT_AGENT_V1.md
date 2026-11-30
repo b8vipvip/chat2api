@@ -149,3 +149,7 @@ Runner 将最近一次成功浏览器动作的可恢复 HTTPS 页面 URL 与当�
 ### 管理员控制的 TURN 中继（第一阶段）
 
 默认关闭。已有 CHAT2API_DOT_RTC_ENABLED=1 和明确的 CHAT2API_DOT_RTC_CLIENT_CIDRS 白名单之外，管理员可设置 CHAT2API_DOT_RTC_TURN_ENABLED=1、CHAT2API_DOT_RTC_TURN_IP（固定公网字面 IP）、CHAT2API_DOT_RTC_TURN_PORT（默认3478）、CHAT2API_DOT_RTC_TURN_SECRET（32–256字节 coturn REST 共享密钥）、CHAT2API_DOT_RTC_TURN_RELAY_CIDRS（实际公开中继地址的精确 CIDR，最多16个）。必须由管理员部署专用 coturn，启用 REST 临时认证、TLS/UDP 对应网络防火墙策略、客户端/总分配配额及严格的对端 IP ACL；禁止私网、环回、链路本地及非批准客户端地址。浏览器仅获得 STUN URL，不获得 TURN 共享密钥或凭证；服务端每个 peer 使用360秒有效的临时凭证。TURN 模式仅接受白名单内公网 UDP host/srflx candidate；响应 SDP 仅包含批准的公网 relay candidate，去除相关本地地址。配置非法时禁用 WebRTC，用户可用 MJPEG。此阶段不提供浏览器 TURN 分配、通用对称 NAT 穿透或无白名单公网连接；真实 coturn 网络与 ACL 需部署验收。
+
+### 有界多 Agent 依赖图
+
+动态分工允许无工具 Agent 声明 `depends_on`（最多两个槽位）。服务端验证固定 provider、索引、重复依赖、自依赖和循环；有插件权限的槽位禁止依赖其他 Agent。按拓扑层并行执行，只有上游结果在同一账户任务中持久化后才运行依赖分析；上游失败则跳过依赖节点，保留既有最少两个成功结果的综合门槛。恢复时复用已保存结果与分工，旧计划无依赖字段仍并行。跨 provider 证据只能进入无工具分析和最终综合，不进入插件调用上下文。此版本仍为固定三槽位，不提供任意规模动态 Agent 创建。

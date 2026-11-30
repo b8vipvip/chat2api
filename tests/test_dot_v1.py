@@ -1143,3 +1143,82 @@ def test_dynamic_agent_uncertain_allocation_is_not_replayed(tmp_path):
     with pytest.raises(ValueError):
         store.save_agent_allocation(resumed,None,fallback=True)
     store.reserve_agent_tool(resumed,0,0,tool)
+
+
+def test_dynamic_agent_dependency_graph_validation_and_durable_admission(tmp_path):
+    import copy
+    import uuid
+    from app.dot_agent_v1 import default_agent_work_plan, validate_agent_work_plan, agent_execution_waves
+    from app.dot_v1 import DotStore, DotGoal
+    store=DotStore(tmp_path)
+    plan=default_agent_work_plan("github")
+    plan[1]["depends_on"]=[0]
+    plan[2]["depends_on"]=[1]
+    assert agent_execution_waves(validate_agent_work_plan({"assignments":plan},"github"))==[[0],[1],[2]]
+    for agent,deps in [(0,[1]),(1,[2]),(1,[1]),(2,[0,0]),(2,[True]),(2,[3])]:
+        bad=copy.deepcopy(plan)
+        bad[agent]["depends_on"]=deps
+        with pytest.raises(ValueError):
+            validate_agent_work_plan({"assignments":bad},"github")
+    row=store.create("a",DotGoal(goal="dependency graph",model="default",provider="github",
+        multi_agent=True,dynamic_agents=True,idempotency_key=uuid.uuid4()),"binding")
+    task=store.claim("a",row["id"])
+    assert store.start_agents(task)
+    assert store.begin_agent_allocation(task)
+    store.save_agent_allocation(task,plan)
+    result={"role":"analysis","content":"finding"}
+    with pytest.raises(ValueError,match="dependency"):
+        store.save_partial_agent_result(task,1,result)
+    store.save_partial_agent_result(task,0,result)
+    store.save_partial_agent_result(task,1,result)
+    store.recover_after_restart()
+    resumed=store.claim("a",row["id"],scheduled=True)
+    assert store.start_agents(resumed)
+    assert store.partial_agent_result(resumed,1)==result
+    store.save_partial_agent_result(resumed,2,result)
+    assert store.partial_agent_result(resumed,2)==result
+
+
+def test_dynamic_dependency_graph_runtime_keeps_provider_isolation(tmp_path,monkeypatch):
+    import asyncio
+    import json
+    import uuid
+    from types import SimpleNamespace
+    from fastapi.responses import JSONResponse
+    import app.dot_v1 as module
+    from app.dot_agent_v1 import default_agent_work_plan
+    store=module.DotStore(tmp_path)
+    row=store.create("a",module.DotGoal(goal="compare",model="default",provider="github,gmail",
+        multi_agent=True,dynamic_agents=True,idempotency_key=uuid.uuid4()),"binding")
+    task=store.claim("a",row["id"])
+    monkeypatch.setattr(module,"verify_binding",lambda *args:None)
+    monkeypatch.setattr(module,"check_dot_model",lambda *args:None)
+    async def identity(*args): return {"user_id":"a"},None
+    monkeypatch.setattr(module,"resolve_dot_task_principal",identity)
+    runtime=module.DotRuntime(SimpleNamespace(state=SimpleNamespace()),store)
+    plan=default_agent_work_plan("github,gmail")
+    plan[2]["depends_on"]=[0,1]
+    calls=[]
+    def reply(content):
+        return JSONResponse({"choices":[{"message":{"content":content}}]})
+    async def adapter(body,request,unused,rid,principal):
+        ids=runtime.agent_request_ids(task)
+        raw=json.dumps([m.model_dump() for m in body.messages],ensure_ascii=False)
+        if rid==ids[-1]:
+            return reply(json.dumps({"assignments":plan}))
+        if rid in (ids[0],ids[1]):
+            assert "github-finding" not in raw and "gmail-finding" not in raw
+            name="github" if rid==ids[0] else "gmail"
+            calls.append(name)
+            await asyncio.sleep(0)
+            return reply(json.dumps({"action":"final","answer":name+"-finding"}))
+        if rid==ids[2]:
+            assert set(calls)=={"github","gmail"}
+            assert "github-finding" in raw and "gmail-finding" in raw
+            assert "github.get_repository" not in raw and "gmail.search_messages" not in raw
+            calls.append("analysis")
+            return reply("dependent analysis")
+        assert rid==task["request_id"] and calls[-1]=="analysis"
+        return reply(json.dumps({"action":"final","answer":"combined"}))
+    asyncio.run(runtime.multi_agent_analysis(task,adapter,None,None,""))
+    assert calls[-1]=="analysis"

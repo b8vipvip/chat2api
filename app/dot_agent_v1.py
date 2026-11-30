@@ -83,7 +83,7 @@ def validate_agent_work_plan(value, selection):
         raise ValueError("Expected exactly three bounded assignments")
     result=[]
     for expected,row in zip(defaults,rows):
-        if not isinstance(row,dict) or set(row)!={"agent","provider","focus","deliverable"}:
+        if not isinstance(row,dict) or set(row) not in ({"agent","provider","focus","deliverable"}, {"agent","provider","focus","deliverable","depends_on"}):
             raise ValueError("Invalid agent assignment")
         if type(row["agent"]) is not int or row["agent"]!=expected["agent"] or row["provider"]!=expected["provider"]:
             raise ValueError("Agent allocation cannot change provider authority")
@@ -91,9 +91,34 @@ def validate_agent_work_plan(value, selection):
             value=row[key]
             if not isinstance(value,str) or not value.strip() or len(value)>600 or "\x00" in value:
                 raise ValueError("Invalid agent assignment text")
-        result.append({"agent":row["agent"],"provider":row["provider"],
-                       "focus":row["focus"].strip(),"deliverable":row["deliverable"].strip()})
+        item={"agent":row["agent"],"provider":row["provider"],
+              "focus":row["focus"].strip(),"deliverable":row["deliverable"].strip()}
+        if "depends_on" in row:
+            deps=row["depends_on"]
+            if (not isinstance(deps,list) or len(deps)>2
+                    or any(type(dep) is not int or not 0<=dep<3 or dep==row["agent"] for dep in deps)
+                    or len(set(deps))!=len(deps) or (row["provider"] and deps)):
+                raise ValueError("Invalid or unauthorized agent dependencies")
+            item["depends_on"]=sorted(deps)
+        result.append(item)
+    agent_execution_waves(result)
     return result
+
+
+def agent_execution_waves(assignments):
+    """Bounded topological layers; cycles and missing dependencies fail closed."""
+    remaining={item["agent"]:set(item.get("depends_on",[])) for item in assignments}
+    completed=set()
+    waves=[]
+    while remaining:
+        wave=sorted(index for index,deps in remaining.items() if deps<=completed)
+        if not wave:
+            raise ValueError("Agent dependency cycle or missing dependency")
+        waves.append(wave)
+        completed.update(wave)
+        for index in wave:
+            del remaining[index]
+    return waves
 
 
 def selection_binding(app, owner, selection):
