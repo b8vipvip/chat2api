@@ -120,7 +120,7 @@ Runner 将最近一次成功浏览器动作的可恢复 HTTPS 页面 URL 与当�
 
 
 ### 工作区目录树及按任务隔离（后续版本）
-初始树状检查点支持最多128个文件/目录、合计2MiB、5层目录、320字符路径。仅普通文件和目录，拒绝符号/硬链接、设备、隐含父目录及路径穿越。目录句柄逐层 O_NOFOLLOW，检查读取期间的元数据变更；恢复只进入新沙箱空工作区，失败不覆盖现有文件。每账户最多8个独立任务检查点，部署总上限128MiB/256个存档；AES-GCM AAD 绑定账户和任务。旧单账户存档仍可由所属任务恢复/删除，下一次同任务保存迁移为独立存档。仍非完整 HOME、系统安装或进程内存恢复，镜像与 runner 需要同步升级。
+桌面 HOME 现在直接映射到受控工作区，Desktop、Documents、Downloads、Pictures、Music、Videos、Templates、Public 及 HOME 下的普通用户文件统一进入检查点。支持最多2048个文件/目录、合计24MiB、12层目录、1024 UTF-8 字节路径。逐层 O_NOFOLLOW，拒绝符号/硬链接、设备、隐含父目录及路径穿越；shell 启动文件、.config、.cache、SSH/GPG 凭据和密钥环不进入检查点。XDG 配置、运行时和缓存目录独立置于工作区之外。恢复只进入新沙箱空 HOME，失败不覆盖现有文件。每账户最多8个独立任务检查点，部署总上限256MiB；AES-GCM AAD 绑定账户和任务。
 
 
 ### 只读取证 Agent 跨重启接续
@@ -128,11 +128,11 @@ Runner 将最近一次成功浏览器动作的可恢复 HTTPS 页面 URL 与当�
 
 
 ### 独立桌面部署检查
-运行器启动时验证启用的 desktop 镜像必须为固定 digest，启用持久化时检查专用密钥与目录。使用 `bash scripts/init-dot-desktop-state.sh` 初始化；重复运行不会替换已有密钥。桌面容器单文件 ulimit 提升至2MiB，其他 provider 不变。Production image smoke 新增独立桌面镜像构建和实际 Xvfb、JPEG、嵌套工作区 IPC 检查（GitHub hosted runner 使用 runc，仅验证包装，不代表生产安全隔离验收）。在专用 gVisor 主机可运行 `python3 scripts/smoke_dot_desktop.py --image registry/image@sha256:... --runtime runsc`，生产 runner 始终强制 runsc。
+运行器启动时验证启用的 desktop 镜像必须为固定 digest，启用持久化时检查专用密钥与目录。使用 `bash scripts/init-dot-desktop-state.sh` 初始化；重复运行不会替换已有密钥。桌面容器单文件 ulimit 提升至24MiB，IPC上限同步至48MiB，其他 provider 不变。Production image smoke 新增独立桌面镜像构建和实际 Xvfb、JPEG、嵌套工作区 IPC 检查（GitHub hosted runner 使用 runc，仅验证包装，不代表生产安全隔离验收）。在专用 gVisor 主机可运行 `python3 scripts/smoke_dot_desktop.py --image registry/image@sha256:... --runtime runsc`，生产 runner 始终强制 runsc。
 
 
 ### 独立桌面运行环境检查点
-同一加密任务存档现在额外保存最多6个仍运行的预设应用名称和最多128KiB的受控应用配置（mousepad/mousepadrc、pcmanfm/default/pcmanfm.conf）。恢复新桌面时只按固定命令打开预设应用，不重放终端命令或任意程序，不恢复未保存编辑、进程内存、窗口几何、完整 HOME 或系统安装状态。配置采用逐层目录句柄和 O_NOFOLLOW、禁止硬链接及覆盖，排除 autostart、shell 启动脚本、任意可执行文件。旧检查点无环境元数据时兼容恢复。用户可显式保存并关闭，先提交加密存档，再关闭容器；失败保留桌面。此功能需要新 runner 与桌面镜像同步更新。
+同一加密任务存档保存最多6个仍运行的预设应用名称、最多128KiB的受控应用配置（mousepad/mousepadrc、pcmanfm/default/pcmanfm.conf）及桌面容器固定镜像 digest。恢复时必须匹配原镜像 digest；镜像已升级则拒绝静默恢复，避免文件被不同版本程序误读。只按固定命令打开预设应用，不重放终端命令或任意程序，不恢复未保存编辑、进程内存或系统包安装。XDG 配置逐层目录句柄与 O_NOFOLLOW，禁止硬链接及覆盖；shell 启动脚本、autostart、SSH/GPG 凭据和密钥环不进入用户文件检查点。旧检查点无环境/镜像元数据时兼容读取，但新保存会写入当前 digest。用户可显式保存并关闭，先提交加密存档，再关闭容器；失败保留桌面。
 
 
 ### 可选 WebRTC 桌面只读预览

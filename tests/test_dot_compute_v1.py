@@ -607,7 +607,10 @@ def test_desktop_workspace_encrypted_task_isolated_and_bounded(tmp_path, monkeyp
         with pytest.raises(runner.Rejected):
             runner.desktop_checkpoint(owner,task,files=[{"name":invalid,"data":""}])
     with pytest.raises(runner.Rejected):
-        runner.desktop_checkpoint(owner,task,files=[{"name":"too-big","data":"A"*(12*1024*1024)}])
+        runner.desktop_checkpoint(owner,task,files=[{"name":"too-big","data":"A"*(4*((runner.MAX_DESKTOP_WORKSPACE+2)//3)+1)}])
+    for unsafe_home_path in (".profile",".bashrc",".config/settings"," .ssh/key"," .local/share/keyrings/key"):
+        with pytest.raises(runner.Rejected):
+            runner.desktop_checkpoint(owner,task,files=[{"name":unsafe_home_path.strip(),"data":""}])
     assert runner.desktop_checkpoint(owner,task)==files
     with pytest.raises(runner.Rejected):
         runner.desktop_checkpoint(owner,"d"*36,clear=True)
@@ -850,7 +853,7 @@ def test_workspace_legacy_checkpoint_migration_does_not_erase_other_task(tmp_pat
 def test_desktop_sandbox_file_limit_matches_workspace_and_preserves_isolation():
     image="registry.example/desktop@sha256:"+"a"*64
     command=runner.desktop_sandbox_command("dot-"+"a"*32,image)
-    assert "--ulimit=fsize=8388608:8388608" in command
+    assert "--ulimit=fsize=25165824:25165824" in command
     assert "--ulimit=fsize=1048576:1048576" in runner.sandbox_command("dot-"+"a"*32,image)
     assert "--runtime=runsc" in command and "--network=none" in command
     assert "--read-only" in command and "--cap-drop=ALL" in command
@@ -967,12 +970,13 @@ def test_desktop_workspace_unicode_hidden_deep_tree_and_expanded_quota(tmp_path,
         assert runner.workspace_files(files) == files
         desk.import_workspace(files)
         assert desk.export_workspace() == files
-        for invalid in ("../x", "a/../b", "/x", "a//b", "a\\b", "x\u202e", "x\ud800", "界"*86, "/".join(["a"]*13)):
+        for invalid in ("../x", "a/../b", "/x", "a//b", "a\\b", "x\u202e", "x\ud800", "界"*86, "/".join(["a"]*13),
+                        ".profile", ".bashrc", ".config/settings", ".ssh/key", ".local/share/keyrings/key"):
             assert not child.workspace_path(invalid)
             assert not runner.workspace_path(invalid)
-        assert child.MAX_WORKSPACE == runner.MAX_DESKTOP_WORKSPACE == 8 * 1024 * 1024
-        assert child.MAX_FILES == runner.MAX_DESKTOP_FILES == 512
-        assert child.MAX_LINE == runner.MAX_DESKTOP_IPC == 16 * 1024 * 1024
+            assert child.MAX_WORKSPACE == runner.MAX_DESKTOP_WORKSPACE == 24 * 1024 * 1024
+        assert child.MAX_FILES == runner.MAX_DESKTOP_FILES == 2048
+        assert child.MAX_LINE == runner.MAX_DESKTOP_IPC == 48 * 1024 * 1024
     finally:
         os.close(desk.workspace_fd)
 
@@ -986,11 +990,13 @@ def test_desktop_standard_user_folders_are_checkpointed_without_home_scripts(tmp
     child=importlib.util.module_from_spec(spec)
     spec.loader.exec_module(child)
     desk=child.Desktop.__new__(child.Desktop)
-    desk.home=tmp_path/"home"
+    root=tmp_path/"root"
+    root.mkdir()
+    desk.root=root
+    desk.home=root/"workspace"
     desk.home.mkdir()
-    desk.workspace=desk.home/"workspace"
-    desk.workspace.mkdir()
-    desk.config=desk.home/".config"
+    desk.workspace=desk.home
+    desk.config=root/".config"
     desk.config.mkdir()
     desk.user_folders_ready=False
     desk.workspace_fd=os.open(desk.workspace,os.O_RDONLY|os.O_DIRECTORY)
@@ -998,15 +1004,21 @@ def test_desktop_standard_user_folders_are_checkpointed_without_home_scripts(tmp
         desk.import_workspace([{"name":"Desktop","data":base64.b64encode(b"legacy").decode()}])
         desk.ensure_user_folders()
         desk.ensure_user_folders()
-        assert (desk.home/"Desktop").resolve()==desk.workspace
-        assert (desk.home/"Documents").resolve()==desk.workspace/"Documents"
+        assert (desk.home/"Desktop").is_file()
+        assert (desk.home/"Desktop").read_bytes()==b"legacy"
+        assert (desk.home/"Documents").is_dir()
         (desk.home/"Documents"/"报告.txt").write_text("saved")
         (desk.home/".profile").write_text("do not persist")
+        (desk.home/".ssh").mkdir()
+        (desk.home/".ssh"/"key").write_text("secret")
         snapshot={item["name"]:item for item in desk.export_workspace()}
         assert snapshot["Documents/报告.txt"]["data"]==base64.b64encode(b"saved").decode()
         assert snapshot["Desktop"]["data"]==base64.b64encode(b"legacy").decode()
-        assert ".profile" not in snapshot
-        assert 'XDG_DOCUMENTS_DIR="$HOME/workspace/Documents"' in (desk.config/"user-dirs.dirs").read_text()
+        assert ".profile" not in snapshot and ".ssh" not in snapshot
+        user_dirs=(desk.config/"user-dirs.dirs").read_text()
+        assert 'XDG_DOCUMENTS_DIR="$HOME/Documents"' in user_dirs
+        assert 'XDG_DESKTOP_DIR="$HOME"' in user_dirs
+        assert not (desk.home/"Documents").is_symlink()
     finally:
         os.close(desk.workspace_fd)
 
@@ -1094,15 +1106,17 @@ def test_autosave_lease_expires_and_renewal_never_reenables(monkeypatch):
 
 def test_desktop_start_automatically_restores_task_checkpoint_after_restart(monkeypatch):
     owner,task="a"*64,"b"*36
+    image="registry.example/desktop@sha256:"+"a"*64
     snapshot={"files":[{"name":"notes.txt","data":"aGVsbG8="}],
-              "environment":{"apps":["editor"],"config":[{"name":"mousepad/mousepadrc","data":"eA=="}]}}
+              "environment":{"apps":["editor"],"config":[{"name":"mousepad/mousepadrc","data":"eA=="}]},
+              "image":image}
     monkeypatch.setenv("DOT_DESKTOP_SESSION_ENABLED","1")
     monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
     monkeypatch.setattr(runner,"reap_sessions",lambda:None)
     monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{})
     monkeypatch.setattr(runner,"SESSIONS",{})
     monkeypatch.setattr(runner,"desktop_checkpoint",lambda *args,**kwargs:snapshot if kwargs.get("allow_missing") else snapshot)
-    monkeypatch.setattr(runner,"configured_image",lambda *args:"registry.example/desktop@sha256:"+"a"*64)
+    monkeypatch.setattr(runner,"configured_image",lambda *args:image)
     monkeypatch.setattr(runner,"desktop_sandbox_command",lambda *args:["30s"])
     class Stream:
         def fileno(self): return 1
@@ -1123,6 +1137,29 @@ def test_desktop_start_automatically_restores_task_checkpoint_after_restart(monk
     assert calls[0]["files"]==snapshot["files"]
     assert calls[0]["environment"]==snapshot["environment"]
     assert result["data"][0]["workspace_restored"] is True
+    assert runner.DESKTOP_SESSIONS[owner]["image"]==image
+
+
+def test_desktop_runtime_image_change_blocks_checkpoint_restore(tmp_path,monkeypatch):
+    directory=tmp_path/"state"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"key"
+    key.write_bytes(b"k"*32)
+    key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_SESSION_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+    owner,task="a"*64,"b"*36
+    saved_image="registry.example/desktop@sha256:"+"a"*64
+    new_image="registry.example/desktop@sha256:"+"b"*64
+    runner.desktop_checkpoint(owner,task,files=[],image_digest=saved_image)
+    monkeypatch.setenv("DOT_DESKTOP_SESSION_IMAGE",new_image)
+    monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{})
+    monkeypatch.setattr(runner,"SESSIONS",{})
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    with pytest.raises(runner.Rejected,match="image digest changed"):
+        runner.desktop_command(owner,task,"start",{})
 
 
 def test_desktop_manual_runner_rejects_missing_frame_binding(monkeypatch):
