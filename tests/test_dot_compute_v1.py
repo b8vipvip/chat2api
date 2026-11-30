@@ -1102,6 +1102,7 @@ def test_desktop_start_automatically_restores_task_checkpoint_after_restart(monk
     monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{})
     monkeypatch.setattr(runner,"SESSIONS",{})
     monkeypatch.setattr(runner,"desktop_checkpoint",lambda *args,**kwargs:snapshot if kwargs.get("allow_missing") else snapshot)
+    monkeypatch.setattr(runner,"configured_image",lambda *args:"registry.example/desktop@sha256:"+"a"*64)
     monkeypatch.setattr(runner,"desktop_sandbox_command",lambda *args:["30s"])
     class Stream:
         def fileno(self): return 1
