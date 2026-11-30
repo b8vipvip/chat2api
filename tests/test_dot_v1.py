@@ -1872,8 +1872,7 @@ def test_agent_local_visual_input_requires_explicit_consent_approval_and_exact_f
     assert job["action"]=="click_once" and job["share_with_model"] is True
     assert job["arguments"]=={"x":300,"y":200,"frame_sha256":pixel_hash}
     assert store.list_device_jobs("a")[0]["approval_status"]=="pending"
-    with pytest.raises(ValueError):
-        store.claim_device_job("a",device["id"],device["token"])
+    assert store.claim_device_job("a",device["id"],device["token"]) is None
     store.admin_decide_device_job(store._owner_hash("a"),job["id"],True)
     job=store.claim_device_job("a",device["id"],device["token"])
     assert job["arguments"]["frame_sha256"]==pixel_hash
@@ -1884,7 +1883,7 @@ def test_agent_local_visual_input_requires_explicit_consent_approval_and_exact_f
     history=store.task_device_history_with_hash(task)
     assert history[0][0]=="screenshot" and history[0][2]==pixel_hash
     assert history[1][0]=="click_once" and "operator approved" in history[1][1]
-    with pytest.raises(ValueError,match="budget"):
+    with pytest.raises(ValueError,match="authorization unavailable"):
         store.request_agent_device_job(task,"screenshot")
 
 
