@@ -1545,7 +1545,7 @@ def test_local_preview_supports_30fps_30min_stream_and_viewer_cleanup(tmp_path,m
     store.check_device_claim("a",device["id"],device["token"],jid,claim)
     assert store.touch_device_preview_viewer("a",jid)
     store.upload_device_preview("a",device["id"],device["token"],jid,frame(1))
-    assert store.device_preview_image("a",jid).startswith(b"\\xff\\xd8")
+    assert store.device_preview_image("a",jid).startswith(b"\xff\xd8")
     assert store.device_preview_snapshot("a",jid)["sequence"]==1
     with pytest.raises(KeyError):
         store.device_preview_snapshot("b",jid)
