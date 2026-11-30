@@ -133,7 +133,7 @@ def test_operator_turn_configuration_is_fail_closed_and_credentials_are_per_peer
     assert config[0]=="turn:8.8.8.8:3478?transport=udp"
     assert rtc_stun_url()=="stun:8.8.8.8:3478"
     user,password=turn_credential(config,"a"*32,now=1000)
-    assert user=="1360:dot-"+"a"*32
+    assert user=="2860:dot-"+"a"*32
     assert password==base64.b64encode(hmac.new(b"s"*32,user.encode(),hashlib.sha1).digest()).decode()
     assert turn_credential(config,"b"*32,now=1000)!=(user,password)
     for bad in ("127.0.0.1","10.0.0.1","169.254.169.254","example.org","8.8.8.8:3478"):
