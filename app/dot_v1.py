@@ -98,7 +98,7 @@ class DotProactiveControl(BaseModel):
 
 class DotBrowserAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["navigate", "click", "type_text", "scroll", "observe", "press_key"]
+    action: Literal["navigate", "click", "type_text", "scroll", "observe", "press_key", "restore"]
     arguments: dict[str, Any]
     expected_updated: float = Field(allow_inf_nan=False)
 
@@ -113,7 +113,7 @@ def browser_arguments(action, args):
         return
     if action == "scroll" and set(args)=={"dy"} and type(args["dy"]) is int and -2000<=args["dy"]<=2000:
         return
-    if action == "observe" and not args:
+    if action in {"observe", "restore"} and not args:
         return
     if action == "press_key" and set(args)=={"key"} and isinstance(args["key"],str) and args["key"] in {
         "Tab","Shift+Tab","Enter","Escape","Backspace","Delete","ArrowUp","ArrowDown",
@@ -1001,11 +1001,11 @@ class DotStore:
                 error='Multi-agent analysis interrupted by service restart; not replayed',updated=?
                 WHERE status='running' AND multi_agent=1 AND agent_state='running'""",(now,)).rowcount
             browser=db.execute("""UPDATE dot_tasks SET status='interrupted',lease_until=0,
-                stop_requested=0,pause_requested=0,error=?,updated=?,browser_frame=''
+                pause_requested=0,error=?,updated=?,browser_frame=''
                 WHERE status='running' AND phase='tool' AND provider='browser_session'""",
                 ("Browser action interrupted by service restart; state not replayed",now)).rowcount
             manual=db.execute("""UPDATE dot_tasks SET status='interrupted',lease_until=0,
-                stop_requested=0,pause_requested=0,error=?,updated=?,browser_frame=''
+                pause_requested=0,error=?,updated=?,browser_frame=''
                 WHERE status='manual'""",
                 ("Manual browser action interrupted by service restart; state not replayed",now)).rowcount
             db.execute("""INSERT OR IGNORE INTO dot_notifications(owner,id,task_id,status,title,message,created)
@@ -1055,7 +1055,8 @@ class DotStore:
             row = db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",(owner,task_id)).fetchone()
             if not row:
                 raise KeyError(task_id)
-            if row["provider"] != "browser_session" or row["status"] != "paused" or row["stop_requested"]:
+            can_restore = action == "restore" and row["status"] == "interrupted"
+            if row["provider"] != "browser_session" or (row["status"] != "paused" and not can_restore) or row["stop_requested"]:
                 raise ValueError("Pause the browser task before taking control")
             if row["updated"] != expected_updated:
                 raise ValueError("Browser state changed; refresh before operating")
@@ -1076,8 +1077,9 @@ class DotStore:
             now = time.time()
             rid = "manual_"+uuid.uuid4().hex
             db.execute("""UPDATE dot_tasks SET status='manual',request_id=?,lease_until=?,
-                updated=?,manual_count=manual_count+1 WHERE owner=? AND id=?""",
-                (rid,now+120,now,owner,task_id))
+                updated=?,manual_count=manual_count+1,
+                browser_frame=CASE WHEN ? THEN '' ELSE browser_frame END WHERE owner=? AND id=?""",
+                (rid,now+120,now,int(action=="restore"),owner,task_id))
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",(owner,task_id)).fetchone())
 
     def manual_finish(self, task, *, evidence=None, frame="", error=""):

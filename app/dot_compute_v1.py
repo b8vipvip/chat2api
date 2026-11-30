@@ -36,7 +36,9 @@ def compute_binding(provider: str) -> str | None:
 async def execute_compute(user, provider, tool, arguments, *, task_id=None, manual=False):
     if not compute_binding(provider):
         raise HTTPException(503, "Dot compute runner disabled")
-    allowed = {("browser", "open_url"), ("code", "run_python")} | {("browser_session",name) for name in ("navigate","click","type_text","scroll","observe","frame","press_key","clear_profile","grant_login")}
+    allowed = {("browser", "open_url"), ("code", "run_python")} | {("browser_session",name) for name in ("navigate","click","type_text","scroll","observe","frame","press_key","clear_profile","grant_login","restore")}
+    if tool == "restore" and (provider != "browser_session" or not manual or arguments):
+        raise HTTPException(403, "Browser recovery requires manual approval")
     if (provider, tool) not in allowed:
         raise HTTPException(403, "Unsupported compute tool")
     request = {"provider":provider,"tool":tool,"arguments":arguments}

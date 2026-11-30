@@ -443,6 +443,38 @@ def clear_browser_profile(owner):
         pass
 
 
+def browser_checkpoint(owner, task, allow):
+    """Return the last encrypted, task-bound safe GET checkpoint, never a replay."""
+    state = load_browser_profile(owner)
+    checkpoint = state.get("dot_checkpoint_v1") if isinstance(state, dict) else None
+    if not isinstance(checkpoint, dict) or checkpoint.get("task") != task:
+        raise Rejected("No recoverable checkpoint for this browser task")
+    url = checkpoint.get("url")
+    parsed = approved_url(url, allow)
+    if parsed.query or parsed.fragment:
+        raise Rejected("Browser checkpoint contains a non-recoverable URL")
+    profile = dict(state)
+    profile.pop("dot_checkpoint_v1", None)
+    return url, profile
+
+
+def add_browser_checkpoint(state, task, url, allow):
+    # Only the trusted runner can attach task metadata. The child cannot
+    # provide a checkpoint task ID or restore a URL outside the allowlist.
+    state = dict(state)
+    state.pop("dot_checkpoint_v1", None)
+    if url:
+        try:
+            parsed = approved_url(url, allow)
+            if not parsed.query and not parsed.fragment:
+                state["dot_checkpoint_v1"] = {"task": task, "url": url}
+                if len(json.dumps(state, ensure_ascii=False, separators=(",", ":")).encode()) > MAX_PROFILE_STATE:
+                    state.pop("dot_checkpoint_v1", None)
+        except (Rejected, ValueError):
+            pass
+    return state
+
+
 def session_command(owner, task, tool, args, client=None, *, manual=False):
     if not re.fullmatch(r"[0-9a-f]{64}",owner) or not re.fullmatch(r"[0-9a-f-]{36}",task):
         raise Rejected("Invalid session identity")
@@ -454,9 +486,25 @@ def session_command(owner, task, tool, args, client=None, *, manual=False):
         clear_browser_profile(owner)
         return {"ok":True,"data":[{"text":"Browser profile cleared"}]}
     session = SESSIONS.get(owner)
-    if session and session["task"] != task:
-        if tool != "navigate":
+    allow = {s.strip().lower() for s in os.environ.get("DOT_BROWSER_ALLOWED_HOSTS","").split(",") if s.strip()}
+    restore_profile = None
+    restoring = tool == "restore"
+    if restoring:
+        if not manual or args:
+            raise Rejected("Browser recovery requires explicit manual action")
+        if session and session["task"] != task:
             raise Rejected("Owner already has another browser task")
+        url, restore_profile = browser_checkpoint(owner, task, allow)
+        # Reopen only a verified safe GET checkpoint, even if the old browser
+        # is still alive. Never replay the unacknowledged action or login POST.
+        if session is not None:
+            close_session(owner)
+            session = None
+        tool, args = "navigate", {"url": url}
+    if session and session["task"] != task:
+        if tool != "navigate" or set(args) != {"url"}:
+            raise Rejected("Owner already has another browser task")
+        approved_url(args["url"], allow)
         close_session(owner)
         session = None
     if session is not None and not manual:
@@ -470,9 +518,11 @@ def session_command(owner, task, tool, args, client=None, *, manual=False):
     if tool == "navigate" and set(args)=={"url"}:
         if session is None and len(SESSIONS)>=MAX_SESSIONS:
             raise Rejected("Browser capacity reached")
-        allow = {s.strip().lower() for s in os.environ.get("DOT_BROWSER_ALLOWED_HOSTS","").split(",") if s.strip()}
         approved_url(args["url"],allow)
-        profile_state = load_browser_profile(owner) if session is None else None
+        profile_state = (restore_profile if restoring else load_browser_profile(owner)) if session is None else None
+        if isinstance(profile_state, dict):
+            profile_state = dict(profile_state)
+            profile_state.pop("dot_checkpoint_v1", None)
         if session is not None:
             session["write_grant_until"] = 0
         command = {"action":"navigate","url":args["url"]}
@@ -583,6 +633,7 @@ def session_command(owner, task, tool, args, client=None, *, manual=False):
                 current_url = message["data"][0].get("url","")
                 session["current_host"] = (urlsplit(current_url).hostname or "").lower()
                 encoded_profile = message.pop("profile_state",None)
+                checkpoint_url = message.pop("restore_url", None)
                 if encoded_profile is not None:
                     if not isinstance(encoded_profile,str):
                         raise RuntimeError("Invalid browser profile checkpoint")
@@ -592,7 +643,9 @@ def session_command(owner, task, tool, args, client=None, *, manual=False):
                     profile_state = json.loads(profile_raw)
                     if not isinstance(profile_state,dict):
                         raise Rejected("Invalid browser profile checkpoint")
-                    save_browser_profile(owner,profile_state)
+                    save_browser_profile(owner,add_browser_checkpoint(profile_state,task,checkpoint_url,allow))
+                    if restoring:
+                        message["data"][0]["restored_checkpoint"] = True
                 elif tool != "frame":
                     raise RuntimeError("Browser profile checkpoint missing")
                 message["data"][0]["mode"] = "online_allowlisted"

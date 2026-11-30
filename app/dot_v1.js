@@ -153,6 +153,13 @@
         await refresh();
       }));
       if (preview) card.append(node("p","连续预览不授予网站写权限；请先停止预览再操作或授权登录。"));
+      if (task.provider === "browser_session" && !preview && !task.stop_requested &&
+          ["paused","interrupted"].includes(task.status)) {
+        card.append(button("恢复上次浏览器检查点",async () => {
+          if (!confirm("重新打开该任务最近一次加密保存的安全 HTTPS 页面，不重放此前点击、输入或登录提交；恢复后任务暂停，请检查画面再继续。")) return;
+          await action("restore",{});
+        }));
+      }
       if (manual && !preview) {
         card.append(node("p","人工接管：可手动输入账号密码；输入仅经服务端计算通道转发，不进入 Agent 工具历史。仅在信任的网站使用登录授权。"));
         card.append(button("打开网页",async () => {const url=prompt("管理员允许的 HTTPS 网页"); if(url) await action("navigate",{url});}));

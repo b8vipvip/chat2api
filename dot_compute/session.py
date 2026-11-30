@@ -153,7 +153,10 @@ def main():
                     raw_state = json.dumps(state,ensure_ascii=False,separators=(",",":")).encode()
                     if len(raw_state)>512*1024:
                         raise ValueError("Browser profile state too large")
-                    response = {"ok":True,"data":[{"text":result["text"],
+                    current = urlsplit(page.url)
+                    restore_url = page.url if (current.scheme == "https" and not current.query and not current.fragment
+                        and current.username is None and current.password is None) else ""
+                    response = {"ok":True,"restore_url":restore_url,"data":[{"text":result["text"],
                         "width":result["width"],"height":result["height"],"elements":result["elements"],
                         "url":result["url"],"mode":"online_allowlisted"}],"frame":result["frame"],
                         "profile_state":base64.b64encode(raw_state).decode("ascii")}

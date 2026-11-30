@@ -463,3 +463,73 @@ def test_frame_preview_is_duration_bounded_and_charged_to_daily_tool_quota(tmp_p
                    (time.time()-301,owner,task["id"]))
     with pytest.raises(ValueError,match="duration limit"):
         store.frame_refresh_heartbeat(frame_task)
+
+
+def test_task_bound_browser_checkpoint_encrypted_and_revoked(tmp_path, monkeypatch):
+    state_dir=tmp_path/"profiles"
+    state_dir.mkdir(mode=0o700)
+    key=tmp_path/"key.bin"
+    key.write_bytes(b"k"*32)
+    key.chmod(0o600)
+    monkeypatch.setenv("DOT_BROWSER_STATE_DIR",str(state_dir))
+    monkeypatch.setenv("DOT_BROWSER_STATE_KEY_FILE",str(key))
+    owner,task="a"*64,"b"*36
+    state={"cookies":[],"origins":[]}
+    checkpoint=runner.add_browser_checkpoint(state,task,"https://example.com/dashboard",{"example.com"})
+    runner.save_browser_profile(owner,checkpoint)
+    url,profile=runner.browser_checkpoint(owner,task,{"example.com"})
+    assert url=="https://example.com/dashboard" and profile==state
+    assert b"dashboard" not in (state_dir/(owner+".bin")).read_bytes()
+    for other,allow in [("c"*36,{"example.com"}),(task,{"other.test"})]:
+        with pytest.raises(runner.Rejected):
+            runner.browser_checkpoint(owner,other,allow)
+    for unsafe in ["https://example.com/?token=secret","https://example.com/#secret","https://example.com@evil.test/"]:
+        assert "dot_checkpoint_v1" not in runner.add_browser_checkpoint(state,task,unsafe,{"example.com"})
+    runner.clear_browser_profile(owner)
+    with pytest.raises(runner.Rejected):
+        runner.browser_checkpoint(owner,task,{"example.com"})
+
+
+def test_browser_restore_is_manual_and_never_closes_another_task(monkeypatch):
+    monkeypatch.setenv("DOT_BROWSER_SESSION_ENABLED","1")
+    monkeypatch.setenv("DOT_BROWSER_ALLOWED_HOSTS","example.com")
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    owner,task="a"*64,"b"*36
+    monkeypatch.setattr(runner,"SESSIONS",{owner:{"task":"c"*36}})
+    monkeypatch.setattr(runner,"close_session",lambda *args:pytest.fail("unrelated task was closed"))
+    monkeypatch.setattr(runner,"load_browser_profile",lambda *args:pytest.fail("unauthorized profile read"))
+    with pytest.raises(runner.Rejected,match="manual"):
+        runner.session_command(owner,task,"restore",{})
+    with pytest.raises(runner.Rejected,match="another browser"):
+        runner.session_command(owner,task,"restore",{},manual=True)
+    with pytest.raises(runner.Rejected):
+        runner.session_command(owner,task,"navigate",{"url":"https://evil.test/"})
+
+
+def test_interrupted_browser_restore_replans_without_replaying_stale_action(tmp_path):
+    import uuid
+    from app.dot_v1 import DotGoal,DotStore,browser_arguments
+    store=DotStore(tmp_path)
+    body=DotGoal(goal="browser task",model="default",provider="browser_session",idempotency_key=uuid.uuid4())
+    task=store.create("a",body,"binding")
+    store.schedule("a",task["id"])
+    first=store.claim("a",task["id"],scheduled=True)
+    store.checkpoint(first,phase="tool",pending_call='{"action":"tool","name":"browser_session.click","arguments":{"x":1,"y":2}}')
+    store.claim("a",task["id"],scheduled=True)
+    store.recover_after_restart()
+    current=store.list("a")[0]
+    assert current["status"]=="interrupted"
+    with pytest.raises(ValueError):
+        store.manual_claim("a",task["id"],current["updated"],"click")
+    with pytest.raises(KeyError):
+        store.manual_claim("b",task["id"],current["updated"],"restore")
+    browser_arguments("restore",{})
+    claim=store.manual_claim("a",task["id"],current["updated"],"restore")
+    assert claim["status"]=="manual" and claim["browser_frame"]==""
+    restored=store.manual_finish(claim,evidence={"data":[{"restored_checkpoint":True}]})
+    assert restored["status"]=="paused" and restored["phase"]=="model" and restored["pending_call"]==""
+    store.control("a",task["id"],"resume")
+    assert store.claim("a",task["id"],scheduled=True)["phase"]=="model"
+    with pytest.raises(ValueError):
+        parse_plan('{"action":"tool","name":"browser_session.restore","arguments":{}}',
+                   {"provider":"browser_session","steps":"[]","goal":"inspect","instructions":""})
