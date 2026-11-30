@@ -1428,3 +1428,28 @@ def test_local_device_admin_approval_and_policy_revocation(tmp_path,monkeypatch)
     with pytest.raises(ValueError):
         store.admin_decide_device_job(hashed,job2,True)
     assert next(row for row in store.list_device_jobs(owner) if row["id"]==job2)["status"]=="cancelled"
+
+
+def test_device_evidence_is_explicit_owner_scoped_revocable_and_not_repeated(tmp_path,monkeypatch):
+    from app.dot_v1 import DotDeviceJobRequest, DotDeviceJobResult
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    store=DotStore(tmp_path)
+    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC")
+    jid=store.create_device_job("a",device["id"],DotDeviceJobRequest(action="read_text",idempotency_key=uuid.uuid4()))
+    claim=store.claim_device_job("a",device["id"],device["token"])
+    store.complete_device_job("a",device["id"],device["token"],jid,
+        DotDeviceJobResult(claim=claim["claim"],status="completed",data="local private evidence"))
+    body=DotGoal(goal="analyze",model="default",idempotency_key=uuid.uuid4(),device_evidence_id=uuid.UUID(jid))
+    with pytest.raises(ValueError):
+        store.create("b",body)
+    with pytest.raises(ValueError):
+        store.create("a",body.model_copy(update={"provider":"github"}),"binding")
+    row=store.create("a",body)
+    assert "local private evidence" not in str(row)
+    with pytest.raises(ValueError):
+        store.schedule("a",row["id"],repeat_seconds=86400)
+    task=store.claim("a",row["id"])
+    assert store.task_device_evidence(task)==("read_text","local private evidence")
+    store.revoke_local_device("a",device["id"])
+    with pytest.raises(ValueError):
+        store.task_device_evidence(task)

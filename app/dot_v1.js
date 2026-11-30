@@ -156,6 +156,8 @@
     if(!(data.local_devices||[]).length)deviceList.append(node("p","暂无已授权设备"));
     const jobList=byId("dotDeviceJobs");
     jobList.replaceChildren();
+    const evidenceSelect=byId("dotDeviceEvidence"), previousEvidence=evidenceSelect.value;
+    evidenceSelect.replaceChildren(new Option("不使用本地设备结果",""));
     for(const job of data.local_device_jobs||[]){
       const row=node("article","");
       row.className="utility-item";
@@ -169,9 +171,14 @@
       }else if(job.status==="completed"){
         row.append(node("pre",job.text_result));
       }
+      if(job.status==="completed"&&!job.result_unavailable && data.local_device_enabled
+          && (data.local_devices||[]).some(device=>device.id===job.device_id)){
+        evidenceSelect.append(new Option((job.action==="screenshot"?"截图":"文本")+" · "+new Date(job.updated*1000).toLocaleString(),job.id));
+      }
       row.append(button("取消或删除结果",()=>api(base+"/device-jobs/"+job.id,"DELETE")));
       jobList.append(row);
     }
+    if([...evidenceSelect.options].some(option=>option.value===previousEvidence))evidenceSelect.value=previousEvidence;
     if (loadProfile) {
       byId("dotMemory").value = data.memory || "";
       byId("dotMemoryForm").querySelector("button").disabled = false;
@@ -354,12 +361,17 @@
       const goal = byId("dotGoal").value, model = byId("dotModel").value, provider = byId("dotProvider").value, use_memory = byId("dotUseMemory").checked, multi_agent = byId("dotMultiAgent").checked;
       const desktop_vision=byId("dotDesktopVision").checked;
       const dynamic_agents=byId("dotDynamicAgents").checked;
+      const device_evidence_id=byId("dotDeviceEvidence").value||null;
+      if(device_evidence_id){
+        if(provider||multi_agent||use_memory||desktop_vision||dynamic_agents)throw new Error("本地设备结果仅支持单模型、无插件、无长期记忆分析");
+        if(!confirm("将选中的本地设备结果发送给 Worker 模型分析？模型输出可能包含该数据，已发送内容无法撤回。"))return;
+      }
       if(dynamic_agents && (!multi_agent || !provider || !provider.split(",").every(p=>["github","gmail","slack"].includes(p))))
         throw new Error("动态任务分配需要开启多 Agent 并选择只读插件");
       if(desktop_vision && provider!=="desktop_session")throw new Error("视觉操作只能用于独立云桌面任务");
       if(desktop_vision && !confirm("此任务会把云桌面截图作为图片输入发送给模型，并允许模型在隔离桌面操作。不要在该任务中输入不希望模型看到的秘密。是否授权？"))return;
-      if (!pending || pending.goal !== goal || pending.model !== model || pending.provider !== provider || pending.use_memory !== use_memory || pending.multi_agent !== multi_agent || pending.desktop_vision !== desktop_vision || pending.dynamic_agents !== dynamic_agents) pending = {goal, model, provider, use_memory, multi_agent, desktop_vision, dynamic_agents, idempotency_key: crypto.randomUUID()};
-      await api(base + "/tasks", "POST", pending); pending = null; byId("dotGoal").value = ""; await loadLearnedMemory();
+      if (!pending || pending.goal !== goal || pending.model !== model || pending.provider !== provider || pending.use_memory !== use_memory || pending.multi_agent !== multi_agent || pending.desktop_vision !== desktop_vision || pending.dynamic_agents !== dynamic_agents || pending.device_evidence_id !== device_evidence_id) pending = {goal, model, provider, use_memory, multi_agent, desktop_vision, dynamic_agents, device_evidence_id, idempotency_key: crypto.randomUUID()};
+      await api(base + "/tasks", "POST", pending); pending = null; byId("dotGoal").value = ""; byId("dotDeviceEvidence").value=""; await loadLearnedMemory();
     });
   });
   byId("dotRefresh").addEventListener("click", () => execute(async () => {}));
