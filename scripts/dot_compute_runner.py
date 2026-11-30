@@ -43,9 +43,9 @@ SESSION_IDLE = 600
 SESSION_LIFETIME = 1800
 SESSIONS = {}
 DESKTOP_SESSIONS = {}
-MAX_DESKTOP_IPC = 16 * 1024 * 1024
-MAX_DESKTOP_WORKSPACE = 8 * 1024 * 1024
-MAX_DESKTOP_FILES = 512
+MAX_DESKTOP_IPC = 48 * 1024 * 1024
+MAX_DESKTOP_WORKSPACE = 24 * 1024 * 1024
+MAX_DESKTOP_FILES = 2048
 MAX_DESKTOP_CHECKPOINTS_PER_OWNER = 8
 MAX_DESKTOP_STORAGE = 128 * 1024 * 1024
 DESKTOP_AUTOSAVE_INTERVAL = 60
@@ -693,9 +693,18 @@ def workspace_component(name):
             and len(name.encode("utf-8")) <= 255)
 
 
+def workspace_path_excluded(name):
+    parts=tuple(name.split("/"))
+    roots={".config",".cache",".ssh",".gnupg",".profile",".bashrc",".bash_profile",".bash_login",
+           ".bash_logout",".zshrc",".zprofile",".zlogin",".bash_history",".python_history",".lesshst"}
+    sensitive={(".local","share","keyrings"),(".local","share","kwallet")}
+    return bool(parts and (parts[0] in roots or any(parts[:len(path)]==path for path in sensitive)))
+
+
 def workspace_path(name):
     return (isinstance(name, str) and all(workspace_component(part) for part in name.split("/"))
-            and len(name.split("/")) <= 12 and len(name.encode("utf-8")) <= 1024)
+            and len(name.split("/")) <= 12 and len(name.encode("utf-8")) <= 1024
+            and not workspace_path_excluded(name))
 
 
 def workspace_files(files):
@@ -770,7 +779,8 @@ def desktop_environment(value):
     return {"apps":list(apps),"config":list(config)}
 
 
-def desktop_checkpoint(owner, task, *, files=None, clear=False, environment=None, include_environment=False, allow_missing=False):
+def desktop_checkpoint(owner, task, *, files=None, clear=False, environment=None, image_digest=None,
+                       include_environment=False, allow_missing=False):
     """Encrypted per-task snapshot with legacy read/clear compatibility."""
     if not re.fullmatch(r"[0-9a-f]{64}", owner) or not re.fullmatch(r"[0-9a-f-]{36}", task):
         raise Rejected("Invalid workspace identity")
@@ -798,10 +808,14 @@ def desktop_checkpoint(owner, task, *, files=None, clear=False, environment=None
             raise Rejected("Invalid desktop checkpoint")
         try:
             state=json.loads(AESGCM(key).decrypt(encrypted[5:17],encrypted[17:],binding))
-            if not isinstance(state,dict) or set(state) not in ({"task","files"},{"task","files","environment"}):
+            if not isinstance(state,dict) or set(state) not in (
+                    {"task","files"},{"task","files","environment"},{"task","files","environment","image"}):
                 raise ValueError("Invalid workspace checkpoint")
             workspace_files(state["files"])
             state["environment"]=desktop_environment(state.get("environment",{"apps":[],"config":[]}))
+            state["image"]=state.get("image","")
+            if state["image"] and not IMAGE.fullmatch(state["image"]):
+                raise ValueError("Invalid desktop image identity")
             return state
         except Exception as exc:
             raise Rejected("Desktop checkpoint authentication failed") from exc
@@ -838,7 +852,10 @@ def desktop_checkpoint(owner, task, *, files=None, clear=False, environment=None
         return state if include_environment else state["files"]
     files=workspace_files(files)
     environment=desktop_environment(environment if environment is not None else {"apps":[],"config":[]})
-    plain=json.dumps({"task":task,"files":files,"environment":environment},separators=(",",":")).encode()
+    image_digest=image_digest or ""
+    if image_digest and not IMAGE.fullmatch(image_digest):
+        raise Rejected("Invalid desktop image digest")
+    plain=json.dumps({"task":task,"files":files,"environment":environment,"image":image_digest},separators=(",",":")).encode()
     nonce=os.urandom(12)
     encrypted=DESKTOP_MAGIC+nonce+AESGCM(key).encrypt(nonce,plain,aad)
     if len(encrypted)>MAX_DESKTOP_IPC:
@@ -965,9 +982,9 @@ def desktop_exchange(process, command, client):
 
 def desktop_sandbox_command(name,image):
     command=sandbox_command(name,image)
-    # Match the workspace's aggregate file budget. Other providers retain
+    # Match the 24 MiB persistent user-file budget. Other providers retain
     # the original smaller per-file ulimit.
-    command[command.index("--ulimit=fsize=1048576:1048576")]="--ulimit=fsize=8388608:8388608"
+    command[command.index("--ulimit=fsize=1048576:1048576")]="--ulimit=fsize=25165824:25165824"
     return command
 
 
@@ -1018,7 +1035,7 @@ def desktop_autosave_tick():
             return
         try:
             desktop_checkpoint(owner,session["task"],files=workspace_files(result.get("workspace")),
-                               environment=result.get("environment"))
+                               environment=result.get("environment"),image_digest=session.get("image",""))
             session["autosave_status"]="saved"
         except (Rejected,ValueError,OSError):
             session["autosave_status"]="rejected"
@@ -1081,6 +1098,9 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
         # Starting a task after an API/runner restart resumes only its own
         # last committed encrypted checkpoint. No uncertain action is replayed.
         restored = desktop_checkpoint(owner,task,include_environment=True,allow_missing=True)
+    image_digest=session.get("image","") if session is not None else configured_image("DOT_DESKTOP_SESSION_IMAGE")
+    if restored is not None and restored.get("image") and restored["image"]!=image_digest:
+        raise Rejected("Desktop image digest changed; checkpoint runtime cannot be restored safely")
     if tool in {"save_workspace","save_close"}:
         desktop_state_config()
     if tool=="close":
@@ -1092,14 +1112,15 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
         if len(SESSIONS)+len(DESKTOP_SESSIONS)>=MAX_SESSIONS:
             raise Rejected("Desktop capacity reached")
         name="dot-"+uuid.uuid4().hex
-        cmd=desktop_sandbox_command(name,configured_image("DOT_DESKTOP_SESSION_IMAGE"))
+        cmd=desktop_sandbox_command(name,image_digest)
         idx=cmd.index("30s")
         cmd[idx:]=["1800s","python3","-I","-B","/opt/dot/desktop.py"]
         proc=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL,close_fds=True)
         os.set_blocking(proc.stdin.fileno(),False)
         os.set_blocking(proc.stdout.fileno(),False)
-        session={"task":task,"name":name,"process":proc,"created":time.monotonic(),"last":time.monotonic()}
+        session={"task":task,"name":name,"process":proc,"created":time.monotonic(),"last":time.monotonic(),
+                 "image":image_digest}
         DESKTOP_SESSIONS[owner]=session
     try:
         command_action=("restore_workspace" if restored is not None else
@@ -1123,7 +1144,8 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
         environment=result.pop("environment",None)
         if tool in {"save_workspace","save_close"}:
             try:
-                saved=desktop_checkpoint(owner,task,files=workspace_files(files),environment=environment)
+                saved=desktop_checkpoint(owner,task,files=workspace_files(files),environment=environment,
+                                         image_digest=session.get("image",""))
             except (Rejected,ValueError,OSError) as exc:
                 # Saving is read-only in the child. Preserve the open desktop
                 # and existing committed checkpoint on admission/storage failure.

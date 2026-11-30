@@ -14,9 +14,13 @@ import time
 import unicodedata
 
 WIDTH, HEIGHT = 800, 450
-MAX_LINE = 16 * 1024 * 1024
-MAX_WORKSPACE = 8 * 1024 * 1024
-MAX_FILES = 512
+MAX_LINE = 48 * 1024 * 1024
+MAX_WORKSPACE = 24 * 1024 * 1024
+MAX_FILES = 2048
+EXCLUDED_HOME_ROOTS = {".config",".cache",".ssh",".gnupg",".profile",".bashrc",".bash_profile",
+                       ".bash_login",".bash_logout",".zshrc",".zprofile",".zlogin",".bash_history",
+                       ".python_history",".lesshst"}
+EXCLUDED_HOME_PATHS = {(".local","share","keyrings"),(".local","share","kwallet")}
 APPS = {"terminal": ["xterm"], "editor": ["mousepad"],
         "files": ["pcmanfm", "--no-desktop"], "calculator": ["xcalc"]}
 CONFIG_FILES = {"mousepad/mousepadrc", "pcmanfm/default/pcmanfm.conf"}
@@ -39,9 +43,15 @@ def workspace_component(name):
             and len(name.encode("utf-8")) <= 255)
 
 
+def workspace_path_excluded(name):
+    parts=tuple(name.split("/"))
+    return bool(parts and (parts[0] in EXCLUDED_HOME_ROOTS or any(parts[:len(path)]==path for path in EXCLUDED_HOME_PATHS)))
+
+
 def workspace_path(name):
     return (isinstance(name, str) and all(workspace_component(part) for part in name.split("/"))
-            and len(name.split("/")) <= 12 and len(name.encode("utf-8")) <= 1024)
+            and len(name.split("/")) <= 12 and len(name.encode("utf-8")) <= 1024
+            and not workspace_path_excluded(name))
 
 
 def run(argv, *, output=False):
@@ -56,19 +66,23 @@ class Desktop:
         self.apps=[]
         self.app_names={}
         os.environ["DISPLAY"]=":97"
-        home=Path("/tmp/dot-desktop-home")
-        home.mkdir(mode=0o700,exist_ok=True)
-        os.environ["HOME"]=str(home)
-        self.home=home
+        root=Path("/tmp/dot-desktop-home")
+        root.mkdir(mode=0o700,exist_ok=True)
+        self.root=root
+        self.home=root/"workspace"
+        self.home.mkdir(mode=0o700,exist_ok=True)
+        os.environ["HOME"]=str(self.home)
         self.user_folders_ready=False
-        self.config=home/".config"
+        self.config=root/".config"
         self.config.mkdir(mode=0o700,exist_ok=True)
         os.environ["XDG_CONFIG_HOME"]=str(self.config)
-        runtime=home/"runtime"
+        runtime=root/"runtime"
         runtime.mkdir(mode=0o700,exist_ok=True)
         os.environ["XDG_RUNTIME_DIR"]=str(runtime)
-        self.workspace=home/"workspace"
-        self.workspace.mkdir(mode=0o700,exist_ok=True)
+        cache=root/"cache"
+        cache.mkdir(mode=0o700,exist_ok=True)
+        os.environ["XDG_CACHE_HOME"]=str(cache)
+        self.workspace=self.home
         self.workspace_fd=os.open(self.workspace,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
         try:
             self.spawn(["Xvfb",":97","-screen","0","800x450x24","-nolisten","tcp","-ac"])
@@ -161,6 +175,8 @@ class Desktop:
                 if depth>12 or not workspace_component(name):
                     raise ValueError("Invalid workspace path")
                 path=prefix+name
+                if workspace_path_excluded(path):
+                    continue
                 if not workspace_path(path) or len(entries)>=MAX_FILES:
                     raise ValueError("Workspace entry quota exceeded")
                 fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent)
@@ -262,12 +278,11 @@ class Desktop:
             raise
 
     def ensure_user_folders(self):
-        """Expose conventional HOME/XDG data paths inside the checkpoint tree.
+        """Create conventional XDG data folders directly inside persistent HOME.
 
-        Generated aliases and XDG config are never imported from a checkpoint.
-        Restore old snapshots first, then initialize missing directories. If a
-        legacy file occupies a standard directory name, retain it and point
-        that alias at workspace instead of overwriting it.
+        Runtime, cache, XDG config, credentials and shell startup files remain
+        outside the restored user tree. Legacy files occupying a folder name
+        are retained and that XDG location safely falls back to HOME.
         """
         if self.user_folders_ready:
             return
@@ -279,19 +294,19 @@ class Desktop:
                 pass
             info=os.stat(name,dir_fd=self.workspace_fd,follow_symlinks=False)
             if stat.S_ISDIR(info.st_mode):
-                target="workspace/"+name
+                target=name
             elif stat.S_ISREG(info.st_mode) and info.st_nlink==1:
-                target="workspace"
+                target=""
             else:
                 raise ValueError("Unsafe desktop user folder")
-            (self.home/name).symlink_to(target,target_is_directory=True)
             aliases[variable]=target
         config_fd=os.open(self.config,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
         try:
             fd=os.open("user-dirs.dirs",os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=config_fd)
             with os.fdopen(fd,"w",encoding="utf-8") as stream:
                 for variable,target in aliases.items():
-                    stream.write('XDG_'+variable+'_DIR="$HOME/'+target+'"\n')
+                    suffix="/"+target if target else ""
+                    stream.write('XDG_'+variable+'_DIR="$HOME'+suffix+'"\\n')
         finally:
             os.close(config_fd)
         self.user_folders_ready=True
