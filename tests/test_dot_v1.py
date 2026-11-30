@@ -1259,3 +1259,34 @@ def test_dynamic_dependency_graph_skips_failed_upstream(tmp_path,monkeypatch):
     assert asyncio.run(runtime.multi_agent_analysis(task,adapter,None,None,"")) is None
     assert set(calls)=={runtime.agent_request_ids(task)[i] for i in (0,1,-1)}
     assert store.list("a")[0]["status"]=="failed"
+
+
+def test_browser_turn_grant_is_owner_task_version_bound_and_single_use(tmp_path,monkeypatch):
+    from app.dot_v1 import DotStore, DotGoal
+    store=DotStore(tmp_path)
+    row=store.create("owner",DotGoal(goal="desktop",model="default",provider="desktop_session",
+        idempotency_key=uuid.uuid4()),"binding")
+    # Isolate admission from live compute: create the same paused-frame state
+    # produced by a successful manual desktop start.
+    with store.tx() as db:
+        db.execute("UPDATE dot_tasks SET status='paused',approval_status='approved',browser_frame='frame' WHERE owner=? AND id=?",
+                   ("owner",row["id"]))
+    task=store.list("owner")[0]
+    ticket="a"*64
+    with pytest.raises(KeyError):
+        store.issue_turn_grant("other",task["id"],task["updated"],ticket)
+    with pytest.raises(ValueError):
+        store.issue_turn_grant("owner",task["id"],task["updated"]+1,ticket)
+    store.issue_turn_grant("owner",task["id"],task["updated"],ticket)
+    with pytest.raises(ValueError):
+        store.issue_turn_grant("owner",task["id"],task["updated"],"b"*64)
+    with pytest.raises(ValueError):
+        store.frame_refresh_claim("owner",task["id"],task["updated"],"b"*64)
+    lease=store.frame_refresh_claim("owner",task["id"],task["updated"],ticket)
+    store.frame_refresh_finish(lease,frame="frame")
+    current=store.list("owner")[0]
+    with pytest.raises(ValueError):
+        store.frame_refresh_claim("owner",task["id"],current["updated"],ticket)
+    with store.tx() as db:
+        grant=db.execute("SELECT * FROM dot_turn_grants WHERE owner='owner'").fetchone()
+        assert grant["used"]==1 and grant["ticket_hash"]!=ticket

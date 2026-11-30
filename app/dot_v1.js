@@ -11,10 +11,17 @@
     preview.video.srcObject=null;
     if(preview.peer_id)await api(base+"/tasks/"+preview.taskId+"/desktop/rtc/"+preview.peer_id,"DELETE").catch(()=>{});
   }
-  async function startRtc(task,stunUrl=""){
+  async function startRtc(task,stunUrl="",relay=false){
     if(typeof RTCPeerConnection!=="function")throw new Error("浏览器不支持 WebRTC，请使用 MJPEG");
     if(rtcPreview||liveTaskId)throw new Error("请先关闭当前预览");
-    const pc=new RTCPeerConnection({iceServers:stunUrl?[{urls:stunUrl}]:[]});
+    let ticket="",iceServers=stunUrl?[{urls:stunUrl}]:[];
+    if(relay){
+      const grant=await api(base+"/tasks/"+task.id+"/desktop/turn","POST",{expected_updated:task.updated});
+      if(document.hidden||rtcPreview||liveTaskId)throw new Error("预览已停止");
+      ticket=grant.ticket;
+      iceServers=grant.ice_servers;
+    }
+    const pc=new RTCPeerConnection({iceServers,...(relay?{iceTransportPolicy:"relay"}:{})});
     const video=document.createElement("video");
     video.autoplay=true;video.playsInline=true;video.muted=true;video.width=400;
     const preview={pc,video,taskId:task.id,peer_id:""};
@@ -38,7 +45,8 @@
         function changed(){if(pc.iceGatheringState==="complete"){clearTimeout(timer);pc.removeEventListener("icegatheringstatechange",changed);resolve();}}
         pc.addEventListener("icegatheringstatechange",changed);changed();
       });
-      const answer=await api(base+"/tasks/"+task.id+"/desktop/rtc","POST",{sdp:pc.localDescription.sdp,expected_updated:task.updated});
+      if(rtcPreview!==preview||document.hidden)throw new Error("预览已停止");
+      const answer=await api(base+"/tasks/"+task.id+"/desktop/rtc","POST",{sdp:pc.localDescription.sdp,expected_updated:task.updated,...(ticket?{turn_ticket:ticket}:{})});
       preview.peer_id=answer.peer_id;
       if(rtcPreview!==preview){await api(base+"/tasks/"+task.id+"/desktop/rtc/"+answer.peer_id,"DELETE").catch(()=>{});throw new Error("预览已停止");}
       await pc.setRemoteDescription({type:"answer",sdp:answer.sdp});
@@ -201,6 +209,8 @@
       }
       if(desktop && manual && task.has_frame && !preview && !rtcPreview && !liveTaskId && data.desktop_rtc_enabled)
         card.append(button("开启 WebRTC 视频预览（只读）",()=>startRtc(task,data.desktop_rtc_stun_url||"")));
+      if(desktop && manual && task.has_frame && !preview && !rtcPreview && !liveTaskId && data.desktop_rtc_browser_turn)
+        card.append(button("开启 TURN 中继预览（只读）",()=>startRtc(task,"",true)));
       if (manual && task.has_frame && !rtcActive && !rtcPreview) card.append(button(preview ? "停止连续预览" : "开启连续预览（只读）", async () => {
         liveTaskId = preview ? "" : task.id;
         await refresh();

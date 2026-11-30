@@ -76,9 +76,13 @@ def rtc_stun_url():
     return config[1] if config and rtc_enabled() else ""
 
 
+def browser_turn_enabled():
+    return os.environ.get("CHAT2API_DOT_RTC_BROWSER_TURN_ENABLED")=="1" and bool(turn_config()) and rtc_enabled()
+
+
 def turn_credential(config, peer_id, now=None):
-    # coturn REST API: the shared secret never leaves the server. Only the
-    # server's ICE agent receives a short-lived per-peer username/password.
+    # coturn REST API: the shared secret never leaves the server; only
+    # short-lived per-peer credentials may be delivered to an ICE agent.
     expiration=int(time.time() if now is None else now)+MAX_DURATION+60
     username=str(expiration)+":dot-"+peer_id
     password=base64.b64encode(hmac.new(config[2],username.encode("ascii"),hashlib.sha1).digest()).decode("ascii")
@@ -123,10 +127,11 @@ def relay_answer(sdp, networks):
     return "\r\n".join(output)+"\r\n"
 
 
-def allowed_offer(sdp, networks, *, public_only=False):
+def allowed_offer(sdp, networks, *, public_only=False, relay_networks=()):
     """Only one receive-only video section and bounded literal UDP candidates.
     
-    Reject relay, multicast, loopback, link-local, mDNS and non-approved IPs.
+    Relay is admitted only with a separately authorized browser TURN grant.
+    Reject multicast, loopback, link-local, mDNS and non-approved IPs.
     No trickle endpoint, arbitrary ICE server URLs, audio or SCTP data channels.
     """
     if not isinstance(sdp,str) or len(sdp)>MAX_SDP or "\x00" in sdp or not networks:
@@ -151,7 +156,8 @@ def allowed_offer(sdp, networks, *, public_only=False):
             if count>32:
                 raise ValueError("Too many ICE candidates")
             parts=line.split()
-            if len(parts)<8 or parts[1]!="1" or parts[2].lower()!="udp" or parts[6]!="typ" or parts[7] not in {"host","srflx"}:
+            kinds={"relay"} if relay_networks else {"host","srflx"}
+            if len(parts)<8 or parts[1]!="1" or parts[2].lower()!="udp" or parts[6]!="typ" or parts[7] not in kinds:
                 continue
             try:
                 ip=ipaddress.ip_address(parts[4])
@@ -160,10 +166,10 @@ def allowed_offer(sdp, networks, *, public_only=False):
                 continue
             if (ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved
                     or getattr(ip,"ipv4_mapped",None) is not None or "%" in parts[4]
-                    or (public_only and not public_rtc_ip(ip))
+                    or ((public_only or relay_networks) and not public_rtc_ip(ip))
                     or not 1024<=port<=65535 or not any(
                         ip in net and (net.version==6 or net.prefixlen>=31 or ip not in {net.network_address,net.broadcast_address})
-                        for net in networks)):
+                        for net in (relay_networks or networks))):
                 continue
             if (ip,port) in accepted:
                 continue
@@ -172,7 +178,7 @@ def allowed_offer(sdp, networks, *, public_only=False):
             accepted.append((ip,port))
             # Reconstruct only known candidate fields. In particular, discard
             # related address and arbitrary extensions from the supplied SDP.
-            output.append("a=candidate:"+str(len(accepted))+" 1 UDP 2130706431 "+str(ip)+" "+str(port)+" typ host")
+            output.append("a=candidate:"+str(len(accepted))+" 1 UDP 2130706431 "+str(ip)+" "+str(port)+" typ "+("relay" if relay_networks else "host"))
         elif line.startswith(("a=remote-candidates:","a=ice-options:","a=ice-lite","a=end-of-candidates")):
             continue
         elif line:
@@ -208,14 +214,17 @@ class DesktopRTC:
     async def close(self):
         await asyncio.gather(*(self.stop(peer_id) for peer_id in list(self.peers)),return_exceptions=True)
 
-    async def open(self, owner, task_id, sdp, capture, finish, initial_frame):
+    async def open(self, owner, task_id, sdp, capture, finish, initial_frame, *, browser_relay=False):
         if not rtc_enabled():
             raise ValueError("Desktop WebRTC is disabled")
         if len(self.peers)>=MAX_PEERS or any(row["owner"]==owner for row in self.peers.values()):
             raise ValueError("Desktop WebRTC capacity reached")
         networks=rtc_networks()
         turn=turn_config()
-        sdp=allowed_offer(sdp,networks,public_only=turn is not None)
+        if browser_relay and not browser_turn_enabled():
+            raise ValueError("Browser TURN disabled")
+        sdp=allowed_offer(sdp,networks,public_only=turn is not None,
+                          relay_networks=turn[3] if browser_relay else ())
         from aiortc import RTCPeerConnection, RTCConfiguration, RTCIceServer, RTCSessionDescription, VideoStreamTrack
         from aiortc.mediastreams import MediaStreamError
         from av import VideoFrame
@@ -238,7 +247,7 @@ class DesktopRTC:
                 try:
                     await asyncio.sleep(max(0.0,0.05-(time.monotonic()-self.last_at)))
                     self.last_at=time.monotonic()
-                    if (rtc_networks()!=networks or turn_config()!=turn or not rtc_enabled()):
+                    if (rtc_networks()!=networks or turn_config()!=turn or not rtc_enabled() or (browser_relay and not browser_turn_enabled())):
                         raise RuntimeError("WebRTC network authorization changed")
                     encoded=await capture()
                     if peer_id not in manager.peers:
@@ -295,7 +304,7 @@ class DesktopRTC:
                 try:
                     while peer_id in manager.peers:
                         elapsed=time.monotonic()-row["created"]
-                        if (rtc_networks()!=networks or turn_config()!=turn or not rtc_enabled()) or elapsed>=MAX_DURATION or (elapsed>=25 and pc.connectionState!="connected"):
+                        if (rtc_networks()!=networks or turn_config()!=turn or not rtc_enabled() or (browser_relay and not browser_turn_enabled())) or elapsed>=MAX_DURATION or (elapsed>=25 and pc.connectionState!="connected"):
                             await manager.stop(peer_id)
                             return
                         await asyncio.sleep(1)

@@ -35,7 +35,7 @@ from .web_chat_identity_v1 import (
 from .web_chat_recovery_api import _completed_delivery_text
 from .dot_calendar_v1 import initial_calendar, next_calendar
 from .dot_compute_v1 import execute_compute
-from .dot_rtc_v1 import DesktopRTC, rtc_enabled, allowed_offer, rtc_networks, turn_config, rtc_stun_url
+from .dot_rtc_v1 import DesktopRTC, rtc_enabled, allowed_offer, rtc_networks, turn_config, rtc_stun_url, browser_turn_enabled, turn_credential, MAX_DURATION, MAX_PEERS
 from .dot_agent_v1 import (
     MAX_TOOL_ATTEMPTS, selection_binding, verify_binding, planner_messages, parse_plan, bounded_evidence,
     selected_providers, planning_provider, desktop_vision_enabled, read_agent_providers, MAX_AGENT_READ_STEPS,
@@ -159,6 +159,7 @@ class DotRTCOffer(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_updated: float = Field(allow_inf_nan=False)
     sdp: str = Field(min_length=1,max_length=32768)
+    turn_ticket: str = Field(default="",max_length=64)
 
 
 class DotBrowserLoginGrant(BaseModel):
@@ -228,6 +229,9 @@ class DotStore:
                     db.execute(f"ALTER TABLE dot_tasks ADD COLUMN {name} {definition}")
             db.execute("CREATE INDEX IF NOT EXISTS dot_owner_created ON dot_tasks(owner,created)")
             db.execute("CREATE INDEX IF NOT EXISTS dot_due ON dot_tasks(status,run_at,created)")
+            db.execute("""CREATE TABLE IF NOT EXISTS dot_turn_grants (
+                owner TEXT PRIMARY KEY, task_id TEXT NOT NULL, task_updated REAL NOT NULL,
+                ticket_hash TEXT NOT NULL, expires REAL NOT NULL, used INTEGER NOT NULL DEFAULT 0)""")
             db.execute("""CREATE TABLE IF NOT EXISTS dot_agent_tool_steps (
                 owner TEXT NOT NULL, task_id TEXT NOT NULL, lease_id TEXT NOT NULL,
                 agent INTEGER NOT NULL, ordinal INTEGER NOT NULL, provider TEXT NOT NULL,
@@ -1337,7 +1341,31 @@ class DotStore:
                 browser_frame='' WHERE status='manual' AND lease_until<=?""",
                 (time.time(),time.time()))
 
-    def frame_refresh_claim(self, owner, task_id, expected_updated):
+    def issue_turn_grant(self, owner, task_id, expected_updated, ticket):
+        with self.tx() as db:
+            row=db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",(owner,task_id)).fetchone()
+            if not row:
+                raise KeyError(task_id)
+            if (row["provider"]!="desktop_session" or row["status"]!="paused" or row["stop_requested"]
+                    or not row["browser_frame"] or row["updated"]!=expected_updated):
+                raise ValueError("A current paused desktop frame is required")
+            policy=self._policy(db,owner)
+            if (not policy["enabled"] or row["approval_status"] in {"pending","rejected"}
+                    or (policy["require_approval_for_compute"] and row["approval_status"]!="approved")):
+                raise ValueError("Dot access disabled or approval missing")
+            now=time.time()
+            db.execute("DELETE FROM dot_turn_grants WHERE expires<=?",(now,))
+            if db.execute("SELECT 1 FROM dot_turn_grants WHERE owner=?",(owner,)).fetchone():
+                raise ValueError("TURN credential issuance is rate limited")
+            if db.execute("SELECT count(*) FROM dot_turn_grants").fetchone()[0]>=MAX_PEERS:
+                raise ValueError("TURN credential capacity reached")
+            self._consume_tool_quota(db,owner,now,policy)
+            db.execute("""INSERT INTO dot_turn_grants(owner,task_id,task_updated,ticket_hash,expires)
+                VALUES(?,?,?,?,?)""",(owner,task_id,expected_updated,hashlib.sha256(ticket.encode()).hexdigest(),
+                                       now+MAX_DURATION+60))
+            return dict(row)
+
+    def frame_refresh_claim(self, owner, task_id, expected_updated, turn_ticket=""):
         with self.tx() as db:
             row=db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",(owner,task_id)).fetchone()
             if not row:
@@ -1355,6 +1383,12 @@ class DotStore:
                 raise ValueError("Live frame refresh is rate limited")
             if db.execute("SELECT 1 FROM dot_tasks WHERE status IN ('running','manual') LIMIT 1").fetchone():
                 raise ValueError("Dot executor capacity reached")
+            if turn_ticket:
+                changed=db.execute("""UPDATE dot_turn_grants SET used=1 WHERE owner=? AND task_id=?
+                    AND task_updated=? AND ticket_hash=? AND expires>? AND used=0""",
+                    (owner,task_id,expected_updated,hashlib.sha256(turn_ticket.encode()).hexdigest(),now)).rowcount
+                if changed!=1 or row["provider"]!="desktop_session":
+                    raise ValueError("TURN grant expired, changed or already used")
             request_id="frame_"+uuid.uuid4().hex
             db.execute("""UPDATE dot_tasks SET status='manual',request_id=?,lease_until=?,
                 frame_refreshed=?,frame_stream_started=?,frame_last_quota_at=?,updated=?
@@ -2149,7 +2183,7 @@ def install_dot_v1(app: FastAPI):
         return JSONResponse({"user_id": owner, "profile": profile,
                              "memory": await asyncio.to_thread(store.memory, owner),
                              "tasks": [clean(row) for row in tasks],
-                             "desktop_rtc_enabled": rtc_enabled(), "desktop_rtc_stun_url":rtc_stun_url()}, headers=PRIVATE)
+                             "desktop_rtc_enabled": rtc_enabled(), "desktop_rtc_stun_url":rtc_stun_url(), "desktop_rtc_browser_turn":browser_turn_enabled()}, headers=PRIVATE)
 
     @app.get("/api/user/chat/dot/tasks/{task_id}/frame")
     async def dot_frame(task_id: uuid.UUID, request: Request, v: float | None = None):
@@ -2272,6 +2306,25 @@ def install_dot_v1(app: FastAPI):
                 raise
             raise HTTPException(409,"Live frame refresh failed; refresh task state",headers=PRIVATE) from error
 
+    @app.post("/api/user/chat/dot/tasks/{task_id}/desktop/turn")
+    async def dot_desktop_turn(task_id: uuid.UUID, body: DotBrowserFrameRefresh, request: Request):
+        owner,principal=await identity(request,True)
+        config=turn_config()
+        if not config or not browser_turn_enabled():
+            raise HTTPException(403,"Browser TURN disabled",headers=PRIVATE)
+        ticket=secrets.token_hex(32)
+        try:
+            task=await asyncio.to_thread(store.issue_turn_grant,owner,str(task_id),body.expected_updated,ticket)
+        except (KeyError,ValueError) as error:
+            raise conflict(error) from error
+        verify_binding(app,task)
+        check_dot_model(app,principal,task["model"])
+        if not browser_turn_enabled() or config!=turn_config():
+            raise HTTPException(403,"Browser TURN authorization changed",headers=PRIVATE)
+        username,password=turn_credential(config,"browser-"+uuid.uuid4().hex)
+        return JSONResponse({"ticket":ticket,"ice_servers":[{"urls":config[0],"username":username,
+            "credential":password}],"expires_in":MAX_DURATION+60},headers=PRIVATE)
+
     @app.post("/api/user/chat/dot/tasks/{task_id}/desktop/rtc")
     async def dot_desktop_rtc(task_id: uuid.UUID, body: DotRTCOffer, request: Request):
         owner,principal=await identity(request,True)
@@ -2279,11 +2332,15 @@ def install_dot_v1(app: FastAPI):
             raise HTTPException(403,"Desktop WebRTC disabled",headers=PRIVATE)
         try:
             # Reject unsafe offers before consuming a task lease.
-            allowed_offer(body.sdp,rtc_networks(),public_only=turn_config() is not None)
+            turn=turn_config()
+            if body.turn_ticket and not browser_turn_enabled():
+                raise ValueError("Browser TURN disabled")
+            allowed_offer(body.sdp,rtc_networks(),public_only=turn is not None,
+                          relay_networks=turn[3] if body.turn_ticket and turn else ())
         except ValueError as error:
             raise HTTPException(422,str(error),headers=PRIVATE) from error
         try:
-            task=await asyncio.to_thread(store.frame_refresh_claim,owner,str(task_id),body.expected_updated)
+            task=await asyncio.to_thread(store.frame_refresh_claim,owner,str(task_id),body.expected_updated,body.turn_ticket)
         except (KeyError,ValueError) as error:
             raise conflict(error) from error
         finished=False
@@ -2318,7 +2375,7 @@ def install_dot_v1(app: FastAPI):
                 raise HTTPException(409,"A paused desktop with a frame is required",headers=PRIVATE)
             verify_binding(app,task)
             check_dot_model(app,principal,task["model"])
-            answer=await rtc.open(owner,str(task_id),body.sdp,capture,finish,task["browser_frame"])
+            answer=await rtc.open(owner,str(task_id),body.sdp,capture,finish,task["browser_frame"],browser_relay=bool(body.turn_ticket))
             return JSONResponse(answer,headers=PRIVATE)
         except asyncio.CancelledError:
             await asyncio.shield(finish(task["browser_frame"],""))

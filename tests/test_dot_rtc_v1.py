@@ -158,3 +158,19 @@ def test_turn_public_offer_and_relay_only_answer():
     assert "m=video 50001 " in sanitized and "c=IN IP4 8.8.8.9" in sanitized
     with pytest.raises(ValueError):
         relay_answer(offer("a=candidate:1 1 UDP 100 192.168.50.12 50000 typ host"),networks)
+
+
+def test_browser_turn_offer_rejects_direct_and_unapproved_relay():
+    networks=(ipaddress.ip_network("8.8.4.4/32"),)
+    relay=(ipaddress.ip_network("8.8.8.0/24"),)
+    value=offer("a=candidate:1 1 UDP 100 8.8.4.4 50000 typ host",
+                "a=candidate:2 1 UDP 100 8.8.8.9 50001 typ relay raddr 10.1.1.2 rport 60000",
+                "a=candidate:3 1 UDP 100 9.9.9.9 50002 typ relay",
+                "a=candidate:4 1 UDP 100 10.1.1.2 50003 typ relay")
+    assert "8.8.8.9" not in allowed_offer(value,networks,public_only=True)
+    sanitized=allowed_offer(value,networks,public_only=True,relay_networks=relay)
+    assert sanitized.count("a=candidate:")==1
+    assert "8.8.8.9 50001 typ relay" in sanitized
+    assert "8.8.4.4" not in sanitized and "9.9.9.9" not in sanitized and "10.1.1.2" not in sanitized
+    with pytest.raises(ValueError):
+        allowed_offer(offer("a=candidate:1 1 UDP 100 8.8.4.4 50000 typ host"),networks,relay_networks=relay)
