@@ -121,6 +121,19 @@ class DotDevicePair(BaseModel):
     name: str = Field(min_length=1,max_length=80)
 
 
+class DotDeviceJobRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["screenshot","read_text"]
+    idempotency_key: uuid.UUID
+
+
+class DotDeviceJobResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    claim: str = Field(pattern=r"^[0-9a-f]{64}$")
+    status: Literal["completed","denied","failed"]
+    data: str = Field(default="",max_length=180000)
+
+
 class DotBrowserAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["navigate", "click", "type_text", "scroll", "observe", "press_key", "restore", "start", "open_app", "close", "save_workspace", "restore_workspace", "clear_workspace", "save_close", "enable_autosave", "disable_autosave"]
@@ -246,6 +259,12 @@ class DotStore:
                 token_hash TEXT NOT NULL, created REAL NOT NULL, expires REAL NOT NULL,
                 last_seen REAL NOT NULL)""")
             db.execute("CREATE INDEX IF NOT EXISTS dot_devices_owner ON dot_local_devices(owner)")
+            db.execute("""CREATE TABLE IF NOT EXISTS dot_device_jobs (
+                owner TEXT NOT NULL, id TEXT NOT NULL, device_id TEXT NOT NULL,
+                action TEXT NOT NULL, status TEXT NOT NULL, claim_hash TEXT NOT NULL DEFAULT '',
+                result TEXT NOT NULL DEFAULT '', created REAL NOT NULL, updated REAL NOT NULL,
+                expires REAL NOT NULL, PRIMARY KEY(owner,id))""")
+            db.execute("CREATE INDEX IF NOT EXISTS dot_device_job_target ON dot_device_jobs(owner,device_id,status,created)")
             db.execute("""CREATE TABLE IF NOT EXISTS dot_turn_grants (
                 owner TEXT PRIMARY KEY, task_id TEXT NOT NULL, task_updated REAL NOT NULL,
                 ticket_hash TEXT NOT NULL, expires REAL NOT NULL, used INTEGER NOT NULL DEFAULT 0)""")
@@ -1218,6 +1237,8 @@ class DotStore:
         """
         now=time.time()
         with self.tx() as db:
+            # Never re-dispatch a request that may have executed on a device.
+            db.execute("UPDATE dot_device_jobs SET status='interrupted',claim_hash='',updated=? WHERE status='claimed'",(now,))
             resumable=db.execute("""UPDATE dot_tasks SET status=CASE WHEN stop_requested THEN 'cancelled' ELSE 'scheduled' END,
                 request_id='',run_at=?,lease_until=0,updated=?,error='Resuming persisted multi-agent analysis'
                 WHERE status='running' AND multi_agent=1 AND agent_state IN ('pending','ready')
@@ -1361,6 +1382,10 @@ class DotStore:
     def _prune_devices(self, db, now):
         db.execute("DELETE FROM dot_device_pairings WHERE expires<=?",(now,))
         db.execute("DELETE FROM dot_local_devices WHERE expires<=?",(now,))
+        db.execute("""UPDATE dot_device_jobs SET status=CASE WHEN status='claimed' THEN 'interrupted' ELSE 'cancelled' END,
+            claim_hash='',updated=? WHERE status IN ('queued','claimed') AND
+            (expires<=? OR NOT EXISTS(SELECT 1 FROM dot_local_devices d WHERE d.id=dot_device_jobs.device_id AND d.owner=dot_device_jobs.owner))""",(now,now))
+        db.execute("DELETE FROM dot_device_jobs WHERE updated<? AND status NOT IN ('queued','claimed')",(now-86400,))
 
     def create_device_pairing(self, owner):
         if not local_device_enabled():
@@ -1436,6 +1461,124 @@ class DotStore:
         with self.tx() as db:
             if db.execute("DELETE FROM dot_local_devices WHERE owner=? AND id=?",(owner,device_id)).rowcount!=1:
                 raise KeyError(device_id)
+            db.execute("""UPDATE dot_device_jobs SET status='cancelled',claim_hash='',result='',updated=?
+                WHERE owner=? AND device_id=? AND status IN ('queued','claimed')""",(time.time(),owner,device_id))
+
+    def _device_job_authority(self,db,owner,device_id,token):
+        row=db.execute("SELECT * FROM dot_local_devices WHERE owner=? AND id=? AND expires>?",
+                       (owner,device_id,time.time())).fetchone()
+        if (not local_device_enabled() or not row or not self._policy(db,owner)["enabled"]
+                or not secrets.compare_digest(row["token_hash"],hashlib.sha256(token.encode()).hexdigest())):
+            raise ValueError("Device authorization unavailable")
+
+    def create_device_job(self,owner,device_id,body):
+        now=time.time()
+        job_id=str(body.idempotency_key)
+        with self.tx() as db:
+            self._prune_devices(db,now)
+            policy=self._policy(db,owner)
+            # Device operations are deliberately unavailable under mandatory
+            # admin compute approval until an explicit device approval flow exists.
+            if not local_device_enabled() or not policy["enabled"] or policy["require_approval_for_compute"]:
+                raise ValueError("Local device execution not permitted")
+            old=db.execute("SELECT * FROM dot_device_jobs WHERE owner=? AND id=?",(owner,job_id)).fetchone()
+            if old:
+                if old["device_id"]!=device_id or old["action"]!=body.action:
+                    raise ValueError("Device job idempotency key reused")
+                return job_id
+            device=db.execute("SELECT 1 FROM dot_local_devices WHERE owner=? AND id=? AND expires>?",
+                              (owner,device_id,now)).fetchone()
+            if not device:
+                raise KeyError(device_id)
+            if db.execute("SELECT 1 FROM dot_device_jobs WHERE owner=? AND device_id=? AND status IN ('queued','claimed')",
+                          (owner,device_id)).fetchone():
+                raise ValueError("Device already has an active request")
+            if db.execute("SELECT count(*) FROM dot_device_jobs WHERE owner=?",(owner,)).fetchone()[0]>=32:
+                raise ValueError("Device job retention limit reached")
+            if db.execute("SELECT count(*) FROM dot_device_jobs").fetchone()[0]>=512:
+                raise ValueError("Device job storage capacity reached")
+            self._consume_tool_quota(db,owner,now,policy)
+            db.execute("""INSERT INTO dot_device_jobs(owner,id,device_id,action,status,created,updated,expires)
+                VALUES(?,?,?,?,'queued',?,?,?)""",(owner,job_id,device_id,body.action,now,now,now+300))
+            return job_id
+
+    def claim_device_job(self,owner,device_id,token):
+        now=time.time()
+        with self.tx() as db:
+            self._prune_devices(db,now)
+            self._device_job_authority(db,owner,device_id,token)
+            if self._policy(db,owner)["require_approval_for_compute"]:
+                raise ValueError("Device execution not permitted")
+            row=db.execute("""SELECT id,action FROM dot_device_jobs WHERE owner=? AND device_id=?
+                AND status='queued' AND expires>? ORDER BY created LIMIT 1""",(owner,device_id,now)).fetchone()
+            if not row:
+                return None
+            claim=secrets.token_hex(32)
+            db.execute("""UPDATE dot_device_jobs SET status='claimed',claim_hash=?,expires=?,updated=?
+                WHERE owner=? AND id=?""",(hashlib.sha256(claim.encode()).hexdigest(),now+120,now,owner,row["id"]))
+            return {"id":row["id"],"action":row["action"],"claim":claim,"expires_in":120}
+
+    def complete_device_job(self,owner,device_id,token,job_id,body):
+        now=time.time()
+        with self.tx() as db:
+            self._device_job_authority(db,owner,device_id,token)
+            if self._policy(db,owner)["require_approval_for_compute"]:
+                raise ValueError("Device execution not permitted")
+            row=db.execute("""SELECT * FROM dot_device_jobs WHERE owner=? AND id=? AND device_id=?
+                AND status='claimed' AND expires>?""",(owner,job_id,device_id,now)).fetchone()
+            if not row or not secrets.compare_digest(row["claim_hash"],hashlib.sha256(body.claim.encode()).hexdigest()):
+                raise ValueError("Device job claim unavailable")
+            data=body.data
+            if body.status!="completed":
+                if data:
+                    raise ValueError("Non-success result must be empty")
+            elif row["action"]=="read_text":
+                if len(data.encode("utf-8"))>8192 or "\x00" in data:
+                    raise ValueError("Text result exceeds budget")
+            elif row["action"]=="screenshot":
+                # Decode and re-encode a bounded JPEG; do not serve arbitrary
+                # device-provided content types, metadata or decompression bombs.
+                import io
+                from PIL import Image
+                try:
+                    raw=base64.b64decode(data,validate=True)
+                    if len(raw)>120000:
+                        raise ValueError("Screenshot exceeds budget")
+                    with Image.open(io.BytesIO(raw)) as source:
+                        if source.format!="JPEG" or not (1<=source.width<=800 and 1<=source.height<=450):
+                            raise ValueError("Invalid screenshot dimensions")
+                        buffer=io.BytesIO()
+                        source.convert("RGB").save(buffer,format="JPEG",quality=70)
+                    if buffer.tell()>120000:
+                        raise ValueError("Screenshot exceeds budget")
+                    data=base64.b64encode(buffer.getvalue()).decode("ascii")
+                except Exception as error:
+                    raise ValueError("Invalid screenshot") from error
+            else:
+                raise ValueError("Unknown device action")
+            db.execute("""UPDATE dot_device_jobs SET status=?,result=?,claim_hash='',updated=?
+                WHERE owner=? AND id=?""",(body.status,data,now,owner,job_id))
+
+    def list_device_jobs(self,owner):
+        with self.tx() as db:
+            self._prune_devices(db,time.time())
+            rows=db.execute("""SELECT id,device_id,action,status,created,updated,
+                CASE WHEN action='read_text' THEN result ELSE '' END AS text_result
+                FROM dot_device_jobs WHERE owner=? ORDER BY created DESC LIMIT 32""",(owner,)).fetchall()
+            return [dict(row) for row in rows]
+
+    def device_job_image(self,owner,job_id):
+        with self.tx() as db:
+            row=db.execute("""SELECT result FROM dot_device_jobs WHERE owner=? AND id=?
+                AND action='screenshot' AND status='completed' AND updated>?""",(owner,job_id,time.time()-86400)).fetchone()
+            if not row:
+                raise KeyError(job_id)
+            return base64.b64decode(row["result"],validate=True)
+
+    def cancel_device_job(self,owner,job_id):
+        with self.tx() as db:
+            if db.execute("DELETE FROM dot_device_jobs WHERE owner=? AND id=?",(owner,job_id)).rowcount!=1:
+                raise KeyError(job_id)
 
     def issue_turn_grant(self, owner, task_id, expected_updated, ticket):
         with self.tx() as db:
@@ -2281,7 +2424,8 @@ def install_dot_v1(app: FastAPI):
                              "tasks": [clean(row) for row in tasks],
                              "desktop_rtc_enabled": rtc_enabled(), "desktop_rtc_stun_url":rtc_stun_url(), "desktop_rtc_browser_turn":browser_turn_enabled(),
                              "local_device_enabled":local_device_enabled(),
-                             "local_devices":await asyncio.to_thread(store.list_local_devices,owner)}, headers=PRIVATE)
+                             "local_devices":await asyncio.to_thread(store.list_local_devices,owner),
+                             "local_device_jobs":await asyncio.to_thread(store.list_device_jobs,owner)}, headers=PRIVATE)
 
     @app.post("/api/user/chat/dot/devices/pairing")
     async def dot_device_pairing(request: Request):
@@ -2322,6 +2466,63 @@ def install_dot_v1(app: FastAPI):
         except (ValueError,HTTPException) as error:
             raise HTTPException(403,"Device authorization unavailable",headers=PRIVATE) from error
         return JSONResponse(result,headers=PRIVATE)
+
+    async def device_identity(device_id,request):
+        auth=request.headers.get("authorization","")
+        if not re.fullmatch(r"Bearer [0-9a-f]{64}",auth):
+            raise HTTPException(401,"Device authorization unavailable",headers=PRIVATE)
+        token=auth[7:]
+        try:
+            owner=await asyncio.to_thread(store.local_device_owner,device_id,token)
+            await resolve_dot_task_principal(app,owner)
+            return owner,token
+        except (ValueError,HTTPException) as error:
+            raise HTTPException(403,"Device authorization unavailable",headers=PRIVATE) from error
+
+    @app.post("/api/user/chat/dot/devices/{device_id}/jobs")
+    async def dot_device_job_create(device_id: str,body: DotDeviceJobRequest,request: Request):
+        owner,_=await identity(request,True)
+        try:
+            job_id=await asyncio.to_thread(store.create_device_job,owner,device_id,body)
+        except (KeyError,ValueError) as error:
+            raise conflict(error) from error
+        return JSONResponse({"id":job_id},headers=PRIVATE)
+
+    @app.delete("/api/user/chat/dot/device-jobs/{job_id}")
+    async def dot_device_job_delete(job_id: uuid.UUID,request: Request):
+        owner,_=await identity(request,True)
+        try:
+            await asyncio.to_thread(store.cancel_device_job,owner,str(job_id))
+        except KeyError as error:
+            raise conflict(error) from error
+        return JSONResponse({"ok":True},headers=PRIVATE)
+
+    @app.get("/api/user/chat/dot/device-jobs/{job_id}/image")
+    async def dot_device_job_image(job_id: uuid.UUID,request: Request):
+        owner,_=await identity(request)
+        try:
+            raw=await asyncio.to_thread(store.device_job_image,owner,str(job_id))
+        except KeyError as error:
+            raise conflict(error) from error
+        return Response(raw,media_type="image/jpeg",headers={**PRIVATE,"X-Content-Type-Options":"nosniff"})
+
+    @app.post("/api/dot-local/v1/devices/{device_id}/claim")
+    async def dot_device_job_claim(device_id: str,request: Request):
+        owner,token=await device_identity(device_id,request)
+        try:
+            job=await asyncio.to_thread(store.claim_device_job,owner,device_id,token)
+        except ValueError as error:
+            raise HTTPException(403,"Device job unavailable",headers=PRIVATE) from error
+        return JSONResponse({"job":job},headers=PRIVATE)
+
+    @app.post("/api/dot-local/v1/devices/{device_id}/jobs/{job_id}")
+    async def dot_device_job_complete(device_id: str,job_id: uuid.UUID,body: DotDeviceJobResult,request: Request):
+        owner,token=await device_identity(device_id,request)
+        try:
+            await asyncio.to_thread(store.complete_device_job,owner,device_id,token,str(job_id),body)
+        except ValueError as error:
+            raise HTTPException(409,"Device result rejected",headers=PRIVATE) from error
+        return JSONResponse({"ok":True},headers=PRIVATE)
 
     @app.get("/api/user/chat/dot/tasks/{task_id}/frame")
     async def dot_frame(task_id: uuid.UUID, request: Request, v: float | None = None):

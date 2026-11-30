@@ -1319,3 +1319,37 @@ def test_local_device_pairing_one_use_account_bound_and_revocable(tmp_path,monke
     store.revoke_local_device("a",device["id"])
     with pytest.raises(ValueError):
         store.heartbeat_local_device("a",device["id"],device["token"])
+
+
+def test_local_device_jobs_approval_fencing_recovery_and_owner_isolation(tmp_path,monkeypatch):
+    from app.dot_v1 import DotDeviceJobRequest, DotDeviceJobResult
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    store=DotStore(tmp_path)
+    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC")
+    other=store.pair_local_device(store.create_device_pairing("b")["code"],"Other")
+    body=DotDeviceJobRequest(action="read_text",idempotency_key=uuid.uuid4())
+    jid=store.create_device_job("a",device["id"],body)
+    assert store.create_device_job("a",device["id"],body)==jid
+    assert store.claim_device_job("b",other["id"],other["token"]) is None
+    assert store.list_device_jobs("b")==[]
+    job=store.claim_device_job("a",device["id"],device["token"])
+    assert job["id"]==jid and store.claim_device_job("a",device["id"],device["token"]) is None
+    result=DotDeviceJobResult(claim=job["claim"],status="completed",data="approved text")
+    with pytest.raises(ValueError):
+        store.complete_device_job("b",other["id"],other["token"],jid,result)
+    store.complete_device_job("a",device["id"],device["token"],jid,result)
+    assert store.list_device_jobs("a")[0]["text_result"]=="approved text"
+    with pytest.raises(ValueError):
+        store.complete_device_job("a",device["id"],device["token"],jid,result)
+    jid2=store.create_device_job("a",device["id"],DotDeviceJobRequest(action="screenshot",idempotency_key=uuid.uuid4()))
+    claim=store.claim_device_job("a",device["id"],device["token"])
+    store.recover_after_restart()
+    assert store.claim_device_job("a",device["id"],device["token"]) is None
+    assert next(j for j in store.list_device_jobs("a") if j["id"]==jid2)["status"]=="interrupted"
+    with pytest.raises(ValueError):
+        store.complete_device_job("a",device["id"],device["token"],jid2,
+            DotDeviceJobResult(claim=claim["claim"],status="denied"))
+    with pytest.raises(KeyError):
+        store.cancel_device_job("b",jid)
+    store.cancel_device_job("a",jid)
+    assert all(j["id"]!=jid for j in store.list_device_jobs("a"))

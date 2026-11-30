@@ -139,13 +139,39 @@
     for(const device of data.local_devices||[]){
       const row=node("article","");
       row.className="utility-item";
-      row.append(node("h3",device.name),node("p",device.online?"在线（仅授权心跳）":"离线"));
+      row.append(node("h3",device.name),node("p",device.online?"在线（本地确认后执行）":"离线"));
+      if(device.online && data.local_device_enabled){
+        for(const [action,label] of [["screenshot","请求截图"],["read_text","请求本地选择文本文件"]]){
+          row.append(button(label,async()=>{
+            if(confirm("设备操作者必须在本机确认；结果仅保存至此账户，24小时后过期。"))
+              await api(base+"/devices/"+device.id+"/jobs","POST",{action,idempotency_key:crypto.randomUUID()});
+          }));
+        }
+      }
       row.append(button("撤销授权",async()=>{
         if(confirm("撤销该设备的授权？"))await api(base+"/devices/"+device.id,"DELETE");
       }));
       deviceList.append(row);
     }
     if(!(data.local_devices||[]).length)deviceList.append(node("p","暂无已授权设备"));
+    const jobList=byId("dotDeviceJobs");
+    jobList.replaceChildren();
+    for(const job of data.local_device_jobs||[]){
+      const row=node("article","");
+      row.className="utility-item";
+      row.append(node("p",(job.action==="screenshot"?"截图":"本地文本")+" · "+job.status));
+      if(job.status==="completed" && job.action==="screenshot"){
+        const image=document.createElement("img");
+        image.src=base+"/device-jobs/"+job.id+"/image";
+        image.alt="本地用户授权截图";
+        image.width=400;
+        row.append(image);
+      }else if(job.status==="completed"){
+        row.append(node("pre",job.text_result));
+      }
+      row.append(button("取消或删除结果",()=>api(base+"/device-jobs/"+job.id,"DELETE")));
+      jobList.append(row);
+    }
     if (loadProfile) {
       byId("dotMemory").value = data.memory || "";
       byId("dotMemoryForm").querySelector("button").disabled = false;

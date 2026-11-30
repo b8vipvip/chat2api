@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
-"""Explicit foreground Dot device pairing and heartbeat; no remote commands."""
+"""Foreground Dot pairing and locally approved bounded read-only requests."""
 import argparse
+import base64
+import io
+from pathlib import Path
+import stat
+import os
 import getpass
 import json
 import ssl
@@ -37,8 +42,46 @@ def post(opener, origin, path, payload=None, token=None):
         return json.loads(raw)
 
 
+def execute_local_job(job):
+    action=job.get("action")
+    if action not in ("screenshot","read_text"):
+        return "denied",""
+    # No remote path, command, coordinates, or credential is ever accepted.
+    print("Dot request:",action,". Results are sent to the paired account.")
+    if input("Approve this specific request? Type YES: ").strip()!="YES":
+        return "denied",""
+    try:
+        if action=="screenshot":
+            from PIL import ImageGrab
+            image=ImageGrab.grab()
+            image.thumbnail((800,450))
+            out=io.BytesIO()
+            image.convert("RGB").save(out,format="JPEG",quality=65)
+            data=out.getvalue()
+            if len(data)>120000:
+                raise ValueError("Image too large")
+            return "completed",base64.b64encode(data).decode("ascii")
+        path=Path(input("Enter the local text file you explicitly choose to share: ").strip()).expanduser()
+        # Local human selects the path; remote request cannot supply it.
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Not a regular file")
+        with path.open("rb") as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                raise ValueError("Not a regular file")
+            raw=source.read(8193)
+        if len(raw)>8192 or b"\x00" in raw:
+            raise ValueError("Text too large or binary")
+        text=raw.decode("utf-8")
+        if input("Share the selected file contents with the paired account? Type YES: ").strip()!="YES":
+            return "denied",""
+        return "completed",text
+    except (OSError,ValueError,ImportError):
+        print("Local action failed; nothing uploaded.")
+        return "failed",""
+
+
 def main():
-    parser=argparse.ArgumentParser(description="Authorize a local Dot device for foreground heartbeat only")
+    parser=argparse.ArgumentParser(description="Authorize a local Dot device; each read-only request needs local approval")
     parser.add_argument("--server",required=True)
     parser.add_argument("--name",required=True)
     args=parser.parse_args()
@@ -58,13 +101,29 @@ def main():
     if not re.fullmatch(r"[0-9a-f]{32}",device_id) or not re.fullmatch(r"[0-9a-f]{64}",token):
         raise SystemExit("Invalid pairing response")
     paired.clear()
-    print("Paired. Heartbeat only; Ctrl+C to stop. Revoke from Dot web page.")
+    print("Paired. Each request needs local confirmation. Ctrl+C to stop.")
     try:
         while True:
             try:
                 response=post(opener,origin,"/api/dot-local/v1/devices/"+device_id+"/heartbeat",token=token)
                 if response.get("ok") is not True or response.get("expires_in",0)<=0:
                     break
+                target="/api/dot-local/v1/devices/"+device_id
+                job=post(opener,origin,target+"/claim",token=token).get("job")
+                if isinstance(job,dict):
+                    job_id=job.get("id","")
+                    claim=job.get("claim","")
+                    if not re.fullmatch(r"[0-9a-f-]{36}",job_id) or not re.fullmatch(r"[0-9a-f]{64}",claim):
+                        raise ValueError("Invalid job")
+                    started=time.monotonic()
+                    status,data=execute_local_job(job)
+                    if time.monotonic()-started<115:
+                        # A lost completion acknowledgement never triggers
+                        # another capture or a duplicate upload.
+                        post(opener,origin,target+"/jobs/"+job_id,
+                             {"claim":claim,"status":status,"data":data},token)
+                    else:
+                        print("Request expired; discarded result.")
             except urllib.error.HTTPError as error:
                 if error.code in (401,403,404):
                     print("Authorization revoked or expired.")

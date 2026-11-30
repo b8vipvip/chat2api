@@ -30,7 +30,7 @@
 <form id="dotProfile"><label>名称 <input id="dotName" maxlength="80" required></label>
 <label>长期职责 <textarea id="dotInstructions" maxlength="4000" rows="4"></textarea></label>
 <button class="attach-button" type="submit" disabled>保存配置</button></form><button id="dotClearBrowserProfile" class="attach-button" type="button">清除浏览器登录状态</button></section>
-<section><h2>本地电脑授权</h2><p>管理员启用后生成一次性配对码，在本地授权客户端输入。当前仅支持设备配对、在线心跳与撤销；不开放远程命令或文件读取。</p><button id="dotDevicePair" class="attach-button" type="button" disabled>生成配对码</button><div id="dotLocalDevices" class="utility-list"></div></section>
+<section><h2>本地电脑授权</h2><p>管理员启用后生成一次性配对码，在本地授权客户端输入。支持设备配对及本地逐次确认的截图、手动选择文本文件；不支持远程命令或任意路径读取。</p><button id="dotDevicePair" class="attach-button" type="button" disabled>生成配对码</button><div id="dotLocalDevices" class="utility-list"></div><h3>本地设备请求</h3><div id="dotDeviceJobs" class="utility-list"></div></section>
 <section><h2>长期记忆</h2><form id="dotMemoryForm"><label>参考笔记 <textarea id="dotMemory" maxlength="4000" rows="4"></textarea></label><button class="attach-button" type="submit" disabled>保存手动记忆（留空清除）</button></form>
 <label><input type="checkbox" id="dotAutoLearn"> 自动学习明确表达的非敏感偏好（默认关闭；只从用户自己输入的任务目标学习，不从网页或插件内容学习）</label>
 <h3>自动学习的记忆</h3><div id="dotLearnedMemory" aria-live="polite"></div>
