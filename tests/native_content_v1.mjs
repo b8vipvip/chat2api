@@ -1302,6 +1302,24 @@ assert.equal(dispatchNativeAction("set_selected",lateFormTabNode.interaction_id,
 assert.equal(lateFormTab.dispatchedEvents.includes("click"),false);
 
 
+// Reparenting or changing the captured ARIA state must never click a stale tab.
+for(const [suffix,mutate] of [
+  ["moved",(tab,group)=>{new Element("DIV",[tab],{role:"tablist"});group.childNodes=[];}],
+  ["disabled",(tab,group)=>group.setAttribute("aria-disabled","true")],
+  ["invalid",(tab)=>tab.setAttribute("aria-selected","mixed")],
+  ["detached",(tab,group)=>{group.isConnected=false;}],
+]){
+  const tab=new Element("DIV",[],{role:"tab","aria-selected":"false","aria-label":"Safe tab"});
+  const group=new Element("DIV",[tab],{role:"tablist"});
+  const requestId="req_tabgroup_"+suffix+"123456789";
+  const snapshot=interactionApi.snapshot({requestId,submitStartedAt:Date.now(),
+    lastCandidateNode:new Element("DIV",[group])});
+  const captured=snapshot.root.children[0].children[0];
+  mutate(tab,group);
+  assert.equal(dispatchNativeAction("set_selected",captured.interaction_id,true,snapshot.revision,requestId).ok,false);
+  assert.equal(tab.dispatchedEvents.includes("click"),false);
+}
+
 const chartLegendToggle=new Element("BUTTON",[],{"aria-label":"Revenue series","aria-pressed":"false"});
 chartLegendToggle.type="button";chartLegendToggle.disabled=false;
 const toggleSnapshot=interactionApi.snapshot({

@@ -557,10 +557,11 @@
         const tabList=element.closest?.("[role='tablist']");
         const selectedRaw=element.getAttribute?.("aria-selected");
         const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
-        if (!tabList || !label || label.length>160
+        if (!tabList || tabList===element || !label || label.length>160
             || !["true","false"].includes(selectedRaw)
-            || (tag==="button" && element.form)
-            || element.closest?.("nav,aside,footer,header,form,[role='menu'],[role='dialog']")) return null;
+            || element.form
+            || element.closest?.("nav,aside,footer,header,form,[role='menu'],[role='dialog'],[contenteditable='true'],[data-message-author-role='user']")
+            || element.parentElement?.closest?.("a[href],button,[role='button'],[role='link']")) return null;
         const group=tabGroupId(tabList);
         if (!group) return null;
         if(chars+label.length>textBudget) {
@@ -571,8 +572,8 @@
         chars+=label.length;
         nodes+=1;
         const disabled=Boolean(element.disabled || element.matches?.(":disabled")
-          || element.getAttribute?.("aria-disabled")==="true");
-        const interactionId=bindControl(element,"tab");
+          || element.getAttribute?.("aria-disabled")==="true" || tabList.getAttribute?.("aria-disabled")==="true");
+        const interactionId=bindControl(element,"tab",tabList);
         if(!interactionId)return null;
         return {
           tag:"button",
@@ -1583,9 +1584,10 @@
       } else if (target.kind === "tab" && action === "set_selected" && value === true) {
         if (element.getAttribute?.("role") !== "tab"
             || (element.tagName?.toLowerCase() === "button" && element.form)
-            || !element.closest?.("[role='tablist']")
+            || element.closest?.("[role='tablist']") !== target.group
+            || !target.group?.isConnected || target.group.getAttribute?.("aria-disabled")==="true"
             || element.getAttribute?.("aria-disabled") === "true"
-            || element.getAttribute?.("aria-selected") === null) {
+            || !["true","false"].includes(element.getAttribute?.("aria-selected"))) {
           return {ok:false,error:"native-tab-no-longer-valid"};
         }
         if (element.getAttribute("aria-selected") !== "true") element.click();
