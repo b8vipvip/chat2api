@@ -447,20 +447,20 @@ def test_frame_preview_is_duration_bounded_and_charged_to_daily_tool_quota(tmp_p
 
     with store.tx() as db:
         db.execute("UPDATE dot_tasks SET frame_last_quota_at=? WHERE owner=? AND id=?",
-                   (time.time()-6,owner,task["id"]))
+                   (time.time()-31,owner,task["id"]))
     store.frame_refresh_heartbeat(frame_task)
     with store.tx() as db:
         used=db.execute("SELECT tool_calls FROM dot_daily_usage WHERE owner=?",
                         (owner,)).fetchone()["tool_calls"]
         db.execute("UPDATE dot_tasks SET frame_last_quota_at=? WHERE owner=? AND id=?",
-                   (time.time()-6,owner,task["id"]))
+                   (time.time()-31,owner,task["id"]))
     assert used==1
     with pytest.raises(ValueError,match="daily Dot tool-call quota"):
         store.frame_refresh_heartbeat(frame_task)
 
     with store.tx() as db:
         db.execute("UPDATE dot_tasks SET frame_stream_started=? WHERE owner=? AND id=?",
-                   (time.time()-301,owner,task["id"]))
+                   (time.time()-1801,owner,task["id"]))
     with pytest.raises(ValueError,match="duration limit"):
         store.frame_refresh_heartbeat(frame_task)
 

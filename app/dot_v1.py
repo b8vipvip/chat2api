@@ -50,6 +50,8 @@ PRIVATE = {"Cache-Control": "private, no-store", "Vary": "Cookie"}
 DOT_FRAME_INTERVAL_SECONDS = 0.1
 DOT_DESKTOP_FRAME_INTERVAL_SECONDS = 0.05
 DOT_FRAME_KEEPALIVE_SECONDS = 1.0
+DOT_FRAME_STREAM_MAX_SECONDS = 1800
+DOT_FRAME_QUOTA_INTERVAL_SECONDS = 30
 
 
 def dot_frame_interval(provider):
@@ -2009,14 +2011,14 @@ class DotStore:
             now=time.time()
             if row["stop_requested"] or row["lease_until"]<=now:
                 raise ValueError("Live frame stream stopped")
-            if now-row["frame_stream_started"]>300:
+            if now-row["frame_stream_started"]>DOT_FRAME_STREAM_MAX_SECONDS:
                 raise ValueError("Live frame stream duration limit reached")
             policy=self._policy(db,task["owner"])
             if (not policy["enabled"] or row["approval_status"] in {"pending","rejected"}
                     or (policy["require_approval_for_compute"] and row["approval_status"]!="approved")):
                 raise ValueError("Dot access disabled or approval missing")
             quota_at=row["frame_last_quota_at"]
-            if now-quota_at>=5:
+            if now-quota_at>=DOT_FRAME_QUOTA_INTERVAL_SECONDS:
                 self._consume_tool_quota(db,task["owner"],now,policy)
                 quota_at=now
             db.execute("""UPDATE dot_tasks SET lease_until=?,frame_last_quota_at=?

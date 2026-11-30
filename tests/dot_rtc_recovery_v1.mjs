@@ -22,5 +22,9 @@ test("hidden, different account, stopped, expired or stale task forbids recovery
   assert.equal(decide({...task,stop_requested:true},preview,true,true,true,2000),"stop");
   assert.equal(decide({...task,status:"manual"},preview,true,true,true,2000),"stop");
   assert.equal(decide({...task,id:"b"},preview,true,true,true,2000),"stop");
-  assert.equal(decide(task,preview,true,true,true,271000),"stop");
+  assert.equal(decide(task,preview,true,true,true,1621001),"stop");
+});
+
+test("recovery remains available through the extended bounded preview window",()=>{
+  assert.equal(decide(task,preview,true,true,true,1620000),"rtc");
 });

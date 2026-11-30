@@ -17,7 +17,7 @@ from fractions import Fraction
 MAX_SDP = 32768
 MAX_PEERS = 2
 MAX_CANDIDATES = 8
-MAX_DURATION = 300
+MAX_DURATION = 1800
 
 
 def rtc_networks():

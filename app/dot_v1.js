@@ -1,9 +1,10 @@
 "use strict";
 // Pure decision shared by disconnect recovery and the browser regression test.
+const DOT_RTC_PREVIEW_MAX_MS=27*60*1000;
 function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
   if(!visible||!sameAccount||!task||task.id!==preview.taskId
       ||task.provider!=="desktop_session"||task.status!=="paused"||task.stop_requested||!task.has_frame
-      ||now-preview.started>=270000)return "stop";
+      ||now-preview.started>=DOT_RTC_PREVIEW_MAX_MS)return "stop";
   return enabled&&!preview.relay&&preview.attempt===0?"rtc":"mjpeg";
 }
 (() => {
