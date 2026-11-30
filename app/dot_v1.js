@@ -116,7 +116,8 @@
       if (task.successor_id) card.append(node("p", "下一轮任务：" + task.successor_id));
       if (task.tool_attempt && task.phase === "tool") card.append(node("p", "当前工具尝试：" + task.tool_attempt + "/3"));
       if (task.provider) card.append(node("p", "自主工具：" + task.provider + " · " + task.phase));
-      if (task.multi_agent) card.append(node("p","多 Agent 协作 · " + task.agent_state));
+      if (task.multi_agent) card.append(node("p",(task.agent_tool_mode?"多 Agent 独立只读取证":"多 Agent 协作")+" · " + task.agent_state));
+      if (task.desktop_vision) card.append(node("p","已授权本任务的桌面截图输入及模型操作（独立沙箱）"));
       if (task.origin === "proactive") card.append(node("p","主动监测触发的任务"));
       if (task.pause_requested && task.status === "running") card.append(node("p", task.phase === "tool" ? "正在请求暂停读取" : "将在当前步骤结束后暂停"));
       if (task.stop_requested && task.status === "running") card.append(node("p", "已请求停止，等待 Worker 终态"));
@@ -162,12 +163,15 @@
         }));
       }
       if (desktop && !preview && !task.stop_requested && ["paused","interrupted"].includes(task.status)) {
-        card.append(node("p","独立离线 Linux 沙箱，不连接宿主机；重启创建新桌面，沙箱文件不持久化。"));
+        card.append(node("p","独立离线 Linux 沙箱。仅 workspace 文件夹中明确保存的检查点可在新桌面恢复（需管理员启用），不保存进程和窗口。"));
         card.append(button("启动独立桌面",() => action("start",{})));
+        card.append(button("恢复工作区",async()=>{if(confirm("关闭当前桌面后，可在同一任务的新桌面恢复已加密保存的文件。确认恢复？"))await action("restore_workspace",{});}));
+        card.append(button("清除工作区检查点",async()=>{if(confirm("永久删除当前任务的已保存检查点？不会删除正在运行的桌面文件。"))await action("clear_workspace",{});}));
         if(task.status==="paused"){
           for(const [app,label] of [["editor","文本编辑器"],["files","文件管理器"],["terminal","终端"],["calculator","计算器"]])
             card.append(button(label,() => action("open_app",{app})));
-          card.append(button("关闭桌面",async()=>{if(confirm("关闭桌面将清除临时文件，确认？"))await action("close",{});}));
+          card.append(button("保存工作区",async()=>{if(confirm("仅保存 workspace 中最多16个普通文件、合计128KiB；替换此账户此前的检查点。确认保存？"))await action("save_workspace",{});}));
+          card.append(button("关闭桌面",async()=>{if(confirm("未保存的临时文件将丢失，确认关闭？"))await action("close",{});}));
         }
       }
       if (manual && !preview) {
@@ -241,7 +245,10 @@
   byId("dotGoalForm").addEventListener("submit", e => {
     e.preventDefault(); execute(async () => {
       const goal = byId("dotGoal").value, model = byId("dotModel").value, provider = byId("dotProvider").value, use_memory = byId("dotUseMemory").checked, multi_agent = byId("dotMultiAgent").checked;
-      if (!pending || pending.goal !== goal || pending.model !== model || pending.provider !== provider || pending.use_memory !== use_memory || pending.multi_agent !== multi_agent) pending = {goal, model, provider, use_memory, multi_agent, idempotency_key: crypto.randomUUID()};
+      const desktop_vision=byId("dotDesktopVision").checked;
+      if(desktop_vision && provider!=="desktop_session")throw new Error("视觉操作只能用于独立云桌面任务");
+      if(desktop_vision && !confirm("此任务会把云桌面截图作为图片输入发送给模型，并允许模型在隔离桌面操作。不要在该任务中输入不希望模型看到的秘密。是否授权？"))return;
+      if (!pending || pending.goal !== goal || pending.model !== model || pending.provider !== provider || pending.use_memory !== use_memory || pending.multi_agent !== multi_agent || pending.desktop_vision !== desktop_vision) pending = {goal, model, provider, use_memory, multi_agent, desktop_vision, idempotency_key: crypto.randomUUID()};
       await api(base + "/tasks", "POST", pending); pending = null; byId("dotGoal").value = ""; await loadLearnedMemory();
     });
   });

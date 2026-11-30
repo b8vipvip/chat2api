@@ -582,3 +582,194 @@ def test_offline_desktop_planner_and_user_lease(tmp_path):
     preview=store.frame_refresh_claim("a",task["id"],finished["updated"])
     assert preview["status"]=="manual"
     store.frame_refresh_finish(preview,frame="ZmFrZQ==")
+
+
+def test_desktop_workspace_encrypted_task_isolated_and_bounded(tmp_path, monkeypatch):
+    import base64
+    directory=tmp_path/"desktop"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"key"
+    key.write_bytes(b"w"*32)
+    key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+    owner,task="a"*64,"b"*36
+    files=[{"name":"note.txt","data":base64.b64encode(b"private desktop contents").decode()}]
+    assert runner.desktop_checkpoint(owner,task,files=files)==files
+    target=directory/("desktop-"+owner+".bin")
+    assert b"note.txt" not in target.read_bytes()
+    assert runner.desktop_checkpoint(owner,task)==files
+    for other,other_task in [("c"*64,task),(owner,"d"*36)]:
+        with pytest.raises(runner.Rejected):
+            runner.desktop_checkpoint(other,other_task)
+    for invalid in ["../bad","/etc/passwd",".hidden","a/b"]:
+        with pytest.raises(runner.Rejected):
+            runner.desktop_checkpoint(owner,task,files=[{"name":invalid,"data":""}])
+    with pytest.raises(runner.Rejected):
+        runner.desktop_checkpoint(owner,task,files=[{"name":"too-big","data":"A"*(200*1024)}])
+    assert runner.desktop_checkpoint(owner,task)==files
+    with pytest.raises(runner.Rejected):
+        runner.desktop_checkpoint(owner,"d"*36,clear=True)
+    runner.desktop_checkpoint(owner,task,clear=True)
+    assert not target.exists()
+
+
+def test_desktop_workspace_child_rejects_links_and_restores_files(tmp_path):
+    import base64
+    import importlib.util
+    import os
+    from pathlib import Path
+    spec=importlib.util.spec_from_file_location("desktop_child",Path(__file__).resolve().parents[1]/"dot_compute/desktop.py")
+    child=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(child)
+    desktop=child.Desktop.__new__(child.Desktop)
+    desktop.workspace_fd=os.open(tmp_path,os.O_RDONLY|os.O_DIRECTORY)
+    try:
+        files=[{"name":"example.txt","data":base64.b64encode(b"hello").decode()}]
+        desktop.import_workspace(files)
+        assert desktop.export_workspace()==files
+        with pytest.raises(ValueError):
+            desktop.import_workspace(files)
+        (tmp_path/"linked").symlink_to("/etc/passwd")
+        with pytest.raises((OSError,ValueError)):
+            desktop.export_workspace()
+        (tmp_path/"linked").unlink()
+        (tmp_path/"example.txt").unlink()
+        with pytest.raises(ValueError):
+            desktop.import_workspace([{"name":"../outside","data":""}])
+        assert not list(tmp_path.iterdir())
+    finally:
+        os.close(desktop.workspace_fd)
+
+
+def test_workspace_controls_not_available_to_agent():
+    for tool in ("save_workspace","restore_workspace","clear_workspace"):
+        with pytest.raises(runner.Rejected):
+            runner.desktop_arguments(tool,{})
+        runner.desktop_arguments(tool,{},manual=True)
+        with pytest.raises(ValueError):
+            parse_plan(json.dumps({"action":"tool","name":"desktop_session."+tool,"arguments":{}}),
+                {"provider":"desktop_session","steps":"[]","goal":"test","instructions":""})
+
+
+def test_desktop_vision_requires_consent_and_binds_exact_frame(monkeypatch):
+    import base64
+    import hashlib
+    from app.dot_agent_v1 import planner_messages,parse_plan
+    raw=b"\xff\xd8test-frame"
+    frame=base64.b64encode(raw).decode()
+    digest=hashlib.sha256(raw).hexdigest()
+    task={"provider":"desktop_session","steps":"[]","goal":"desktop","instructions":"",
+          "desktop_vision":True,"browser_frame":frame}
+    plan=json.dumps({"action":"tool","name":"desktop_session.click",
+                     "arguments":{"x":1,"y":2,"frame_sha256":digest}})
+    monkeypatch.delenv("CHAT2API_DOT_DESKTOP_VISION_ENABLED",raising=False)
+    assert isinstance(planner_messages(task)[-1]["content"],str)
+    with pytest.raises(ValueError):
+        parse_plan(plan,task)
+    monkeypatch.setenv("CHAT2API_DOT_DESKTOP_VISION_ENABLED","1")
+    content=planner_messages(task)[-1]["content"]
+    assert content[1]["image_url"]["url"]=="data:image/jpeg;base64,"+frame
+    assert digest in content[0]["text"]
+    assert parse_plan(plan,task)["arguments"]["frame_sha256"]==digest
+    for other in [{**task,"desktop_vision":False},{**task,"browser_frame":""}]:
+        assert isinstance(planner_messages(other)[-1]["content"],str)
+        with pytest.raises(ValueError):
+            parse_plan(plan,other)
+    with pytest.raises(ValueError):
+        parse_plan(plan.replace(digest,"a"*64),task)
+    from app.models import ChatCompletionRequest
+    body=ChatCompletionRequest(model="default",messages=planner_messages(task))
+    assert body.messages[-1].has_user_content()
+
+
+def test_desktop_visual_input_fails_closed_on_changed_frame(monkeypatch):
+    import base64
+    import hashlib
+    import importlib.util
+    from pathlib import Path
+    spec=importlib.util.spec_from_file_location("desktop_child",Path(__file__).resolve().parents[1]/"dot_compute/desktop.py")
+    child=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(child)
+    desktop=child.Desktop.__new__(child.Desktop)
+    raw=b"\xff\xd8new-frame"
+    desktop.screenshot=lambda:base64.b64encode(raw).decode()
+    calls=[]
+    monkeypatch.setattr(child,"run",lambda argv,**kwargs: calls.append(argv) or b"window")
+    args={"action":"click","x":1,"y":2,"expected_frame":"a"*64}
+    stale=desktop.command(args)
+    assert stale["data"][0]["action_applied"] is False
+    assert calls==[]
+    args["expected_frame"]=hashlib.sha256(raw).hexdigest()
+    done=desktop.command(args)
+    assert done["data"][0]["action_applied"] is True
+    assert calls[0]==["xdotool","mousemove","1","2","click","1"]
+    monkeypatch.delenv("DOT_DESKTOP_AGENT_INPUT_ENABLED",raising=False)
+    with pytest.raises(runner.Rejected):
+        runner.desktop_arguments("click",{"x":1,"y":2,"frame_sha256":args["expected_frame"]})
+    monkeypatch.setenv("DOT_DESKTOP_AGENT_INPUT_ENABLED","1")
+    runner.desktop_arguments("click",{"x":1,"y":2,"frame_sha256":args["expected_frame"]})
+    with pytest.raises(runner.Rejected):
+        runner.desktop_arguments("click",{"x":800,"y":2,"frame_sha256":args["expected_frame"]})
+
+
+def test_desktop_vision_consent_persisted_and_idempotent(tmp_path,monkeypatch):
+    import uuid
+    from app.dot_v1 import DotStore,DotGoal
+    store=DotStore(tmp_path)
+    goal=DotGoal(goal="desktop",model="default",provider="desktop_session",
+                 desktop_vision=True,idempotency_key=uuid.uuid4())
+    monkeypatch.delenv("CHAT2API_DOT_DESKTOP_VISION_ENABLED",raising=False)
+    with pytest.raises(ValueError):
+        store.create("a",goal,"binding")
+    monkeypatch.setenv("CHAT2API_DOT_DESKTOP_VISION_ENABLED","1")
+    row=store.create("a",goal,"binding")
+    assert row["desktop_vision"]==1
+    assert store.create("a",goal,"binding")["id"]==row["id"]
+    with pytest.raises(ValueError):
+        store.create("a",goal.model_copy(update={"desktop_vision":False}),"binding")
+
+
+def test_workspace_save_rejection_does_not_close_live_desktop(monkeypatch):
+    owner,task="a"*64,"b"*36
+    session={"task":task,"process":object(),"last":0}
+    monkeypatch.setenv("DOT_DESKTOP_SESSION_ENABLED","1")
+    monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{owner:session})
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    monkeypatch.setattr(runner,"desktop_state_config",lambda:None)
+    def rejected(*args):
+        raise runner.WorkspaceRejected("too big")
+    monkeypatch.setattr(runner,"desktop_exchange",rejected)
+    monkeypatch.setattr(runner,"close_session",lambda *args,**kwargs:pytest.fail("save refusal closed desktop"))
+    with pytest.raises(runner.Rejected):
+        runner.desktop_command(owner,task,"save_workspace",{},manual=True)
+    assert runner.DESKTOP_SESSIONS[owner] is session
+
+
+def test_desktop_in_memory_capture_reuses_unchanged_encoded_frame(monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from PIL import Image,ImageGrab
+    spec=importlib.util.spec_from_file_location("desktop_child",Path(__file__).resolve().parents[1]/"dot_compute/desktop.py")
+    child=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(child)
+    desktop=child.Desktop.__new__(child.Desktop)
+    colors=["red","red","blue"]
+    monkeypatch.setattr(ImageGrab,"grab",lambda **kwargs:Image.new("RGB",(800,450),colors.pop(0)))
+    monkeypatch.setattr(child,"run",lambda *a,**k:pytest.fail("unexpected scrot fallback"))
+    first=desktop.screenshot()
+    second=desktop.screenshot()
+    third=desktop.screenshot()
+    assert first==second and third!=first
+    assert len(first)<=32000 and len(third)<=32000
+
+
+def test_desktop_preview_pacing_and_duplicate_keepalive():
+    from app.dot_v1 import dot_frame_interval,dot_frame_should_send
+    assert dot_frame_interval("desktop_session")==0.05
+    assert dot_frame_interval("browser_session")==0.1
+    assert dot_frame_should_send("","frame",0)
+    assert dot_frame_should_send("old","new",0.05)
+    assert not dot_frame_should_send("same","same",0.05)
+    assert dot_frame_should_send("same","same",1.0)

@@ -101,3 +101,19 @@ Runner 将最近一次成功浏览器动作的可恢复 HTTPS 页面 URL 与当�
 
 ### D-07 独立离线 Linux 云桌面首批实现
 独立 Docker 镜像 dot_compute/Dockerfile.desktop 运行 Xvfb + Openbox，包含文本编辑器、文件管理器、终端、计算器；非 root、无网络、无宿主挂载、固定 digest、gVisor、固定资源限制，进程生命周期最长 30 分钟/空闲 10 分钟。运行器配置 DOT_DESKTOP_SESSION_ENABLED=1、DOT_DESKTOP_SESSION_IMAGE=<固定 digest>，服务端 CHAT2API_DOT_COMPUTE_PROVIDERS 增加 desktop_session；默认关闭。账户任务绑定、计算审批、工具预算、人工租约及已有 MJPEG 预览复用现有 Dot 控制面。Agent 仅能启动/打开预设应用/读取窗口元数据/关闭；人工接管可使用指针、文字和有限按键，不访问宿主剪贴板、Worker 登录态或浏览器 profile。桌面重启仅创建新环境，不恢复文件和进程；持久卷、完整联网桌面、实时视频编码和模型视觉闭环仍未完成。先在独立 runner 构建镜像并通过真实 gVisor/Xvfb 验证，再启用。
+
+
+### 独立桌面文件检查点
+管理员可额外开启 DOT_DESKTOP_PERSISTENCE_ENABLED=1，并配置 DOT_DESKTOP_STATE_DIR（专用 0700 目录）与 DOT_DESKTOP_STATE_KEY_FILE（32 字节、0600 AES-GCM 密钥文件）。用户在暂停任务中显式保存 /tmp/dot-desktop-home/workspace 内的最多 16 个普通文件、合计 128 KiB。仅允许简单文件名，不接受目录、符号链接、硬链接、特殊文件、压缩包解包或宿主机路径；恢复时仅写入全新沙箱的空工作区，文件权限 0600。每账户仅保留一个检查点（最多 256 个账户检查点），再次保存将替换旧检查点，恢复和清除必须匹配同一任务 ID。文件字节不返回 API 或模型，只有保存文件数；持久存储采用 AES-GCM、独立 AAD、原子替换和 fsync。旧镜像不支持新操作，需重新构建固定 digest。未保存文件、整个 HOME、进程、窗口和系统安装状态仍不持久化。
+
+
+### 自主视觉操作（显式授权）
+服务端 CHAT2API_DOT_DESKTOP_VISION_ENABLED=1、Runner DOT_DESKTOP_AGENT_INPUT_ENABLED=1 双重开启后，用户创建 desktop_session 任务可单独授权模型读取该任务桌面截图与操作。默认关闭；截图只在同一任务主规划器中以现有 Mode 1 图片输入协议发送，最多 12 次工具步骤，仍受管理员审批/每日工具预算限制。每次 click/type_text/scroll/press_key 必须绑定上一张已观察 JPEG 的 SHA-256，子进程操作前立即重新截屏，变化则只返回新画面和 action_applied=false，不执行旧坐标。人工接管仍可中断并清除旧计划。工作区存档、清除、恢复不进入自主工具列表；模型不得读取存档原始字节。授权撤销后中断任务，不重放。屏幕内容为非可信信息；用户不应在已授权视觉的任务中输入不希望模型看到的秘密。新镜像需要支持 expected_frame 字段。实际视觉模型兼容性与动态界面操作成功率仍须真实 Worker 验证。
+
+
+### 多 Agent 独立只读取证
+新建 multi_agent 任务若选择 GitHub/Gmail/Slack（含组合），每个已选 provider 分配一个独立只读 Agent，其余角色仅文字分析，最多 3 个并行角色；每个 provider Agent 最多 2 次工具调用。工具计划和每日配额扣减在父任务 lease 下事务持久化，结果仅进入同 provider 后续规划；最终综合不再拥有任何外部工具，避免跨 provider 证据泄露或重复串行执行。失败和中断保留证据状态，未知结果不重放。取消使用确定性的子请求 ID 集合。旧任务维持原先分析模式；交互式浏览器、桌面和代码执行不交给并行子 Agent，避免并发状态冲突。
+
+
+### 桌面连续预览提速
+独立桌面 MJPEG 目标采样周期 50ms（20fps 上限），Chromium 保持 100ms；优先 Pillow XCB 内存截屏，失败回退安全临时目录中的 scrot；相同 RGB 像素复用上一次 JPEG，重复帧仅每秒保活。逐帧仍验证 owner、模型、runner binding、任务租约和配额；无无限帧队列。目标采样频率不代表实际 gVisor/网络达到 20fps，尚不具备 WebRTC 高帧率编码、拥塞控制和音视频轨道。

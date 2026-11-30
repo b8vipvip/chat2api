@@ -33,13 +33,17 @@ def compute_binding(provider: str) -> str | None:
     return "compute-v1:" + revision + ":" + provider
 
 
-async def execute_compute(user, provider, tool, arguments, *, task_id=None, manual=False):
+async def execute_compute(user, provider, tool, arguments, *, task_id=None, manual=False, visual=False):
     if not compute_binding(provider):
         raise HTTPException(503, "Dot compute runner disabled")
     allowed = {("browser", "open_url"), ("code", "run_python")} | {("browser_session",name) for name in ("navigate","click","type_text","scroll","observe","frame","press_key","clear_profile","grant_login","restore")}
-    allowed |= {("desktop_session",name) for name in ("start","open_app","observe","frame","close","click","type_text","scroll","press_key")}
-    if provider == "desktop_session" and tool in {"click","type_text","scroll","press_key"} and not manual:
-        raise HTTPException(403, "Desktop input requires manual takeover")
+    allowed |= {("desktop_session",name) for name in ("start","open_app","observe","frame","close","click","type_text","scroll","press_key","save_workspace","restore_workspace","clear_workspace")}
+    if provider == "desktop_session" and not manual:
+        if tool in {"save_workspace","restore_workspace","clear_workspace"}:
+            raise HTTPException(403,"Workspace checkpoint requires manual takeover")
+        if tool in {"click","type_text","scroll","press_key"}:
+            if not visual or os.environ.get("CHAT2API_DOT_DESKTOP_VISION_ENABLED")!="1":
+                raise HTTPException(403,"Desktop input requires manual takeover or explicit visual authorization")
     if tool == "restore" and (provider != "browser_session" or not manual or arguments):
         raise HTTPException(403, "Browser recovery requires manual approval")
     if (provider, tool) not in allowed:

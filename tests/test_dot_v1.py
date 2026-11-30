@@ -944,3 +944,90 @@ def test_dot_proactive_rule_does_not_duplicate_while_previous_task_is_active(tmp
     assert store.materialize_proactive_rule(owner,rule["id"],"github-binding") is None
     assert len(store.list(owner))==1
     assert "previous proactive task" in store.proactive_rules(owner)[0]["last_error"].lower()
+
+
+def test_read_agent_tool_ledger_fences_provider_quota_and_restart(tmp_path):
+    import uuid
+    from app.dot_v1 import DotGoal,DotStore
+    store=DotStore(tmp_path)
+    row=store.create("a",DotGoal(goal="compare evidence",model="default",provider="github,gmail",
+        multi_agent=True,idempotency_key=uuid.uuid4()),"binding")
+    assert row["agent_tool_mode"]==1
+    task=store.claim("a",row["id"])
+    assert store.start_agents(task)
+    gmail={"action":"tool","name":"gmail.search_messages","arguments":{"query":"test"}}
+    github={"action":"tool","name":"github.get_repository","arguments":{"repository":"owner/repo"}}
+    # sorted providers are github then gmail; no cross-provider dispatch
+    with pytest.raises(ValueError):
+        store.reserve_agent_tool(task,0,0,gmail)
+    store.reserve_agent_tool(task,0,0,github)
+    with pytest.raises(ValueError):
+        store.reserve_agent_tool(task,0,0,github)
+    store.complete_agent_tool(task,0,0,{"data":[{"title":"evidence"}]})
+    store.reserve_agent_tool(task,1,0,gmail)
+    assert store.agent_tool_evidence("b",row["id"])==[]
+    results=store.agent_tool_evidence("a",row["id"])
+    assert [item["status"] for item in results]==["completed","pending"]
+    assert store.recover_after_restart()["multi_agent_interrupted"]==1
+    assert store.agent_tool_evidence("a",row["id"])[1]["status"]=="uncertain"
+    with pytest.raises(ValueError):
+        store.complete_agent_tool(task,1,0,{"data":[]})
+    with pytest.raises(ValueError):
+        store.reserve_agent_tool(task,0,1,github)
+    store.remove("a",row["id"])
+    assert store.agent_tool_evidence("a",row["id"])==[]
+
+
+def test_read_agent_runtime_parallel_provider_isolation(tmp_path,monkeypatch):
+    import asyncio
+    import json
+    import uuid
+    from types import SimpleNamespace
+    from fastapi.responses import JSONResponse
+    import app.dot_v1 as module
+    store=module.DotStore(tmp_path)
+    row=store.create("a",module.DotGoal(goal="compare",model="default",provider="github,gmail",
+        multi_agent=True,idempotency_key=uuid.uuid4()),"binding")
+    task=store.claim("a",row["id"])
+    monkeypatch.setattr(module,"verify_binding",lambda *args:None)
+    monkeypatch.setattr(module,"check_dot_model",lambda *args:None)
+    async def identity(*args): return {"user_id":"a"},None
+    monkeypatch.setattr(module,"resolve_dot_task_principal",identity)
+    calls=[]
+    async def execute(user,provider,tool,args):
+        calls.append((provider,tool))
+        await asyncio.sleep(0)
+        return JSONResponse({"data":[{"evidence":provider+"-private"}]})
+    runtime=module.DotRuntime(SimpleNamespace(state=SimpleNamespace(execute_plugin_provider_tool=execute)),store)
+    def reply(content):
+        return JSONResponse({"choices":[{"message":{"content":content}}]})
+    async def adapter(body,request,unused,rid,principal):
+        index=runtime.agent_request_ids(task)
+        raw=json.dumps([m.model_dump() for m in body.messages],ensure_ascii=False)
+        if rid==index[0]:
+            assert "gmail-private" not in raw
+            return reply(json.dumps({"action":"tool","name":"github.get_repository","arguments":{"repository":"a/b"}}))
+        if rid==index[1]:
+            assert "github-private" not in raw
+            return reply(json.dumps({"action":"tool","name":"gmail.search_messages","arguments":{"query":"test"}}))
+        if rid==index[3]:
+            assert "github-private" in raw and "gmail-private" not in raw
+            return reply(json.dumps({"action":"final","answer":"github finding"}))
+        if rid==index[4]:
+            assert "gmail-private" in raw and "github-private" not in raw
+            return reply(json.dumps({"action":"final","answer":"gmail finding"}))
+        if rid==index[2]:
+            assert "github-private" not in raw and "gmail-private" not in raw
+            return reply("analysis")
+        assert rid==task["request_id"]
+        assert "github-private" in raw and "gmail-private" in raw
+        assert "No external tools" in raw
+        return reply(json.dumps({"action":"final","answer":"combined evidence"}))
+    async def scenario():
+        result=await runtime.multi_agent_analysis(task,adapter,None,None,"")
+        assert result
+        await runtime.model_result(task,result)
+    asyncio.run(scenario())
+    assert sorted(calls)==[("github","get_repository"),("gmail","search_messages")]
+    assert store.list("a")[0]["status"]=="completed"
+    assert len(store.agent_tool_evidence("a",row["id"]))==2
