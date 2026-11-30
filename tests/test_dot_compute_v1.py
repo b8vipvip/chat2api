@@ -767,7 +767,7 @@ def test_desktop_in_memory_capture_reuses_unchanged_encoded_frame(monkeypatch):
 
 def test_desktop_preview_pacing_and_duplicate_keepalive():
     from app.dot_v1 import dot_frame_interval,dot_frame_should_send
-    assert dot_frame_interval("desktop_session")==0.05
+    assert dot_frame_interval("desktop_session")<=1/30
     assert dot_frame_interval("browser_session")==0.1
     assert dot_frame_should_send("","frame",0)
     assert dot_frame_should_send("old","new",0.05)

@@ -174,3 +174,4 @@ def test_browser_turn_offer_rejects_direct_and_unapproved_relay():
     assert "8.8.4.4" not in sanitized and "9.9.9.9" not in sanitized and "10.1.1.2" not in sanitized
     with pytest.raises(ValueError):
         allowed_offer(offer("a=candidate:1 1 UDP 100 8.8.4.4 50000 typ host"),networks,relay_networks=relay)
+\n\ndef test_desktop_rtc_frame_interval_targets_thirty_fps():\n    from app.dot_rtc_v1 import DESKTOP_FRAME_INTERVAL_SECONDS\n    assert DESKTOP_FRAME_INTERVAL_SECONDS<=1/30\n

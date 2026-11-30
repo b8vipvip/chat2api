@@ -18,6 +18,7 @@ MAX_SDP = 32768
 MAX_PEERS = 2
 MAX_CANDIDATES = 8
 MAX_DURATION = 1800
+DESKTOP_FRAME_INTERVAL_SECONDS = 1/30
 
 
 def rtc_networks():
@@ -245,7 +246,7 @@ class DesktopRTC:
                 if self.readyState!="live" or peer_id not in manager.peers:
                     raise MediaStreamError
                 try:
-                    await asyncio.sleep(max(0.0,0.05-(time.monotonic()-self.last_at)))
+                    await asyncio.sleep(max(0.0,DESKTOP_FRAME_INTERVAL_SECONDS-(time.monotonic()-self.last_at)))
                     self.last_at=time.monotonic()
                     if (rtc_networks()!=networks or turn_config()!=turn or not rtc_enabled() or (browser_relay and not browser_turn_enabled())):
                         raise RuntimeError("WebRTC network authorization changed")
