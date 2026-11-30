@@ -533,3 +533,52 @@ def test_interrupted_browser_restore_replans_without_replaying_stale_action(tmp_
     with pytest.raises(ValueError):
         parse_plan('{"action":"tool","name":"browser_session.restore","arguments":{}}',
                    {"provider":"browser_session","steps":"[]","goal":"inspect","instructions":""})
+
+
+def test_desktop_runner_requires_opt_in_owner_and_manual_input(monkeypatch):
+    owner,task="a"*64,"b"*36
+    monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{})
+    monkeypatch.setattr(runner,"SESSIONS",{})
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    monkeypatch.delenv("DOT_DESKTOP_SESSION_ENABLED",raising=False)
+    with pytest.raises(runner.Rejected,match="disabled"):
+        runner.desktop_command(owner,task,"start",{})
+    monkeypatch.setenv("DOT_DESKTOP_SESSION_ENABLED","1")
+    for tool,args in [("click",{"x":1,"y":1}),("type_text",{"text":"hello"}),("open_app",{"app":"sh"}),
+                      ("navigate",{"url":"https://example.com"}),("press_key",{"key":"Ctrl+Alt+Delete"})]:
+        with pytest.raises(runner.Rejected):
+            runner.desktop_command(owner,task,tool,args)
+    runner.DESKTOP_SESSIONS[owner]={"task":"c"*36}
+    with pytest.raises(runner.Rejected,match="another desktop"):
+        runner.desktop_command(owner,task,"close",{},manual=True)
+    with pytest.raises(runner.Rejected,match="another desktop"):
+        runner.desktop_command(owner,task,"start",{},manual=True)
+    runner.desktop_arguments("click",{"x":799,"y":449},manual=True)
+    runner.desktop_arguments("open_app",{"app":"editor"})
+    with pytest.raises(runner.Rejected):
+        runner.desktop_arguments("click",{"x":800,"y":0},manual=True)
+
+
+def test_offline_desktop_planner_and_user_lease(tmp_path):
+    import uuid
+    from app.dot_v1 import DotGoal,DotStore
+    selection={"provider":"desktop_session","steps":"[]","goal":"open editor","instructions":""}
+    assert parse_plan('{"action":"tool","name":"desktop_session.start","arguments":{}}',selection)["name"]=="desktop_session.start"
+    with pytest.raises(ValueError):
+        parse_plan('{"action":"tool","name":"desktop_session.type_text","arguments":{"text":"hello"}}',selection)
+    store=DotStore(tmp_path)
+    task=store.create("a",DotGoal(goal="desktop",model="default",provider="desktop_session",
+                                  idempotency_key=uuid.uuid4()),"binding")
+    store.schedule("a",task["id"])
+    paused=store.control("a",task["id"],"pause")
+    with pytest.raises(ValueError):
+        store.manual_claim("a",task["id"],paused["updated"],"grant_login")
+    with pytest.raises(KeyError):
+        store.manual_claim("b",task["id"],paused["updated"],"start")
+    claimed=store.manual_claim("a",task["id"],paused["updated"],"start")
+    assert claimed["provider"]=="desktop_session"
+    finished=store.manual_finish(claimed,frame="ZmFrZQ==")
+    assert finished["status"]=="paused" and finished["browser_frame"]
+    preview=store.frame_refresh_claim("a",task["id"],finished["updated"])
+    assert preview["status"]=="manual"
+    store.frame_refresh_finish(preview,frame="ZmFrZQ==")
