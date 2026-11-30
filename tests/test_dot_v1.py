@@ -1135,3 +1135,10 @@ def test_dynamic_agent_uncertain_allocation_is_not_replayed(tmp_path):
     resumed=store.claim("a",row["id"],scheduled=True)
     assert resumed["agent_allocation_state"]=="fallback"
     assert store.start_agents(resumed) and not store.begin_agent_allocation(resumed)
+    tool={"action":"tool","name":"github.get_repository","arguments":{"repository":"a/b"}}
+    with pytest.raises(ValueError):
+        store.reserve_agent_tool(resumed,0,0,tool)
+    assert len(store.save_agent_allocation(resumed,None,fallback=True))==3
+    with pytest.raises(ValueError):
+        store.save_agent_allocation(resumed,None,fallback=True)
+    store.reserve_agent_tool(resumed,0,0,tool)

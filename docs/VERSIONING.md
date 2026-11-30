@@ -76,6 +76,7 @@ GET /version
 - Dot encrypted app-environment checkpoint and commit-before-close.
 - Opt-in receive-only desktop WebRTC transport with bounded ICE candidate admission and existing Dot task lease.
 - Native ARIA disclosure component bound to its original panel.
+- Optional durable dynamic multi-agent work allocation within selected read-only provider slots.
 - Server, Bridge and Worker Bundle advance together to `0.22.309`; Python package and Voice wire protocol are unchanged.
 
 ## v0.22.308

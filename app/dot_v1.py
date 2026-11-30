@@ -1009,8 +1009,10 @@ class DotStore:
         with self.tx() as db:
             row=db.execute("""SELECT provider FROM dot_tasks WHERE owner=? AND id=? AND request_id=?
                 AND status='running' AND agent_state='running' AND dynamic_agents=1
-                AND agent_tool_mode=1 AND agent_allocation_state='dispatching' AND stop_requested=0
-                AND lease_until>?""",(task["owner"],task["id"],task["request_id"],time.time())).fetchone()
+                AND agent_tool_mode=1 AND (agent_allocation_state='dispatching' OR
+                    (? AND agent_allocation_state='fallback' AND agent_work_plan='[]'))
+                AND stop_requested=0 AND lease_until>?""",
+                (task["owner"],task["id"],task["request_id"],int(fallback),time.time())).fetchone()
             if not row:
                 raise ValueError("Agent allocation lease lost")
             plan=default_agent_work_plan(row["provider"]) if fallback else validate_agent_work_plan({"assignments":assignments},row["provider"])
@@ -1030,8 +1032,10 @@ class DotStore:
             if not row:
                 raise ValueError("Sub-agent execution lease lost")
             providers=read_agent_providers(row["provider"])
-            if row["dynamic_agents"] and row["agent_allocation_state"] not in {"ready","fallback"}:
-                raise ValueError("Agent allocation has not completed")
+            if row["dynamic_agents"]:
+                if row["agent_allocation_state"] not in {"ready","fallback"}:
+                    raise ValueError("Agent allocation has not completed")
+                validate_agent_work_plan({"assignments":json.loads(row["agent_work_plan"])},row["provider"])
             if type(agent) is not int or not 0<=agent<len(providers) or type(ordinal) is not int or not 0<=ordinal<MAX_AGENT_READ_STEPS:
                 raise ValueError("Sub-agent tool budget exhausted")
             provider=providers[agent]
@@ -1574,7 +1578,13 @@ class DotRuntime:
         state=task["agent_allocation_state"]
         if state in {"ready","fallback"}:
             saved=json.loads(task.get("agent_work_plan") or "[]")
-            return validate_agent_work_plan({"assignments":saved},task["provider"]) if saved else defaults
+            if saved:
+                return validate_agent_work_plan({"assignments":saved},task["provider"])
+            if state!="fallback":
+                raise ValueError("Persisted agent allocation missing")
+            plan=await asyncio.to_thread(self.store.save_agent_allocation,task,None,fallback=True)
+            task["agent_work_plan"]=json.dumps(plan,ensure_ascii=False)
+            return plan
         if not await asyncio.to_thread(self.store.begin_agent_allocation,task):
             return None
         plan=None
@@ -1605,8 +1615,9 @@ class DotRuntime:
         check_dot_model(self.app,current,task["model"])
         if await asyncio.to_thread(self.store.read_agent_intent,task)=="stop":
             return None
-        plan=await asyncio.to_thread(self.store.save_agent_allocation,task,plan,fallback=plan is None)
-        task["agent_allocation_state"]="ready" if plan!=defaults else "fallback"
+        fallback=plan is None
+        plan=await asyncio.to_thread(self.store.save_agent_allocation,task,plan,fallback=fallback)
+        task["agent_allocation_state"]="fallback" if fallback else "ready"
         task["agent_work_plan"]=json.dumps(plan,ensure_ascii=False)
         return plan
 
