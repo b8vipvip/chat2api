@@ -137,6 +137,22 @@ assert.equal(ack.snapshot_chunk_count,parts.length);
 assert.equal(ack.snapshot,undefined);
 assert.deepEqual(JSON.parse(parts.map(part=>part.data).join("")),largeSnapshot);
 assert(parts.every(part=>part.data.length<=128*1024));
+// The server's negotiated 5fps floor must survive the Worker dispatcher.
+const videoCalls=[];
+restartedContext.chrome.tabs.sendMessage=async(id,message)=>{videoCalls.push(message);return {ok:true};};
+for(const codec of ["vp8","jpeg"]){
+  const lowFps=await restartedContext.handleServerMessage({type:"chat.native.video.control",
+    request_id:requestId,stream_id:"e".repeat(32),action:"start",revision:5,codec,fps:5,
+    canvases:[{index:0,width:640,height:360}]});
+  assert.equal(lowFps.ok,true);
+  assert.equal(videoCalls.at(-1).codec,codec);
+  assert.equal(videoCalls.at(-1).fps,5);
+}
+const rejectedJpeg=await restartedContext.handleServerMessage({type:"chat.native.video.control",
+  request_id:requestId,stream_id:"e".repeat(32),action:"start",revision:5,codec:"jpeg",fps:30,
+  canvases:[{index:0,width:640,height:360}]});
+assert.equal(rejectedJpeg.ok,false);
+assert.equal(videoCalls.length,2);
 removedAfterRestart[0](tab.id);
 assert.equal(restartedState.nativeRequestTabs.has(requestId),false);
 assert.equal(storageData.nativeRequestTabsV1.length,0);

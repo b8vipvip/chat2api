@@ -101,3 +101,7 @@ Runner 将最近一次成功浏览器动作的可恢复 HTTPS 页面 URL 与当�
 
 ### D-07 独立离线 Linux 云桌面首批实现
 独立 Docker 镜像 dot_compute/Dockerfile.desktop 运行 Xvfb + Openbox，包含文本编辑器、文件管理器、终端、计算器；非 root、无网络、无宿主挂载、固定 digest、gVisor、固定资源限制，进程生命周期最长 30 分钟/空闲 10 分钟。运行器配置 DOT_DESKTOP_SESSION_ENABLED=1、DOT_DESKTOP_SESSION_IMAGE=<固定 digest>，服务端 CHAT2API_DOT_COMPUTE_PROVIDERS 增加 desktop_session；默认关闭。账户任务绑定、计算审批、工具预算、人工租约及已有 MJPEG 预览复用现有 Dot 控制面。Agent 仅能启动/打开预设应用/读取窗口元数据/关闭；人工接管可使用指针、文字和有限按键，不访问宿主剪贴板、Worker 登录态或浏览器 profile。桌面重启仅创建新环境，不恢复文件和进程；持久卷、完整联网桌面、实时视频编码和模型视觉闭环仍未完成。先在独立 runner 构建镜像并通过真实 gVisor/Xvfb 验证，再启用。
+
+
+### 独立桌面文件检查点
+管理员可额外开启 DOT_DESKTOP_PERSISTENCE_ENABLED=1，并配置 DOT_DESKTOP_STATE_DIR（专用 0700 目录）与 DOT_DESKTOP_STATE_KEY_FILE（32 字节、0600 AES-GCM 密钥文件）。用户在暂停任务中显式保存 /tmp/dot-desktop-home/workspace 内的最多 16 个普通文件、合计 128 KiB。仅允许简单文件名，不接受目录、符号链接、硬链接、特殊文件、压缩包解包或宿主机路径；恢复时仅写入全新沙箱的空工作区，文件权限 0600。每账户仅保留一个检查点（最多 256 个账户检查点），再次保存将替换旧检查点，恢复和清除必须匹配同一任务 ID。文件字节不返回 API 或模型，只有保存文件数；持久存储采用 AES-GCM、独立 AAD、原子替换和 fsync。旧镜像不支持新操作，需重新构建固定 digest。未保存文件、整个 HOME、进程、窗口和系统安装状态仍不持久化。

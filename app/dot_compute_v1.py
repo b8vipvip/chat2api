@@ -37,8 +37,8 @@ async def execute_compute(user, provider, tool, arguments, *, task_id=None, manu
     if not compute_binding(provider):
         raise HTTPException(503, "Dot compute runner disabled")
     allowed = {("browser", "open_url"), ("code", "run_python")} | {("browser_session",name) for name in ("navigate","click","type_text","scroll","observe","frame","press_key","clear_profile","grant_login","restore")}
-    allowed |= {("desktop_session",name) for name in ("start","open_app","observe","frame","close","click","type_text","scroll","press_key")}
-    if provider == "desktop_session" and tool in {"click","type_text","scroll","press_key"} and not manual:
+    allowed |= {("desktop_session",name) for name in ("start","open_app","observe","frame","close","click","type_text","scroll","press_key","save_workspace","restore_workspace","clear_workspace")}
+    if provider == "desktop_session" and tool in {"click","type_text","scroll","press_key","save_workspace","restore_workspace","clear_workspace"} and not manual:
         raise HTTPException(403, "Desktop input requires manual takeover")
     if tool == "restore" and (provider != "browser_session" or not manual or arguments):
         raise HTTPException(403, "Browser recovery requires manual approval")

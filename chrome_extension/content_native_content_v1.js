@@ -1800,7 +1800,7 @@
     try{
       const result=await chrome.runtime.sendMessage({type:"chat2api.native.video.batch",event:{
         type:"chat.native.video.chunk",request_id:state.requestId,stream_id:state.streamId,
-        revision:state.revision,codec:"vp8",canvas_index:state.index,width:state.width,
+        revision:state.revision,codec:state.codec||"vp8",canvas_index:state.index,width:state.width,
         height:state.height,batch_id:crypto.randomUUID().replace(/-/g,""),frames,
       }});
       if(result?.ok===true){
@@ -1831,6 +1831,25 @@
   }
   function encodeNativeVideoSourceFrame(state,sourceFrame,now){
     if(state.stopped || state.failed)return;
+    if(state.codec==="jpeg"){
+      if(now-state.lastCapture<1000/state.currentFps)return;
+      state.lastCapture=now;
+      state.outputContext.clearRect(0,0,state.width,state.height);
+      state.outputContext.drawImage(sourceFrame,0,0,state.width,state.height);
+      let data="";
+      for(const quality of [0.72,0.50,0.30]){
+        const uri=state.output.toDataURL("image/jpeg",quality);
+        if(!uri.startsWith("data:image/jpeg;base64,"))return;
+        data=uri.slice(23);
+        if(data.length<=699052)break;
+      }
+      if(!data || data.length>699052 || (!state.forceKeyframe && data===state.lastJpeg))return;
+      state.lastJpeg=data;state.forceKeyframe=false;state.waitingKeyframe=false;
+      const timestamp=Math.max(state.lastTimestamp+1,Math.round((now-state.startedAt)*1000));
+      state.lastTimestamp=timestamp;
+      state.pending=[{sequence:state.sequence++,timestamp_us:timestamp,keyframe:true,data}];
+      return;
+    }
     if(state.pendingBitrate && state.encoder.encodeQueueSize===0){
       try{
         state.encoderConfig={...state.encoderConfig,bitrate:state.pendingBitrate,framerate:state.currentFps};
@@ -1852,7 +1871,7 @@
     const sampleHash=nativeVideoFrameSampleHash(state);
     const duplicate=sampleHash!==null && sampleHash===state.lastSampleHash;
     if(sampleHash!==null)state.lastSampleHash=sampleHash;
-    if(duplicate)return;
+    if(duplicate && !state.forceKeyframe && now-state.lastKeyframeAt<1000)return;
     let timestamp=Math.round((now-state.startedAt)*1000);
     const sourceTimestamp=Number(sourceFrame?.timestamp);
     if(Number.isSafeInteger(sourceTimestamp) && sourceTimestamp>=0){
@@ -1914,9 +1933,9 @@
     const requestId=String(message.request_id||""),streamId=String(message.stream_id||"");
     const revision=Number(message.revision),fps=Number(message.fps);
     if(!/^req_[A-Za-z0-9_-]{8,120}$/.test(requestId) || !/^[a-f0-9]{32}$/.test(streamId) ||
-        !Number.isInteger(revision) || revision<1 || !Number.isInteger(fps) || fps<5 || fps>30 || message.codec!=="vp8" ||
+        !Number.isInteger(revision) || revision<1 || !Number.isInteger(fps) || fps<5 || fps>30 || !["vp8","jpeg"].includes(message.codec) || (message.codec==="jpeg" && fps!==5) ||
         !Array.isArray(message.canvases) || !message.canvases.length || message.canvases.length>4 ||
-        typeof VideoEncoder!=="function" || typeof VideoFrame!=="function")
+        (message.codec==="vp8" && (typeof VideoEncoder!=="function" || typeof VideoFrame!=="function")) )
       return {ok:false,error:"webcodecs-video-encoder-unavailable"};
     const context=nativeControlCaptureContexts.get(requestId);
     if(!context || context.revision!==revision || nativeControlLatestRevision.get(requestId)!==revision ||
@@ -1951,11 +1970,13 @@
         if(totalPixels>12*1024*1024)throw new Error("native-video-pixel-budget-exceeded");
         const config={codec:"vp8",width,height,bitrate:Math.min(8000000,Math.max(300000,width*height*1.2)),
           framerate:fps,latencyMode:"realtime"};
-        const support=await VideoEncoder.isConfigSupported(config);
-        if(!support?.supported)throw new Error("vp8-encoder-config-unsupported");
+        const jpeg=message.codec==="jpeg";
+        if(jpeg && (width>1280 || height>720 || totalPixels>2*1024*1024))throw new Error("jpeg-pixel-budget-exceeded");
+        const support=jpeg?{config}:await VideoEncoder.isConfigSupported(config);
+        if(!support?.supported && !jpeg)throw new Error("vp8-encoder-config-unsupported");
         const output=document.createElement("canvas");
         output.width=width;output.height=height;
-        const state={streamId,requestId,revision,context,index,width,height,source,output,outputContext:null,
+        const state={streamId,requestId,revision,context,index,width,height,source,output,outputContext:null,codec:message.codec,lastJpeg:null,video:null,
           fps,currentFps:fps,successBatches:0,lastAdaptAt:performance.now(),
           encoder:null,pending:[],sequence:0,lastAckSequence:-1,lastTimestamp:-1,
           encoderConfig:support.config||config,bitrate:(support.config||config).bitrate,
@@ -1973,7 +1994,7 @@
         state.probe=probe;probe.width=96;probe.height=54;
         state.probeContext=probe.getContext("2d",{alpha:false,willReadFrequently:true});
         if(!state.probeContext)throw new Error("native-video-probe-surface-unavailable");
-        state.encoder=new VideoEncoder({
+        if(!jpeg){state.encoder=new VideoEncoder({
           output(chunk){
             if(state.stopped)return;
             if(chunk.byteLength>512*1024){
@@ -2005,23 +2026,30 @@
             void stopNativeVideoStream(streamId);
           },
         });
-        state.encoder.configure(state.encoderConfig);
-        if(typeof source.captureStream==="function" && typeof MediaStreamTrackProcessor==="function"){
+        state.encoder.configure(state.encoderConfig);}
+        if(typeof source.captureStream==="function" && (jpeg || typeof MediaStreamTrackProcessor==="function")){
           let capture=null;
           try{
             capture=source.captureStream(fps);
             const track=capture?.getVideoTracks?.()[0];
             if(track){
-              const processor=new MediaStreamTrackProcessor({track});
               state.captureStream=capture;
               state.captureTrack=track;
-              state.frameReader=processor.readable.getReader();
+              if(typeof MediaStreamTrackProcessor==="function"){
+                const processor=new MediaStreamTrackProcessor({track});
+                state.frameReader=processor.readable.getReader();
+              }else if(jpeg){
+                const video=document.createElement("video");
+                state.video=video;video.muted=true;video.playsInline=true;video.srcObject=capture;
+                // Do not block the start ACK waiting for the first painted frame.
+                video.play().catch(()=>{});
+              }
             }else{
               for(const item of capture?.getTracks?.()||[])try{item.stop();}catch(_){}
             }
           }catch(error){
             for(const item of capture?.getTracks?.()||[])try{item.stop();}catch(_){}
-            if(error?.name==="SecurityError")throw error;
+            if(error?.name==="SecurityError" || jpeg)throw error;
             // Browsers without the track processor use the bounded rAF fallback.
           }
         }
@@ -2032,6 +2060,7 @@
       for(const channel of stream.channels){
         try{await channel.frameReader?.cancel();}catch(_){}
         for(const track of channel.captureStream?.getTracks?.()||[])try{track.stop();}catch(_){}
+        try{if(channel.video){channel.video.pause();channel.video.srcObject=null;}}catch(_){}
         try{channel.encoder?.close();}catch(_){}
         for(const surface of [channel.output,channel.probe]){
           try{if(surface){surface.width=0;surface.height=0;}}catch(_){}
@@ -2045,6 +2074,7 @@
       for(const channel of stream.channels){
         try{await channel.frameReader?.cancel();}catch(_){}
         for(const track of channel.captureStream?.getTracks?.()||[])try{track.stop();}catch(_){}
+        try{if(channel.video){channel.video.pause();channel.video.srcObject=null;}}catch(_){}
         try{channel.encoder?.close();}catch(_){}
         for(const surface of [channel.output,channel.probe]){
           try{if(surface){surface.width=0;surface.height=0;}}catch(_){}
@@ -2072,7 +2102,7 @@
         if(!nativeVideoRootsValid(context,requestId,revision,state.source)){
           void stopNativeVideoStream(streamId);return;
         }
-        try{encodeNativeVideoSourceFrame(state,state.source,now);}
+        try{if(!state.video || state.video.readyState>=2)encodeNativeVideoSourceFrame(state,state.video||state.source,now);}
         catch(_){state.forceKeyframe=true;state.waitingKeyframe=true;}
         state.raf=requestAnimationFrame(tick);
       };
@@ -2080,7 +2110,7 @@
       else state.raf=requestAnimationFrame(tick);
       scheduleNativeVideoFlush(state);
     }
-    return {ok:true,stream_id:streamId,codec:"vp8",fps,channels:stream.channels.length,
+    return {ok:true,stream_id:streamId,codec:message.codec,fps,channels:stream.channels.length,
       worker_received_at_ms:stream.workerReceivedAtMs,worker_wall_start_ms:stream.startedWallAt,
       worker_monotonic_start_ms:stream.startedAt};
   }
@@ -2098,15 +2128,17 @@
       if(state.flushTimer!==null){clearTimeout(state.flushTimer);state.flushTimer=null;}
       try{await state.frameReader?.cancel();}catch(_){}
       for(const track of state.captureStream?.getTracks?.()||[])try{track.stop();}catch(_){}
+      try{if(state.video){state.video.pause();state.video.srcObject=null;}}catch(_){}
       if(state.frameReadTask){
         try{await Promise.race([state.frameReadTask,new Promise(resolve=>setTimeout(resolve,250))]);}catch(_){}
       }
-      if(!state.failed){
+      if(!state.failed && state.encoder){
         try{await Promise.race([state.encoder.flush(),new Promise(resolve=>setTimeout(resolve,700))]);}catch(_){}
         await flushNativeVideoBatch(state);
       }
       state.stopped=true;
-      try{state.encoder.close();}catch(_){}
+      try{state.encoder?.close();}catch(_){}
+      state.lastJpeg=null;
       state.output.width=0;state.output.height=0;
       state.probe.width=0;state.probe.height=0;
       state.pending.length=0;

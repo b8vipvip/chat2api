@@ -41,7 +41,10 @@ SESSION_IDLE = 600
 SESSION_LIFETIME = 1800
 SESSIONS = {}
 DESKTOP_SESSIONS = {}
-MAX_DESKTOP_IPC = 65536
+MAX_DESKTOP_IPC = 384 * 1024
+MAX_DESKTOP_WORKSPACE = 128 * 1024
+MAX_DESKTOP_FILES = 16
+DESKTOP_MAGIC = b'DOTD1'
 POISONED = False
 IMAGE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9./:_-]*@sha256:[0-9a-f]{64}$")
 
@@ -340,9 +343,9 @@ def reap_sessions():
             close_session(owner,sessions=DESKTOP_SESSIONS)
 
 
-def profile_config():
-    state_dir = os.environ.get("DOT_BROWSER_STATE_DIR","")
-    key_file = os.environ.get("DOT_BROWSER_STATE_KEY_FILE","")
+def profile_config(directory_var="DOT_BROWSER_STATE_DIR", key_var="DOT_BROWSER_STATE_KEY_FILE"):
+    state_dir = os.environ.get(directory_var,"")
+    key_file = os.environ.get(key_var,"")
     if not state_dir.startswith("/") or not key_file.startswith("/"):
         raise Rejected("Encrypted browser profile storage is not configured")
     directory = Path(state_dir)
@@ -671,6 +674,106 @@ DESKTOP_KEYS = {"Tab","Shift+Tab","Enter","Escape","Backspace","Delete",
                 "ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Home","End","PageUp","PageDown","Space"}
 
 
+def workspace_files(files):
+    if not isinstance(files, list) or len(files) > MAX_DESKTOP_FILES:
+        raise Rejected("Invalid workspace file list")
+    names = set()
+    size = 0
+    for item in files:
+        if not isinstance(item, dict) or set(item) != {"name", "data"}:
+            raise Rejected("Invalid workspace entry")
+        name, data = item["name"], item["data"]
+        if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,79}", name)
+                or name in names or not isinstance(data, str) or len(data) > 4 * (MAX_DESKTOP_WORKSPACE // 3 + 1)):
+            raise Rejected("Invalid workspace filename or data")
+        raw = base64.b64decode(data, validate=True)
+        size += len(raw)
+        if size > MAX_DESKTOP_WORKSPACE:
+            raise Rejected("Workspace byte quota exceeded")
+        names.add(name)
+    return files
+
+
+def desktop_state_config():
+    if os.environ.get("DOT_DESKTOP_PERSISTENCE_ENABLED") != "1":
+        raise Rejected("Desktop workspace persistence disabled")
+    return profile_config("DOT_DESKTOP_STATE_DIR", "DOT_DESKTOP_STATE_KEY_FILE")
+
+
+def desktop_checkpoint(owner, task, *, files=None, clear=False):
+    """One bounded encrypted checkpoint per owner, with exact task binding."""
+    if not re.fullmatch(r"[0-9a-f]{64}", owner) or not re.fullmatch(r"[0-9a-f-]{36}", task):
+        raise Rejected("Invalid workspace identity")
+    directory, key, AESGCM = desktop_state_config()
+    target = directory / ("desktop-" + owner + ".bin")
+    aad = b"chat2api-dot-desktop:" + owner.encode()
+    old = None
+    try:
+        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077 or info.st_size > MAX_DESKTOP_IPC):
+                raise Rejected("Unsafe desktop checkpoint")
+            encrypted = os.read(fd, MAX_DESKTOP_IPC + 1)
+        finally:
+            os.close(fd)
+        if len(encrypted) < 33 or encrypted[:5] != DESKTOP_MAGIC:
+            raise Rejected("Invalid desktop checkpoint")
+        try:
+            old = json.loads(AESGCM(key).decrypt(encrypted[5:17], encrypted[17:], aad))
+            if not isinstance(old, dict) or set(old) != {"task","files"}:
+                raise ValueError("Invalid workspace checkpoint")
+            workspace_files(old["files"])
+        except Exception as exc:
+            raise Rejected("Desktop checkpoint authentication failed") from exc
+    except FileNotFoundError:
+        pass
+    if clear:
+        if old is None or old["task"] != task:
+            raise Rejected("No workspace checkpoint for this task")
+        target.unlink()
+        dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+        return []
+    if files is None:
+        if old is None or old["task"] != task:
+            raise Rejected("No workspace checkpoint for this task")
+        return old["files"]
+    files = workspace_files(files)
+    # Explicit user save replaces the previous owner checkpoint. Bound the
+    # directory globally; never accept user-selected paths or archive extraction.
+    if old is None and sum(1 for _ in directory.glob("desktop-*.bin")) >= 256:
+        raise Rejected("Desktop checkpoint storage capacity reached")
+    plain = json.dumps({"task":task,"files":files},separators=(",",":")).encode()
+    nonce = os.urandom(12)
+    encrypted = DESKTOP_MAGIC + nonce + AESGCM(key).encrypt(nonce, plain, aad)
+    if len(encrypted) > MAX_DESKTOP_IPC:
+        raise Rejected("Desktop checkpoint exceeds storage budget")
+    temp = directory / ("." + owner + "." + uuid.uuid4().hex + ".tmp")
+    try:
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            view = memoryview(encrypted)
+            while view:
+                view = view[os.write(fd, view):]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(temp, target)
+        dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    finally:
+        temp.unlink(missing_ok=True)
+    return files
+
+
 def desktop_arguments(tool, args, manual=False):
     if not isinstance(args,dict):
         raise Rejected("Invalid desktop arguments")
@@ -679,9 +782,11 @@ def desktop_arguments(tool, args, manual=False):
     if tool == "open_app" and set(args)=={"app"} and isinstance(args["app"],str) and args["app"] in DESKTOP_APPS:
         return
     if manual:
+        if tool in {"save_workspace","restore_workspace","clear_workspace"} and not args:
+            return
         if tool == "click" and set(args)=={"x","y"} and all(type(args[k]) is int for k in ("x","y")) and 0<=args["x"]<800 and 0<=args["y"]<450:
             return
-        if tool == "type_text" and set(args)=={"text"} and isinstance(args["text"],str) and 1<=len(args["text"].encode())<=4096 and "\\x00" not in args["text"]:
+        if tool == "type_text" and set(args)=={"text"} and isinstance(args["text"],str) and 1<=len(args["text"].encode())<=4096 and "\x00" not in args["text"]:
             return
         if tool == "scroll" and set(args)=={"dy"} and type(args["dy"]) is int and -2000<=args["dy"]<=2000:
             return
@@ -692,6 +797,8 @@ def desktop_arguments(tool, args, manual=False):
 
 def desktop_exchange(process, command, client):
     wire=(json.dumps(command,ensure_ascii=True)+"\n").encode()
+    if len(wire)>MAX_DESKTOP_IPC:
+        raise Rejected("Desktop IPC request exceeds budget")
     deadline=time.monotonic()+20
     offset=0
     output=bytearray()
@@ -754,11 +861,21 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
     session=DESKTOP_SESSIONS.get(owner)
     if session is not None and session["task"]!=task:
         raise Rejected("Owner already has another desktop task")
+    if tool=="clear_workspace":
+        desktop_checkpoint(owner,task,clear=True)
+        return {"ok":True,"data":[{"text":"Workspace checkpoint cleared","mode":"isolated_offline_desktop"}],"frame":""}
+    restored = None
+    if tool=="restore_workspace":
+        if session is not None:
+            raise Rejected("Close the existing desktop before restoring")
+        restored = desktop_checkpoint(owner,task)
+    if tool=="save_workspace":
+        desktop_state_config()
     if tool=="close":
         close_session(owner,sessions=DESKTOP_SESSIONS)
         return {"ok":True,"data":[{"text":"Desktop closed","mode":"isolated_offline_desktop"}],"frame":""}
     if session is None:
-        if tool!="start":
+        if tool not in {"start","restore_workspace"}:
             raise Rejected("Desktop session missing; start first")
         if len(SESSIONS)+len(DESKTOP_SESSIONS)>=MAX_SESSIONS:
             raise Rejected("Desktop capacity reached")
@@ -773,7 +890,17 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
         session={"task":task,"name":name,"process":proc,"created":time.monotonic(),"last":time.monotonic()}
         DESKTOP_SESSIONS[owner]=session
     try:
-        result=desktop_exchange(session["process"],{"action":tool,**args},client)
+        command = {"action":tool,**args}
+        if restored is not None:
+            command["files"] = restored
+        result=desktop_exchange(session["process"],command,client)
+        files = result.pop("workspace",None)
+        if tool=="save_workspace":
+            saved=desktop_checkpoint(owner,task,files=workspace_files(files))
+            result["data"][0]={"text":"Workspace checkpoint saved","file_count":len(saved),
+                               "mode":"isolated_offline_desktop"}
+        elif files is not None:
+            raise Rejected("Unexpected workspace payload")
         session["last"]=time.monotonic()
         return result
     except BaseException:

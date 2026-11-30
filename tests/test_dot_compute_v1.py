@@ -582,3 +582,72 @@ def test_offline_desktop_planner_and_user_lease(tmp_path):
     preview=store.frame_refresh_claim("a",task["id"],finished["updated"])
     assert preview["status"]=="manual"
     store.frame_refresh_finish(preview,frame="ZmFrZQ==")
+
+
+def test_desktop_workspace_encrypted_task_isolated_and_bounded(tmp_path, monkeypatch):
+    import base64
+    directory=tmp_path/"desktop"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"key"
+    key.write_bytes(b"w"*32)
+    key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+    owner,task="a"*64,"b"*36
+    files=[{"name":"note.txt","data":base64.b64encode(b"private desktop contents").decode()}]
+    assert runner.desktop_checkpoint(owner,task,files=files)==files
+    target=directory/("desktop-"+owner+".bin")
+    assert b"note.txt" not in target.read_bytes()
+    assert runner.desktop_checkpoint(owner,task)==files
+    for other,other_task in [("c"*64,task),(owner,"d"*36)]:
+        with pytest.raises(runner.Rejected):
+            runner.desktop_checkpoint(other,other_task)
+    for invalid in ["../bad","/etc/passwd",".hidden","a/b"]:
+        with pytest.raises(runner.Rejected):
+            runner.desktop_checkpoint(owner,task,files=[{"name":invalid,"data":""}])
+    with pytest.raises(runner.Rejected):
+        runner.desktop_checkpoint(owner,task,files=[{"name":"too-big","data":"A"*(200*1024)}])
+    assert runner.desktop_checkpoint(owner,task)==files
+    with pytest.raises(runner.Rejected):
+        runner.desktop_checkpoint(owner,"d"*36,clear=True)
+    runner.desktop_checkpoint(owner,task,clear=True)
+    assert not target.exists()
+
+
+def test_desktop_workspace_child_rejects_links_and_restores_files(tmp_path):
+    import base64
+    import importlib.util
+    import os
+    from pathlib import Path
+    spec=importlib.util.spec_from_file_location("desktop_child",Path(__file__).resolve().parents[1]/"dot_compute/desktop.py")
+    child=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(child)
+    desktop=child.Desktop.__new__(child.Desktop)
+    desktop.workspace_fd=os.open(tmp_path,os.O_RDONLY|os.O_DIRECTORY)
+    try:
+        files=[{"name":"example.txt","data":base64.b64encode(b"hello").decode()}]
+        desktop.import_workspace(files)
+        assert desktop.export_workspace()==files
+        with pytest.raises(ValueError):
+            desktop.import_workspace(files)
+        (tmp_path/"linked").symlink_to("/etc/passwd")
+        with pytest.raises((OSError,ValueError)):
+            desktop.export_workspace()
+        (tmp_path/"linked").unlink()
+        (tmp_path/"example.txt").unlink()
+        with pytest.raises(ValueError):
+            desktop.import_workspace([{"name":"../outside","data":""}])
+        assert not list(tmp_path.iterdir())
+    finally:
+        os.close(desktop.workspace_fd)
+
+
+def test_workspace_controls_not_available_to_agent():
+    for tool in ("save_workspace","restore_workspace","clear_workspace"):
+        with pytest.raises(runner.Rejected):
+            runner.desktop_arguments(tool,{})
+        runner.desktop_arguments(tool,{},manual=True)
+        with pytest.raises(ValueError):
+            parse_plan(json.dumps({"action":"tool","name":"desktop_session."+tool,"arguments":{}}),
+                {"provider":"desktop_session","steps":"[]","goal":"test","instructions":""})

@@ -98,7 +98,7 @@ class DotProactiveControl(BaseModel):
 
 class DotBrowserAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["navigate", "click", "type_text", "scroll", "observe", "press_key", "restore", "start", "open_app", "close"]
+    action: Literal["navigate", "click", "type_text", "scroll", "observe", "press_key", "restore", "start", "open_app", "close", "save_workspace", "restore_workspace", "clear_workspace"]
     arguments: dict[str, Any]
     expected_updated: float = Field(allow_inf_nan=False)
 
@@ -113,7 +113,7 @@ def browser_arguments(action, args):
         return
     if action == "scroll" and set(args)=={"dy"} and type(args["dy"]) is int and -2000<=args["dy"]<=2000:
         return
-    if action in {"observe", "restore", "start", "close"} and not args:
+    if action in {"observe", "restore", "start", "close", "save_workspace", "restore_workspace", "clear_workspace"} and not args:
         return
     if action == "open_app" and set(args)=={"app"} and isinstance(args["app"],str) and args["app"] in {"terminal","editor","files","calculator"}:
         return
@@ -1059,12 +1059,12 @@ class DotStore:
                 raise KeyError(task_id)
             provider = row["provider"]
             desktop = provider == "desktop_session"
-            can_restore = row["status"] == "interrupted" and (action == "start" if desktop else action == "restore")
+            can_restore = row["status"] == "interrupted" and (action in {"start","restore_workspace","clear_workspace"} if desktop else action == "restore")
             if provider not in {"browser_session","desktop_session"} or (row["status"] != "paused" and not can_restore) or row["stop_requested"]:
                 raise ValueError("Pause the interactive task before taking control")
-            if desktop and action not in {"start","open_app","close","observe","click","type_text","scroll","press_key"}:
+            if desktop and action not in {"start","open_app","close","observe","click","type_text","scroll","press_key","save_workspace","restore_workspace","clear_workspace"}:
                 raise ValueError("Action not permitted for offline desktop")
-            if not desktop and action in {"start","open_app","close"}:
+            if not desktop and action in {"start","open_app","close","save_workspace","restore_workspace","clear_workspace"}:
                 raise ValueError("Action not permitted for browser task")
             if row["updated"] != expected_updated:
                 raise ValueError("Browser state changed; refresh before operating")
@@ -1087,7 +1087,7 @@ class DotStore:
             db.execute("""UPDATE dot_tasks SET status='manual',request_id=?,lease_until=?,
                 updated=?,manual_count=manual_count+1,
                 browser_frame=CASE WHEN ? THEN '' ELSE browser_frame END WHERE owner=? AND id=?""",
-                (rid,now+120,now,int(action in {"restore","start","close"}),owner,task_id))
+                (rid,now+120,now,int(action in {"restore","start","close","restore_workspace"}),owner,task_id))
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",(owner,task_id)).fetchone())
 
     def manual_finish(self, task, *, evidence=None, frame="", error=""):

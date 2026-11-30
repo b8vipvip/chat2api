@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import io
 import re
 import secrets
 import time
@@ -88,6 +89,7 @@ class _Session:
     created_mono: float
     last_poll_mono: float
     last_ingest_mono: float
+    codec: str = "vp8"
     batch_ids: deque = field(default_factory=deque)
     batch_id_set: set = field(default_factory=set)
     bytes: int = 0
@@ -147,13 +149,15 @@ class NativeVideoStreamStore:
 
     def create(
         self, *, request_id: str, owner_key_id: str, client_id: str,
-        websocket: Any, revision: int, canvases: list[dict[str, int]],
+        websocket: Any, revision: int, canvases: list[dict[str, int]], codec: str = "vp8",
     ) -> dict[str, Any]:
         self.cleanup()
         if (not request_id or not owner_key_id or not client_id or websocket is None
                 or type(revision) is not int or revision < 1
                 or not isinstance(canvases, list) or not 1 <= len(canvases) <= _MAX_CHANNELS):
             raise ValueError("invalid video stream owner")
+        if codec not in ("vp8", "jpeg"):
+            raise ValueError("invalid video codec")
         channels: dict[int, _Channel] = {}
         total_pixels = 0
         for item in canvases:
@@ -165,8 +169,10 @@ class NativeVideoStreamStore:
                     or not 2 <= width <= _MAX_WIDTH or not 2 <= height <= _MAX_HEIGHT
                     or width * height > _MAX_TOTAL_PIXELS):
                 raise ValueError("invalid video dimensions")
+            if codec == "jpeg" and (width > 1280 or height > 720):
+                raise ValueError("JPEG fallback dimensions exceeded")
             total_pixels += width * height
-            if total_pixels > _MAX_TOTAL_PIXELS:
+            if total_pixels > (_MAX_TOTAL_PIXELS if codec == "vp8" else 2 * 1024 * 1024):
                 raise ValueError("video pixel budget exceeded")
             channels[index] = _Channel(width, height)
         # Validate the complete replacement before retiring a working stream.
@@ -181,15 +187,15 @@ class NativeVideoStreamStore:
             self._release(old, notify_worker=True)
         session = _Session(
             stream_id, request_id, owner_key_id, client_id, websocket, revision,
-            channels, now, now, now,
+            channels, now, now, now, codec=codec,
         )
         self.sessions[stream_id] = session
-        fps = max(5, min(_MAX_FPS, _MAX_PIXEL_RATE // max(1, total_pixels)))
+        fps = 5 if codec == "jpeg" else max(5, min(_MAX_FPS, _MAX_PIXEL_RATE // max(1, total_pixels)))
         return {
             "stream_id": stream_id,
             "request_id": request_id,
             "revision": revision,
-            "codec": "vp8",
+            "codec": codec,
             "timebase": "worker-monotonic-us",
             "fps": fps,
             "canvases": [
@@ -268,7 +274,7 @@ class NativeVideoStreamStore:
         if (message.get("type") != "chat.native.video.chunk"
                 or type(message.get("revision")) is not int
                 or message.get("revision") != session.revision
-                or message.get("codec") != "vp8"
+                or message.get("codec") != session.codec
                 or type(message.get("canvas_index")) is not int
                 or type(message.get("width")) is not int
                 or type(message.get("height")) is not int
@@ -286,13 +292,15 @@ class NativeVideoStreamStore:
         if (not isinstance(frames, list) or not 1 <= len(frames) <= _MAX_BATCH_FRAMES
                 or any(not isinstance(item, dict) or not isinstance(item.get("data"), str) for item in frames)):
             return {"accepted": False, "reason": "invalid-video-batch"}
+        if session.codec == "jpeg" and len(frames) != 1:
+            return {"accepted": False, "reason": "invalid-video-batch"}
         encoded_total = sum(len(item["data"]) for item in frames)
         if encoded_total > _MAX_BATCH_BYTES:
             return {"accepted": False, "reason": "video-batch-too-large"}
         now = self._clock()
         while channel.rate_window and now - channel.rate_window[0] > 1.0:
             channel.rate_window.popleft()
-        if len(channel.rate_window) + len(frames) > _MAX_FPS + 6:
+        if len(channel.rate_window) + len(frames) > (7 if session.codec == "jpeg" else _MAX_FPS + 6):
             self._clear_channel(session, channel)
             return {"accepted": False, "reason": "video-rate-limit",
                     "last_sequence": channel.last_sequence}
@@ -319,6 +327,17 @@ class NativeVideoStreamStore:
                 return {"accepted": False, "reason": "invalid-video-frame-base64"}
             if not decoded or len(decoded) > _MAX_FRAME_BYTES:
                 return {"accepted": False, "reason": "video-frame-size-limit"}
+            if session.codec == "jpeg":
+                if not keyframe:
+                    return {"accepted": False, "reason": "invalid-video-frame-metadata"}
+                try:
+                    from PIL import Image
+                    with Image.open(io.BytesIO(decoded), formats=["JPEG"]) as image:
+                        if image.size != (channel.width, channel.height):
+                            raise ValueError("JPEG dimensions mismatch")
+                        image.load()
+                except Exception:
+                    return {"accepted": False, "reason": "invalid-video-frame-metadata"}
             batch_bytes += len(decoded)
             batch_storage_bytes += len(data)
             if batch_bytes > _MAX_BATCH_BYTES:
@@ -340,6 +359,11 @@ class NativeVideoStreamStore:
                 batch_storage_bytes = len(data)
             parsed.append(_Frame(sequence, timestamp, keyframe, data, len(data)))
             previous_sequence, previous_timestamp = sequence, timestamp
+        if session.codec == "jpeg":
+            # Every JPEG is independently decodable; retain only the newest frame.
+            parsed = parsed[-1:]
+            batch_storage_bytes = parsed[0].size
+            reset_at_keyframe = True
         if reset_at_keyframe:
             self.total_bytes -= channel.bytes
             session.bytes -= channel.bytes
@@ -408,7 +432,7 @@ class NativeVideoStreamStore:
             "stream_id": stream_id,
             "revision": session.revision,
             "canvas_index": canvas_index,
-            "codec": "vp8",
+            "codec": session.codec,
             "timebase": "worker-monotonic-us",
             "width": channel.width,
             "height": channel.height,

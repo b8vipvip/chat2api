@@ -128,3 +128,18 @@ assert.ok(tickStart>=0);
 assert.equal(source.slice(tickStart,tickStart+500).includes('document.visibilityState==="hidden"'),false,
   "the rAF compatibility path must not be cancelled solely by background visibility");
 console.log("Native WebCodecs encoder cadence, timestamp, deduplication and backpressure tests passed");
+
+
+// JPEG fallback is independent of VideoEncoder and suppresses exact duplicates,
+// but must send the same frame after a keyframe recovery request.
+const jpegState={codec:"jpeg",stopped:false,failed:false,currentFps:5,lastCapture:0,
+  output:{toDataURL:()=>"data:image/jpeg;base64,abcd"},outputContext:{clearRect(){},drawImage(){}},
+  width:320,height:240,startedAt:0,lastTimestamp:-1,sequence:0,pending:[],forceKeyframe:true};
+helpers.encodeNativeVideoSourceFrame(jpegState,{},200);
+assert.equal(jpegState.pending[0].data,"abcd");
+assert.equal(jpegState.pending[0].keyframe,true);
+helpers.encodeNativeVideoSourceFrame(jpegState,{},400);
+assert.equal(jpegState.sequence,1);
+jpegState.forceKeyframe=true;
+helpers.encodeNativeVideoSourceFrame(jpegState,{},600);
+assert.equal(jpegState.sequence,2);

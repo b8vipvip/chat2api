@@ -162,12 +162,15 @@
         }));
       }
       if (desktop && !preview && !task.stop_requested && ["paused","interrupted"].includes(task.status)) {
-        card.append(node("p","独立离线 Linux 沙箱，不连接宿主机；重启创建新桌面，沙箱文件不持久化。"));
+        card.append(node("p","独立离线 Linux 沙箱。仅 workspace 文件夹中明确保存的检查点可在新桌面恢复（需管理员启用），不保存进程和窗口。"));
         card.append(button("启动独立桌面",() => action("start",{})));
+        card.append(button("恢复工作区",async()=>{if(confirm("关闭当前桌面后，可在同一任务的新桌面恢复已加密保存的文件。确认恢复？"))await action("restore_workspace",{});}));
+        card.append(button("清除工作区检查点",async()=>{if(confirm("永久删除当前任务的已保存检查点？不会删除正在运行的桌面文件。"))await action("clear_workspace",{});}));
         if(task.status==="paused"){
           for(const [app,label] of [["editor","文本编辑器"],["files","文件管理器"],["terminal","终端"],["calculator","计算器"]])
             card.append(button(label,() => action("open_app",{app})));
-          card.append(button("关闭桌面",async()=>{if(confirm("关闭桌面将清除临时文件，确认？"))await action("close",{});}));
+          card.append(button("保存工作区",async()=>{if(confirm("仅保存 workspace 中最多16个普通文件、合计128KiB；替换此账户此前的检查点。确认保存？"))await action("save_workspace",{});}));
+          card.append(button("关闭桌面",async()=>{if(confirm("未保存的临时文件将丢失，确认关闭？"))await action("close",{});}));
         }
       }
       if (manual && !preview) {

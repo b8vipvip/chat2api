@@ -5368,7 +5368,7 @@
         !state.streaming && !state.voiceActive && nativeVideoHostVisible(host) &&
         Number(host?.getAttribute("data-chat2api-native-render-revision"))===session.revision;
       if(!active){void stopNativeVideoPreview(requestId);return;}
-      if(channel.decoder.decodeQueueSize>8){
+      if(channel.decoder?.decodeQueueSize>8){
         await new Promise(resolve=>window.setTimeout(resolve,40));continue;
       }
       try{
@@ -5385,7 +5385,7 @@
         if(!response.ok)throw new Error("native video poll unavailable");
         const result=await response.json();
         if(result.stream_id!==session.streamId || result.revision!==session.revision ||
-            result.timebase!=="worker-monotonic-us" || result.canvas_index!==index || !Array.isArray(result.frames))throw new Error("invalid native video response");
+            result.timebase!=="worker-monotonic-us" || result.codec!==(session.codec||"vp8") || result.canvas_index!==index || !Array.isArray(result.frames))throw new Error("invalid native video response");
         if(result.reset_required){
           try{channel.decoder.reset();channel.decoder.configure(channel.config);}catch(_){}
           channel.cursor=-1;channel.lastPresented=-1;channel.presentationEpoch++;
@@ -5397,12 +5397,28 @@
             throw new Error("invalid encoded video frame");
           const binary=atob(item.data),bytes=new Uint8Array(binary.length);
           for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
+          if(session.codec==="jpeg"){
+            if(!item.keyframe)throw new Error("invalid JPEG frame");
+            const bitmap=await createImageBitmap(new Blob([bytes],{type:"image/jpeg"}));
+            try{
+              if(session.stopped || nativeVideoSessions.get(requestId)!==session || !nativeVideoRecoveryScopeActive(session))return;
+              const canvas=nativeVideoCanvas(requestId,index);
+              if(!canvas?.isConnected || bitmap.width!==channel.width || bitmap.height!==channel.height)throw new Error("invalid JPEG dimensions");
+              if(canvas.width!==channel.width)canvas.width=channel.width;
+              if(canvas.height!==channel.height)canvas.height=channel.height;
+              const ctx=canvas.getContext("2d",{alpha:false});
+              if(ctx){ctx.drawImage(bitmap,0,0);canvas.hidden=false;
+                const image=canvas.parentElement?.querySelector("img.native-canvas-preview");if(image)image.style.visibility="hidden";
+                const placeholder=canvas.parentElement?.querySelector(".native-canvas-live-placeholder");if(placeholder)placeholder.hidden=true;}
+            }finally{bitmap.close();}
+            channel.cursor=item.sequence;continue;
+          }
           channel.decoder.decode(new EncodedVideoChunk({
             type:item.keyframe?"key":"delta",timestamp:item.timestamp_us,data:bytes,
           }));
           channel.cursor=item.sequence;
         }
-        await new Promise(resolve=>window.setTimeout(resolve,result.frames.length?8:80));
+        await new Promise(resolve=>window.setTimeout(resolve,session.codec==="jpeg"?180:result.frames.length?8:80));
       }catch(error){
         if(session.controller.signal.aborted)return;
         try{channel.decoder.reset();channel.decoder.configure(channel.config);}catch(_){}
@@ -5411,9 +5427,8 @@
       }
     }
   }
-  async function startNativeVideoPreviewInner(requestId,snapshot){
+  async function startNativeVideoPreviewInner(requestId,snapshot,preferredCodec){
     if(!requestId || !snapshot || snapshot.finality!=="verified-final" || !nativeSnapshotHasCanvas(snapshot) ||
-        typeof VideoDecoder!=="function" || typeof EncodedVideoChunk!=="function" ||
         !state.user || state.streaming || state.voiceActive || document.hidden)return;
     const host=nativeVideoHost(requestId);
     if(!nativeVideoHostVisible(host))return;
@@ -5424,6 +5439,8 @@
     const owner=String(state.user.user_id||""),scope=String(state.storageKey||"");
     const conversationId=currentConversation()?.id;
     if(!owner || !scope || !conversationId)return;
+    const codec=preferredCodec||(typeof VideoDecoder==="function" && typeof EncodedVideoChunk==="function"?"vp8":"jpeg");
+    if(codec==="jpeg" && typeof createImageBitmap!=="function")return;
     const controller=new AbortController();
     const clientSentAtMs=Date.now();
     const clientSentPerfAtMs=performance.now();
@@ -5432,15 +5449,19 @@
       response=await fetch("/api/user/chat/requests/"+encodeURIComponent(requestId)+"/native-content/video/start",{
         method:"POST",credentials:"same-origin",cache:"no-store",signal:controller.signal,
         headers:{"Content-Type":"application/json","X-Chat2API-User-ID":owner},
-        body:JSON.stringify({revision:snapshot.revision,client_sent_at_ms:clientSentAtMs}),
+        body:JSON.stringify({revision:snapshot.revision,client_sent_at_ms:clientSentAtMs,...(codec==="jpeg"?{codec}:{})}),
       });
     }catch(_){return;}
     const clientReceivedAtMs=Date.now();
     const clientReceivedPerfAtMs=performance.now();
-    if(!response.ok)return;
+    if(!response.ok){
+      if(codec==="vp8" && response.status===503 && state.storageKey===scope && currentConversation()?.id===conversationId)
+        return startNativeVideoPreviewInner(requestId,snapshot,"jpeg");
+      return;
+    }
     let opened;
     try{opened=await response.json();}catch(_){return;}
-    if(!/^[a-f0-9]{32}$/.test(opened.stream_id||"") || opened.codec!=="vp8" ||
+    if(!/^[a-f0-9]{32}$/.test(opened.stream_id||"") || opened.codec!==codec ||
         opened.timebase!=="worker-monotonic-us" || !Number.isInteger(opened.fps) || opened.fps<5 || opened.fps>30 ||
         opened.revision!==snapshot.revision ||
         !nativeVideoChannelListValid(opened.canvases)){
@@ -5459,13 +5480,17 @@
     const presentationOriginSeed=nativeVideoPresentationOrigin(
       opened,clientSentAtMs,clientReceivedAtMs,clientSentPerfAtMs,clientReceivedPerfAtMs);
     const session={requestId,streamId:opened.stream_id,revision:snapshot.revision,owner,scope,
-      conversationId,controller,channels:new Map(),stopped:false,lastKeyframeRequestAt:new Map(),
+      conversationId,controller,codec,channels:new Map(),stopped:false,lastKeyframeRequestAt:new Map(),
       presentationOriginSeed,presentationOrigin:presentationOriginSeed?{...presentationOriginSeed}:null,
       presentationEpoch:0};
     nativeVideoSessions.set(requestId,session);
     try{
       for(const target of opened.canvases){
         const index=target.index,width=target.width,height=target.height;
+        if(codec==="jpeg"){
+          if(width>1280 || height>720)throw new Error("invalid JPEG channel");
+          session.channels.set(index,{index,width,height,cursor:-1,decoder:null,lastPresented:-1,presentationEpoch:0});continue;
+        }
         const config={codec:"vp8",codedWidth:width,codedHeight:height,optimizeForLatency:true};
         const supported=await VideoDecoder.isConfigSupported(config);
         if(!supported?.supported)throw new Error("vp8 decoder unsupported");
@@ -5520,6 +5545,8 @@
       }
     }catch(_){
       await stopNativeVideoPreview(requestId);
+      if(codec==="vp8" && state.storageKey===scope && currentConversation()?.id===conversationId)
+        return startNativeVideoPreviewInner(requestId,snapshot,"jpeg");
       return;
     }
     if(nativeVideoSessions.get(requestId)!==session || session.stopped ||
