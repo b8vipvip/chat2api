@@ -238,6 +238,7 @@ class DotStore:
                 "frame_last_quota_at": "REAL NOT NULL DEFAULT 0",
                 "multi_agent": "INTEGER NOT NULL DEFAULT 0",
                 "desktop_vision": "INTEGER NOT NULL DEFAULT 0",
+                "desktop_autosave": "INTEGER NOT NULL DEFAULT 0",
                 "agent_tool_mode": "INTEGER NOT NULL DEFAULT 0",
                 "agent_recoveries": "INTEGER NOT NULL DEFAULT 0",
                 "dynamic_agents": "INTEGER NOT NULL DEFAULT 0",
@@ -454,6 +455,11 @@ class DotStore:
                 (owner,int(policy["enabled"]),policy["max_active_tasks"],policy["max_daily_tasks"],
                  policy["max_daily_tool_calls"],policy["max_browser_actions_per_task"],
                  int(policy["require_approval_for_compute"]),now))
+            if not policy["enabled"] or policy["require_approval_for_compute"]:
+                db.execute("""UPDATE dot_tasks SET desktop_autosave=0 WHERE owner=?
+                    AND (? OR approval_status!='approved')""",(owner,int(not policy["enabled"])))
+                db.execute("""UPDATE dot_device_jobs SET status='cancelled',claim_hash='',result='',updated=?
+                    WHERE owner=? AND status IN ('queued','claimed')""",(now,owner))
             if not policy["enabled"]:
                 db.execute("""UPDATE dot_tasks SET stop_requested=1,updated=?
                     WHERE owner=? AND status IN ('running','manual')""",(now,owner))
@@ -1017,8 +1023,8 @@ class DotStore:
                 stop = 1
             else:
                 raise ValueError("invalid task transition")
-            db.execute("UPDATE dot_tasks SET status=?,stop_requested=?,pause_requested=?,updated=? WHERE owner=? AND id=?",
-                       (status, stop, pause, time.time(), owner, task_id))
+            db.execute("UPDATE dot_tasks SET status=?,stop_requested=?,pause_requested=?,updated=?,desktop_autosave=CASE WHEN ? THEN 0 ELSE desktop_autosave END WHERE owner=? AND id=?",
+                       (status, stop, pause, time.time(), int(action=="stop"), owner, task_id))
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone())
 
     def due(self):
@@ -1237,6 +1243,7 @@ class DotStore:
         """
         now=time.time()
         with self.tx() as db:
+            db.execute("UPDATE dot_tasks SET desktop_autosave=0 WHERE desktop_autosave!=0")
             # Never re-dispatch a request that may have executed on a device.
             db.execute("UPDATE dot_device_jobs SET status='interrupted',claim_hash='',updated=? WHERE status='claimed'",(now,))
             resumable=db.execute("""UPDATE dot_tasks SET status=CASE WHEN stop_requested THEN 'cancelled' ELSE 'scheduled' END,
@@ -1353,7 +1360,7 @@ class DotStore:
                 (rid,now+120,now,int(action in {"restore","start","close","restore_workspace"}),owner,task_id))
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",(owner,task_id)).fetchone())
 
-    def manual_finish(self, task, *, evidence=None, frame="", error="", clear_frame=False):
+    def manual_finish(self, task, *, evidence=None, frame="", error="", clear_frame=False, autosave=None):
         with self.tx() as db:
             row = db.execute("""SELECT * FROM dot_tasks WHERE owner=? AND id=? AND
                 request_id=? AND status='manual'""",
@@ -1368,9 +1375,30 @@ class DotStore:
                 manual_context=?,browser_frame=CASE WHEN ? THEN '' ELSE COALESCE(NULLIF(?,''),browser_frame) END WHERE owner=? AND id=?""",
                 (status,now,error[:500],json.dumps(evidence or {},ensure_ascii=False),
                  int(clear_frame),frame,task["owner"],task["id"]))
+            if autosave is not None or status!="paused":
+                db.execute("UPDATE dot_tasks SET desktop_autosave=? WHERE owner=? AND id=?",
+                           (int(autosave is True and status=="paused"),task["owner"],task["id"]))
             self._notify_terminal(db,task["owner"],task["id"],status,"",error,now)
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",
                                    (task["owner"],task["id"])).fetchone())
+
+    def autosave_candidates(self):
+        with self.tx() as db:
+            rows=db.execute("""SELECT * FROM dot_tasks WHERE desktop_autosave=1 AND provider='desktop_session'""").fetchall()
+            allowed=[]
+            for row in rows:
+                policy=self._policy(db,row["owner"])
+                if (row["status"] in {"paused","running","manual","scheduled"} and not row["stop_requested"]
+                        and policy["enabled"] and row["approval_status"] not in {"pending","rejected"}
+                        and (not policy["require_approval_for_compute"] or row["approval_status"]=="approved")):
+                    allowed.append(dict(row))
+                else:
+                    db.execute("UPDATE dot_tasks SET desktop_autosave=0 WHERE owner=? AND id=?",(row["owner"],row["id"]))
+            return allowed[:2]
+
+    def clear_autosave(self,owner,task_id):
+        with self.tx() as db:
+            db.execute("UPDATE dot_tasks SET desktop_autosave=0 WHERE owner=? AND id=?",(owner,task_id))
 
     def expire_manual(self):
         with self.tx() as db:
@@ -1483,7 +1511,7 @@ class DotStore:
                 raise ValueError("Local device execution not permitted")
             old=db.execute("SELECT * FROM dot_device_jobs WHERE owner=? AND id=?",(owner,job_id)).fetchone()
             if old:
-                if old["device_id"]!=device_id or old["action"]!=body.action:
+                if old["status"]=="deleted" or old["device_id"]!=device_id or old["action"]!=body.action:
                     raise ValueError("Device job idempotency key reused")
                 return job_id
             device=db.execute("SELECT 1 FROM dot_local_devices WHERE owner=? AND id=? AND expires>?",
@@ -1564,7 +1592,7 @@ class DotStore:
             self._prune_devices(db,time.time())
             rows=db.execute("""SELECT id,device_id,action,status,created,updated,
                 CASE WHEN action='read_text' THEN result ELSE '' END AS text_result
-                FROM dot_device_jobs WHERE owner=? ORDER BY created DESC LIMIT 32""",(owner,)).fetchall()
+                FROM dot_device_jobs WHERE owner=? AND status!='deleted' ORDER BY created DESC LIMIT 32""",(owner,)).fetchall()
             return [dict(row) for row in rows]
 
     def device_job_image(self,owner,job_id):
@@ -1577,7 +1605,10 @@ class DotStore:
 
     def cancel_device_job(self,owner,job_id):
         with self.tx() as db:
-            if db.execute("DELETE FROM dot_device_jobs WHERE owner=? AND id=?",(owner,job_id)).rowcount!=1:
+            # Keep a short-lived idempotency tombstone; delete sensitive result
+            # bytes and invalidate any outstanding device claim.
+            if db.execute("""UPDATE dot_device_jobs SET status='deleted',claim_hash='',result='',updated=?
+                WHERE owner=? AND id=? AND status!='deleted'""",(time.time(),owner,job_id)).rowcount!=1:
                 raise KeyError(job_id)
 
     def issue_turn_grant(self, owner, task_id, expected_updated, ticket):
@@ -1729,6 +1760,7 @@ class DotRuntime:
         self.store = store
         self.jobs = {}
         self.loop_task = None
+        self.next_autosave_renewal=0.0
 
     async def start(self):
         # A process restart severs in-flight browser RPC ownership. Keep the
@@ -2287,8 +2319,25 @@ class DotRuntime:
             except Exception:
                 state.diagnostics.pop("web_chat_cancel_requested", None)
 
+    async def renew_desktop_autosave(self):
+        now=time.monotonic()
+        if now<self.next_autosave_renewal:
+            return
+        self.next_autosave_renewal=now+25
+        for task in await asyncio.to_thread(self.store.autosave_candidates):
+            try:
+                verify_binding(self.app,task)
+                user,principal=await resolve_dot_task_principal(self.app,task["owner"])
+                check_dot_model(self.app,principal,task["model"])
+                # Renewal is internal only and cannot create/reopen a desktop.
+                await asyncio.wait_for(execute_compute(user,"desktop_session","renew_autosave",{},
+                    task_id=task["id"],manual=True),timeout=5)
+            except Exception:
+                await asyncio.to_thread(self.store.clear_autosave,task["owner"],task["id"])
+
     async def tick(self):
         await asyncio.to_thread(self.store.expire_manual)
+        await self.renew_desktop_autosave()
         for rule in await asyncio.to_thread(self.store.due_proactive_rules):
             current_binding=selection_binding(self.app,rule["owner"],rule["provider"]) if rule["provider"] else ""
             await asyncio.to_thread(self.store.materialize_proactive_rule,
@@ -2553,8 +2602,10 @@ def install_dot_v1(app: FastAPI):
             verify_binding(app,task)
             _, principal = await resolve_dot_task_principal(app,owner)
             check_dot_model(app,principal,task["model"])
+            autosave=True if body.action=="enable_autosave" else (
+                False if body.action in {"disable_autosave","clear_workspace","close","save_close","start","restore_workspace"} else None)
             result = await asyncio.to_thread(store.manual_finish,task,evidence=bounded_evidence(payload),frame=frame,
-                                             clear_frame=body.action in {"close","save_close"})
+                                             clear_frame=body.action in {"close","save_close"},autosave=autosave)
             return response(result)
         except asyncio.CancelledError:
             try:

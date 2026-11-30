@@ -1054,7 +1054,7 @@ def test_desktop_autosave_rejection_preserves_last_committed_checkpoint(monkeypa
     from types import SimpleNamespace
     owner,task="a"*64,"b"*36
     session={"task":task,"process":SimpleNamespace(poll=lambda:None),"last":100,"created":90,
-             "autosave":True,"autosave_at":0}
+             "autosave":True,"autosave_at":0,"autosave_until":190}
     monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{owner:session})
     monkeypatch.setattr(runner,"desktop_autosave_enabled",lambda:True)
     monkeypatch.setattr(runner,"desktop_state_config",lambda:None)
@@ -1066,3 +1066,27 @@ def test_desktop_autosave_rejection_preserves_last_committed_checkpoint(monkeypa
     runner.desktop_autosave_tick()
     assert runner.DESKTOP_SESSIONS[owner] is session
     assert session["autosave_status"]=="rejected"
+
+
+def test_autosave_lease_expires_and_renewal_never_reenables(monkeypatch):
+    from types import SimpleNamespace
+    owner,task="a"*64,"b"*36
+    session={"task":task,"process":SimpleNamespace(poll=lambda:None),"last":100,"created":90,
+             "autosave":True,"autosave_at":0,"autosave_until":110}
+    monkeypatch.setenv("DOT_DESKTOP_SESSION_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_AUTOSAVE_ENABLED","1")
+    monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{owner:session})
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    monkeypatch.setattr(runner,"desktop_exchange",lambda *args:pytest.fail("expired consent exported files"))
+    clock=[105]
+    monkeypatch.setattr(runner.time,"monotonic",lambda:clock[0])
+    with pytest.raises(runner.Rejected):
+        runner.desktop_command(owner,task,"renew_autosave",{})
+    runner.desktop_command(owner,task,"renew_autosave",{},manual=True)
+    assert session["autosave_until"]==195 and session["last"]==100
+    clock[0]=196
+    runner.desktop_autosave_tick()
+    assert session["autosave"] is False
+    with pytest.raises(runner.Rejected):
+        runner.desktop_command(owner,task,"renew_autosave",{},manual=True)

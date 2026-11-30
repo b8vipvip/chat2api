@@ -49,6 +49,7 @@ MAX_DESKTOP_FILES = 512
 MAX_DESKTOP_CHECKPOINTS_PER_OWNER = 8
 MAX_DESKTOP_STORAGE = 128 * 1024 * 1024
 DESKTOP_AUTOSAVE_INTERVAL = 60
+DESKTOP_AUTOSAVE_LEASE = 90
 DESKTOP_MAGIC = b'DOTD1'
 POISONED = False
 IMAGE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9./:_-]*@sha256:[0-9a-f]{64}$")
@@ -881,7 +882,7 @@ def desktop_arguments(tool, args, manual=False):
         return
     if tool == "open_app" and set(args)=={"app"} and isinstance(args["app"],str) and args["app"] in DESKTOP_APPS:
         return
-    if manual and tool in {"save_workspace","restore_workspace","clear_workspace","save_close","enable_autosave","disable_autosave"} and not args:
+    if manual and tool in {"save_workspace","restore_workspace","clear_workspace","save_close","enable_autosave","disable_autosave","renew_autosave"} and not args:
         return
     if not manual and tool in {"click","type_text","scroll","press_key"}:
         expected=args.get("frame_sha256")
@@ -984,8 +985,9 @@ def desktop_autosave_tick():
     for owner,session in list(DESKTOP_SESSIONS.items()):
         if not session.get("autosave"):
             continue
-        if not desktop_autosave_enabled():
+        if not desktop_autosave_enabled() or now>=session.get("autosave_until",0):
             session["autosave"]=False
+            session["autosave_status"]="expired"
             continue
         if now-session.get("autosave_at",0)<DESKTOP_AUTOSAVE_INTERVAL:
             continue
@@ -1007,6 +1009,10 @@ def desktop_autosave_tick():
         except Exception:
             # A broken or timed-out IPC stream must not be reused.
             close_session(owner,sessions=DESKTOP_SESSIONS)
+            return
+        if not desktop_autosave_enabled() or time.monotonic()>=session.get("autosave_until",0):
+            session["autosave"]=False
+            session["autosave_status"]="expired"
             return
         try:
             desktop_checkpoint(owner,session["task"],files=workspace_files(result.get("workspace")),
@@ -1034,7 +1040,7 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
             session["autosave"]=False
         desktop_checkpoint(owner,task,clear=True)
         return {"ok":True,"data":[{"text":"Workspace checkpoint cleared","mode":"isolated_offline_desktop"}],"frame":""}
-    if tool in {"enable_autosave","disable_autosave"}:
+    if tool in {"enable_autosave","disable_autosave","renew_autosave"}:
         if session is None:
             raise Rejected("Desktop session missing; start first")
         if tool=="enable_autosave":
@@ -1043,7 +1049,14 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
             desktop_state_config()
             session["autosave"]=True
             session["autosave_at"]=time.monotonic()-DESKTOP_AUTOSAVE_INTERVAL
+            session["autosave_until"]=time.monotonic()+DESKTOP_AUTOSAVE_LEASE
             session["autosave_status"]="scheduled"
+        elif tool=="renew_autosave":
+            now=time.monotonic()
+            if not desktop_autosave_enabled() or not session.get("autosave") or now>=session.get("autosave_until",0):
+                session["autosave"]=False
+                raise Rejected("Desktop autosave authorization expired")
+            session["autosave_until"]=now+DESKTOP_AUTOSAVE_LEASE
         else:
             session["autosave"]=False
             session["autosave_status"]="disabled"

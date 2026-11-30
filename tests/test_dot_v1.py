@@ -1353,3 +1353,18 @@ def test_local_device_jobs_approval_fencing_recovery_and_owner_isolation(tmp_pat
         store.cancel_device_job("b",jid)
     store.cancel_device_job("a",jid)
     assert all(j["id"]!=jid for j in store.list_device_jobs("a"))
+
+
+def test_autosave_task_stop_and_restart_clear_renewal_authority(tmp_path):
+    store=DotStore(tmp_path)
+    row=store.create("a",DotGoal(goal="desktop",model="default",provider="desktop_session",
+        idempotency_key=uuid.uuid4()),"binding")
+    with store.tx() as db:
+        db.execute("UPDATE dot_tasks SET status='paused',desktop_autosave=1 WHERE owner=? AND id=?",("a",row["id"]))
+    assert [r["id"] for r in store.autosave_candidates()]==[row["id"]]
+    store.control("a",row["id"],"stop")
+    assert store.autosave_candidates()==[]
+    with store.tx() as db:
+        db.execute("UPDATE dot_tasks SET status='paused',desktop_autosave=1 WHERE owner=? AND id=?",("a",row["id"]))
+    store.recover_after_restart()
+    assert store.autosave_candidates()==[]
