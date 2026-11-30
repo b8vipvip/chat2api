@@ -501,9 +501,17 @@ class DotStore:
             if not policy["enabled"] or policy["require_approval_for_compute"]:
                 db.execute("""UPDATE dot_tasks SET desktop_autosave=0 WHERE owner=?
                     AND (? OR approval_status!='approved')""",(owner,int(not policy["enabled"])))
-                db.execute("""UPDATE dot_device_jobs SET status='cancelled',claim_hash='',result='',updated=?
-                    WHERE owner=? AND status IN ('queued','claimed','pending_approval')
-                    AND (? OR approval_status='not_required')""",(now,owner,int(not policy["enabled"])))
+                db.execute("""UPDATE dot_device_jobs SET status='cancelled',claim_hash='',result='',result_encrypted=0,updated=?
+                    WHERE owner=? AND (? OR (status IN ('queued','claimed','pending_approval') AND approval_status='not_required'))""",
+                    (now,owner,int(not policy["enabled"])))
+            if not policy["enabled"]:
+                db.execute("""UPDATE dot_tasks SET stop_requested=1,device_evidence_id='',local_device_job_id='',
+                    error='Local device authorization revoked by administrator',updated=?
+                    WHERE owner=? AND local_device_id!='' AND status IN ('running','manual')""",(now,owner))
+                db.execute("""UPDATE dot_tasks SET status='cancelled',stop_requested=1,device_evidence_id='',
+                    local_device_job_id='',error='Local device authorization revoked by administrator',
+                    updated=?,lease_until=0 WHERE owner=? AND local_device_id!=''
+                    AND status IN ('queued','scheduled','paused','pending_approval')""",(now,owner))
             if not policy["enabled"]:
                 db.execute("""UPDATE dot_tasks SET stop_requested=1,updated=?
                     WHERE owner=? AND status IN ('running','manual')""",(now,owner))
@@ -1571,11 +1579,21 @@ class DotStore:
             return [{**dict(row),"online":local_device_enabled() and now-row["last_seen"]<=90} for row in rows]
 
     def revoke_local_device(self, owner, device_id):
+        now=time.time()
         with self.tx() as db:
             if db.execute("DELETE FROM dot_local_devices WHERE owner=? AND id=?",(owner,device_id)).rowcount!=1:
                 raise KeyError(device_id)
-            db.execute("""UPDATE dot_device_jobs SET status='cancelled',claim_hash='',result='',updated=?
-                WHERE owner=? AND device_id=? AND status IN ('queued','claimed','pending_approval')""",(time.time(),owner,device_id))
+            # Revoke every retained artifact, including completed encrypted
+            # evidence, not merely jobs that have not yet been claimed.
+            db.execute("""UPDATE dot_device_jobs SET status='cancelled',claim_hash='',result='',
+                result_encrypted=0,updated=? WHERE owner=? AND device_id=?""",(now,owner,device_id))
+            db.execute("""UPDATE dot_tasks SET stop_requested=1,device_evidence_id='',local_device_job_id='',
+                error='Local device authorization revoked',updated=?
+                WHERE owner=? AND local_device_id=? AND status IN ('running','manual')""",(now,owner,device_id))
+            db.execute("""UPDATE dot_tasks SET status='cancelled',stop_requested=1,device_evidence_id='',
+                local_device_job_id='',error='Local device authorization revoked',updated=?,lease_until=0
+                WHERE owner=? AND local_device_id=? AND status IN ('queued','scheduled','paused','pending_approval')""",
+                (now,owner,device_id))
 
     def _device_job_authority(self,db,owner,device_id,token):
         row=db.execute("SELECT * FROM dot_local_devices WHERE owner=? AND id=? AND expires>?",

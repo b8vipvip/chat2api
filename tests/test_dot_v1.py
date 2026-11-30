@@ -1671,3 +1671,45 @@ def test_agent_local_multiple_requests_are_budgeted_and_history_revocable(tmp_pa
     store.cancel_device_job("a",ids[0])
     with pytest.raises(ValueError):
         store.task_device_history(task)
+
+
+def test_device_revoke_erases_completed_evidence_and_stops_waiters(tmp_path,monkeypatch):
+    from app.dot_v1 import DotDeviceJobRequest,DotDeviceJobResult
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    store=DotStore(tmp_path)
+    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC",protocol=2)
+    job=store.create_device_job("a",device["id"],DotDeviceJobRequest(action="screenshot",idempotency_key=uuid.uuid4()))
+    claim=store.claim_device_job("a",device["id"],device["token"])
+    store.complete_device_job("a",device["id"],device["token"],job,
+        DotDeviceJobResult(claim=claim["claim"],status="completed",data="encoded-image"))
+    with store.tx() as db:
+        assert db.execute("SELECT result_encrypted FROM dot_device_jobs WHERE id=?",(job,)).fetchone()[0]==1
+    store.revoke_local_device("a",device["id"])
+    with store.tx() as db:
+        row=db.execute("SELECT status,result,result_encrypted,claim_hash FROM dot_device_jobs WHERE id=?",(job,)).fetchone()
+        assert tuple(row)==("cancelled","",0,"")
+    with pytest.raises(ValueError):
+        store._device_evidence(store.connection(),"a",job)
+    # Revoking a device while its agent is waiting cancels the parent task.
+    second=store.pair_local_device(store.create_device_pairing("a")["code"],"PC2",protocol=2)
+    task=store.create("a",DotGoal(goal="inspect",model="default",idempotency_key=uuid.uuid4(),local_device_id=second["id"]))
+    store.request_agent_device_job(store.claim("a",task["id"]),"read_text")
+    store.revoke_local_device("a",second["id"])
+    assert next(t for t in store.list("a") if t["id"]==task["id"])["status"]=="cancelled"
+
+
+def test_admin_disable_erases_completed_device_evidence_and_stops_tasks(tmp_path,monkeypatch):
+    from app.dot_v1 import DotDeviceJobRequest,DotDeviceJobResult
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    store=DotStore(tmp_path)
+    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC",protocol=2)
+    job=store.create_device_job("a",device["id"],DotDeviceJobRequest(action="read_text",idempotency_key=uuid.uuid4()))
+    claim=store.claim_device_job("a",device["id"],device["token"])
+    store.complete_device_job("a",device["id"],device["token"],job,
+        DotDeviceJobResult(claim=claim["claim"],status="completed",data="sensitive"))
+    store.admin_set_policy(store._owner_hash("a"),{**store._default_policy(),"enabled":False})
+    with store.tx() as db:
+        row=db.execute("SELECT status,result,result_encrypted FROM dot_device_jobs WHERE id=?",(job,)).fetchone()
+        assert tuple(row)==("cancelled","",0)
+    with pytest.raises(ValueError):
+        store._device_evidence(store.connection(),"a",job)
