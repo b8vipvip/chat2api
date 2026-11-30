@@ -968,12 +968,29 @@ def test_read_agent_tool_ledger_fences_provider_quota_and_restart(tmp_path):
     assert store.agent_tool_evidence("b",row["id"])==[]
     results=store.agent_tool_evidence("a",row["id"])
     assert [item["status"] for item in results]==["completed","pending"]
-    assert store.recover_after_restart()["multi_agent_interrupted"]==1
+    store.save_partial_agent_result(task,0,{"role":"github","content":"saved finding"})
+    assert store.recover_after_restart()["multi_agent_resumed"]==1
     assert store.agent_tool_evidence("a",row["id"])[1]["status"]=="uncertain"
     with pytest.raises(ValueError):
         store.complete_agent_tool(task,1,0,{"data":[]})
     with pytest.raises(ValueError):
         store.reserve_agent_tool(task,0,1,github)
+    resumed=store.claim("a",row["id"],scheduled=True)
+    assert resumed["request_id"]!=task["request_id"] and resumed["agent_recoveries"]==1
+    assert store.start_agents(resumed)
+    assert store.partial_agent_result(resumed,0)["content"]=="saved finding"
+    history=store.agent_read_history(resumed,1)
+    assert len(history)==1 and history[0]["status"]=="uncertain"
+    with pytest.raises(ValueError):
+        store.reserve_agent_tool(resumed,1,0,gmail)
+    with pytest.raises(ValueError):
+        store.reserve_agent_tool(resumed,1,1,gmail)
+    other={"action":"tool","name":"gmail.search_messages","arguments":{"query":"another query"}}
+    store.reserve_agent_tool(resumed,1,1,other)
+    store.complete_agent_tool(resumed,1,1,{"data":[{"text":"new evidence"}]})
+    with pytest.raises(ValueError):
+        store.reserve_agent_tool(resumed,1,2,gmail)
+    store.finish("a",row["id"],resumed["request_id"],"completed","done")
     store.remove("a",row["id"])
     assert store.agent_tool_evidence("a",row["id"])==[]
 
@@ -1031,3 +1048,20 @@ def test_read_agent_runtime_parallel_provider_isolation(tmp_path,monkeypatch):
     assert sorted(calls)==[("github","get_repository"),("gmail","search_messages")]
     assert store.list("a")[0]["status"]=="completed"
     assert len(store.agent_tool_evidence("a",row["id"]))==2
+
+
+def test_read_agent_recovery_preserves_stop_and_pause_intent(tmp_path):
+    import uuid
+    from app.dot_v1 import DotGoal,DotStore
+    for i,action,expected in [(1,"pause","paused"),(2,"stop","cancelled")]:
+        store=DotStore(tmp_path/str(i))
+        row=store.create("a",DotGoal(goal="research",model="default",provider="github",
+            multi_agent=True,idempotency_key=uuid.uuid4()),"binding")
+        task=store.claim("a",row["id"])
+        assert store.start_agents(task)
+        store.reserve_agent_tool(task,0,0,{"action":"tool","name":"github.get_repository","arguments":{"repository":"a/b"}})
+        store.control("a",row["id"],action)
+        store.recover_after_restart()
+        current=store.list("a")[0]
+        assert current["status"]==expected
+        assert store.agent_tool_evidence("a",row["id"])[0]["status"]=="uncertain"

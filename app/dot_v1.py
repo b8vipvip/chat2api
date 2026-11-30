@@ -206,6 +206,7 @@ class DotStore:
                 "multi_agent": "INTEGER NOT NULL DEFAULT 0",
                 "desktop_vision": "INTEGER NOT NULL DEFAULT 0",
                 "agent_tool_mode": "INTEGER NOT NULL DEFAULT 0",
+                "agent_recoveries": "INTEGER NOT NULL DEFAULT 0",
                 "agent_state": "TEXT NOT NULL DEFAULT 'disabled'",
                 "agent_results": "TEXT NOT NULL DEFAULT '[]'",
                 "origin": "TEXT NOT NULL DEFAULT 'manual'",
@@ -221,6 +222,10 @@ class DotStore:
                 plan TEXT NOT NULL, status TEXT NOT NULL, evidence TEXT NOT NULL DEFAULT '',
                 created REAL NOT NULL, updated REAL NOT NULL,
                 PRIMARY KEY(owner,task_id,lease_id,agent,ordinal))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS dot_agent_partial_results (
+                owner TEXT NOT NULL, task_id TEXT NOT NULL, agent INTEGER NOT NULL,
+                role TEXT NOT NULL, content TEXT NOT NULL, lease_id TEXT NOT NULL, updated REAL NOT NULL,
+                PRIMARY KEY(owner,task_id,agent))""")
             db.execute("""CREATE TABLE IF NOT EXISTS dot_memory_settings (
                 owner TEXT PRIMARY KEY, auto_learn INTEGER NOT NULL DEFAULT 0)""")
             db.execute("""CREATE TABLE IF NOT EXISTS dot_memory_items (
@@ -991,13 +996,10 @@ class DotStore:
             if type(agent) is not int or not 0<=agent<len(providers) or type(ordinal) is not int or not 0<=ordinal<MAX_AGENT_READ_STEPS:
                 raise ValueError("Sub-agent tool budget exhausted")
             provider=providers[agent]
-            history=[{"call":json.loads(item["plan"]),"result":json.loads(item["evidence"])}
-                     for item in db.execute("""SELECT plan,evidence FROM dot_agent_tool_steps
-                         WHERE owner=? AND task_id=? AND lease_id=? AND agent=? AND status IN ('completed','failed')
-                         ORDER BY ordinal""",(row["owner"],row["id"],row["request_id"],agent))]
+            history=self._agent_history(db,row["owner"],row["id"],agent)
             if len(history)!=ordinal or db.execute("""SELECT 1 FROM dot_agent_tool_steps
-                WHERE owner=? AND task_id=? AND lease_id=? AND agent=? AND ordinal=?""",
-                (row["owner"],row["id"],row["request_id"],agent,ordinal)).fetchone():
+                WHERE owner=? AND task_id=? AND agent=? AND (ordinal=? OR status='pending')""",
+                (row["owner"],row["id"],agent,ordinal)).fetchone():
                 raise ValueError("Sub-agent checkpoint order changed")
             context={"provider":provider,"steps":json.dumps(history),"goal":row["goal"],"instructions":row["instructions"]}
             checked=parse_plan(json.dumps(plan,ensure_ascii=False),context)
@@ -1011,6 +1013,48 @@ class DotStore:
             db.execute("""INSERT INTO dot_agent_tool_steps(owner,task_id,lease_id,agent,ordinal,provider,plan,status,created,updated)
                 VALUES(?,?,?,?,?,?,?,'pending',?,?)""",(row["owner"],row["id"],row["request_id"],
                     agent,ordinal,provider,json.dumps(checked,ensure_ascii=False),now,now))
+
+    @staticmethod
+    def _agent_history(db, owner, task_id, agent):
+        return [{"call":json.loads(item["plan"]),
+                 "result":json.loads(item["evidence"]) if item["evidence"] else {"error":"Outcome uncertain after restart; not replayed"},
+                 "status":item["status"]}
+                for item in db.execute("""SELECT plan,evidence,status FROM dot_agent_tool_steps
+                    WHERE owner=? AND task_id=? AND agent=? AND status IN ('completed','failed','uncertain')
+                    ORDER BY ordinal""",(owner,task_id,agent))]
+
+    def agent_read_history(self, task, agent):
+        with self.tx() as db:
+            row=db.execute("""SELECT * FROM dot_tasks WHERE owner=? AND id=? AND request_id=?
+                AND status='running' AND agent_state='running' AND agent_tool_mode=1 AND stop_requested=0""",
+                (task["owner"],task["id"],task["request_id"])).fetchone()
+            if not row or type(agent) is not int or not 0<=agent<len(read_agent_providers(row["provider"])):
+                raise ValueError("Read agent lease lost")
+            return self._agent_history(db,row["owner"],row["id"],agent)
+
+    def partial_agent_result(self, task, agent):
+        with self.tx() as db:
+            row=db.execute("""SELECT p.role,p.content FROM dot_agent_partial_results p
+                JOIN dot_tasks t ON t.owner=p.owner AND t.id=p.task_id
+                WHERE p.owner=? AND p.task_id=? AND p.agent=? AND t.request_id=?
+                AND t.status='running' AND t.agent_state='running' AND t.stop_requested=0""",
+                (task["owner"],task["id"],agent,task["request_id"])).fetchone()
+            return dict(row) if row else None
+
+    def save_partial_agent_result(self, task, agent, result):
+        if type(agent) is not int or not 0<=agent<3 or not isinstance(result,dict) or not isinstance(result.get("role"),str) or not isinstance(result.get("content"),str):
+            raise ValueError("Invalid partial agent result")
+        with self.tx() as db:
+            row=db.execute("""SELECT 1 FROM dot_tasks WHERE owner=? AND id=? AND request_id=?
+                AND status='running' AND agent_state='running' AND agent_tool_mode=1 AND stop_requested=0""",
+                (task["owner"],task["id"],task["request_id"])).fetchone()
+            if not row or db.execute("""SELECT 1 FROM dot_agent_tool_steps
+                WHERE owner=? AND task_id=? AND agent=? AND status='pending'""",
+                (task["owner"],task["id"],agent)).fetchone():
+                raise ValueError("Partial agent lease lost")
+            db.execute("""INSERT INTO dot_agent_partial_results(owner,task_id,agent,role,content,lease_id,updated)
+                VALUES(?,?,?,?,?,?,?) ON CONFLICT(owner,task_id,agent) DO NOTHING""",
+                (task["owner"],task["id"],agent,result["role"][:40],result["content"][:4000],task["request_id"],time.time()))
 
     def complete_agent_tool(self, task, agent, ordinal, evidence, *, failed=False):
         safe=json.dumps(bounded_evidence(evidence),ensure_ascii=False)
@@ -1082,6 +1126,18 @@ class DotStore:
                 request_id='',run_at=?,lease_until=0,updated=?,error='Resuming persisted multi-agent analysis'
                 WHERE status='running' AND multi_agent=1 AND agent_state IN ('pending','ready')
                 AND phase='model'""",(now,now)).rowcount
+            # Only provider-scoped read agents can re-plan from committed evidence.
+            # A pending tool intent is consumed permanently, not dispatched again.
+            db.execute("""UPDATE dot_agent_tool_steps SET status='uncertain',updated=?
+                WHERE status='pending' AND EXISTS (SELECT 1 FROM dot_tasks t
+                    WHERE t.owner=dot_agent_tool_steps.owner AND t.id=dot_agent_tool_steps.task_id
+                    AND t.status='running' AND t.agent_state='running')""",(now,))
+            read_resumed=db.execute("""UPDATE dot_tasks SET
+                status=CASE WHEN stop_requested THEN 'cancelled' WHEN pause_requested THEN 'paused' ELSE 'scheduled' END,
+                request_id='',agent_state='pending',agent_recoveries=agent_recoveries+1,
+                run_at=?,lease_until=0,pause_requested=0,updated=?,error='Replanning from persisted read-agent evidence; uncertain calls not replayed'
+                WHERE status='running' AND multi_agent=1 AND agent_tool_mode=1 AND agent_state='running'
+                AND phase='model' AND agent_recoveries<3""",(now,now)).rowcount
             uncertain=db.execute("""UPDATE dot_tasks SET status='interrupted',lease_until=0,
                 error='Multi-agent analysis interrupted by service restart; not replayed',updated=?
                 WHERE status='running' AND multi_agent=1 AND agent_state='running'""",(now,)).rowcount
@@ -1102,7 +1158,7 @@ class DotStore:
                     CASE status WHEN 'interrupted' THEN 'Dot 任务已中断' ELSE 'Dot 任务已取消' END,
                     substr(error,1,1200),updated FROM dot_tasks
                 WHERE updated=? AND status IN ('interrupted','cancelled')""",(now,))
-            return {"multi_agent_resumed":resumable,"multi_agent_interrupted":uncertain,
+            return {"multi_agent_resumed":resumable+read_resumed,"multi_agent_interrupted":uncertain,
                     "browser_actions":browser,"manual_actions":manual}
 
     def active(self):
@@ -1307,6 +1363,7 @@ class DotStore:
             if row["status"] in {"running", "scheduled", "paused", "manual"}:
                 raise ValueError("active task cannot be deleted; stop it first")
             db.execute("DELETE FROM dot_agent_tool_steps WHERE owner=? AND task_id=?", (owner,task_id))
+            db.execute("DELETE FROM dot_agent_partial_results WHERE owner=? AND task_id=?", (owner,task_id))
             db.execute("DELETE FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id))
 
 
@@ -1445,9 +1502,9 @@ class DotRuntime:
 
     async def read_tool_agent(self, task, index, provider, adapter, request, principal):
         """A provider-scoped agent reads at most two tools, then returns a finding."""
-        history=[]
+        history=await asyncio.to_thread(self.store.agent_read_history,task,index)
         user,_=await resolve_dot_task_principal(self.app,task["owner"])
-        for ordinal in range(MAX_AGENT_READ_STEPS+1):
+        for ordinal in range(len(history),MAX_AGENT_READ_STEPS+1):
             if await asyncio.to_thread(self.store.stopped,task["owner"],task["id"],task["request_id"]):
                 raise RuntimeError("Sub-agent stopped")
             _,current_principal=await resolve_dot_task_principal(self.app,task["owner"])
@@ -1498,7 +1555,7 @@ class DotRuntime:
             _,current_principal=await resolve_dot_task_principal(self.app,task["owner"])
             check_dot_model(self.app,current_principal,task["model"])
             await asyncio.to_thread(self.store.complete_agent_tool,task,index,ordinal,evidence,failed=failed)
-            history.append({"call":plan,"result":evidence})
+            history.append({"call":plan,"result":evidence,"status":"failed" if failed else "completed"})
         raise RuntimeError("Read agent exhausted")
 
     async def multi_agent_analysis(self, task, adapter, request, principal, memory):
@@ -1513,7 +1570,7 @@ class DotRuntime:
                 ("执行规划员","提出清晰步骤、验收标准和仍需证据支持的结论。"),
             ]
             providers=read_agent_providers(task["provider"]) if task.get("agent_tool_mode") else []
-            async def call_agent(index,role,focus):
+            async def dispatch_agent(index,role,focus):
                 if index<len(providers):
                     return await self.read_tool_agent(task,index,providers[index],adapter,request,principal)
                 if await asyncio.to_thread(self.store.stopped,task["owner"],task["id"],task["request_id"]):
@@ -1540,6 +1597,16 @@ class DotRuntime:
                 if not isinstance(content,str) or not content.strip():
                     raise RuntimeError("Sub-agent returned empty analysis")
                 return {"role":role,"content":content[:4000]}
+            async def call_agent(index,role,focus):
+                if task.get("agent_tool_mode"):
+                    saved=await asyncio.to_thread(self.store.partial_agent_result,task,index)
+                    if saved:
+                        return saved
+                result=await dispatch_agent(index,role,focus)
+                if task.get("agent_tool_mode"):
+                    verify_binding(self.app,task)
+                    await asyncio.to_thread(self.store.save_partial_agent_result,task,index,result)
+                return result
             outputs=await asyncio.gather(*(call_agent(i,role,focus) for i,(role,focus) in enumerate(roles)),return_exceptions=True)
             results=[item for item in outputs if isinstance(item,dict)]
             if await asyncio.to_thread(self.store.stopped,task["owner"],task["id"],task["request_id"]):
