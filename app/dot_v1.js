@@ -286,7 +286,7 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
       if (task.successor_id) card.append(node("p", "下一轮任务：" + task.successor_id));
       if (task.tool_attempt && task.phase === "tool") card.append(node("p", "当前工具尝试：" + task.tool_attempt + "/3"));
       if (task.provider) card.append(node("p", "自主工具：" + task.provider + " · " + task.phase));
-      if(task.local_device_id)card.append(node("p",task.phase==="device_wait"?"等待本地设备审批/确认，完成后自动续跑":"本地设备一次性自主请求"));
+      if(task.local_device_id)card.append(node("p",task.phase==="device_wait"?"等待本地设备审批/确认，完成后自动续跑":"本地设备自主请求"));
       if (task.multi_agent) card.append(node("p",(task.agent_tool_mode?"多 Agent 独立只读取证":"多 Agent 协作")+" · " + task.agent_state));
       if(task.dynamic_agents){
         card.append(node("p","动态分工 · "+task.agent_allocation_state));
@@ -441,9 +441,10 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
       const dynamic_agents=byId("dotDynamicAgents").checked;
       const device_evidence_id=byId("dotDeviceEvidence").value||null;
       const local_device_id=byId("dotAgentDevice").value;
+      const local_device_budget=local_device_id?Number(byId("dotAgentBudget").value):1;
       if(local_device_id){
         if(device_evidence_id||provider||multi_agent||use_memory||desktop_vision||dynamic_agents)throw new Error("本地自主请求仅支持单模型、无插件、无长期记忆");
-        if(!confirm("授权 Dot 为此任务向所选电脑申请一次截图或本机选择的文本，并将本机确认共享的结果发送给模型？"))return;
+        if(!confirm("授权 Dot 为此任务向所选电脑最多申请 "+local_device_budget+" 次截图或本机选择的文本，每次均需本机确认，结果将发送给模型？"))return;
       }
       if(device_evidence_id){
         if(provider||multi_agent||use_memory||desktop_vision||dynamic_agents)throw new Error("本地设备结果仅支持单模型、无插件、无长期记忆分析");
@@ -453,7 +454,7 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
         throw new Error("动态任务分配需要开启多 Agent 并选择只读插件");
       if(desktop_vision && provider!=="desktop_session")throw new Error("视觉操作只能用于独立云桌面任务");
       if(desktop_vision && !confirm("此任务会把云桌面截图作为图片输入发送给模型，并允许模型在隔离桌面操作。不要在该任务中输入不希望模型看到的秘密。是否授权？"))return;
-      if (!pending || pending.goal !== goal || pending.model !== model || pending.provider !== provider || pending.use_memory !== use_memory || pending.multi_agent !== multi_agent || pending.desktop_vision !== desktop_vision || pending.dynamic_agents !== dynamic_agents || pending.device_evidence_id !== device_evidence_id || pending.local_device_id !== local_device_id) pending = {goal, model, provider, use_memory, multi_agent, desktop_vision, dynamic_agents, device_evidence_id, local_device_id, idempotency_key: crypto.randomUUID()};
+      if (!pending || pending.goal !== goal || pending.model !== model || pending.provider !== provider || pending.use_memory !== use_memory || pending.multi_agent !== multi_agent || pending.desktop_vision !== desktop_vision || pending.dynamic_agents !== dynamic_agents || pending.device_evidence_id !== device_evidence_id || pending.local_device_id !== local_device_id || pending.local_device_budget !== local_device_budget) pending = {goal, model, provider, use_memory, multi_agent, desktop_vision, dynamic_agents, device_evidence_id, local_device_id, local_device_budget, idempotency_key: crypto.randomUUID()};
       await api(base + "/tasks", "POST", pending); pending = null; byId("dotGoal").value = ""; byId("dotDeviceEvidence").value=""; byId("dotAgentDevice").value=""; await loadLearnedMemory();
     });
   });

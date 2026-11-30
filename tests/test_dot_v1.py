@@ -1644,3 +1644,30 @@ def test_legacy_local_client_cannot_receive_new_consent_sensitive_jobs(tmp_path,
         store.create("a",DotGoal(goal="inspect",model="default",idempotency_key=uuid.uuid4(),local_device_id=legacy["id"]))
     jid=store.create_device_job("a",legacy["id"],DotDeviceJobRequest(action="screenshot",idempotency_key=uuid.uuid4()))
     assert store.claim_device_job("a",legacy["id"],legacy["token"])["id"]==jid
+
+
+def test_agent_local_multiple_requests_are_budgeted_and_history_revocable(tmp_path,monkeypatch):
+    from app.dot_v1 import DotDeviceJobResult
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    store=DotStore(tmp_path)
+    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC",protocol=2)
+    body=DotGoal(goal="compare local documents",model="default",idempotency_key=uuid.uuid4(),
+        local_device_id=device["id"],local_device_budget=2)
+    row=store.create("a",body)
+    task=store.claim("a",row["id"])
+    ids=[]
+    for value in ("first","second"):
+        store.request_agent_device_job(task,"read_text")
+        claim=store.claim_device_job("a",device["id"],device["token"])
+        ids.append(claim["id"])
+        store.complete_device_job("a",device["id"],device["token"],claim["id"],
+            DotDeviceJobResult(claim=claim["claim"],status="completed",data=value))
+        store.advance_device_waiters()
+        task=store.claim("a",row["id"],scheduled=True)
+    assert ids[0]!=ids[1]
+    assert store.task_device_history(task)==[("read_text","first"),("read_text","second")]
+    with pytest.raises(ValueError):
+        store.request_agent_device_job(task,"read_text")
+    store.cancel_device_job("a",ids[0])
+    with pytest.raises(ValueError):
+        store.task_device_history(task)
