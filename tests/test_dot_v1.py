@@ -1674,14 +1674,22 @@ def test_agent_local_multiple_requests_are_budgeted_and_history_revocable(tmp_pa
 
 
 def test_device_revoke_erases_completed_evidence_and_stops_waiters(tmp_path,monkeypatch):
+    import base64
+    import io
+
+    from PIL import Image
+
     from app.dot_v1 import DotDeviceJobRequest,DotDeviceJobResult
     monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
     store=DotStore(tmp_path)
     device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC",protocol=2)
     job=store.create_device_job("a",device["id"],DotDeviceJobRequest(action="screenshot",idempotency_key=uuid.uuid4()))
     claim=store.claim_device_job("a",device["id"],device["token"])
+    screenshot = io.BytesIO()
+    Image.new("RGB", (32, 32)).save(screenshot, format="JPEG")
+    data = base64.b64encode(screenshot.getvalue()).decode("ascii")
     store.complete_device_job("a",device["id"],device["token"],job,
-        DotDeviceJobResult(claim=claim["claim"],status="completed",data="encoded-image"))
+        DotDeviceJobResult(claim=claim["claim"],status="completed",data=data))
     with store.tx() as db:
         assert db.execute("SELECT result_encrypted FROM dot_device_jobs WHERE id=?",(job,)).fetchone()[0]==1
     store.revoke_local_device("a",device["id"])
