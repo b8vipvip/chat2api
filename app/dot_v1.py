@@ -521,7 +521,7 @@ class DotStore:
                     CASE WHEN desktop_autosave=1 THEN 1 ELSE desktop_autosave_revocation_pending END,
                     desktop_autosave=0 WHERE owner=? AND (? OR approval_status!='approved')""",
                     (owner,int(not policy["enabled"])))
-                db.execute("""UPDATE dot_device_jobs SET status='cancelled',claim_hash='',result='',result_encrypted=0,updated=?
+                db.execute("""UPDATE dot_device_jobs SET status='cancelled',claim_hash='',result='',result_encrypted=0,arguments='{}',frame_sha256='',updated=?
                     WHERE owner=? AND (? OR (status IN ('queued','claimed','pending_approval') AND approval_status='not_required'))""",
                     (now,owner,int(not policy["enabled"])))
             if not policy["enabled"]:
@@ -1556,11 +1556,11 @@ class DotStore:
         db.execute("DELETE FROM dot_device_pairings WHERE expires<=?",(now,))
         db.execute("DELETE FROM dot_local_devices WHERE expires<=?",(now,))
         db.execute("""UPDATE dot_device_jobs SET status=CASE WHEN status='claimed' THEN 'interrupted' ELSE 'cancelled' END,
-            claim_hash='',updated=? WHERE status IN ('queued','claimed','pending_approval') AND
+            claim_hash='',result='',result_encrypted=0,arguments='{}',frame_sha256='',updated=? WHERE status IN ('queued','claimed','pending_approval') AND
             (expires<=? OR NOT EXISTS(SELECT 1 FROM dot_local_devices d WHERE d.id=dot_device_jobs.device_id AND d.owner=dot_device_jobs.owner))""",(now,now))
         db.execute("""UPDATE dot_device_jobs SET status='interrupted',claim_hash='',result='',result_encrypted=0,updated=?
             WHERE action='preview' AND status='claimed' AND preview_started>0 AND preview_started+12<=?""",(now,now))
-        db.execute("""UPDATE dot_device_jobs SET status='cancelled',claim_hash='',result='',result_encrypted=0,updated=?
+        db.execute("""UPDATE dot_device_jobs SET status='cancelled',claim_hash='',result='',result_encrypted=0,arguments='{}',frame_sha256='',updated=?
             WHERE status IN ('queued','claimed','pending_approval') AND (parent_task_id!='' OR action NOT IN ('screenshot','read_text'))
             AND EXISTS(SELECT 1 FROM dot_local_devices d WHERE d.owner=dot_device_jobs.owner AND d.id=dot_device_jobs.device_id AND d.protocol!=2)""",(now,))
         db.execute("""UPDATE dot_device_jobs SET result='',result_encrypted=0
@@ -1648,7 +1648,7 @@ class DotStore:
             # Revoke every retained artifact, including completed encrypted
             # evidence, not merely jobs that have not yet been claimed.
             db.execute("""UPDATE dot_device_jobs SET status='cancelled',claim_hash='',result='',
-                result_encrypted=0,updated=? WHERE owner=? AND device_id=?""",(now,owner,device_id))
+                result_encrypted=0,arguments='{}',frame_sha256='',updated=? WHERE owner=? AND device_id=?""",(now,owner,device_id))
             db.execute("""UPDATE dot_tasks SET stop_requested=1,device_evidence_id='',local_device_job_id='',
                 error='Local device authorization revoked',updated=?
                 WHERE owner=? AND local_device_id=? AND status IN ('running','manual')""",(now,owner,device_id))
