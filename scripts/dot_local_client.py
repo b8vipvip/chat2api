@@ -48,6 +48,8 @@ def execute_local_job(job):
         return "denied",""
     # No remote path, command, coordinates, or credential is ever accepted.
     print("Dot request:",action,". Results are sent to the paired account.")
+    if job.get("share_with_model") is True:
+        print("The result will also be sent to the Worker model for this Dot task.")
     if input("Approve this specific request? Type YES: ").strip()!="YES":
         return "denied",""
     try:

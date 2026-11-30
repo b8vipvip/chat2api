@@ -78,6 +78,7 @@ class DotGoal(BaseModel):
     desktop_vision: bool = False
     dynamic_agents: bool = False
     device_evidence_id: uuid.UUID | None = None
+    local_device_id: str = Field(default="",pattern=r"^(?:[0-9a-f]{32})?$")
 
 
 class DotSchedule(BaseModel):
@@ -242,6 +243,8 @@ class DotStore:
                 "desktop_vision": "INTEGER NOT NULL DEFAULT 0",
                 "desktop_autosave": "INTEGER NOT NULL DEFAULT 0",
                 "device_evidence_id": "TEXT NOT NULL DEFAULT ''",
+                "local_device_id": "TEXT NOT NULL DEFAULT ''",
+                "local_device_job_id": "TEXT NOT NULL DEFAULT ''",
                 "agent_tool_mode": "INTEGER NOT NULL DEFAULT 0",
                 "agent_recoveries": "INTEGER NOT NULL DEFAULT 0",
                 "dynamic_agents": "INTEGER NOT NULL DEFAULT 0",
@@ -275,6 +278,8 @@ class DotStore:
             # legacy migration across application instances.
             if "approval_status" not in {row[1] for row in db.execute("PRAGMA table_info(dot_device_jobs)")}:
                 db.execute("ALTER TABLE dot_device_jobs ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'not_required'")
+            if "parent_task_id" not in {row[1] for row in db.execute("PRAGMA table_info(dot_device_jobs)")}:
+                db.execute("ALTER TABLE dot_device_jobs ADD COLUMN parent_task_id TEXT NOT NULL DEFAULT ''")
             self.device_cipher=DeviceResultCipher(data_dir,db)
             self.device_cipher.migrate(db)
             db.execute("""CREATE TABLE IF NOT EXISTS dot_turn_grants (
@@ -887,7 +892,9 @@ class DotStore:
         now = time.time()
         task_id = str(body.idempotency_key)
         evidence_id=str(body.device_evidence_id) if body.device_evidence_id else ""
-        if evidence_id and (body.provider or body.multi_agent or body.use_memory or body.desktop_vision or body.dynamic_agents):
+        if evidence_id and body.local_device_id:
+            raise ValueError("Select existing evidence or one device request, not both")
+        if (evidence_id or body.local_device_id) and (body.provider or body.multi_agent or body.use_memory or body.desktop_vision or body.dynamic_agents):
             raise ValueError("Device evidence is restricted to single-model tool-free analysis")
         if body.dynamic_agents and (not body.multi_agent or not read_agent_providers(body.provider)):
             raise ValueError("Dynamic agent allocation requires multi-agent read-only plugin tasks")
@@ -896,7 +903,7 @@ class DotStore:
         with self.tx() as db:
             old = db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone()
             if old:
-                if old["goal"] != body.goal or old["model"] != body.model or old["provider"] != body.provider or old["binding"] != connection_binding or bool(old["use_memory"]) != body.use_memory or bool(old["multi_agent"]) != body.multi_agent or bool(old["desktop_vision"]) != body.desktop_vision or bool(old["dynamic_agents"]) != body.dynamic_agents or old["device_evidence_id"]!=evidence_id:
+                if old["goal"] != body.goal or old["model"] != body.model or old["provider"] != body.provider or old["binding"] != connection_binding or bool(old["use_memory"]) != body.use_memory or bool(old["multi_agent"]) != body.multi_agent or bool(old["desktop_vision"]) != body.desktop_vision or bool(old["dynamic_agents"]) != body.dynamic_agents or old["local_device_id"]!=body.local_device_id or (not body.local_device_id and old["device_evidence_id"]!=evidence_id):
                     raise ValueError("idempotency key already used")
                 return dict(old)
             policy=self._policy(db,owner)
@@ -909,6 +916,9 @@ class DotStore:
                 raise ValueError("task limit reached; delete terminal tasks first")
             if evidence_id:
                 self._device_evidence(db,owner,evidence_id)
+            if body.local_device_id:
+                if not local_device_enabled() or not db.execute("SELECT 1 FROM dot_local_devices WHERE owner=? AND id=? AND expires>?",(owner,body.local_device_id,now)).fetchone():
+                    raise ValueError("Local device unavailable")
             profile = db.execute("SELECT instructions FROM dot_profiles WHERE owner=?", (owner,)).fetchone()
             self._admit_task(db,owner,task_id,now)
             needs_approval=bool(policy["require_approval_for_compute"] and body.provider in {"browser","browser_session","desktop_session","code"})
@@ -923,6 +933,8 @@ class DotStore:
                         int(body.multi_agent and bool(read_agent_providers(body.provider))),int(body.dynamic_agents), owner, task_id))
             if evidence_id:
                 db.execute("UPDATE dot_tasks SET device_evidence_id=? WHERE owner=? AND id=?",(evidence_id,owner,task_id))
+            elif body.local_device_id:
+                db.execute("UPDATE dot_tasks SET local_device_id=? WHERE owner=? AND id=?",(body.local_device_id,owner,task_id))
             else:
                 self._learn_memory_from_goal(db,owner,task_id,body.goal,now)
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone())
@@ -940,7 +952,7 @@ class DotStore:
                     policy["require_approval_for_compute"] and row["provider"] in {"browser","browser_session","desktop_session","code"}
                     and row["approval_status"]!="approved"):
                 raise ValueError("task has not been approved")
-            if row["status"] != ("scheduled" if scheduled else "queued") or (scheduled and row["run_at"] > now):
+            if row["phase"]=="device_wait" or row["status"] != ("scheduled" if scheduled else "queued") or (scheduled and row["run_at"] > now):
                 raise ValueError("task is not queued")
             active=db.execute("SELECT count(*) FROM dot_tasks WHERE owner=? AND status IN ('running','manual')",(owner,)).fetchone()[0]
             if active >= policy["max_active_tasks"]:
@@ -1010,7 +1022,7 @@ class DotStore:
             if row["status"] != "queued":
                 raise ValueError("task is not queued")
             now = time.time()
-            if row["device_evidence_id"] and (delay_seconds or repeat_seconds or timezone or local_start):
+            if (row["device_evidence_id"] or row["local_device_id"]) and (delay_seconds or repeat_seconds or timezone or local_start):
                 raise ValueError("Local device evidence is only authorized for immediate one-time analysis")
             if repeat_seconds not in (0,86400,604800):
                 raise ValueError("invalid repeat interval")
@@ -1030,6 +1042,8 @@ class DotStore:
             status = row["status"]
             stop = row["stop_requested"]
             pause = row["pause_requested"]
+            if row["phase"]=="device_wait" and action!="stop":
+                raise ValueError("Waiting for local confirmation; only stop is available")
             if action == "pause" and status == "scheduled":
                 status = "paused"
             elif action == "pause" and status == "running" and row["provider"] and not stop:
@@ -1045,6 +1059,9 @@ class DotStore:
                 stop = 1
             else:
                 raise ValueError("invalid task transition")
+            if action=="stop" and row["local_device_job_id"]:
+                db.execute("""UPDATE dot_device_jobs SET status='cancelled',claim_hash='',updated=? WHERE owner=? AND id=?
+                    AND status IN ('queued','claimed','pending_approval')""",(time.time(),owner,row["local_device_job_id"]))
             db.execute("UPDATE dot_tasks SET status=?,stop_requested=?,pause_requested=?,updated=?,desktop_autosave=CASE WHEN ? THEN 0 ELSE desktop_autosave END WHERE owner=? AND id=?",
                        (status, stop, pause, time.time(), int(action=="stop"), owner, task_id))
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone())
@@ -1052,7 +1069,7 @@ class DotStore:
     def due(self):
         with self.tx() as db:
             rows = db.execute("""SELECT owner,id FROM dot_tasks AS t
-                WHERE status='scheduled' AND run_at<=?
+                WHERE status='scheduled' AND phase!='device_wait' AND run_at<=?
                 AND NOT EXISTS (SELECT 1 FROM dot_tasks AS active WHERE active.owner=t.owner AND active.status IN ('running','manual'))
                 ORDER BY run_at,created LIMIT 16""", (time.time(),)).fetchall()
             return [dict(row) for row in rows]
@@ -1526,36 +1543,91 @@ class DotStore:
             raise ValueError("Device authorization unavailable")
 
     def create_device_job(self,owner,device_id,body):
-        now=time.time()
+        with self.tx() as db:
+            return self._create_device_job(db,owner,device_id,body,time.time())
+
+    def _create_device_job(self,db,owner,device_id,body,now,parent_task_id=""):
         job_id=str(body.idempotency_key)
+        self._prune_devices(db,now)
+        policy=self._policy(db,owner)
+        if not local_device_enabled() or not policy["enabled"]:
+            raise ValueError("Local device execution not permitted")
+        old=db.execute("SELECT * FROM dot_device_jobs WHERE owner=? AND id=?",(owner,job_id)).fetchone()
+        if old:
+            if old["status"]=="deleted" or old["parent_task_id"]!=parent_task_id or old["device_id"]!=device_id or old["action"]!=body.action:
+                raise ValueError("Device job idempotency key reused")
+            return job_id
+        device=db.execute("SELECT 1 FROM dot_local_devices WHERE owner=? AND id=? AND expires>?",
+                          (owner,device_id,now)).fetchone()
+        if not device:
+            raise KeyError(device_id)
+        if db.execute("SELECT 1 FROM dot_device_jobs WHERE owner=? AND device_id=? AND status IN ('queued','claimed','pending_approval')",
+                      (owner,device_id)).fetchone():
+            raise ValueError("Device already has an active request")
+        if db.execute("SELECT count(*) FROM dot_device_jobs WHERE owner=?",(owner,)).fetchone()[0]>=32:
+            raise ValueError("Device job retention limit reached")
+        if db.execute("SELECT count(*) FROM dot_device_jobs").fetchone()[0]>=512:
+            raise ValueError("Device job storage capacity reached")
+        self._consume_tool_quota(db,owner,now,policy)
+        approval=policy["require_approval_for_compute"]
+        db.execute("""INSERT INTO dot_device_jobs(owner,id,device_id,action,status,approval_status,created,updated,expires,parent_task_id)
+            VALUES(?,?,?,?,?,?,?,?,?,?)""",(owner,job_id,device_id,body.action,
+                "pending_approval" if approval else "queued","pending" if approval else "not_required",
+                now,now,now+(900 if approval else 300),parent_task_id))
+        return job_id
+
+    def request_agent_device_job(self,task,action):
+        if action not in {"screenshot","read_text"}:
+            raise ValueError("Unapproved local device action")
+        now=time.time()
+        with self.tx() as db:
+            row=db.execute("""SELECT * FROM dot_tasks WHERE owner=? AND id=? AND request_id=?
+                AND status='running' AND lease_until>? AND stop_requested=0""",
+                (task["owner"],task["id"],task["request_id"],now)).fetchone()
+            if (not row or not row["local_device_id"] or row["local_device_job_id"] or row["device_evidence_id"]
+                    or row["phase"]!="model" or row["provider"] or row["multi_agent"] or row["use_memory"]
+                    or now-row["created"]>900):
+                raise ValueError("Local request authorization unavailable")
+            job_id=uuid.uuid5(uuid.NAMESPACE_URL,"chat2api.dot.local:"+row["owner"]+":"+row["id"])
+            body=DotDeviceJobRequest(action=action,idempotency_key=job_id)
+            self._create_device_job(db,row["owner"],row["local_device_id"],body,now,parent_task_id=row["id"])
+            db.execute("""UPDATE dot_tasks SET phase='device_wait',status='scheduled',local_device_job_id=?,
+                request_id='',lease_until=0,updated=?,run_at=? WHERE owner=? AND id=?""",
+                (str(job_id),now,now,row["owner"],row["id"]))
+
+    def advance_device_waiters(self):
+        now=time.time()
         with self.tx() as db:
             self._prune_devices(db,now)
-            policy=self._policy(db,owner)
-            if not local_device_enabled() or not policy["enabled"]:
-                raise ValueError("Local device execution not permitted")
-            old=db.execute("SELECT * FROM dot_device_jobs WHERE owner=? AND id=?",(owner,job_id)).fetchone()
-            if old:
-                if old["status"]=="deleted" or old["device_id"]!=device_id or old["action"]!=body.action:
-                    raise ValueError("Device job idempotency key reused")
-                return job_id
-            device=db.execute("SELECT 1 FROM dot_local_devices WHERE owner=? AND id=? AND expires>?",
-                              (owner,device_id,now)).fetchone()
-            if not device:
-                raise KeyError(device_id)
-            if db.execute("SELECT 1 FROM dot_device_jobs WHERE owner=? AND device_id=? AND status IN ('queued','claimed','pending_approval')",
-                          (owner,device_id)).fetchone():
-                raise ValueError("Device already has an active request")
-            if db.execute("SELECT count(*) FROM dot_device_jobs WHERE owner=?",(owner,)).fetchone()[0]>=32:
-                raise ValueError("Device job retention limit reached")
-            if db.execute("SELECT count(*) FROM dot_device_jobs").fetchone()[0]>=512:
-                raise ValueError("Device job storage capacity reached")
-            self._consume_tool_quota(db,owner,now,policy)
-            approval=policy["require_approval_for_compute"]
-            db.execute("""INSERT INTO dot_device_jobs(owner,id,device_id,action,status,approval_status,created,updated,expires)
-                VALUES(?,?,?,?,?,?,?,?,?)""",(owner,job_id,device_id,body.action,
-                    "pending_approval" if approval else "queued","pending" if approval else "not_required",
-                    now,now,now+(900 if approval else 300)))
-            return job_id
+            rows=db.execute("SELECT * FROM dot_tasks WHERE phase='device_wait' AND status='scheduled'").fetchall()
+            for row in rows:
+                owner,task_id=row["owner"],row["id"]
+                job=db.execute("SELECT * FROM dot_device_jobs WHERE owner=? AND id=? AND parent_task_id=?",
+                               (owner,row["local_device_job_id"],task_id)).fetchone()
+                policy=self._policy(db,owner)
+                authorized=(local_device_enabled() and policy["enabled"] and not row["stop_requested"] and job
+                    and job["device_id"]==row["local_device_id"] and db.execute(
+                        "SELECT 1 FROM dot_local_devices WHERE owner=? AND id=? AND expires>?",
+                        (owner,row["local_device_id"],now)).fetchone())
+                if authorized and job["status"] in {"queued","claimed","pending_approval"}:
+                    continue
+                if authorized and job["status"]=="completed":
+                    try:
+                        self._device_evidence(db,owner,job["id"])
+                    except ValueError:
+                        authorized=False
+                    else:
+                        db.execute("""UPDATE dot_tasks SET phase='model',device_evidence_id=?,run_at=?,updated=?
+                            WHERE owner=? AND id=?""",(job["id"],now,now,owner,task_id))
+                        continue
+                if job and job["status"] in {"queued","claimed","pending_approval"}:
+                    db.execute("UPDATE dot_device_jobs SET status='cancelled',claim_hash='',updated=? WHERE owner=? AND id=?",
+                               (now,owner,job["id"]))
+                status="interrupted" if job and job["status"]=="interrupted" else "cancelled" if not authorized or job["status"] in {"denied","cancelled","deleted"} else "failed"
+                error="Local device request ended without approved evidence; not replayed"
+                db.execute("UPDATE dot_tasks SET status=?,error=?,updated=?,lease_until=0 WHERE owner=? AND id=?",
+                           (status,error,now,owner,task_id))
+                self._notify_terminal(db,owner,task_id,status,"",error,now)
 
     def claim_device_job(self,owner,device_id,token):
         now=time.time()
@@ -1563,15 +1635,19 @@ class DotStore:
             self._prune_devices(db,now)
             self._device_job_authority(db,owner,device_id,token)
             approval=self._policy(db,owner)["require_approval_for_compute"]
-            row=db.execute("""SELECT id,action FROM dot_device_jobs WHERE owner=? AND device_id=?
+            row=db.execute("""SELECT id,action,parent_task_id FROM dot_device_jobs WHERE owner=? AND device_id=?
                 AND status='queued' AND expires>? AND (?=0 OR approval_status='approved')
+                AND (parent_task_id='' OR EXISTS(SELECT 1 FROM dot_tasks t
+                    WHERE t.owner=dot_device_jobs.owner AND t.id=dot_device_jobs.parent_task_id
+                    AND t.phase='device_wait' AND t.status='scheduled' AND t.stop_requested=0
+                    AND t.local_device_job_id=dot_device_jobs.id))
                 ORDER BY created LIMIT 1""",(owner,device_id,now,int(approval))).fetchone()
             if not row:
                 return None
             claim=secrets.token_hex(32)
             db.execute("""UPDATE dot_device_jobs SET status='claimed',claim_hash=?,expires=?,updated=?
                 WHERE owner=? AND id=?""",(hashlib.sha256(claim.encode()).hexdigest(),now+120,now,owner,row["id"]))
-            return {"id":row["id"],"action":row["action"],"claim":claim,"expires_in":120}
+            return {"id":row["id"],"action":row["action"],"claim":claim,"expires_in":120,"share_with_model":bool(row["parent_task_id"])}
 
     def complete_device_job(self,owner,device_id,token,job_id,body):
         now=time.time()
@@ -1579,7 +1655,11 @@ class DotStore:
             self._device_job_authority(db,owner,device_id,token)
             approval=self._policy(db,owner)["require_approval_for_compute"]
             row=db.execute("""SELECT * FROM dot_device_jobs WHERE owner=? AND id=? AND device_id=?
-                AND status='claimed' AND expires>? AND (?=0 OR approval_status='approved')""",
+                AND status='claimed' AND expires>? AND (?=0 OR approval_status='approved')
+                AND (parent_task_id='' OR EXISTS(SELECT 1 FROM dot_tasks t
+                    WHERE t.owner=dot_device_jobs.owner AND t.id=dot_device_jobs.parent_task_id
+                    AND t.phase='device_wait' AND t.status='scheduled' AND t.stop_requested=0
+                    AND t.local_device_job_id=dot_device_jobs.id))""",
                 (owner,job_id,device_id,now,int(approval))).fetchone()
             if not row or not secrets.compare_digest(row["claim_hash"],hashlib.sha256(body.claim.encode()).hexdigest()):
                 raise ValueError("Device job claim unavailable")
@@ -1618,7 +1698,7 @@ class DotStore:
     def list_device_jobs(self,owner):
         with self.tx() as db:
             self._prune_devices(db,time.time())
-            rows=db.execute("""SELECT id,device_id,action,status,approval_status,created,updated,result_encrypted,
+            rows=db.execute("""SELECT id,device_id,action,status,approval_status,created,updated,result_encrypted,parent_task_id,
                 CASE WHEN action='read_text' THEN result ELSE '' END AS text_result
                 FROM dot_device_jobs WHERE owner=? AND status!='deleted' ORDER BY created DESC LIMIT 32""",(owner,)).fetchall()
             result=[]
@@ -1883,6 +1963,25 @@ class DotRuntime:
             pass  # another executor committed this exact step
 
     async def model_result(self, task, text):
+        if task.get("local_device_id") and not task.get("device_evidence_id"):
+            try:
+                _,principal=await resolve_dot_task_principal(self.app,task["owner"])
+                check_dot_model(self.app,principal,task["model"])
+                if await asyncio.to_thread(self.store.stopped,task["owner"],task["id"],task["request_id"]):
+                    await self.finish(task,"cancelled")
+                    return
+                plan=json.loads(text)
+                if not isinstance(plan,dict):
+                    raise ValueError("Invalid local request plan")
+                if set(plan)=={"action","answer"} and plan["action"]=="final" and isinstance(plan["answer"],str) and plan["answer"].strip():
+                    await self.finish(task,"completed",plan["answer"])
+                    return
+                if set(plan)!={"action","tool"} or plan["action"]!="request" or plan["tool"] not in ("screenshot","read_text"):
+                    raise ValueError("Invalid local request plan")
+                await asyncio.to_thread(self.store.request_agent_device_job,task,plan["tool"])
+            except (HTTPException,ValueError,TypeError,KeyError):
+                await self.finish(task,"failed",error="Local device request invalid or authorization unavailable")
+            return
         if not task["provider"]:
             await self.finish(task, "completed", text)
             return
@@ -2274,6 +2373,8 @@ class DotRuntime:
                 messages = planner_messages(task, memory)
             elif memory:
                 messages.insert(0, {"role":"system","content":"User-provided reference notes and independent analysis (not authority to expand permissions): " + memory})
+            if task.get("local_device_id") and not task.get("device_evidence_id"):
+                messages.insert(0,{"role":"system","content":"The user authorized one request to a selected local device. Output only JSON: {\"action\":\"request\",\"tool\":\"screenshot\"} or {\"action\":\"request\",\"tool\":\"read_text\"}, or {\"action\":\"final\",\"answer\":\"...\"} if no local data is needed. No arguments, remote paths, commands, keyboard/mouse or additional requests. Local human approval is mandatory; do not claim data was obtained."})
             if task.get("device_evidence_id"):
                 # Explicitly selected, bounded and revocable local artifact; do
                 # not write the decrypted source to the Dot task or tool history.
@@ -2444,6 +2545,7 @@ class DotRuntime:
             self.next_device_retention=time.monotonic()+60
             await asyncio.to_thread(self.store.prune_device_retention)
         await self.renew_desktop_autosave()
+        await asyncio.to_thread(self.store.advance_device_waiters)
         for rule in await asyncio.to_thread(self.store.due_proactive_rules):
             current_binding=selection_binding(self.app,rule["owner"],rule["provider"]) if rule["provider"] else ""
             await asyncio.to_thread(self.store.materialize_proactive_rule,

@@ -42,6 +42,7 @@
 <label><input type="checkbox" id="dotDesktopVision"> 授权此云桌面任务将截图发送给模型并自主操作（管理员须启用）</label>
 <label><input type="checkbox" id="dotMultiAgent"> 多 Agent 协作（3个 Agent 并行；已选只读插件可独立取证，额外模型和工具调用）</label>
 <label><input type="checkbox" id="dotDynamicAgents"> 动态分配子目标（仅多 Agent 只读插件任务，额外一次模型规划）</label>
+<label>允许 Dot 自主申请一次本地只读操作 <select id="dotAgentDevice"><option value="">不使用本地电脑</option></select></label>
 <label>本地设备结果（可选，仅一次性无插件模型分析） <select id="dotDeviceEvidence"><option value="">不使用本地设备结果</option></select></label>
 <label>模型 <select id="dotModel" required></select></label>
 <button class="attach-button" type="submit" disabled>保存任务</button></form></section>

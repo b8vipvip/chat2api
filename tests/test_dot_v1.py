@@ -1458,3 +1458,64 @@ def test_device_evidence_is_explicit_owner_scoped_revocable_and_not_repeated(tmp
     store.revoke_local_device("a",device["id"])
     with pytest.raises(ValueError):
         store.task_device_evidence(task)
+
+
+def test_agent_local_request_waits_for_approval_and_resumes_once(tmp_path,monkeypatch):
+    from app.dot_v1 import DotDeviceJobResult
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    store=DotStore(tmp_path)
+    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC")
+    store.admin_set_policy(store._owner_hash("a"),{**store._default_policy(),"require_approval_for_compute":True})
+    body=DotGoal(goal="analyze local document",model="default",idempotency_key=uuid.uuid4(),local_device_id=device["id"])
+    with pytest.raises(ValueError):
+        store.create("b",body)
+    row=store.create("a",body)
+    with pytest.raises(ValueError):
+        store.schedule("a",row["id"],repeat_seconds=86400)
+    task=store.claim("a",row["id"])
+    store.request_agent_device_job(task,"read_text")
+    with pytest.raises(ValueError):
+        store.request_agent_device_job(task,"read_text")
+    assert store.due()==[]
+    assert store.claim_device_job("a",device["id"],device["token"]) is None
+    job=store.admin_device_jobs()[0]
+    store.admin_decide_device_job(store._owner_hash("a"),job["id"],True)
+    # Pending approval and queued device requests survive service restart.
+    store=DotStore(tmp_path)
+    store.recover_after_restart()
+    claim=store.claim_device_job("a",device["id"],device["token"])
+    assert claim["share_with_model"] is True
+    store.complete_device_job("a",device["id"],device["token"],job["id"],
+        DotDeviceJobResult(claim=claim["claim"],status="completed",data="approved evidence"))
+    store.advance_device_waiters()
+    store.advance_device_waiters()
+    assert store.due()==[{"owner":"a","id":row["id"]}]
+    resumed=store.claim("a",row["id"],scheduled=True)
+    assert store.task_device_evidence(resumed)==("read_text","approved evidence")
+    assert store.create("a",body)["id"]==row["id"]
+    with pytest.raises(ValueError):
+        store.request_agent_device_job(resumed,"screenshot")
+
+
+def test_agent_local_request_stop_and_uncertain_restart_never_replay(tmp_path,monkeypatch):
+    from app.dot_v1 import DotDeviceJobResult
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    store=DotStore(tmp_path)
+    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC")
+    def start():
+        row=store.create("a",DotGoal(goal="inspect",model="default",idempotency_key=uuid.uuid4(),local_device_id=device["id"]))
+        store.request_agent_device_job(store.claim("a",row["id"]),"screenshot")
+        return row
+    row=start()
+    claim=store.claim_device_job("a",device["id"],device["token"])
+    store.control("a",row["id"],"stop")
+    with pytest.raises(ValueError):
+        store.complete_device_job("a",device["id"],device["token"],claim["id"],
+            DotDeviceJobResult(claim=claim["claim"],status="denied"))
+    row=start()
+    claim=store.claim_device_job("a",device["id"],device["token"])
+    store.recover_after_restart()
+    store.advance_device_waiters()
+    assert store.due()==[]
+    assert store.claim_device_job("a",device["id"],device["token"]) is None
+    assert next(t for t in store.list("a") if t["id"]==row["id"])["status"]=="interrupted"
