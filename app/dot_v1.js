@@ -9,7 +9,7 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
 (() => {
   const byId = id => document.getElementById(id);
   const base = "/api/user/chat/dot";
-  let owner = "", busy = false, pending = null, frameTimer = null, liveTaskId = "", rtcPreview = null, rtcEpoch=0, rtcRecovering=false;
+  let owner = "", busy = false, pending = null, frameTimer = null, liveTaskId = "", rtcPreview = null, rtcEpoch=0, rtcRecovering=false, visibilityEpoch=0;
   async function stopRtc(){
     const preview=rtcPreview;
     rtcEpoch++;
@@ -76,11 +76,11 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
       return;
     }
     busy=true;rtcRecovering=true;
+    const visibleEpoch=visibilityEpoch, epoch=rtcEpoch+1;
     try{
       await stopRtc();
-      const epoch=rtcEpoch;
       const data=await api(base);
-      if(epoch!==rtcEpoch||document.hidden||data.user_id!==preview.account||owner!==preview.account)return;
+      if(epoch!==rtcEpoch||visibleEpoch!==visibilityEpoch||document.hidden||data.user_id!==preview.account||owner!==preview.account)return;
       const task=data.tasks.find(item=>item.id===preview.taskId);
       const mode=dotRtcRecoveryMode(task,preview,!document.hidden,true,data.desktop_rtc_enabled,Date.now());
       if(mode==="stop"){await refresh();status("预览已结束");return;}
@@ -94,7 +94,7 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
           // Negotiation may have consumed a lease; re-read current state
           // before trying the existing read-only MJPEG endpoint.
           const current=await api(base);
-          if(document.hidden||current.user_id!==preview.account||owner!==preview.account||rtcPreview||liveTaskId)return;
+          if(visibleEpoch!==visibilityEpoch||document.hidden||current.user_id!==preview.account||owner!==preview.account||rtcPreview||liveTaskId)return;
           const latest=current.tasks.find(item=>item.id===preview.taskId);
           if(dotRtcRecoveryMode(latest,{...preview,attempt:1},true,true,false,Date.now())==="stop"){
             await refresh();status("预览已停止");return;
@@ -103,7 +103,7 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
       }
       // Relay credentials cannot be reissued automatically. Fall back to the
       // existing same-origin stream instead of widening ICE authorization.
-      if(!document.hidden&&owner===preview.account&&!rtcPreview&&!liveTaskId){
+      if(visibleEpoch===visibilityEpoch&&!document.hidden&&owner===preview.account&&!rtcPreview&&!liveTaskId){
         liveTaskId=preview.taskId;
         await refresh();
         status(liveTaskId?"WebRTC 中断，已切换至 MJPEG":"预览已停止");
@@ -459,7 +459,7 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
   setInterval(() => { if (!document.hidden && owner && !busy && !liveTaskId && !rtcPreview) execute(async () => {}); }, 4000);
   window.addEventListener("pagehide",()=>{
     const preview=rtcPreview;
-    rtcEpoch++;
+    rtcEpoch++;visibilityEpoch++;
     if(!preview)return;
     clearTimeout(preview.disconnectTimer);
     rtcPreview=null;preview.pc.close();
@@ -468,6 +468,7 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
     }).catch(()=>{});
   });
   document.addEventListener("visibilitychange", () => {
+    if(document.hidden){visibilityEpoch++;rtcEpoch++;}
     if (document.hidden && (liveTaskId||rtcPreview||rtcRecovering)) {
       liveTaskId = "";
       stopRtc().then(()=>refresh()).catch(()=>{});

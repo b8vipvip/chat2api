@@ -1396,7 +1396,12 @@ def test_device_result_encryption_migration_and_context_binding(tmp_path,monkeyp
         db.execute("UPDATE dot_device_jobs SET result=? WHERE id=?",("v1:bad",jid))
     item=store.list_device_jobs("a")[0]
     assert item["result_unavailable"] and not item["text_result"]
-    (tmp_path/"dot_device_result.key").unlink()
+    key_path=tmp_path/"dot_device_result.key"
+    original=key_path.read_bytes()
+    key_path.write_bytes(bytes(value ^ 1 for value in original))
+    with pytest.raises(RuntimeError,match="key mismatch"):
+        DotStore(tmp_path)
+    key_path.unlink()
     with pytest.raises(RuntimeError,match="key"):
         DotStore(tmp_path)
 
