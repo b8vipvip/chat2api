@@ -629,7 +629,7 @@
             control:{kind:"toggle",label,disabled,pressed:pressedRaw==="true"},
           };
         }
-        const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim().slice(0,160);
+        const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
         if (/^(?:copy(?: code)?|复制(?:代码)?)$/i.test(label)) {
           const text=copyCodeForButton(element);
           if(text) {
@@ -682,7 +682,22 @@
             active.nativeGraphicsUnsupported++;
           }
         }
-        if (!graphical.length && semanticRole==="button" && label && label.length<=160 && !element.form) {
+        const popup=element.getAttribute?.("aria-haspopup");
+        // Only explicit non-submit native buttons are exposed as generic
+        // actions. Popup/menu triggers and controls with external targets
+        // remain inert; graphic wrappers continue through the raster path.
+        const nativeButtonAction=tag==="button" &&
+          element.getAttribute?.("type")==="button" &&
+          (!semanticRole || semanticRole==="button") &&
+          (popup===null || popup==="false") &&
+          !element.getAttribute?.("aria-controls");
+        const customButtonAction=["div","span"].includes(tag) && semanticRole==="button";
+        if (!graphical.length && (nativeButtonAction || customButtonAction) &&
+            label && label.length<=160 && !element.form) {
+          const actionStyle=getComputedStyle(element);
+          const actionBox=element.getBoundingClientRect?.();
+          if (!actionBox || actionBox.width<=0 || actionBox.height<=0 ||
+              actionStyle.display==="none" || actionStyle.visibility==="hidden") return null;
           if(chars+label.length>textBudget) {
             active.nativeStructuralFailure="interactive-action-label-budget";
             truncated=true;
@@ -1543,7 +1558,12 @@
             !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group))) ||
             !target.roots?.some(root=>root.isConnected && (root===element || root.contains?.(element)))))
         || (target.kind==="disclosure" && tag!=="details")
-        || (target.kind==="action" && !(tag==="button" || (["div","span"].includes(tag) && element.getAttribute?.("role")==="button")))
+        || (target.kind==="action" && !(
+            (tag==="button" && liveType==="button" && element.getAttribute?.("type")==="button"
+              && (!element.getAttribute?.("aria-haspopup") || element.getAttribute?.("aria-haspopup")==="false")
+              && !element.getAttribute?.("aria-controls")
+              && (!element.getAttribute?.("role") || element.getAttribute?.("role")==="button"))
+            || (["div","span"].includes(tag) && element.getAttribute?.("role")==="button")))
         || (target.kind==="aria-toggle" && !(["button","div","span"].includes(tag) && ["checkbox","switch"].includes(element.getAttribute?.("role")))))
       return {ok:false,error:"native-control-kind-changed"};
     try {

@@ -1537,6 +1537,45 @@ assert.equal(dispatchNativeAction("activate",customActionNode.interaction_id,nul
   "native-control-no-longer-in-safe-scope");
 assert.equal(customActionElement.dispatchedEvents.length,customClickCount,
   "late form association must prevent a captured custom action");
+
+// Explicit native type=button controls are safe request-scoped actions. Submit
+// buttons and popup/menu triggers remain inert, and a late type mutation is
+// rejected at dispatch time rather than clicking a repurposed DOM node.
+const nativeActionButton=new Element("BUTTON",[{nodeType:3,nodeValue:"Open details"}],{type:"button"});
+nativeActionButton.type="button";
+nativeActionButton.disabled=false;
+const nativeButtonRequest="req_nativenativebutton123";
+const nativeButtonSnapshot=interactionApi.snapshot({
+  requestId:nativeButtonRequest,submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[nativeActionButton]),
+});
+assert.ok(nativeButtonSnapshot);
+const nativeButtonNode=nativeButtonSnapshot.root.children[0];
+assert.equal(nativeButtonNode.control.kind,"action");
+assert.deepEqual(dispatchNativeAction("activate",nativeButtonNode.interaction_id,null,1,nativeButtonRequest),
+  {ok:true,revision:2});
+assert.ok(nativeActionButton.dispatchedEvents.includes("click"));
+const nativeButtonClickCount=nativeActionButton.dispatchedEvents.filter(type=>type==="click").length;
+nativeActionButton.type="submit";
+assert.equal(dispatchNativeAction("activate",nativeButtonNode.interaction_id,null,2,nativeButtonRequest).error,
+  "native-control-kind-changed");
+assert.equal(nativeActionButton.dispatchedEvents.filter(type=>type==="click").length,nativeButtonClickCount);
+
+const submitButton=new Element("BUTTON",[{nodeType:3,nodeValue:"Submit"}],{type:"submit"});
+submitButton.type="submit";
+const submitButtonSnapshot=interactionApi.snapshot({
+  requestId:"req_native_submitbutton1",submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[submitButton]),
+});
+assert.equal(Boolean(submitButtonSnapshot?.root?.children?.some(node=>node.control?.kind==="action")),false);
+
+const popupButton=new Element("BUTTON",[],{type:"button","aria-label":"More actions","aria-haspopup":"menu"});
+popupButton.type="button";
+const popupButtonSnapshot=interactionApi.snapshot({
+  requestId:"req_native_popupbutton1",submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[popupButton]),
+});
+assert.equal(Boolean(popupButtonSnapshot?.root?.children?.some(node=>node.control?.kind==="action")),false);
 console.log("native-custom-aria-actions-and-switches-passed");
 
 

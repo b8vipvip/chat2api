@@ -195,7 +195,7 @@ The following updates supersede earlier progress notes in this document and Issu
 
 ### Remaining substantive work
 
-1. Broader component parity beyond the typed-control bridge: arbitrary buttons, non-semantic app tabs, chart legend/action handlers without `aria-pressed` toggle semantics, canvas/WebGL, iframe widgets and arbitrary React handlers remain unsupported. Accessible `role=tablist` / `role=tab` selection and captured `aria-pressed` toggles are supported. Any future bridge must remain allowlisted, request-scoped and explicitly user-triggered.
+1. Broader component parity beyond the typed-control bridge remains incomplete: native `<button type="button">` controls with bounded labels and no form, popup or controlled-menu association now use the same request-scoped, user-initiated action bridge as explicit `role=button` controls. Submit/reset buttons, form-associated controls, popup/menu triggers, non-semantic app tabs, chart legend/action handlers without supported ARIA semantics, canvas/WebGL, iframe widgets and arbitrary React handlers remain unsupported. Accessible `role=tablist` / `role=tab` selection and captured `aria-pressed` toggles are supported. Any future bridge must remain allowlisted, request-scoped and explicitly user-triggered.
 2. Define recovery behavior for a full Worker/browser restart during an active Voice call. Existing text/SSE recovery does not resume the original WebRTC media session.
 3. Complete staging acceptance with a real authenticated Worker + ChatGPT session for Worker reconnect, Broker/server restart, remote end-to-end A/V timing, media/file integrity, final usage settlement and cross-device browser behavior. Local `sync_skew_ms` is not remote receiver evidence.
 
