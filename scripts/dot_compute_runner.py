@@ -1057,6 +1057,7 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
                 session["autosave"]=False
                 raise Rejected("Desktop autosave authorization expired")
             session["autosave_until"]=now+DESKTOP_AUTOSAVE_LEASE
+            session.setdefault("autosave_status","scheduled")
         else:
             session["autosave"]=False
             session["autosave_status"]="disabled"
