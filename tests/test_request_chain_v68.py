@@ -187,10 +187,16 @@ def test_v639_native_sidecar_requires_committed_server_ack_without_terminal_auth
     assert 'response_terminal_source: "verified-request-media-dom-v176"' in controller
     # This observer can neither emit a terminal nor manufacture media URLs.
     assert 'type:"chat.completed"' not in observer
-    # The only data URI is the local, freshly encoded canvas PNG. The
-    # observer sends bounded pixel bytes, never a DOM-provided URL.
-    assert observer.count('"data:image/') == 1
+    # Both data URI prefixes are exclusively used with locally encoded
+    # canvas pixels. JPEG is the bounded independent fallback, not a
+    # DOM-provided image URL or a terminal-authority source.
+    assert observer.count('"data:image/') == 2
     assert 'output.toDataURL("image/png")' in observer
+    assert 'uri.startsWith("data:image/png;base64,")' in observer
+    assert 'state.output.toDataURL("image/jpeg",quality)' in observer
+    assert 'uri.startsWith("data:image/jpeg;base64,")' in observer
+    assert 'data=uri.slice(23)' in observer
+    assert 'data.length>699052' in observer
     assert 'return {tag:"canvas_raster",png,width:output.width,height:output.height,surface_id:surfaceId}' in observer
 
 def test_v639_never_returns_ordinal_or_dimension_guessed_image_assets():
