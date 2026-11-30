@@ -1,30 +1,40 @@
 "use strict";
+// Pure decision shared by disconnect recovery and the browser regression test.
+function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
+  if(!visible||!sameAccount||!task||task.id!==preview.taskId
+      ||task.provider!=="desktop_session"||task.status!=="paused"||task.stop_requested||!task.has_frame
+      ||now-preview.started>=270000)return "stop";
+  return enabled&&!preview.relay&&preview.attempt===0?"rtc":"mjpeg";
+}
 (() => {
   const byId = id => document.getElementById(id);
   const base = "/api/user/chat/dot";
-  let owner = "", busy = false, pending = null, frameTimer = null, liveTaskId = "", rtcPreview = null;
+  let owner = "", busy = false, pending = null, frameTimer = null, liveTaskId = "", rtcPreview = null, rtcEpoch=0, rtcRecovering=false;
   async function stopRtc(){
     const preview=rtcPreview;
+    rtcEpoch++;
     rtcPreview=null;
     if(!preview)return;
+    clearTimeout(preview.disconnectTimer);
     preview.pc.close();
     preview.video.srcObject=null;
     if(preview.peer_id)await api(base+"/tasks/"+preview.taskId+"/desktop/rtc/"+preview.peer_id,"DELETE").catch(()=>{});
   }
-  async function startRtc(task,stunUrl="",relay=false){
+  async function startRtc(task,stunUrl="",relay=false,attempt=0,started=Date.now()){
     if(typeof RTCPeerConnection!=="function")throw new Error("浏览器不支持 WebRTC，请使用 MJPEG");
     if(rtcPreview||liveTaskId)throw new Error("请先关闭当前预览");
+    const generation=rtcEpoch;
     let ticket="",iceServers=stunUrl?[{urls:stunUrl}]:[];
     if(relay){
       const grant=await api(base+"/tasks/"+task.id+"/desktop/turn","POST",{expected_updated:task.updated});
-      if(document.hidden||rtcPreview||liveTaskId)throw new Error("预览已停止");
+      if(generation!==rtcEpoch||document.hidden||rtcPreview||liveTaskId)throw new Error("预览已停止");
       ticket=grant.ticket;
       iceServers=grant.ice_servers;
     }
     const pc=new RTCPeerConnection({iceServers,...(relay?{iceTransportPolicy:"relay"}:{})});
     const video=document.createElement("video");
     video.autoplay=true;video.playsInline=true;video.muted=true;video.width=400;
-    const preview={pc,video,taskId:task.id,peer_id:""};
+    const preview={pc,video,taskId:task.id,peer_id:"",relay,attempt,started,account:owner,disconnectTimer:null,connectedOnce:false};
     rtcPreview=preview;
     pc.ontrack=event=>{
       if(rtcPreview!==preview||event.track.kind!=="video")return;
@@ -32,10 +42,17 @@
       video.play().catch(()=>{});
     };
     pc.onconnectionstatechange=()=>{
-      if(rtcPreview===preview&&["failed","closed"].includes(pc.connectionState)){
+      if(rtcPreview!==preview)return;
+      clearTimeout(preview.disconnectTimer);
+      if(pc.connectionState==="connected"){preview.connectedOnce=true;return;}
+      if(!["disconnected","failed","closed"].includes(pc.connectionState))return;
+      if(!preview.connectedOnce){
+        if(pc.connectionState==="disconnected")return;
         stopRtc().then(()=>refresh()).catch(()=>{});
-        status("WebRTC 已停止，可改用 MJPEG");
+        status("WebRTC 连接失败，可改用 MJPEG");
+        return;
       }
+      preview.disconnectTimer=setTimeout(()=>recoverRtc(preview),pc.connectionState==="disconnected"?5000:0);
     };
     try{
       pc.addTransceiver("video",{direction:"recvonly"});
@@ -51,6 +68,51 @@
       if(rtcPreview!==preview){await api(base+"/tasks/"+task.id+"/desktop/rtc/"+answer.peer_id,"DELETE").catch(()=>{});throw new Error("预览已停止");}
       await pc.setRemoteDescription({type:"answer",sdp:answer.sdp});
     }catch(error){if(rtcPreview===preview)await stopRtc();throw error;}
+  }
+  async function recoverRtc(preview){
+    if(rtcPreview!==preview||rtcRecovering||document.hidden)return;
+    if(busy){
+      preview.disconnectTimer=setTimeout(()=>recoverRtc(preview),1000);
+      return;
+    }
+    busy=true;rtcRecovering=true;
+    try{
+      await stopRtc();
+      const epoch=rtcEpoch;
+      const data=await api(base);
+      if(epoch!==rtcEpoch||document.hidden||data.user_id!==preview.account||owner!==preview.account)return;
+      const task=data.tasks.find(item=>item.id===preview.taskId);
+      const mode=dotRtcRecoveryMode(task,preview,!document.hidden,true,data.desktop_rtc_enabled,Date.now());
+      if(mode==="stop"){await refresh();status("预览已结束");return;}
+      if(mode==="rtc"){
+        try{
+          await startRtc(task,data.desktop_rtc_stun_url||"",false,1,preview.started);
+          await refresh();
+          status("WebRTC 已重新连接");
+          return;
+        }catch(error){
+          // Negotiation may have consumed a lease; re-read current state
+          // before trying the existing read-only MJPEG endpoint.
+          const current=await api(base);
+          if(document.hidden||current.user_id!==preview.account||owner!==preview.account||rtcPreview||liveTaskId)return;
+          const latest=current.tasks.find(item=>item.id===preview.taskId);
+          if(dotRtcRecoveryMode(latest,{...preview,attempt:1},true,true,false,Date.now())==="stop"){
+            await refresh();status("预览已停止");return;
+          }
+        }
+      }
+      // Relay credentials cannot be reissued automatically. Fall back to the
+      // existing same-origin stream instead of widening ICE authorization.
+      if(!document.hidden&&owner===preview.account&&!rtcPreview&&!liveTaskId){
+        liveTaskId=preview.taskId;
+        await refresh();
+        status(liveTaskId?"WebRTC 中断，已切换至 MJPEG":"预览已停止");
+      }
+    }catch(error){
+      status("预览恢复失败，请手动重试");
+    }finally{
+      rtcRecovering=false;busy=false;
+    }
   }
   const status = text => { byId("dotStatus").textContent = text; };
   async function api(path, method = "GET", payload) {
@@ -397,14 +459,16 @@
   setInterval(() => { if (!document.hidden && owner && !busy && !liveTaskId && !rtcPreview) execute(async () => {}); }, 4000);
   window.addEventListener("pagehide",()=>{
     const preview=rtcPreview;
+    rtcEpoch++;
     if(!preview)return;
+    clearTimeout(preview.disconnectTimer);
     rtcPreview=null;preview.pc.close();
     if(preview.peer_id)fetch(base+"/tasks/"+preview.taskId+"/desktop/rtc/"+preview.peer_id,{
       method:"DELETE",headers:{"X-Chat2API-User-ID":owner},credentials:"same-origin",keepalive:true
     }).catch(()=>{});
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden && (liveTaskId||rtcPreview)) {
+    if (document.hidden && (liveTaskId||rtcPreview||rtcRecovering)) {
       liveTaskId = "";
       stopRtc().then(()=>refresh()).catch(()=>{});
     }
