@@ -453,6 +453,7 @@ def test_dot_production_installer_registers_routes(tmp_path):
     paths = {route.path for route in app.routes}
     assert "/chat/dot" in paths
     assert "/api/user/chat/dot" in paths
+    assert "/api/user/chat/dot/device-jobs/{job_id}/stream" in paths
 
 
 def test_multi_agent_results_persist_and_recover_without_replaying_running_agents(tmp_path):

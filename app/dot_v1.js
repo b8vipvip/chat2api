@@ -506,6 +506,8 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
   execute(async () => {}, true);
   setInterval(() => { if (!document.hidden && owner && !busy && !liveTaskId && !rtcPreview && !localPreviewActive) execute(async () => {}); }, 4000);
   window.addEventListener("pagehide",()=>{
+    localPreviewActive=false;
+    for(const image of document.querySelectorAll("img[data-local-preview]")){image.removeAttribute("src");image.remove();}
     const preview=rtcPreview;
     rtcEpoch++;visibilityEpoch++;
     if(!preview)return;
@@ -516,7 +518,11 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
     }).catch(()=>{});
   });
   document.addEventListener("visibilitychange", () => {
-    if(document.hidden){visibilityEpoch++;rtcEpoch++;}
+    if(document.hidden){
+      visibilityEpoch++;rtcEpoch++;
+      localPreviewActive=false;
+      for(const image of document.querySelectorAll("img[data-local-preview]")){image.removeAttribute("src");image.remove();}
+    }
     if (document.hidden && (liveTaskId||rtcPreview||rtcRecovering)) {
       liveTaskId = "";
       stopRtc().then(()=>refresh()).catch(()=>{});
