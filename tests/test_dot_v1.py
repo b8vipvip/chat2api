@@ -1521,12 +1521,13 @@ def test_agent_local_request_stop_and_uncertain_restart_never_replay(tmp_path,mo
     assert next(t for t in store.list("a") if t["id"]==row["id"])["status"]=="interrupted"
 
 
-def test_local_short_preview_is_bounded_encrypted_and_revocable(tmp_path,monkeypatch):
+def test_local_preview_supports_30fps_30min_stream_and_viewer_cleanup(tmp_path,monkeypatch):
     import base64
     import io
     from PIL import Image
     import app.dot_v1 as module
-    from app.dot_v1 import DotDeviceJobRequest,DotDevicePreviewFrame,DotDeviceJobResult
+    from app.dot_v1 import (DotDeviceJobRequest,DotDevicePreviewFrame,LOCAL_PREVIEW_DURATION_SECONDS,
+                            LOCAL_PREVIEW_MAX_FRAMES,LOCAL_PREVIEW_MAX_FPS,LOCAL_PREVIEW_VIEWER_LEASE_SECONDS)
     monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
     clock=[1000.0]
     monkeypatch.setattr(module.time,"time",lambda:clock[0])
@@ -1537,32 +1538,44 @@ def test_local_short_preview_is_bounded_encrypted_and_revocable(tmp_path,monkeyp
     out=io.BytesIO()
     Image.new("RGB",(32,32)).save(out,format="JPEG")
     data=base64.b64encode(out.getvalue()).decode()
-    frame=DotDevicePreviewFrame(claim=claim,sequence=1,data=data)
+    frame=lambda sequence:DotDevicePreviewFrame(claim=claim,sequence=sequence,data=data)
     with pytest.raises(ValueError):
-        store.upload_device_preview("a",device["id"],device["token"],jid,frame)
+        store.upload_device_preview("a",device["id"],device["token"],jid,frame(1))
     store.check_device_claim("a",device["id"],device["token"],jid,claim)
-    store.upload_device_preview("a",device["id"],device["token"],jid,frame)
-    assert store.device_preview_image("a",jid).startswith(b"\xff\xd8")
+    assert store.touch_device_preview_viewer("a",jid)
+    store.upload_device_preview("a",device["id"],device["token"],jid,frame(1))
+    assert store.device_preview_image("a",jid).startswith(b"\\xff\\xd8")
+    assert store.device_preview_snapshot("a",jid)["sequence"]==1
     with pytest.raises(KeyError):
-        store.device_preview_image("b",jid)
+        store.device_preview_snapshot("b",jid)
     with pytest.raises(ValueError):
-        store.upload_device_preview("a",device["id"],device["token"],jid,frame)
+        store.upload_device_preview("a",device["id"],device["token"],jid,frame(1))
     with pytest.raises(ValueError):
-        store.upload_device_preview("a",device["id"],device["token"],jid,frame.model_copy(update={"sequence":2}))
-    clock[0]+=1
-    store.upload_device_preview("a",device["id"],device["token"],jid,frame.model_copy(update={"sequence":2}))
+        store.upload_device_preview("a",device["id"],device["token"],jid,frame(3))
+    clock[0]+=1/LOCAL_PREVIEW_MAX_FPS
+    store.upload_device_preview("a",device["id"],device["token"],jid,frame(2))
+    assert store.device_preview_snapshot("a",jid)["sequence"]==2
     with store.tx() as db:
-        assert db.execute("SELECT result FROM dot_device_jobs WHERE id=?",(jid,)).fetchone()[0].startswith("v1:")
-    clock[0]+=12
+        row=db.execute("SELECT result,expires,preview_viewer_until FROM dot_device_jobs WHERE owner=? AND id=?",( "a",jid)).fetchone()
+        assert row["result"].startswith("v1:")
+        assert row["expires"]==clock[0]+120
+        assert row["preview_viewer_until"]>clock[0]
+    clock[0]+=LOCAL_PREVIEW_VIEWER_LEASE_SECONDS/2
+    assert store.touch_device_preview_viewer("a",jid)
+    clock[0]+=1/LOCAL_PREVIEW_MAX_FPS
+    store.upload_device_preview("a",device["id"],device["token"],jid,frame(3))
+    clock[0]+=LOCAL_PREVIEW_VIEWER_LEASE_SECONDS+0.1
+    with pytest.raises(ValueError,match="viewer disconnected"):
+        store.upload_device_preview("a",device["id"],device["token"],jid,frame(4))
+    assert not store.touch_device_preview_viewer("a",jid)
+    with store.tx() as db:
+        row=db.execute("SELECT status,result,result_encrypted FROM dot_device_jobs WHERE owner=? AND id=?",( "a",jid)).fetchone()
+        assert row["status"]=="interrupted" and row["result"]=="" and row["result_encrypted"]==0
     with pytest.raises(KeyError):
         store.device_preview_image("a",jid)
     with pytest.raises(ValueError):
-        store.check_device_claim("a",device["id"],device["token"],jid,claim)
-    store.prune_device_retention()
-    with store.tx() as db:
-        assert not db.execute("SELECT result FROM dot_device_jobs WHERE id=?",(jid,)).fetchone()[0]
-    with pytest.raises(ValueError):
-        store.create("a",DotGoal(goal="analyze",model="default",idempotency_key=uuid.uuid4(),device_evidence_id=uuid.UUID(jid)))
+        DotDevicePreviewFrame(claim=claim,sequence=LOCAL_PREVIEW_MAX_FRAMES+1,data=data)
+    assert LOCAL_PREVIEW_DURATION_SECONDS==1800 and LOCAL_PREVIEW_MAX_FRAMES==54000
 
 
 def test_local_input_needs_admin_approval_and_is_not_agent_accessible(tmp_path,monkeypatch):

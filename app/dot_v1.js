@@ -10,7 +10,7 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
 (() => {
   const byId = id => document.getElementById(id);
   const base = "/api/user/chat/dot";
-  let owner = "", busy = false, pending = null, frameTimer = null, liveTaskId = "", rtcPreview = null, rtcEpoch=0, rtcRecovering=false, visibilityEpoch=0;
+  let owner = "", busy = false, pending = null, frameTimer = null, liveTaskId = "", rtcPreview = null, rtcEpoch=0, rtcRecovering=false, visibilityEpoch=0, localPreviewActive=false;
   async function stopRtc(){
     const preview=rtcPreview;
     rtcEpoch++;
@@ -208,12 +208,12 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
       if(device.online && data.local_device_enabled){
         if(device.protocol===2)agentDeviceSelect.append(new Option(device.name,device.id));
         const actions=[["screenshot","请求截图"],["read_text","请求本地选择文本文件"]];
-        if(device.protocol===2)actions.push(["preview","请求短时画面预览"]);
+        if(device.protocol===2)actions.push(["preview","请求持续画面预览"]);
         else row.append(node("p","旧客户端：升级并重新配对后可使用自主请求、预览和键鼠。"));
         if(device.protocol===2&&data.local_input_enabled)actions.push(["click_once","请求本机选点单击"],["navigation_key","请求本机导航键"]);
         for(const [action,label] of actions){
           row.append(button(label,async()=>{
-            if(confirm(["click_once","navigation_key"].includes(action)?"必须经过管理员审批及本机逐次确认；本机操作者自行选择目标。":"设备操作者必须在本机确认；截图/文本结果保留24小时，短时预览结束即清理。"))
+            if(confirm(action==="preview"?"本机操作者必须在本机确认。预览最长30分钟、服务端最多接收30帧/秒，只加密保留最新一帧；预览页面断开超过30秒后自动停止，不会把画面发送给模型。":"设备操作者必须在本机确认；截图/文本结果保留24小时。键鼠操作仍需管理员审批及本机逐次确认。"))
               await api(base+"/devices/"+device.id+"/jobs","POST",{action,idempotency_key:crypto.randomUUID()});
           }));
         }
@@ -230,17 +230,20 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
     if(deviceInputConsent.disabled)deviceInputConsent.checked=false;
     if(!(data.local_devices||[]).length)deviceList.append(node("p","暂无已授权设备"));
     const jobList=byId("dotDeviceJobs");
+    localPreviewActive=false;
     jobList.replaceChildren();
     const evidenceSelect=byId("dotDeviceEvidence"), previousEvidence=evidenceSelect.value;
     evidenceSelect.replaceChildren(new Option("不使用本地设备结果",""));
     for(const job of data.local_device_jobs||[]){
       const row=node("article","");
       row.className="utility-item";
-      row.append(node("p",({screenshot:"截图",read_text:"本地文本",preview:"短时画面",click_once:(job.parent_task_id?"模型建议单击":"本机选点单击"),navigation_key:(job.parent_task_id?"模型建议导航键":"本机导航键")}[job.action]||job.action)+" · "+job.status));
-      if(job.action==="preview"&&job.status==="claimed"&&job.frame_seq){
-        const image=document.createElement("img");image.width=400;image.alt="本机授权短时预览";
-        image.dataset.localPreview=job.id;image.src=base+"/device-jobs/"+job.id+"/preview?r="+Date.now();
-        image.onerror=()=>image.remove();row.append(image);
+      row.append(node("p",({screenshot:"截图",read_text:"本地文本",preview:"本机实时画面",click_once:(job.parent_task_id?"模型建议单击":"本机选点单击"),navigation_key:(job.parent_task_id?"模型建议导航键":"本机导航键")}[job.action]||job.action)+" · "+job.status));
+      if(job.action==="preview"&&job.status==="claimed"){
+        localPreviewActive=true;
+        const image=document.createElement("img");image.width=400;image.alt="本机授权实时预览";
+        image.dataset.localPreview=job.id;image.src=base+"/device-jobs/"+job.id+"/stream?r="+Date.now();
+        image.onerror=()=>{if(!image.isConnected)return;localPreviewActive=false;image.remove();setTimeout(()=>refresh().catch(()=>{}),1000);};
+        row.append(image);
       }
       if(job.status==="completed" && job.action==="screenshot"){
         const image=document.createElement("img");
@@ -501,8 +504,7 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
     });
   });
   execute(async () => {}, true);
-  setInterval(() => { if (!document.hidden && owner && !busy && !liveTaskId && !rtcPreview) execute(async () => {}); }, 4000);
-  setInterval(()=>{if(!document.hidden)for(const image of document.querySelectorAll("img[data-local-preview]"))image.src=base+"/device-jobs/"+image.dataset.localPreview+"/preview?r="+Date.now();},1000);
+  setInterval(() => { if (!document.hidden && owner && !busy && !liveTaskId && !rtcPreview && !localPreviewActive) execute(async () => {}); }, 4000);
   window.addEventListener("pagehide",()=>{
     const preview=rtcPreview;
     rtcEpoch++;visibilityEpoch++;

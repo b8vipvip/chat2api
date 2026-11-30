@@ -52,6 +52,13 @@ DOT_DESKTOP_FRAME_INTERVAL_SECONDS = 1/30
 DOT_FRAME_KEEPALIVE_SECONDS = 1.0
 DOT_FRAME_STREAM_MAX_SECONDS = 1800
 DOT_FRAME_QUOTA_INTERVAL_SECONDS = 30
+LOCAL_PREVIEW_DURATION_SECONDS = 1800
+LOCAL_PREVIEW_MAX_FPS = 30
+LOCAL_PREVIEW_MAX_FRAMES = LOCAL_PREVIEW_DURATION_SECONDS * LOCAL_PREVIEW_MAX_FPS
+LOCAL_PREVIEW_VIEWER_LEASE_SECONDS = 30
+LOCAL_PREVIEW_STREAM_INTERVAL_SECONDS = 1/15
+LOCAL_PREVIEW_KEEPALIVE_SECONDS = 1.0
+LOCAL_PREVIEW_QUOTA_INTERVAL_SECONDS = 30
 
 
 def dot_frame_interval(provider):
@@ -152,7 +159,7 @@ class DotDeviceClaimCheck(BaseModel):
 
 
 class DotDevicePreviewFrame(DotDeviceClaimCheck):
-    sequence: int = Field(ge=1,le=8,strict=True)
+    sequence: int = Field(ge=1,le=LOCAL_PREVIEW_MAX_FRAMES,strict=True)
     data: str = Field(min_length=1,max_length=180000)
 
 
@@ -318,7 +325,8 @@ class DotStore:
             if "parent_task_id" not in {row[1] for row in db.execute("PRAGMA table_info(dot_device_jobs)")}:
                 db.execute("ALTER TABLE dot_device_jobs ADD COLUMN parent_task_id TEXT NOT NULL DEFAULT ''")
             for name,definition in {"preview_started":"REAL NOT NULL DEFAULT 0","frame_seq":"INTEGER NOT NULL DEFAULT 0",
-                                    "frame_at":"REAL NOT NULL DEFAULT 0"}.items():
+                                    "frame_at":"REAL NOT NULL DEFAULT 0","preview_quota_at":"REAL NOT NULL DEFAULT 0",
+                                    "preview_viewer_until":"REAL NOT NULL DEFAULT 0"}.items():
                 if name not in {row[1] for row in db.execute("PRAGMA table_info(dot_device_jobs)")}:
                     db.execute(f"ALTER TABLE dot_device_jobs ADD COLUMN {name} {definition}")
             device_columns={row[1] for row in db.execute("PRAGMA table_info(dot_device_jobs)")}
@@ -1559,7 +1567,11 @@ class DotStore:
             claim_hash='',result='',result_encrypted=0,arguments='{}',frame_sha256='',updated=? WHERE status IN ('queued','claimed','pending_approval') AND
             (expires<=? OR NOT EXISTS(SELECT 1 FROM dot_local_devices d WHERE d.id=dot_device_jobs.device_id AND d.owner=dot_device_jobs.owner))""",(now,now))
         db.execute("""UPDATE dot_device_jobs SET status='interrupted',claim_hash='',result='',result_encrypted=0,updated=?
-            WHERE action='preview' AND status='claimed' AND preview_started>0 AND preview_started+12<=?""",(now,now))
+            WHERE action='preview' AND status='claimed' AND preview_started>0
+            AND preview_started+?<=?""",(now,LOCAL_PREVIEW_DURATION_SECONDS,now))
+        db.execute("""UPDATE dot_device_jobs SET status='interrupted',claim_hash='',result='',result_encrypted=0,updated=?
+            WHERE action='preview' AND status='claimed' AND preview_viewer_until>0
+            AND preview_viewer_until<=?""",(now,now))
         db.execute("""UPDATE dot_device_jobs SET status='cancelled',claim_hash='',result='',result_encrypted=0,arguments='{}',frame_sha256='',updated=?
             WHERE status IN ('queued','claimed','pending_approval') AND (parent_task_id!='' OR action NOT IN ('screenshot','read_text'))
             AND EXISTS(SELECT 1 FROM dot_local_devices d WHERE d.owner=dot_device_jobs.owner AND d.id=dot_device_jobs.device_id AND d.protocol!=2)""",(now,))
@@ -1859,38 +1871,89 @@ class DotStore:
         with self.tx() as db:
             row=self._checked_device_claim(db,owner,device_id,token,job_id,claim,now)
             if row["action"]=="preview":
-                if row["parent_task_id"] or row["frame_seq"]>=8 or (row["preview_started"] and now>=row["preview_started"]+12):
-                    raise ValueError("Preview expired")
+                if (row["parent_task_id"] or row["frame_seq"]>=LOCAL_PREVIEW_MAX_FRAMES
+                        or (row["preview_started"] and now>=row["preview_started"]+LOCAL_PREVIEW_DURATION_SECONDS)
+                        or (row["preview_viewer_until"] and row["preview_viewer_until"]<=now)):
+                    raise ValueError("Preview expired or viewer disconnected")
                 if not row["preview_started"]:
-                    db.execute("UPDATE dot_device_jobs SET preview_started=? WHERE owner=? AND id=?",(now,owner,job_id))
+                    db.execute("""UPDATE dot_device_jobs SET preview_started=?,preview_quota_at=?
+                        WHERE owner=? AND id=?""",(now,now,owner,job_id))
             return {"ok":True}
 
     def upload_device_preview(self,owner,device_id,token,job_id,body):
         now=time.time()
         with self.tx() as db:
             row=self._checked_device_claim(db,owner,device_id,token,job_id,body.claim,now)
-            if (row["action"]!="preview" or row["parent_task_id"] or not row["preview_started"]
-                    or now>=row["preview_started"]+12 or body.sequence!=row["frame_seq"]+1
-                    or (row["frame_seq"] and now-row["frame_at"]<0.8)):
+            if row["action"]!="preview" or row["parent_task_id"] or not row["preview_started"]:
+                raise ValueError("Preview frame outside authorized window")
+            if row["preview_viewer_until"] and row["preview_viewer_until"]<=now:
+                raise ValueError("Preview viewer disconnected")
+            if (now>=row["preview_started"]+LOCAL_PREVIEW_DURATION_SECONDS
+                    or body.sequence!=row["frame_seq"]+1 or body.sequence>LOCAL_PREVIEW_MAX_FRAMES
+                    or (row["frame_seq"] and now-row["frame_at"]<1/LOCAL_PREVIEW_MAX_FPS-0.002)):
                 raise ValueError("Preview frame outside authorized window")
             frame=self._sanitize_device_jpeg(body.data)
             encrypted=self.device_cipher.seal(owner,job_id,device_id,"preview",frame)
-            db.execute("""UPDATE dot_device_jobs SET result=?,result_encrypted=1,frame_seq=?,frame_at=?
-                WHERE owner=? AND id=?""",(encrypted,body.sequence,now,owner,job_id))
+            policy=self._policy(db,owner)
+            quota_at=row["preview_quota_at"] or row["preview_started"]
+            if now-quota_at>=LOCAL_PREVIEW_QUOTA_INTERVAL_SECONDS:
+                self._consume_tool_quota(db,owner,now,policy)
+                quota_at=now
+            viewer_until=row["preview_viewer_until"] or now+LOCAL_PREVIEW_VIEWER_LEASE_SECONDS
+            db.execute("""UPDATE dot_device_jobs SET result=?,result_encrypted=1,frame_seq=?,frame_at=?,
+                preview_viewer_until=?,preview_quota_at=?,expires=?
+                WHERE owner=? AND id=?""",
+                (encrypted,body.sequence,now,viewer_until,quota_at,now+120,owner,job_id))
 
-    def device_preview_image(self,owner,job_id):
+    def touch_device_preview_viewer(self,owner,job_id):
         now=time.time()
         with self.tx() as db:
-            if not local_device_enabled() or not self._policy(db,owner)["enabled"]:
+            policy=self._policy(db,owner)
+            row=db.execute("""SELECT j.*,d.expires AS device_expires FROM dot_device_jobs j
+                JOIN dot_local_devices d ON j.owner=d.owner AND j.device_id=d.id
+                WHERE j.owner=? AND j.id=? AND j.action='preview' AND j.status='claimed'""",
+                (owner,job_id)).fetchone()
+            if (not local_device_enabled() or not policy["enabled"] or not row
+                    or row["expires"]<=now or row["device_expires"]<=now
+                    or (policy["require_approval_for_compute"] and row["approval_status"]!="approved")
+                    or (row["preview_started"] and now>=row["preview_started"]+LOCAL_PREVIEW_DURATION_SECONDS)):
                 raise KeyError(job_id)
-            row=db.execute("""SELECT j.* FROM dot_device_jobs j JOIN dot_local_devices d
-                ON j.owner=d.owner AND j.device_id=d.id WHERE j.owner=? AND j.id=?
-                AND j.action='preview' AND j.status='claimed' AND j.result_encrypted=1
-                AND j.preview_started>0 AND j.preview_started+12>? AND j.expires>? AND d.expires>?""",
-                (owner,job_id,now,now,now)).fetchone()
-            if not row or (self._policy(db,owner)["require_approval_for_compute"] and row["approval_status"]!="approved"):
+            if row["preview_viewer_until"] and row["preview_viewer_until"]<=now:
+                db.execute("""UPDATE dot_device_jobs SET status='interrupted',claim_hash='',result='',
+                    result_encrypted=0,updated=? WHERE owner=? AND id=?""",(now,owner,job_id))
+                return False
+            started=row["preview_started"] or now
+            quota_at=row["preview_quota_at"] or now
+            db.execute("""UPDATE dot_device_jobs SET preview_started=?,preview_quota_at=?,
+                preview_viewer_until=? WHERE owner=? AND id=? AND status='claimed'""",
+                (started,quota_at,now+LOCAL_PREVIEW_VIEWER_LEASE_SECONDS,owner,job_id))
+            return True
+
+    def device_preview_snapshot(self,owner,job_id):
+        now=time.time()
+        with self.tx() as db:
+            policy=self._policy(db,owner)
+            row=db.execute("""SELECT j.*,d.expires AS device_expires FROM dot_device_jobs j
+                JOIN dot_local_devices d ON j.owner=d.owner AND j.device_id=d.id
+                WHERE j.owner=? AND j.id=? AND j.action='preview' AND j.status='claimed'""",
+                (owner,job_id)).fetchone()
+            if (not local_device_enabled() or not policy["enabled"] or not row
+                    or row["expires"]<=now or row["device_expires"]<=now
+                    or not row["preview_started"]
+                    or now>=row["preview_started"]+LOCAL_PREVIEW_DURATION_SECONDS
+                    or row["preview_viewer_until"]<=now
+                    or (policy["require_approval_for_compute"] and row["approval_status"]!="approved")):
                 raise KeyError(job_id)
-            return base64.b64decode(self.device_cipher.open(owner,job_id,row["device_id"],"preview",row["result"]),validate=True)
+            if row["result_encrypted"]!=1 or not row["frame_seq"]:
+                return {"frame":b"","sequence":0,"frame_at":0}
+            raw=base64.b64decode(self.device_cipher.open(owner,job_id,row["device_id"],"preview",row["result"]),validate=True)
+            return {"frame":raw,"sequence":row["frame_seq"],"frame_at":row["frame_at"]}
+
+    def device_preview_image(self,owner,job_id):
+        snapshot=self.device_preview_snapshot(owner,job_id)
+        if not snapshot["frame"]:
+            raise KeyError(job_id)
+        return snapshot["frame"]
 
     def complete_device_job(self,owner,device_id,token,job_id,body):
         now=time.time()
@@ -3089,6 +3152,51 @@ def install_dot_v1(app: FastAPI):
         except (KeyError,ValueError) as error:
             raise HTTPException(404,"Preview unavailable",headers=PRIVATE) from error
         return Response(raw,media_type="image/jpeg",headers={**PRIVATE,"X-Content-Type-Options":"nosniff"})
+
+    @app.get("/api/user/chat/dot/device-jobs/{job_id}/stream")
+    async def dot_device_preview_stream(job_id: uuid.UUID,request: Request):
+        if request.headers.get("sec-fetch-site")!="same-origin":
+            raise HTTPException(403,"Same-origin device preview required",headers=PRIVATE)
+        owner,_=await identity(request)
+        try:
+            if not await asyncio.to_thread(store.touch_device_preview_viewer,owner,str(job_id)):
+                raise KeyError(job_id)
+        except (KeyError,ValueError) as error:
+            raise HTTPException(404,"Preview unavailable",headers=PRIVATE) from error
+
+        async def frames():
+            last_sequence=0
+            last_sent_at=0.0
+            last_touch=time.monotonic()
+            started=last_touch
+            try:
+                while not await request.is_disconnected():
+                    now=time.monotonic()
+                    if now-started>=LOCAL_PREVIEW_DURATION_SECONDS:
+                        return
+                    if now-last_touch>=LOCAL_PREVIEW_VIEWER_LEASE_SECONDS/3:
+                        if not await asyncio.to_thread(store.touch_device_preview_viewer,owner,str(job_id)):
+                            return
+                        last_touch=now
+                    try:
+                        snapshot=await asyncio.to_thread(store.device_preview_snapshot,owner,str(job_id))
+                    except (KeyError,ValueError):
+                        return
+                    sequence=snapshot["sequence"]
+                    if sequence and (sequence!=last_sequence or now-last_sent_at>=LOCAL_PREVIEW_KEEPALIVE_SECONDS):
+                        raw=snapshot["frame"]
+                        yield (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                               +str(len(raw)).encode("ascii")
+                               +b"\r\nCache-Control: no-store\r\n\r\n"+raw+b"\r\n")
+                        last_sequence=sequence
+                        last_sent_at=now
+                    await asyncio.sleep(LOCAL_PREVIEW_STREAM_INTERVAL_SECONDS)
+            except asyncio.CancelledError:
+                raise
+
+        return StreamingResponse(frames(),media_type="multipart/x-mixed-replace; boundary=frame",
+            headers={**PRIVATE,"Cache-Control":"no-store, no-cache, must-revalidate",
+                     "Pragma":"no-cache","X-Accel-Buffering":"no"})
 
     @app.post("/api/dot-local/v1/devices/{device_id}/jobs/{job_id}/check")
     async def dot_device_claim_check(device_id: str,job_id: uuid.UUID,body: DotDeviceClaimCheck,request: Request):

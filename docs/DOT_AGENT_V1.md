@@ -73,7 +73,7 @@ Dot 的自动学习默认关闭，用户可在 Dot 长期记忆设置中显式�
 
 ### Higher-rate browser preview
 
-Paused interactive Chromium tasks can expose a same-origin MJPEG stream. The stream uses a dedicated frame-only capture action (no DOM enumeration or profile serialization), renews a fenced lease on every frame, and rechecks account policy and the connected provider binding. The current target is a bounded 10 FPS preview (actual throughput remains capture- and transport-limited); each stream is capped at five minutes and consumes one administrator daily tool-call quota unit per five seconds. It remains read-only and does not grant manual login/write permission. It is still not a 30/60 FPS WebRTC desktop stream.
+Paused interactive Chromium tasks can expose a same-origin MJPEG stream. The stream uses a dedicated frame-only capture action (no DOM enumeration or profile serialization), renews a fenced lease on every frame, and rechecks account policy and the connected provider binding. The current target is a bounded 10 FPS preview (actual throughput remains capture- and transport-limited); each stream is capped at 30 minutes and consumes one administrator daily tool-call quota unit per 30 seconds. It remains read-only and does not grant manual login/write permission. It is still not a 30/60 FPS WebRTC desktop stream.
 
 
 ## 长期记忆与后台通知
@@ -136,7 +136,7 @@ Runner 将最近一次成功浏览器动作的可恢复 HTTPS 页面 URL 与当�
 
 
 ### 可选 WebRTC 桌面只读预览
-服务端安装 aiortc，管理员设置 CHAT2API_DOT_RTC_ENABLED=1 和 CHAT2API_DOT_RTC_CLIENT_CIDRS（最多16个精确 /24 或更窄 IPv4、/64 或更窄 IPv6 网段；默认禁用）。Web Chat 暂停的独立桌面任务可主动开启单路接收视频。同源认证、owner/task/preview lease、审批、配额、300秒生命周期、连接超时及断线清理复用现有 Dot 边界；每次捕获重新授权，JPEG 转换成实时视频帧，目标20fps，不积压帧。拒绝音频、数据通道、发送轨道、未批准 IP、mDNS、relay、低端口和任意 ICE 服务器；不开放 trickle。仅用于管理员明确配置的直连可信网络，需要浏览器提供允许的字面 UDP candidate 和可达的服务端 UDP host candidate。浏览器 mDNS、NAT、反代或防火墙可能导致无法直连；此时使用 MJPEG。未实现 TURN/公网穿透、实测高帧率和双向控制。默认不开放任何 WebRTC 会话。
+服务端安装 aiortc，管理员设置 CHAT2API_DOT_RTC_ENABLED=1 和 CHAT2API_DOT_RTC_CLIENT_CIDRS（最多16个精确 /24 或更窄 IPv4、/64 或更窄 IPv6 网段；默认禁用）。Web Chat 暂停的独立桌面任务可主动开启单路接收视频。同源认证、owner/task/preview lease、审批、配额、1800秒生命周期、连接超时及断线清理复用现有 Dot 边界；每次捕获重新授权，JPEG 转换成实时视频帧，目标30fps，不积压帧。拒绝音频、数据通道、发送轨道、未批准 IP、mDNS、relay、低端口和任意 ICE 服务器；不开放 trickle。仅用于管理员明确配置的直连可信网络，需要浏览器提供允许的字面 UDP candidate 和可达的服务端 UDP host candidate。浏览器 mDNS、NAT、反代或防火墙可能导致无法直连；此时使用 MJPEG。未实现 TURN/公网穿透、实测高帧率和双向控制。默认不开放任何 WebRTC 会话。
 
 
 ### 动态多 Agent 子任务分配
@@ -200,9 +200,9 @@ Runner 将最近一次成功浏览器动作的可恢复 HTTPS 页面 URL 与当�
 
 新建任务时用户选定一个已配对设备并明确授权一次截图或本机选定文本请求，模型只能输出严格 JSON 的 request/final，不能指定路径、命令、坐标或其他设备。首次模型响应与设备请求入队、任务等待检查点在同一事务内持久化，等待期间释放模型执行槽位。适用管理员审批及本机逐次确认；客户端告知结果将进入 Worker 模型。成功结果引用自动恢复单模型分析，拒绝/过期/删除/撤销/不确定执行停止任务；已领取请求不重放。此模式仅一次性、不允许周期、延迟、插件、记忆或多 Agent，首次申请必须在任务创建15分钟内。模型已获得的数据无法撤回；不包含无人值守键鼠或连续截图。
 
-### 本地设备短时画面预览
+### 本地设备持续画面预览
 
-Web Chat 可手动请求 `preview`，仍需管理员策略审批与前台本机明确同意。每次最多8张800×450 JPEG、12秒窗口，逐帧前检查单次领取票据与账户授权，服务端限制最短0.8秒间隔和严格顺序，仅加密保存最近一帧，结束、超时、撤销或重启清理。Web Chat 通过账户隔离的同源接口每秒刷新画面；不向模型提供预览结果、不自动启动或续期，不支持无限时连续采集。网络中断停止采集而非重放。截图/文本读取也在本机确认后再次在线检查请求授权。
+Web Chat 可手动请求 `preview`，仍需前台本机明确同意及管理员策略授权（启用全局计算审批时逐任务批准）。协议允许最多30分钟、最高30 FPS、800×450 JPEG；服务端严格校验帧序号、单帧大小、最短帧间隔和设备领取票据，仅加密保留最新一帧，不建立无限增长的录像文件。浏览器通过同源 MJPEG 流接收最新帧，避免每秒重复下载静态图片；每30秒消耗一次管理员工具配额。查看端持有30秒短租约，每10秒续租；浏览器断线后30秒内重连可继续，超过租约则服务端撤销帧上传、清理结果并中断任务，旧领取票据不能复用。页面关闭不向模型提供画面，也不保留持续采集权限。30 FPS 是服务端接收上限，实际帧率取决于本机助手、JPEG 编码、网络和浏览器渲染；本地助手必须按递增序号上传帧。
 
 ### 本地键鼠单次操作（本机协助模式）
 
