@@ -1723,3 +1723,23 @@ def test_admin_disable_erases_completed_device_evidence_and_stops_tasks(tmp_path
     with store.tx() as db:
         with pytest.raises(ValueError):
             store._device_evidence(db,"a",job)
+
+
+def test_desktop_manual_input_requires_exact_current_frame(tmp_path):
+    import base64,hashlib
+    store=DotStore(tmp_path)
+    row=store.create("a",DotGoal(goal="desktop",model="default",provider="desktop_session",
+        idempotency_key=uuid.uuid4()),"binding")
+    raw=b"\\xff\\xd8current-desktop-frame"
+    encoded=base64.b64encode(raw).decode()
+    with store.tx() as db:
+        db.execute("UPDATE dot_tasks SET status='paused',browser_frame=? WHERE owner=? AND id=?",
+                   (encoded,"a",row["id"]))
+    current=store.list("a")[0]
+    digest=hashlib.sha256(raw).hexdigest()
+    with pytest.raises(ValueError,match="fresh desktop frame"):
+        store.manual_claim("a",row["id"],current["updated"],"click")
+    with pytest.raises(ValueError,match="frame changed"):
+        store.manual_claim("a",row["id"],current["updated"],"click",expected_frame_sha256="0"*64)
+    claimed=store.manual_claim("a",row["id"],current["updated"],"click",expected_frame_sha256=digest)
+    assert claimed["status"]=="manual"

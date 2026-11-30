@@ -304,7 +304,18 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
       const manual = (task.provider === "browser_session" || desktop) &&
         (task.status === "paused" || (task.status === "manual" && (liveTaskId === task.id || rtcActive)));
       const preview = manual && (liveTaskId === task.id || rtcActive);
-      const action = (name, args) => api(base + "/tasks/" + task.id + "/browser/control","POST",{action:name,arguments:args,expected_updated:task.updated});
+      const action = async (name, args) => {
+        if (desktop && ["click","type_text","scroll","press_key"].includes(name)) {
+          const frameUrl=base+"/tasks/"+task.id+"/frame?v="+encodeURIComponent(task.updated);
+          const response=await fetch(frameUrl,{credentials:"same-origin",cache:"no-store"});
+          if(!response.ok)throw new Error("无法获取当前桌面画面，请刷新后重试");
+          const bytes=await response.arrayBuffer();
+          const digest=await crypto.subtle.digest("SHA-256",bytes);
+          const frame_sha256=Array.from(new Uint8Array(digest),value=>value.toString(16).padStart(2,"0")).join("");
+          args={...args,frame_sha256};
+        }
+        return api(base + "/tasks/" + task.id + "/browser/control","POST",{action:name,arguments:args,expected_updated:task.updated});
+      };
       if(rtcActive){
         card.append(rtcPreview.video,button("停止 WebRTC 预览",stopRtc));
       }else if (task.has_frame) {
@@ -346,9 +357,8 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
         }));
       }
       if (desktop && !preview && !task.stop_requested && ["paused","interrupted"].includes(task.status)) {
-        card.append(node("p","独立离线 Linux 沙箱。仅 workspace 文件夹中明确保存的检查点可在新桌面恢复（需管理员启用），不保存进程和窗口。"));
-        card.append(button("启动独立桌面",() => action("start",{})));
-        card.append(button("恢复工作区",async()=>{if(confirm("关闭当前桌面后，可在同一任务的新桌面恢复已加密保存的文件、受控配置及应用列表。确认恢复？"))await action("restore_workspace",{});}));
+        card.append(node("p","独立离线 Linux 沙箱。启动时自动恢复本任务最近一次有效的加密检查点，包括工作区文件、受控应用配置及允许恢复的应用列表；不恢复进程内存或未保存内容。"));
+        card.append(button("启动 / 自动恢复桌面", () => action("start",{})));
         card.append(button("清除工作区检查点",async()=>{if(confirm("停止自动检查点并永久删除当前任务的已保存检查点？不会删除正在运行的桌面文件。"))await action("clear_workspace",{});}));
         if(task.status==="paused"){
           for(const [app,label] of [["editor","文本编辑器"],["files","文件管理器"],["terminal","终端"],["calculator","计算器"]])

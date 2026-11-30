@@ -1090,3 +1090,43 @@ def test_autosave_lease_expires_and_renewal_never_reenables(monkeypatch):
     assert session["autosave"] is False
     with pytest.raises(runner.Rejected):
         runner.desktop_command(owner,task,"renew_autosave",{},manual=True)
+
+
+def test_desktop_start_automatically_restores_task_checkpoint_after_restart(monkeypatch):
+    owner,task="a"*64,"b"*36
+    snapshot={"files":[{"name":"notes.txt","data":"aGVsbG8="}],
+              "environment":{"apps":["editor"],"config":[{"name":"mousepad/mousepadrc","data":"eA=="}]}}
+    monkeypatch.setenv("DOT_DESKTOP_SESSION_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{})
+    monkeypatch.setattr(runner,"SESSIONS",{})
+    monkeypatch.setattr(runner,"desktop_checkpoint",lambda *args,**kwargs:snapshot if kwargs.get("allow_missing") else snapshot)
+    monkeypatch.setattr(runner,"desktop_sandbox_command",lambda *args:["30s"])
+    class Stream:
+        def fileno(self): return 1
+    class Process:
+        stdin=Stream()
+        stdout=Stream()
+        def poll(self): return None
+    process=Process()
+    monkeypatch.setattr(runner.subprocess,"Popen",lambda *args,**kwargs:process)
+    monkeypatch.setattr(runner.os,"set_blocking",lambda *args,**kwargs:None)
+    calls=[]
+    def exchange(proc,command,client):
+        calls.append(command)
+        return {"ok":True,"data":[{"text":"Offline Linux desktop"}],"frame":""}
+    monkeypatch.setattr(runner,"desktop_exchange",exchange)
+    result=runner.desktop_command(owner,task,"start",{},manual=True)
+    assert calls[0]["action"]=="restore_workspace"
+    assert calls[0]["files"]==snapshot["files"]
+    assert calls[0]["environment"]==snapshot["environment"]
+    assert result["data"][0]["workspace_restored"] is True
+
+
+def test_desktop_manual_runner_rejects_missing_frame_binding(monkeypatch):
+    monkeypatch.setenv("DOT_DESKTOP_SESSION_ENABLED","1")
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{})
+    with pytest.raises(runner.Rejected,match="fresh desktop frame"):
+        runner.desktop_command("a"*64,"b"*36,"click",{"x":1,"y":2},manual=True)

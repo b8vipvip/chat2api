@@ -167,17 +167,20 @@ def browser_arguments(action, args):
     """Validate before admission; runner independently enforces its own boundary."""
     if action == "navigate" and set(args)=={"url"} and isinstance(args["url"],str) and 1<=len(args["url"])<=1800:
         return
-    if action == "click" and set(args)=={"x","y"} and all(type(args[k]) is int for k in ("x","y")) and 0<=args["x"]<800 and 0<=args["y"]<450:
+    frame_bound = (set(args).difference({"frame_sha256"}) in ({"x","y"},{"text"},{"dy"},{"key"})
+                    and ("frame_sha256" not in args or isinstance(args["frame_sha256"],str)
+                         and re.fullmatch(r"[0-9a-f]{64}",args["frame_sha256"])))
+    if action == "click" and frame_bound and set(args).difference({"frame_sha256"})=={"x","y"} and all(type(args[k]) is int for k in ("x","y")) and 0<=args["x"]<800 and 0<=args["y"]<450:
         return
-    if action == "type_text" and set(args)=={"text"} and isinstance(args["text"],str) and 1<=len(args["text"])<=1000:
+    if action == "type_text" and frame_bound and set(args).difference({"frame_sha256"})=={"text"} and isinstance(args["text"],str) and 1<=len(args["text"])<=1000:
         return
-    if action == "scroll" and set(args)=={"dy"} and type(args["dy"]) is int and -2000<=args["dy"]<=2000:
+    if action == "scroll" and frame_bound and set(args).difference({"frame_sha256"})=={"dy"} and type(args["dy"]) is int and -2000<=args["dy"]<=2000:
         return
     if action in {"observe", "restore", "start", "close", "save_workspace", "restore_workspace", "clear_workspace", "save_close", "enable_autosave", "disable_autosave"} and not args:
         return
     if action == "open_app" and set(args)=={"app"} and isinstance(args["app"],str) and args["app"] in {"terminal","editor","files","calculator"}:
         return
-    if action == "press_key" and set(args)=={"key"} and isinstance(args["key"],str) and args["key"] in {
+    if action == "press_key" and frame_bound and set(args).difference({"frame_sha256"})=={"key"} and isinstance(args["key"],str) and args["key"] in {
         "Tab","Shift+Tab","Enter","Escape","Backspace","Delete","ArrowUp","ArrowDown",
         "ArrowLeft","ArrowRight","Home","End","PageUp","PageDown","Space"
     }:
@@ -1401,7 +1404,7 @@ class DotStore:
                            (frame,task["owner"],task["id"]))
             return status
 
-    def manual_claim(self, owner, task_id, expected_updated, action):
+    def manual_claim(self, owner, task_id, expected_updated, action, expected_frame_sha256=None):
         with self.tx() as db:
             row = db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",(owner,task_id)).fetchone()
             if not row:
@@ -1417,6 +1420,15 @@ class DotStore:
                 raise ValueError("Action not permitted for browser task")
             if row["updated"] != expected_updated:
                 raise ValueError("Browser state changed; refresh before operating")
+            if desktop and action in {"click","type_text","scroll","press_key"}:
+                if not isinstance(expected_frame_sha256,str) or not re.fullmatch(r"[0-9a-f]{64}",expected_frame_sha256):
+                    raise ValueError("A fresh desktop frame is required for input")
+                try:
+                    stored_frame=base64.b64decode(row["browser_frame"],validate=True)
+                except (ValueError,TypeError,binascii.Error):
+                    raise ValueError("Desktop frame is unavailable; refresh before input")
+                if not stored_frame or not secrets.compare_digest(hashlib.sha256(stored_frame).hexdigest(),expected_frame_sha256):
+                    raise ValueError("Desktop frame changed; refresh before input")
             policy=self._policy(db,owner)
             if (not policy["enabled"] or row["approval_status"] in {"pending","rejected"}
                     or (policy["require_approval_for_compute"] and row["approval_status"]!="approved")):
@@ -2983,7 +2995,8 @@ def install_dot_v1(app: FastAPI):
         owner, principal = await identity(request, True)
         try:
             browser_arguments(body.action,body.arguments)
-            task = await asyncio.to_thread(store.manual_claim,owner,str(task_id),body.expected_updated,body.action)
+            task = await asyncio.to_thread(store.manual_claim,owner,str(task_id),body.expected_updated,body.action,
+                                           expected_frame_sha256=body.arguments.get("frame_sha256"))
         except (KeyError,ValueError) as error:
             raise conflict(error) from error
         try:

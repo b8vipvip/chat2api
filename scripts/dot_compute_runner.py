@@ -770,7 +770,7 @@ def desktop_environment(value):
     return {"apps":list(apps),"config":list(config)}
 
 
-def desktop_checkpoint(owner, task, *, files=None, clear=False, environment=None, include_environment=False):
+def desktop_checkpoint(owner, task, *, files=None, clear=False, environment=None, include_environment=False, allow_missing=False):
     """Encrypted per-task snapshot with legacy read/clear compatibility."""
     if not re.fullmatch(r"[0-9a-f]{64}", owner) or not re.fullmatch(r"[0-9a-f-]{36}", task):
         raise Rejected("Invalid workspace identity")
@@ -832,6 +832,8 @@ def desktop_checkpoint(owner, task, *, files=None, clear=False, environment=None
     if files is None:
         state=old if old is not None else (previous if legacy_matches else None)
         if state is None:
+            if allow_missing:
+                return None
             raise Rejected("No workspace checkpoint for this task")
         return state if include_environment else state["files"]
     files=workspace_files(files)
@@ -1029,6 +1031,13 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
         raise Rejected("Invalid desktop identity")
     if os.environ.get("DOT_DESKTOP_SESSION_ENABLED")!="1":
         raise Rejected("Desktop session disabled")
+    input_action=tool in {"click","type_text","scroll","press_key"}
+    expected_frame=None
+    if manual and input_action:
+        expected_frame=args.get("frame_sha256")
+        if not isinstance(expected_frame,str) or not re.fullmatch(r"[0-9a-f]{64}",expected_frame):
+            raise Rejected("A fresh desktop frame is required for input")
+        args={key:value for key,value in args.items() if key!="frame_sha256"}
     desktop_arguments(tool,args,manual)
     reap_sessions()
     session=DESKTOP_SESSIONS.get(owner)
@@ -1068,6 +1077,10 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
         if session is not None:
             raise Rejected("Close the existing desktop before restoring")
         restored = desktop_checkpoint(owner,task,include_environment=True)
+    elif tool=="start" and session is None and os.environ.get("DOT_DESKTOP_PERSISTENCE_ENABLED")=="1":
+        # Starting a task after an API/runner restart resumes only its own
+        # last committed encrypted checkpoint. No uncertain action is replayed.
+        restored = desktop_checkpoint(owner,task,include_environment=True,allow_missing=True)
     if tool in {"save_workspace","save_close"}:
         desktop_state_config()
     if tool=="close":
@@ -1089,15 +1102,23 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
         session={"task":task,"name":name,"process":proc,"created":time.monotonic(),"last":time.monotonic()}
         DESKTOP_SESSIONS[owner]=session
     try:
-        command = {"action":"save_workspace" if tool=="save_close" else tool,**args}
-        if not manual and tool in {"click","type_text","scroll","press_key"}:
-            # The child compares a fresh screenshot immediately before input.
-            command["expected_frame"] = command.pop("frame_sha256")
+        command_action=("restore_workspace" if restored is not None else
+                        "save_workspace" if tool=="save_close" else tool)
+        command = {"action":command_action,**args}
+        if input_action:
+            if not manual:
+                # The child compares a fresh screenshot immediately before input.
+                command["expected_frame"] = command.pop("frame_sha256")
+            else:
+                command["expected_frame"] = expected_frame
         if restored is not None:
             command["files"] = restored["files"]
             if restored["environment"]!={"apps":[],"config":[]}:
                 command["environment"]=restored["environment"]
         result=desktop_exchange(session["process"],command,client)
+        if restored is not None:
+            result["data"][0]["workspace_restored"]=True
+            result["data"][0]["text"]="Desktop started and the last committed workspace checkpoint was restored"
         files = result.pop("workspace",None)
         environment=result.pop("environment",None)
         if tool in {"save_workspace","save_close"}:
