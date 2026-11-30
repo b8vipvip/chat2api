@@ -584,6 +584,10 @@
       // Copy text is the same adjacent code block already counted in the tree.
       counts.chars += (value.control.label || "").length;
       if (counts.chars > MAX_TEXT) return false;
+      if(tag==="input" && value.control.kind==="radio" && value.control.group.startsWith("aria:") && value.control.checked){
+        if(counts.selectedAriaRadios.has(value.control.group))return false;
+        counts.selectedAriaRadios.add(value.control.group);
+      }
       if (tag==="div" && value.control.kind==="tablist") {
         const group=value.control.group;
         if (counts.tablistGroups.has(group)) return false;
@@ -655,7 +659,7 @@
         !Array.isArray(snapshot.files) || snapshot.files.length > 10) return false;
     const counts={
       nodes:0,chars:0,interactionIds:new Set(),surfaceIds:new Set(),
-      tablistGroups:new Set(),tabControlGroups:new Set(),tabSelected:new Map(),
+      tablistGroups:new Set(),tabControlGroups:new Set(),tabSelected:new Map(),selectedAriaRadios:new Set(),
     };
     if (!validateNode(snapshot.root,0,"",counts)) return false;
     return counts.tablistGroups.size===counts.tabControlGroups.size

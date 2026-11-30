@@ -436,6 +436,7 @@
       return tabGroupIds.get(tabList);
     };
     const ariaRadioGroups=new Map();
+    const selectedAriaRadios=new Set();
     const ariaRadioGroupId=group=>{
       if(!group || ariaRadioGroups.size>=9999)return "";
       if(!ariaRadioGroups.has(group))ariaRadioGroups.set(group,"aria:"+(ariaRadioGroups.size+1));
@@ -493,6 +494,13 @@
             computed.display==="none" || computed.visibility==="hidden")return null;
         const groupId=ariaRadioGroupId(group);
         if(!groupId)return null;
+        if(checked==="true"){
+          if(selectedAriaRadios.has(groupId)){
+            active.nativeStructuralFailure="interactive-radio-multiple-selection";
+            truncated=true;return null;
+          }
+          selectedAriaRadios.add(groupId);
+        }
         if(chars+label.length>textBudget){
           active.nativeStructuralFailure="interactive-radio-label-budget";
           truncated=true;return null;

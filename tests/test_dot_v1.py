@@ -1065,3 +1065,24 @@ def test_read_agent_recovery_preserves_stop_and_pause_intent(tmp_path):
         current=store.list("a")[0]
         assert current["status"]==expected
         assert store.agent_tool_evidence("a",row["id"])[0]["status"]=="uncertain"
+
+
+def test_read_agents_pause_fences_new_calls_and_preserves_completed_roles(tmp_path):
+    import uuid
+    from app.dot_v1 import DotStore,DotGoal
+    store=DotStore(tmp_path)
+    row=store.create("a",DotGoal(goal="read",model="default",provider="github",multi_agent=True,
+        idempotency_key=uuid.uuid4()),"binding")
+    task=store.claim("a",row["id"])
+    assert store.start_agents(task)
+    store.save_partial_agent_result(task,2,{"role":"review","content":"saved"})
+    store.control("a",row["id"],"pause")
+    assert store.read_agent_intent(task)=="pause"
+    with pytest.raises(ValueError):
+        store.reserve_agent_tool(task,0,0,{"action":"tool","name":"github.get_repository","arguments":{"repository":"a/b"}})
+    assert store.pause_read_agents(task)
+    assert store.list("a")[0]["status"]=="paused"
+    store.control("a",row["id"],"resume")
+    resumed=store.claim("a",row["id"],scheduled=True)
+    assert store.start_agents(resumed)
+    assert store.partial_agent_result(resumed,2)["content"]=="saved"

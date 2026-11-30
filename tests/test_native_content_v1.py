@@ -1298,3 +1298,11 @@ def test_custom_aria_radio_group_namespace():
         node["control"]["group"]=invalid
         with pytest.raises(ValueError):
             validate_native_snapshot(doc)
+
+
+def test_custom_aria_radio_rejects_multiple_selected_options():
+    def radio(n):
+        return {"tag":"input","interaction_id":f"nc_1_{n}","control":{"kind":"radio","label":str(n),
+            "disabled":False,"checked":True,"group":"aria:1"}}
+    with pytest.raises(ValueError,match="multiple selected"):
+        validate_native_snapshot({"version":1,"revision":1,"root":{"tag":"div","children":[radio(1),radio(2)]}})

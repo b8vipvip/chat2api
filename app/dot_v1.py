@@ -988,7 +988,7 @@ class DotStore:
         with self.tx() as db:
             row=db.execute("""SELECT * FROM dot_tasks WHERE owner=? AND id=? AND request_id=?
                 AND status='running' AND multi_agent=1 AND agent_tool_mode=1
-                AND agent_state='running' AND stop_requested=0 AND lease_until>?""",
+                AND agent_state='running' AND stop_requested=0 AND pause_requested=0 AND lease_until>?""",
                 (task["owner"],task["id"],task["request_id"],time.time())).fetchone()
             if not row:
                 raise ValueError("Sub-agent execution lease lost")
@@ -1022,6 +1022,29 @@ class DotStore:
                 for item in db.execute("""SELECT plan,evidence,status FROM dot_agent_tool_steps
                     WHERE owner=? AND task_id=? AND agent=? AND status IN ('completed','failed','uncertain')
                     ORDER BY ordinal""",(owner,task_id,agent))]
+
+    def read_agent_intent(self, task):
+        with self.tx() as db:
+            row=db.execute("""SELECT stop_requested,pause_requested FROM dot_tasks
+                WHERE owner=? AND id=? AND request_id=? AND status='running' AND agent_tool_mode=1""",
+                (task["owner"],task["id"],task["request_id"])).fetchone()
+            if not row or row["stop_requested"]:
+                return "stop"
+            return "pause" if row["pause_requested"] else "continue"
+
+    def pause_read_agents(self, task):
+        with self.tx() as db:
+            changed=db.execute("""UPDATE dot_tasks SET status='paused',lease_until=0,pause_requested=0,
+                agent_state=CASE WHEN agent_state='running' THEN 'pending' ELSE agent_state END,
+                request_id='',updated=?
+                WHERE owner=? AND id=? AND request_id=? AND status='running'
+                AND agent_tool_mode=1 AND agent_state IN ('running','ready') AND pause_requested=1 AND stop_requested=0""",
+                (time.time(),task["owner"],task["id"],task["request_id"])).rowcount
+            if changed:
+                db.execute("""UPDATE dot_agent_tool_steps SET status='uncertain',updated=?
+                    WHERE owner=? AND task_id=? AND lease_id=? AND status='pending'""",
+                    (time.time(),task["owner"],task["id"],task["request_id"]))
+            return changed==1
 
     def agent_read_history(self, task, agent):
         with self.tx() as db:
@@ -1102,7 +1125,8 @@ class DotStore:
         with self.tx() as db:
             return db.execute("""UPDATE dot_tasks SET agent_state='synthesizing',updated=?
                 WHERE owner=? AND id=? AND request_id=? AND status='running'
-                AND multi_agent=1 AND agent_state='ready' AND stop_requested=0""",
+                AND multi_agent=1 AND agent_state='ready' AND stop_requested=0
+                AND (agent_tool_mode=0 OR pause_requested=0)""",
                 (time.time(),task["owner"],task["id"],task["request_id"])).rowcount==1
 
     def complete_agent_synthesis(self, task):
@@ -1505,8 +1529,8 @@ class DotRuntime:
         history=await asyncio.to_thread(self.store.agent_read_history,task,index)
         user,_=await resolve_dot_task_principal(self.app,task["owner"])
         for ordinal in range(len(history),MAX_AGENT_READ_STEPS+1):
-            if await asyncio.to_thread(self.store.stopped,task["owner"],task["id"],task["request_id"]):
-                raise RuntimeError("Sub-agent stopped")
+            if await asyncio.to_thread(self.store.read_agent_intent,task)!="continue":
+                raise RuntimeError("Sub-agent stopped or paused")
             _,current_principal=await resolve_dot_task_principal(self.app,task["owner"])
             check_dot_model(self.app,current_principal,task["model"])
             verify_binding(self.app,task)
@@ -1539,8 +1563,8 @@ class DotRuntime:
             failed=False
             try:
                 verify_binding(self.app,task)
-                if await asyncio.to_thread(self.store.stopped,task["owner"],task["id"],task["request_id"]):
-                    raise RuntimeError("Sub-agent stopped before read")
+                if await asyncio.to_thread(self.store.read_agent_intent,task)!="continue":
+                    raise RuntimeError("Sub-agent stopped or paused before read")
                 user,current_principal=await resolve_dot_task_principal(self.app,task["owner"])
                 check_dot_model(self.app,current_principal,task["model"])
                 tool=plan["name"].split(".",1)[1]
@@ -1599,6 +1623,8 @@ class DotRuntime:
                 return {"role":role,"content":content[:4000]}
             async def call_agent(index,role,focus):
                 if task.get("agent_tool_mode"):
+                    if await asyncio.to_thread(self.store.read_agent_intent,task)!="continue":
+                        raise RuntimeError("Sub-agent stopped or paused")
                     saved=await asyncio.to_thread(self.store.partial_agent_result,task,index)
                     if saved:
                         return saved
@@ -1611,6 +1637,8 @@ class DotRuntime:
             results=[item for item in outputs if isinstance(item,dict)]
             if await asyncio.to_thread(self.store.stopped,task["owner"],task["id"],task["request_id"]):
                 await self.finish(task,"cancelled",error="Multi-agent analysis stopped by user")
+                return None
+            if task.get("agent_tool_mode") and await asyncio.to_thread(self.store.pause_read_agents,task):
                 return None
             if len(results)<2:
                 await self.finish(task,"failed",error="Fewer than two sub-agents completed successfully")
@@ -1645,6 +1673,8 @@ class DotRuntime:
                 check_dot_model(self.app,principal,task["model"])
                 verify_binding(self.app,task)
             if not await asyncio.to_thread(self.store.begin_agent_synthesis,task):
+                if task.get("agent_tool_mode") and await asyncio.to_thread(self.store.pause_read_agents,task):
+                    return None
                 await self.finish(task,"cancelled",error="Synthesis stopped before dispatch")
                 return None
             task["agent_state"]="synthesizing"
