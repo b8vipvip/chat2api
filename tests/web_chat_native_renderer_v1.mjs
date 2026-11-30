@@ -851,3 +851,20 @@ assert.deepEqual(JSON.parse(JSON.stringify(customCalls[1])),{
   interaction_id:"nc_19_2",revision:19,action:"set_pressed",value:true
 });
 assert.equal(customButtons[1].attributes["aria-checked"],"true");
+
+{
+  const snapshot=structuredClone(toggleSnapshot);
+  snapshot.root.children[0].control.role="disclosure";
+  const host=new FakeElement("host");
+  const calls=[];
+  assert.equal(interactiveRenderer.validateSnapshot(snapshot),true);
+  assert.equal(interactiveRenderer.renderNativeSnapshot(host,snapshot,[],async payload=>{
+    calls.push(payload);return {ok:true,persisted:true};
+  }),true);
+  const control=findTag(host,"button");
+  assert.equal(control.attributes["aria-expanded"],"false");
+  assert.equal(control.attributes["aria-pressed"],undefined);
+  await control.events.click();
+  assert.equal(control.attributes["aria-expanded"],"true");
+  assert.equal(calls[0].action,"set_pressed");
+}
