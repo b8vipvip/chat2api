@@ -97,3 +97,7 @@ Dot 仅开放 `slack.search_messages` 与 `slack.get_thread`，支持分页和�
 
 ### 手动恢复浏览器检查点（D-06/D-07）
 Runner 将最近一次成功浏览器动作的可恢复 HTTPS 页面 URL 与当前 task ID 一起放入原有每用户 AES-GCM 加密 profile；不保存可恢复 URL 中的查询参数、片段或 URL 凭据（这些页面不会提供自动恢复）。重启/中断后，暂停或中断的同一任务可由用户明确触发「恢复上次浏览器检查点」，重新检查运营者允许的主机，并在独立沙箱内以 GET 打开保存的页面。禁止 Agent 调用恢复、禁止跨任务恢复、禁止恢复已请求停止的任务。重新打开不重放点击、输入、登录 POST 或未确认工具步骤；旧画面清空，成功后保持暂停且丢弃旧计划，用户检查后再恢复 Agent。清除登录状态同时撤销检查点。旧版 profile 没有任务绑定检查点时不提供此功能。此恢复不保证保存浏览器进程、内存、标签页、查询参数或未提交表单；真实容器与浏览器登录验收仍需独立完成。
+
+
+### D-07 独立离线 Linux 云桌面首批实现
+独立 Docker 镜像 dot_compute/Dockerfile.desktop 运行 Xvfb + Openbox，包含文本编辑器、文件管理器、终端、计算器；非 root、无网络、无宿主挂载、固定 digest、gVisor、固定资源限制，进程生命周期最长 30 分钟/空闲 10 分钟。运行器配置 DOT_DESKTOP_SESSION_ENABLED=1、DOT_DESKTOP_SESSION_IMAGE=<固定 digest>，服务端 CHAT2API_DOT_COMPUTE_PROVIDERS 增加 desktop_session；默认关闭。账户任务绑定、计算审批、工具预算、人工租约及已有 MJPEG 预览复用现有 Dot 控制面。Agent 仅能启动/打开预设应用/读取窗口元数据/关闭；人工接管可使用指针、文字和有限按键，不访问宿主剪贴板、Worker 登录态或浏览器 profile。桌面重启仅创建新环境，不恢复文件和进程；持久卷、完整联网桌面、实时视频编码和模型视觉闭环仍未完成。先在独立 runner 构建镜像并通过真实 gVisor/Xvfb 验证，再启用。
