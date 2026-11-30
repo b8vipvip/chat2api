@@ -708,6 +708,51 @@
     return true;
   }
 
+  function bindRadioInteraction(element,value,context) {
+    const group=element.name;
+    if(!context.radioMembers.has(group))context.radioMembers.set(group,new Set());
+    const members=context.radioMembers.get(group);
+    members.add(element);
+    const interactionId=String(value?.interaction_id || "");
+    if(!interactionId || typeof context.onInteraction!=="function")return false;
+    const reconcile=()=>{
+      const accepted=context.radioSelection.get(group);
+      for(const member of members)member.checked=member===accepted;
+    };
+    element.addEventListener("change",async()=>{
+      // The browser unchecks siblings before firing change. Restore the last
+      // acknowledged selection while a request is pending, even on siblings.
+      if(context.pendingRadioGroups.has(group) || !element.checked
+          || context.radioSelection.get(group)===element){
+        reconcile();
+        return;
+      }
+      context.pendingRadioGroups.add(group);
+      element.setAttribute("aria-busy","true");
+      reconcile();
+      try{
+        const result=await context.onInteraction({
+          interaction_id:interactionId,revision:context.revision,
+          action:"set_checked",value:true,
+        });
+        if(result?.ok!==true)throw new Error("native radio action was not acknowledged");
+        context.radioSelection.set(group,element);
+        element.removeAttribute?.("aria-invalid");
+        if(result.persisted===false)
+          element.setAttribute("title","操作已同步到 Worker，但服务器尚未确认持久化");
+        else element.removeAttribute?.("title");
+      }catch(_){
+        element.setAttribute("aria-invalid","true");
+        element.setAttribute("title","同步失败，请重试");
+      }finally{
+        reconcile();
+        context.pendingRadioGroups.delete(group);
+        element.removeAttribute?.("aria-busy");
+      }
+    });
+    return true;
+  }
+
   function bindTabInteraction(element,value,context) {
     const interactionId=String(value?.interaction_id || "");
     const control=value?.control || {};
@@ -1069,20 +1114,7 @@
         bindNativeInteraction(element,value,context,"change","set_value",
           ()=>Number(element.value),previous=>{element.value=String(previous);});
       } else if (value.control.kind==="radio") {
-        const groupName = element.name;
-        bindNativeInteraction(element,value,context,"change","set_checked",
-          ()=>Boolean(element.checked),
-          previous=>{
-            if (previous) {
-              element.checked=true;
-              context.radioSelection.set(groupName,element);
-            } else {
-              const acceptedRadio=context.radioSelection.get(groupName);
-              if (acceptedRadio && acceptedRadio!==element) acceptedRadio.checked=true;
-              element.checked=false;
-            }
-          },
-          next=>{if(next) context.radioSelection.set(groupName,element);});
+        bindRadioInteraction(element,value,context);
       } else {
         bindNativeInteraction(element,value,context,"change","set_checked",
           ()=>Boolean(element.checked),previous=>{element.checked=Boolean(previous);});
@@ -1273,7 +1305,7 @@
         (hasLocalOnlyControls(snapshot.root,onInteraction) ? " · 部分控件仅在本地预览" : "");
       const references = normalizeSourceReferences(sourceReferences);
       const root = document.createElement("div"); root.className = "native-rich-root";
-      root.appendChild(createNode(snapshot.root,snapshot,0,{references,layouts:classifyLayout(snapshot.root),radioGroups:new Map(),radioSelection:new Map(),radioIndex:0,tabSelection:new Map(),pendingTabGroups:new Set(),prefix:"native-"+(++renderSequence),onInteraction,revision:snapshot.revision}));
+      root.appendChild(createNode(snapshot.root,snapshot,0,{references,layouts:classifyLayout(snapshot.root),radioGroups:new Map(),radioSelection:new Map(),radioMembers:new Map(),pendingRadioGroups:new Set(),radioIndex:0,tabSelection:new Map(),pendingTabGroups:new Set(),prefix:"native-"+(++renderSequence),onInteraction,revision:snapshot.revision}));
       const files = document.createElement("div"); files.className = "native-generated-files";
       for (const item of snapshot.files) {
         if (!item || typeof item !== "object" || typeof item.filename !== "string") continue;

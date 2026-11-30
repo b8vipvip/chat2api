@@ -868,3 +868,45 @@ assert.equal(customButtons[1].attributes["aria-checked"],"true");
   assert.equal(control.attributes["aria-expanded"],"true");
   assert.equal(calls[0].action,"set_pressed");
 }
+
+
+// Group-level authoritative selection: no stale sibling requests or rollback
+// to a member's original (rather than latest acknowledged) checked state.
+{
+  const snapshot={version:1,revision:20,finality:"verified-final",assets:[],files:[],
+    root:{tag:"div",children:[0,1,2].map(index=>({
+      tag:"input",interaction_id:"nc_20_"+(index+1),
+      control:{kind:"radio",label:"Choice "+index,disabled:false,checked:index===0,group:"aria:1"}
+    }))}};
+  const host=new FakeElement("host"), calls=[];
+  let acknowledge;
+  assert.equal(renderer.renderNativeSnapshot(host,snapshot,[],payload=>{
+    calls.push(payload);
+    return new Promise(resolve=>{acknowledge=resolve;});
+  }),true);
+  const inputs=findAll(host,node=>node.tagName==="input");
+  const choose=index=>{
+    inputs.forEach((input,i)=>{input.checked=i===index;});
+    return inputs[index].events.change();
+  };
+  const state=()=>inputs.map(input=>input.checked);
+  const first=choose(1);
+  assert.deepEqual(state(),[true,false,false]);
+  await choose(2);
+  assert.equal(calls.length,1);
+  assert.deepEqual(state(),[true,false,false]);
+  acknowledge({ok:true,persisted:true});
+  await first;
+  assert.deepEqual(state(),[false,true,false]);
+  const rejected=choose(0);
+  assert.equal(calls.length,2,"previously selected member must be selectable again");
+  acknowledge({ok:false});
+  await rejected;
+  assert.deepEqual(state(),[false,true,false]);
+  const accepted=choose(0);
+  acknowledge({ok:true});
+  await accepted;
+  assert.deepEqual(state(),[true,false,false]);
+  assert.equal(calls.length,3);
+  assert.ok(calls.every(call=>call.action==="set_checked"&&call.value===true));
+}
