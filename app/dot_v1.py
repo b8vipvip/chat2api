@@ -129,6 +129,7 @@ class DotDevicePair(BaseModel):
     model_config = ConfigDict(extra="forbid")
     code: str = Field(pattern=r"^[0-9a-f]{64}$")
     name: str = Field(min_length=1,max_length=80)
+    protocol: Literal[1,2] = 1
 
 
 class DotDeviceJobRequest(BaseModel):
@@ -282,6 +283,8 @@ class DotStore:
                 id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL,
                 token_hash TEXT NOT NULL, created REAL NOT NULL, expires REAL NOT NULL,
                 last_seen REAL NOT NULL)""")
+            if "protocol" not in {row[1] for row in db.execute("PRAGMA table_info(dot_local_devices)")}:
+                db.execute("ALTER TABLE dot_local_devices ADD COLUMN protocol INTEGER NOT NULL DEFAULT 1")
             db.execute("CREATE INDEX IF NOT EXISTS dot_devices_owner ON dot_local_devices(owner)")
             db.execute("""CREATE TABLE IF NOT EXISTS dot_device_jobs (
                 owner TEXT NOT NULL, id TEXT NOT NULL, device_id TEXT NOT NULL,
@@ -938,7 +941,7 @@ class DotStore:
             if evidence_id:
                 self._device_evidence(db,owner,evidence_id)
             if body.local_device_id:
-                if not local_device_enabled() or not db.execute("SELECT 1 FROM dot_local_devices WHERE owner=? AND id=? AND expires>?",(owner,body.local_device_id,now)).fetchone():
+                if not local_device_enabled() or not db.execute("SELECT 1 FROM dot_local_devices WHERE owner=? AND id=? AND expires>? AND protocol=2",(owner,body.local_device_id,now)).fetchone():
                     raise ValueError("Local device unavailable")
             profile = db.execute("SELECT instructions FROM dot_profiles WHERE owner=?", (owner,)).fetchone()
             self._admit_task(db,owner,task_id,now)
@@ -1482,6 +1485,9 @@ class DotStore:
             (expires<=? OR NOT EXISTS(SELECT 1 FROM dot_local_devices d WHERE d.id=dot_device_jobs.device_id AND d.owner=dot_device_jobs.owner))""",(now,now))
         db.execute("""UPDATE dot_device_jobs SET status='interrupted',claim_hash='',result='',result_encrypted=0,updated=?
             WHERE action='preview' AND status='claimed' AND preview_started>0 AND preview_started+12<=?""",(now,now))
+        db.execute("""UPDATE dot_device_jobs SET status='cancelled',claim_hash='',result='',result_encrypted=0,updated=?
+            WHERE status IN ('queued','claimed','pending_approval') AND (parent_task_id!='' OR action NOT IN ('screenshot','read_text'))
+            AND EXISTS(SELECT 1 FROM dot_local_devices d WHERE d.owner=dot_device_jobs.owner AND d.id=dot_device_jobs.device_id AND d.protocol!=2)""",(now,))
         db.execute("""UPDATE dot_device_jobs SET result='',result_encrypted=0
             WHERE action='preview' AND status!='claimed' AND result!=''""")
         db.execute("DELETE FROM dot_device_jobs WHERE updated<? AND status NOT IN ('queued','claimed','pending_approval')",(now-86400,))
@@ -1505,7 +1511,9 @@ class DotStore:
                        (owner,hashlib.sha256(code.encode()).hexdigest(),now+300))
         return {"code":code,"expires_in":300}
 
-    def pair_local_device(self, code, name):
+    def pair_local_device(self, code, name, protocol=1):
+        if type(protocol) is not int or protocol not in (1,2):
+            raise ValueError("Unsupported device protocol")
         if not local_device_enabled() or not re.fullmatch(r"[0-9a-f]{64}",code):
             raise ValueError("Pairing unavailable")
         if not isinstance(name,str) or not 1<=len(name.strip())<=80 or any(ord(ch)<32 or ord(ch)==127 for ch in name):
@@ -1524,8 +1532,9 @@ class DotStore:
                     or db.execute("SELECT count(*) FROM dot_local_devices").fetchone()[0]>=256):
                 raise ValueError("Device capacity reached")
             db.execute("DELETE FROM dot_device_pairings WHERE owner=?",(owner,))
-            db.execute("INSERT INTO dot_local_devices VALUES(?,?,?,?,?,?,?)",
-                       (device_id,owner,name.strip(),hashlib.sha256(token.encode()).hexdigest(),now,now+86400,now))
+            db.execute("""INSERT INTO dot_local_devices(id,owner,name,token_hash,created,expires,last_seen,protocol)
+                       VALUES(?,?,?,?,?,?,?,?)""",
+                       (device_id,owner,name.strip(),hashlib.sha256(token.encode()).hexdigest(),now,now+86400,now,protocol))
         return {"id":device_id,"token":token,"expires_in":86400,"heartbeat_seconds":30}
 
     def local_device_owner(self, device_id, token):
@@ -1553,7 +1562,7 @@ class DotStore:
         now=time.time()
         with self.tx() as db:
             self._prune_devices(db,now)
-            rows=db.execute("SELECT id,name,created,expires,last_seen FROM dot_local_devices WHERE owner=? ORDER BY created DESC",(owner,)).fetchall()
+            rows=db.execute("SELECT id,name,created,expires,last_seen,protocol FROM dot_local_devices WHERE owner=? ORDER BY created DESC",(owner,)).fetchall()
             return [{**dict(row),"online":local_device_enabled() and now-row["last_seen"]<=90} for row in rows]
 
     def revoke_local_device(self, owner, device_id):
@@ -1569,6 +1578,7 @@ class DotStore:
         if (not local_device_enabled() or not row or not self._policy(db,owner)["enabled"]
                 or not secrets.compare_digest(row["token_hash"],hashlib.sha256(token.encode()).hexdigest())):
             raise ValueError("Device authorization unavailable")
+        return row
 
     def create_device_job(self,owner,device_id,body):
         with self.tx() as db:
@@ -1585,10 +1595,12 @@ class DotStore:
             if old["status"]=="deleted" or old["parent_task_id"]!=parent_task_id or old["device_id"]!=device_id or old["action"]!=body.action:
                 raise ValueError("Device job idempotency key reused")
             return job_id
-        device=db.execute("SELECT 1 FROM dot_local_devices WHERE owner=? AND id=? AND expires>?",
+        device=db.execute("SELECT protocol FROM dot_local_devices WHERE owner=? AND id=? AND expires>?",
                           (owner,device_id,now)).fetchone()
         if not device:
             raise KeyError(device_id)
+        if device["protocol"]!=2 and (parent_task_id or body.action not in {"screenshot","read_text"}):
+            raise ValueError("Upgrade and re-pair the local client first")
         if db.execute("SELECT 1 FROM dot_device_jobs WHERE owner=? AND device_id=? AND status IN ('queued','claimed','pending_approval')",
                       (owner,device_id)).fetchone():
             raise ValueError("Device already has an active request")
@@ -1661,16 +1673,17 @@ class DotStore:
         now=time.time()
         with self.tx() as db:
             self._prune_devices(db,now)
-            self._device_job_authority(db,owner,device_id,token)
+            device=self._device_job_authority(db,owner,device_id,token)
             approval=self._policy(db,owner)["require_approval_for_compute"]
             row=db.execute("""SELECT id,action,parent_task_id FROM dot_device_jobs WHERE owner=? AND device_id=?
                 AND status='queued' AND expires>? AND (?=0 OR approval_status='approved')
+                AND (?=2 OR (parent_task_id='' AND action IN ('screenshot','read_text')))
                 AND (action NOT IN ('click_once','navigation_key') OR (?=1 AND approval_status='approved' AND parent_task_id=''))
                 AND (parent_task_id='' OR EXISTS(SELECT 1 FROM dot_tasks t
                     WHERE t.owner=dot_device_jobs.owner AND t.id=dot_device_jobs.parent_task_id
                     AND t.phase='device_wait' AND t.status='scheduled' AND t.stop_requested=0
                     AND t.local_device_job_id=dot_device_jobs.id))
-                ORDER BY created LIMIT 1""",(owner,device_id,now,int(approval),int(local_input_enabled()))).fetchone()
+                ORDER BY created LIMIT 1""",(owner,device_id,now,int(approval),device["protocol"],int(local_input_enabled()))).fetchone()
             if not row:
                 return None
             claim=secrets.token_hex(32)
@@ -1700,7 +1713,7 @@ class DotStore:
             raise ValueError("Invalid screenshot") from error
 
     def _checked_device_claim(self,db,owner,device_id,token,job_id,claim,now):
-        self._device_job_authority(db,owner,device_id,token)
+        device=self._device_job_authority(db,owner,device_id,token)
         policy=self._policy(db,owner)
         row=db.execute("""SELECT * FROM dot_device_jobs WHERE owner=? AND device_id=? AND id=?
             AND status='claimed' AND expires>? AND (?=0 OR approval_status='approved')
@@ -1710,6 +1723,7 @@ class DotStore:
                 AND t.local_device_job_id=dot_device_jobs.id))""",
             (owner,device_id,job_id,now,int(policy["require_approval_for_compute"]))).fetchone()
         if (not row or not secrets.compare_digest(row["claim_hash"],hashlib.sha256(claim.encode()).hexdigest())
+                or (device["protocol"]!=2 and (row["parent_task_id"] or row["action"] not in {"screenshot","read_text"}))
                 or (row["action"] in LOCAL_INPUT_ACTIONS and
                     (not local_input_enabled() or row["approval_status"]!="approved" or row["parent_task_id"]))):
             raise ValueError("Device job claim unavailable")
@@ -2792,7 +2806,7 @@ def install_dot_v1(app: FastAPI):
     @app.post("/api/dot-local/v1/pair")
     async def dot_device_pair(body: DotDevicePair):
         try:
-            result=await asyncio.to_thread(store.pair_local_device,body.code,body.name)
+            result=await asyncio.to_thread(store.pair_local_device,body.code,body.name,body.protocol)
         except ValueError as error:
             raise HTTPException(403,"Pairing unavailable",headers=PRIVATE) from error
         return JSONResponse(result,headers=PRIVATE)

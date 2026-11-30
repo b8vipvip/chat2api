@@ -136,7 +136,7 @@ def main():
     if not re.fullmatch(r"[0-9a-f]{64}",code):
         raise SystemExit("Invalid pairing code")
     try:
-        paired=post(opener,origin,"/api/dot-local/v1/pair",{"code":code,"name":args.name})
+        paired=post(opener,origin,"/api/dot-local/v1/pair",{"code":code,"name":args.name,"protocol":2})
     except (urllib.error.URLError,ValueError):
         raise SystemExit("Pairing failed")
     finally:

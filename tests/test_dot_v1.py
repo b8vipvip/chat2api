@@ -1464,7 +1464,7 @@ def test_agent_local_request_waits_for_approval_and_resumes_once(tmp_path,monkey
     from app.dot_v1 import DotDeviceJobResult
     monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
     store=DotStore(tmp_path)
-    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC")
+    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC",protocol=2)
     store.admin_set_policy(store._owner_hash("a"),{**store._default_policy(),"require_approval_for_compute":True})
     body=DotGoal(goal="analyze local document",model="default",idempotency_key=uuid.uuid4(),local_device_id=device["id"])
     with pytest.raises(ValueError):
@@ -1501,7 +1501,7 @@ def test_agent_local_request_stop_and_uncertain_restart_never_replay(tmp_path,mo
     from app.dot_v1 import DotDeviceJobResult
     monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
     store=DotStore(tmp_path)
-    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC")
+    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC",protocol=2)
     def start():
         row=store.create("a",DotGoal(goal="inspect",model="default",idempotency_key=uuid.uuid4(),local_device_id=device["id"]))
         store.request_agent_device_job(store.claim("a",row["id"]),"screenshot")
@@ -1531,7 +1531,7 @@ def test_local_short_preview_is_bounded_encrypted_and_revocable(tmp_path,monkeyp
     clock=[1000.0]
     monkeypatch.setattr(module.time,"time",lambda:clock[0])
     store=DotStore(tmp_path)
-    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC")
+    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC",protocol=2)
     jid=store.create_device_job("a",device["id"],DotDeviceJobRequest(action="preview",idempotency_key=uuid.uuid4()))
     claim=store.claim_device_job("a",device["id"],device["token"])["claim"]
     out=io.BytesIO()
@@ -1570,7 +1570,7 @@ def test_local_input_needs_admin_approval_and_is_not_agent_accessible(tmp_path,m
     monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
     monkeypatch.delenv("CHAT2API_DOT_LOCAL_INPUT_ENABLED",raising=False)
     store=DotStore(tmp_path)
-    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC")
+    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC",protocol=2)
     body=DotDeviceJobRequest(action="click_once",idempotency_key=uuid.uuid4())
     with pytest.raises(ValueError):
         store.create_device_job("a",device["id"],body)
@@ -1606,7 +1606,7 @@ def test_agent_local_runtime_plans_waits_and_analyzes_after_approval(tmp_path,mo
     from app.dot_v1 import DotDeviceJobResult
     monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
     store=DotStore(tmp_path)
-    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC")
+    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC",protocol=2)
     row=store.create("a",DotGoal(goal="read chosen document",model="default",idempotency_key=uuid.uuid4(),local_device_id=device["id"]))
     async def identity(app,owner):
         return {"user_id":owner},None
@@ -1628,3 +1628,19 @@ def test_agent_local_runtime_plans_waits_and_analyzes_after_approval(tmp_path,mo
     asyncio.run(runtime.run(store.claim("a",row["id"],scheduled=True)))
     assert len(calls)==2 and "approved evidence" in calls[1]
     assert store.list("a")[0]["result"]=="verified analysis"
+
+
+def test_legacy_local_client_cannot_receive_new_consent_sensitive_jobs(tmp_path,monkeypatch):
+    from app.dot_v1 import DotDeviceJobRequest
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_INPUT_ENABLED","1")
+    store=DotStore(tmp_path)
+    legacy=store.pair_local_device(store.create_device_pairing("a")["code"],"Legacy")
+    assert store.list_local_devices("a")[0]["protocol"]==1
+    for action in ("preview","click_once","navigation_key"):
+        with pytest.raises(ValueError):
+            store.create_device_job("a",legacy["id"],DotDeviceJobRequest(action=action,idempotency_key=uuid.uuid4()))
+    with pytest.raises(ValueError):
+        store.create("a",DotGoal(goal="inspect",model="default",idempotency_key=uuid.uuid4(),local_device_id=legacy["id"]))
+    jid=store.create_device_job("a",legacy["id"],DotDeviceJobRequest(action="screenshot",idempotency_key=uuid.uuid4()))
+    assert store.claim_device_job("a",legacy["id"],legacy["token"])["id"]==jid

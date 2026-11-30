@@ -205,9 +205,11 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
       row.className="utility-item";
       row.append(node("h3",device.name),node("p",device.online?"在线（本地确认后执行）":"离线"));
       if(device.online && data.local_device_enabled){
-        agentDeviceSelect.append(new Option(device.name,device.id));
-        const actions=[["screenshot","请求截图"],["read_text","请求本地选择文本文件"],["preview","请求短时画面预览"]];
-        if(data.local_input_enabled)actions.push(["click_once","请求本机选点单击"],["navigation_key","请求本机导航键"]);
+        if(device.protocol===2)agentDeviceSelect.append(new Option(device.name,device.id));
+        const actions=[["screenshot","请求截图"],["read_text","请求本地选择文本文件"]];
+        if(device.protocol===2)actions.push(["preview","请求短时画面预览"]);
+        else row.append(node("p","旧客户端：升级并重新配对后可使用自主请求、预览和键鼠。"));
+        if(device.protocol===2&&data.local_input_enabled)actions.push(["click_once","请求本机选点单击"],["navigation_key","请求本机导航键"]);
         for(const [action,label] of actions){
           row.append(button(label,async()=>{
             if(confirm(["click_once","navigation_key"].includes(action)?"必须经过管理员审批及本机逐次确认；本机操作者自行选择目标。":"设备操作者必须在本机确认；截图/文本结果保留24小时，短时预览结束即清理。"))
