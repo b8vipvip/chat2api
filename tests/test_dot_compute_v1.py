@@ -644,7 +644,7 @@ def test_desktop_workspace_child_rejects_links_and_restores_files(tmp_path):
 
 
 def test_workspace_controls_not_available_to_agent():
-    for tool in ("save_workspace","restore_workspace","clear_workspace","save_close"):
+    for tool in ("save_workspace","restore_workspace","clear_workspace","save_close","enable_autosave","disable_autosave"):
         with pytest.raises(runner.Rejected):
             runner.desktop_arguments(tool,{})
         runner.desktop_arguments(tool,{},manual=True)
@@ -1009,3 +1009,60 @@ def test_desktop_standard_user_folders_are_checkpointed_without_home_scripts(tmp
         assert 'XDG_DOCUMENTS_DIR="$HOME/workspace/Documents"' in (desk.config/"user-dirs.dirs").read_text()
     finally:
         os.close(desk.workspace_fd)
+
+
+def test_desktop_autosave_requires_opt_in_is_task_bound_and_does_not_extend_idle(monkeypatch):
+    from types import SimpleNamespace
+    owner,task="a"*64,"b"*36
+    session={"task":task,"process":SimpleNamespace(poll=lambda:None),"last":100,"created":90}
+    monkeypatch.setenv("DOT_DESKTOP_SESSION_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_AUTOSAVE_ENABLED","1")
+    monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{owner:session})
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    monkeypatch.setattr(runner,"desktop_state_config",lambda:None)
+    clock=[100]
+    monkeypatch.setattr(runner.time,"monotonic",lambda:clock[0])
+    saves=[]
+    monkeypatch.setattr(runner,"desktop_exchange",lambda *args:{"workspace":[],"environment":{"apps":[],"config":[]}})
+    monkeypatch.setattr(runner,"desktop_checkpoint",lambda *args,**kwargs:saves.append((args,kwargs)))
+    runner.desktop_autosave_tick()
+    assert saves==[]
+    with pytest.raises(runner.Rejected):
+        runner.desktop_command(owner,task,"enable_autosave",{})
+    with pytest.raises(runner.Rejected):
+        runner.desktop_command(owner,"c"*36,"enable_autosave",{},manual=True)
+    runner.desktop_command(owner,task,"enable_autosave",{},manual=True)
+    runner.desktop_autosave_tick()
+    assert saves[0][0]==(owner,task) and session["last"]==100
+    runner.desktop_autosave_tick()
+    assert len(saves)==1
+    clock[0]+=60
+    runner.desktop_autosave_tick()
+    assert len(saves)==2
+    runner.desktop_command(owner,task,"clear_workspace",{},manual=True)
+    assert session["autosave"] is False and saves[-1][1]=={"clear":True}
+    clock[0]+=60
+    runner.desktop_autosave_tick()
+    assert len(saves)==3
+    monkeypatch.delenv("DOT_DESKTOP_AUTOSAVE_ENABLED")
+    with pytest.raises(runner.Rejected):
+        runner.desktop_command(owner,task,"enable_autosave",{},manual=True)
+
+
+def test_desktop_autosave_rejection_preserves_last_committed_checkpoint(monkeypatch):
+    from types import SimpleNamespace
+    owner,task="a"*64,"b"*36
+    session={"task":task,"process":SimpleNamespace(poll=lambda:None),"last":100,"created":90,
+             "autosave":True,"autosave_at":0}
+    monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{owner:session})
+    monkeypatch.setattr(runner,"desktop_autosave_enabled",lambda:True)
+    monkeypatch.setattr(runner,"desktop_state_config",lambda:None)
+    monkeypatch.setattr(runner.time,"monotonic",lambda:100)
+    def reject(*args):
+        raise runner.WorkspaceRejected("unsafe tree")
+    monkeypatch.setattr(runner,"desktop_exchange",reject)
+    monkeypatch.setattr(runner,"desktop_checkpoint",lambda *args,**kwargs:pytest.fail("rejected snapshot committed"))
+    runner.desktop_autosave_tick()
+    assert runner.DESKTOP_SESSIONS[owner] is session
+    assert session["autosave_status"]=="rejected"

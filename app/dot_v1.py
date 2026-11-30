@@ -113,7 +113,7 @@ class DotProactiveControl(BaseModel):
 
 class DotBrowserAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["navigate", "click", "type_text", "scroll", "observe", "press_key", "restore", "start", "open_app", "close", "save_workspace", "restore_workspace", "clear_workspace", "save_close"]
+    action: Literal["navigate", "click", "type_text", "scroll", "observe", "press_key", "restore", "start", "open_app", "close", "save_workspace", "restore_workspace", "clear_workspace", "save_close", "enable_autosave", "disable_autosave"]
     arguments: dict[str, Any]
     expected_updated: float = Field(allow_inf_nan=False)
 
@@ -128,7 +128,7 @@ def browser_arguments(action, args):
         return
     if action == "scroll" and set(args)=={"dy"} and type(args["dy"]) is int and -2000<=args["dy"]<=2000:
         return
-    if action in {"observe", "restore", "start", "close", "save_workspace", "restore_workspace", "clear_workspace", "save_close"} and not args:
+    if action in {"observe", "restore", "start", "close", "save_workspace", "restore_workspace", "clear_workspace", "save_close", "enable_autosave", "disable_autosave"} and not args:
         return
     if action == "open_app" and set(args)=={"app"} and isinstance(args["app"],str) and args["app"] in {"terminal","editor","files","calculator"}:
         return
@@ -1283,9 +1283,9 @@ class DotStore:
             can_restore = row["status"] == "interrupted" and (action in {"start","restore_workspace","clear_workspace"} if desktop else action == "restore")
             if provider not in {"browser_session","desktop_session"} or (row["status"] != "paused" and not can_restore) or row["stop_requested"]:
                 raise ValueError("Pause the interactive task before taking control")
-            if desktop and action not in {"start","open_app","close","observe","click","type_text","scroll","press_key","save_workspace","restore_workspace","clear_workspace","save_close"}:
+            if desktop and action not in {"start","open_app","close","observe","click","type_text","scroll","press_key","save_workspace","restore_workspace","clear_workspace","save_close","enable_autosave","disable_autosave"}:
                 raise ValueError("Action not permitted for offline desktop")
-            if not desktop and action in {"start","open_app","close","save_workspace","restore_workspace","clear_workspace","save_close"}:
+            if not desktop and action in {"start","open_app","close","save_workspace","restore_workspace","clear_workspace","save_close","enable_autosave","disable_autosave"}:
                 raise ValueError("Action not permitted for browser task")
             if row["updated"] != expected_updated:
                 raise ValueError("Browser state changed; refresh before operating")
@@ -2191,7 +2191,7 @@ def install_dot_v1(app: FastAPI):
             raise
         except Exception as error:
             try:
-                if (task["provider"]=="desktop_session" and body.action in {"save_workspace","restore_workspace","clear_workspace","save_close"}
+                if (task["provider"]=="desktop_session" and body.action in {"save_workspace","restore_workspace","clear_workspace","save_close","enable_autosave","disable_autosave"}
                         and isinstance(error,HTTPException) and error.status_code==422):
                     await asyncio.to_thread(store.manual_finish,task,evidence={"data":[{"text":"Workspace request rejected; no successful checkpoint transition"}]})
                 else:

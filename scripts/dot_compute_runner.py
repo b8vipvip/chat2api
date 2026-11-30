@@ -48,6 +48,7 @@ MAX_DESKTOP_WORKSPACE = 8 * 1024 * 1024
 MAX_DESKTOP_FILES = 512
 MAX_DESKTOP_CHECKPOINTS_PER_OWNER = 8
 MAX_DESKTOP_STORAGE = 128 * 1024 * 1024
+DESKTOP_AUTOSAVE_INTERVAL = 60
 DESKTOP_MAGIC = b'DOTD1'
 POISONED = False
 IMAGE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9./:_-]*@sha256:[0-9a-f]{64}$")
@@ -880,7 +881,7 @@ def desktop_arguments(tool, args, manual=False):
         return
     if tool == "open_app" and set(args)=={"app"} and isinstance(args["app"],str) and args["app"] in DESKTOP_APPS:
         return
-    if manual and tool in {"save_workspace","restore_workspace","clear_workspace","save_close"} and not args:
+    if manual and tool in {"save_workspace","restore_workspace","clear_workspace","save_close","enable_autosave","disable_autosave"} and not args:
         return
     if not manual and tool in {"click","type_text","scroll","press_key"}:
         expected=args.get("frame_sha256")
@@ -967,6 +968,56 @@ def desktop_sandbox_command(name,image):
     return command
 
 
+def desktop_autosave_enabled():
+    return (os.environ.get("DOT_DESKTOP_SESSION_ENABLED")=="1"
+            and os.environ.get("DOT_DESKTOP_PERSISTENCE_ENABLED")=="1"
+            and os.environ.get("DOT_DESKTOP_AUTOSAVE_ENABLED")=="1")
+
+
+def desktop_autosave_tick():
+    """Run serially on the runner's own server loop, never alongside IPC.
+
+    User consent is session-local and deliberately does not survive restart.
+    Saving does not refresh the interactive idle/lifetime budget.
+    """
+    now=time.monotonic()
+    for owner,session in list(DESKTOP_SESSIONS.items()):
+        if not session.get("autosave"):
+            continue
+        if not desktop_autosave_enabled():
+            session["autosave"]=False
+            continue
+        if now-session.get("autosave_at",0)<DESKTOP_AUTOSAVE_INTERVAL:
+            continue
+        if (session["process"].poll() is not None or now-session["last"]>=SESSION_IDLE
+                or now-session["created"]>=SESSION_LIFETIME):
+            continue
+        session["autosave_at"]=now
+        try:
+            desktop_state_config()
+        except (Rejected,ValueError,OSError):
+            session["autosave"]=False
+            session["autosave_status"]="storage_unavailable"
+            continue
+        try:
+            result=desktop_exchange(session["process"],{"action":"save_workspace"},None)
+        except WorkspaceRejected:
+            session["autosave_status"]="rejected"
+            return
+        except Exception:
+            # A broken or timed-out IPC stream must not be reused.
+            close_session(owner,sessions=DESKTOP_SESSIONS)
+            return
+        try:
+            desktop_checkpoint(owner,session["task"],files=workspace_files(result.get("workspace")),
+                               environment=result.get("environment"))
+            session["autosave_status"]="saved"
+        except (Rejected,ValueError,OSError):
+            session["autosave_status"]="rejected"
+        # Bound background work to one session per server-loop iteration.
+        return
+
+
 def desktop_command(owner,task,tool,args,client=None,*,manual=False):
     if not isinstance(owner,str) or not isinstance(task,str) or not re.fullmatch(r"[0-9a-f]{64}",owner) or not re.fullmatch(r"[0-9a-f-]{36}",task):
         raise Rejected("Invalid desktop identity")
@@ -978,8 +1029,26 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
     if session is not None and session["task"]!=task:
         raise Rejected("Owner already has another desktop task")
     if tool=="clear_workspace":
+        # Do not silently recreate an explicitly deleted checkpoint.
+        if session is not None:
+            session["autosave"]=False
         desktop_checkpoint(owner,task,clear=True)
         return {"ok":True,"data":[{"text":"Workspace checkpoint cleared","mode":"isolated_offline_desktop"}],"frame":""}
+    if tool in {"enable_autosave","disable_autosave"}:
+        if session is None:
+            raise Rejected("Desktop session missing; start first")
+        if tool=="enable_autosave":
+            if not desktop_autosave_enabled():
+                raise Rejected("Desktop autosave disabled by administrator")
+            desktop_state_config()
+            session["autosave"]=True
+            session["autosave_at"]=time.monotonic()-DESKTOP_AUTOSAVE_INTERVAL
+            session["autosave_status"]="scheduled"
+        else:
+            session["autosave"]=False
+            session["autosave_status"]="disabled"
+        return {"ok":True,"data":[{"text":"Desktop autosave "+session["autosave_status"],
+            "autosave_enabled":session["autosave"],"mode":"isolated_offline_desktop"}],"frame":""}
     restored = None
     if tool=="restore_workspace":
         if session is not None:
@@ -1034,6 +1103,9 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
         elif files is not None or environment is not None:
             raise Rejected("Unexpected workspace payload")
         session["last"]=time.monotonic()
+        if tool=="observe":
+            result["data"][0]["autosave_enabled"]=bool(session.get("autosave"))
+            result["data"][0]["autosave_status"]=session.get("autosave_status","disabled")
         return result
     except WorkspaceRejected:
         session["last"]=time.monotonic()
@@ -1132,6 +1204,8 @@ class Handler(socketserver.StreamRequestHandler):
 class RunnerServer(socketserver.UnixStreamServer):
     def service_actions(self):
         reap_sessions()
+        if not POISONED:
+            desktop_autosave_tick()
 
 
 def main():

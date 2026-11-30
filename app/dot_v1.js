@@ -217,10 +217,12 @@
         card.append(node("p","独立离线 Linux 沙箱。仅 workspace 文件夹中明确保存的检查点可在新桌面恢复（需管理员启用），不保存进程和窗口。"));
         card.append(button("启动独立桌面",() => action("start",{})));
         card.append(button("恢复工作区",async()=>{if(confirm("关闭当前桌面后，可在同一任务的新桌面恢复已加密保存的文件、受控配置及应用列表。确认恢复？"))await action("restore_workspace",{});}));
-        card.append(button("清除工作区检查点",async()=>{if(confirm("永久删除当前任务的已保存检查点？不会删除正在运行的桌面文件。"))await action("clear_workspace",{});}));
+        card.append(button("清除工作区检查点",async()=>{if(confirm("停止自动检查点并永久删除当前任务的已保存检查点？不会删除正在运行的桌面文件。"))await action("clear_workspace",{});}));
         if(task.status==="paused"){
           for(const [app,label] of [["editor","文本编辑器"],["files","文件管理器"],["terminal","终端"],["calculator","计算器"]])
             card.append(button(label,() => action("open_app",{app})));
+          card.append(button("开启自动检查点",async()=>{if(confirm("仅为本次桌面会话授权每60秒加密保存工作区和受控配置；会话关闭或清除检查点后停止。是否开启？"))await action("enable_autosave",{});}));
+          card.append(button("停止自动检查点",()=>action("disable_autosave",{})));
           card.append(button("保存工作区",async()=>{if(confirm("保存 workspace 中最多512个文件及目录、合计8MiB；仅替换当前任务检查点。确认保存？"))await action("save_workspace",{});}));
           card.append(button("保存并关闭桌面",async()=>{if(confirm("加密保存当前工作区、受控应用配置及应用列表后关闭；未保存的编辑内容及进程内存不会保留。确认？"))await action("save_close",{});}));
           card.append(button("关闭桌面",async()=>{if(confirm("未保存的临时文件将丢失，确认关闭？"))await action("close",{});}));
