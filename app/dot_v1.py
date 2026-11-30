@@ -266,6 +266,7 @@ class DotStore:
                 "multi_agent": "INTEGER NOT NULL DEFAULT 0",
                 "desktop_vision": "INTEGER NOT NULL DEFAULT 0",
                 "desktop_autosave": "INTEGER NOT NULL DEFAULT 0",
+                "desktop_autosave_revocation_pending": "INTEGER NOT NULL DEFAULT 0",
                 "device_evidence_id": "TEXT NOT NULL DEFAULT ''",
                 "local_device_id": "TEXT NOT NULL DEFAULT ''",
                 "local_device_job_id": "TEXT NOT NULL DEFAULT ''",
@@ -504,8 +505,10 @@ class DotStore:
                  policy["max_daily_tool_calls"],policy["max_browser_actions_per_task"],
                  int(policy["require_approval_for_compute"]),now))
             if not policy["enabled"] or policy["require_approval_for_compute"]:
-                db.execute("""UPDATE dot_tasks SET desktop_autosave=0 WHERE owner=?
-                    AND (? OR approval_status!='approved')""",(owner,int(not policy["enabled"])))
+                db.execute("""UPDATE dot_tasks SET desktop_autosave_revocation_pending=
+                    CASE WHEN desktop_autosave=1 THEN 1 ELSE desktop_autosave_revocation_pending END,
+                    desktop_autosave=0 WHERE owner=? AND (? OR approval_status!='approved')""",
+                    (owner,int(not policy["enabled"])))
                 db.execute("""UPDATE dot_device_jobs SET status='cancelled',claim_hash='',result='',result_encrypted=0,updated=?
                     WHERE owner=? AND (? OR (status IN ('queued','claimed','pending_approval') AND approval_status='not_required'))""",
                     (now,owner,int(not policy["enabled"])))
@@ -1104,8 +1107,10 @@ class DotStore:
             if action=="stop" and row["local_device_job_id"]:
                 db.execute("""UPDATE dot_device_jobs SET status='cancelled',claim_hash='',updated=? WHERE owner=? AND id=?
                     AND status IN ('queued','claimed','pending_approval')""",(time.time(),owner,row["local_device_job_id"]))
-            db.execute("UPDATE dot_tasks SET status=?,stop_requested=?,pause_requested=?,updated=?,desktop_autosave=CASE WHEN ? THEN 0 ELSE desktop_autosave END WHERE owner=? AND id=?",
-                       (status, stop, pause, time.time(), int(action=="stop"), owner, task_id))
+            db.execute("""UPDATE dot_tasks SET status=?,stop_requested=?,pause_requested=?,updated=?,
+                desktop_autosave_revocation_pending=CASE WHEN ? AND desktop_autosave=1 THEN 1 ELSE desktop_autosave_revocation_pending END,
+                desktop_autosave=CASE WHEN ? THEN 0 ELSE desktop_autosave END WHERE owner=? AND id=?""",
+                (status,stop,pause,time.time(),int(action=="stop"),int(action=="stop"),owner,task_id))
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone())
 
     def due(self):
@@ -1331,7 +1336,8 @@ class DotStore:
         """
         now=time.time()
         with self.tx() as db:
-            db.execute("UPDATE dot_tasks SET desktop_autosave=0 WHERE desktop_autosave!=0")
+            db.execute("""UPDATE dot_tasks SET desktop_autosave_revocation_pending=1,desktop_autosave=0
+                WHERE desktop_autosave!=0""")
             # Never re-dispatch a request that may have executed on a device.
             db.execute("""UPDATE dot_device_jobs SET status='interrupted',claim_hash='',updated=?,
                 result=CASE WHEN action='preview' THEN '' ELSE result END,
@@ -1476,8 +1482,13 @@ class DotStore:
                 (status,now,error[:500],json.dumps(evidence or {},ensure_ascii=False),
                  int(clear_frame),frame,task["owner"],task["id"]))
             if autosave is not None or status!="paused":
-                db.execute("UPDATE dot_tasks SET desktop_autosave=? WHERE owner=? AND id=?",
-                           (int(autosave is True and status=="paused"),task["owner"],task["id"]))
+                enabled=int(autosave is True and status=="paused")
+                db.execute("""UPDATE dot_tasks SET desktop_autosave=?,
+                    desktop_autosave_revocation_pending=CASE
+                        WHEN ?=1 THEN 0
+                        WHEN desktop_autosave=1 THEN 1
+                        ELSE desktop_autosave_revocation_pending END
+                    WHERE owner=? AND id=?""",(enabled,enabled,task["owner"],task["id"]))
             self._notify_terminal(db,task["owner"],task["id"],status,"",error,now)
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",
                                    (task["owner"],task["id"])).fetchone())
@@ -1493,12 +1504,27 @@ class DotStore:
                         and (not policy["require_approval_for_compute"] or row["approval_status"]=="approved")):
                     allowed.append(dict(row))
                 else:
-                    db.execute("UPDATE dot_tasks SET desktop_autosave=0 WHERE owner=? AND id=?",(row["owner"],row["id"]))
+                    db.execute("""UPDATE dot_tasks SET desktop_autosave_revocation_pending=
+                        CASE WHEN desktop_autosave=1 THEN 1 ELSE desktop_autosave_revocation_pending END,
+                        desktop_autosave=0 WHERE owner=? AND id=?""",(row["owner"],row["id"]))
             return allowed[:2]
+
+    def autosave_revocation_candidates(self):
+        with self.tx() as db:
+            return [dict(row) for row in db.execute("""SELECT * FROM dot_tasks
+                WHERE desktop_autosave_revocation_pending=1 AND provider='desktop_session'
+                ORDER BY updated LIMIT 2""")]
+
+    def clear_autosave_revocation(self,owner,task_id):
+        with self.tx() as db:
+            db.execute("""UPDATE dot_tasks SET desktop_autosave_revocation_pending=0
+                WHERE owner=? AND id=?""",(owner,task_id))
 
     def clear_autosave(self,owner,task_id):
         with self.tx() as db:
-            db.execute("UPDATE dot_tasks SET desktop_autosave=0 WHERE owner=? AND id=?",(owner,task_id))
+            db.execute("""UPDATE dot_tasks SET desktop_autosave_revocation_pending=
+                CASE WHEN desktop_autosave=1 THEN 1 ELSE desktop_autosave_revocation_pending END,
+                desktop_autosave=0 WHERE owner=? AND id=?""",(owner,task_id))
 
     def expire_manual(self):
         with self.tx() as db:
@@ -2708,6 +2734,25 @@ class DotRuntime:
             except Exception:
                 state.diagnostics.pop("web_chat_cancel_requested", None)
 
+    async def revoke_desktop_autosave(self):
+        # Persist revocation intent before contacting the separate runner.
+        # A server restart therefore cannot lose a pending disable operation.
+        for task in await asyncio.to_thread(self.store.autosave_revocation_candidates):
+            try:
+                user,_=await resolve_dot_task_principal(self.app,task["owner"])
+                await asyncio.wait_for(execute_compute(user,"desktop_session","disable_autosave",{},
+                    task_id=task["id"],manual=True),timeout=5)
+            except HTTPException as error:
+                # 422 means the isolated runner has no matching live session;
+                # 403/503 means compute is disabled. In either case there is
+                # no live autosave authority left to revoke on this runner.
+                if error.status_code not in {403,422,503}:
+                    continue
+            except Exception:
+                # Preserve the durable intent across transient runner outages.
+                continue
+            await asyncio.to_thread(self.store.clear_autosave_revocation,task["owner"],task["id"])
+
     async def renew_desktop_autosave(self):
         now=time.monotonic()
         if now<self.next_autosave_renewal:
@@ -2729,6 +2774,7 @@ class DotRuntime:
         if time.monotonic()>=self.next_device_retention:
             self.next_device_retention=time.monotonic()+60
             await asyncio.to_thread(self.store.prune_device_retention)
+        await self.revoke_desktop_autosave()
         await self.renew_desktop_autosave()
         await asyncio.to_thread(self.store.advance_device_waiters)
         for rule in await asyncio.to_thread(self.store.due_proactive_rules):

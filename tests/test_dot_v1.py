@@ -1769,3 +1769,40 @@ def test_dynamic_agent_scheduler_supports_six_bounded_nodes_and_dependencies(tmp
     task=DotStore(tmp_path).claim("a",row["id"])
     ids=DotRuntime.agent_request_ids(task)
     assert len(ids)==MAX_DYNAMIC_AGENTS+6+1 and len(set(ids))==len(ids)
+
+
+def test_desktop_autosave_revocation_is_durable_and_acknowledged(tmp_path):
+    import uuid
+    store=DotStore(tmp_path)
+    row=store.create("a",DotGoal(goal="desktop",model="default",provider="desktop_session",
+        idempotency_key=uuid.uuid4()),"binding")
+    store.schedule("a",row["id"])
+    paused=store.control("a",row["id"],"pause")
+    with store.tx() as db:
+        db.execute("UPDATE dot_tasks SET desktop_autosave=1 WHERE owner=? AND id=?",("a",row["id"]))
+    # An API process restart must not forget to revoke the runner-side lease.
+    store.recover_after_restart()
+    candidates=store.autosave_revocation_candidates()
+    assert len(candidates)==1 and candidates[0]["id"]==row["id"]
+    assert candidates[0]["desktop_autosave"]==0
+    store.clear_autosave_revocation("a",row["id"])
+    assert store.autosave_revocation_candidates()==[]
+
+
+def test_admin_disable_and_stop_queue_cross_service_autosave_revocation(tmp_path):
+    import uuid
+    store=DotStore(tmp_path)
+    row=store.create("a",DotGoal(goal="desktop",model="default",provider="desktop_session",
+        idempotency_key=uuid.uuid4()),"binding")
+    with store.tx() as db:
+        db.execute("UPDATE dot_tasks SET desktop_autosave=1 WHERE owner=? AND id=?",("a",row["id"]))
+    store.admin_set_policy(store._owner_hash("a"),{**store._default_policy(),"enabled":False})
+    pending=store.autosave_revocation_candidates()
+    assert len(pending)==1 and pending[0]["desktop_autosave_revocation_pending"]==1
+    store.clear_autosave_revocation("a",row["id"])
+    # Re-enable policy, then verify an explicit task stop creates a new revoke.
+    store.admin_set_policy(store._owner_hash("a"),{**store._default_policy(),"enabled":True})
+    with store.tx() as db:
+        db.execute("UPDATE dot_tasks SET status='paused',desktop_autosave=1 WHERE owner=? AND id=?",("a",row["id"]))
+    store.control("a",row["id"],"stop")
+    assert len(store.autosave_revocation_candidates())==1
