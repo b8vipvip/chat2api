@@ -9,6 +9,7 @@ import stat
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 
 WIDTH, HEIGHT = 800, 450
@@ -80,24 +81,39 @@ class Desktop:
                     process.kill()
                     process.wait(timeout=1)
 
-    def screenshot(self):
-        from PIL import Image
-        path=Path("/tmp/dot-desktop-frame.png")
-        try:
-            path.unlink(missing_ok=True)
+    def capture_surface(self):
+        from PIL import Image, ImageGrab
+        # Prefer XCB's in-memory X11 capture; avoid a new scrot process and
+        # PNG encode/decode on every frame. Keep a bounded fallback.
+        if not getattr(self,"xcb_capture_unavailable",False):
+            try:
+                return ImageGrab.grab(xdisplay=":97")
+            except (OSError,RuntimeError,NotImplementedError):
+                self.xcb_capture_unavailable=True
+        with tempfile.TemporaryDirectory(prefix="dot-frame-",dir="/tmp") as directory:
+            path=Path(directory)/"frame.png"
             run(["scrot","-z",str(path)])
             with Image.open(path) as source:
-                if source.size!=(WIDTH,HEIGHT):
-                    raise RuntimeError("Unexpected desktop size")
-                image=source.convert("RGB")
-                for quality in (45,30,18,10):
+                source.load()
+                return source.copy()
+
+    def screenshot(self):
+        with self.capture_surface() as source:
+            if source.size!=(WIDTH,HEIGHT):
+                raise RuntimeError("Unexpected desktop size")
+            with source.convert("RGB") as image:
+                fingerprint=hashlib.sha256(image.tobytes()).digest()
+                cached=getattr(self,"frame_cache",None)
+                if cached and cached[0]==fingerprint:
+                    return cached[1]
+                for quality,optimize in ((45,False),(45,True),(30,True),(18,True),(10,True)):
                     out=io.BytesIO()
-                    image.save(out,format="JPEG",quality=quality,optimize=True)
+                    image.save(out,format="JPEG",quality=quality,optimize=optimize)
                     if len(out.getvalue())<=24000:
-                        return base64.b64encode(out.getvalue()).decode("ascii")
-            raise RuntimeError("Desktop frame exceeds budget")
-        finally:
-            path.unlink(missing_ok=True)
+                        encoded=base64.b64encode(out.getvalue()).decode("ascii")
+                        self.frame_cache=(fingerprint,encoded)
+                        return encoded
+        raise RuntimeError("Desktop frame exceeds budget")
 
     def export_workspace(self):
         names=os.listdir(self.workspace_fd)

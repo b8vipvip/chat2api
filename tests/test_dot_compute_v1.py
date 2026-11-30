@@ -745,3 +745,31 @@ def test_workspace_save_rejection_does_not_close_live_desktop(monkeypatch):
     with pytest.raises(runner.Rejected):
         runner.desktop_command(owner,task,"save_workspace",{},manual=True)
     assert runner.DESKTOP_SESSIONS[owner] is session
+
+
+def test_desktop_in_memory_capture_reuses_unchanged_encoded_frame(monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from PIL import Image,ImageGrab
+    spec=importlib.util.spec_from_file_location("desktop_child",Path(__file__).resolve().parents[1]/"dot_compute/desktop.py")
+    child=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(child)
+    desktop=child.Desktop.__new__(child.Desktop)
+    colors=["red","red","blue"]
+    monkeypatch.setattr(ImageGrab,"grab",lambda **kwargs:Image.new("RGB",(800,450),colors.pop(0)))
+    monkeypatch.setattr(child,"run",lambda *a,**k:pytest.fail("unexpected scrot fallback"))
+    first=desktop.screenshot()
+    second=desktop.screenshot()
+    third=desktop.screenshot()
+    assert first==second and third!=first
+    assert len(first)<=32000 and len(third)<=32000
+
+
+def test_desktop_preview_pacing_and_duplicate_keepalive():
+    from app.dot_v1 import dot_frame_interval,dot_frame_should_send
+    assert dot_frame_interval("desktop_session")==0.05
+    assert dot_frame_interval("browser_session")==0.1
+    assert dot_frame_should_send("","frame",0)
+    assert dot_frame_should_send("old","new",0.05)
+    assert not dot_frame_should_send("same","same",0.05)
+    assert dot_frame_should_send("same","same",1.0)

@@ -45,6 +45,16 @@ logger = logging.getLogger(__name__)
 
 PRIVATE = {"Cache-Control": "private, no-store", "Vary": "Cookie"}
 DOT_FRAME_INTERVAL_SECONDS = 0.1
+DOT_DESKTOP_FRAME_INTERVAL_SECONDS = 0.05
+DOT_FRAME_KEEPALIVE_SECONDS = 1.0
+
+
+def dot_frame_interval(provider):
+    return DOT_DESKTOP_FRAME_INTERVAL_SECONDS if provider=="desktop_session" else DOT_FRAME_INTERVAL_SECONDS
+
+
+def dot_frame_should_send(previous, current, elapsed):
+    return not previous or previous!=current or elapsed>=DOT_FRAME_KEEPALIVE_SECONDS
 LEASE_SECONDS = 1800
 
 
@@ -2023,7 +2033,10 @@ def install_dot_v1(app: FastAPI):
 
         async def frames():
             last_frame=""
+            last_sent_frame=""
+            last_sent_at=0.0
             stream_error=""
+            interval=dot_frame_interval(task["provider"])
             try:
                 while not await request.is_disconnected():
                     frame_started=time.monotonic()
@@ -2039,12 +2052,18 @@ def install_dot_v1(app: FastAPI):
                     last_frame=validated_frame(payload.get("frame"))
                     if not last_frame:
                         raise RuntimeError("Interactive preview frame unavailable")
-                    frame_bytes=base64.b64decode(last_frame,validate=True)
-                    yield (b"--frame\\r\\nContent-Type: image/jpeg\\r\\nContent-Length: "
-                           +str(len(frame_bytes)).encode("ascii")
-                           +b"\\r\\nCache-Control: no-store\\r\\n\\r\\n"
-                           +frame_bytes+b"\\r\\n")
-                    await asyncio.sleep(max(0.0,DOT_FRAME_INTERVAL_SECONDS-(time.monotonic()-frame_started)))
+                    now=time.monotonic()
+                    if dot_frame_should_send(last_sent_frame,last_frame,now-last_sent_at):
+                        frame_bytes=base64.b64decode(last_frame,validate=True)
+                        last_sent_frame=last_frame
+                        last_sent_at=now
+                        yield (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                               +str(len(frame_bytes)).encode("ascii")
+                               +b"\r\nCache-Control: no-store\r\n\r\n"
+                               +frame_bytes+b"\r\n")
+                    # Keep every per-frame authorization, lease and quota check;
+                    # suppress only duplicate bytes.
+                    await asyncio.sleep(max(0.0,interval-(time.monotonic()-frame_started)))
             except asyncio.CancelledError:
                 raise
             except Exception as error:

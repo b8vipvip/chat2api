@@ -113,3 +113,7 @@ Runner 将最近一次成功浏览器动作的可恢复 HTTPS 页面 URL 与当�
 
 ### 多 Agent 独立只读取证
 新建 multi_agent 任务若选择 GitHub/Gmail/Slack（含组合），每个已选 provider 分配一个独立只读 Agent，其余角色仅文字分析，最多 3 个并行角色；每个 provider Agent 最多 2 次工具调用。工具计划和每日配额扣减在父任务 lease 下事务持久化，结果仅进入同 provider 后续规划；最终综合不再拥有任何外部工具，避免跨 provider 证据泄露或重复串行执行。失败和中断保留证据状态，未知结果不重放。取消使用确定性的子请求 ID 集合。旧任务维持原先分析模式；交互式浏览器、桌面和代码执行不交给并行子 Agent，避免并发状态冲突。
+
+
+### 桌面连续预览提速
+独立桌面 MJPEG 目标采样周期 50ms（20fps 上限），Chromium 保持 100ms；优先 Pillow XCB 内存截屏，失败回退安全临时目录中的 scrot；相同 RGB 像素复用上一次 JPEG，重复帧仅每秒保活。逐帧仍验证 owner、模型、runner binding、任务租约和配额；无无限帧队列。目标采样频率不代表实际 gVisor/网络达到 20fps，尚不具备 WebRTC 高帧率编码、拥塞控制和音视频轨道。
