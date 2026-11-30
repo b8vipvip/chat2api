@@ -49,8 +49,11 @@ def allowed_offer(sdp, networks):
     media=[line for line in lines if line.startswith("m=")]
     if len(media)!=1 or not re.fullmatch(r"m=video [1-9][0-9]{0,4} UDP/TLS/RTP/SAVPF(?: [0-9]{1,3}){1,24}",media[0]):
         raise ValueError("Only a single video receiver is allowed")
-    if lines.count("a=recvonly")!=1 or any(line in {"a=sendrecv","a=sendonly","a=inactive"} for line in lines):
+    video=lines[lines.index(media[0])+1:]
+    if video.count("a=recvonly")!=1 or lines.count("a=recvonly")!=1 or any(line in {"a=sendrecv","a=sendonly","a=inactive"} for line in lines):
         raise ValueError("Only receive-only video is allowed")
+    if video.count("a=rtcp-mux")!=1:
+        raise ValueError("RTCP multiplexing is required")
     accepted=[]
     output=[]
     count=0
@@ -68,8 +71,10 @@ def allowed_offer(sdp, networks):
             except ValueError:
                 continue
             if (ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved
-                    or getattr(ip,"ipv4_mapped",None) is not None
-                    or not 1024<=port<=65535 or not any(ip in net for net in networks)):
+                    or getattr(ip,"ipv4_mapped",None) is not None or "%" in parts[4]
+                    or not 1024<=port<=65535 or not any(
+                        ip in net and (net.version==6 or net.prefixlen>=31 or ip not in {net.network_address,net.broadcast_address})
+                        for net in networks)):
                 continue
             if (ip,port) in accepted:
                 continue
@@ -119,7 +124,8 @@ class DesktopRTC:
             raise ValueError("Desktop WebRTC is disabled")
         if len(self.peers)>=MAX_PEERS or any(row["owner"]==owner for row in self.peers.values()):
             raise ValueError("Desktop WebRTC capacity reached")
-        sdp=allowed_offer(sdp,rtc_networks())
+        networks=rtc_networks()
+        sdp=allowed_offer(sdp,networks)
         from aiortc import RTCPeerConnection, RTCConfiguration, RTCSessionDescription, VideoStreamTrack
         from aiortc.mediastreams import MediaStreamError
         from av import VideoFrame
@@ -142,6 +148,8 @@ class DesktopRTC:
                 try:
                     await asyncio.sleep(max(0.0,0.05-(time.monotonic()-self.last_at)))
                     self.last_at=time.monotonic()
+                    if rtc_networks()!=networks:
+                        raise RuntimeError("WebRTC network authorization changed")
                     encoded=await capture()
                     if peer_id not in manager.peers:
                         raise MediaStreamError
@@ -192,7 +200,7 @@ class DesktopRTC:
                 try:
                     while peer_id in manager.peers:
                         elapsed=time.monotonic()-row["created"]
-                        if elapsed>=MAX_DURATION or (elapsed>=25 and pc.connectionState!="connected"):
+                        if rtc_networks()!=networks or elapsed>=MAX_DURATION or (elapsed>=25 and pc.connectionState!="connected"):
                             await manager.stop(peer_id)
                             return
                         await asyncio.sleep(1)
