@@ -883,33 +883,35 @@ def desktop_task_retired(owner,task):
 def write_desktop_retirement_marker(directory,owner,task):
     """Atomically publish a task deletion fence before checkpoint cleanup."""
     path=desktop_retirement_path(directory,owner,task)
+    if desktop_task_retired(owner,task):
+        return
     payload=(DESKTOP_RETIRE_MAGIC+b":"+owner.encode()+b":"+task.encode()+b":"+
              str(int(time.time())).encode())
+    temp=directory/("."+path.name+"."+uuid.uuid4().hex+".tmp")
     try:
-        fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
-    except FileExistsError:
-        if desktop_task_retired(owner,task):
-            return
-        fd=os.open(path,os.O_WRONLY|os.O_TRUNC|os.O_NOFOLLOW|os.O_NONBLOCK)
-    try:
-        info=os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
-                or info.st_mode&0o077 or info.st_nlink!=1):
-            raise Rejected("Unsafe desktop retirement marker")
-        view=memoryview(payload)
-        while view:
-            written=os.write(fd,view)
-            if written<=0:
-                raise OSError("Unable to write desktop retirement marker")
-            view=view[written:]
-        os.fsync(fd)
+        fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
+        try:
+            info=os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
+                    or info.st_mode&0o077 or info.st_nlink!=1):
+                raise Rejected("Unsafe desktop retirement marker")
+            view=memoryview(payload)
+            while view:
+                written=os.write(fd,view)
+                if written<=0:
+                    raise OSError("Unable to write desktop retirement marker")
+                view=view[written:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(temp,path)
+        directory_fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
     finally:
-        os.close(fd)
-    directory_fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
-    try:
-        os.fsync(directory_fd)
-    finally:
-        os.close(directory_fd)
+        temp.unlink(missing_ok=True)
 
 
 def retire_session_if_needed(owner,session,*,lock_held=False):
