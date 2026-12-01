@@ -79,7 +79,25 @@ def main():
         saved=exchange(process,{"action":"save_workspace"})
         expected=files+[{"name":name,"directory":True} for name in
             ("Desktop","Documents","Downloads","Pictures","Music","Videos","Templates","Public")]
-        assert sorted(saved["workspace"],key=lambda item:item["name"])==sorted(expected,key=lambda item:item["name"])
+        # GUI toolkits may create harmless XDG user-data entries (for example
+        # a recent-files index) under HOME/.local while starting an app. Those
+        # are legitimate user data and belong in the workspace checkpoint;
+        # they must not make the deterministic project/folder smoke brittle.
+        actual=saved.get("workspace")
+        assert isinstance(actual,list)
+        actual_by_name={item["name"]:item for item in actual if isinstance(item,dict) and isinstance(item.get("name"),str)}
+        assert len(actual_by_name)==len(actual), "workspace entries must have unique names"
+        expected_by_name={item["name"]:item for item in expected}
+        missing=sorted(set(expected_by_name)-set(actual_by_name))
+        assert not missing, "restored project or standard user folders missing: "+repr(missing)
+        for path,item in expected_by_name.items():
+            assert actual_by_name[path]==item, "restored workspace entry changed: "+path
+        extras=sorted(set(actual_by_name)-set(expected_by_name))
+        unexpected=[path for path in extras if path!=".local" and not path.startswith(".local/")]
+        assert not unexpected, "unexpected workspace entries outside app user data: "+repr(unexpected)
+        assert not any(path==".local/share/keyrings" or path.startswith(".local/share/keyrings/")
+                       or path==".local/share/kwallet" or path.startswith(".local/share/kwallet/")
+                       for path in extras), "credential stores must never enter the workspace checkpoint"
         assert "editor" in saved["environment"]["apps"]
         exchange(process,{"action":"frame"})
         print("Dot desktop image, X11 and workspace IPC smoke passed ("+args.runtime+")")
