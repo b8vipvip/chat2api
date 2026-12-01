@@ -73,6 +73,7 @@
   const MAX_LOCAL_MESSAGES = 30;
   const MAX_ACTIVE_NATIVE_SNAPSHOTS = 8;
   const MAX_ACTIVE_NATIVE_SNAPSHOT_BYTES = 24 * 1024 * 1024;
+  const MAX_NATIVE_SNAPSHOT_NOT_FOUND = 256;
   const NATIVE_SNAPSHOT_OBSERVER_MARGIN_PX = 1200;
   const NATIVE_SNAPSHOT_EVICTION_MARGIN_PX = 1800;
   const MAX_USER_MESSAGE_CHARS = 8000;
@@ -2136,13 +2137,18 @@
   // Offscreen verified snapshots can be rehydrated from the server. Keep live
   // playback and streaming Canvas surfaces resident, but allow static images,
   // tables and interactive controls to leave memory until they approach view.
-  function nativeSnapshotCanEvict(snapshot) {
+  function nativeSnapshotCanEvict(snapshot,article=null,requestId="") {
     if(!snapshot || snapshot.finality!=="verified-final")return false;
     const stack=[snapshot.root];
     while(stack.length){
       const node=stack.pop();
       if(!node || typeof node!=="object")continue;
-      if(["audio","video","canvas_surface"].includes(node.tag))return false;
+      if(node.tag==="audio" || node.tag==="video"){
+        const players=Array.from(article?.querySelectorAll?.("audio,video") || []);
+        if(!players.length || players.some(player=>!player.paused && !player.ended))return false;
+      }
+      if((node.tag==="canvas_surface" || node.tag==="canvas_raster") &&
+          requestId && nativeVideoSessions.has(requestId))return false;
       if(Array.isArray(node.children))for(const child of node.children)stack.push(child);
     }
     return true;
@@ -2245,12 +2251,23 @@
       const rect=article.getBoundingClientRect();
       const distance=rect.bottom<viewport.top ? viewport.top-rect.bottom :
         rect.top>viewport.bottom ? rect.top-viewport.bottom : 0;
-      records.push({requestId,bytes:nativeSnapshotByteSize(snapshot),distance,
-        evictable:article.chat2apiNativeEvictable===true});
+      const evictable=nativeSnapshotCanEvict(snapshot,article,requestId);
+      article.chat2apiNativeEvictable=evictable;
+      records.push({requestId,bytes:nativeSnapshotByteSize(snapshot),distance,evictable,article});
     }
     const evictions=selectNativeSnapshotEvictions(records);
     if(!evictions.length)return false;
-    for(const requestId of evictions)state.nativeSnapshots.delete(requestId);
+    const selected=new Set(evictions);
+    for(const row of records){
+      if(!selected.has(row.requestId))continue;
+      // Persist the last media position before detaching paused players.
+      // Actively playing media and live Canvas streams are never selected.
+      window.Chat2APINativeRendererV1?.flushPlaybackWithin?.(row.article);
+      for(const player of Array.from(row.article?.querySelectorAll?.("audio,video") || [])){
+        if(!player.paused)player.pause?.();
+      }
+      state.nativeSnapshots.delete(row.requestId);
+    }
     return true;
   }
 
@@ -2508,7 +2525,7 @@
       if(cacheable && nativeRendered) {
         article.chat2apiNativeIdentity={conversation,message,snapshot,fingerprint,owner:state.storageKey};
         article.chat2apiNativeDeferrable=nativeSnapshotCanDeferLayout(snapshot);
-        article.chat2apiNativeEvictable=nativeSnapshotCanEvict(snapshot);
+        article.chat2apiNativeEvictable=nativeSnapshotCanEvict(snapshot,article,message.requestId);
         if(article.chat2apiNativeDeferrable) article.classList.add("native-layout-deferred");
       }
       articles.push(article);
@@ -2521,6 +2538,10 @@
     bindNativeSnapshotScrollPruning(screen);
     if (stickToBottom) screen.scrollTop = screen.scrollHeight;
     else screen.scrollTop = previousScrollTop;
+    // Enforce the active rich-content budget on every reconciliation, not
+    // only on user scroll; long streams can append hundreds of replies while
+    // the viewport remains pinned to the bottom.
+    if(pruneActiveNativeSnapshots(screen))return renderMessages();
   }
 
   function syncSidebarNav() {
@@ -5688,6 +5709,14 @@
     else void stopNativeVideoPreview(requestId);
     return true;
   }
+  function markNativeSnapshotNotFound(requestId){
+    if(typeof requestId!=="string" || !requestId)return;
+    state.nativeSnapshotNotFound.delete(requestId);
+    state.nativeSnapshotNotFound.add(requestId);
+    while(state.nativeSnapshotNotFound.size>MAX_NATIVE_SNAPSHOT_NOT_FOUND){
+      state.nativeSnapshotNotFound.delete(state.nativeSnapshotNotFound.values().next().value);
+    }
+  }
   function pruneInactiveNativeSnapshots(){
     if(!state.nativeSnapshots) return;
     const activeRequests = new Set((currentConversation()?.messages || [])
@@ -5718,7 +5747,7 @@
         {method:"GET",credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json",...(owner ? {"X-Chat2API-User-ID":owner} : {})}});
       if (!sameAccount()) return false;
       if (response.status === 404) {
-        state.nativeSnapshotNotFound.add(requestId);
+        markNativeSnapshotNotFound(requestId);
         const previous = state.nativeSnapshots.get(requestId);
         if (previous && previous === before && previous.finality !== "verified-final") {
           state.nativeSnapshots.delete(requestId);
