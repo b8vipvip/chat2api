@@ -966,6 +966,57 @@ def test_desktop_configuration_child_only_restores_allowlisted_files(tmp_path,mo
     assert not (desktop.config/"autostart").exists()
 
 
+
+
+
+def test_desktop_environment_restore_rolls_back_partial_config_on_symlink_parent(tmp_path):
+    import base64
+    import importlib.util
+    spec=importlib.util.spec_from_file_location("desktop_child_rollback",Path(__file__).resolve().parents[1]/"dot_compute/desktop.py")
+    child=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(child)
+    desktop=child.Desktop.__new__(child.Desktop)
+    desktop.config=tmp_path/"config"
+    desktop.config.mkdir()
+    desktop.apps=[]
+    desktop.app_names={}
+    desktop.children=[]
+    outside=tmp_path/"outside"
+    outside.mkdir()
+    (desktop.config/"pcmanfm").symlink_to(outside,target_is_directory=True)
+    env={"apps":[],"config":[
+        {"name":"mousepad/mousepadrc","data":base64.b64encode(b"first config").decode()},
+        {"name":"pcmanfm/default/pcmanfm.conf","data":base64.b64encode(b"second config").decode()},
+    ]}
+    with pytest.raises(OSError):
+        desktop.import_environment(env)
+    assert not (desktop.config/"mousepad").exists()
+    assert (desktop.config/"pcmanfm").is_symlink()
+    assert list(outside.iterdir())==[]
+
+
+def test_desktop_environment_restore_rolls_back_when_app_launch_fails(tmp_path):
+    import base64
+    import importlib.util
+    spec=importlib.util.spec_from_file_location("desktop_child_app_rollback",Path(__file__).resolve().parents[1]/"dot_compute/desktop.py")
+    child=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(child)
+    desktop=child.Desktop.__new__(child.Desktop)
+    desktop.config=tmp_path/"config"
+    desktop.config.mkdir()
+    desktop.apps=[]
+    desktop.app_names={}
+    desktop.children=[]
+    def fail_open(app):
+        raise RuntimeError("app launch failed")
+    desktop.open_app=fail_open
+    env={"apps":["editor"],"config":[
+        {"name":"mousepad/mousepadrc","data":base64.b64encode(b"first config").decode()}]}
+    with pytest.raises(RuntimeError,match="app launch failed"):
+        desktop.import_environment(env)
+    assert not (desktop.config/"mousepad").exists()
+
+
 def test_desktop_save_close_rejection_preserves_live_session(monkeypatch):
     owner,task="a"*64,"b"*36
     session={"task":task,"process":object(),"last":0}

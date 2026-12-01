@@ -120,7 +120,7 @@ Runner 将最近一次成功浏览器动作的可恢复 HTTPS 页面 URL 与当�
 
 
 ### 工作区目录树及按任务隔离（后续版本）
-桌面 HOME 现在直接映射到受控工作区，Desktop、Documents、Downloads、Pictures、Music、Videos、Templates、Public 及 HOME 下的普通用户文件统一进入检查点。支持最多2048个文件/目录、合计24MiB、12层目录、1024 UTF-8 字节路径。逐层 O_NOFOLLOW，拒绝符号/硬链接、设备、隐含父目录及路径穿越；shell 启动文件、.config、.cache、SSH/GPG 凭据和密钥环不进入检查点。XDG 配置、运行时和缓存目录独立置于工作区之外。恢复只进入新沙箱空 HOME，失败不覆盖现有文件。每账户最多8个独立任务检查点，部署总上限256MiB；AES-GCM AAD 绑定账户和任务。
+桌面 HOME 现在直接映射到受控工作区，Desktop、Documents、Downloads、Pictures、Music、Videos、Templates、Public 及 HOME 下的普通用户文件统一进入检查点。支持最多2048个文件/目录、合计24MiB、12层目录、1024 UTF-8 字节路径。逐层 O_NOFOLLOW，拒绝符号/硬链接、设备、隐含父目录及路径穿越；shell 启动文件、.config、.cache、SSH/GPG 凭据和密钥环不进入检查点。XDG 配置、运行时和缓存目录独立置于工作区之外。恢复只进入新沙箱空 HOME；工作区和应用配置仅创建新文件，应用配置中途失败时回滚本次创建的文件/目录并终止本次启动的应用，失败不覆盖现有文件。每账户最多8个独立任务检查点，部署总上限256MiB；AES-GCM AAD 绑定账户和任务。
 
 
 ### 只读取证 Agent 跨重启接续

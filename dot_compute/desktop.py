@@ -325,15 +325,18 @@ class Desktop:
         self.app_names[child.pid]=app
         time.sleep(.25)
 
-    def config_parent(self,root,name,create=False):
+    def config_parent(self,root,name,create=False,created_dirs=None):
         # All paths originate in CONFIG_FILES, not user input. Walk dirfds
         # without following links, including on restoration.
         fd=os.dup(root)
+        parts=name.split("/")
         try:
-            for part in name.split("/")[:-1]:
+            for index,part in enumerate(parts[:-1]):
                 if create:
                     try:
                         os.mkdir(part,0o700,dir_fd=fd)
+                        if created_dirs is not None:
+                            created_dirs.append("/".join(parts[:index+1]))
                     except FileExistsError:
                         pass
                 child=os.open(part,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd)
@@ -402,21 +405,67 @@ class Desktop:
         if self.apps:
             raise ValueError("Restore requires a new desktop")
         root=os.open(self.config,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        created_files=[]
+        created_dirs=[]
+        children_before=set(self.children)
         try:
-            for name,raw in decoded.items():
-                parent=self.config_parent(root,name,create=True)
-                try:
-                    fd=os.open(name.rsplit("/",1)[-1],os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=parent)
-                    with os.fdopen(fd,"wb") as stream:
-                        stream.write(raw)
-                finally:
-                    os.close(parent)
+            try:
+                for name,raw in decoded.items():
+                    parent=self.config_parent(root,name,create=True,created_dirs=created_dirs)
+                    try:
+                        fd=os.open(name.rsplit("/",1)[-1],os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=parent)
+                        created_files.append(name)
+                        with os.fdopen(fd,"wb") as stream:
+                            stream.write(raw)
+                    finally:
+                        os.close(parent)
+                # Relaunch only fixed allowlisted apps. No shell history, command
+                # line, unsaved window state or arbitrary program is replayed.
+                for app in apps:
+                    self.open_app(app)
+            except BaseException:
+                # Stop only processes created by this restore attempt. The X
+                # server/window manager belong to the desktop lifetime.
+                for process in reversed(self.children):
+                    if process in children_before:
+                        continue
+                    try:
+                        if process.poll() is None:
+                            process.terminate()
+                            try:
+                                process.wait(timeout=1)
+                            except subprocess.TimeoutExpired:
+                                process.kill()
+                                process.wait(timeout=1)
+                    except Exception:
+                        pass
+                    if process in self.apps:
+                        self.apps.remove(process)
+                    self.app_names.pop(process.pid,None)
+                    self.children.remove(process)
+                # Remove only files/directories created by this restore. Never
+                # overwrite or delete a pre-existing configuration path.
+                for name in reversed(created_files):
+                    try:
+                        parent=self.config_parent(root,name)
+                        try:
+                            os.unlink(name.rsplit("/",1)[-1],dir_fd=parent)
+                        finally:
+                            os.close(parent)
+                    except OSError:
+                        pass
+                for name in reversed(created_dirs):
+                    try:
+                        parent=self.config_parent(root,name)
+                        try:
+                            os.rmdir(name.rsplit("/",1)[-1],dir_fd=parent)
+                        finally:
+                            os.close(parent)
+                    except OSError:
+                        pass
+                raise
         finally:
             os.close(root)
-        # Relaunch only fixed allowlisted apps. No shell history, command line,
-        # unsaved window state or arbitrary program is ever replayed.
-        for app in apps:
-            self.open_app(app)
 
     def command(self,request):
         if not isinstance(request,dict) or not isinstance(request.get("action"),str):
