@@ -674,7 +674,7 @@ def test_deleted_desktop_task_state_clear_is_idempotent_and_works_after_feature_
     # With no persistence directory configured, task deletion is a safe no-op.
     monkeypatch.delenv("DOT_DESKTOP_STATE_DIR")
     monkeypatch.delenv("DOT_DESKTOP_STATE_KEY_FILE")
-    monkeypatch.setenv("DOT_DESKTOP_SESSION_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_SESSION_ENABLED","0")
     monkeypatch.setattr(runner,"reap_sessions",lambda:None)
     monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{})
     result=runner.desktop_command(owner,task,"delete_task_state",{},manual=True)
