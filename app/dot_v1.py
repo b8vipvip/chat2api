@@ -2895,8 +2895,12 @@ class DotRuntime:
             except Exception:
                 continue
             try:
-                await asyncio.wait_for(execute_compute(user,"desktop_session","disable_autosave",{},
+                acknowledgement=await asyncio.wait_for(execute_compute(user,"desktop_session","disable_autosave",{},
                     task_id=task["id"],manual=True),timeout=5)
+                payload=json.loads(acknowledgement.body) if isinstance(acknowledgement,JSONResponse) else {}
+                data=payload.get("data") if isinstance(payload,dict) else None
+                if not isinstance(data,list) or not data or not isinstance(data[0],dict) or data[0].get("autosave_enabled") is not False:
+                    continue
             except HTTPException as error:
                 # Only the runner's explicit 404 (SessionMissing) proves that
                 # this task has no live desktop session. A disabled, poisoned,

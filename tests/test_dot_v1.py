@@ -1847,6 +1847,16 @@ def test_dot_runtime_delivers_autosave_revocation_and_retries_runner_outage(tmp_
     assert calls==[("desktop_session","disable_autosave",row["id"],True)]
     assert store.autosave_revocation_candidates()==[]
 
+    # A transport-level success without an explicit disabled state is not a
+    # revocation acknowledgement and must not clear the durable intent.
+    with store.tx() as db:
+        db.execute("UPDATE dot_tasks SET desktop_autosave_revocation_pending=1 WHERE owner=? AND id=?",("a",row["id"]))
+    async def false_ack(*args,**kwargs):
+        return JSONResponse({"data":[{"autosave_enabled":True}]})
+    monkeypatch.setattr(module,"execute_compute",false_ack)
+    asyncio.run(runtime.revoke_desktop_autosave())
+    assert len(store.autosave_revocation_candidates())==1
+
     with store.tx() as db:
         db.execute("UPDATE dot_tasks SET desktop_autosave_revocation_pending=1 WHERE owner=? AND id=?",("a",row["id"]))
     async def unavailable(*args,**kwargs):
