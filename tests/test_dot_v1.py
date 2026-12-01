@@ -1798,7 +1798,19 @@ def test_manual_stop_fences_and_cancels_inflight_interactive_action(tmp_path):
     store.control("a",row["id"],"pause")
     task=store.manual_claim("a",row["id"],store.list("a")[0]["updated"],"observe")
     assert store.manual_stop_requested(task) is False
+    # Stop may land after manual_claim but before the HTTP handler registers
+    # its coroutine with DotRuntime. The persisted flag must fence dispatch.
+    store.control("a",row["id"],"stop")
+    assert store.manual_stop_requested(task) is True
+    store.manual_finish(task,error="Manual action cancelled; state uncertain")
+    assert next(item for item in store.list("a") if item["id"]==row["id"])["status"]=="cancelled"
 
+    row2=store.create("a",DotGoal(goal="inspect another page",model="default",provider="browser_session",
+        idempotency_key=uuid.uuid4()),"binding")
+    store.schedule("a",row2["id"])
+    store.control("a",row2["id"],"pause")
+    task2=store.manual_claim("a",row2["id"],
+        next(item for item in store.list("a") if item["id"]==row2["id"])["updated"],"observe")
     runtime=DotRuntime(SimpleNamespace(state=SimpleNamespace()),store)
     async def scenario():
         cancelled=asyncio.Event()
@@ -1809,17 +1821,17 @@ def test_manual_stop_fences_and_cancels_inflight_interactive_action(tmp_path):
                 cancelled.set()
                 raise
         job=asyncio.create_task(manual_request())
-        key=("a",row["id"],task["request_id"])
+        key=("a",row2["id"],task2["request_id"])
         runtime.manual_jobs[key]=job
-        stopped=store.control("a",row["id"],"stop")
+        stopped=store.control("a",row2["id"],"stop")
         assert stopped["stop_requested"]==1 and stopped["status"]=="manual"
-        assert runtime.cancel_manual("a",row["id"],task["request_id"]) is True
+        assert runtime.cancel_manual("a",row2["id"],task2["request_id"]) is True
         with pytest.raises(asyncio.CancelledError):
             await job
         assert cancelled.is_set()
-        assert store.manual_stop_requested(task) is True
-        store.manual_finish(task,error="Manual action cancelled; state uncertain")
-        assert store.list("a")[0]["status"]=="cancelled"
+        assert store.manual_stop_requested(task2) is True
+        store.manual_finish(task2,error="Manual action cancelled; state uncertain")
+        assert next(item for item in store.list("a") if item["id"]==row2["id"])["status"]=="cancelled"
     asyncio.run(scenario())
 
 
