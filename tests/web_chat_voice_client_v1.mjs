@@ -1236,7 +1236,15 @@ for (const mode of ["headers","body","stop"]) {
   assert.equal(timers.size,0);
   assert.deepEqual(state.voiceReconnectPending,
     {owner:"owner",conversationId:"chat",epoch:7,attempt:3});
+  fakeWindow.document.visibilityState="visible";
+  api.resumeVoiceReconnectIfVisible();
+  assert.equal(state.voiceReconnectPending,null);
+  assert.equal(timers.size,1);
+  assert.equal(delays.at(-1),10000,
+    "resuming a paused reconnect must preserve its original backoff attempt");
   api.cancelVoiceReconnect();
   assert.equal(state.voiceReconnectPending,null,
     "manual cancellation must clear deferred reconnect intent");
+  assert.match(chatClientSource,/pauseVoiceReconnectForVisibility\(\);/);
+  assert.match(chatClientSource,/resumeVoiceReconnectIfVisible\(\);/);
 }
