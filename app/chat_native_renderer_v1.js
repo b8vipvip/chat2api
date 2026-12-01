@@ -711,6 +711,7 @@
     const counts={
       nodes:0,chars:0,interactionIds:new Set(),surfaceIds:new Set(),
       tablistGroups:new Set(),tabControlGroups:new Set(),tabSelected:new Map(),selectedAriaRadios:new Set(),
+      listboxGroups:new Set(),listboxOptionGroups:new Set(),listboxSelected:new Map(),
     };
     if (!validateNode(snapshot.root,0,"",counts)) return false;
     return counts.tablistGroups.size===counts.tabControlGroups.size
