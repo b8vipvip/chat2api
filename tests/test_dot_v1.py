@@ -729,11 +729,18 @@ def test_task_delete_atomically_removes_task_owned_evidence_and_capabilities(tmp
             VALUES(?,?,?,?,?,0)""",(owner,first["id"],now,"ticket-hash",now+3600))
         db.execute("""INSERT INTO dot_approval_audit(id,owner,task_id,decision,reason,reviewer,created)
             VALUES(?,?,?,?,?,?,?)""",("audit",owner,first["id"],"approved","reviewed","admin",now))
+        db.execute("""INSERT INTO dot_device_jobs(owner,id,device_id,action,status,created,updated,expires)
+            VALUES(?,?,?,?,?,?,?,?)""",
+            (owner,"legacy-device","device-1","screenshot","completed",now,now,now+3600))
+        db.execute("UPDATE dot_tasks SET local_device_job_id=?,device_evidence_id=? WHERE owner=? AND id=?",
+            ("legacy-device","legacy-device",owner,first["id"]))
 
     store.remove(owner,first["id"])
     with store.tx() as db:
         assert db.execute("SELECT count(*) FROM dot_device_jobs WHERE owner=? AND parent_task_id=?",
             (owner,first["id"])).fetchone()[0]==0
+        assert db.execute("SELECT count(*) FROM dot_device_jobs WHERE owner=? AND id=?",
+            (owner,"legacy-device")).fetchone()[0]==0
         assert db.execute("SELECT count(*) FROM dot_notifications WHERE owner=? AND task_id=?",
             (owner,first["id"])).fetchone()[0]==0
         assert db.execute("SELECT count(*) FROM dot_turn_grants WHERE owner=? AND task_id=?",
