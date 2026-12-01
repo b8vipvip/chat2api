@@ -682,7 +682,8 @@
     };
     if (!validateNode(snapshot.root,0,"",counts)) return false;
     return counts.tablistGroups.size===counts.tabControlGroups.size
-      && [...counts.tablistGroups].every(group=>counts.tabControlGroups.has(group));
+      && [...counts.tablistGroups].every(group=>counts.tabControlGroups.has(group)
+        && counts.tabSelected.get(group)===1);
   }
   function bindNativeInteraction(element,value,context,eventName,action,readValue,restoreValue,onAccepted=null) {
     const interactionId = String(value?.interaction_id || "");

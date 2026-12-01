@@ -401,6 +401,12 @@ const tabSnapshot={
   ]},
 };
 assert.equal(interactiveRenderer.validateSnapshot(tabSnapshot),true);
+const noSelectedTab=JSON.parse(JSON.stringify(tabSnapshot));
+noSelectedTab.root.children[0].children.forEach(tab=>{tab.control.selected=false;});
+assert.equal(interactiveRenderer.validateSnapshot(noSelectedTab),false);
+const multipleSelectedTabs=JSON.parse(JSON.stringify(tabSnapshot));
+multipleSelectedTabs.root.children[0].children[1].control.selected=true;
+assert.equal(interactiveRenderer.validateSnapshot(multipleSelectedTabs),false);
 const tabHost=new FakeElement("host");
 const tabCalls=[];
 assert.equal(interactiveRenderer.renderNativeSnapshot(tabHost,tabSnapshot,[],async payload=>{
