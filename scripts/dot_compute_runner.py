@@ -54,6 +54,8 @@ DESKTOP_CHECKPOINT_LOCK = threading.RLock()
 DESKTOP_AUTOSAVE_INTERVAL = 60
 DESKTOP_AUTOSAVE_LEASE = 90
 DESKTOP_MAGIC = b'DOTD1'
+DESKTOP_RETIRE_MAGIC = b'DOTX1'
+DESKTOP_RETIRE_TTL = 24 * 60 * 60
 POISONED = False
 IMAGE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9./:_-]*@sha256:[0-9a-f]{64}$")
 
@@ -842,6 +844,89 @@ def desktop_state_directory(*,allow_missing=False):
     return directory
 
 
+def desktop_retirement_path(directory,owner,task):
+    return directory/("retired-"+owner+"-"+task+".bin")
+
+
+def desktop_task_retired(owner,task):
+    """Read the cross-process deletion fence for one immutable task identity."""
+    if not re.fullmatch(r"[0-9a-f]{64}",owner) or not re.fullmatch(r"[0-9a-f-]{36}",task):
+        raise Rejected("Invalid workspace identity")
+    directory=desktop_state_directory(allow_missing=True)
+    if directory is None:
+        return False
+    path=desktop_retirement_path(directory,owner,task)
+    try:
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise Rejected("Unsafe desktop retirement marker") from exc
+    try:
+        info=os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
+                or info.st_mode&0o077 or info.st_nlink!=1 or info.st_size>256):
+            raise Rejected("Unsafe desktop retirement marker")
+        payload=os.read(fd,257)
+    finally:
+        os.close(fd)
+    prefix=DESKTOP_RETIRE_MAGIC+b":"+owner.encode()+b":"+task.encode()+b":"
+    if not payload.startswith(prefix) or len(payload)>256:
+        raise Rejected("Invalid desktop retirement marker")
+    timestamp=payload[len(prefix):]
+    if not timestamp.isdigit():
+        raise Rejected("Invalid desktop retirement marker")
+    created=int(timestamp)
+    return time.time()-created < DESKTOP_RETIRE_TTL
+
+
+def write_desktop_retirement_marker(directory,owner,task):
+    """Atomically publish a task deletion fence before checkpoint cleanup."""
+    path=desktop_retirement_path(directory,owner,task)
+    payload=(DESKTOP_RETIRE_MAGIC+b":"+owner.encode()+b":"+task.encode()+b":"+
+             str(int(time.time())).encode())
+    try:
+        fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
+    except FileExistsError:
+        if desktop_task_retired(owner,task):
+            return
+        fd=os.open(path,os.O_WRONLY|os.O_TRUNC|os.O_NOFOLLOW|os.O_NONBLOCK)
+    try:
+        info=os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
+                or info.st_mode&0o077 or info.st_nlink!=1):
+            raise Rejected("Unsafe desktop retirement marker")
+        view=memoryview(payload)
+        while view:
+            written=os.write(fd,view)
+            if written<=0:
+                raise OSError("Unable to write desktop retirement marker")
+            view=view[written:]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    directory_fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
+def retire_session_if_needed(owner,session,*,lock_held=False):
+    """Stop a local desktop whose task was deleted by another runner process."""
+    try:
+        retired=desktop_task_retired(owner,session["task"])
+    except Exception:
+        retired=True
+    if not retired:
+        return False
+    session["autosave"]=False
+    session["autosave_status"]="deleted"
+    cancel_desktop_autosave(session)
+    close_session(owner,sessions=DESKTOP_SESSIONS,lock_held=lock_held,wait=False)
+    return True
+
+
 def desktop_state_config(*,allow_disabled=False):
     if not allow_disabled and os.environ.get("DOT_DESKTOP_PERSISTENCE_ENABLED") != "1":
         raise Rejected("Desktop workspace persistence disabled")
@@ -882,17 +967,25 @@ def desktop_environment(value):
     return {"apps":list(apps),"config":list(config)}
 
 
-def _desktop_checkpoint_unlocked(owner, task, *, files=None, clear=False, environment=None, image_digest=None,
+def _desktop_checkpoint_unlocked(owner, task, *, files=None, clear=False, retire=False, environment=None, image_digest=None,
                        include_environment=False, allow_missing=False):
     """Encrypted per-task snapshot with legacy read/clear compatibility."""
     if not re.fullmatch(r"[0-9a-f]{64}", owner) or not re.fullmatch(r"[0-9a-f-]{36}", task):
         raise Rejected("Invalid workspace identity")
+    if retire and not clear:
+        raise Rejected("Task retirement requires checkpoint cleanup")
+    if not clear and desktop_task_retired(owner,task):
+        raise Rejected("Desktop task has been deleted")
     target_name="desktop-"+owner+"-"+task+".bin"
     legacy_name="desktop-"+owner+".bin"
     if clear:
         directory=desktop_state_directory(allow_missing=allow_missing)
         if directory is None:
             return []
+        if retire:
+            # Publish this before any fallible decrypt/unlink work. Other
+            # runner processes must reject a late autosave for this task.
+            write_desktop_retirement_marker(directory,owner,task)
         target=directory/target_name
         legacy=directory/legacy_name
         try:
@@ -1054,7 +1147,7 @@ def _desktop_checkpoint_unlocked(owner, task, *, files=None, clear=False, enviro
     return files
 
 
-def desktop_checkpoint(owner, task, *, files=None, clear=False, environment=None, image_digest=None,
+def desktop_checkpoint(owner, task, *, files=None, clear=False, retire=False, environment=None, image_digest=None,
                        include_environment=False, allow_missing=False):
     """Serialize checkpoint storage transactions across threads and processes.
 
@@ -1063,16 +1156,18 @@ def desktop_checkpoint(owner, task, *, files=None, clear=False, environment=None
     file coordinates overlapping runner processes during rolling restarts or
     multi-worker deployment against the same persistent volume.
     """
+    if retire and not clear:
+        raise Rejected("Task retirement requires checkpoint cleanup")
     with DESKTOP_CHECKPOINT_LOCK:
         if not clear and os.environ.get("DOT_DESKTOP_PERSISTENCE_ENABLED") != "1":
             return _desktop_checkpoint_unlocked(
-                owner, task, files=files, clear=clear, environment=environment,
+                owner, task, files=files, clear=clear, retire=retire, environment=environment,
                 image_digest=image_digest, include_environment=include_environment,
                 allow_missing=allow_missing)
         directory=desktop_state_directory(allow_missing=clear and allow_missing)
         if directory is None:
             return _desktop_checkpoint_unlocked(
-                owner, task, files=files, clear=clear, environment=environment,
+                owner, task, files=files, clear=clear, retire=retire, environment=environment,
                 image_digest=image_digest, include_environment=include_environment,
                 allow_missing=allow_missing)
         directory_fd=None
@@ -1094,7 +1189,7 @@ def desktop_checkpoint(owner, task, *, files=None, clear=False, environment=None
                 raise Rejected("Unsafe desktop checkpoint transaction lock")
             fcntl.flock(lock_fd,fcntl.LOCK_EX)
             return _desktop_checkpoint_unlocked(
-                owner, task, files=files, clear=clear, environment=environment,
+                owner, task, files=files, clear=clear, retire=retire, environment=environment,
                 image_digest=image_digest, include_environment=include_environment,
                 allow_missing=allow_missing)
         finally:
@@ -1224,6 +1319,8 @@ def desktop_autosave_worker(owner,session,cancel_event):
             session["autosave_status"]="deferred"
         return
     try:
+        if retire_session_if_needed(owner,session,lock_held=True):
+            return
         if (cancel_event.is_set() or DESKTOP_SESSIONS.get(owner) is not session
                 or not session.get("autosave")):
             return
@@ -1257,6 +1354,8 @@ def desktop_autosave_worker(owner,session,cancel_event):
             if not cancel_event.is_set():
                 close_session(owner,sessions=DESKTOP_SESSIONS,lock_held=True)
             return
+        if retire_session_if_needed(owner,session,lock_held=True):
+            return
         if cancel_event.is_set() or DESKTOP_SESSIONS.get(owner) is not session:
             return
         now=time.monotonic()
@@ -1270,6 +1369,8 @@ def desktop_autosave_worker(owner,session,cancel_event):
                                environment=result.get("environment"),image_digest=session.get("image",""))
             session["autosave_status"]="saved"
         except (Rejected,ValueError,OSError):
+            if retire_session_if_needed(owner,session,lock_held=True):
+                return
             if session.get("autosave") and not cancel_event.is_set():
                 session["autosave_status"]="rejected"
     finally:
@@ -1287,6 +1388,8 @@ def desktop_autosave_tick():
     """
     now=time.monotonic()
     for owner,session in list(DESKTOP_SESSIONS.items()):
+        if retire_session_if_needed(owner,session):
+            continue
         if not session.get("autosave"):
             continue
         if not desktop_autosave_enabled() or now>=session.get("autosave_until",0):
@@ -1334,6 +1437,11 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
     session=DESKTOP_SESSIONS.get(owner)
     if session is not None and session["task"]!=task:
         raise Rejected("Owner already has another desktop task")
+    if tool!="delete_task_state":
+        if session is not None and retire_session_if_needed(owner,session):
+            raise SessionMissing("Desktop task was deleted")
+        if desktop_task_retired(owner,task):
+            raise SessionMissing("Desktop task was deleted")
     if tool in {"clear_workspace","delete_task_state"}:
         # Do not silently recreate an explicitly deleted checkpoint. Cancel
         # and drain any in-flight autosave before removing the committed file.
@@ -1343,9 +1451,9 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
                 session["autosave_status"]="disabled"
                 cancel_desktop_autosave(session)
                 with desktop_session_lock(session):
-                    desktop_checkpoint(owner,task,clear=True,allow_missing=True)
+                    desktop_checkpoint(owner,task,clear=True,retire=(tool=="delete_task_state"),allow_missing=True)
             else:
-                desktop_checkpoint(owner,task,clear=True,allow_missing=True)
+                desktop_checkpoint(owner,task,clear=True,retire=(tool=="delete_task_state"),allow_missing=True)
         finally:
             if tool=="delete_task_state":
                 # Even if checkpoint I/O fails, task deletion must sever the
@@ -1426,6 +1534,8 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
         # child IPC stream and encrypted checkpoint transaction single-writer.
         cancel_desktop_autosave(session)
         with desktop_session_lock(session):
+            if retire_session_if_needed(owner,session,lock_held=True):
+                raise SessionMissing("Desktop task was deleted")
             command_action=("restore_workspace" if restored is not None else
                             "save_workspace" if tool=="save_close" else tool)
             command = {"action":command_action,**args}
@@ -1440,6 +1550,8 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
                 if restored["environment"]!={"apps":[],"config":[]}:
                     command["environment"]=restored["environment"]
             result=desktop_exchange(session["process"],command,client)
+            if retire_session_if_needed(owner,session,lock_held=True):
+                raise SessionMissing("Desktop task was deleted")
             if restored is not None:
                 result["data"][0]["workspace_restored"]=True
                 result["data"][0]["text"]="Desktop started and the last committed workspace checkpoint was restored"
