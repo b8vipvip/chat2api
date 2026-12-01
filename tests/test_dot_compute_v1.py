@@ -573,6 +573,18 @@ def test_delete_browser_task_without_profile_storage_is_idempotent(monkeypatch):
     assert result["ok"] is True
 
 
+def test_delete_browser_task_without_profile_file_does_not_require_key(tmp_path,monkeypatch):
+    state_dir=tmp_path/"profiles"
+    state_dir.mkdir(mode=0o700)
+    monkeypatch.setenv("DOT_BROWSER_STATE_DIR",str(state_dir))
+    monkeypatch.delenv("DOT_BROWSER_STATE_KEY_FILE",raising=False)
+    monkeypatch.setenv("DOT_BROWSER_SESSION_ENABLED","0")
+    monkeypatch.setattr(runner,"SESSIONS",{})
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    result=runner.session_command("1"*64,"2"*36,"delete_task_session",{},manual=True)
+    assert result["ok"] is True
+
+
 def test_browser_restore_is_manual_and_never_closes_another_task(monkeypatch):
     monkeypatch.setenv("DOT_BROWSER_SESSION_ENABLED","1")
     monkeypatch.setenv("DOT_BROWSER_ALLOWED_HOSTS","example.com")
