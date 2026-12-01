@@ -790,6 +790,20 @@ def test_dot_runtime_completes_deleted_desktop_checkpoint_cleanup(tmp_path,monke
     assert store.claim_desktop_cleanup()==[]
 
 
+def test_admin_quota_listing_includes_dot_only_accounts(tmp_path):
+    store=DotStore(tmp_path)
+    store.profile("profile-only",DotProfile(name="Dot",instructions=""))
+    with store.tx() as db:
+        db.execute("INSERT INTO dot_desktop_cleanup(owner,task_id,created) VALUES(?,?,?)",
+            ("cleanup-only",str(uuid.uuid4()),time.time()))
+        db.execute("INSERT INTO dot_memory_settings(owner,auto_learn) VALUES(?,1)",("memory-only",))
+    rows={row["owner_hash"]:row for row in store.admin_users()}
+    assert store._owner_hash("profile-only") in rows
+    assert store._owner_hash("cleanup-only") in rows
+    assert store._owner_hash("memory-only") in rows
+    assert rows[store._owner_hash("profile-only")]["tasks"]==0
+
+
 def test_dot_admission_budget_survives_delete_and_restart(tmp_path):
     store=DotStore(tmp_path)
     owner="budget"
