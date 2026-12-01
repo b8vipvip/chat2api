@@ -175,7 +175,7 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                         "**/api/media/media_123456/token_12345678",
                         lambda route: route.fulfill(status=200,content_type="image/png",body=image_bytes),
                     )
-                    native_visual=page.evaluate("""async () => {
+                    rendered_native_visual = page.evaluate("""() => {
                       const host=document.createElement("div");
                       host.id="native-rich-cross-engine";
                       host.style.cssText=[
@@ -228,11 +228,21 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                           ]},
                         ]},
                       };
-                      const rendered=window.Chat2APINativeRendererV1.renderNativeSnapshot(
+                      return window.Chat2APINativeRendererV1.renderNativeSnapshot(
                         host,snapshot,[],async()=>({ok:true,persisted:true}),
                       );
-                      if(!rendered)throw new Error("native rich snapshot rejected");
-                      const image=host.querySelector("img");
+                    }""")
+                    assert rendered_native_visual is True, f"{engine_name}: native rich snapshot rejected"
+
+                    # The native renderer inserts a lazy image. Wait for the
+                    # browser to load it before asking for a decoded frame.
+                    page.wait_for_function("""() => {
+                      const image = document.querySelector("#native-rich-cross-engine img");
+                      return Boolean(image?.complete && image.naturalWidth > 0);
+                    }""", timeout=10000)
+                    native_visual = page.evaluate("""async () => {
+                      const host = document.querySelector("#native-rich-cross-engine");
+                      const image = host.querySelector("img");
                       await image.decode();
                       const box=selector=>{
                         const rect=host.querySelector(selector)?.getBoundingClientRect();
@@ -240,7 +250,6 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                       };
                       const imageBox=box("img");
                       return {
-                        rendered,
                         table:box(".native-table-scroll"),
                         image:imageBox,
                         imageNaturalWidth:image.naturalWidth,
@@ -252,7 +261,6 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                         optionCount:host.querySelectorAll("select option").length,
                       };
                     }""")
-                    assert native_visual["rendered"] is True
                     assert native_visual["imageNaturalWidth"] == 2
                     assert native_visual["rowCount"] == 2
                     assert native_visual["optionCount"] == 2
