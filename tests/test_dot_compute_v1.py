@@ -56,6 +56,7 @@ def test_compute_binding_cleanup_bypasses_only_provider_enable_gate(monkeypatch)
     assert compute_binding("desktop_session",allow_cleanup=True)
     assert compute_binding("browser_session",allow_cleanup=True)
     assert compute_binding("code",allow_cleanup=True) is None
+    assert compute_binding("browser",allow_cleanup=True) is None
 
 
 def test_disabled_desktop_provider_still_allows_task_cleanup_only(tmp_path,monkeypatch):
@@ -392,7 +393,7 @@ def test_execute_compute_cancel_acknowledgement(tmp_path,monkeypatch):
             await writer.wait_closed()
         server=await asyncio.start_unix_server(handler,path=path)
         monkeypatch.setenv("CHAT2API_DOT_COMPUTE_SOCKET",path)
-        monkeypatch.setattr(compute,"compute_binding",lambda provider:True)
+        monkeypatch.setattr(compute,"compute_binding",lambda provider, *, allow_cleanup=False:True)
         task=asyncio.create_task(compute.execute_compute({"user_id":"test"},"browser","open_url",{"url":"https://example.com"}))
         await connected.wait()
         task.cancel()

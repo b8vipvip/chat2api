@@ -28,7 +28,8 @@ def compute_binding(provider: str, *, allow_cleanup: bool = False) -> str | None
     # durable cleanup tombstones can close runner state and erase checkpoints.
     # The caller may bypass only the provider enable-list; socket and revision
     # identity checks remain mandatory.
-    if not path.startswith("/") or not revision or (provider not in enabled and not allow_cleanup):
+    cleanup_allowed = allow_cleanup and provider in {"browser_session", "desktop_session"}
+    if not path.startswith("/") or not revision or (provider not in enabled and not cleanup_allowed):
         return None
     try:
         if not stat.S_ISSOCK(os.lstat(path).st_mode):
