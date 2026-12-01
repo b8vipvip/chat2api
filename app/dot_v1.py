@@ -3366,10 +3366,10 @@ def install_dot_v1(app: FastAPI):
                 pass
             if isinstance(error,HTTPException):
                 raise
+            raise HTTPException(409,"Could not authorize browser login submission",headers=PRIVATE) from error
         finally:
             if runtime is not None and runtime.manual_jobs.get(manual_key) is manual_job:
                 runtime.manual_jobs.pop(manual_key,None)
-            raise HTTPException(409,"Could not authorize browser login submission",headers=PRIVATE) from error
 
     @app.post("/api/user/chat/dot/tasks/{task_id}/browser/refresh-frame")
     async def dot_browser_refresh_frame(task_id: uuid.UUID, body: DotBrowserFrameRefresh, request: Request):
