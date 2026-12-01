@@ -1131,6 +1131,42 @@ def test_live_voice_idle_public_socket_terminates_when_worker_disconnects(tmp_pa
         row = app.state.telemetry.get(request_id)
         assert row["status"] == "error"
         assert "disconnected" in row["error"].lower()
+        first_reservation=app.state.quota_reservations.get(request_id)
+        assert first_reservation and first_reservation["state"]=="released", (
+            "a Worker restart before any completed response must release the old admission hold"
+        )
+
+        # A restarted Worker must receive a new call with a fresh request ID
+        # and quota reservation; the old Worker/session identity is never reused.
+        next_client_id,next_extension_token=pair_extension(client)
+        with client.websocket_connect(
+            f"/ws/extensions/{next_client_id}?token={next_extension_token}"
+        ) as next_extension:
+            assert next_extension.receive_json()["type"]=="server.hello"
+            with client.websocket_connect(
+                f"/v1/audio/realtime?client_id={next_client_id}",
+                headers={"Authorization":f"Bearer {managed_key}"},
+            ) as next_live:
+                next_live.send_json({"type":"session.start","model":"gpt-live"})
+                next_started=next_extension.receive_json()
+                assert next_started["type"]=="voice.live.start"
+                next_request_id=next_started["request_id"]
+                assert next_request_id!=request_id
+                assert next_started["session_id"]!=started["session_id"]
+                next_reservation=app.state.quota_reservations.get(next_request_id)
+                assert next_reservation and next_reservation["state"]=="reserved"
+                next_extension.send_json({
+                    "type":"image.progress","kind":"voice-live",
+                    "request_id":next_request_id,"live_event":"session.ready",
+                    "instructions_applied":True,
+                })
+                assert next_live.receive_json()["type"]=="session.ready"
+                next_live.send_json({"type":"session.finish"})
+                events=acknowledge_live_stop(next_live,next_extension,next_request_id)
+                assert events[-1]["status"]=="cancelled"
+        next_row=app.state.telemetry.get(next_request_id)
+        assert next_row["status"]=="cancelled"
+        assert app.state.quota_reservations.get(next_request_id)["state"]=="released"
 
 
 def test_web_chat_realtime_session_limit_is_shared_across_accounts(tmp_path: Path) -> None:
