@@ -402,10 +402,12 @@ class DotStore:
                 id TEXT PRIMARY KEY, owner TEXT NOT NULL, task_id TEXT NOT NULL,
                 decision TEXT NOT NULL, reason TEXT NOT NULL, reviewer TEXT NOT NULL, created REAL NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS dot_desktop_cleanup (
-                owner TEXT NOT NULL, task_id TEXT NOT NULL, created REAL NOT NULL,
-                attempts INTEGER NOT NULL DEFAULT 0, next_attempt REAL NOT NULL DEFAULT 0,
+                owner TEXT NOT NULL, task_id TEXT NOT NULL, provider TEXT NOT NULL DEFAULT 'desktop_session',
+                created REAL NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_attempt REAL NOT NULL DEFAULT 0,
                 lease_until REAL NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY(owner,task_id))""")
+            if "provider" not in {row[1] for row in db.execute("PRAGMA table_info(dot_desktop_cleanup)")}:
+                db.execute("ALTER TABLE dot_desktop_cleanup ADD COLUMN provider TEXT NOT NULL DEFAULT 'desktop_session'")
             db.execute("CREATE INDEX IF NOT EXISTS dot_desktop_cleanup_due ON dot_desktop_cleanup(next_attempt,lease_until)")
 
     @contextmanager
@@ -2382,14 +2384,15 @@ class DotStore:
                 raise KeyError(task_id)
             if row["status"] in {"running", "scheduled", "paused", "manual"}:
                 raise ValueError("active task cannot be deleted; stop it first")
-            cleanup_pending=row["provider"]=="desktop_session"
+            cleanup_provider=row["provider"] if row["provider"] in {"desktop_session","browser_session"} else ""
+            cleanup_pending=bool(cleanup_provider)
             if cleanup_pending:
-                # The encrypted desktop checkpoint lives outside SQLite.
-                # Persist a cleanup tombstone before deleting the task so a
-                # runner outage or process restart cannot resurrect its files.
+                # Runner processes and task-bound recovery state live outside
+                # SQLite. Persist a tombstone before deleting the task so a
+                # runner outage or process restart cannot leave them orphaned.
                 now=time.time()
-                db.execute("""INSERT OR IGNORE INTO dot_desktop_cleanup(owner,task_id,created)
-                    VALUES(?,?,?)""",(owner,task_id,now))
+                db.execute("""INSERT OR IGNORE INTO dot_desktop_cleanup(owner,task_id,provider,created)
+                    VALUES(?,?,?,?)""",(owner,task_id,cleanup_provider,now))
             # Task-owned evidence can contain screenshots, selected text,
             # provider results and temporary browser authorization. Remove it
             # in the same transaction as the task so deletion cannot leave
@@ -2419,7 +2422,7 @@ class DotStore:
                     WHERE owner=? AND task_id=? AND next_attempt<=? AND lease_until<=?""",
                     (now+180,row["owner"],row["task_id"],now,now)).rowcount
                 if changed:
-                    claimed.append({"owner":row["owner"],"task_id":row["task_id"]})
+                    claimed.append({"owner":row["owner"],"task_id":row["task_id"],"provider":row["provider"]})
             return claimed
 
     def complete_desktop_cleanup(self, owner, task_id):
@@ -2482,11 +2485,15 @@ class DotRuntime:
 
     async def cleanup_desktop_checkpoint(self, row):
         owner,task_id=row["owner"],row["task_id"]
+        provider=row.get("provider","desktop_session")
+        tool={"desktop_session":"delete_task_state","browser_session":"delete_task_session"}.get(provider)
+        if not tool:
+            await asyncio.to_thread(self.store.defer_desktop_cleanup,owner,task_id,"unsupported cleanup provider")
+            return
         try:
-            # This operation is idempotent and remains permitted when desktop
-            # creation/autosave has been disabled; deletion must still remove
-            # any previously committed task checkpoint.
-            await asyncio.wait_for(execute_compute({"user_id":owner},"desktop_session","delete_task_state",{},
+            # Cleanup remains permitted after feature disablement and only
+            # removes task-scoped state; user-level browser login data remains.
+            await asyncio.wait_for(execute_compute({"user_id":owner},provider,tool,{},
                 task_id=task_id,manual=True),timeout=95)
         except asyncio.CancelledError:
             raise
