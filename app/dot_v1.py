@@ -479,7 +479,23 @@ class DotStore:
         with self.tx() as db:
             counts={row["status"]:row["count"] for row in db.execute(
                 "SELECT status,count(*) AS count FROM dot_tasks GROUP BY status")}
-            users=db.execute("SELECT count(*) FROM (SELECT owner FROM dot_tasks UNION SELECT owner FROM dot_user_policy UNION SELECT owner FROM dot_local_devices UNION SELECT owner FROM dot_device_jobs)").fetchone()[0]
+            users=db.execute("""SELECT count(*) FROM (
+                SELECT owner FROM dot_tasks
+                UNION SELECT owner FROM dot_user_policy
+                UNION SELECT owner FROM dot_local_devices
+                UNION SELECT owner FROM dot_device_jobs
+                UNION SELECT owner FROM dot_profiles
+                UNION SELECT owner FROM dot_memory
+                UNION SELECT owner FROM dot_memory_settings
+                UNION SELECT owner FROM dot_memory_items
+                UNION SELECT owner FROM dot_memory_history
+                UNION SELECT owner FROM dot_proactive_rules
+                UNION SELECT owner FROM dot_notifications
+                UNION SELECT owner FROM dot_daily_usage
+                UNION SELECT owner FROM dot_task_admissions
+                UNION SELECT owner FROM dot_approval_audit
+                UNION SELECT owner FROM dot_desktop_cleanup
+            )""").fetchone()[0]
             return {"users":users,"tasks":db.execute("SELECT count(*) FROM dot_tasks").fetchone()[0],
                     "tasks_24h":db.execute("SELECT count(*) FROM dot_tasks WHERE created>=?",(time.time()-86400,)).fetchone()[0],
                     "active":counts.get("running",0)+counts.get("manual",0),
