@@ -2107,6 +2107,21 @@
   }
 
 
+  // Offscreen verified snapshots can be rehydrated from the server. Keep live
+  // playback and streaming Canvas surfaces resident, but allow static images,
+  // tables and interactive controls to leave memory until they approach view.
+  function nativeSnapshotCanEvict(snapshot) {
+    if(!snapshot || snapshot.finality!=="verified-final")return false;
+    const stack=[snapshot.root];
+    while(stack.length){
+      const node=stack.pop();
+      if(!node || typeof node!=="object")continue;
+      if(["audio","video","canvas_surface"].includes(node.tag))return false;
+      if(Array.isArray(node.children))for(const child of node.children)stack.push(child);
+    }
+    return true;
+  }
+
   // Measure serialized snapshot payloads consistently so the active rich-DOM budget
   // does not depend on browser-specific node-count or heap-size estimates.
   function nativeSnapshotByteSize(snapshot) {
@@ -2124,8 +2139,9 @@
     const rows=Array.isArray(candidates)?candidates:[];
     let remainingCount=rows.length;
     let remainingBytes=rows.reduce((sum,row)=>sum+Math.max(0,Number(row?.bytes)||0),0);
-    const eligible=rows.filter(row=>row && typeof row.requestId==="string" &&
-      Number.isFinite(row.distance) && row.distance>NATIVE_SNAPSHOT_EVICTION_MARGIN_PX &&
+    const eligible=rows.filter(row=>row && row.evictable!==false &&
+      typeof row.requestId==="string" && Number.isFinite(row.distance) &&
+      row.distance>NATIVE_SNAPSHOT_EVICTION_MARGIN_PX &&
       Number.isFinite(row.bytes) && row.bytes>=0)
       .sort((a,b)=>b.distance-a.distance || b.bytes-a.bytes);
     const evictions=[];
@@ -2197,14 +2213,14 @@
     const viewport=screen.getBoundingClientRect();
     const records=[];
     for(const article of Array.from(root.children)){
-      if(article.chat2apiNativeDeferrable!==true)continue;
       const requestId=article.getAttribute("data-chat2api-native-request-id");
       const snapshot=requestId?state.nativeSnapshots.get(requestId):null;
       if(!snapshot || snapshot.finality!=="verified-final")continue;
       const rect=article.getBoundingClientRect();
       const distance=rect.bottom<viewport.top ? viewport.top-rect.bottom :
         rect.top>viewport.bottom ? rect.top-viewport.bottom : 0;
-      records.push({requestId,bytes:nativeSnapshotByteSize(snapshot),distance});
+      records.push({requestId,bytes:nativeSnapshotByteSize(snapshot),distance,
+        evictable:article.chat2apiNativeEvictable===true});
     }
     const evictions=selectNativeSnapshotEvictions(records);
     if(!evictions.length)return false;
@@ -2466,6 +2482,7 @@
       if(cacheable && nativeRendered) {
         article.chat2apiNativeIdentity={conversation,message,snapshot,fingerprint,owner:state.storageKey};
         article.chat2apiNativeDeferrable=nativeSnapshotCanDeferLayout(snapshot);
+        article.chat2apiNativeEvictable=nativeSnapshotCanEvict(snapshot);
         if(article.chat2apiNativeDeferrable) article.classList.add("native-layout-deferred");
       }
       articles.push(article);

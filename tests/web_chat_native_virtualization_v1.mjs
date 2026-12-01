@@ -40,6 +40,32 @@ assert.deepEqual(
   "keep snapshots when both active limits are already satisfied"
 );
 
+assert.deepEqual(
+  Array.from(selectEvictions([
+    {requestId:"near-interactive",bytes:4,distance:0,evictable:false},
+    {requestId:"far-media",bytes:8,distance:5000,evictable:false},
+    {requestId:"far-interactive",bytes:10,distance:4500,evictable:true},
+    {requestId:"far-static",bytes:6,distance:3000,evictable:true},
+  ],2,20)),
+  ["far-interactive","far-static"],
+  "count and byte budgets include non-evictable snapshots while offscreen interactive snapshots remain evictable"
+);
+
+const evictStart=source.indexOf("  function nativeSnapshotCanEvict(");
+const evictEnd=source.indexOf("\n  // Measure serialized snapshot payloads",evictStart);
+assert(evictStart>=0 && evictEnd>evictStart,"snapshot rehydration eviction policy must exist");
+const canEvict=vm.runInNewContext(source.slice(evictStart,evictEnd)+"\nnativeSnapshotCanEvict;",{});
+assert.equal(canEvict({finality:"verified-final",root:{tag:"div",children:[
+  {tag:"button",interaction_id:"nc_1_1",control:{kind:"action"}},
+  {tag:"img",media_index:0},
+]}}),true,"offscreen interactive and static-image replies can be rehydrated");
+for(const tag of ["audio","video","canvas_surface"]){
+  assert.equal(canEvict({finality:"verified-final",root:{tag}}),false,tag+" must stay resident");
+}
+assert.equal(canEvict({finality:"live-provisional",root:{tag:"div"}}),false);
+assert.match(source,/article\.chat2apiNativeEvictable=nativeSnapshotCanEvict\(snapshot\)/);
+assert.match(source,/evictable:article\.chat2apiNativeEvictable===true/);
+
 assert.match(source,/MAX_ACTIVE_NATIVE_SNAPSHOTS = 8/);
 assert.match(source,/MAX_ACTIVE_NATIVE_SNAPSHOT_BYTES = 24 \* 1024 \* 1024/);
 assert.match(source,/NATIVE_SNAPSHOT_OBSERVER_MARGIN_PX = 1200/);
