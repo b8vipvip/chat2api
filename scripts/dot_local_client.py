@@ -184,6 +184,16 @@ def execute_local_job(job, check, upload, *, allow_input=False):
                     pyautogui.click()
                 else:
                     pyautogui.press(key)
+                # Agent-owned input returns a new, pixel-hashed screenshot so
+                # the next bounded action is planned from the post-action UI.
+                if agent_input:
+                    check()
+                    time.sleep(0.15)
+                    post_data,post_hash,post_size=capture_frame()
+                    if tuple(post_size)!=tuple(screen_size) or not post_hash:
+                        raise ValueError("Post-action screen geometry changed")
+                    check()
+                    return "completed",post_data,post_hash
                 return "completed","",""
             # Non-Agent manual requests retain local target/key selection.
             key=""
