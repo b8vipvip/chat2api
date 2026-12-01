@@ -1221,7 +1221,7 @@ for (const mode of ["headers","body","stop"]) {
   fakeWindow.document.visibilityState="hidden";
   api.scheduleVoiceReconnect("owner","chat",7,2);
   assert.equal(timers.size,0);
-  assert.deepEqual(state.voiceReconnectPending,
+  assert.deepEqual({...state.voiceReconnectPending},
     {owner:"owner",conversationId:"chat",epoch:7,attempt:2});
   fakeWindow.document.visibilityState="visible";
   api.resumeVoiceReconnectIfVisible();
@@ -1239,7 +1239,7 @@ for (const mode of ["headers","body","stop"]) {
   api.scheduleVoiceReconnect("owner","chat",7,3);
   api.pauseVoiceReconnectForVisibility();
   assert.equal(timers.size,0);
-  assert.deepEqual(state.voiceReconnectPending,
+  assert.deepEqual({...state.voiceReconnectPending},
     {owner:"owner",conversationId:"chat",epoch:7,attempt:3});
   fakeWindow.document.visibilityState="visible";
   api.resumeVoiceReconnectIfVisible();
