@@ -1199,6 +1199,27 @@ def test_desktop_autosave_requires_opt_in_is_task_bound_and_does_not_extend_idle
         runner.desktop_command(owner,task,"enable_autosave",{},manual=True)
 
 
+def test_delete_desktop_task_closes_container_even_when_checkpoint_clear_fails(monkeypatch):
+    from contextlib import nullcontext
+    owner,task="a"*64,"b"*36
+    session={"task":task,"autosave":True,"autosave_status":"active"}
+    monkeypatch.setenv("DOT_DESKTOP_SESSION_ENABLED","1")
+    monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{owner:session})
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    monkeypatch.setattr(runner,"cancel_desktop_autosave",lambda value:None)
+    monkeypatch.setattr(runner,"desktop_session_lock",lambda value:nullcontext())
+    monkeypatch.setattr(runner,"desktop_checkpoint",lambda *args,**kwargs:(_ for _ in ()).throw(runner.Rejected("disk unavailable")))
+    closed=[]
+    def close(user,**kwargs):
+        closed.append((user,kwargs))
+        runner.DESKTOP_SESSIONS.pop(user,None)
+    monkeypatch.setattr(runner,"close_session",close)
+    with pytest.raises(runner.Rejected,match="disk unavailable"):
+        runner.desktop_command(owner,task,"delete_task_state",{},manual=True)
+    assert closed==[(owner,{"sessions":runner.DESKTOP_SESSIONS})]
+    assert owner not in runner.DESKTOP_SESSIONS
+
+
 def test_desktop_autosave_rejection_preserves_last_committed_checkpoint(monkeypatch):
     from types import SimpleNamespace
     owner,task="a"*64,"b"*36
