@@ -79,3 +79,47 @@ def test_agent_input_is_denied_without_local_opt_in():
          "arguments":{"key":"enter","frame_sha256":"a"*64}},
         lambda:None,lambda *_:None,allow_input=False)
     assert (status,data,frame)==("denied","","")
+
+
+
+def test_selected_text_reads_only_regular_bounded_utf8_file_and_requires_confirmation(tmp_path):
+    path=tmp_path/"notes.txt"
+    path.write_text("hello",encoding="utf-8")
+    checks=[]
+    assert client.read_selected_text(path,lambda:checks.append(True),lambda:True)==("completed","hello","")
+    assert len(checks)==2
+    assert client.read_selected_text(path,lambda:None,lambda:False)==("denied","","")
+    path.write_bytes(b"\x00binary")
+    with pytest.raises(ValueError,match="binary"):
+        client.read_selected_text(path,lambda:None,lambda:True)
+    path.write_bytes(b"x"*8193)
+    with pytest.raises(ValueError,match="too large"):
+        client.read_selected_text(path,lambda:None,lambda:True)
+
+
+def test_selected_text_rejects_symlink(tmp_path):
+    target=tmp_path/"private.txt"
+    target.write_text("private",encoding="utf-8")
+    link=tmp_path/"selected.txt"
+    link.symlink_to(target)
+    with pytest.raises(ValueError,match="regular file"):
+        client.read_selected_text(link,lambda:None,lambda:True)
+
+
+def test_selected_text_rejects_symlink_swap_between_validation_and_open(monkeypatch,tmp_path):
+    selected=tmp_path/"selected.txt"
+    target=tmp_path/"target.txt"
+    selected.write_text("safe",encoding="utf-8")
+    target.write_text("private",encoding="utf-8")
+    real_open=client.os.open
+    swapped=False
+    def race_open(path,flags,*args,**kwargs):
+        nonlocal swapped
+        if not swapped:
+            swapped=True
+            Path(path).unlink()
+            Path(path).symlink_to(target)
+        return real_open(path,flags,*args,**kwargs)
+    monkeypatch.setattr(client.os,"open",race_open)
+    with pytest.raises((OSError,ValueError)):
+        client.read_selected_text(selected,lambda:None,lambda:True)

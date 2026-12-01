@@ -78,6 +78,39 @@ def map_frame_coordinates(x,y,screen_size):
     return (round((x-left)*screen_width/width),round((y-top)*screen_height/height))
 
 
+def read_selected_text(path, check, confirm):
+    """Read one explicitly selected regular file without following a raced symlink."""
+    selected=Path(path).expanduser()
+    check()
+    before=selected.lstat()
+    if not stat.S_ISREG(before.st_mode):
+        raise ValueError("Not a regular file")
+    flags=os.O_RDONLY|getattr(os,"O_BINARY",0)|getattr(os,"O_NOFOLLOW",0)
+    fd=os.open(os.fspath(selected),flags)
+    try:
+        opened=os.fstat(fd)
+        current=selected.lstat()
+        identity=lambda row:(row.st_dev,row.st_ino)
+        if (not stat.S_ISREG(opened.st_mode) or not stat.S_ISREG(current.st_mode)
+                or identity(before)!=identity(opened) or identity(opened)!=identity(current)):
+            raise ValueError("Selected file changed while opening")
+        # On platforms without O_NOFOLLOW, require stable file identity so a
+        # symlink swap between lstat and open fails closed.
+        if not getattr(os,"O_NOFOLLOW",0) and not opened.st_ino:
+            raise ValueError("Filesystem cannot verify selected file identity")
+        check()
+        with os.fdopen(fd,"rb",closefd=False) as source:
+            raw=source.read(8193)
+    finally:
+        os.close(fd)
+    if len(raw)>8192 or b"\x00" in raw:
+        raise ValueError("Text too large or binary")
+    text=raw.decode("utf-8")
+    if not confirm():
+        return "denied","",""
+    return "completed",text,""
+
+
 def execute_local_job(job, check, upload, *, allow_input=False):
     action=job.get("action")
     if action not in ("screenshot","read_text","preview","click_once","navigation_key"):
@@ -175,20 +208,11 @@ def execute_local_job(job, check, upload, *, allow_input=False):
                     time.sleep(1)
             time.sleep(1)
             return "completed","",""
-        path=Path(input("Enter the local text file you explicitly choose to share: ").strip()).expanduser()
-        if path.is_symlink() or not path.is_file():
-            raise ValueError("Not a regular file")
-        check()
-        with path.open("rb") as source:
-            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-                raise ValueError("Not a regular file")
-            raw=source.read(8193)
-        if len(raw)>8192 or b"\x00" in raw:
-            raise ValueError("Text too large or binary")
-        text=raw.decode("utf-8")
-        if input("Share the selected file contents with the paired account? Type YES: ").strip()!="YES":
-            return "denied","",""
-        return "completed",text,""
+        path=input("Enter the local text file you explicitly choose to share: ").strip()
+        return read_selected_text(
+            path,check,
+            lambda: input("Share the selected file contents with the paired account? Type YES: ").strip()=="YES",
+        )
     except Exception:
         print("Local action failed; nothing uploaded.")
         return "failed","",""
