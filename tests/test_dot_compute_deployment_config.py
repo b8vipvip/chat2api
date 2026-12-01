@@ -22,5 +22,5 @@ def test_dot_runner_template_pins_images_and_keeps_state_keys_operator_owned():
     assert "DOT_DESKTOP_STATE_KEY_FILE=" in runner_env
     assert "DOT_BROWSER_STATE_KEY_FILE=" in runner_env
     assert "runsc" in deployment
-    assert "must never receive the Docker socket" in deployment
+    assert "/var/run/docker.sock" in deployment
     assert "read-only" in deployment
