@@ -422,7 +422,9 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
       if (task.status === "paused") card.append(button("恢复", () => api(path + "/control/resume", "POST")));
       if (["queued","scheduled","paused","running","manual","pending_approval"].includes(task.status) && !task.stop_requested)
         card.append(button("停止", () => api(path + "/control/stop", "POST")));
-      if (!["running","scheduled","paused","manual"].includes(task.status)) card.append(button("删除", async () => {if (confirm("删除该任务及结果？")) await api(base + "/tasks/" + task.id, "DELETE");}));
+      if (!["running","scheduled","paused","manual"].includes(task.status)) card.append(button("删除", async () => {
+        if (confirm("删除该任务及结果？")) return api(base + "/tasks/" + task.id, "DELETE");
+      }));
       list.append(card);
     }
     const liveFrames = data.tasks.filter(task => task.id === liveTaskId && ["browser_session","desktop_session"].includes(task.provider) && task.status === "paused" && task.has_frame);
@@ -432,8 +434,11 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
   async function execute(action, loadProfile = false) {
     if (busy) { status("正在处理浏览器请求，请在当前请求结束后重试"); return; }
     busy = true;
-    try { await action(); await refresh(loadProfile); status("已更新"); }
-    catch (err) { status(err.message); }
+    try {
+      const result=await action();
+      await refresh(loadProfile);
+      status(result?.cleanup_pending ? "任务已删除，云桌面状态正在后台清理" : "已更新");
+    } catch (err) { status(err.message); }
     finally { busy = false; }
   }
   byId("dotDevicePair").addEventListener("click",()=>execute(async()=>{
