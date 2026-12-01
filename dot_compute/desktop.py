@@ -426,7 +426,7 @@ class Desktop:
             except BaseException:
                 # Stop only processes created by this restore attempt. The X
                 # server/window manager belong to the desktop lifetime.
-                for process in reversed(self.children):
+                for process in reversed(list(self.children)):
                     if process in children_before:
                         continue
                     try:
