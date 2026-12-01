@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Foreground Dot pairing and locally approved bounded read-only requests."""
+"""Foreground Dot pairing and locally approved bounded requests."""
 import argparse
 import base64
 import hashlib
@@ -226,7 +226,7 @@ def execute_local_job(job, check, upload, *, allow_input=False):
 
 
 def main():
-    parser=argparse.ArgumentParser(description="Authorize a local Dot device; each read-only request needs local approval")
+    parser=argparse.ArgumentParser(description="Authorize a local Dot device; each request needs local confirmation")
     parser.add_argument("--server",required=True)
     parser.add_argument("--name",required=True)
     parser.add_argument("--allow-input",action="store_true",help="Allow individually confirmed local navigation/click requests")
