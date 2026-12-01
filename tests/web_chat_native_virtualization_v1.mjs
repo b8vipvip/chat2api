@@ -75,4 +75,69 @@ assert.match(source,/slice\(-8\)/);
 assert.match(source,/flushPlaybackWithin/);
 assert.match(source,/canvas_surface/,"live Canvas surfaces must not be evicted as static rich content");
 assert.match(source,/nativeSnapshotNotFound/,"missing snapshot fetches must be negatively cached");
+assert.match(source,/MAX_NATIVE_SNAPSHOT_NOT_FOUND = 256/);
+assert.match(source,/markNativeSnapshotNotFound\(requestId\)/);
+assert.match(source,/if\(pruneActiveNativeSnapshots\(screen\)\)return renderMessages\(\)/,
+  "the memory budget must be enforced after every message reconciliation");
+
+const mediaEvict=vm.runInNewContext(
+  source.slice(evictStart,evictEnd)+"\\nnativeSnapshotCanEvict;",
+  {nativeVideoSessions:new Map()},
+);
+const pausedPlayer={paused:true,ended:false};
+const playingPlayer={paused:false,ended:false};
+const articleWith=player=>({querySelectorAll:()=>[player]});
+assert.equal(mediaEvict({finality:"verified-final",root:{tag:"div",children:[
+  {tag:"audio"},{tag:"video"},{tag:"img"},{tag:"button",interaction_id:"nc_1_1"},
+]}},articleWith(pausedPlayer),"media"),true,
+  "paused media with checkpointed playback position can be rehydrated");
+assert.equal(mediaEvict({finality:"verified-final",root:{tag:"audio"}},articleWith(playingPlayer),"playing"),false,
+  "actively playing media must remain mounted");
+assert.equal(mediaEvict({finality:"verified-final",root:{tag:"canvas_raster"}},null,"canvas"),true,
+  "an inactive Canvas raster can be rehydrated");
+const activeVideoSessions=new Map([["live-canvas",{}]]);
+const mediaEvictWithLive=vm.runInNewContext(
+  source.slice(evictStart,evictEnd)+"\\nnativeSnapshotCanEvict;",
+  {nativeVideoSessions:activeVideoSessions},
+);
+assert.equal(mediaEvictWithLive({finality:"verified-final",root:{tag:"canvas_surface"}},null,"live-canvas"),false,
+  "an active Canvas stream must stay mounted");
+assert.equal(mediaEvictWithLive({finality:"verified-final",root:{tag:"canvas_raster"}},null,"live-canvas"),false,
+  "a Canvas raster backing an active live stream must stay mounted");
+
+const stressRows=Array.from({length:1200},(_,index)=>({
+  requestId:"stress-"+index,bytes:2*1024*1024,distance:2000+index,
+  evictable:true,
+}));
+const stressEvictions=Array.from(selectEvictions(stressRows,8,24*1024*1024));
+assert.equal(stressEvictions.length,1192);
+assert.equal(stressRows.length-stressEvictions.length,8);
+const dynamicRows=[
+  ...Array.from({length:1200},(_,index)=>({
+    requestId:"mixed-"+index,bytes:128*1024,distance:3000+index,evictable:true,
+  })),
+  ...Array.from({length:4},(_,index)=>({
+    requestId:"live-"+index,bytes:2*1024*1024,distance:9000+index,evictable:false,
+  })),
+];
+const mixedEvictions=Array.from(selectEvictions(dynamicRows,8,24*1024*1024));
+assert.equal(mixedEvictions.length,1196);
+assert(mixedEvictions.every(id=>id.startsWith("mixed-")));
+assert.equal(dynamicRows.length-mixedEvictions.length,8,
+  "long sessions with many images and interactive replies must converge to both active budgets");
+const liveIds=new Set(["live-0","live-1","live-2","live-3"]);
+assert(liveIds.size===dynamicRows.filter(row=>!row.evictable).length);
+
+const notFoundState={nativeSnapshotNotFound:new Set()};
+const markMissing=vm.runInNewContext(
+  "const MAX_NATIVE_SNAPSHOT_NOT_FOUND=256;"+source.slice(
+    source.indexOf("  function markNativeSnapshotNotFound("),
+    source.indexOf("\\n  function pruneInactiveNativeSnapshots",source.indexOf("  function markNativeSnapshotNotFound("))
+  )+"\\nmarkNativeSnapshotNotFound;",
+  {state:notFoundState},
+);
+for(let index=0;index<1200;index++)markMissing("missing-"+index);
+assert.equal(notFoundState.nativeSnapshotNotFound.size,256);
+assert.equal(notFoundState.nativeSnapshotNotFound.has("missing-0"),false);
+assert.equal(notFoundState.nativeSnapshotNotFound.has("missing-1199"),true);
 console.log("web-chat-native-snapshot-virtualization-passed");
