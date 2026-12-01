@@ -49,9 +49,34 @@ def test_agent_click_requires_local_confirmation_and_unchanged_frame(monkeypatch
         {"action":"click_once","share_with_model":True,
          "arguments":{"x":400,"y":225,"frame_sha256":digest}},
         lambda:checks.append(True),lambda *_:None,allow_input=True)
-    assert (status,data,frame)==("completed","","")
+    assert (status,data,frame)==("completed","encoded",digest)
     assert calls==[("move",960,540),("click",)]
-    assert len(checks)==2 and fake.FAILSAFE is True
+    assert len(checks)==4 and fake.FAILSAFE is True
+
+
+def test_agent_click_returns_fresh_post_action_frame_for_next_step(monkeypatch):
+    frames=iter([
+        ("before","a"*64,(1920,1080)),
+        ("before-again","a"*64,(1920,1080)),
+        ("after","b"*64,(1920,1080)),
+    ])
+    calls=[]
+    fake=SimpleNamespace(FAILSAFE=False,size=lambda:(1920,1080),
+        moveTo=lambda x,y,**kwargs:calls.append(("move",x,y)),
+        click=lambda:calls.append(("click",)))
+    monkeypatch.setitem(sys.modules,"pyautogui",fake)
+    monkeypatch.setattr(client,"capture_frame",lambda:next(frames))
+    monkeypatch.setattr(client.time,"sleep",lambda _:None)
+    answers=iter(["YES","YES"])
+    monkeypatch.setattr("builtins.input",lambda _:next(answers))
+    checks=[]
+    status,data,digest=client.execute_local_job(
+        {"action":"click_once","share_with_model":True,
+         "arguments":{"x":400,"y":225,"frame_sha256":"a"*64}},
+        lambda:checks.append(True),lambda *_:None,allow_input=True)
+    assert (status,data,digest)==("completed","after","b"*64)
+    assert calls==[("move",960,540),("click",)]
+    assert len(checks)==4
 
 
 def test_agent_click_aborts_if_frame_changes_before_input(monkeypatch):
