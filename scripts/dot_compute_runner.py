@@ -780,9 +780,13 @@ def workspace_files(files):
     return files
 
 
-def desktop_state_config():
-    if os.environ.get("DOT_DESKTOP_PERSISTENCE_ENABLED") != "1":
+def desktop_state_config(*,allow_disabled=False):
+    if not allow_disabled and os.environ.get("DOT_DESKTOP_PERSISTENCE_ENABLED") != "1":
         raise Rejected("Desktop workspace persistence disabled")
+    # No configured state directory means this runner could not have created
+    # a persistent checkpoint. Deletion can therefore be an idempotent no-op.
+    if allow_disabled and not os.environ.get("DOT_DESKTOP_STATE_DIR"):
+        return None
     return profile_config("DOT_DESKTOP_STATE_DIR", "DOT_DESKTOP_STATE_KEY_FILE")
 
 
@@ -823,7 +827,12 @@ def desktop_checkpoint(owner, task, *, files=None, clear=False, environment=None
     """Encrypted per-task snapshot with legacy read/clear compatibility."""
     if not re.fullmatch(r"[0-9a-f]{64}", owner) or not re.fullmatch(r"[0-9a-f-]{36}", task):
         raise Rejected("Invalid workspace identity")
-    directory,key,AESGCM=desktop_state_config()
+    configured=desktop_state_config(allow_disabled=clear)
+    if configured is None:
+        if clear and allow_missing:
+            return []
+        raise Rejected("Desktop workspace persistence is not configured")
+    directory,key,AESGCM=configured
     target=directory/("desktop-"+owner+"-"+task+".bin")
     legacy=directory/("desktop-"+owner+".bin")
     aad=b"chat2api-dot-desktop-v2:"+owner.encode()+b":"+task.encode()
@@ -873,6 +882,8 @@ def desktop_checkpoint(owner, task, *, files=None, clear=False, environment=None
     legacy_matches=previous is not None and previous["task"]==task
     if clear:
         if old is None and not legacy_matches:
+            if allow_missing:
+                return []
             raise Rejected("No workspace checkpoint for this task")
         # Delete the matching legacy copy first, so an interrupted clear
         # cannot accidentally resurrect it after removing the new record.
@@ -940,7 +951,7 @@ def desktop_arguments(tool, args, manual=False):
         return
     if tool == "open_app" and set(args)=={"app"} and isinstance(args["app"],str) and args["app"] in DESKTOP_APPS:
         return
-    if manual and tool in {"save_workspace","restore_workspace","clear_workspace","save_close","enable_autosave","disable_autosave","renew_autosave"} and not args:
+    if manual and tool in {"save_workspace","restore_workspace","clear_workspace","delete_task_state","save_close","enable_autosave","disable_autosave","renew_autosave"} and not args:
         return
     if not manual and tool in {"click","type_text","scroll","press_key"}:
         expected=args.get("frame_sha256")
@@ -1146,7 +1157,7 @@ def desktop_autosave_tick():
 def desktop_command(owner,task,tool,args,client=None,*,manual=False):
     if not isinstance(owner,str) or not isinstance(task,str) or not re.fullmatch(r"[0-9a-f]{64}",owner) or not re.fullmatch(r"[0-9a-f-]{36}",task):
         raise Rejected("Invalid desktop identity")
-    if os.environ.get("DOT_DESKTOP_SESSION_ENABLED")!="1":
+    if os.environ.get("DOT_DESKTOP_SESSION_ENABLED")!="1" and tool not in {"clear_workspace","delete_task_state"}:
         raise Rejected("Desktop session disabled")
     input_action=tool in {"click","type_text","scroll","press_key"}
     expected_frame=None
@@ -1160,7 +1171,7 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
     session=DESKTOP_SESSIONS.get(owner)
     if session is not None and session["task"]!=task:
         raise Rejected("Owner already has another desktop task")
-    if tool=="clear_workspace":
+    if tool in {"clear_workspace","delete_task_state"}:
         # Do not silently recreate an explicitly deleted checkpoint. Cancel
         # and drain any in-flight autosave before removing the committed file.
         if session is not None:
@@ -1168,10 +1179,15 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
             session["autosave_status"]="disabled"
             cancel_desktop_autosave(session)
             with desktop_session_lock(session):
-                desktop_checkpoint(owner,task,clear=True)
+                desktop_checkpoint(owner,task,clear=True,allow_missing=True)
         else:
-            desktop_checkpoint(owner,task,clear=True)
-        return {"ok":True,"data":[{"text":"Workspace checkpoint cleared","mode":"isolated_offline_desktop"}],"frame":""}
+            desktop_checkpoint(owner,task,clear=True,allow_missing=True)
+        if tool=="delete_task_state":
+            # Task deletion also releases the isolated desktop process; the
+            # ordinary Clear Workspace UI intentionally keeps it open.
+            close_session(owner,sessions=DESKTOP_SESSIONS)
+        label="Desktop task state deleted" if tool=="delete_task_state" else "Workspace checkpoint cleared"
+        return {"ok":True,"data":[{"text":label,"mode":"isolated_offline_desktop"}],"frame":""}
     if tool in {"enable_autosave","disable_autosave","renew_autosave"}:
         if session is None:
             raise SessionMissing("Desktop session missing; start first")
