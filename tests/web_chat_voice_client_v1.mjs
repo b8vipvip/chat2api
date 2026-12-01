@@ -1211,7 +1211,9 @@ for (const mode of ["headers","body","stop"]) {
   assert.equal(state.voiceReconnectTicket,null);
   api.scheduleVoiceReconnect("owner","chat",7,6);
   assert.equal(delays.at(-1),45000);
-  const next=[...timers.values()][0];
+  const nextId=[...timers.keys()][0];
+  const next=timers.get(nextId);
+  timers.delete(nextId);
   await next();
   assert.equal(starts,1);
 
@@ -1226,7 +1228,10 @@ for (const mode of ["headers","body","stop"]) {
   assert.equal(state.voiceReconnectPending,null);
   assert.equal(timers.size,1);
   assert.equal(delays.at(-1),5000);
-  await [...timers.values()][0]();
+  const resumedId=[...timers.keys()][0];
+  const resumed=timers.get(resumedId);
+  timers.delete(resumedId);
+  await resumed();
   assert.equal(starts,2);
 
   // If visibility changes after a timer was armed, pause keeps its attempt
