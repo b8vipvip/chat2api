@@ -19,6 +19,23 @@ MAX_PEERS = 2
 MAX_CANDIDATES = 8
 MAX_DURATION = 1800
 DESKTOP_FRAME_INTERVAL_SECONDS = 1/30
+DISCONNECTED_GRACE_SECONDS = 5.0
+
+
+def note_peer_connection_state(row, state, now=None):
+    """Track transient disconnects without extending a peer's lifetime."""
+    now=time.monotonic() if now is None else now
+    if state=="disconnected":
+        if row.get("disconnected_at") is None:
+            row["disconnected_at"]=now
+    elif state=="connected":
+        row["disconnected_at"]=None
+
+
+def peer_disconnect_expired(row, now=None):
+    since=row.get("disconnected_at")
+    now=time.monotonic() if now is None else now
+    return since is not None and now-since>=DISCONNECTED_GRACE_SECONDS
 
 
 def rtc_networks():
@@ -233,7 +250,7 @@ class DesktopRTC:
         manager=self
         peer_id=uuid.uuid4().hex
         row={"owner":owner,"task_id":task_id,"finish":finish,"last_frame":initial_frame,
-             "capture_error":"","created":time.monotonic()}
+             "capture_error":"","created":time.monotonic(),"disconnected_at":None}
         self.peers[peer_id]=row
 
         class DesktopTrack(VideoStreamTrack):
@@ -291,8 +308,11 @@ class DesktopRTC:
 
             @pc.on("connectionstatechange")
             async def on_state():
-                if pc.connectionState in {"failed","closed"}:
+                state=pc.connectionState
+                if state in {"failed","closed"}:
                     await manager.stop(peer_id)
+                elif state in {"connected","disconnected"}:
+                    note_peer_connection_state(row,state)
 
             await asyncio.wait_for(pc.setRemoteDescription(RTCSessionDescription(sdp=sdp,type="offer")),timeout=10)
             pc.addTrack(track)
@@ -304,8 +324,16 @@ class DesktopRTC:
             async def watchdog():
                 try:
                     while peer_id in manager.peers:
-                        elapsed=time.monotonic()-row["created"]
-                        if (rtc_networks()!=networks or turn_config()!=turn or not rtc_enabled() or (browser_relay and not browser_turn_enabled())) or elapsed>=MAX_DURATION or (elapsed>=25 and pc.connectionState!="connected"):
+                        now=time.monotonic()
+                        elapsed=now-row["created"]
+                        state=pc.connectionState
+                        if state in {"connected","disconnected"}:
+                            note_peer_connection_state(row,state,now)
+                        if ((rtc_networks()!=networks or turn_config()!=turn or not rtc_enabled()
+                                or (browser_relay and not browser_turn_enabled()))
+                                or elapsed>=MAX_DURATION
+                                or (elapsed>=25 and state!="connected")
+                                or (state=="disconnected" and peer_disconnect_expired(row,now))):
                             await manager.stop(peer_id)
                             return
                         await asyncio.sleep(1)

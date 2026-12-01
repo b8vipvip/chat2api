@@ -179,3 +179,23 @@ def test_browser_turn_offer_rejects_direct_and_unapproved_relay():
 def test_desktop_rtc_frame_interval_targets_thirty_fps():
     from app.dot_rtc_v1 import DESKTOP_FRAME_INTERVAL_SECONDS
     assert DESKTOP_FRAME_INTERVAL_SECONDS<=1/30
+
+
+
+def test_peer_disconnect_grace_expires_and_recovers_without_leaking_capture():
+    from app.dot_rtc_v1 import (
+        DISCONNECTED_GRACE_SECONDS, note_peer_connection_state, peer_disconnect_expired,
+    )
+    row={"disconnected_at":None}
+    note_peer_connection_state(row,"disconnected",now=10)
+    assert row["disconnected_at"]==10
+    assert not peer_disconnect_expired(row,now=10+DISCONNECTED_GRACE_SECONDS-0.01)
+    assert peer_disconnect_expired(row,now=10+DISCONNECTED_GRACE_SECONDS)
+    # A recovered ICE connection clears the old timer; a later disconnect
+    # starts a fresh bounded grace window instead of inheriting stale time.
+    note_peer_connection_state(row,"connected",now=20)
+    assert row["disconnected_at"] is None
+    assert not peer_disconnect_expired(row,now=100)
+    note_peer_connection_state(row,"disconnected",now=100)
+    assert not peer_disconnect_expired(row,now=104.99)
+    assert peer_disconnect_expired(row,now=105)
