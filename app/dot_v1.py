@@ -1142,20 +1142,13 @@ class DotStore:
                 old_id=row["local_device_job_id"]
                 old_job=db.execute("SELECT * FROM dot_device_jobs WHERE owner=? AND id=? AND parent_task_id=? AND status='interrupted'",
                     (owner,old_id,task_id)).fetchone()
-                base="chat2api.dot.local:"+owner+":"+task_id
-                expected_old=str(uuid.uuid5(uuid.NAMESPACE_URL,base+(f":{used}" if used>1 else "")))
-                if (not local_device_enabled() or not policy["enabled"] or not device or not old_job
-                        or not old_id or old_id!=expected_old or used<1):
+                if (not local_device_enabled() or not policy["enabled"] or not device
+                        or not old_job or old_job["device_id"]!=row["local_device_id"] or used<1):
                     raise ValueError("Local device recovery unavailable; create a new task")
-                completed_ids=[]
-                for index in range(used-1):
-                    suffix=f":{index+1}" if index else ""
-                    completed_id=str(uuid.uuid5(uuid.NAMESPACE_URL,base+suffix))
-                    completed_job=db.execute("SELECT status FROM dot_device_jobs WHERE owner=? AND id=? AND parent_task_id=? AND device_id=?",
-                        (owner,completed_id,task_id,row["local_device_id"])).fetchone()
-                    if not completed_job or completed_job["status"]!="completed":
-                        raise ValueError("Local device recovery evidence is incomplete; create a new task")
-                    completed_ids.append(completed_id)
+                completed_ids=self._completed_agent_device_job_ids(db,owner,task_id,row["local_device_id"])
+                if (len(completed_ids)!=used-1
+                        or (completed_ids[-1] if completed_ids else "")!=row["device_evidence_id"]):
+                    raise ValueError("Local device recovery evidence is incomplete; create a new task")
                 tombstone_id=str(uuid.uuid5(uuid.NAMESPACE_URL,
                     "chat2api.dot.local.interrupted:"+owner+":"+task_id+":"+old_id))
                 if db.execute("SELECT 1 FROM dot_device_jobs WHERE owner=? AND id=?",(owner,tombstone_id)).fetchone():
@@ -1842,7 +1835,8 @@ class DotStore:
                     raise ValueError("Invalid screenshot-bound navigation key")
             elif arguments:
                 raise ValueError("Read-only device request cannot include arguments")
-            job_id=uuid.uuid5(uuid.NAMESPACE_URL,"chat2api.dot.local:"+row["owner"]+":"+row["id"]+(f":{used+1}" if used else ""))
+            # Recovery can refund a request slot, but must never reuse its transport ID.
+            job_id=uuid.uuid4()
             body=DotDeviceJobRequest(action=action,idempotency_key=job_id,**arguments)
             self._create_device_job(db,row["owner"],row["local_device_id"],body,now,parent_task_id=row["id"])
             db.execute("""UPDATE dot_tasks SET phase='device_wait',status='scheduled',local_device_job_id=?,local_device_used=?,
@@ -2120,6 +2114,13 @@ class DotStore:
         action,data,_=self._device_evidence_detail(db,owner,job_id)
         return action,data
 
+    @staticmethod
+    def _completed_agent_device_job_ids(db,owner,task_id,device_id):
+        rows=db.execute("""SELECT id FROM dot_device_jobs
+            WHERE owner=? AND parent_task_id=? AND device_id=? AND status='completed'
+            ORDER BY rowid""",(owner,task_id,device_id)).fetchall()
+        return [item["id"] for item in rows]
+
     def task_device_history_with_hash(self,task):
         with self.tx() as db:
             row=db.execute("""SELECT * FROM dot_tasks WHERE owner=? AND id=? AND request_id=?
@@ -2128,14 +2129,10 @@ class DotStore:
             if not row or not row["local_device_id"] or row["local_device_job_id"]!=row["device_evidence_id"]:
                 raise ValueError("Device history authorization lost")
             used=max(row["local_device_used"],int(bool(row["local_device_job_id"])))
-            history=[]
-            for index in range(used):
-                jid=str(uuid.uuid5(uuid.NAMESPACE_URL,"chat2api.dot.local:"+row["owner"]+":"+row["id"]+(f":{index+1}" if index else "")))
-                job=db.execute("SELECT status,action FROM dot_device_jobs WHERE owner=? AND id=? AND parent_task_id=? AND device_id=?",
-                               (row["owner"],jid,row["id"],row["local_device_id"])).fetchone()
-                if not job or job["status"]!="completed":
-                    raise ValueError("Device history missing or incomplete")
-                history.append(self._device_evidence_detail(db,row["owner"],jid))
+            completed_ids=self._completed_agent_device_job_ids(db,row["owner"],row["id"],row["local_device_id"])
+            if len(completed_ids)!=used or (completed_ids[-1] if completed_ids else "")!=row["device_evidence_id"]:
+                raise ValueError("Device history missing or incomplete")
+            history=[self._device_evidence_detail(db,row["owner"],jid) for jid in completed_ids]
             interrupted=db.execute("""SELECT action FROM dot_device_jobs WHERE owner=? AND parent_task_id=?
                 AND status='interrupted' AND action IN ('click_once','navigation_key') ORDER BY created""",
                 (row["owner"],row["id"])).fetchall()
