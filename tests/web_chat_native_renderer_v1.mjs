@@ -482,7 +482,13 @@ assert.equal(renderedOptions[1].attributes["aria-selected"],"true");
 assert.equal(renderedOptions[1].tabIndex,0);
 const localListboxHost=new FakeElement("host");
 assert.equal(interactiveRenderer.renderNativeSnapshot(localListboxHost,listboxSnapshot),true);
-assert.match(localListboxHost.childNodes[0].textContent,/本地预览/);
+assert.match(localListboxHost.childNodes[0].textContent,/终态快照已校验/);
+const localOptions=findAll(localListboxHost,node=>node.tagName==="button"&&node.attributes.role==="option");
+assert.equal(localOptions[1].disabled,true);
+assert.equal(localOptions[1].attributes["aria-disabled"],"true");
+await localOptions[1].click();
+assert.equal(localOptions[0].attributes["aria-selected"],"true");
+assert.equal(localOptions[1].attributes["aria-selected"],"false");
 console.log("native-renderer-aria-listbox-actions-passed");
 
 const toggleSnapshot={
