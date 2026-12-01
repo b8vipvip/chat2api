@@ -1655,6 +1655,19 @@ def test_desktop_checkpoint_survives_runner_restart_with_real_encryption(tmp_pat
     environment={"apps":["editor"],"config":[{"name":"mousepad/mousepadrc","data":"c2V0dGluZ3M="}]}
     runner.desktop_checkpoint(owner,task,files=files,environment=environment,image_digest=image)
 
+    # Read the encrypted file from a separate OS process, as a replacement
+    # Runner would after the service/container has restarted.
+    import multiprocessing
+    context=multiprocessing.get_context("fork")
+    result_queue=context.Queue()
+    def read_from_restarted_runner():
+        result_queue.put(runner.desktop_checkpoint(owner,task))
+    reader=context.Process(target=read_from_restarted_runner)
+    reader.start()
+    reader.join(5)
+    assert reader.exitcode==0
+    assert result_queue.get(timeout=1)==files
+
     # Simulate a new runner process: no in-memory session survives, only the
     # encrypted task-bound checkpoint and configured key remain.
     monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{})
