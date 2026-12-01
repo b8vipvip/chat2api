@@ -646,19 +646,19 @@ assert.equal(renderer.highlightCodeElement(explicitlyTypedCode,explicitlyTypedSo
 assert.equal(explicitlyTypedCode.attributes["data-code-language"],"typescript");
 assert.equal(exactText(explicitlyTypedCode),explicitlyTypedSource);
 const cppAliasCode=new FakeElement("code");
-const cppAliasSource="int main() {\\n  return 0;\\n}";
+const cppAliasSource="int main() {\n  return 0;\n}";
 assert.equal(renderer.highlightCodeElement(cppAliasCode,cppAliasSource,"c++"),true);
 assert.equal(cppAliasCode.attributes["data-code-language"],"cpp");
 assert.ok(findAll(cppAliasCode,node=>node.className==="native-code-keyword").length>=1);
 assert.equal(exactText(cppAliasCode),cppAliasSource);
 
 const dockerfileCode=new FakeElement("code");
-assert.equal(renderer.highlightCodeElement(dockerfileCode,"FROM python:3.12\\nRUN pip install fastapi","dockerfile"),true);
+assert.equal(renderer.highlightCodeElement(dockerfileCode,"FROM python:3.12\nRUN pip install fastapi","dockerfile"),true);
 assert.equal(dockerfileCode.attributes["data-code-language"],"dockerfile");
 assert.ok(findAll(dockerfileCode,node=>node.className==="native-code-keyword").length>=2);
 
 const iniCode=new FakeElement("code");
-assert.equal(renderer.highlightCodeElement(iniCode,"[server]\\nport = 8080\\nenabled = true","ini"),true);
+assert.equal(renderer.highlightCodeElement(iniCode,"[server]\nport = 8080\nenabled = true","ini"),true);
 assert.equal(iniCode.attributes["data-code-language"],"ini");
 assert.ok(findAll(iniCode,node=>node.className==="native-code-key").length>=2);
 
@@ -668,9 +668,12 @@ assert.equal(graphqlCode.attributes["data-code-language"],"graphql");
 assert.ok(findAll(graphqlCode,node=>node.className==="native-code-keyword").length>=1);
 
 const protobufCode=new FakeElement("code");
-assert.equal(renderer.highlightCodeElement(protobufCode,'syntax = "proto3";\\nmessage User { string name = 1; }',"proto"),true);
+const protobufSource='syntax = "proto3"; // schema\n/* first\nsecond */\nmessage User { string name = 1; }';
+assert.equal(renderer.highlightCodeElement(protobufCode,protobufSource,"proto"),true);
 assert.equal(protobufCode.attributes["data-code-language"],"protobuf");
 assert.ok(findAll(protobufCode,node=>node.className==="native-code-keyword").length>=2);
+assert.deepEqual(findAll(protobufCode,node=>node.className==="native-code-comment").map(exactText),["// schema","/* first\nsecond */"]);
+assert.equal(exactText(protobufCode),protobufSource);
 
 const forcedPlainCode=new FakeElement("code");
 assert.equal(renderer.highlightCodeElement(forcedPlainCode,"const answer = 42;","text"),false);

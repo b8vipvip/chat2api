@@ -341,7 +341,7 @@
       CODE_STRING_SOURCE,"gi"),
     graphql:codePattern("#[^\n]*",
       "query|mutation|subscription|fragment|on|scalar|type|interface|union|enum|input|extend|schema|directive|implements|repeatable|true|false|null"),
-    protobuf:codePattern("//[^\n]*|/\*[\s\S]*?\*/",
+    protobuf:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
       "syntax|edition|package|import|public|weak|option|message|enum|service|rpc|returns|stream|oneof|map|repeated|optional|required|reserved|extensions|extend|to|max|group"),
     ini:{pattern:/(^[ \t]*[;#][^\n]*)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(\b\d+(?:\.\d+)?\b)|(\b(?:true|false|yes|no|on|off|null)\b)|(^\s*\[[^\]\n]+\])|(^\s*[A-Za-z_][\w.-]*(?=\s*=))/gim,
       types:["comment","string","number","keyword","key","key"]},
