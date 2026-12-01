@@ -803,11 +803,25 @@ def test_admin_quota_listing_includes_dot_only_accounts(tmp_path):
         db.execute("INSERT INTO dot_desktop_cleanup(owner,task_id,created) VALUES(?,?,?)",
             ("cleanup-only",str(uuid.uuid4()),0.0))
         db.execute("INSERT INTO dot_memory_settings(owner,auto_learn) VALUES(?,1)",("memory-only",))
-    assert store.admin_overview()["users"]==3
+        db.execute("INSERT INTO dot_device_pairings(owner,code_hash,expires) VALUES(?,?,?)",
+            ("pairing-only","pairing-hash",1000.0))
+        db.execute("INSERT INTO dot_turn_grants(owner,task_id,task_updated,ticket_hash,expires,used) VALUES(?,?,?,?,?,0)",
+            ("grant-only","task",1.0,"ticket",1000.0))
+        db.execute("""INSERT INTO dot_agent_tool_steps(owner,task_id,lease_id,agent,ordinal,provider,plan,status,evidence,created,updated)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+            ("agent-step-only","task","lease",0,0,"github","{}","completed","",1.0,1.0))
+        db.execute("""INSERT INTO dot_agent_partial_results(owner,task_id,agent,role,content,lease_id,updated)
+            VALUES(?,?,?,?,?,?,?)""",
+            ("agent-result-only","task",0,"researcher","partial","lease",1.0))
+    assert store.admin_overview()["users"]==7
     rows={row["owner_hash"]:row for row in store.admin_users()}
     assert store._owner_hash("profile-only") in rows
     assert store._owner_hash("cleanup-only") in rows
     assert store._owner_hash("memory-only") in rows
+    assert store._owner_hash("pairing-only") in rows
+    assert store._owner_hash("grant-only") in rows
+    assert store._owner_hash("agent-step-only") in rows
+    assert store._owner_hash("agent-result-only") in rows
     assert rows[store._owner_hash("profile-only")]["tasks"]==0
 
 
