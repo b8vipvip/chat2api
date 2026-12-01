@@ -2179,3 +2179,93 @@ def test_browser_stop_uses_runner_cleanup_ack_before_terminal_cancel(tmp_path,mo
     asyncio.run(scenario())
     final=next(item for item in store.list("a") if item["id"]==row["id"])
     assert final["status"]=="interrupted" and final["stop_requested"]==1
+
+
+def test_browser_frame_refresh_and_stream_register_for_immediate_stop(tmp_path,monkeypatch):
+    import asyncio,uuid
+    from types import SimpleNamespace
+    from fastapi import FastAPI,Request
+    import app.dot_v1 as module
+    from app.dot_v1 import DotBrowserFrameRefresh,DotGoal
+
+    async def identity(request):
+        return {"user_id":"a","is_guest":False},SimpleNamespace(key_id="a")
+    async def background_identity(app,owner):
+        return {"user_id":owner,"is_guest":False},SimpleNamespace(key_id=owner)
+    monkeypatch.setattr(module,"resolve_web_chat_principal",identity)
+    monkeypatch.setattr(module,"resolve_dot_task_principal",background_identity)
+    monkeypatch.setattr(module,"web_chat_model_decision",lambda *args:{"allowed":True})
+    monkeypatch.setattr(module,"verify_binding",lambda *args:None)
+
+    app=FastAPI()
+    app.state.settings=SimpleNamespace(data_dir=tmp_path)
+    module.install_dot_v1(app)
+    store=app.state.dot_store
+    endpoints={route.path:route.endpoint for route in app.routes if hasattr(route,"path")}
+    refresh=endpoints["/api/user/chat/dot/tasks/{task_id}/browser/refresh-frame"]
+    stream=endpoints["/api/user/chat/dot/tasks/{task_id}/browser/stream"]
+    control=endpoints["/api/user/chat/dot/tasks/{task_id}/control/{action}"]
+    started={}
+
+    async def blocked_compute(*args,**kwargs):
+        started[kwargs["task_id"]].set()
+        await asyncio.Event().wait()
+    monkeypatch.setattr(module,"execute_compute",blocked_compute)
+
+    def request(path,method="POST",*,streaming=False):
+        headers=[
+            (b"x-chat2api-user-id",b"a"),(b"origin",b"http://testserver"),
+            (b"host",b"testserver"),
+        ]
+        if streaming:
+            headers.append((b"sec-fetch-site",b"same-origin"))
+        scope={
+            "type":"http","asgi":{"version":"3.0"},"http_version":"1.1",
+            "method":method,"scheme":"http","path":path,"raw_path":path.encode(),
+            "query_string":b"","headers":headers,"server":("testserver",80),
+            "client":("testclient",12345),"app":app,
+        }
+        async def receive():
+            return {"type":"http.request","body":b"","more_body":False}
+        return Request(scope,receive=receive)
+
+    def paused_task(goal):
+        row=store.create("a",DotGoal(goal=goal,model="default",provider="browser_session",
+            idempotency_key=uuid.uuid4()),"binding")
+        store.schedule("a",row["id"])
+        paused=store.control("a",row["id"],"pause")
+        started[row["id"]]=asyncio.Event()
+        return row,paused
+
+    async def stop_task(task_id):
+        return await control(uuid.UUID(task_id),"stop",
+            request("/api/user/chat/dot/tasks/"+task_id+"/control/stop"))
+
+    async def scenario():
+        row,paused=paused_task("refresh browser frame")
+        refresh_job=asyncio.create_task(refresh(uuid.UUID(row["id"]),
+            DotBrowserFrameRefresh(expected_updated=paused["updated"]),
+            request("/api/user/chat/dot/tasks/"+row["id"]+"/browser/refresh-frame")))
+        await asyncio.wait_for(started[row["id"]].wait(),timeout=1)
+        await stop_task(row["id"])
+        with pytest.raises(asyncio.CancelledError):
+            await refresh_job
+        final=next(item for item in store.list("a") if item["id"]==row["id"])
+        assert final["status"]=="cancelled" and final["stop_requested"]==1
+
+        row,paused=paused_task("stream browser frames")
+        response=await stream(uuid.UUID(row["id"]),
+            request("/api/user/chat/dot/tasks/"+row["id"]+"/browser/stream","GET",streaming=True),
+            paused["updated"])
+        async def consume():
+            async for _ in response.body_iterator:
+                pass
+        stream_job=asyncio.create_task(consume())
+        await asyncio.wait_for(started[row["id"]].wait(),timeout=1)
+        await stop_task(row["id"])
+        with pytest.raises(asyncio.CancelledError):
+            await stream_job
+        final=next(item for item in store.list("a") if item["id"]==row["id"])
+        assert final["status"]=="cancelled" and final["stop_requested"]==1
+
+    asyncio.run(scenario())
