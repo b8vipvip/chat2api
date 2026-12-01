@@ -358,8 +358,6 @@
       types:["comment","string","number","keyword","key","key"]},
     yaml:{pattern:/(#[^\n]*)|("(?:\\.|[^"\\])*"|'(?:''|[^'])*')|(\b-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|\b(true|false|null|yes|no|on|off)\b|(^\s*(?:-\s*)?[A-Za-z_][\w.-]*(?=\s*:))/gim,
       types:["comment","string","number","keyword","key"]},
-    toml:{pattern:/(#[^\n]*)|("(?:\\.|[^"\\])*"|'(?:[^'])*')|(\b-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|\b(true|false)\b|(^\s*\[[^\]\n]+\]|^\s*[A-Za-z_][\w.-]*(?=\s*=))/gim,
-      types:["comment","string","number","keyword","key"]},
     html:{pattern:/(<!--[\s\S]*?-->)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(&(?:#\d+|#x[\da-f]+|[a-z][\w]+);)|(<\/?[A-Za-z][\w:-]*)|(\b\d+\b)|([A-Za-z_:][\w:.-]*(?=\s*=))/gi,
       types:["comment","string","entity","tag","number","attribute"]},
     xml:{pattern:/(<!--[\s\S]*?-->)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(&(?:#\d+|#x[\da-f]+|[a-z][\w]+);)|(<\/?[A-Za-z][\w:-]*)|(\b\d+\b)|([A-Za-z_:][\w:.-]*(?=\s*=))/gi,

@@ -680,6 +680,15 @@ assert.ok(findAll(protobufCode,node=>node.className==="native-code-keyword").len
 assert.deepEqual(findAll(protobufCode,node=>node.className==="native-code-comment").map(exactText),["// schema","/* first\nsecond */"]);
 assert.equal(exactText(protobufCode),protobufSource);
 
+const tomlCode=new FakeElement("code");
+const tomlSource='# config\n[database]\nserver = "db.example"\nport = 0x1F\nbanner = """first line\nsecond line"""\nenabled = true';
+assert.equal(renderer.highlightCodeElement(tomlCode,tomlSource,"toml"),true);
+assert.equal(tomlCode.attributes["data-code-language"],"toml");
+assert.deepEqual(findAll(tomlCode,node=>node.className==="native-code-string").map(exactText),
+  ['"db.example"','"""first line\nsecond line"""']);
+assert.ok(findAll(tomlCode,node=>node.className==="native-code-number").some(node=>exactText(node)==="0x1F"));
+assert.equal(exactText(tomlCode),tomlSource);
+
 const forcedPlainCode=new FakeElement("code");
 assert.equal(renderer.highlightCodeElement(forcedPlainCode,"const answer = 42;","text"),false);
 assert.equal(forcedPlainCode.attributes["data-code-language"],"plain");
