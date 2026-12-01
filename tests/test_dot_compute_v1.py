@@ -682,6 +682,26 @@ def test_deleted_desktop_task_state_clear_is_idempotent_and_works_after_feature_
     assert result["data"][0]["text"]=="Desktop task state deleted"
 
 
+def test_deleted_desktop_task_state_can_be_removed_after_key_loss(tmp_path,monkeypatch):
+    directory=tmp_path/"desktop"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"key"
+    key.write_bytes(b"x"*32);key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+    owner,task="c"*64,"d"*36
+    target=directory/("desktop-"+owner+"-"+task+".bin")
+    runner.desktop_checkpoint(owner,task,files=[])
+    assert target.exists()
+    # The task-scoped encrypted blob can be safely unlinked without decrypting
+    # it; deletion must not depend on a key that has already been lost.
+    key.unlink()
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","0")
+    assert runner.desktop_checkpoint(owner,task,clear=True,allow_missing=True)==[]
+    assert not target.exists()
+
+
 def test_desktop_workspace_child_rejects_links_and_restores_files(tmp_path):
     import base64
     import importlib.util
