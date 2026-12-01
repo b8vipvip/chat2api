@@ -887,27 +887,31 @@ def _desktop_checkpoint_unlocked(owner, task, *, files=None, clear=False, enviro
     """Encrypted per-task snapshot with legacy read/clear compatibility."""
     if not re.fullmatch(r"[0-9a-f]{64}", owner) or not re.fullmatch(r"[0-9a-f-]{36}", task):
         raise Rejected("Invalid workspace identity")
+    target_name="desktop-"+owner+"-"+task+".bin"
+    legacy_name="desktop-"+owner+".bin"
     if clear:
         directory=desktop_state_directory(allow_missing=allow_missing)
         if directory is None:
             return []
+        target=directory/target_name
+        legacy=directory/legacy_name
         try:
             configured=profile_config("DOT_DESKTOP_STATE_DIR","DOT_DESKTOP_STATE_KEY_FILE")
         except Rejected:
             configured=None
+
+        def remove_owned_checkpoint(path):
+            try:
+                info=path.lstat()
+            except FileNotFoundError:
+                return False
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
+                    or info.st_mode&0o077 or info.st_size>MAX_DESKTOP_IPC):
+                raise Rejected("Unsafe desktop checkpoint")
+            path.unlink()
+            return True
+
         if configured is None:
-            target=directory/("desktop-"+owner+"-"+task+".bin")
-            legacy=directory/("desktop-"+owner+".bin")
-            def remove_owned_checkpoint(path):
-                try:
-                    info=path.lstat()
-                except FileNotFoundError:
-                    return False
-                if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
-                        or info.st_mode&0o077 or info.st_size>MAX_DESKTOP_IPC):
-                    raise Rejected("Unsafe desktop checkpoint")
-                path.unlink()
-                return True
             remove_owned_checkpoint(target)
             # The legacy owner-wide file may belong to another task. Without
             # the encryption key its task binding cannot be verified, so keep
@@ -926,8 +930,8 @@ def _desktop_checkpoint_unlocked(owner, task, *, files=None, clear=False, enviro
         if configured is None:
             raise Rejected("Desktop workspace persistence is not configured")
         directory,key,AESGCM=configured
-    target=directory/("desktop-"+owner+"-"+task+".bin")
-    legacy=directory/("desktop-"+owner+".bin")
+    target=directory/target_name
+    legacy=directory/legacy_name
     aad=b"chat2api-dot-desktop-v2:"+owner.encode()+b":"+task.encode()
     legacy_aad=b"chat2api-dot-desktop:"+owner.encode()
 
@@ -968,14 +972,27 @@ def _desktop_checkpoint_unlocked(owner, task, *, files=None, clear=False, enviro
         finally:
             os.close(fd)
 
-    old=read_checkpoint(target,aad)
+    corrupt_target_removed=False
+    try:
+        old=read_checkpoint(target,aad)
+    except Rejected:
+        if not clear:
+            raise
+        # The task-scoped filename and private directory bind this cleanup to
+        # exactly one owner/task. If its ciphertext is damaged, an explicit
+        # delete may remove that unusable blob without decrypting it. Unsafe
+        # permissions, links and non-regular files are still rejected below.
+        remove_owned_checkpoint(target)
+        sync_directory()
+        old=None
+        corrupt_target_removed=True
     if old is not None and old["task"]!=task:
         raise Rejected("Desktop checkpoint task mismatch")
     previous=read_checkpoint(legacy,legacy_aad) if old is None or clear else None
     legacy_matches=previous is not None and previous["task"]==task
     if clear:
         if old is None and not legacy_matches:
-            if allow_missing:
+            if allow_missing or corrupt_target_removed:
                 return []
             raise Rejected("No workspace checkpoint for this task")
         # Delete the matching legacy copy first, so an interrupted clear
