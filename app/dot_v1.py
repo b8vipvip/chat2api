@@ -1489,6 +1489,13 @@ class DotStore:
                 (rid,now+120,now,int(action in {"restore","start","close","restore_workspace"}),owner,task_id))
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",(owner,task_id)).fetchone())
 
+    def manual_stop_requested(self, task):
+        with self.tx() as db:
+            row=db.execute("""SELECT stop_requested FROM dot_tasks WHERE owner=? AND id=?
+                AND request_id=? AND status='manual'""",
+                (task["owner"],task["id"],task["request_id"])).fetchone()
+            return not row or bool(row["stop_requested"])
+
     def manual_finish(self, task, *, evidence=None, frame="", error="", clear_frame=False, autosave=None):
         with self.tx() as db:
             row = db.execute("""SELECT * FROM dot_tasks WHERE owner=? AND id=? AND
@@ -2258,6 +2265,7 @@ class DotRuntime:
         self.app = app
         self.store = store
         self.jobs = {}
+        self.manual_jobs = {}
         self.loop_task = None
         self.next_autosave_renewal=0.0
         self.next_device_retention=0.0
@@ -2274,10 +2282,19 @@ class DotRuntime:
             await asyncio.gather(self.loop_task, return_exceptions=True)
             self.loop_task = None
         jobs = list(self.jobs.values())
-        for job in jobs:
+        manual_jobs = list(self.manual_jobs.values())
+        for job in jobs + manual_jobs:
             job.cancel()
-        await asyncio.gather(*jobs, return_exceptions=True)
+        await asyncio.gather(*jobs, *manual_jobs, return_exceptions=True)
         self.jobs.clear()
+        self.manual_jobs.clear()
+
+    def cancel_manual(self, owner, task_id, request_id):
+        job=self.manual_jobs.get((owner,task_id,request_id))
+        if job is not None and not job.done():
+            job.cancel()
+            return True
+        return False
 
     async def finish(self, task, status, result="", error=""):
         try:
@@ -3264,7 +3281,14 @@ def install_dot_v1(app: FastAPI):
                                            expected_frame_sha256=body.arguments.get("frame_sha256"))
         except (KeyError,ValueError) as error:
             raise conflict(error) from error
+        runtime=getattr(app.state,"dot_runtime",None)
+        manual_job=asyncio.current_task()
+        manual_key=(owner,str(task_id),task["request_id"])
+        if runtime is not None:
+            runtime.manual_jobs[manual_key]=manual_job
         try:
+            if await asyncio.to_thread(store.manual_stop_requested,task):
+                raise asyncio.CancelledError()
             check_dot_model(app,principal,task["model"])
             verify_binding(app,task)
             user, principal = await resolve_dot_task_principal(app,owner)
@@ -3299,6 +3323,9 @@ def install_dot_v1(app: FastAPI):
             if isinstance(error,HTTPException):
                 raise
             raise HTTPException(409,"Browser action failed; refresh task state",headers=PRIVATE) from error
+        finally:
+            if runtime is not None and runtime.manual_jobs.get(manual_key) is manual_job:
+                runtime.manual_jobs.pop(manual_key,None)
 
     @app.post("/api/user/chat/dot/tasks/{task_id}/browser/login-grant")
     async def dot_browser_login_grant(task_id: uuid.UUID, body: DotBrowserLoginGrant, request: Request):
@@ -3309,7 +3336,14 @@ def install_dot_v1(app: FastAPI):
             task = await asyncio.to_thread(store.manual_claim,owner,str(task_id),body.expected_updated,"grant_login")
         except (KeyError,ValueError) as error:
             raise conflict(error) from error
+        runtime=getattr(app.state,"dot_runtime",None)
+        manual_job=asyncio.current_task()
+        manual_key=(owner,str(task_id),task["request_id"])
+        if runtime is not None:
+            runtime.manual_jobs[manual_key]=manual_job
         try:
+            if await asyncio.to_thread(store.manual_stop_requested,task):
+                raise asyncio.CancelledError()
             check_dot_model(app,principal,task["model"])
             verify_binding(app,task)
             user, principal = await resolve_dot_task_principal(app,owner)
@@ -3319,6 +3353,12 @@ def install_dot_v1(app: FastAPI):
             result = await asyncio.to_thread(store.manual_finish,task,
                 evidence={"data":[{"text":"One same-origin POST login submission authorized for 60 seconds; grant is consumed by one POST."}]})
             return response(result)
+        except asyncio.CancelledError:
+            try:
+                await asyncio.shield(asyncio.to_thread(store.manual_finish,task,error="Login approval cancelled; state uncertain"))
+            except ValueError:
+                pass
+            raise
         except Exception as error:
             try:
                 await asyncio.to_thread(store.manual_finish,task,error="Login approval failed")
@@ -3326,6 +3366,9 @@ def install_dot_v1(app: FastAPI):
                 pass
             if isinstance(error,HTTPException):
                 raise
+        finally:
+            if runtime is not None and runtime.manual_jobs.get(manual_key) is manual_job:
+                runtime.manual_jobs.pop(manual_key,None)
             raise HTTPException(409,"Could not authorize browser login submission",headers=PRIVATE) from error
 
     @app.post("/api/user/chat/dot/tasks/{task_id}/browser/refresh-frame")
@@ -3656,7 +3699,12 @@ def install_dot_v1(app: FastAPI):
     async def dot_control(task_id: uuid.UUID, action: str, request: Request):
         owner, _ = await identity(request, True)
         try:
-            return response(await asyncio.to_thread(store.control, owner, str(task_id), action))
+            result=await asyncio.to_thread(store.control, owner, str(task_id), action)
+            if action=="stop" and result.get("status")=="manual":
+                runtime=getattr(app.state,"dot_runtime",None)
+                if runtime is not None:
+                    runtime.cancel_manual(owner,str(task_id),result["request_id"])
+            return response(result)
         except (KeyError, ValueError) as error:
             raise conflict(error) from error
 

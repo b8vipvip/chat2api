@@ -1786,6 +1786,43 @@ def test_dynamic_agent_scheduler_supports_six_bounded_nodes_and_dependencies(tmp
     assert len(ids)==MAX_DYNAMIC_AGENTS+6+1 and len(set(ids))==len(ids)
 
 
+def test_manual_stop_fences_and_cancels_inflight_interactive_action(tmp_path):
+    import asyncio,uuid
+    from types import SimpleNamespace
+    from app.dot_v1 import DotRuntime
+
+    store=DotStore(tmp_path)
+    row=store.create("a",DotGoal(goal="inspect a page",model="default",provider="browser_session",
+        idempotency_key=uuid.uuid4()),"binding")
+    store.schedule("a",row["id"])
+    store.control("a",row["id"],"pause")
+    task=store.manual_claim("a",row["id"],store.list("a")[0]["updated"],"observe")
+    assert store.manual_stop_requested(task) is False
+
+    runtime=DotRuntime(SimpleNamespace(state=SimpleNamespace()),store)
+    async def scenario():
+        cancelled=asyncio.Event()
+        async def manual_request():
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+        job=asyncio.create_task(manual_request())
+        key=("a",row["id"],task["request_id"])
+        runtime.manual_jobs[key]=job
+        stopped=store.control("a",row["id"],"stop")
+        assert stopped["stop_requested"]==1 and stopped["status"]=="manual"
+        assert runtime.cancel_manual("a",row["id"],task["request_id"]) is True
+        with pytest.raises(asyncio.CancelledError):
+            await job
+        assert cancelled.is_set()
+        assert store.manual_stop_requested(task) is True
+        store.manual_finish(task,error="Manual action cancelled; state uncertain")
+        assert store.list("a")[0]["status"]=="cancelled"
+    asyncio.run(scenario())
+
+
 def test_desktop_autosave_revocation_is_durable_and_acknowledged(tmp_path):
     import uuid
     store=DotStore(tmp_path)
