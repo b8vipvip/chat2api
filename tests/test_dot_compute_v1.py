@@ -1433,7 +1433,7 @@ def test_desktop_autosave_requires_opt_in_is_task_bound_and_does_not_extend_idle
     assert len(saves)==2
     runner.desktop_command(owner,task,"clear_workspace",{},manual=True)
     assert session["autosave"] is False
-    assert saves[-1]==((owner,task),{"clear":True,"allow_missing":True})
+    assert saves[-1]==((owner,task),{"clear":True,"retire":False,"allow_missing":True})
     clock[0]+=60
     runner.desktop_autosave_tick()
     assert len(saves)==3
