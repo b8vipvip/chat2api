@@ -3416,7 +3416,14 @@ def install_dot_v1(app: FastAPI):
             task=await asyncio.to_thread(store.frame_refresh_claim,owner,str(task_id),body.expected_updated)
         except (KeyError,ValueError) as error:
             raise conflict(error) from error
+        runtime=getattr(app.state,"dot_runtime",None)
+        manual_job=asyncio.current_task()
+        manual_key=(owner,str(task_id),task["request_id"])
+        if runtime is not None:
+            runtime.manual_jobs[manual_key]=manual_job
         try:
+            if await asyncio.to_thread(store.manual_stop_requested,task):
+                raise asyncio.CancelledError()
             check_dot_model(app,principal,task["model"])
             verify_binding(app,task)
             user,principal=await resolve_dot_task_principal(app,owner)
@@ -3424,6 +3431,8 @@ def install_dot_v1(app: FastAPI):
             # A timer must never consume a user's one-time login/write grant.
             reply=await execute_compute(user,task["provider"],"observe",{},
                                         task_id=str(task_id),manual=False)
+            if await asyncio.to_thread(store.manual_stop_requested,task):
+                raise asyncio.CancelledError()
             if not isinstance(reply,JSONResponse) or reply.status_code!=200:
                 raise HTTPException(502,"Browser frame refresh failed",headers=PRIVATE)
             payload=json.loads(reply.body)
@@ -3437,7 +3446,7 @@ def install_dot_v1(app: FastAPI):
         except asyncio.CancelledError:
             try:
                 await asyncio.shield(asyncio.to_thread(store.frame_refresh_finish,task,
-                    error="Live frame refresh cancelled; browser session state uncertain"))
+                    error="Live frame refresh cancelled; remote observation not replayed"))
             except ValueError:
                 pass
             raise
@@ -3449,7 +3458,10 @@ def install_dot_v1(app: FastAPI):
                 pass
             if isinstance(error,HTTPException):
                 raise
-            raise HTTPException(409,"Live frame refresh failed; refresh task state",headers=PRIVATE) from error
+            raise HTTPException(409,"Live frame refresh failed; refresh task state",headers=PRIVATE)
+        finally:
+            if runtime is not None and runtime.manual_jobs.get(manual_key) is manual_job:
+                runtime.manual_jobs.pop(manual_key,None)
 
     @app.post("/api/user/chat/dot/tasks/{task_id}/desktop/turn")
     async def dot_desktop_turn(task_id: uuid.UUID, body: DotBrowserFrameRefresh, request: Request):
@@ -3556,9 +3568,17 @@ def install_dot_v1(app: FastAPI):
             last_sent_at=0.0
             stream_error=""
             interval=dot_frame_interval(task["provider"])
+            runtime=getattr(app.state,"dot_runtime",None)
+            manual_job=asyncio.current_task()
+            manual_key=(owner,str(task_id),task["request_id"])
+            if runtime is not None:
+                runtime.manual_jobs[manual_key]=manual_job
             try:
                 while not await request.is_disconnected():
                     frame_started=time.monotonic()
+                    # Heartbeat checks stop intent, lease expiry, account policy
+                    # and quota before each frame; the runtime map also lets a
+                    # stop request cancel an in-flight capture immediately.
                     await asyncio.to_thread(store.frame_refresh_heartbeat,task)
                     verify_binding(app,task)
                     user,principal=await resolve_dot_task_principal(app,owner)
@@ -3576,10 +3596,10 @@ def install_dot_v1(app: FastAPI):
                         frame_bytes=base64.b64decode(last_frame,validate=True)
                         last_sent_frame=last_frame
                         last_sent_at=now
-                        yield (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                        yield (b"--frame\\r\\nContent-Type: image/jpeg\\r\\nContent-Length: "
                                +str(len(frame_bytes)).encode("ascii")
-                               +b"\r\nCache-Control: no-store\r\n\r\n"
-                               +frame_bytes+b"\r\n")
+                               +b"\\r\\nCache-Control: no-store\\r\\n\\r\\n"
+                               +frame_bytes+b"\\r\\n")
                     # Keep every per-frame authorization, lease and quota check;
                     # suppress only duplicate bytes.
                     await asyncio.sleep(max(0.0,interval-(time.monotonic()-frame_started)))
@@ -3588,6 +3608,8 @@ def install_dot_v1(app: FastAPI):
             except Exception as error:
                 stream_error="Live frame stream stopped: "+type(error).__name__
             finally:
+                if runtime is not None and runtime.manual_jobs.get(manual_key) is manual_job:
+                    runtime.manual_jobs.pop(manual_key,None)
                 try:
                     await asyncio.shield(asyncio.to_thread(
                         store.frame_refresh_finish,task,frame=last_frame,error=stream_error))
