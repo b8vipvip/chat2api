@@ -260,6 +260,14 @@
        /^\s*(?:export\s+[A-Z_]\w*=|echo\s+["'$])/m.test(source))return "shell";
     if(/^\s*(?:SELECT\s+[\s\S]+?\s+FROM\s+|CREATE\s+TABLE\s+|INSERT\s+INTO\s+|UPDATE\s+\w+\s+SET\s+)/i.test(source))return "sql";
     if(/^\s*<\?php\b/i.test(source) || /\$\w+\s*=\s*[^=]/.test(source) && /\b(?:echo|function)\b/.test(source))return "php";
+    if(/^\s*FROM\s+\S+/im.test(source) &&
+       /^\s*(?:RUN|COPY|ADD|WORKDIR|CMD|ENTRYPOINT|ENV|EXPOSE|USER|ARG)\b/im.test(source))return "dockerfile";
+    if(/^\s*syntax\s*=\s*"proto[23]"\s*;/m.test(source) &&
+       /^\s*message\s+\w+\s*\{/m.test(source))return "protobuf";
+    if(/^\s*(?:query|mutation|subscription|fragment)\s+\w+/m.test(source) &&
+       /\{\s*\w+/m.test(source))return "graphql";
+    if(/^\s*(?:type|interface|union|enum|input|scalar|schema|directive)\s+\w+/m.test(source) &&
+       /\{\s*\w+/m.test(source) && !/^\s*(?:type|interface)\s+\w+\s*=/m.test(source))return "graphql";
     if(/^\s*package\s+main\s*$/m.test(source) && /^\s*func\s+(?:main|\w+)\s*\(/m.test(source))return "go";
     if(/^\s*(?:use\s+std::|pub\s+)?fn\s+(?:main|\w+)\s*\(/m.test(source) ||
        /\blet\s+mut\s+\w+/.test(source) || /\bimpl\s+\w+/.test(source))return "rust";
@@ -344,6 +352,8 @@
     protobuf:codePattern("//[^\\n]*|/\\*[\\s\\S]*?\\*/",
       "syntax|edition|package|import|public|weak|option|message|enum|service|rpc|returns|stream|oneof|map|repeated|optional|required|reserved|extensions|extend|to|max|group"),
     ini:{pattern:/(^[ \t]*[;#][^\n]*)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(\b\d+(?:\.\d+)?\b)|(\b(?:true|false|yes|no|on|off|null)\b)|(^\s*\[[^\]\n]+\])|(^\s*[A-Za-z_][\w.-]*(?=\s*=))/gim,
+      types:["comment","string","number","keyword","key","key"]},
+    toml:{pattern:/(^[ \t]*#[^\n]*)|("""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(\b(?:0[xX][\da-fA-F]+|0[bB][01]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?:n)?\b)|(\b(?:true|false)\b)|(^\s*\[[^\]\n]+\]\s*$)|(^\s*(?:[A-Za-z0-9_-]+|"(?:\\.|[^"\\])*")(?=\s*=))/gim,
       types:["comment","string","number","keyword","key","key"]},
     yaml:{pattern:/(#[^\n]*)|("(?:\\.|[^"\\])*"|'(?:''|[^'])*')|(\b-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|\b(true|false|null|yes|no|on|off)\b|(^\s*(?:-\s*)?[A-Za-z_][\w.-]*(?=\s*:))/gim,
       types:["comment","string","number","keyword","key"]},
