@@ -2777,7 +2777,7 @@ class DotRuntime:
                     allowed="screenshot or read_text"
                     input_used=sum(1 for action,_,_ in history if action in LOCAL_INPUT_ACTIONS)
                     input_remaining=max(0,min(LOCAL_DEVICE_MAX_INPUTS-input_used,
-                        task.get("local_device_budget",1)-1-input_used))
+                        task.get("local_device_budget",1)-1-input_used,remaining))
                     if task.get("local_device_input_enabled") and input_remaining:
                         allowed+=f"; up to {input_remaining} screenshot-bound click_once with x,y,frame_sha256 or navigation_key with key,frame_sha256 actions"
                     messages.insert(0,{"role":"system","content":f"The user authorized up to {task.get('local_device_budget',1)} requests to one selected local device; {remaining} total requests remain. Output JSON action=request and tool={allowed}, or action=final and answer. A screenshot is letterboxed 800x450. Each input action must include the exact pixel frame_sha256 from the most recent screenshot or post-action screenshot; click x,y are 0..799 and 0..449. The local client rechecks the exact frame immediately before input, then captures and returns a fresh post-action screenshot. Up to {min(LOCAL_DEVICE_MAX_INPUTS,max(0,task.get('local_device_budget',1)-1))} input actions are allowed per task, bounded further by the remaining total request budget. Every input action requires administrator approval and explicit local operator confirmation. Only one click or navigation key per request; no text entry, commands, paths or arbitrary shortcuts."})
