@@ -653,6 +653,35 @@ def test_desktop_workspace_encrypted_task_isolated_and_bounded(tmp_path, monkeyp
     assert not target.exists()
 
 
+def test_deleted_desktop_task_state_clear_is_idempotent_and_works_after_feature_disable(tmp_path,monkeypatch):
+    directory=tmp_path/"desktop"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"key"
+    key.write_bytes(b"w"*32);key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+    owner,task="a"*64,"b"*36
+    target=directory/("desktop-"+owner+"-"+task+".bin")
+    runner.desktop_checkpoint(owner,task,files=[])
+    assert target.exists()
+    # Turning off future persistence must not prevent deletion of old state.
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","0")
+    assert runner.desktop_checkpoint(owner,task,clear=True,allow_missing=True)==[]
+    assert not target.exists()
+    assert runner.desktop_checkpoint(owner,task,clear=True,allow_missing=True)==[]
+
+    # With no persistence directory configured, task deletion is a safe no-op.
+    monkeypatch.delenv("DOT_DESKTOP_STATE_DIR")
+    monkeypatch.delenv("DOT_DESKTOP_STATE_KEY_FILE")
+    monkeypatch.setenv("DOT_DESKTOP_SESSION_ENABLED","1")
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{})
+    result=runner.desktop_command(owner,task,"delete_task_state",{},manual=True)
+    assert result["ok"] is True
+    assert result["data"][0]["text"]=="Desktop task state deleted"
+
+
 def test_desktop_workspace_child_rejects_links_and_restores_files(tmp_path):
     import base64
     import importlib.util
