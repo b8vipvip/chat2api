@@ -700,6 +700,57 @@ def test_disabling_dot_cancels_queued_and_scheduled_tasks(tmp_path):
     assert rows[scheduled["id"]]["status"]=="cancelled"
 
 
+
+
+def test_task_delete_atomically_removes_task_owned_evidence_and_capabilities(tmp_path):
+    store=DotStore(tmp_path)
+    owner="delete-evidence"
+    first=store.create(owner,goal())
+    second=store.create(owner,goal())
+    now=1000.0
+    with store.tx() as db:
+        for index,task in enumerate((first,second)):
+            task_id=task["id"]
+            db.execute("""INSERT INTO dot_device_jobs(owner,id,device_id,action,status,created,updated,
+                expires,parent_task_id,result,result_encrypted)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                (owner,f"device-{index}","device-1","screenshot","completed",now,now,now+3600,
+                 task_id,"encrypted-evidence",1))
+            db.execute("""INSERT INTO dot_notifications(owner,id,task_id,status,title,message,created)
+                VALUES(?,?,?,?,?,?,?)""",
+                (owner,f"notification-{index}",task_id,"completed","Done","Sensitive result",now))
+            db.execute("""INSERT INTO dot_agent_tool_steps(owner,task_id,lease_id,agent,ordinal,provider,
+                plan,status,evidence,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                (owner,task_id,"lease",0,0,"github","{}","completed","private provider evidence",now,now))
+            db.execute("""INSERT INTO dot_agent_partial_results(owner,task_id,agent,role,content,lease_id,updated)
+                VALUES(?,?,?,?,?,?,?)""",
+                (owner,task_id,0,"researcher","private partial result","lease",now))
+        db.execute("""INSERT INTO dot_turn_grants(owner,task_id,task_updated,ticket_hash,expires,used)
+            VALUES(?,?,?,?,?,0)""",(owner,first["id"],now,"ticket-hash",now+3600))
+        db.execute("""INSERT INTO dot_approval_audit(id,owner,task_id,decision,reason,reviewer,created)
+            VALUES(?,?,?,?,?,?,?)""",("audit",owner,first["id"],"approved","reviewed","admin",now))
+
+    store.remove(owner,first["id"])
+    with store.tx() as db:
+        assert db.execute("SELECT count(*) FROM dot_device_jobs WHERE owner=? AND parent_task_id=?",
+            (owner,first["id"])).fetchone()[0]==0
+        assert db.execute("SELECT count(*) FROM dot_notifications WHERE owner=? AND task_id=?",
+            (owner,first["id"])).fetchone()[0]==0
+        assert db.execute("SELECT count(*) FROM dot_turn_grants WHERE owner=? AND task_id=?",
+            (owner,first["id"])).fetchone()[0]==0
+        assert db.execute("SELECT count(*) FROM dot_agent_tool_steps WHERE owner=? AND task_id=?",
+            (owner,first["id"])).fetchone()[0]==0
+        assert db.execute("SELECT count(*) FROM dot_agent_partial_results WHERE owner=? AND task_id=?",
+            (owner,first["id"])).fetchone()[0]==0
+        assert db.execute("SELECT count(*) FROM dot_task_admissions WHERE owner=? AND task_id=?",
+            (owner,first["id"])).fetchone()[0]==1
+        assert db.execute("SELECT count(*) FROM dot_approval_audit WHERE owner=? AND task_id=?",
+            (owner,first["id"])).fetchone()[0]==1
+        assert db.execute("SELECT count(*) FROM dot_device_jobs WHERE owner=? AND parent_task_id=?",
+            (owner,second["id"])).fetchone()[0]==1
+        assert db.execute("SELECT count(*) FROM dot_notifications WHERE owner=? AND task_id=?",
+            (owner,second["id"])).fetchone()[0]==1
+
 def test_dot_admission_budget_survives_delete_and_restart(tmp_path):
     store=DotStore(tmp_path)
     owner="budget"
