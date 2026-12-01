@@ -751,6 +751,45 @@ def test_task_delete_atomically_removes_task_owned_evidence_and_capabilities(tmp
         assert db.execute("SELECT count(*) FROM dot_notifications WHERE owner=? AND task_id=?",
             (owner,second["id"])).fetchone()[0]==1
 
+def test_deleted_desktop_task_keeps_durable_checkpoint_cleanup_tombstone(tmp_path,monkeypatch):
+    import app.dot_v1 as module
+    now=[2000000000.0]
+    monkeypatch.setattr(module.time,"time",lambda:now[0])
+    store=DotStore(tmp_path)
+    row=store.create("desktop-owner",DotGoal(goal="desktop task",model="default",
+        provider="desktop_session",idempotency_key=uuid.uuid4()),"desktop-binding")
+    assert store.remove("desktop-owner",row["id"]) is True
+    claimed=store.claim_desktop_cleanup()
+    assert claimed==[{"owner":"desktop-owner","task_id":row["id"]}]
+    assert store.list("desktop-owner")==[]
+    assert store.defer_desktop_cleanup("desktop-owner",row["id"],"runner unavailable")
+    assert store.claim_desktop_cleanup()==[]
+    now[0]+=5
+    assert store.claim_desktop_cleanup()==[{"owner":"desktop-owner","task_id":row["id"]}]
+    assert store.complete_desktop_cleanup("desktop-owner",row["id"])
+    assert store.claim_desktop_cleanup()==[]
+
+
+def test_dot_runtime_completes_deleted_desktop_checkpoint_cleanup(tmp_path,monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    import app.dot_v1 as module
+    store=DotStore(tmp_path)
+    row=store.create("desktop-owner",DotGoal(goal="desktop task",model="default",
+        provider="desktop_session",idempotency_key=uuid.uuid4()),"desktop-binding")
+    assert store.remove("desktop-owner",row["id"]) is True
+    calls=[]
+    async def fake_compute(user,provider,tool,arguments,**kwargs):
+        calls.append((user,provider,tool,arguments,kwargs))
+        return {"ok":True}
+    monkeypatch.setattr(module,"execute_compute",fake_compute)
+    runtime=module.DotRuntime(SimpleNamespace(),store)
+    asyncio.run(runtime.cleanup_desktop_checkpoint({"owner":"desktop-owner","task_id":row["id"]}))
+    assert calls==[({"user_id":"desktop-owner"},"desktop_session","delete_task_state",{},
+        {"task_id":row["id"],"manual":True})]
+    assert store.claim_desktop_cleanup()==[]
+
+
 def test_dot_admission_budget_survives_delete_and_restart(tmp_path):
     store=DotStore(tmp_path)
     owner="budget"
