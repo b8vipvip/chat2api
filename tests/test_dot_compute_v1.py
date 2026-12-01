@@ -952,6 +952,7 @@ def test_desktop_configuration_child_only_restores_allowlisted_files(tmp_path,mo
     desktop.config.mkdir()
     desktop.apps=[]
     desktop.app_names={}
+    desktop.children=[]
     opened=[]
     desktop.open_app=lambda app:opened.append(app)
     env={"apps":["editor"],"config":[{"name":"pcmanfm/default/pcmanfm.conf",
