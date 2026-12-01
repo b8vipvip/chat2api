@@ -1058,6 +1058,65 @@ def test_desktop_sandbox_file_limit_matches_workspace_and_preserves_isolation():
     assert "--mount" not in command and "-v" not in command
 
 
+
+def test_desktop_checkpoint_storage_quota_is_serialized_across_owners(tmp_path,monkeypatch):
+    import threading
+
+    directory=tmp_path/"state"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"key"
+    key.write_bytes(b"k"*32)
+    key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+
+    # Leave room for exactly one more checkpoint under the global 256-file cap.
+    for index in range(255):
+        owner=f"{index+1:064x}"
+        task=f"{index+1:036x}"
+        path=directory/f"desktop-{owner}-{task}.bin"
+        path.write_bytes(b"x")
+        path.chmod(0o600)
+
+    original_glob=Path.glob
+    guard=threading.Lock()
+    arrivals=0
+    both_snapshots=threading.Event()
+
+    def snapshot_glob(path,pattern):
+        nonlocal arrivals
+        if path==directory and pattern=="desktop-*.bin":
+            snapshot=list(original_glob(path,pattern))
+            with guard:
+                arrivals+=1
+                if arrivals>=2:
+                    both_snapshots.set()
+            both_snapshots.wait(0.2)
+            return iter(snapshot)
+        return original_glob(path,pattern)
+
+    monkeypatch.setattr(Path,"glob",snapshot_glob)
+    owners=[("e"*64,"f"*36),("1"*64,"2"*36)]
+    saved=[]
+    failures=[]
+
+    def write(owner,task):
+        try:
+            runner.desktop_checkpoint(owner,task,files=[])
+            saved.append((owner,task))
+        except Exception as exc:
+            failures.append(exc)
+
+    threads=[threading.Thread(target=write,args=item) for item in owners]
+    for thread in threads: thread.start()
+    for thread in threads: thread.join(timeout=3)
+    assert all(not thread.is_alive() for thread in threads)
+    assert len(saved)==1
+    assert len(failures)==1 and isinstance(failures[0],runner.Rejected)
+    assert len(list(directory.glob("desktop-*.bin")))==256
+
+
 def test_desktop_environment_checkpoint_is_encrypted_and_validated(tmp_path,monkeypatch):
     import base64
     directory=tmp_path/"state"

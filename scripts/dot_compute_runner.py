@@ -49,6 +49,8 @@ MAX_DESKTOP_WORKSPACE = 24 * 1024 * 1024
 MAX_DESKTOP_FILES = 2048
 MAX_DESKTOP_CHECKPOINTS_PER_OWNER = 8
 MAX_DESKTOP_STORAGE = 256 * 1024 * 1024
+# Checkpoint files share one quota directory across all desktop owners.
+DESKTOP_CHECKPOINT_LOCK = threading.RLock()
 DESKTOP_AUTOSAVE_INTERVAL = 60
 DESKTOP_AUTOSAVE_LEASE = 90
 DESKTOP_MAGIC = b'DOTD1'
@@ -880,7 +882,7 @@ def desktop_environment(value):
     return {"apps":list(apps),"config":list(config)}
 
 
-def desktop_checkpoint(owner, task, *, files=None, clear=False, environment=None, image_digest=None,
+def _desktop_checkpoint_unlocked(owner, task, *, files=None, clear=False, environment=None, image_digest=None,
                        include_environment=False, allow_missing=False):
     """Encrypted per-task snapshot with legacy read/clear compatibility."""
     if not re.fullmatch(r"[0-9a-f]{64}", owner) or not re.fullmatch(r"[0-9a-f-]{36}", task):
@@ -1033,6 +1035,21 @@ def desktop_checkpoint(owner, task, *, files=None, clear=False, environment=None
     finally:
         temp.unlink(missing_ok=True)
     return files
+
+
+def desktop_checkpoint(owner, task, *, files=None, clear=False, environment=None, image_digest=None,
+                       include_environment=False, allow_missing=False):
+    """Serialize checkpoint reads, migrations, quota admission, commits and clears.
+
+    Session locks are per owner, but every task shares the same storage quota
+    directory. This lock makes the directory scan and atomic replace/unlink a
+    single transaction across autosave workers for different owners.
+    """
+    with DESKTOP_CHECKPOINT_LOCK:
+        return _desktop_checkpoint_unlocked(
+            owner, task, files=files, clear=clear, environment=environment,
+            image_digest=image_digest, include_environment=include_environment,
+            allow_missing=allow_missing)
 
 
 def desktop_arguments(tool, args, manual=False):
