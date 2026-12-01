@@ -756,9 +756,12 @@ def test_deleted_desktop_task_keeps_durable_checkpoint_cleanup_tombstone(tmp_pat
     now=[2000000000.0]
     monkeypatch.setattr(module.time,"time",lambda:now[0])
     store=DotStore(tmp_path)
-    row=store.create("desktop-owner",DotGoal(goal="desktop task",model="default",
-        provider="desktop_session",idempotency_key=uuid.uuid4()),"desktop-binding")
+    body=DotGoal(goal="desktop task",model="default",provider="desktop_session",
+        idempotency_key=uuid.uuid4())
+    row=store.create("desktop-owner",body,"desktop-binding")
     assert store.remove("desktop-owner",row["id"]) is True
+    with pytest.raises(ValueError,match="cleanup is pending"):
+        store.create("desktop-owner",body,"desktop-binding")
     claimed=store.claim_desktop_cleanup()
     assert claimed==[{"owner":"desktop-owner","task_id":row["id"]}]
     assert store.list("desktop-owner")==[]
@@ -768,6 +771,9 @@ def test_deleted_desktop_task_keeps_durable_checkpoint_cleanup_tombstone(tmp_pat
     assert store.claim_desktop_cleanup()==[{"owner":"desktop-owner","task_id":row["id"]}]
     assert store.complete_desktop_cleanup("desktop-owner",row["id"])
     assert store.claim_desktop_cleanup()==[]
+    now[0]+=86401
+    replacement=store.create("desktop-owner",body,"desktop-binding")
+    assert replacement["id"]==row["id"]
 
 
 def test_dot_runtime_completes_deleted_desktop_checkpoint_cleanup(tmp_path,monkeypatch):
