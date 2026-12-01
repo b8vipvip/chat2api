@@ -525,6 +525,45 @@ def test_task_bound_browser_checkpoint_encrypted_and_revoked(tmp_path, monkeypat
         runner.browser_checkpoint(owner,task,{"example.com"})
 
 
+def test_delete_browser_task_closes_only_matching_session_and_preserves_profile(tmp_path,monkeypatch):
+    state_dir=tmp_path/"profiles"
+    state_dir.mkdir(mode=0o700)
+    key=tmp_path/"browser-key"
+    key.write_bytes(b"b"*32);key.chmod(0o600)
+    monkeypatch.setenv("DOT_BROWSER_STATE_DIR",str(state_dir))
+    monkeypatch.setenv("DOT_BROWSER_STATE_KEY_FILE",str(key))
+    monkeypatch.setenv("DOT_BROWSER_SESSION_ENABLED","0")
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    owner,task,other="a"*64,"b"*36,"c"*36
+    runner.save_browser_profile(owner,runner.add_browser_checkpoint(
+        {"cookies":[{"name":"session","value":"keep"}],"origins":[{"origin":"https://example.com","localStorage":[]} ]},
+        task,"https://example.com/dashboard",{"example.com"}))
+    sessions={owner:{"task":task}}
+    monkeypatch.setattr(runner,"SESSIONS",sessions)
+    closed=[]
+    def close_session(user):
+        closed.append(user)
+        sessions.pop(user,None)
+    monkeypatch.setattr(runner,"close_session",close_session)
+    result=runner.session_command(owner,task,"delete_task_session",{},manual=True)
+    assert result["ok"] is True
+    assert closed==[owner]
+    preserved=runner.load_browser_profile(owner)
+    assert preserved["cookies"]==[{"name":"session","value":"keep"}]
+    assert preserved["origins"]==[{"origin":"https://example.com","localStorage":[]}]
+    assert "dot_checkpoint_v1" not in preserved
+
+    runner.save_browser_profile(owner,runner.add_browser_checkpoint(
+        {"cookies":[{"name":"other","value":"keep"}],"origins":[]},
+        other,"https://example.com/other",{"example.com"}))
+    sessions[owner]={"task":other}
+    closed.clear()
+    runner.session_command(owner,task,"delete_task_session",{},manual=True)
+    assert closed==[]
+    assert sessions[owner]["task"]==other
+    assert runner.load_browser_profile(owner)["dot_checkpoint_v1"]["task"]==other
+
+
 def test_browser_restore_is_manual_and_never_closes_another_task(monkeypatch):
     monkeypatch.setenv("DOT_BROWSER_SESSION_ENABLED","1")
     monkeypatch.setenv("DOT_BROWSER_ALLOWED_HOSTS","example.com")
