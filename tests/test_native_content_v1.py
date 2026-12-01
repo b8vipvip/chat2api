@@ -1249,6 +1249,11 @@ def test_native_aria_listbox_group_schema_and_selection_invariants():
     with pytest.raises(ValueError,match="interaction ID"):
         validate_native_snapshot(missing_id)
 
+    disabled=json.loads(json.dumps(snapshot))
+    disabled["root"]["children"][0]["control"]["disabled"]=True
+    with pytest.raises(ValueError,match="disabled listbox"):
+        validate_native_snapshot(disabled)
+
     empty={"version":1,"revision":4,"root":{"tag":"div","children":[{
         "tag":"div","control":{"kind":"listbox","label":"Payment method",
             "disabled":False,"group":"lb_1"},"children":[],

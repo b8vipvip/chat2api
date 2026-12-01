@@ -1640,8 +1640,9 @@
             element.getAttribute?.("role")!=="option" ||
             element.closest?.("[role='listbox']")!==target.group ||
             !target.group?.isConnected ||
-            target.group.getAttribute?.("aria-disabled")==="true" ||
-            target.group.getAttribute?.("aria-multiselectable")==="true" ||
+            ![null,"false"].includes(target.group.getAttribute?.("aria-disabled")) ||
+            ![null,"false"].includes(target.group.getAttribute?.("aria-multiselectable")) ||
+            ![null,"false"].includes(element.getAttribute?.("aria-disabled")) ||
             ![null,"true","false"].includes(element.getAttribute?.("aria-selected")))))
       return {ok:false,error:"native-control-kind-changed"};
     try {
@@ -1658,8 +1659,9 @@
       } else if (target.kind === "aria-option" && action === "set_selected" && value === true) {
         if(element.closest?.("[role='listbox']")!==target.group ||
             !target.group?.isConnected ||
-            target.group.getAttribute?.("aria-disabled")==="true" ||
-            target.group.getAttribute?.("aria-multiselectable")==="true" ||
+            ![null,"false"].includes(target.group.getAttribute?.("aria-disabled")) ||
+            ![null,"false"].includes(target.group.getAttribute?.("aria-multiselectable")) ||
+            ![null,"false"].includes(element.getAttribute?.("aria-disabled")) ||
             ![null,"true","false"].includes(element.getAttribute?.("aria-selected")))
           return {ok:false,error:"native-listbox-option-no-longer-valid"};
         if(element.getAttribute("aria-selected")!=="true")element.click();

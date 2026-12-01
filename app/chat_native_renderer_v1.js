@@ -555,7 +555,7 @@
     return false;
   }
   let renderSequence=0;
-  function validateNode(value,depth,parentTag,counts,parentTabGroup=null,parentListboxGroup=null) {
+  function validateNode(value,depth,parentTag,counts,parentTabGroup=null,parentListboxGroup=null,parentListboxDisabled=false) {
     if (!value || typeof value !== "object" || Array.isArray(value) || depth > 64 || counts.nodes >= MAX_NODES) return false;
     counts.nodes += 1;
     const tag = value.tag;
@@ -610,6 +610,7 @@
     }
     let childTabGroup=parentTabGroup;
     let childListboxGroup=parentListboxGroup;
+    let childListboxDisabled=parentListboxDisabled;
     if (value.control !== undefined) {
       // Copy text is the same adjacent code block already counted in the tree.
       counts.chars += (value.control.label || "").length;
@@ -628,9 +629,11 @@
         if(counts.listboxGroups.has(group))return false;
         counts.listboxGroups.add(group);
         childListboxGroup=group;
+        childListboxDisabled=value.control.disabled;
       } else if(tag==="button" && value.control.kind==="listbox_option"){
         const group=value.control.group;
-        if(parentListboxGroup!==group || value.interaction_id===undefined)return false;
+        if(parentListboxGroup!==group || value.interaction_id===undefined ||
+            parentListboxDisabled && !value.control.disabled)return false;
         counts.listboxOptionGroups.add(group);
         if(value.control.selected){
           const selected=(counts.listboxSelected.get(group)||0)+1;
@@ -690,7 +693,7 @@
           (!value.children.length || value.children.length>64 ||
             value.children.some(child=>child?.tag!=="button" || child?.control?.kind!=="listbox_option")))return false;
       if (tag==="details" && (value.children.filter(child=>child?.tag==="summary").length>1 || (value.children.some(child=>child?.tag==="summary") && value.children[0]?.tag!=="summary"))) return false;
-      for (const child of value.children) if (!validateNode(child,depth+1,tag,counts,childTabGroup,childListboxGroup)) return false;
+      for (const child of value.children) if (!validateNode(child,depth+1,tag,counts,childTabGroup,childListboxGroup,childListboxDisabled)) return false;
       if (tag==="select") {
         const selected=value.children.filter(child=>child.control?.selected===true);
         if (selected.length!==1 || selected[0].control.value!==value.control.selected) return false;

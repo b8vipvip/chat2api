@@ -457,6 +457,9 @@ assert.equal(interactiveRenderer.validateSnapshot(multipleListboxSelection),fals
 const mismatchedListboxOption=structuredClone(listboxSnapshot);
 mismatchedListboxOption.root.children[0].children[1].control.group="lb_2";
 assert.equal(interactiveRenderer.validateSnapshot(mismatchedListboxOption),false);
+const enabledOptionInDisabledListbox=structuredClone(listboxSnapshot);
+enabledOptionInDisabledListbox.root.children[0].control.disabled=true;
+assert.equal(interactiveRenderer.validateSnapshot(enabledOptionInDisabledListbox),false);
 const listboxHost=new FakeElement("host");
 const listboxCalls=[];
 assert.equal(interactiveRenderer.renderNativeSnapshot(listboxHost,listboxSnapshot,[],async payload=>{
