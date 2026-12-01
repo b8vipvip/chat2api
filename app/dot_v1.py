@@ -483,7 +483,11 @@ class DotStore:
                 SELECT owner FROM dot_tasks
                 UNION SELECT owner FROM dot_user_policy
                 UNION SELECT owner FROM dot_local_devices
+                UNION SELECT owner FROM dot_device_pairings
                 UNION SELECT owner FROM dot_device_jobs
+                UNION SELECT owner FROM dot_turn_grants
+                UNION SELECT owner FROM dot_agent_tool_steps
+                UNION SELECT owner FROM dot_agent_partial_results
                 UNION SELECT owner FROM dot_profiles
                 UNION SELECT owner FROM dot_memory
                 UNION SELECT owner FROM dot_memory_settings
@@ -508,7 +512,11 @@ class DotStore:
                 SELECT owner FROM dot_tasks
                 UNION SELECT owner FROM dot_user_policy
                 UNION SELECT owner FROM dot_local_devices
+                UNION SELECT owner FROM dot_device_pairings
                 UNION SELECT owner FROM dot_device_jobs
+                UNION SELECT owner FROM dot_turn_grants
+                UNION SELECT owner FROM dot_agent_tool_steps
+                UNION SELECT owner FROM dot_agent_partial_results
                 UNION SELECT owner FROM dot_profiles
                 UNION SELECT owner FROM dot_memory
                 UNION SELECT owner FROM dot_memory_settings
