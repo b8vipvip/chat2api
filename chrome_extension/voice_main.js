@@ -462,16 +462,66 @@
         }
       }
     }
-    const clock = state.liveAVClock;
     const audioContext = state.micContext;
-    if (!(clock?.requestId === ownerRequestId && audioContext &&
-          Number.isFinite(clock.clientOriginMs) && Number.isFinite(clock.audioOriginSec) &&
+    if (!audioContext || !Number.isFinite(audioContext.currentTime)) {
+      return {mode:"arrival_fallback",syncSkewMs:null};
+    }
+    // Audio can rebase the shared origin while a video frame is waiting for
+    // its presentation slot. Re-read the clock after every await and recompute
+    // the target; otherwise the frame is drawn against the stale pre-rebase
+    // target and reports a misleading sync skew.
+    let waitedMs = 0;
+    let targetAudioTime = null;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const clock = state.liveAVClock;
+      if (!(clock?.requestId === ownerRequestId &&
+            Number.isFinite(clock.clientOriginMs) &&
+            Number.isFinite(clock.audioOriginSec) &&
+            Number.isFinite(audioContext.currentTime))) {
+        return {mode:"arrival_fallback",syncSkewMs:null};
+      }
+      const originMs = clock.clientOriginMs;
+      const originSec = clock.audioOriginSec;
+      targetAudioTime = originSec + (timestampMs - originMs) / 1000;
+      const remainingWaitBudget = Math.max(0,750 - waitedMs);
+      const waitMs = Math.min(
+        Math.max(0,(targetAudioTime - audioContext.currentTime) * 1000),
+        remainingWaitBudget,
+      );
+      if (waitMs > 0) {
+        await delay(waitMs);
+        waitedMs += waitMs;
+      }
+      if (state.requestId !== ownerRequestId) {
+        throw new Error("Live video session ended before the synchronized frame was rendered");
+      }
+      const latest = state.liveAVClock;
+      if (!(latest?.requestId === ownerRequestId &&
+            Number.isFinite(latest.clientOriginMs) &&
+            Number.isFinite(latest.audioOriginSec) &&
+            Number.isFinite(audioContext.currentTime))) {
+        return {mode:"arrival_fallback",syncSkewMs:null};
+      }
+      if (latest.clientOriginMs !== originMs || latest.audioOriginSec !== originSec) {
+        // A rebase happened while waiting; loop once more against the new
+        // origin, bounded by four checks and the shared 750 ms wait budget.
+        continue;
+      }
+      return {
+        mode:"shared_audio_context",
+        syncSkewMs:Math.round((audioContext.currentTime - targetAudioTime) * 1000),
+      };
+    }
+    // If the clock rebases repeatedly under severe jitter, report the measured
+    // skew against its latest origin rather than claiming a false zero.
+    const latest = state.liveAVClock;
+    if (!(latest?.requestId === ownerRequestId &&
+          Number.isFinite(latest.clientOriginMs) &&
+          Number.isFinite(latest.audioOriginSec) &&
           Number.isFinite(audioContext.currentTime))) {
       return {mode:"arrival_fallback",syncSkewMs:null};
     }
-    const targetAudioTime = clock.audioOriginSec + (timestampMs - clock.clientOriginMs) / 1000;
-    const waitMs = Math.max(0,(targetAudioTime - audioContext.currentTime) * 1000);
-    if (waitMs > 0) await delay(Math.min(waitMs,750));
+    targetAudioTime = latest.audioOriginSec + (timestampMs - latest.clientOriginMs) / 1000;
     if (state.requestId !== ownerRequestId) {
       throw new Error("Live video session ended before the synchronized frame was rendered");
     }

@@ -736,6 +736,32 @@ assert.equal(alignedAfterRebase.mode,"shared_audio_context");
 assert.equal(alignedAfterRebase.syncSkewMs,0,
   "video and late-arriving audio must share the rebased presentation timeline");
 
+// Rebase while the video frame itself is awaiting its original audio slot.
+// The wait must re-read the clock and wait against the new origin.
+const concurrentRebaseState={
+  requestId:"live-v194",
+  liveAVClock:{requestId:"live-v194",clientOriginMs:100,audioOriginSec:1.0},
+  micContext:{currentTime:1.0},
+};
+let concurrentRebaseDelays=0;
+const waitDuringRebase=vm.runInNewContext(
+  voiceMain.slice(avClockStart,avClockEnd)+"\\nwaitForLiveAVFrameClock",
+  {state:concurrentRebaseState,delay:async ms=>{
+    concurrentRebaseDelays+=1;
+    concurrentRebaseState.micContext.currentTime+=ms/1000;
+    if(concurrentRebaseDelays===1)
+      concurrentRebaseState.liveAVClock.audioOriginSec+=0.3;
+  }},
+);
+const alignedDuringRebase=JSON.parse(JSON.stringify(
+  await waitDuringRebase("live-v194",110)
+));
+assert.equal(concurrentRebaseDelays,2,
+  "a frame must recalculate its wait after the shared audio origin changes");
+assert.equal(alignedDuringRebase.mode,"shared_audio_context");
+assert.equal(alignedDuringRebase.syncSkewMs,0,
+  "a frame waiting across a clock rebase must render against the latest shared origin");
+
 assert.equal(currentVoiceState.recorder,null, "live mode must not start batch recorder");
 assert.deepEqual(currentVoiceState.recorderChunks,[], "live stream must not touch recorder chunks");
 const stopEventStart = posted.length;
