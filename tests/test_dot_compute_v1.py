@@ -1596,6 +1596,109 @@ def test_desktop_start_automatically_restores_task_checkpoint_after_restart(monk
     assert runner.DESKTOP_SESSIONS[owner]["image"]==image
 
 
+def test_desktop_checkpoint_survives_runner_restart_with_real_encryption(tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    directory=tmp_path/"state"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"key"
+    key.write_bytes(b"r"*32);key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_SESSION_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+    owner,task="7"*64,"6"*36
+    image="registry.example/desktop@sha256:"+"c"*64
+    files=[
+        {"name":"Projects","directory":True},
+        {"name":"Projects/notes.txt","data":"cHJlc2VydmVkIGFjcm9zcyByZXN0YXJ0"},
+    ]
+    environment={"apps":["editor"],"config":[{"name":"mousepad/mousepadrc","data":"c2V0dGluZ3M="}]}
+    runner.desktop_checkpoint(owner,task,files=files,environment=environment,image_digest=image)
+
+    # Simulate a new runner process: no in-memory session survives, only the
+    # encrypted task-bound checkpoint and configured key remain.
+    monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{})
+    monkeypatch.setattr(runner,"SESSIONS",{})
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    monkeypatch.setattr(runner,"configured_image",lambda *args:image)
+    monkeypatch.setattr(runner,"desktop_sandbox_command",lambda *args:["30s"])
+    class Stream:
+        def fileno(self): return 1
+        def close(self): pass
+    class Process:
+        stdin=Stream()
+        stdout=Stream()
+        def poll(self): return None
+        def wait(self,timeout=None): return 0
+        def kill(self): pass
+    process=Process()
+    monkeypatch.setattr(runner.subprocess,"Popen",lambda *args,**kwargs:process)
+    monkeypatch.setattr(runner.os,"set_blocking",lambda *args,**kwargs:None)
+    calls=[]
+    def exchange(proc,command,client):
+        calls.append(command)
+        return {"ok":True,"data":[{"text":"restored"}],"frame":""}
+    monkeypatch.setattr(runner,"desktop_exchange",exchange)
+
+    result=runner.desktop_command(owner,task,"start",{},manual=True)
+    assert calls[0]["action"]=="restore_workspace"
+    assert calls[0]["files"]==files
+    assert calls[0]["environment"]==environment
+    assert result["data"][0]["workspace_restored"] is True
+    assert runner.DESKTOP_SESSIONS[owner]["image"]==image
+
+
+def test_desktop_checkpoint_concurrent_save_and_cleanup_pressure(tmp_path,monkeypatch):
+    import base64
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    directory=tmp_path/"state"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"key"
+    key.write_bytes(b"p"*32);key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+
+    owners=[(f"{index+1:064x}",f"{index+1:036x}") for index in range(24)]
+    barrier=Barrier(len(owners))
+
+    def save_repeatedly(pair):
+        owner,task=pair
+        barrier.wait(timeout=5)
+        for revision in range(12):
+            raw=f"{owner[-4:]}:{revision}".encode()
+            runner.desktop_checkpoint(owner,task,files=[
+                {"name":"workspace","directory":True},
+                {"name":"workspace/state.txt","data":base64.b64encode(raw).decode()},
+            ])
+        return owner,task,base64.b64encode(f"{owner[-4:]}:11".encode()).decode()
+
+    with ThreadPoolExecutor(max_workers=len(owners)) as pool:
+        expected=list(pool.map(save_repeatedly,owners))
+    assert len(list(directory.glob("desktop-*.bin")))==len(owners)
+    for owner,task,data in expected:
+        assert runner.desktop_checkpoint(owner,task)==[
+            {"name":"workspace","directory":True},
+            {"name":"workspace/state.txt","data":data},
+        ]
+
+    # Concurrent task deletions must not damage or resurrect another owner's
+    # checkpoint while shared storage accounting and fsync are in progress.
+    deleted=expected[::2]
+    retained=expected[1::2]
+    with ThreadPoolExecutor(max_workers=len(deleted)) as pool:
+        list(pool.map(lambda item:runner.desktop_checkpoint(
+            item[0],item[1],clear=True,allow_missing=True),deleted))
+    assert len(list(directory.glob("desktop-*.bin")))==len(retained)
+    for owner,task,data in retained:
+        assert runner.desktop_checkpoint(owner,task)[1]["data"]==data
+    for owner,task,_ in deleted:
+        with pytest.raises(runner.Rejected):
+            runner.desktop_checkpoint(owner,task)
+
+
 def test_desktop_runtime_image_change_blocks_checkpoint_restore(tmp_path,monkeypatch):
     directory=tmp_path/"state"
     directory.mkdir(mode=0o700)
