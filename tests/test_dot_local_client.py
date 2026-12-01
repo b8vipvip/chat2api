@@ -123,3 +123,24 @@ def test_selected_text_rejects_symlink_swap_between_validation_and_open(monkeypa
     monkeypatch.setattr(client.os,"open",race_open)
     with pytest.raises((OSError,ValueError)):
         client.read_selected_text(selected,lambda:None,lambda:True)
+
+
+
+def test_local_preview_stream_is_paced_and_bounded(monkeypatch):
+    now=[0.0]
+    uploads=[]
+    checks=[]
+    monkeypatch.setattr(client,"LOCAL_PREVIEW_FPS",2)
+    monkeypatch.setattr(client,"LOCAL_PREVIEW_DURATION_SECONDS",3)
+    monkeypatch.setattr(client,"LOCAL_PREVIEW_MAX_FRAMES",6)
+    monkeypatch.setattr(client.time,"monotonic",lambda:now[0])
+    monkeypatch.setattr(client.time,"sleep",lambda seconds:now.__setitem__(0,now[0]+seconds))
+    monkeypatch.setattr(client,"capture_jpeg",lambda:"jpeg")
+    monkeypatch.setattr("builtins.input",lambda _: "YES")
+    result=client.execute_local_job({"action":"preview","arguments":{}},
+        lambda:checks.append(now[0]),lambda sequence,data:uploads.append((sequence,now[0],data)))
+    assert result==("completed","","")
+    assert [row[0] for row in uploads]==[1,2,3,4,5,6]
+    assert [row[1] for row in uploads]==pytest.approx([0,.5,1,1.5,2,2.5])
+    assert all(row[2]=="jpeg" for row in uploads)
+    assert len(checks)==6

@@ -55,6 +55,7 @@ DOT_FRAME_QUOTA_INTERVAL_SECONDS = 30
 LOCAL_PREVIEW_DURATION_SECONDS = 1800
 LOCAL_PREVIEW_MAX_FPS = 30
 LOCAL_PREVIEW_MAX_FRAMES = LOCAL_PREVIEW_DURATION_SECONDS * LOCAL_PREVIEW_MAX_FPS
+LOCAL_PREVIEW_MAX_BYTES = 64 * 1024 * 1024
 LOCAL_PREVIEW_VIEWER_LEASE_SECONDS = 30
 LOCAL_PREVIEW_STREAM_INTERVAL_SECONDS = 1/15
 LOCAL_PREVIEW_KEEPALIVE_SECONDS = 1.0
@@ -326,7 +327,8 @@ class DotStore:
                 db.execute("ALTER TABLE dot_device_jobs ADD COLUMN parent_task_id TEXT NOT NULL DEFAULT ''")
             for name,definition in {"preview_started":"REAL NOT NULL DEFAULT 0","frame_seq":"INTEGER NOT NULL DEFAULT 0",
                                     "frame_at":"REAL NOT NULL DEFAULT 0","preview_quota_at":"REAL NOT NULL DEFAULT 0",
-                                    "preview_viewer_until":"REAL NOT NULL DEFAULT 0"}.items():
+                                    "preview_viewer_until":"REAL NOT NULL DEFAULT 0",
+                                    "preview_bytes_total":"INTEGER NOT NULL DEFAULT 0"}.items():
                 if name not in {row[1] for row in db.execute("PRAGMA table_info(dot_device_jobs)")}:
                     db.execute(f"ALTER TABLE dot_device_jobs ADD COLUMN {name} {definition}")
             device_columns={row[1] for row in db.execute("PRAGMA table_info(dot_device_jobs)")}
@@ -1900,6 +1902,9 @@ class DotStore:
                     or (row["frame_seq"] and now-row["frame_at"]<1/LOCAL_PREVIEW_MAX_FPS-0.002)):
                 raise ValueError("Preview frame outside authorized window")
             frame=self._sanitize_device_jpeg(body.data)
+            frame_bytes=len(base64.b64decode(frame,validate=True))
+            if row["preview_bytes_total"]+frame_bytes>LOCAL_PREVIEW_MAX_BYTES:
+                raise ValueError("Preview cumulative byte budget exhausted")
             encrypted=self.device_cipher.seal(owner,job_id,device_id,"preview",frame)
             policy=self._policy(db,owner)
             quota_at=row["preview_quota_at"] or row["preview_started"]
@@ -1908,9 +1913,9 @@ class DotStore:
                 quota_at=now
             viewer_until=row["preview_viewer_until"] or now+LOCAL_PREVIEW_VIEWER_LEASE_SECONDS
             db.execute("""UPDATE dot_device_jobs SET result=?,result_encrypted=1,frame_seq=?,frame_at=?,
-                preview_viewer_until=?,preview_quota_at=?,expires=?
+                preview_viewer_until=?,preview_quota_at=?,preview_bytes_total=preview_bytes_total+?,expires=?
                 WHERE owner=? AND id=?""",
-                (encrypted,body.sequence,now,viewer_until,quota_at,now+120,owner,job_id))
+                (encrypted,body.sequence,now,viewer_until,quota_at,frame_bytes,now+120,owner,job_id))
 
     def touch_device_preview_viewer(self,owner,job_id):
         now=time.time()

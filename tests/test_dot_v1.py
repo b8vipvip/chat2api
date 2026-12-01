@@ -2004,3 +2004,34 @@ def test_agent_local_visual_input_cannot_be_enabled_without_server_flag(tmp_path
     with pytest.raises(ValueError,match="administrator enablement"):
         store.create("a",DotGoal(goal="inspect",model="default",idempotency_key=uuid.uuid4(),
             local_device_id=device["id"],local_device_budget=2,local_device_input_enabled=True))
+
+
+
+def test_local_preview_enforces_cumulative_upload_byte_budget(tmp_path,monkeypatch):
+    import base64,io
+    from PIL import Image
+    import app.dot_v1 as module
+    from app.dot_v1 import DotDeviceJobRequest,DotDevicePreviewFrame,LOCAL_PREVIEW_MAX_BYTES
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    clock=[1000.0]
+    monkeypatch.setattr(module.time,"time",lambda:clock[0])
+    store=DotStore(tmp_path)
+    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC",protocol=2)
+    job=store.create_device_job("a",device["id"],DotDeviceJobRequest(action="preview",idempotency_key=uuid.uuid4()))
+    claim=store.claim_device_job("a",device["id"],device["token"])["claim"]
+    store.check_device_claim("a",device["id"],device["token"],job,claim)
+    assert store.touch_device_preview_viewer("a",job)
+    out=io.BytesIO()
+    Image.new("RGB",(32,32)).save(out,format="JPEG")
+    data=base64.b64encode(out.getvalue()).decode()
+    frame=DotDevicePreviewFrame(claim=claim,sequence=1,data=data)
+    with store.tx() as db:
+        db.execute("UPDATE dot_device_jobs SET preview_bytes_total=? WHERE owner=? AND id=?",
+                   (LOCAL_PREVIEW_MAX_BYTES-1,"a",job))
+    with pytest.raises(ValueError,match="cumulative byte budget"):
+        store.upload_device_preview("a",device["id"],device["token"],job,frame)
+    with store.tx() as db:
+        row=db.execute("SELECT preview_bytes_total,frame_seq,result FROM dot_device_jobs WHERE owner=? AND id=?",
+                       ("a",job)).fetchone()
+        assert row["preview_bytes_total"]==LOCAL_PREVIEW_MAX_BYTES-1
+        assert row["frame_seq"]==0 and row["result"]==""

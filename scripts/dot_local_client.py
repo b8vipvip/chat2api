@@ -17,6 +17,11 @@ import urllib.request
 import re
 
 
+LOCAL_PREVIEW_FPS=10
+LOCAL_PREVIEW_DURATION_SECONDS=30*60
+LOCAL_PREVIEW_MAX_FRAMES=LOCAL_PREVIEW_FPS*LOCAL_PREVIEW_DURATION_SECONDS
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -127,7 +132,7 @@ def execute_local_job(job, check, upload, *, allow_input=False):
     if agent_input:
         print("The result will also be sent to the Worker model for this Dot task.")
     if action=="preview":
-        print("Screen preview: at most 8 images over 12 seconds, visible to the paired account. Ctrl+C stops.")
+        print("Screen preview: up to 10 FPS for at most 30 minutes or 64 MiB uploaded; visible to the paired account. Ctrl+C stops.")
     if input("Approve this specific request? Type YES: ").strip()!="YES":
         return "denied","",""
     try:
@@ -200,14 +205,15 @@ def execute_local_job(job, check, upload, *, allow_input=False):
             return "completed",data,pixel_sha256
         if action=="preview":
             started=time.monotonic()
-            for sequence in range(1,9):
-                if time.monotonic()-started>=10:
+            for sequence in range(1,LOCAL_PREVIEW_MAX_FRAMES+1):
+                if time.monotonic()-started>=LOCAL_PREVIEW_DURATION_SECONDS:
                     break
                 check()
                 upload(sequence,capture_jpeg())
-                if sequence<8:
-                    time.sleep(1)
-            time.sleep(1)
+                next_frame_at=started+sequence/LOCAL_PREVIEW_FPS
+                delay=next_frame_at-time.monotonic()
+                if delay>0:
+                    time.sleep(delay)
             return "completed","",""
         path=input("Enter the local text file you explicitly choose to share: ").strip()
         return read_selected_text(

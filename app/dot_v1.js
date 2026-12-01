@@ -213,7 +213,7 @@ function dotRtcRecoveryMode(task,preview,visible,sameAccount,enabled,now){
         if(device.protocol===2&&data.local_input_enabled)actions.push(["click_once","请求本机选点单击"],["navigation_key","请求本机导航键"]);
         for(const [action,label] of actions){
           row.append(button(label,async()=>{
-            if(confirm(action==="preview"?"本机操作者必须在本机确认。预览最长30分钟、服务端最多接收30帧/秒，只加密保留最新一帧；预览页面断开超过30秒后自动停止，不会把画面发送给模型。":"设备操作者必须在本机确认；截图/文本结果保留24小时。键鼠操作仍需管理员审批及本机逐次确认。"))
+            if(confirm(action==="preview"?"本机操作者必须在本机确认。客户端最高10帧/秒、最长30分钟、累计上传最多64MiB；服务端只加密保留最新一帧。预览页面断开超过30秒后自动停止，不会把画面发送给模型。":"设备操作者必须在本机确认；截图/文本结果保留24小时。键鼠操作仍需管理员审批及本机逐次确认。"))
               await api(base+"/devices/"+device.id+"/jobs","POST",{action,idempotency_key:crypto.randomUUID()});
           }));
         }
