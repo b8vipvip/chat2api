@@ -114,6 +114,7 @@ const {applyNativeSnapshot,refreshNativeSnapshot,nativeSnapshotForMessage,pruneI
   source.slice(byteSizeStart,byteSizeEnd) + "\n" + source.slice(snapshotStart,snapshotEnd) + "\n({applyNativeSnapshot,refreshNativeSnapshot,nativeSnapshotForMessage,pruneInactiveNativeSnapshots})",
   {
     state:raceState,
+    MAX_NATIVE_SNAPSHOT_NOT_FOUND:256,
     window:{Chat2APINativeRendererV1:{validateSnapshot:s=>Boolean(s && Number.isInteger(s.revision))}},
     currentConversation:()=>targetConversation,
     renderMessages:()=>{raceRenders+=1;},
