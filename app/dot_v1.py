@@ -2442,7 +2442,7 @@ class DotRuntime:
             # This operation is idempotent and remains permitted when desktop
             # creation/autosave has been disabled; deletion must still remove
             # any previously committed task checkpoint.
-            await asyncio.wait_for(execute_compute({"user_id":owner},"desktop_session","clear_workspace",{},
+            await asyncio.wait_for(execute_compute({"user_id":owner},"desktop_session","delete_task_state",{},
                 task_id=task_id,manual=True),timeout=95)
         except asyncio.CancelledError:
             raise
