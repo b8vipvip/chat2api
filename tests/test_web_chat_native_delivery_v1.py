@@ -469,6 +469,119 @@ def test_owner_scoped_native_interaction_applies_to_original_worker_and_persists
 
 
 
+def test_native_radio_select_and_disclosure_actions_share_revision_chain(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    import time
+
+    settings=Settings(
+        CHAT2API_API_KEY="web-chat-native-controls-master-key",
+        CHAT2API_DATA_DIR=str(tmp_path),
+    )
+    app=create_app(settings)
+    shared_key=_install_shared_web_chat(app)
+
+    class AckSocket:
+        def __init__(self): self.sent=[]
+        async def send_json(self,payload):
+            self.sent.append(dict(payload))
+            if payload.get("type")=="chat.native.interaction":
+                await app.state.native_interaction_ack_receiver(
+                    "worker-native-controls",self,{
+                        "type":"chat.native.interaction.ack",
+                        "request_id":payload["request_id"],
+                        "action_id":payload["action_id"],
+                        "revision":payload["revision"],
+                        "interaction_id":payload["interaction_id"],
+                        "ok":True,
+                    })
+
+    with TestClient(app) as client:
+        registered=client.post("/api/user/register",headers={"Origin":"http://testserver"},
+            json={"email":"native-controls-owner@example.test","password":"native-controls-owner-password"})
+        assert registered.status_code==200,registered.text
+        owner_key=client.get("/api/user/chat/session").json()["key_id"]
+        owner_cookie=client.cookies.get(USER_SESSION_COOKIE)
+        request_id="req_native_controls_1234"
+        asyncio.run(app.state.telemetry.upsert({
+            "request_id":request_id,"api_key_id":owner_key,
+            "shared_api_key_id":shared_key["key_id"],"web_chat_mode":True,
+            "client_id":"worker-native-controls","status":"completed",
+            "diagnostics":{"native_snapshot_terminal_complete":True,
+                "native_capture_revision":1,"native_snapshot_received_revision":1,
+                "native_layout_summary":{"revision":1,"images":0,"archived_assets":0}},
+            "response_media":[],"response_generated_files":[],
+        }))
+        snapshot={"version":1,"revision":1,"root":{"tag":"div","children":[
+            {"tag":"input","interaction_id":"nc_1_1","control":{
+                "kind":"radio","label":"按月统计","disabled":False,"checked":True,"group":"period"}},
+            {"tag":"input","interaction_id":"nc_1_2","control":{
+                "kind":"radio","label":"按周统计","disabled":False,"checked":False,"group":"period"}},
+            {"tag":"select","interaction_id":"nc_1_3","control":{
+                "kind":"select","label":"周期","disabled":False,"selected":"monthly"},
+             "children":[
+                {"tag":"option","text":"每月","control":{
+                    "kind":"option","value":"monthly","disabled":False,"selected":True}},
+                {"tag":"option","text":"每周","control":{
+                    "kind":"option","value":"weekly","disabled":False,"selected":False}},
+                {"tag":"option","text":"已禁用","control":{
+                    "kind":"option","value":"disabled","disabled":True,"selected":False}},
+             ]},
+            {"tag":"details","interaction_id":"nc_1_4","control":{
+                "kind":"disclosure","open":True},
+             "children":[{"tag":"summary","text":"高级设置"},{"tag":"p","text":"说明"}]},
+        ]}}
+        assert app.state.native_content.publish(request_id,owner_key,snapshot)
+        assert app.state.native_content.persist(request_id,owner_key)
+        socket=AckSocket()
+        registry=app.state.registry
+        registry.clients["worker-native-controls"]=SimpleNamespace(connection_enabled=True)
+        registry.sockets["worker-native-controls"]=socket
+        registry.native_interaction_routes[request_id]={
+            "client_id":"worker-native-controls","websocket":socket,
+            "expires_mono":time.monotonic()+300,
+        }
+        headers={"Origin":"http://testserver"}
+        client.cookies.set(USER_SESSION_COOKIE,owner_cookie)
+
+        radio=client.post(
+            f"/api/user/chat/requests/{request_id}/native-content/interactions",
+            headers=headers,json={"revision":1,"interaction_id":"nc_1_2","action":"set_checked","value":True},
+        )
+        assert radio.status_code==200,radio.text
+        assert radio.json()["revision"]==2
+        current=app.state.native_content.get(request_id,owner_key)
+        assert [node["control"]["checked"] for node in current["root"]["children"][:2]]==[False,True]
+
+        select=client.post(
+            f"/api/user/chat/requests/{request_id}/native-content/interactions",
+            headers=headers,json={"revision":2,"interaction_id":"nc_1_3","action":"set_value","value":"weekly"},
+        )
+        assert select.status_code==200,select.text
+        assert select.json()["revision"]==3
+        current=app.state.native_content.get(request_id,owner_key)
+        select_node=current["root"]["children"][2]
+        assert select_node["control"]["selected"]=="weekly"
+        assert [option["control"]["selected"] for option in select_node["children"]]==[False,True,False]
+
+        disabled=client.post(
+            f"/api/user/chat/requests/{request_id}/native-content/interactions",
+            headers=headers,json={"revision":3,"interaction_id":"nc_1_3","action":"set_value","value":"disabled"},
+        )
+        assert disabled.status_code==422
+        assert len(socket.sent)==2,"a disabled option must be rejected before Worker dispatch"
+
+        disclosure=client.post(
+            f"/api/user/chat/requests/{request_id}/native-content/interactions",
+            headers=headers,json={"revision":3,"interaction_id":"nc_1_4","action":"set_open","value":False},
+        )
+        assert disclosure.status_code==200,disclosure.text
+        assert disclosure.json()["revision"]==4
+        current=app.state.native_content.get(request_id,owner_key)
+        assert current["root"]["children"][3]["control"]["open"] is False
+        assert len(socket.sent)==3
+        assert [item["revision"] for item in socket.sent]==[1,2,3]
+
+
 def test_native_canvas_refresh_allows_bounded_live_frame_cadence(tmp_path: Path) -> None:
     import base64
     import io
