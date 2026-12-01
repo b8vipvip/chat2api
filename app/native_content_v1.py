@@ -786,6 +786,8 @@ def validate_native_snapshot(payload: object) -> dict:
     root = node(payload["root"], 0)
     if tab_control_groups != tablist_groups:
         raise ValueError("Native tabs must belong to a captured tablist")
+    if any(selected_tabs.get(group, 0) != 1 for group in tablist_groups):
+        raise ValueError("Native tablist must have exactly one selected tab")
     output = {"version": 1, "revision": revision, "root": root}
     if len(json.dumps(output, ensure_ascii=False).encode("utf-8")) > MAX_BYTES:
         raise ValueError("Native snapshot byte cap")

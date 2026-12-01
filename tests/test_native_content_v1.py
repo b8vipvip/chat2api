@@ -101,6 +101,13 @@ def test_native_semantic_tabs_are_typed_and_private_to_web_chat():
     with pytest.raises(ValueError):
         validate_native_snapshot(invalid)
 
+    no_selected_tab = json.loads(json.dumps(payload))
+    for tab in no_selected_tab["root"]["children"][0]["children"]:
+        tab["control"]["selected"] = False
+    with pytest.raises(ValueError, match="exactly one selected tab"):
+        validate_native_snapshot(no_selected_tab)
+
+
     invalid = json.loads(json.dumps(payload))
     invalid["root"]["children"][1:] = [{"tag": "button", "interaction_id": "nc_9_3",
         "control": {"kind": "tab", "label": "Other", "disabled": False,
