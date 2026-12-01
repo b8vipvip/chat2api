@@ -1802,7 +1802,7 @@ def test_manual_stop_fences_and_cancels_inflight_interactive_action(tmp_path):
     # its coroutine with DotRuntime. The persisted flag must fence dispatch.
     store.control("a",row["id"],"stop")
     assert store.manual_stop_requested(task) is True
-    store.manual_finish(task,error="Manual action cancelled; state uncertain")
+    store.manual_finish(task,error="Manual action cancelled before dispatch",stop_confirmed=True)
     assert next(item for item in store.list("a") if item["id"]==row["id"])["status"]=="cancelled"
 
     row2=store.create("a",DotGoal(goal="inspect another page",model="default",provider="browser_session",
@@ -1833,9 +1833,27 @@ def test_manual_stop_fences_and_cancels_inflight_interactive_action(tmp_path):
             await job
         assert cancelled.is_set()
         assert store.manual_stop_requested(task2) is True
-        store.manual_finish(task2,error="Manual action cancelled; state uncertain")
+        store.manual_finish(task2,error="Manual action cancelled; cleanup confirmed",stop_confirmed=True)
         assert next(item for item in store.list("a") if item["id"]==row2["id"])["status"]=="cancelled"
     asyncio.run(scenario())
+
+
+def test_manual_stop_without_runner_cleanup_ack_is_interrupted(tmp_path):
+    import uuid
+    store=DotStore(tmp_path)
+    row=store.create("a",DotGoal(goal="inspect",model="default",provider="browser_session",
+        idempotency_key=uuid.uuid4()))
+    store.schedule("a",row["id"])
+    store.control("a",row["id"],"pause")
+    paused=next(item for item in store.list("a") if item["id"]==row["id"])
+    task=store.manual_claim("a",row["id"],paused["updated"],"observe")
+    store.control("a",row["id"],"stop")
+    result=store.manual_finish(task,error="Manual action cancelled; remote cleanup not confirmed",
+                               stop_confirmed=False)
+    assert result["status"]=="interrupted"
+    assert result["stop_requested"]==1
+    with pytest.raises(ValueError,match="Pause the interactive task"):
+        store.manual_claim("a",row["id"],result["updated"],"observe")
 
 
 def test_desktop_autosave_revocation_is_durable_and_acknowledged(tmp_path):
@@ -2035,3 +2053,67 @@ def test_local_preview_enforces_cumulative_upload_byte_budget(tmp_path,monkeypat
                        ("a",job)).fetchone()
         assert row["preview_bytes_total"]==LOCAL_PREVIEW_MAX_BYTES-1
         assert row["frame_seq"]==0 and row["result"]==""
+
+
+
+def test_browser_stop_uses_runner_cleanup_ack_before_terminal_cancel(tmp_path,monkeypatch):
+    import asyncio,uuid
+    from types import SimpleNamespace
+    from fastapi import FastAPI,Request
+    import app.dot_v1 as module
+    from app.dot_v1 import DotBrowserAction,DotGoal,DotStore
+
+    async def identity(request):
+        return {"user_id":"a","is_guest":False},SimpleNamespace(key_id="a")
+    async def background_identity(app,owner):
+        return {"user_id":owner,"is_guest":False},SimpleNamespace(key_id=owner)
+    monkeypatch.setattr(module,"resolve_web_chat_principal",identity)
+    monkeypatch.setattr(module,"resolve_dot_task_principal",background_identity)
+    monkeypatch.setattr(module,"web_chat_model_decision",lambda *args:{"allowed":True})
+    monkeypatch.setattr(module,"verify_binding",lambda *args:None)
+
+    app=FastAPI()
+    app.state.settings=SimpleNamespace(data_dir=tmp_path)
+    module.install_dot_v1(app)
+    store=app.state.dot_store
+    row=store.create("a",DotGoal(goal="inspect browser",model="default",provider="browser_session",
+        idempotency_key=uuid.uuid4()))
+    store.schedule("a",row["id"])
+    store.control("a",row["id"],"pause")
+    paused=next(item for item in store.list("a") if item["id"]==row["id"])
+    started=asyncio.Event()
+
+    async def blocked_compute(*args,**kwargs):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError as error:
+            error.cleanup_confirmed=False
+            raise
+
+    monkeypatch.setattr(module,"execute_compute",blocked_compute)
+    endpoints={route.path:route.endpoint for route in app.routes if hasattr(route,"path")}
+    browser=endpoints["/api/user/chat/dot/tasks/{task_id}/browser/control"]
+    control=endpoints["/api/user/chat/dot/tasks/{task_id}/control/{action}"]
+
+    def request(path):
+        return Request({
+            "type":"http","asgi":{"version":"3.0"},"http_version":"1.1","method":"POST",
+            "scheme":"http","path":path,"raw_path":path.encode(),"query_string":b"",
+            "headers":[(b"x-test-owner",b"a"),(b"x-chat2api-user-id",b"a"),
+                       (b"origin",b"http://testserver"),(b"host",b"testserver")],
+            "server":("testserver",80),"client":("testclient",12345),"app":app,
+        })
+
+    async def scenario():
+        action=DotBrowserAction(action="observe",arguments={},expected_updated=paused["updated"])
+        manual=asyncio.create_task(browser(uuid.UUID(row["id"]),action,
+            request("/api/user/chat/dot/tasks/"+row["id"]+"/browser/control")))
+        await asyncio.wait_for(started.wait(),timeout=1)
+        await control(uuid.UUID(row["id"]),"stop",
+            request("/api/user/chat/dot/tasks/"+row["id"]+"/control/stop"))
+        with pytest.raises(asyncio.CancelledError):
+            await manual
+    asyncio.run(scenario())
+    final=next(item for item in store.list("a") if item["id"]==row["id"])
+    assert final["status"]=="interrupted" and final["stop_requested"]==1

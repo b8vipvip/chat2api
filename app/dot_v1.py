@@ -1498,14 +1498,18 @@ class DotStore:
                 (task["owner"],task["id"],task["request_id"])).fetchone()
             return not row or bool(row["stop_requested"])
 
-    def manual_finish(self, task, *, evidence=None, frame="", error="", clear_frame=False, autosave=None):
+    def manual_finish(self, task, *, evidence=None, frame="", error="", clear_frame=False, autosave=None,
+                      stop_confirmed=False):
         with self.tx() as db:
             row = db.execute("""SELECT * FROM dot_tasks WHERE owner=? AND id=? AND
                 request_id=? AND status='manual'""",
                 (task["owner"],task["id"],task["request_id"])).fetchone()
             if not row:
                 raise ValueError("Manual operation lease lost")
-            status = "cancelled" if row["stop_requested"] else ("interrupted" if error else "paused")
+            # A stop request is terminal only after the isolated Runner confirms
+            # cancellation/cleanup. Otherwise preserve an interrupted state so
+            # the UI cannot mistake an uncertain remote action for a clean stop.
+            status = "cancelled" if row["stop_requested"] and stop_confirmed else ("interrupted" if error else "paused")
             # Never resume a stale Agent plan after a human changed the page.
             now=time.time()
             db.execute("""UPDATE dot_tasks SET status=?,phase='model',pending_call='',
@@ -3291,6 +3295,7 @@ def install_dot_v1(app: FastAPI):
         manual_key=(owner,str(task_id),task["request_id"])
         if runtime is not None:
             runtime.manual_jobs[manual_key]=manual_job
+        compute_started=False
         try:
             if await asyncio.to_thread(store.manual_stop_requested,task):
                 raise asyncio.CancelledError()
@@ -3298,6 +3303,7 @@ def install_dot_v1(app: FastAPI):
             verify_binding(app,task)
             user, principal = await resolve_dot_task_principal(app,owner)
             check_dot_model(app,principal,task["model"])
+            compute_started=True
             reply = await execute_compute(user,task["provider"],body.action,body.arguments,
                                           task_id=str(task_id),manual=True)
             payload = json.loads(reply.body)
@@ -3310,9 +3316,12 @@ def install_dot_v1(app: FastAPI):
             result = await asyncio.to_thread(store.manual_finish,task,evidence=bounded_evidence(payload),frame=frame,
                                              clear_frame=body.action in {"close","save_close"},autosave=autosave)
             return response(result)
-        except asyncio.CancelledError:
+        except asyncio.CancelledError as error:
+            stop_confirmed=(not compute_started or getattr(error,"cleanup_confirmed",False) is True)
             try:
-                await asyncio.shield(asyncio.to_thread(store.manual_finish,task,error="Manual action cancelled; state uncertain"))
+                await asyncio.shield(asyncio.to_thread(store.manual_finish,task,
+                    error="Manual action cancelled; remote cleanup "+("confirmed" if stop_confirmed else "not confirmed"),
+                    stop_confirmed=stop_confirmed))
             except ValueError:
                 pass
             raise
@@ -3346,6 +3355,7 @@ def install_dot_v1(app: FastAPI):
         manual_key=(owner,str(task_id),task["request_id"])
         if runtime is not None:
             runtime.manual_jobs[manual_key]=manual_job
+        compute_started=False
         try:
             if await asyncio.to_thread(store.manual_stop_requested,task):
                 raise asyncio.CancelledError()
@@ -3353,14 +3363,18 @@ def install_dot_v1(app: FastAPI):
             verify_binding(app,task)
             user, principal = await resolve_dot_task_principal(app,owner)
             check_dot_model(app,principal,task["model"])
+            compute_started=True
             await execute_compute(user,"browser_session","grant_login",{},
                                   task_id=str(task_id),manual=True)
             result = await asyncio.to_thread(store.manual_finish,task,
                 evidence={"data":[{"text":"One same-origin POST login submission authorized for 60 seconds; grant is consumed by one POST."}]})
             return response(result)
-        except asyncio.CancelledError:
+        except asyncio.CancelledError as error:
+            stop_confirmed=(not compute_started or getattr(error,"cleanup_confirmed",False) is True)
             try:
-                await asyncio.shield(asyncio.to_thread(store.manual_finish,task,error="Login approval cancelled; state uncertain"))
+                await asyncio.shield(asyncio.to_thread(store.manual_finish,task,
+                    error="Login approval cancelled; remote cleanup "+("confirmed" if stop_confirmed else "not confirmed"),
+                    stop_confirmed=stop_confirmed))
             except ValueError:
                 pass
             raise
