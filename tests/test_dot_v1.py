@@ -795,7 +795,7 @@ def test_admin_quota_listing_includes_dot_only_accounts(tmp_path):
     store.profile("profile-only",DotProfile(name="Dot",instructions=""))
     with store.tx() as db:
         db.execute("INSERT INTO dot_desktop_cleanup(owner,task_id,created) VALUES(?,?,?)",
-            ("cleanup-only",str(uuid.uuid4()),time.time()))
+            ("cleanup-only",str(uuid.uuid4()),0.0))
         db.execute("INSERT INTO dot_memory_settings(owner,auto_learn) VALUES(?,1)",("memory-only",))
     rows={row["owner_hash"]:row for row in store.admin_users()}
     assert store._owner_hash("profile-only") in rows
