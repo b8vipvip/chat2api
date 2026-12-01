@@ -1522,6 +1522,79 @@ def test_agent_local_request_stop_and_uncertain_restart_never_replay(tmp_path,mo
     assert next(t for t in store.list("a") if t["id"]==row["id"])["status"]=="interrupted"
 
 
+def test_interrupted_agent_input_resumes_only_after_fresh_screenshot(tmp_path,monkeypatch):
+    import base64,io,uuid
+    from PIL import Image
+    from app.dot_v1 import DotDeviceJobResult
+
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_INPUT_ENABLED","1")
+    store=DotStore(tmp_path)
+    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC",protocol=2)
+    row=store.create("a",DotGoal(goal="inspect and navigate",model="default",idempotency_key=uuid.uuid4(),
+        local_device_id=device["id"],local_device_input_enabled=True,local_device_budget=3))
+    image=io.BytesIO()
+    Image.new("RGB",(32,32),(20,40,60)).save(image,format="JPEG")
+    encoded=base64.b64encode(image.getvalue()).decode("ascii")
+
+    # Commit an initial screenshot, then start a click that may execute before the client disconnects.
+    task=store.claim("a",row["id"])
+    store.request_agent_device_job(task,"screenshot")
+    screenshot_id=next(t for t in store.list("a") if t["id"]==row["id"])["local_device_job_id"]
+    screenshot=store.claim_device_job("a",device["id"],device["token"])
+    store.complete_device_job("a",device["id"],device["token"],screenshot_id,
+        DotDeviceJobResult(claim=screenshot["claim"],status="completed",data=encoded,frame_sha256="a"*64))
+    store.advance_device_waiters()
+    task=store.claim("a",row["id"],scheduled=True)
+
+    store.request_agent_device_job(task,"click_once",{"x":120,"y":90,"frame_sha256":"a"*64})
+    uncertain_id=next(t for t in store.list("a") if t["id"]==row["id"])["local_device_job_id"]
+    store.admin_decide_device_job(store._owner_hash("a"),uncertain_id,True)
+    uncertain=store.claim_device_job("a",device["id"],device["token"])
+    store.recover_after_restart()
+    store.advance_device_waiters()
+    interrupted=next(t for t in store.list("a") if t["id"]==row["id"])
+    assert interrupted["status"]=="interrupted" and interrupted["phase"]=="device_recovery"
+
+    resumed=store.control("a",row["id"],"resume")
+    assert resumed["status"]=="scheduled" and resumed["phase"]=="device_recovery"
+    assert resumed["local_device_used"]==1 and resumed["local_device_job_id"]==screenshot_id
+    task=store.claim("a",row["id"],scheduled=True)
+    with pytest.raises(ValueError,match="authorization unavailable"):
+        store.request_agent_device_job(task,"click_once",{"x":120,"y":90,"frame_sha256":"a"*64})
+
+    # Recovery must obtain a fresh screenshot; the uncertain click is tombstoned and never replayed.
+    store.request_agent_device_job(task,"screenshot")
+    recovery_id=next(t for t in store.list("a") if t["id"]==row["id"])["local_device_job_id"]
+    assert recovery_id!=uncertain_id
+    recovery=store.claim_device_job("a",device["id"],device["token"])
+    store.complete_device_job("a",device["id"],device["token"],recovery_id,
+        DotDeviceJobResult(claim=recovery["claim"],status="completed",data=encoded,frame_sha256="b"*64))
+    store.advance_device_waiters()
+    task=store.claim("a",row["id"],scheduled=True)
+    history=store.task_device_history_with_hash(task)
+    assert [item[0] for item in history]==["screenshot","screenshot","interrupted_input"]
+    assert history[-1][1]=="click_once"
+    with pytest.raises(ValueError):
+        store.complete_device_job("a",device["id"],device["token"],uncertain_id,
+            DotDeviceJobResult(claim=uncertain["claim"],status="completed",data=encoded,frame_sha256="b"*64))
+
+    # A new action is allowed only against the recovery screenshot and still needs fresh approval.
+    store.request_agent_device_job(task,"navigation_key",{"key":"enter","frame_sha256":"b"*64})
+    next_id=next(t for t in store.list("a") if t["id"]==row["id"])["local_device_job_id"]
+    pending=next(job for job in store.list_device_jobs("a") if job["id"]==next_id)
+    assert pending["status"]=="pending_approval"
+    store.admin_decide_device_job(store._owner_hash("a"),next_id,True)
+    next_job=store.claim_device_job("a",device["id"],device["token"])
+    store.complete_device_job("a",device["id"],device["token"],next_id,
+        DotDeviceJobResult(claim=next_job["claim"],status="completed",data=encoded,frame_sha256="c"*64))
+    store.advance_device_waiters()
+    task=store.claim("a",row["id"],scheduled=True)
+    history=store.task_device_history_with_hash(task)
+    assert ("interrupted_input","click_once","") in history
+    assert ("navigation_key",store._sanitize_device_jpeg(encoded),"c"*64) in history
+
+
 def test_local_preview_supports_30fps_30min_stream_and_viewer_cleanup(tmp_path,monkeypatch):
     import base64
     import io
@@ -2132,13 +2205,17 @@ def test_agent_local_visual_input_requires_explicit_consent_approval_and_exact_f
     job=store.claim_device_job("a",device["id"],device["token"])
     assert job["id"]==pending["id"] and job["action"]=="click_once" and job["share_with_model"] is True
     assert job["arguments"]=={"x":300,"y":200,"frame_sha256":pixel_hash}
+    post_image=Image.new("RGB",(800,450),(80,20,40))
+    post_hash=hashlib.sha256(post_image.tobytes()).hexdigest()
+    post_out=io.BytesIO();post_image.save(post_out,format="JPEG",quality=65)
+    post_encoded=base64.b64encode(post_out.getvalue()).decode()
     store.complete_device_job("a",device["id"],device["token"],job["id"],
-        DotDeviceJobResult(claim=job["claim"],status="completed"))
+        DotDeviceJobResult(claim=job["claim"],status="completed",data=post_encoded,frame_sha256=post_hash))
     store.advance_device_waiters()
     task=store.claim("a",row["id"],scheduled=True)
     history=store.task_device_history_with_hash(task)
     assert history[0][0]=="screenshot" and history[0][2]==pixel_hash
-    assert history[1][0]=="click_once" and "operator approved" in history[1][1]
+    assert history[1][0]=="click_once" and history[1][2]==post_hash and history[1][1]
     with pytest.raises(ValueError,match="authorization unavailable"):
         store.request_agent_device_job(task,"screenshot")
 
