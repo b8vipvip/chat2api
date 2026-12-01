@@ -1138,13 +1138,15 @@
       element=document.createElement("button");
       element.type="button";
       element.className="native-listbox-option";
-      element.disabled=value.control.disabled;
+      const interactionAvailable=typeof context?.onInteraction==="function";
+      const disabled=value.control.disabled || !interactionAvailable;
+      element.disabled=disabled;
       element.textContent=value.control.label;
       element.setAttribute("role","option");
       element.setAttribute("aria-label",value.control.label);
       element.setAttribute("aria-selected",String(value.control.selected));
-      element.setAttribute("aria-disabled",String(value.control.disabled));
-      element.tabIndex=value.control.selected?0:-1;
+      element.setAttribute("aria-disabled",String(disabled));
+      element.tabIndex=disabled?-1:(value.control.selected?0:-1);
       applyCapturedStyle(element,value,depth,context);
       bindListboxOptionInteraction(element,value,context);
       return element;
@@ -1273,8 +1275,9 @@
       element.className="native-listbox";
       element.setAttribute("role","listbox");
       element.setAttribute("aria-label",value.control.label);
-      element.setAttribute("aria-disabled",String(value.control.disabled));
-      element.tabIndex=value.control.disabled?-1:0;
+      const disabled=value.control.disabled || typeof context?.onInteraction!=="function";
+      element.setAttribute("aria-disabled",String(disabled));
+      element.tabIndex=disabled?-1:0;
     }
     if (value.col_span !== undefined) element.colSpan = value.col_span;
     if (value.row_span !== undefined) element.rowSpan = value.row_span;
