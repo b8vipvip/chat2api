@@ -144,3 +144,46 @@ def test_local_preview_stream_is_paced_and_bounded(monkeypatch):
     assert [row[1] for row in uploads]==pytest.approx([0,.5,1,1.5,2,2.5])
     assert all(row[2]=="jpeg" for row in uploads)
     assert len(checks)==6
+
+
+
+def test_agent_input_failure_reports_uncertain_outcome(monkeypatch,capsys):
+    digest="a"*64
+    calls=[]
+    def click():
+        calls.append("click")
+        raise RuntimeError("response lost after input")
+    fake=SimpleNamespace(FAILSAFE=False,size=lambda:(1920,1080),
+        moveTo=lambda *args,**kwargs:calls.append("move"),click=click)
+    monkeypatch.setitem(sys.modules,"pyautogui",fake)
+    monkeypatch.setattr(client,"capture_frame",lambda:("encoded",digest,(1920,1080)))
+    monkeypatch.setattr(client.time,"sleep",lambda _:None)
+    answers=iter(["YES","YES"])
+    monkeypatch.setattr("builtins.input",lambda _:next(answers))
+    status,_,_=client.execute_local_job(
+        {"action":"click_once","share_with_model":True,
+         "arguments":{"x":400,"y":225,"frame_sha256":digest}},
+        lambda:None,lambda *_:None,allow_input=True)
+    assert status=="failed"
+    assert calls==["move","click"]
+    assert "outcome is uncertain" in capsys.readouterr().out
+
+
+def test_preview_failure_does_not_claim_no_frames_were_uploaded(monkeypatch,capsys):
+    now=[0.0]
+    uploads=[]
+    monkeypatch.setattr(client,"LOCAL_PREVIEW_FPS",2)
+    monkeypatch.setattr(client,"LOCAL_PREVIEW_DURATION_SECONDS",3)
+    monkeypatch.setattr(client,"LOCAL_PREVIEW_MAX_FRAMES",6)
+    monkeypatch.setattr(client.time,"monotonic",lambda:now[0])
+    monkeypatch.setattr(client.time,"sleep",lambda seconds:now.__setitem__(0,now[0]+seconds))
+    monkeypatch.setattr(client,"capture_jpeg",lambda:"jpeg")
+    monkeypatch.setattr("builtins.input",lambda _:"YES")
+    def upload(sequence,data):
+        if sequence==2:
+            raise RuntimeError("server rejected frame")
+        uploads.append(sequence)
+    result=client.execute_local_job({"action":"preview","arguments":{}},lambda:None,upload)
+    assert result==("failed","","")
+    assert uploads==[1]
+    assert "previously accepted frames may remain" in capsys.readouterr().out

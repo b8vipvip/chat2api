@@ -221,7 +221,12 @@ def execute_local_job(job, check, upload, *, allow_input=False):
             lambda: input("Share the selected file contents with the paired account? Type YES: ").strip()=="YES",
         )
     except Exception:
-        print("Local action failed; nothing uploaded.")
+        if action in ("click_once","navigation_key"):
+            print("Local input outcome is uncertain; inspect the screen before retrying.")
+        elif action=="preview":
+            print("Preview stopped; previously accepted frames may remain until server lease cleanup.")
+        else:
+            print("Local request failed; no successful result was returned.")
         return "failed","",""
 
 
