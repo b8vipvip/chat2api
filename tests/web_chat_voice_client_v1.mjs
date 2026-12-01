@@ -1286,3 +1286,116 @@ for (const mode of ["headers","body","stop"]) {
   assert.match(chatClientSource,/pauseVoiceReconnectForVisibility\(\);/);
   assert.match(chatClientSource,/resumeVoiceReconnectIfVisible\(\);/);
 }
+
+
+// A Worker restart must terminate the old transport and create a genuinely
+// new server-issued Voice session. The browser must not attempt to resurrect
+// the old camera track or replay old session frames.
+{
+  const state={
+    streaming:false,voiceActive:false,voiceStopping:false,
+    webChatKeyId:"shared-webchat-key",user:{user_id:"voice-owner"},
+    voiceStartEpoch:0,voiceReconnectTicket:null,voiceReconnectPending:null,
+    voiceClient:null,voiceConversationId:"",voicePanelVisible:false,
+    voiceAssistantLine:null,voiceAssistantPersisted:false,
+    voiceAssistantHistoryId:"",voiceAuthTimer:null,
+  };
+  const conversation={id:"voice-conversation",messages:[]};
+  const elements={
+    voicePanel:{classList:{remove(){},add(){}}},
+    voiceTranscript:{replaceChildren(){},scrollTop:0,scrollHeight:0},
+    voiceStatus:{textContent:""},
+  };
+  const timers=new Map();
+  const clients=[];
+  const issuedSessions=[];
+  let timerId=0;
+  const fakeWindow={
+    document:{visibilityState:"visible"},
+    setTimeout(fn,delay){const id=++timerId;timers.set(id,{fn,delay});return id;},
+    clearTimeout(id){timers.delete(id);},
+    setInterval(){return 1;},
+    clearInterval(){},
+    Chat2APIVoiceClientV1:{
+      create(options){
+        const client={
+          options,
+          async start(){
+            const sessionId="new-live-session-"+(issuedSessions.length+1);
+            issuedSessions.push(sessionId);
+            options.onState("ready","connected");
+          },
+          async stop(){},
+          isCameraActive(){return false;},
+        };
+        clients.push(client);
+        return client;
+      },
+    },
+  };
+  const context=vm.createContext({
+    state,window:fakeWindow,
+    currentConversation:()=>conversation,
+    selectedKeyHasScope:()=>true,
+    buildVoiceContext:()=>"recent conversation context",
+    createConversation:()=>conversation,
+    apiJson:async()=>({user:{user_id:"voice-owner"}}),
+    setVoiceUi(){},updateVoiceControls(){},recordClientDiagnostic(){},
+    handleVoiceEvent(){},toast(){},
+    DEFAULT_VOICE_INSTRUCTIONS:"Use concise Chinese.",
+    $:id=>elements[id],
+  });
+  const reconnectStart=chatClientSource.indexOf("  function cancelVoiceReconnect(");
+  const reconnectEnd=chatClientSource.indexOf("  async function toggleVoiceCamera(",reconnectStart);
+  const startCallStart=chatClientSource.indexOf("  async function startVoiceCall(");
+  const startCallEnd=chatClientSource.indexOf("  async function stopVoiceCall(",startCallStart);
+  assert(reconnectStart>=0 && reconnectEnd>reconnectStart);
+  assert(startCallStart>=0 && startCallEnd>startCallStart);
+  const api=vm.runInContext(
+    chatClientSource.slice(reconnectStart,reconnectEnd)+"\\n"+
+    chatClientSource.slice(startCallStart,startCallEnd)+"\\n"+
+    "({startVoiceCall,cancelVoiceReconnect})",
+    context,
+  );
+  await api.startVoiceCall();
+  assert.equal(clients.length,1);
+  assert.deepEqual(issuedSessions,["new-live-session-1"]);
+
+  const workerRestart=client=>{
+    client.options.onEvent({
+      type:"error",code:"GPT_LIVE_WORKER_DISCONNECTED",
+      retryable:true,message:"Worker disconnected",
+    });
+    client.options.onState("closed","Worker restarted");
+  };
+  const runReconnect=async expectedCount=>{
+    assert.equal(timers.size,1,"a retryable Worker restart must schedule one reconnect");
+    const [id,timer]=[...timers.entries()][0];
+    timers.delete(id);
+    assert.equal(timer.delay,2000);
+    await timer.fn();
+    assert.equal(clients.length,expectedCount);
+    assert.equal(issuedSessions.length,expectedCount,
+      "each retry must mint a new server session instead of reusing the old token");
+    assert.equal(state.voiceClient,clients.at(-1));
+  };
+
+  workerRestart(clients[0]);
+  await runReconnect(2);
+  workerRestart(clients[1]);
+  await runReconnect(3);
+  assert.deepEqual(issuedSessions,[
+    "new-live-session-1","new-live-session-2","new-live-session-3",
+  ]);
+
+  // A user stop/cancel while the next retry is pending must prevent a fourth
+  // session from being created; non-retryable auth failures never reconnect.
+  workerRestart(clients[2]);
+  assert.equal(timers.size,1);
+  api.cancelVoiceReconnect();
+  assert.equal(timers.size,0);
+  clients[2].options.onEvent({type:"error",code:"API_KEY_REVOKED",retryable:false});
+  clients[2].options.onState("closed","API key revoked");
+  assert.equal(timers.size,0);
+  assert.equal(issuedSessions.length,3);
+}
