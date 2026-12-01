@@ -40,13 +40,13 @@ def test_container_shutdown_contract_is_explicit_and_signal_safe():
 
     assert 'CMD ["sh", "-c", "exec uvicorn app.entry:app' in dockerfile
     import re
-    uvicorn_match=re.search(r"--timeout-graceful-shutdown\\s+(\\d+)",dockerfile)
-    compose_match=re.search(r"^\\s*stop_grace_period:\\s*(\\d+)s\\s*$",compose,re.MULTILINE)
+    uvicorn_match=re.search(r"--timeout-graceful-shutdown\s+(\d+)",dockerfile)
+    compose_match=re.search(r"^\s*stop_grace_period:\s*(\d+)s\s*$",compose,re.MULTILINE)
     assert uvicorn_match and compose_match
     # Compose must leave time for Uvicorn's graceful shutdown plus the
     # runner's bounded cancellation ACK and process/container cleanup.
+    assert int(uvicorn_match.group(1))>=35
     assert int(compose_match.group(1))>=int(uvicorn_match.group(1))+10
-
 
 def test_updater_shell_parses_after_recreate_guard_changes():
     result = subprocess.run(
