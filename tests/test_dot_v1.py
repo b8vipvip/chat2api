@@ -770,17 +770,50 @@ def test_deleted_desktop_task_keeps_durable_checkpoint_cleanup_tombstone(tmp_pat
     with pytest.raises(ValueError,match="cleanup is pending"):
         store.create("desktop-owner",body,"desktop-binding")
     claimed=store.claim_desktop_cleanup()
-    assert claimed==[{"owner":"desktop-owner","task_id":row["id"]}]
+    assert claimed==[{"owner":"desktop-owner","task_id":row["id"],"provider":"desktop_session"}]
     assert store.list("desktop-owner")==[]
     assert store.defer_desktop_cleanup("desktop-owner",row["id"],"runner unavailable")
     assert store.claim_desktop_cleanup()==[]
     now[0]+=5
-    assert store.claim_desktop_cleanup()==[{"owner":"desktop-owner","task_id":row["id"]}]
+    assert store.claim_desktop_cleanup()==[{"owner":"desktop-owner","task_id":row["id"],"provider":"desktop_session"}]
     assert store.complete_desktop_cleanup("desktop-owner",row["id"])
     assert store.claim_desktop_cleanup()==[]
     now[0]+=86401
     replacement=store.create("desktop-owner",body,"desktop-binding")
     assert replacement["id"]==row["id"]
+
+
+def test_deleted_browser_task_keeps_durable_session_cleanup_tombstone(tmp_path):
+    store=DotStore(tmp_path)
+    body=DotGoal(goal="browser task",model="default",provider="browser_session",
+        idempotency_key=uuid.uuid4())
+    row=store.create("browser-owner",body,"browser-binding")
+    assert store.remove("browser-owner",row["id"]) is True
+    claimed=store.claim_desktop_cleanup()
+    assert claimed==[{"owner":"browser-owner","task_id":row["id"],"provider":"browser_session"}]
+    assert store.complete_desktop_cleanup("browser-owner",row["id"])
+    assert store.claim_desktop_cleanup()==[]
+
+
+def test_dot_runtime_completes_deleted_browser_session_cleanup(tmp_path,monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    import app.dot_v1 as module
+    store=DotStore(tmp_path)
+    row=store.create("browser-owner",DotGoal(goal="browser task",model="default",
+        provider="browser_session",idempotency_key=uuid.uuid4()),"browser-binding")
+    assert store.remove("browser-owner",row["id"]) is True
+    calls=[]
+    async def fake_compute(user,provider,tool,arguments,**kwargs):
+        calls.append((user,provider,tool,arguments,kwargs))
+        return {"ok":True}
+    monkeypatch.setattr(module,"execute_compute",fake_compute)
+    runtime=module.DotRuntime(SimpleNamespace(),store)
+    asyncio.run(runtime.cleanup_desktop_checkpoint(
+        {"owner":"browser-owner","task_id":row["id"],"provider":"browser_session"}))
+    assert calls==[({"user_id":"browser-owner"},"browser_session","delete_task_session",{},
+        {"task_id":row["id"],"manual":True})]
+    assert store.claim_desktop_cleanup()==[]
 
 
 def test_dot_runtime_completes_deleted_desktop_checkpoint_cleanup(tmp_path,monkeypatch):
