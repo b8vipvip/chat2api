@@ -745,7 +745,7 @@ const concurrentRebaseState={
 };
 let concurrentRebaseDelays=0;
 const waitDuringRebase=vm.runInNewContext(
-  voiceMain.slice(avClockStart,avClockEnd)+"\\nwaitForLiveAVFrameClock",
+  voiceMain.slice(avClockStart,avClockEnd)+"\nwaitForLiveAVFrameClock",
   {state:concurrentRebaseState,delay:async ms=>{
     concurrentRebaseDelays+=1;
     concurrentRebaseState.micContext.currentTime+=ms/1000;
