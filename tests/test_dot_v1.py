@@ -797,12 +797,12 @@ def test_admin_quota_listing_includes_dot_only_accounts(tmp_path):
         db.execute("INSERT INTO dot_desktop_cleanup(owner,task_id,created) VALUES(?,?,?)",
             ("cleanup-only",str(uuid.uuid4()),0.0))
         db.execute("INSERT INTO dot_memory_settings(owner,auto_learn) VALUES(?,1)",("memory-only",))
+    assert store.admin_overview()["users"]==3
     rows={row["owner_hash"]:row for row in store.admin_users()}
     assert store._owner_hash("profile-only") in rows
     assert store._owner_hash("cleanup-only") in rows
     assert store._owner_hash("memory-only") in rows
     assert rows[store._owner_hash("profile-only")]["tasks"]==0
-    assert store.admin_overview()["users"]==3
 
 
 def test_dot_admission_budget_survives_delete_and_restart(tmp_path):
