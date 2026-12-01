@@ -68,6 +68,10 @@ class WorkspaceRejected(Rejected):
     """The read-only export was explicitly refused without changing the desktop."""
 
 
+class SessionMissing(Rejected):
+    """The runner confirms that this task has no live desktop session."""
+
+
 def check_client(client):
     if client is not None:
         with selectors.DefaultSelector() as sel:
@@ -1170,7 +1174,7 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
         return {"ok":True,"data":[{"text":"Workspace checkpoint cleared","mode":"isolated_offline_desktop"}],"frame":""}
     if tool in {"enable_autosave","disable_autosave","renew_autosave"}:
         if session is None:
-            raise Rejected("Desktop session missing; start first")
+            raise SessionMissing("Desktop session missing; start first")
         if tool=="enable_autosave":
             cancel_desktop_autosave(session)
             with desktop_session_lock(session):
@@ -1221,7 +1225,7 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
         return {"ok":True,"data":[{"text":"Desktop closed","mode":"isolated_offline_desktop"}],"frame":""}
     if session is None:
         if tool not in {"start","restore_workspace"}:
-            raise Rejected("Desktop session missing; start first")
+            raise SessionMissing("Desktop session missing; start first")
         if len(SESSIONS)+len(DESKTOP_SESSIONS)>=MAX_SESSIONS:
             raise Rejected("Desktop capacity reached")
         name="dot-"+uuid.uuid4().hex
@@ -1363,6 +1367,8 @@ class Handler(socketserver.StreamRequestHandler):
             result = handle(json.loads(raw),self.connection)
         except Cancelled:
             result = {"ok":False,"status":409,"cancelled":True,"cleanup_confirmed":not POISONED}
+        except SessionMissing:
+            result = {"ok":False,"status":404}
         except (Rejected,ValueError,TypeError):
             result = {"ok":False,"status":422}
         except (TimeoutError,socket.timeout,subprocess.TimeoutExpired):

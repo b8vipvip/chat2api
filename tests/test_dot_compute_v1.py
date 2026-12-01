@@ -101,11 +101,46 @@ def test_interactive_owner_scope_and_missing_session(monkeypatch):
         runner.session_command("z"*64,"b"*36,"observe",{})
 
 
+def test_desktop_missing_session_is_distinct_from_runner_rejection(monkeypatch):
+    monkeypatch.setenv("DOT_DESKTOP_SESSION_ENABLED","1")
+    monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{})
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    with pytest.raises(runner.SessionMissing,match="session missing"):
+        runner.desktop_command("a"*64,"b"*36,"disable_autosave",{},manual=True)
+
+
 def test_interactive_tool_allowlist():
     task={"provider":"browser_session","steps":"[]","goal":"inspect","instructions":""}
     assert parse_plan('{"action":"tool","name":"browser_session.click","arguments":{"x":4,"y":5}}',task)["name"]=="browser_session.click"
     with pytest.raises(ValueError):
         parse_plan('{"action":"tool","name":"code.run_python","arguments":{"code":"print(1)"}}',task)
+
+
+def test_compute_client_preserves_confirmed_missing_session_status(tmp_path,monkeypatch):
+    import asyncio
+    import json
+    from fastapi import HTTPException
+    from app.dot_compute_v1 import execute_compute
+
+    async def scenario():
+        path=str(tmp_path/"compute.sock")
+        async def respond(reader,writer):
+            request=json.loads(await reader.readline())
+            assert request["provider"]=="desktop_session"
+            assert request["tool"]=="disable_autosave"
+            writer.write(b'{"ok":false,"status":404}\\n')
+            await writer.drain()
+            writer.close()
+        server=await asyncio.start_unix_server(respond,path)
+        monkeypatch.setenv("CHAT2API_DOT_COMPUTE_SOCKET",path)
+        monkeypatch.setenv("CHAT2API_DOT_COMPUTE_REVISION","test")
+        monkeypatch.setenv("CHAT2API_DOT_COMPUTE_PROVIDERS","desktop_session")
+        async with server:
+            with pytest.raises(HTTPException) as error:
+                await execute_compute({"user_id":"a"},"desktop_session","disable_autosave",{},
+                    task_id="b"*36,manual=True)
+            assert error.value.status_code==404
+    asyncio.run(scenario())
 
 
 def test_socket_disconnect_signals_cancel():

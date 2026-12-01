@@ -2891,10 +2891,11 @@ class DotRuntime:
                 await asyncio.wait_for(execute_compute(user,"desktop_session","disable_autosave",{},
                     task_id=task["id"],manual=True),timeout=5)
             except HTTPException as error:
-                # 422 means the isolated runner has no matching live session;
-                # 403/503 means compute is disabled. In either case there is
-                # no live autosave authority left to revoke on this runner.
-                if error.status_code not in {403,422,503}:
+                # Only the runner's explicit 404 (SessionMissing) proves that
+                # this task has no live desktop session. A disabled, poisoned,
+                # unavailable or rejecting runner has not acknowledged revoke;
+                # keep the durable intent and retry on a later scheduler tick.
+                if error.status_code != 404:
                     continue
             except Exception:
                 # Preserve the durable intent across transient runner outages.

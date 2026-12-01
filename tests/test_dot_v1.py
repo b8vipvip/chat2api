@@ -1855,6 +1855,18 @@ def test_dot_runtime_delivers_autosave_revocation_and_retries_runner_outage(tmp_
     asyncio.run(runtime.revoke_desktop_autosave())
     assert len(store.autosave_revocation_candidates())==1
 
+    async def poisoned(*args,**kwargs):
+        raise HTTPException(503,"runner poisoned")
+    monkeypatch.setattr(module,"execute_compute",poisoned)
+    asyncio.run(runtime.revoke_desktop_autosave())
+    assert len(store.autosave_revocation_candidates())==1
+
+    async def missing_session(*args,**kwargs):
+        raise HTTPException(404,"desktop session missing")
+    monkeypatch.setattr(module,"execute_compute",missing_session)
+    asyncio.run(runtime.revoke_desktop_autosave())
+    assert store.autosave_revocation_candidates()==[]
+
 
 def test_agent_local_visual_input_requires_explicit_consent_approval_and_exact_frame(tmp_path,monkeypatch):
     import base64,hashlib,io,uuid

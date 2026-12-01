@@ -76,7 +76,7 @@ async def execute_compute(user, provider, tool, arguments, *, task_id=None, manu
                     error = HTTPException(409,"Remote compute cancelled")
                     error.cleanup_confirmed = result.get("cleanup_confirmed") is True
                     raise error
-                raise HTTPException(status if status in {403,422,429,502,503,504} else 502,
+                raise HTTPException(status if status in {403,404,422,429,502,503,504} else 502,
                                     "Isolated compute request failed")
             if not isinstance(result.get("data"), list):
                 raise ValueError("Missing compute result")
