@@ -59,12 +59,13 @@ assert.equal(canEvict({finality:"verified-final",root:{tag:"div",children:[
   {tag:"button",interaction_id:"nc_1_1",control:{kind:"action"}},
   {tag:"img",media_index:0},
 ]}}),true,"offscreen interactive and static-image replies can be rehydrated");
-for(const tag of ["audio","video","canvas_surface"]){
-  assert.equal(canEvict({finality:"verified-final",root:{tag}}),false,tag+" must stay resident");
+for(const tag of ["audio","video"]){
+  assert.equal(canEvict({finality:"verified-final",root:{tag}}),false,tag+" without a playback checkpoint must stay resident");
 }
 assert.equal(canEvict({finality:"live-provisional",root:{tag:"div"}}),false);
-assert.match(source,/article\.chat2apiNativeEvictable=nativeSnapshotCanEvict\(snapshot\)/);
-assert.match(source,/evictable:article\.chat2apiNativeEvictable===true/);
+assert.match(source,/article\.chat2apiNativeEvictable=nativeSnapshotCanEvict\(snapshot,article,message\.requestId\)/);
+assert.match(source,/const evictable=nativeSnapshotCanEvict\(snapshot,article,requestId\);/);
+assert.match(source,/records\.push\(\{requestId,bytes:nativeSnapshotByteSize\(snapshot\),distance,evictable,article\}\)/);
 
 assert.match(source,/MAX_ACTIVE_NATIVE_SNAPSHOTS = 8/);
 assert.match(source,/MAX_ACTIVE_NATIVE_SNAPSHOT_BYTES = 24 \* 1024 \* 1024/);
@@ -93,6 +94,8 @@ assert.equal(mediaEvict({finality:"verified-final",root:{tag:"div",children:[
   "paused media with checkpointed playback position can be rehydrated");
 assert.equal(mediaEvict({finality:"verified-final",root:{tag:"audio"}},articleWith(playingPlayer),"playing"),false,
   "actively playing media must remain mounted");
+assert.equal(mediaEvict({finality:"verified-final",root:{tag:"canvas_surface"}},null,"canvas"),true,
+  "an inactive Canvas surface can be rehydrated");
 assert.equal(mediaEvict({finality:"verified-final",root:{tag:"canvas_raster"}},null,"canvas"),true,
   "an inactive Canvas raster can be rehydrated");
 const activeVideoSessions=new Map([["live-canvas",{}]]);
