@@ -537,6 +537,22 @@ def add_browser_checkpoint(state, task, url, allow):
 def session_command(owner, task, tool, args, client=None, *, manual=False):
     if not re.fullmatch(r"[0-9a-f]{64}",owner) or not re.fullmatch(r"[0-9a-f-]{36}",task):
         raise Rejected("Invalid session identity")
+    if tool=="delete_task_session":
+        if args:
+            raise Rejected("Invalid browser task cleanup arguments")
+        reap_sessions()
+        session=SESSIONS.get(owner)
+        if session is not None and session["task"]==task:
+            close_session(owner)
+        # Preserve cookies and origins for the user, but discard the deleted
+        # task's safe-GET recovery pointer so it cannot be resumed later.
+        state=load_browser_profile(owner)
+        if isinstance(state,dict):
+            checkpoint=state.get("dot_checkpoint_v1")
+            if isinstance(checkpoint,dict) and checkpoint.get("task")==task:
+                state.pop("dot_checkpoint_v1",None)
+                save_browser_profile(owner,state)
+        return {"ok":True,"data":[{"text":"Browser task session closed; user profile preserved"}]}
     if os.environ.get("DOT_BROWSER_SESSION_ENABLED") != "1":
         raise Rejected("Interactive browser disabled")
     reap_sessions()
