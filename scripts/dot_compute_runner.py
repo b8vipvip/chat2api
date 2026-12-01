@@ -1056,17 +1056,55 @@ def _desktop_checkpoint_unlocked(owner, task, *, files=None, clear=False, enviro
 
 def desktop_checkpoint(owner, task, *, files=None, clear=False, environment=None, image_digest=None,
                        include_environment=False, allow_missing=False):
-    """Serialize checkpoint reads, migrations, quota admission, commits and clears.
+    """Serialize checkpoint storage transactions across threads and processes.
 
-    Session locks are per owner, but every task shares the same storage quota
-    directory. This lock makes the directory scan and atomic replace/unlink a
-    single transaction across autosave workers for different owners.
+    Session locks are per owner, while every task shares one quota directory.
+    The RLock coordinates autosave threads in this runner; the private flock
+    file coordinates overlapping runner processes during rolling restarts or
+    multi-worker deployment against the same persistent volume.
     """
     with DESKTOP_CHECKPOINT_LOCK:
-        return _desktop_checkpoint_unlocked(
-            owner, task, files=files, clear=clear, environment=environment,
-            image_digest=image_digest, include_environment=include_environment,
-            allow_missing=allow_missing)
+        if not clear and os.environ.get("DOT_DESKTOP_PERSISTENCE_ENABLED") != "1":
+            return _desktop_checkpoint_unlocked(
+                owner, task, files=files, clear=clear, environment=environment,
+                image_digest=image_digest, include_environment=include_environment,
+                allow_missing=allow_missing)
+        directory=desktop_state_directory(allow_missing=clear and allow_missing)
+        if directory is None:
+            return _desktop_checkpoint_unlocked(
+                owner, task, files=files, clear=clear, environment=environment,
+                image_digest=image_digest, include_environment=include_environment,
+                allow_missing=allow_missing)
+        directory_fd=None
+        lock_fd=None
+        try:
+            directory_fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            directory_info=os.fstat(directory_fd)
+            if (not stat.S_ISDIR(directory_info.st_mode) or
+                    directory_info.st_uid!=os.getuid() or directory_info.st_mode&0o077):
+                raise Rejected("Unsafe desktop checkpoint directory permissions")
+            lock_fd=os.open(
+                ".desktop-checkpoints.lock",
+                os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,
+                0o600,dir_fd=directory_fd,
+            )
+            lock_info=os.fstat(lock_fd)
+            if (not stat.S_ISREG(lock_info.st_mode) or lock_info.st_uid!=os.getuid()
+                    or lock_info.st_mode&0o077 or lock_info.st_nlink!=1):
+                raise Rejected("Unsafe desktop checkpoint transaction lock")
+            fcntl.flock(lock_fd,fcntl.LOCK_EX)
+            return _desktop_checkpoint_unlocked(
+                owner, task, files=files, clear=clear, environment=environment,
+                image_digest=image_digest, include_environment=include_environment,
+                allow_missing=allow_missing)
+        finally:
+            if lock_fd is not None:
+                try:
+                    fcntl.flock(lock_fd,fcntl.LOCK_UN)
+                finally:
+                    os.close(lock_fd)
+            if directory_fd is not None:
+                os.close(directory_fd)
 
 
 def desktop_arguments(tool, args, manual=False):
