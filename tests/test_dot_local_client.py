@@ -187,3 +187,13 @@ def test_preview_failure_does_not_claim_no_frames_were_uploaded(monkeypatch,caps
     assert result==("failed","","")
     assert uploads==[1]
     assert "previously accepted frames may remain" in capsys.readouterr().out
+
+
+
+def test_selected_text_rejects_hard_link(tmp_path):
+    target=tmp_path/"private.txt"
+    target.write_text("private",encoding="utf-8")
+    linked=tmp_path/"selected.txt"
+    linked.hardlink_to(target)
+    with pytest.raises(ValueError,match="Hard-linked"):
+        client.read_selected_text(linked,lambda:None,lambda:True)
