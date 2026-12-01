@@ -2413,7 +2413,7 @@ class DotStore:
         now=time.time()
         limit=max(1,min(8,int(limit)))
         with self.tx() as db:
-            rows=db.execute("""SELECT owner,task_id FROM dot_desktop_cleanup
+            rows=db.execute("""SELECT owner,task_id,provider FROM dot_desktop_cleanup
                 WHERE next_attempt<=? AND lease_until<=? ORDER BY created LIMIT ?""",
                 (now,now,limit)).fetchall()
             claimed=[]
