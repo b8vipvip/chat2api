@@ -1596,6 +1596,46 @@ def test_desktop_start_automatically_restores_task_checkpoint_after_restart(monk
     assert runner.DESKTOP_SESSIONS[owner]["image"]==image
 
 
+def test_desktop_checkpoint_global_quota_is_serialized_across_processes(tmp_path,monkeypatch):
+    import multiprocessing
+    directory=tmp_path/"state"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"key"
+    key.write_bytes(b"q"*32);key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+
+    for index in range(255):
+        owner=f"{index+1:064x}"
+        task=f"{index+1:036x}"
+        path=directory/f"desktop-{owner}-{task}.bin"
+        path.write_bytes(b"x");path.chmod(0o600)
+
+    context=multiprocessing.get_context("fork")
+    start=context.Event()
+    results=context.Queue()
+    owners=[("a"*64,"b"*36),("c"*64,"d"*36)]
+
+    def save_in_runner_process(owner,task):
+        start.wait(5)
+        try:
+            runner.desktop_checkpoint(owner,task,files=[])
+            results.put("saved")
+        except runner.Rejected:
+            results.put("rejected")
+
+    processes=[context.Process(target=save_in_runner_process,args=item) for item in owners]
+    for process in processes: process.start()
+    start.set()
+    for process in processes: process.join(5)
+    assert all(process.exitcode==0 for process in processes)
+    outcomes=sorted([results.get(timeout=1),results.get(timeout=1)])
+    assert outcomes==["rejected","saved"]
+    assert len(list(directory.glob("desktop-*.bin")))==256
+    assert (directory/".desktop-checkpoints.lock").exists()
+
+
 def test_desktop_checkpoint_survives_runner_restart_with_real_encryption(tmp_path,monkeypatch):
     from types import SimpleNamespace
     directory=tmp_path/"state"
