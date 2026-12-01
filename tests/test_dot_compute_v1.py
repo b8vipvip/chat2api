@@ -796,6 +796,52 @@ def test_deleted_desktop_task_state_clear_is_idempotent_and_works_after_feature_
     assert result["data"][0]["text"]=="Desktop task state deleted"
 
 
+def test_corrupt_task_checkpoint_can_be_deleted_without_decrypting(tmp_path,monkeypatch):
+    directory=tmp_path/"desktop"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"key"
+    key.write_bytes(b"z"*32);key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+    monkeypatch.setenv("DOT_DESKTOP_SESSION_ENABLED","0")
+    owner,task="e"*64,"f"*36
+    target=directory/("desktop-"+owner+"-"+task+".bin")
+    runner.desktop_checkpoint(owner,task,files=[{"name":"notes.txt","data":"aGVsbG8="}])
+    damaged=bytearray(target.read_bytes())
+    damaged[-1]^=0x01
+    target.write_bytes(damaged)
+    target.chmod(0o600)
+
+    # Restore must fail closed; explicit task deletion can still remove only
+    # the exact task-scoped, owner-private corrupted blob.
+    with pytest.raises(runner.Rejected,match="authentication failed"):
+        runner.desktop_checkpoint(owner,task)
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{})
+    result=runner.desktop_command(owner,task,"delete_task_state",{},manual=True)
+    assert result["ok"] is True
+    assert not target.exists()
+
+
+def test_corrupt_checkpoint_with_unsafe_permissions_is_not_deleted(tmp_path,monkeypatch):
+    directory=tmp_path/"desktop"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"key"
+    key.write_bytes(b"z"*32);key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+    owner,task="9"*64,"8"*36
+    target=directory/("desktop-"+owner+"-"+task+".bin")
+    runner.desktop_checkpoint(owner,task,files=[])
+    target.write_bytes(b"damaged")
+    target.chmod(0o640)
+    with pytest.raises(runner.Rejected,match="Unsafe desktop checkpoint"):
+        runner.desktop_checkpoint(owner,task,clear=True)
+    assert target.exists()
+
+
 def test_deleted_desktop_task_state_can_be_removed_after_key_loss(tmp_path,monkeypatch):
     directory=tmp_path/"desktop"
     directory.mkdir(mode=0o700)
