@@ -32,6 +32,14 @@ class Element {
       for(let node=this;node;node=node.parentElement)
         if(node.getAttribute?.("role")==="tablist")return node;
     }
+    if(selector.includes("[role='listbox']")){
+      for(let node=this;node;node=node.parentElement)
+        if(node.getAttribute?.("role")==="listbox")return node;
+    }
+    if(selector.includes("[role='option']")){
+      for(let node=this;node;node=node.parentElement)
+        if(node.getAttribute?.("role")==="option")return node;
+    }
     if(selector.includes("form")){
       for(let node=this;node;node=node.parentElement)if(node.tagName==="FORM")return node;
     }
@@ -1322,6 +1330,58 @@ for(const [suffix,mutate] of [
 
 const chartLegendToggle=new Element("BUTTON",[],{"aria-label":"Revenue series","aria-pressed":"false"});
 chartLegendToggle.type="button";chartLegendToggle.disabled=false;
+// Single-select custom ARIA listboxes retain option identity and reject stale
+// group membership, disabled groups, invalid selected state and multi-select.
+const optionCard=new Element("DIV",[],{role:"option","aria-label":"Credit card","aria-selected":"true"});
+const optionWallet=new Element("LI",[],{role:"option","aria-label":"Digital wallet","aria-selected":"false"});
+const listbox=new Element("DIV",[optionCard,optionWallet],{role:"listbox","aria-label":"Payment method","aria-multiselectable":"false"});
+const listboxRequest="req_nativelistbox12345";
+const listboxSnapshot=interactionApi.snapshot({
+  requestId:listboxRequest,submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[listbox]),
+});
+assert.equal(listboxSnapshot.root.children[0].control.kind,"listbox");
+const capturedListbox=listboxSnapshot.root.children[0];
+assert.equal(capturedListbox.children.length,2);
+assert.equal(capturedListbox.children[0].control.kind,"listbox_option");
+assert.equal(capturedListbox.children[0].control.selected,true);
+assert.equal(capturedListbox.children[1].control.selected,false);
+assert.deepEqual(dispatchNativeAction("set_selected",capturedListbox.children[1].interaction_id,true,1,listboxRequest),
+  {ok:true,revision:2});
+assert.ok(optionWallet.dispatchedEvents.includes("click"));
+
+for(const [suffix,mutate] of [
+  ["moved",(option,group)=>{
+    const replacement=new Element("DIV",[option],{role:"listbox"});
+    group.childNodes=group.childNodes.filter(node=>node!==option);
+  }],
+  ["disabled",(option,group)=>group.setAttribute("aria-disabled","true")],
+  ["invalid",(option)=>option.setAttribute("aria-selected","mixed")],
+  ["multiselect",(option,group)=>group.setAttribute("aria-multiselectable","true")],
+]){
+  const option=new Element("DIV",[],{role:"option","aria-label":"Safe option","aria-selected":"false"});
+  const group=new Element("DIV",[option],{role:"listbox","aria-label":"Safe choices"});
+  const requestId="req_listbox_"+suffix+"_123456";
+  const snapshot=interactionApi.snapshot({requestId,submitStartedAt:Date.now(),
+    lastCandidateNode:new Element("DIV",[group])});
+  const captured=snapshot.root.children[0].children[0];
+  mutate(option,group);
+  assert.equal(dispatchNativeAction("set_selected",captured.interaction_id,true,snapshot.revision,requestId).ok,false);
+  assert.equal(option.dispatchedEvents.includes("click"),false);
+}
+const multipleListbox=new Element("DIV",[
+  new Element("DIV",[],{role:"option","aria-label":"A","aria-selected":"true"}),
+  new Element("DIV",[],{role:"option","aria-label":"B","aria-selected":"true"}),
+],{role:"listbox","aria-label":"Invalid multi selected"});
+assert.equal(interactionApi.snapshot({requestId:"req_listbox_multi_12345",submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[multipleListbox])}),null);
+const multiSelectListbox=new Element("DIV",[
+  new Element("DIV",[],{role:"option","aria-label":"A","aria-selected":"false"}),
+],{role:"listbox","aria-label":"Multi","aria-multiselectable":"true"});
+assert.equal(interactionApi.snapshot({requestId:"req_listbox_multiselect_123",submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[multiSelectListbox])}),null);
+console.log("native-aria-listbox-selection-and-stale-target-regressions-passed");
+
 const toggleSnapshot=interactionApi.snapshot({
   requestId:"req_nativetoggle12345",submitStartedAt:Date.now(),
   lastCandidateNode:new Element("DIV",[chartLegendToggle]),

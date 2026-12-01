@@ -193,6 +193,9 @@ a{color:inherit}
 .native-rich-root .native-table-scroll :is(th,td) :is(span,strong,em,a){max-width:100%}
 .native-rich-root button{color:var(--text)}
 .native-rich-root .native-tab-control,.native-rich-root .native-toggle-control,.native-rich-root .native-action-control{max-width:100%;padding:5px 9px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--text);cursor:pointer}
+.native-rich-root .native-listbox{display:flex;flex-direction:column;gap:4px;max-width:100%;margin:8px 0;padding:5px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
+.native-rich-root .native-listbox-option{display:block;width:100%;max-width:100%;padding:7px 9px;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--text);text-align:start;cursor:pointer}
+.native-rich-root .native-listbox-option[aria-selected="true"]{border-color:var(--accent);background:var(--plugin-active-bg);color:var(--plugin-active-text)}
 .native-rich-root .native-tab-control[aria-selected="true"],.native-rich-root .native-toggle-control[aria-pressed="true"],.native-rich-root .native-toggle-control[aria-checked="true"]{border-color:var(--accent);background:var(--plugin-active-bg);color:var(--plugin-active-text)}
 .native-rich-root button:disabled{opacity:.55;cursor:not-allowed}
 .native-rich-root pre.native-code-pre{display:block;min-width:0;max-width:100%;height:auto;max-height:none;margin:12px 0 16px;padding:14px;border:1px solid var(--line);border-radius:10px;background:var(--code);overflow:auto;white-space:pre;word-break:normal;overflow-wrap:normal;font:13px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace}

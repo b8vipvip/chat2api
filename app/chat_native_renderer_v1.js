@@ -521,8 +521,14 @@
     if (tag==="option") return exact(["kind","value","disabled","selected"]) &&
       control.kind==="option" && safeControlText(control.value,128) &&
       typeof control.disabled==="boolean" && typeof control.selected==="boolean";
-    if (tag==="div") return exact(["kind","group"]) && control.kind==="tablist" &&
-      typeof control.group==="string" && /^tg_[1-9][0-9]{0,3}$/.test(control.group);
+    if (tag==="div") {
+      if(control.kind==="tablist") return exact(["kind","group"]) &&
+        typeof control.group==="string" && /^tg_[1-9][0-9]{0,3}$/.test(control.group);
+      return exact(["kind","label","disabled","group"]) && control.kind==="listbox" &&
+        safeControlText(control.label,160) && control.label.trim().length>0 &&
+        typeof control.disabled==="boolean" && typeof control.group==="string" &&
+        /^lb_[1-9][0-9]{0,3}$/.test(control.group);
+    }
     if (tag==="button") {
       if (control.kind==="copy") return exact(["kind","label","text"]) &&
         safeControlText(control.label,80) && control.label.trim().length>0 &&
@@ -538,6 +544,10 @@
           typeof control.disabled==="boolean" && typeof control.pressed==="boolean" &&
           (control.role===undefined || ["checkbox","switch","disclosure"].includes(control.role));
       }
+      if(control.kind==="listbox_option") return exact(["kind","label","disabled","selected","group"]) &&
+        safeControlText(control.label,160) && control.label.trim().length>0 &&
+        typeof control.disabled==="boolean" && typeof control.selected==="boolean" &&
+        typeof control.group==="string" && /^lb_[1-9][0-9]{0,3}$/.test(control.group);
       return control.kind==="action" && exact(["kind","label","disabled"]) &&
         safeControlText(control.label,160) && control.label.trim().length>0 &&
         typeof control.disabled==="boolean";
@@ -545,7 +555,7 @@
     return false;
   }
   let renderSequence=0;
-  function validateNode(value,depth,parentTag,counts,parentTabGroup=null) {
+  function validateNode(value,depth,parentTag,counts,parentTabGroup=null,parentListboxGroup=null) {
     if (!value || typeof value !== "object" || Array.isArray(value) || depth > 64 || counts.nodes >= MAX_NODES) return false;
     counts.nodes += 1;
     const tag = value.tag;
@@ -586,7 +596,7 @@
     if (controlRequired && value.control === undefined) return false;
     if (value.control !== undefined && !validControl(tag,value.control)) return false;
     if (value.control !== undefined && !controlRequired
-        && !(tag==="div" && value.control.kind==="tablist")) return false;
+        && !(tag==="div" && ["tablist","listbox"].includes(value.control.kind))) return false;
     if (value.interaction_id !== undefined) {
       if (!(counts.interactionIds instanceof Set) || counts.interactionIds.has(value.interaction_id)) return false;
       counts.interactionIds.add(value.interaction_id);
@@ -596,9 +606,10 @@
       if (tag==="details" && value.control?.kind!=="disclosure") return false;
       if (tag==="input" && !["checkbox","radio","range"].includes(value.control?.kind)) return false;
       if (tag==="select" && value.control?.kind!=="select") return false;
-      if (tag==="button" && !["tab","toggle","action"].includes(value.control?.kind)) return false;
+      if (tag==="button" && !["tab","toggle","action","listbox_option"].includes(value.control?.kind)) return false;
     }
     let childTabGroup=parentTabGroup;
+    let childListboxGroup=parentListboxGroup;
     if (value.control !== undefined) {
       // Copy text is the same adjacent code block already counted in the tree.
       counts.chars += (value.control.label || "").length;
@@ -612,6 +623,20 @@
         if (counts.tablistGroups.has(group)) return false;
         counts.tablistGroups.add(group);
         childTabGroup=group;
+      } else if(tag==="div" && value.control.kind==="listbox"){
+        const group=value.control.group;
+        if(counts.listboxGroups.has(group))return false;
+        counts.listboxGroups.add(group);
+        childListboxGroup=group;
+      } else if(tag==="button" && value.control.kind==="listbox_option"){
+        const group=value.control.group;
+        if(parentListboxGroup!==group || value.interaction_id===undefined)return false;
+        counts.listboxOptionGroups.add(group);
+        if(value.control.selected){
+          const selected=(counts.listboxSelected.get(group)||0)+1;
+          if(selected>1)return false;
+          counts.listboxSelected.set(group,selected);
+        }
       } else if (tag==="button" && value.control.kind==="tab") {
         const group=value.control.group;
         if (parentTabGroup!==group) return false;
@@ -621,7 +646,8 @@
         counts.tabSelected.set(group,selected);
       }
     }
-    if (["details","select"].includes(tag) && !Array.isArray(value.children)) return false;
+    if ((["details","select"].includes(tag) || tag==="div" && value.control?.kind==="listbox")
+        && !Array.isArray(value.children)) return false;
     if (["input","select","button"].includes(tag) && value.text !== undefined) return false;
     if (["input","option","button"].includes(tag) && value.children !== undefined) return false;
     if (tag==="option" && (typeof value.text!=="string" || !value.text.trim())) return false;
@@ -660,8 +686,11 @@
     if (value.children !== undefined) {
       if (["img","hr","br","input","option","button"].includes(tag) || !Array.isArray(value.children) || value.children.length > 8192) return false;
       if (tag==="select" && (!value.children.length || value.children.length>64 || value.children.some(child=>child?.tag!=="option"))) return false;
+      if(tag==="div" && value.control?.kind==="listbox" &&
+          (!value.children.length || value.children.length>64 ||
+            value.children.some(child=>child?.tag!=="button" || child?.control?.kind!=="listbox_option")))return false;
       if (tag==="details" && (value.children.filter(child=>child?.tag==="summary").length>1 || (value.children.some(child=>child?.tag==="summary") && value.children[0]?.tag!=="summary"))) return false;
-      for (const child of value.children) if (!validateNode(child,depth+1,tag,counts,childTabGroup)) return false;
+      for (const child of value.children) if (!validateNode(child,depth+1,tag,counts,childTabGroup,childListboxGroup)) return false;
       if (tag==="select") {
         const selected=value.children.filter(child=>child.control?.selected===true);
         if (selected.length!==1 || selected[0].control.value!==value.control.selected) return false;
@@ -683,7 +712,10 @@
     if (!validateNode(snapshot.root,0,"",counts)) return false;
     return counts.tablistGroups.size===counts.tabControlGroups.size
       && [...counts.tablistGroups].every(group=>counts.tabControlGroups.has(group)
-        && counts.tabSelected.get(group)===1);
+        && counts.tabSelected.get(group)===1)
+      && counts.listboxGroups.size===counts.listboxOptionGroups.size
+      && [...counts.listboxGroups].every(group=>counts.listboxOptionGroups.has(group)
+        && (counts.listboxSelected.get(group)||0)<=1);
   }
   function bindNativeInteraction(element,value,context,eventName,action,readValue,restoreValue,onAccepted=null) {
     const interactionId = String(value?.interaction_id || "");
@@ -812,6 +844,46 @@
         element.setAttribute("title","标签切换同步失败，请重试");
       } finally {
         context.pendingTabGroups.delete(group);
+        element.removeAttribute?.("aria-busy");
+      }
+    });
+    return true;
+  }
+
+  function bindListboxOptionInteraction(element,value,context) {
+    const interactionId=String(value?.interaction_id || "");
+    const control=value?.control || {};
+    const group=String(control.group || "");
+    if(control.selected && group)context.listboxSelection.set(group,element);
+    if(!interactionId || typeof context?.onInteraction!=="function")return false;
+    element.addEventListener("click",async()=>{
+      if(context.pendingListboxGroups.has(group) || element.disabled ||
+          element.getAttribute("aria-selected")==="true")return;
+      context.pendingListboxGroups.add(group);
+      element.setAttribute("aria-busy","true");
+      try{
+        const result=await context.onInteraction({
+          interaction_id:interactionId,revision:context.revision,
+          action:"set_selected",value:true,
+        });
+        if(result?.ok!==true)throw new Error("native listbox option was not acknowledged");
+        const previous=context.listboxSelection.get(group);
+        if(previous && previous!==element){
+          previous.setAttribute("aria-selected","false");
+          previous.tabIndex=-1;
+        }
+        element.setAttribute("aria-selected","true");
+        element.tabIndex=0;
+        context.listboxSelection.set(group,element);
+        element.removeAttribute?.("aria-invalid");
+        if(result.persisted===false)
+          element.setAttribute("title","选项已同步到 Worker，但服务器尚未确认持久化");
+        else element.removeAttribute("title");
+      }catch(_){
+        element.setAttribute("aria-invalid","true");
+        element.setAttribute("title","选项同步失败，请重试");
+      }finally{
+        context.pendingListboxGroups.delete(group);
         element.removeAttribute?.("aria-busy");
       }
     });
@@ -1058,6 +1130,20 @@
         });
       });
       return element;
+    } else if(tag==="button" && value.control?.kind==="listbox_option"){
+      element=document.createElement("button");
+      element.type="button";
+      element.className="native-listbox-option";
+      element.disabled=value.control.disabled;
+      element.textContent=value.control.label;
+      element.setAttribute("role","option");
+      element.setAttribute("aria-label",value.control.label);
+      element.setAttribute("aria-selected",String(value.control.selected));
+      element.setAttribute("aria-disabled",String(value.control.disabled));
+      element.tabIndex=value.control.selected?0:-1;
+      applyCapturedStyle(element,value,depth,context);
+      bindListboxOptionInteraction(element,value,context);
+      return element;
     } else if (tag==="button" && value.control?.kind==="tab") {
       element=document.createElement("button");
       element.type="button";
@@ -1179,6 +1265,13 @@
     });
     if (value.control?.kind==="disclosure") element.open=value.control.open;
     if (value.control?.kind==="tablist") element.setAttribute("role","tablist");
+    if(value.control?.kind==="listbox"){
+      element.className="native-listbox";
+      element.setAttribute("role","listbox");
+      element.setAttribute("aria-label",value.control.label);
+      element.setAttribute("aria-disabled",String(value.control.disabled));
+      element.tabIndex=value.control.disabled?-1:0;
+    }
     if (value.col_span !== undefined) element.colSpan = value.col_span;
     if (value.row_span !== undefined) element.rowSpan = value.row_span;
     if (tag === "img") {
@@ -1325,7 +1418,7 @@
         (hasLocalOnlyControls(snapshot.root,onInteraction) ? " · 部分控件仅在本地预览" : "");
       const references = normalizeSourceReferences(sourceReferences);
       const root = document.createElement("div"); root.className = "native-rich-root";
-      root.appendChild(createNode(snapshot.root,snapshot,0,{references,layouts:classifyLayout(snapshot.root),radioGroups:new Map(),radioSelection:new Map(),radioMembers:new Map(),pendingRadioGroups:new Set(),radioIndex:0,tabSelection:new Map(),pendingTabGroups:new Set(),prefix:"native-"+(++renderSequence),onInteraction,revision:snapshot.revision}));
+      root.appendChild(createNode(snapshot.root,snapshot,0,{references,layouts:classifyLayout(snapshot.root),radioGroups:new Map(),radioSelection:new Map(),radioMembers:new Map(),pendingRadioGroups:new Set(),radioIndex:0,tabSelection:new Map(),pendingTabGroups:new Set(),listboxSelection:new Map(),pendingListboxGroups:new Set(),prefix:"native-"+(++renderSequence),onInteraction,revision:snapshot.revision}));
       const files = document.createElement("div"); files.className = "native-generated-files";
       for (const item of snapshot.files) {
         if (!item || typeof item !== "object" || typeof item.filename !== "string") continue;

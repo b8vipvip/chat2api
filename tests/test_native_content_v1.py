@@ -1214,6 +1214,49 @@ def test_hd_canvas_raster_and_aggregate_pixel_budget():
         validate_native_snapshot({**payload,"root":{**raster,"width":4097}})
 
 
+def test_native_aria_listbox_group_schema_and_selection_invariants():
+    from app.native_content_v1 import native_public_v1_tree
+
+    group="lb_1"
+    def option(index,label,selected=False):
+        return {"tag":"button","interaction_id":f"nc_4_{index}",
+            "control":{"kind":"listbox_option","label":label,"disabled":False,
+                "selected":selected,"group":group}}
+    snapshot={"version":1,"revision":4,"root":{"tag":"div","children":[{
+        "tag":"div","control":{"kind":"listbox","label":"Payment method",
+            "disabled":False,"group":group},
+        "children":[option(1,"Credit card",True),option(2,"Digital wallet")],
+    }]}}
+    validated=validate_native_snapshot(snapshot)
+    assert validated==snapshot
+    legacy=native_public_v1_tree(validated["root"])
+    assert legacy["children"][0]["tag"]=="div"
+    assert legacy["children"][0]["children"]==[
+        {"tag":"span","text":"Credit card"},{"tag":"span","text":"Digital wallet"}]
+
+    duplicate=json.loads(json.dumps(snapshot))
+    duplicate["root"]["children"][0]["children"][1]["control"]["selected"]=True
+    with pytest.raises(ValueError,match="multiple selected"):
+        validate_native_snapshot(duplicate)
+
+    orphan=json.loads(json.dumps(snapshot))
+    orphan["root"]["children"][0]["children"][1]["control"]["group"]="lb_2"
+    with pytest.raises(ValueError,match="outside its listbox"):
+        validate_native_snapshot(orphan)
+
+    missing_id=json.loads(json.dumps(snapshot))
+    missing_id["root"]["children"][0]["children"][0].pop("interaction_id")
+    with pytest.raises(ValueError,match="interaction ID"):
+        validate_native_snapshot(missing_id)
+
+    empty={"version":1,"revision":4,"root":{"tag":"div","children":[{
+        "tag":"div","control":{"kind":"listbox","label":"Payment method",
+            "disabled":False,"group":"lb_1"},"children":[],
+    }]}}
+    with pytest.raises(ValueError,match="1 to 64"):
+        validate_native_snapshot(empty)
+
+
 def test_native_custom_action_and_aria_toggle_control_schema():
     import pytest
     from app.native_content_v1 import validate_native_snapshot

@@ -452,6 +452,13 @@
       if (!tabGroupIds.has(tabList)) tabGroupIds.set(tabList,"tg_"+(++tabGroupIndex));
       return tabGroupIds.get(tabList);
     };
+    const listboxGroupIds = new Map();
+    let listboxGroupIndex = 0;
+    const listboxGroupId = listbox => {
+      if (!listbox || listboxGroupIndex >= 9999) return "";
+      if (!listboxGroupIds.has(listbox)) listboxGroupIds.set(listbox,"lb_"+(++listboxGroupIndex));
+      return listboxGroupIds.get(listbox);
+    };
     const ariaRadioGroups=new Map();
     const selectedAriaRadios=new Set();
     const ariaRadioGroupId=group=>{
@@ -736,6 +743,70 @@
       if (element.closest?.("form")) return null;
       const controlStyle=getComputedStyle(element);
       if(controlStyle.display==="none" || controlStyle.visibility==="hidden") return null;
+      if(semanticRole==="listbox"){
+        const multi=element.getAttribute?.("aria-multiselectable");
+        const disabledRaw=element.getAttribute?.("aria-disabled");
+        const label=controlLabel(element);
+        if(!["div","ul","ol"].includes(tag) || (multi!==null && multi!=="false") ||
+            (disabledRaw!==null && !["true","false"].includes(disabledRaw)) ||
+            !label || label.length>160 || element.form ||
+            element.closest?.("form,nav,aside,footer,header,[role='menu'],[role='dialog'],[contenteditable='true']"))
+          return null;
+        const group=listboxGroupId(element);
+        if(!group)return null;
+        const options=composedFind(element,node=>node.getAttribute?.("role")==="option" &&
+          node.closest?.("[role='listbox']")===element,65);
+        if(!options.length || options.length>64){
+          active.nativeStructuralFailure="interactive-listbox-option-cap";
+          truncated=true;
+          return null;
+        }
+        const children=[];
+        const groupDisabled=disabledRaw==="true";
+        let selectedCount=0,labelChars=label.length;
+        for(const option of options){
+          const optionTag=option.tagName?.toLowerCase();
+          const selectedRaw=option.getAttribute?.("aria-selected");
+          const optionDisabledRaw=option.getAttribute?.("aria-disabled");
+          const optionLabel=controlLabel(option) || plainText(option).replace(/\s+/g," ").trim();
+          const optionStyle=getComputedStyle(option);
+          const optionRect=option.getBoundingClientRect?.();
+          if(!["button","div","span","li"].includes(optionTag) ||
+              option.closest?.("[role='listbox']")!==element ||
+              option.parentElement?.closest?.("[role='option']") ||
+              !optionLabel || optionLabel.length>160 ||
+              (selectedRaw!==null && !["true","false"].includes(selectedRaw)) ||
+              (optionDisabledRaw!==null && !["true","false"].includes(optionDisabledRaw)) ||
+              option.form ||
+              option.closest?.("form,nav,aside,footer,header,[role='menu'],[role='dialog'],[contenteditable='true']") ||
+              option.parentElement?.closest?.("a[href],button,[role='button'],[role='link']") ||
+              !optionRect || optionRect.width<=0 || optionRect.height<=0 ||
+              optionStyle.display==="none" || optionStyle.visibility==="hidden")
+            return null;
+          const selected=selectedRaw==="true";
+          if(selected && ++selectedCount>1){
+            active.nativeStructuralFailure="interactive-listbox-multiple-selection";
+            truncated=true;
+            return null;
+          }
+          if(chars+labelChars+optionLabel.length>textBudget){
+            active.nativeStructuralFailure="interactive-listbox-label-budget";
+            truncated=true;
+            return null;
+          }
+          labelChars+=optionLabel.length;
+          const disabled=groupDisabled || optionDisabledRaw==="true" ||
+            Boolean(option.disabled || option.matches?.(":disabled"));
+          const interactionId=bindControl(option,"aria-option",element);
+          if(!interactionId)return null;
+          children.push({tag:"button",interaction_id:interactionId,style:safeStyle(option),
+            control:{kind:"listbox_option",label:optionLabel,disabled,selected,group}});
+        }
+        chars+=labelChars;
+        nodes+=children.length+1;
+        return {tag:"div",style:safeStyle(element),
+          control:{kind:"listbox",label,disabled:groupDisabled,group},children};
+      }
       if (["div","span"].includes(tag) && ["checkbox","switch"].includes(semanticRole)) {
         const checkedRaw=element.getAttribute?.("aria-checked");
         const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
@@ -1564,7 +1635,14 @@
               && !element.getAttribute?.("aria-controls")
               && (!element.getAttribute?.("role") || element.getAttribute?.("role")==="button"))
             || (["div","span"].includes(tag) && element.getAttribute?.("role")==="button")))
-        || (target.kind==="aria-toggle" && !(["button","div","span"].includes(tag) && ["checkbox","switch"].includes(element.getAttribute?.("role")))))
+        || (target.kind==="aria-toggle" && !(["button","div","span"].includes(tag) && ["checkbox","switch"].includes(element.getAttribute?.("role"))))
+        || (target.kind==="aria-option" && (!["button","div","span","li"].includes(tag) ||
+            element.getAttribute?.("role")!=="option" ||
+            element.closest?.("[role='listbox']")!==target.group ||
+            !target.group?.isConnected ||
+            target.group.getAttribute?.("aria-disabled")==="true" ||
+            target.group.getAttribute?.("aria-multiselectable")==="true" ||
+            ![null,"true","false"].includes(element.getAttribute?.("aria-selected")))))
       return {ok:false,error:"native-control-kind-changed"};
     try {
       if (target.kind === "disclosure" && action === "set_open" && typeof value === "boolean") {
@@ -1577,6 +1655,14 @@
         // Only the upstream component may change selection; do not forge
         // aria-checked or activate another radio on its behalf.
         if(element.getAttribute("aria-checked")!=="true")element.click();
+      } else if (target.kind === "aria-option" && action === "set_selected" && value === true) {
+        if(element.closest?.("[role='listbox']")!==target.group ||
+            !target.group?.isConnected ||
+            target.group.getAttribute?.("aria-disabled")==="true" ||
+            target.group.getAttribute?.("aria-multiselectable")==="true" ||
+            ![null,"true","false"].includes(element.getAttribute?.("aria-selected")))
+          return {ok:false,error:"native-listbox-option-no-longer-valid"};
+        if(element.getAttribute("aria-selected")!=="true")element.click();
       } else if (target.kind === "range" && action === "set_value"
           && typeof value === "number" && Number.isFinite(value)) {
         const min = Number(element.min || 0), max = Number(element.max || 100);

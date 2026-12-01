@@ -439,6 +439,49 @@ arbitraryButton.root.children[0].children[1].control.kind="run";
 assert.equal(interactiveRenderer.validateSnapshot(arbitraryButton),false);
 console.log("native-renderer-semantic-tab-actions-passed");
 
+const listboxSnapshot={
+  version:1,revision:11,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:[
+    {tag:"div",control:{kind:"listbox",label:"Payment method",disabled:false,group:"lb_1"},children:[
+      {tag:"button",interaction_id:"nc_11_1",
+        control:{kind:"listbox_option",label:"Credit card",disabled:false,selected:true,group:"lb_1"}},
+      {tag:"button",interaction_id:"nc_11_2",
+        control:{kind:"listbox_option",label:"Digital wallet",disabled:false,selected:false,group:"lb_1"}},
+    ]},
+  ]},
+};
+assert.equal(interactiveRenderer.validateSnapshot(listboxSnapshot),true);
+const multipleListboxSelection=structuredClone(listboxSnapshot);
+multipleListboxSelection.root.children[0].children[1].control.selected=true;
+assert.equal(interactiveRenderer.validateSnapshot(multipleListboxSelection),false);
+const mismatchedListboxOption=structuredClone(listboxSnapshot);
+mismatchedListboxOption.root.children[0].children[1].control.group="lb_2";
+assert.equal(interactiveRenderer.validateSnapshot(mismatchedListboxOption),false);
+const listboxHost=new FakeElement("host");
+const listboxCalls=[];
+assert.equal(interactiveRenderer.renderNativeSnapshot(listboxHost,listboxSnapshot,[],async payload=>{
+  listboxCalls.push(payload);
+  return {ok:true,revision:payload.revision+1,persisted:true};
+}),true);
+const renderedListbox=findAll(listboxHost,node=>node.tagName==="div"&&node.attributes.role==="listbox")[0];
+const renderedOptions=findAll(listboxHost,node=>node.tagName==="button"&&node.attributes.role==="option");
+assert.equal(renderedListbox.attributes["aria-label"],"Payment method");
+assert.equal(renderedOptions.length,2);
+assert.equal(renderedOptions[0].attributes["aria-selected"],"true");
+assert.equal(renderedOptions[1].attributes["aria-selected"],"false");
+await renderedOptions[1].click();
+assert.deepEqual(listboxCalls.map(call=>[call.interaction_id,call.action,call.value,call.revision]),[
+  ["nc_11_2","set_selected",true,11],
+]);
+assert.equal(renderedOptions[0].attributes["aria-selected"],"false");
+assert.equal(renderedOptions[0].tabIndex,-1);
+assert.equal(renderedOptions[1].attributes["aria-selected"],"true");
+assert.equal(renderedOptions[1].tabIndex,0);
+const localListboxHost=new FakeElement("host");
+assert.equal(interactiveRenderer.renderNativeSnapshot(localListboxHost,listboxSnapshot),true);
+assert.match(localListboxHost.childNodes[0].textContent,/本地预览/);
+console.log("native-renderer-aria-listbox-actions-passed");
+
 const toggleSnapshot={
   version:1,revision:10,finality:"verified-final",assets:[],files:[],
   root:{tag:"div",children:[
