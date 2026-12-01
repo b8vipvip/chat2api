@@ -544,6 +544,11 @@ def session_command(owner, task, tool, args, client=None, *, manual=False):
         session=SESSIONS.get(owner)
         if session is not None and session["task"]==task:
             close_session(owner)
+        # If browser profile persistence was never configured, this task could
+        # not have written a durable recovery pointer. Closing any live process
+        # is sufficient and avoids a permanent tombstone for unused tasks.
+        if not os.environ.get("DOT_BROWSER_STATE_DIR"):
+            return {"ok":True,"data":[{"text":"Browser task session closed; no persistent profile configured"}]}
         # Preserve cookies and origins for the user, but discard the deleted
         # task's safe-GET recovery pointer so it cannot be resumed later.
         state=load_browser_profile(owner)
