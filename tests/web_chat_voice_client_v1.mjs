@@ -1187,18 +1187,20 @@ for (const mode of ["headers","body","stop"]) {
 
 // Only an existing call can schedule a bounded reconnect.
 {
-  const state={user:{user_id:"owner"},voiceStartEpoch:7,voiceActive:false};
+  const state={user:{user_id:"owner"},voiceStartEpoch:7,voiceActive:false,
+    voiceReconnectTicket:null,voiceReconnectPending:null};
   const conversation={id:"chat"};
   const timers=new Map();let serial=0,starts=0,delays=[];
+  const fakeWindow={document:{visibilityState:"visible"},setTimeout(fn,delay){delays.push(delay);timers.set(++serial,fn);return serial;},
+    clearTimeout(id){timers.delete(id);}};
   const ctx=vm.createContext({state,currentConversation:()=>conversation,
-    window:{document:{visibilityState:"visible"},setTimeout(fn,delay){delays.push(delay);timers.set(++serial,fn);return serial;},
-      clearTimeout(id){timers.delete(id);}},
+    window:fakeWindow,
     $:()=>({textContent:""}),updateVoiceControls(){},apiJson:async()=>({user:{user_id:"owner"}}),
     startVoiceCall:async()=>{starts++;},
   });
   const start=chatClientSource.indexOf("  function cancelVoiceReconnect(");
   const end=chatClientSource.indexOf("  async function toggleVoiceCamera(",start);
-  const api=vm.runInContext(chatClientSource.slice(start,end)+"\n({scheduleVoiceReconnect,cancelVoiceReconnect})",ctx);
+  const api=vm.runInContext(chatClientSource.slice(start,end)+"\n({scheduleVoiceReconnect,cancelVoiceReconnect,pauseVoiceReconnectForVisibility,resumeVoiceReconnectIfVisible})",ctx);
   api.scheduleVoiceReconnect("owner","chat",7,1);
   assert.equal(timers.size,1);
   const stale=[...timers.values()][0];
@@ -1212,4 +1214,29 @@ for (const mode of ["headers","body","stop"]) {
   const next=[...timers.values()][0];
   await next();
   assert.equal(starts,1);
+
+  // A hidden tab defers, rather than discards, the bounded reconnect intent.
+  fakeWindow.document.visibilityState="hidden";
+  api.scheduleVoiceReconnect("owner","chat",7,2);
+  assert.equal(timers.size,0);
+  assert.deepEqual(state.voiceReconnectPending,
+    {owner:"owner",conversationId:"chat",epoch:7,attempt:2});
+  fakeWindow.document.visibilityState="visible";
+  api.resumeVoiceReconnectIfVisible();
+  assert.equal(state.voiceReconnectPending,null);
+  assert.equal(timers.size,1);
+  assert.equal(delays.at(-1),5000);
+  await [...timers.values()][0]();
+  assert.equal(starts,2);
+
+  // If visibility changes after a timer was armed, pause keeps its attempt
+  // number and the same owner/conversation/epoch for the visible resume.
+  api.scheduleVoiceReconnect("owner","chat",7,3);
+  api.pauseVoiceReconnectForVisibility();
+  assert.equal(timers.size,0);
+  assert.deepEqual(state.voiceReconnectPending,
+    {owner:"owner",conversationId:"chat",epoch:7,attempt:3});
+  api.cancelVoiceReconnect();
+  assert.equal(state.voiceReconnectPending,null,
+    "manual cancellation must clear deferred reconnect intent");
 }

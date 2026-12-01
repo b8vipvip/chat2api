@@ -59,6 +59,7 @@
     voiceStopping: false,
     voiceStartEpoch: 0,
     voiceReconnectTicket: null,
+    voiceReconnectPending: null,
     voiceActive: false,
     voicePanelVisible: false,
     voiceAssistantLine: null,
@@ -594,10 +595,31 @@
     if (state.voiceClient === client) setVoiceUi("closed");
   }
 
-  function cancelVoiceReconnect() {
+  function cancelVoiceReconnect({preservePending = false} = {}) {
     const ticket = state.voiceReconnectTicket;
     state.voiceReconnectTicket = null;
     if (ticket?.timer != null) window.clearTimeout(ticket.timer);
+    if (!preservePending) state.voiceReconnectPending = null;
+  }
+
+  function pauseVoiceReconnectForVisibility() {
+    const ticket = state.voiceReconnectTicket;
+    if (!ticket) return;
+    state.voiceReconnectPending = {
+      owner:ticket.owner,conversationId:ticket.conversationId,
+      epoch:ticket.epoch,attempt:ticket.attempt,
+    };
+    cancelVoiceReconnect({preservePending:true});
+  }
+
+  function resumeVoiceReconnectIfVisible() {
+    if (window.document?.visibilityState === "hidden") return;
+    const pending = state.voiceReconnectPending;
+    if (!pending) return;
+    state.voiceReconnectPending = null;
+    scheduleVoiceReconnect(
+      pending.owner,pending.conversationId,pending.epoch,pending.attempt,
+    );
   }
 
   function scheduleVoiceReconnect(owner, conversationId, epoch, attempt) {
@@ -606,7 +628,11 @@
     if (!owner || !Number.isInteger(attempt) || attempt < 1 || attempt > backoff.length ||
         String(state.user?.user_id || "") !== owner ||
         state.voiceStartEpoch !== epoch || currentConversation()?.id !== conversationId ||
-        state.streaming || state.voiceActive || window.document?.visibilityState === "hidden") return;
+        state.streaming || state.voiceActive) return;
+    if (window.document?.visibilityState === "hidden") {
+      state.voiceReconnectPending = {owner,conversationId,epoch,attempt};
+      return;
+    }
     const ticket = {owner,conversationId,epoch,attempt,timer:null};
     state.voiceReconnectTicket = ticket;
     $("voiceStatus").textContent = "语音已断开，正在尝试建立新通话（" + attempt + "/" + backoff.length + "）；摄像头不会自动恢复。";
@@ -7107,17 +7133,18 @@
   window.setInterval(checkpointVoiceTranscript, 2000);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") {
-      if (state.voiceReconnectTicket) {
-        cancelVoiceReconnect();
-        updateVoiceControls();
-      }
+      pauseVoiceReconnectForVisibility();
+      if (state.voiceReconnectPending) updateVoiceControls();
       checkpointVoiceTranscript();
       void flushClientDiagnostics(true);
     }
-    else if (state.user) {
-      void loadModels();
-      void retryInitialConversationSync();
-      void pullConversationDelta();
+    else {
+      resumeVoiceReconnectIfVisible();
+      if (state.user) {
+        void loadModels();
+        void retryInitialConversationSync();
+        void pullConversationDelta();
+      }
     }
   });
   window.addEventListener("focus", () => {
