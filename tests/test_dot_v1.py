@@ -1687,6 +1687,85 @@ def test_agent_local_multiple_requests_are_budgeted_and_history_revocable(tmp_pa
         store.task_device_history(task)
 
 
+def test_agent_local_input_loop_uses_fresh_post_action_frames_and_budget(tmp_path,monkeypatch):
+    import asyncio,base64,io,json,uuid
+    from types import SimpleNamespace
+    from PIL import Image
+    from fastapi.responses import JSONResponse
+    import app.dot_v1 as module
+    from app.dot_v1 import DotDeviceJobResult
+
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_INPUT_ENABLED","1")
+    store=DotStore(tmp_path)
+    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC",protocol=2)
+    row=store.create("a",DotGoal(goal="inspect and navigate a local app",model="default",
+        idempotency_key=uuid.uuid4(),local_device_id=device["id"],
+        local_device_input_enabled=True,local_device_budget=3))
+
+    image=io.BytesIO()
+    Image.new("RGB",(32,32),(20,40,60)).save(image,format="JPEG")
+    frame=base64.b64encode(image.getvalue()).decode("ascii")
+    frame=store._sanitize_device_jpeg(frame)
+    task=store.claim("a",row["id"])
+
+    # Initial screenshot establishes the first exact pixel frame.
+    store.request_agent_device_job(task,"screenshot")
+    job_id=next(t for t in store.list("a") if t["id"]==row["id"])["local_device_job_id"]
+    claim=store.claim_device_job("a",device["id"],device["token"])
+    store.complete_device_job("a",device["id"],device["token"],job_id,
+        DotDeviceJobResult(claim=claim["claim"],status="completed",data=frame,frame_sha256="a"*64))
+    store.advance_device_waiters()
+    task=store.claim("a",row["id"],scheduled=True)
+
+    # First input is approved and returns a new screenshot + digest.
+    store.request_agent_device_job(task,"click_once",{"x":120,"y":90,"frame_sha256":"a"*64})
+    job_id=next(t for t in store.list("a") if t["id"]==row["id"])["local_device_job_id"]
+    assert store.claim_device_job("a",device["id"],device["token"]) is None
+    store.admin_decide_device_job(store._owner_hash("a"),job_id,True)
+    claim=store.claim_device_job("a",device["id"],device["token"])
+    store.complete_device_job("a",device["id"],device["token"],job_id,
+        DotDeviceJobResult(claim=claim["claim"],status="completed",data=frame,frame_sha256="b"*64))
+    store.advance_device_waiters()
+    task=store.claim("a",row["id"],scheduled=True)
+
+    # A stale digest is rejected; the new post-click digest authorizes the next step.
+    with pytest.raises(ValueError,match="Screenshot changed"):
+        store.request_agent_device_job(task,"navigation_key",{"key":"enter","frame_sha256":"a"*64})
+    store.request_agent_device_job(task,"navigation_key",{"key":"enter","frame_sha256":"b"*64})
+    job_id=next(t for t in store.list("a") if t["id"]==row["id"])["local_device_job_id"]
+    assert store.claim_device_job("a",device["id"],device["token"]) is None
+    store.admin_decide_device_job(store._owner_hash("a"),job_id,True)
+    claim=store.claim_device_job("a",device["id"],device["token"])
+    store.complete_device_job("a",device["id"],device["token"],job_id,
+        DotDeviceJobResult(claim=claim["claim"],status="completed",data=frame,frame_sha256="c"*64))
+    store.advance_device_waiters()
+    task=store.claim("a",row["id"],scheduled=True)
+
+    history=store.task_device_history_with_hash(task)
+    assert [(action,digest) for action,_,digest in history]==[
+        ("screenshot","a"*64),("click_once","b"*64),("navigation_key","c"*64)]
+    assert all(source==frame for _,source,_ in history)
+    with pytest.raises(ValueError,match="Local request authorization unavailable"):
+        store.request_agent_device_job(task,"click_once",{"x":10,"y":10,"frame_sha256":"c"*64})
+
+    # The model receives the post-action frames, not only opaque action receipts.
+    async def identity(app,owner):
+        return {"user_id":owner},None
+    monkeypatch.setattr(module,"resolve_dot_task_principal",identity)
+    monkeypatch.setattr(module,"check_dot_model",lambda *args:None)
+    calls=[]
+    async def adapter(body,request,unused,rid,principal):
+        calls.append(json.dumps([message.model_dump() for message in body.messages]))
+        return JSONResponse({"choices":[{"message":{"content":"Local interaction completed"}}]})
+    runtime=module.DotRuntime(SimpleNamespace(state=SimpleNamespace(chat_completions_adapter=adapter)),store)
+    asyncio.run(runtime.run(task))
+    assert len(calls)==1
+    assert calls[0].count("data:image/jpeg;base64,"+frame)==3
+    assert "fresh post-action screen" in calls[0]
+    assert next(t for t in store.list("a") if t["id"]==row["id"])["result"]=="Local interaction completed"
+
+
 def test_device_revoke_erases_completed_evidence_and_stops_waiters(tmp_path,monkeypatch):
     import base64
     import io
