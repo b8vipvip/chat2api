@@ -1174,18 +1174,21 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
     if tool in {"clear_workspace","delete_task_state"}:
         # Do not silently recreate an explicitly deleted checkpoint. Cancel
         # and drain any in-flight autosave before removing the committed file.
-        if session is not None:
-            session["autosave"]=False
-            session["autosave_status"]="disabled"
-            cancel_desktop_autosave(session)
-            with desktop_session_lock(session):
+        try:
+            if session is not None:
+                session["autosave"]=False
+                session["autosave_status"]="disabled"
+                cancel_desktop_autosave(session)
+                with desktop_session_lock(session):
+                    desktop_checkpoint(owner,task,clear=True,allow_missing=True)
+            else:
                 desktop_checkpoint(owner,task,clear=True,allow_missing=True)
-        else:
-            desktop_checkpoint(owner,task,clear=True,allow_missing=True)
-        if tool=="delete_task_state":
-            # Task deletion also releases the isolated desktop process; the
-            # ordinary Clear Workspace UI intentionally keeps it open.
-            close_session(owner,sessions=DESKTOP_SESSIONS)
+        finally:
+            if tool=="delete_task_state":
+                # Even if checkpoint I/O fails, task deletion must sever the
+                # live container; the durable server tombstone will retry the
+                # idempotent disk cleanup later.
+                close_session(owner,sessions=DESKTOP_SESSIONS)
         label="Desktop task state deleted" if tool=="delete_task_state" else "Workspace checkpoint cleared"
         return {"ok":True,"data":[{"text":label,"mode":"isolated_offline_desktop"}],"frame":""}
     if tool in {"enable_autosave","disable_autosave","renew_autosave"}:
