@@ -1,0 +1,126 @@
+# Dot compute runner deployment
+
+The Dot compute runner is a separate, operator-owned host process. It is not
+started inside the Web Chat API container. It launches short-lived, networkless
+browser, code and desktop sandboxes through the host Docker daemon and requires
+the gVisor runtime named `runsc`.
+
+**Security boundary:** do not mount `/var/run/docker.sock` into the API container.
+Only mount the runner's Unix-socket directory read-only. The runner itself has
+Docker-daemon access and must run on a dedicated, trusted compute host.
+
+## 1. Host prerequisites
+
+- Linux host with Docker Engine and the `runsc` runtime installed and registered.
+- Python 3 with the project dependencies needed by `scripts/dot_compute_runner.py`
+  (including `cryptography`).
+- The API container and runner on the same host, or on a host with a supported
+  local shared socket mount. This implementation does not expose the runner over TCP.
+- Immutable, digest-pinned images for each enabled provider.
+
+Verify the runtime before starting the runner:
+
+```sh
+docker info --format '{{json .Runtimes}}'
+```
+
+The output must include `runsc`. The runner fails closed if it is missing; it
+never falls back to `runc`.
+
+## 2. Create private persistent state
+
+Use a durable host filesystem. The directory and 32-byte key files must be
+owned by the runner process user, with directory mode `0700` and key mode
+`0600`. Do not regenerate existing keys during an upgrade: losing a key makes
+its encrypted browser/desktop checkpoints unreadable.
+
+Example when the runner runs as root:
+
+```sh
+install -d -m 0700 /var/lib/chat2api-dot/browser-state
+install -d -m 0700 /var/lib/chat2api-dot/desktop-state
+install -d -m 0700 /opt/chat2api/data/dot-compute
+
+test -e /var/lib/chat2api-dot/browser-state.key || (umask 077; head -c 32 /dev/urandom > /var/lib/chat2api-dot/browser-state.key)
+test -e /var/lib/chat2api-dot/desktop-state.key || (umask 077; head -c 32 /dev/urandom > /var/lib/chat2api-dot/desktop-state.key)
+chmod 600 /var/lib/chat2api-dot/browser-state.key /var/lib/chat2api-dot/desktop-state.key
+chmod 700 /opt/chat2api/data/dot-compute
+```
+
+Back up the state directories and their matching keys together, using an
+encrypted backup. The API container does not need access to these keys.
+
+## 3. Configure the runner
+
+Copy `scripts/dot_compute_runner.env.example` to
+`/etc/chat2api/dot-compute.env`. Replace every image placeholder with a real
+64-hex SHA-256 digest from the trusted image build. Do not use mutable tags.
+
+Set `DOT_RUNNER_SOCKET` to the absolute host path
+`/opt/chat2api/data/dot-compute/compute.sock`. The socket parent must exist,
+be owned by the runner process user, and not be world-writable.
+
+Enable only the providers and capabilities that are actually deployed:
+
+- `DOT_BROWSER_SESSION_ENABLED=1` requires browser state directory/key settings.
+- `DOT_DESKTOP_SESSION_ENABLED=1` requires a digest-pinned desktop image.
+- `DOT_DESKTOP_PERSISTENCE_ENABLED=1` additionally requires the desktop state
+  directory and key file.
+- `DOT_DESKTOP_AUTOSAVE_ENABLED=1` enables periodic encrypted workspace saves.
+- Keep `DOT_DESKTOP_AGENT_INPUT_ENABLED=0` unless the separate visual-input
+  authorization flow has been reviewed and explicitly enabled.
+
+The runner's user needs Docker-daemon access. Membership in the Docker group is
+effectively root access; isolate this runner from the public API process.
+
+## 4. Configure the API container
+
+In the API container's `.env`, set:
+
+```dotenv
+CHAT2API_DOT_COMPUTE_SOCKET=/run/chat2api-dot/compute.sock
+CHAT2API_DOT_COMPUTE_REVISION=dot-compute-v1
+CHAT2API_DOT_COMPUTE_PROVIDERS=browser,code,browser_session,desktop_session
+CHAT2API_DOT_DESKTOP_VISION_ENABLED=0
+```
+
+The repository's Compose file mounts `./data/dot-compute` at
+`/run/chat2api-dot:ro`. The runner writes the socket on the host at
+`./data/dot-compute/compute.sock`; the API container can connect to it but
+cannot create or replace socket files. The API container receives no Docker
+socket or desktop state keys.
+
+If using a different host directory, update both the Compose bind mount and
+`DOT_RUNNER_SOCKET`/ `CHAT2API_DOT_COMPUTE_SOCKET` consistently.
+
+## 5. Start and verify
+
+Install the sample unit from `scripts/dot_compute_runner.service.example`
+as `/etc/systemd/system/chat2api-dot-compute.service`, adjust its paths and
+environment file, then:
+
+```sh
+systemctl daemon-reload
+systemctl enable --now chat2api-dot-compute
+docker compose up -d
+```
+
+Check the runner service logs and verify that the Unix socket exists. The API
+will report the compute provider as unavailable until the socket is a real
+Unix socket and the configured provider is enabled. A missing socket does not
+fall back to an in-process or unsandboxed executor.
+
+## 6. Persistence and recovery boundary
+
+The desktop checkpoint persists the entire user HOME/workspace (including the
+standard Desktop, Documents and Downloads folders, subject to file-count,
+size and sensitive-path limits) plus a small allowlist of application settings.
+The base desktop image is immutable and pinned by digest; restore rejects a
+mismatched digest. Arbitrary root-filesystem changes and package installations
+are intentionally not persisted. This avoids turning a user-controlled
+container writable layer into a trusted reusable image.
+
+This guide describes configuration only. It does not claim a live deployment
+or real Worker/browser acceptance; those must be verified on the operator's
+actual host after configuring its images, gVisor runtime, socket and durable
+storage.

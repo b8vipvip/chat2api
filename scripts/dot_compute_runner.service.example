@@ -1,0 +1,16 @@
+[Unit]
+Description=Chat2API Dot Compute Runner
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/chat2api/dot-compute.env
+WorkingDirectory=/opt/chat2api
+ExecStart=/usr/bin/python3 /opt/chat2api/scripts/dot_compute_runner.py
+Restart=on-failure
+RestartSec=3
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

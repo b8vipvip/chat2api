@@ -65,3 +65,11 @@
 ---
 
 > 本 README 为本项目的版权、隐私与使用限制声明，不构成开源许可证。若本声明与 GitHub 对公开仓库强制适用的平台条款发生冲突，以 GitHub 平台条款在其适用范围内为准；这不当然扩大任何平台外的使用授权。
+
+
+## Optional Dot compute runner
+
+Dot browser/code/desktop execution uses a separately installed, operator-owned runner.
+The Web Chat API container only receives its Unix socket (read-only directory mount);
+it must never receive the Docker socket. See [Dot compute runner setup](docs/DOT_COMPUTE_RUNNER.md)
+for gVisor, pinned images, encrypted persistent state, and socket configuration.

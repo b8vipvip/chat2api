@@ -14,3 +14,5 @@ services:
       - "${CHAT2API_PORT:-8765}:${CHAT2API_PORT:-8765}"
     volumes:
       - ./data:/app/data
+      # Operator-owned Dot runner IPC only; never mount the Docker socket in this API container.
+      - ./data/dot-compute:/run/chat2api-dot:ro
