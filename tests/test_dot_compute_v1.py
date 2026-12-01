@@ -128,7 +128,7 @@ def test_compute_client_preserves_confirmed_missing_session_status(tmp_path,monk
             request=json.loads(await reader.readline())
             assert request["provider"]=="desktop_session"
             assert request["tool"]=="disable_autosave"
-            writer.write(b'{"ok":false,"status":404}\\n')
+            writer.write(b'{"ok":false,"status":404}\n')
             await writer.drain()
             writer.close()
         server=await asyncio.start_unix_server(respond,path)
