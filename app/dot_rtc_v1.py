@@ -229,6 +229,23 @@ class DesktopRTC:
             await row["finish"](row["last_frame"],error or row.get("capture_error",""))
         return True
 
+    async def stop_task(self, owner, task_id, error=""):
+        """Immediately close every live desktop preview belonging to a stopped task."""
+        peer_ids=[
+            peer_id for peer_id,row in list(self.peers.items())
+            if row.get("owner")==owner and row.get("task_id")==task_id
+        ]
+        stopped=0
+        for peer_id in peer_ids:
+            try:
+                if await self.stop(peer_id,owner=owner,task_id=task_id,error=error):
+                    stopped+=1
+            except Exception:
+                # stop() removes the peer before awaiting transport cleanup;
+                # one broken peer must not prevent the remaining peers closing.
+                continue
+        return stopped
+
     async def close(self):
         await asyncio.gather(*(self.stop(peer_id) for peer_id in list(self.peers)),return_exceptions=True)
 
