@@ -781,9 +781,10 @@ def test_deleted_desktop_task_state_clear_is_idempotent_and_works_after_feature_
     assert target.exists()
     # Turning off future persistence must not prevent deletion of old state.
     monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","0")
-    assert runner.desktop_checkpoint(owner,task,clear=True,allow_missing=True)==[]
+    assert runner.desktop_checkpoint(owner,task,clear=True,retire=True,allow_missing=True)==[]
     assert not target.exists()
-    assert runner.desktop_checkpoint(owner,task,clear=True,allow_missing=True)==[]
+    assert runner.desktop_task_retired(owner,task)
+    assert runner.desktop_checkpoint(owner,task,clear=True,retire=True,allow_missing=True)==[]
 
     # With no persistence directory configured, task deletion is a safe no-op.
     monkeypatch.delenv("DOT_DESKTOP_STATE_DIR")
@@ -822,6 +823,7 @@ def test_corrupt_task_checkpoint_can_be_deleted_without_decrypting(tmp_path,monk
     result=runner.desktop_command(owner,task,"delete_task_state",{},manual=True)
     assert result["ok"] is True
     assert not target.exists()
+    assert runner.desktop_task_retired(owner,task)
 
 
 def test_corrupt_checkpoint_with_unsafe_permissions_is_not_deleted(tmp_path,monkeypatch):
@@ -858,8 +860,9 @@ def test_deleted_desktop_task_state_can_be_removed_after_key_loss(tmp_path,monke
     # it; deletion must not depend on a key that has already been lost.
     key.unlink()
     monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","0")
-    assert runner.desktop_checkpoint(owner,task,clear=True,allow_missing=True)==[]
+    assert runner.desktop_checkpoint(owner,task,clear=True,retire=True,allow_missing=True)==[]
     assert not target.exists()
+    assert runner.desktop_task_retired(owner,task)
 
 
 def test_desktop_workspace_child_rejects_links_and_restores_files(tmp_path):
@@ -1634,6 +1637,80 @@ def test_desktop_checkpoint_global_quota_is_serialized_across_processes(tmp_path
     assert outcomes==["rejected","saved"]
     assert len(list(directory.glob("desktop-*.bin")))==256
     assert (directory/".desktop-checkpoints.lock").exists()
+
+
+def test_desktop_retirement_fence_blocks_late_cross_process_autosave(tmp_path,monkeypatch):
+    import multiprocessing
+    directory=tmp_path/"state"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"key"
+    key.write_bytes(b"t"*32);key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+    owner,task="e"*64,"f"*36
+    target=directory/("desktop-"+owner+"-"+task+".bin")
+    runner.desktop_checkpoint(owner,task,files=[])
+
+    context=multiprocessing.get_context("fork")
+    release=context.Event()
+    results=context.Queue()
+    def late_autosave():
+        release.wait(5)
+        try:
+            runner.desktop_checkpoint(owner,task,files=[{"name":"late.txt","data":"bGF0ZQ=="}])
+            results.put("saved")
+        except runner.Rejected as error:
+            results.put(str(error))
+
+    process=context.Process(target=late_autosave)
+    process.start()
+    # Deletion publishes a durable retirement fence before removing the
+    # checkpoint. A different Runner process must not resurrect it later.
+    runner.desktop_checkpoint(owner,task,clear=True,retire=True,allow_missing=True)
+    release.set()
+    process.join(5)
+    assert process.exitcode==0
+    assert "deleted" in results.get(timeout=1).lower()
+    assert not target.exists()
+    assert runner.desktop_task_retired(owner,task)
+    with pytest.raises(runner.Rejected,match="deleted"):
+        runner.desktop_checkpoint(owner,task)
+
+
+def test_desktop_autosave_tick_closes_session_retired_by_another_runner(tmp_path,monkeypatch):
+    import threading
+    directory=tmp_path/"state"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"key"
+    key.write_bytes(b"u"*32);key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+    owner,task="1"*64,"2"*36
+
+    class Stream:
+        def close(self): pass
+    class Process:
+        def __init__(self):
+            self.stdin=Stream()
+            self.stdout=Stream()
+            self.killed=False
+        def poll(self): return None if not self.killed else 0
+        def kill(self): self.killed=True
+        def wait(self,timeout=None): return 0
+
+    process=Process()
+    session={"task":task,"name":"dot-"+"a"*32,"process":process,
+        "io_lock":threading.Lock(),"autosave":True,"autosave_cancel":threading.Event(),
+        "autosave_thread":None}
+    monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{owner:session})
+    monkeypatch.setattr(runner,"ensure_removed",lambda name:None)
+    runner.desktop_checkpoint(owner,task,clear=True,retire=True,allow_missing=True)
+    runner.desktop_autosave_tick()
+    assert owner not in runner.DESKTOP_SESSIONS
+    assert session["autosave"] is False
+    assert process.killed is True
 
 
 def test_desktop_checkpoint_survives_runner_restart_with_real_encryption(tmp_path,monkeypatch):
