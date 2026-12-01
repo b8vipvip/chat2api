@@ -1022,6 +1022,8 @@ class DotStore:
                 if old["goal"] != body.goal or old["model"] != body.model or old["provider"] != body.provider or old["binding"] != connection_binding or bool(old["use_memory"]) != body.use_memory or bool(old["multi_agent"]) != body.multi_agent or bool(old["desktop_vision"]) != body.desktop_vision or bool(old["dynamic_agents"]) != body.dynamic_agents or old["local_device_id"]!=body.local_device_id or old["local_device_budget"]!=body.local_device_budget or bool(old["local_device_input_enabled"])!=body.local_device_input_enabled or (not body.local_device_id and old["device_evidence_id"]!=evidence_id):
                     raise ValueError("idempotency key already used")
                 return dict(old)
+            if db.execute("SELECT 1 FROM dot_desktop_cleanup WHERE owner=? AND task_id=?",(owner,task_id)).fetchone():
+                raise ValueError("desktop task state cleanup is pending; use a new idempotency key")
             policy=self._policy(db,owner)
             if not policy["enabled"]:
                 raise ValueError("Dot access disabled by administrator")
