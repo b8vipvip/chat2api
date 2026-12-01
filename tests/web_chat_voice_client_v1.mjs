@@ -337,6 +337,39 @@ const input = new Float32Array(4096).fill(0.1);
 processors[0].onaudioprocess({inputBuffer:{getChannelData:()=>input}});
 assert.ok(socket.sent.some(value=>value instanceof ArrayBuffer && value.byteLength > 0));
 
+// A 4096-sample callback at 48 kHz lasts 85.333... ms. Simulate more than
+// five minutes of microphone capture and assert every clock frame matches the
+// server's integer-millisecond contract without accumulated drift.
+const longAudioInput=new Float32Array(4096).fill(0.1);
+for(let index=1;index<3600;index+=1){
+  clock=1000+(index+1)*4096/48000*1000;
+  processors[0].onaudioprocess({inputBuffer:{getChannelData:()=>longAudioInput}});
+}
+const audioClockControls=socket.sent.filter(value=>{
+  if(typeof value!=="string")return false;
+  try{return JSON.parse(value).type==="input_audio.timestamp";}catch{return false;}
+}).map(value=>JSON.parse(value));
+assert.equal(audioClockControls.length,3600);
+assert(audioClockControls.every(item=>Number.isSafeInteger(item.sequence) &&
+  Number.isSafeInteger(item.timestamp_ms)),
+  "fractional AudioContext callback durations must be quantized before sending");
+for(let index=1;index<audioClockControls.length;index++){
+  assert(audioClockControls[index].sequence>audioClockControls[index-1].sequence);
+  assert(audioClockControls[index].timestamp_ms>audioClockControls[index-1].timestamp_ms,
+    "long-running microphone timestamps must remain strictly monotonic");
+}
+const audioBinaryFrames=socket.sent.filter(value=>value instanceof ArrayBuffer && value.byteLength>0);
+assert.equal(audioBinaryFrames.length,3600,
+  "each timestamp control must remain paired with exactly one PCM frame");
+for(let index=0;index<socket.sent.length;index++){
+  const value=socket.sent[index];
+  if(typeof value==="string" && JSON.parse(value).type==="input_audio.timestamp")
+    assert(socket.sent[index+1] instanceof ArrayBuffer,
+      "audio timestamp control must immediately precede its exact PCM block");
+}
+assert(Math.abs(audioClockControls.at(-1).timestamp_ms-((3599)*4096/48000*1000))<=1,
+  "integer quantization must not accumulate multi-minute A/V clock drift");
+
 const output = new ArrayBuffer(640);
 const outputView = new DataView(output);
 for(let i=0;i<output.byteLength;i+=2) outputView.setInt16(i,2400,true);
@@ -364,7 +397,7 @@ await new Promise(resolve=>setTimeout(resolve,10));
 let frames = socket.sent.map(value=>typeof value==="string" ? JSON.parse(value) : null)
   .filter(value=>value?.type==="input_video.frame");
 assert.equal(frames.length,1);
-clock = 1200;
+clock += 200;
 const cameraTimer = [...intervalCallbacks.entries()].find(([,value])=>value.ms===200);
 assert.ok(cameraTimer);
 cameraTimer[1].fn();
@@ -374,7 +407,7 @@ frames = socket.sent.map(value=>typeof value==="string" ? JSON.parse(value) : nu
   .filter(value=>value?.type==="input_video.frame");
 assert.equal(frames.length,2);
 assert.equal(frames[1].sequence,1,"camera restart must not reset server-owned sequence");
-assert.equal(frames[1].timestamp_ms,200,"camera restart must preserve monotonic session timestamps and 200ms pacing");
+assert.equal(frames[1].timestamp_ms,307400,"camera restart after a long audio run must preserve the shared session clock and 200ms pacing");
 
 await client.stop();
 assert.equal(client.isActive(),false);
