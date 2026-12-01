@@ -81,7 +81,7 @@ assert.match(source,/if\(pruneActiveNativeSnapshots\(screen\)\)return renderMess
   "the memory budget must be enforced after every message reconciliation");
 
 const mediaEvict=vm.runInNewContext(
-  source.slice(evictStart,evictEnd)+"\\nnativeSnapshotCanEvict;",
+  source.slice(evictStart,evictEnd)+"\nnativeSnapshotCanEvict;",
   {nativeVideoSessions:new Map()},
 );
 const pausedPlayer={paused:true,ended:false};
@@ -97,7 +97,7 @@ assert.equal(mediaEvict({finality:"verified-final",root:{tag:"canvas_raster"}},n
   "an inactive Canvas raster can be rehydrated");
 const activeVideoSessions=new Map([["live-canvas",{}]]);
 const mediaEvictWithLive=vm.runInNewContext(
-  source.slice(evictStart,evictEnd)+"\\nnativeSnapshotCanEvict;",
+  source.slice(evictStart,evictEnd)+"\nnativeSnapshotCanEvict;",
   {nativeVideoSessions:activeVideoSessions},
 );
 assert.equal(mediaEvictWithLive({finality:"verified-final",root:{tag:"canvas_surface"}},null,"live-canvas"),false,
@@ -132,8 +132,8 @@ const notFoundState={nativeSnapshotNotFound:new Set()};
 const markMissing=vm.runInNewContext(
   "const MAX_NATIVE_SNAPSHOT_NOT_FOUND=256;"+source.slice(
     source.indexOf("  function markNativeSnapshotNotFound("),
-    source.indexOf("\\n  function pruneInactiveNativeSnapshots",source.indexOf("  function markNativeSnapshotNotFound("))
-  )+"\\nmarkNativeSnapshotNotFound;",
+    source.indexOf("\n  function pruneInactiveNativeSnapshots",source.indexOf("  function markNativeSnapshotNotFound("))
+  )+"\nmarkNativeSnapshotNotFound;",
   {state:notFoundState},
 );
 for(let index=0;index<1200;index++)markMissing("missing-"+index);
