@@ -2376,7 +2376,8 @@ class DotStore:
 
     def remove(self, owner, task_id):
         with self.tx() as db:
-            row = db.execute("SELECT status,provider FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone()
+            row = db.execute("""SELECT status,provider,local_device_job_id,device_evidence_id
+                FROM dot_tasks WHERE owner=? AND id=?""", (owner, task_id)).fetchone()
             if not row:
                 raise KeyError(task_id)
             if row["status"] in {"running", "scheduled", "paused", "manual"}:
@@ -2395,7 +2396,9 @@ class DotStore:
             # sensitive orphan records visible to later sessions.
             db.execute("DELETE FROM dot_agent_tool_steps WHERE owner=? AND task_id=?", (owner,task_id))
             db.execute("DELETE FROM dot_agent_partial_results WHERE owner=? AND task_id=?", (owner,task_id))
-            db.execute("DELETE FROM dot_device_jobs WHERE owner=? AND parent_task_id=?", (owner,task_id))
+            db.execute("""DELETE FROM dot_device_jobs WHERE owner=? AND
+                (parent_task_id=? OR id IN (?,?))""",
+                (owner,task_id,row["local_device_job_id"],row["device_evidence_id"]))
             db.execute("DELETE FROM dot_notifications WHERE owner=? AND task_id=?", (owner,task_id))
             db.execute("DELETE FROM dot_turn_grants WHERE owner=? AND task_id=?", (owner,task_id))
             # Keep dot_task_admissions (anti-replay/quota) and approval audit
