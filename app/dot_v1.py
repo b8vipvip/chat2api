@@ -401,6 +401,12 @@ class DotStore:
             db.execute("""CREATE TABLE IF NOT EXISTS dot_approval_audit (
                 id TEXT PRIMARY KEY, owner TEXT NOT NULL, task_id TEXT NOT NULL,
                 decision TEXT NOT NULL, reason TEXT NOT NULL, reviewer TEXT NOT NULL, created REAL NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS dot_desktop_cleanup (
+                owner TEXT NOT NULL, task_id TEXT NOT NULL, created REAL NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0, next_attempt REAL NOT NULL DEFAULT 0,
+                lease_until REAL NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY(owner,task_id))""")
+            db.execute("CREATE INDEX IF NOT EXISTS dot_desktop_cleanup_due ON dot_desktop_cleanup(next_attempt,lease_until)")
 
     @contextmanager
     def tx(self):
@@ -2329,11 +2335,19 @@ class DotStore:
 
     def remove(self, owner, task_id):
         with self.tx() as db:
-            row = db.execute("SELECT status FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone()
+            row = db.execute("SELECT status,provider FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone()
             if not row:
                 raise KeyError(task_id)
             if row["status"] in {"running", "scheduled", "paused", "manual"}:
                 raise ValueError("active task cannot be deleted; stop it first")
+            cleanup_pending=row["provider"]=="desktop_session"
+            if cleanup_pending:
+                # The encrypted desktop checkpoint lives outside SQLite.
+                # Persist a cleanup tombstone before deleting the task so a
+                # runner outage or process restart cannot resurrect its files.
+                now=time.time()
+                db.execute("""INSERT OR IGNORE INTO dot_desktop_cleanup(owner,task_id,created)
+                    VALUES(?,?,?)""",(owner,task_id,now))
             # Task-owned evidence can contain screenshots, selected text,
             # provider results and temporary browser authorization. Remove it
             # in the same transaction as the task so deletion cannot leave
@@ -2346,6 +2360,42 @@ class DotStore:
             # Keep dot_task_admissions (anti-replay/quota) and approval audit
             # records; neither is task payload or a reusable capability.
             db.execute("DELETE FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id))
+            return cleanup_pending
+
+    def claim_desktop_cleanup(self, limit=2):
+        now=time.time()
+        limit=max(1,min(8,int(limit)))
+        with self.tx() as db:
+            rows=db.execute("""SELECT owner,task_id FROM dot_desktop_cleanup
+                WHERE next_attempt<=? AND lease_until<=? ORDER BY created LIMIT ?""",
+                (now,now,limit)).fetchall()
+            claimed=[]
+            for row in rows:
+                changed=db.execute("""UPDATE dot_desktop_cleanup SET lease_until=?
+                    WHERE owner=? AND task_id=? AND next_attempt<=? AND lease_until<=?""",
+                    (now+180,row["owner"],row["task_id"],now,now)).rowcount
+                if changed:
+                    claimed.append({"owner":row["owner"],"task_id":row["task_id"]})
+            return claimed
+
+    def complete_desktop_cleanup(self, owner, task_id):
+        with self.tx() as db:
+            return db.execute("DELETE FROM dot_desktop_cleanup WHERE owner=? AND task_id=?",
+                              (owner,task_id)).rowcount==1
+
+    def defer_desktop_cleanup(self, owner, task_id, error=""):
+        now=time.time()
+        with self.tx() as db:
+            row=db.execute("SELECT attempts FROM dot_desktop_cleanup WHERE owner=? AND task_id=?",
+                           (owner,task_id)).fetchone()
+            if not row:
+                return False
+            attempts=int(row["attempts"])+1
+            delay=min(3600,5*(2**min(attempts-1,9)))
+            db.execute("""UPDATE dot_desktop_cleanup SET attempts=?,next_attempt=?,lease_until=0,last_error=?
+                WHERE owner=? AND task_id=?""",
+                (attempts,now+delay,str(error)[:500],owner,task_id))
+            return True
 
 
 class DotRuntime:
@@ -2359,9 +2409,11 @@ class DotRuntime:
         self.store = store
         self.jobs = {}
         self.manual_jobs = {}
+        self.cleanup_jobs = {}
         self.loop_task = None
         self.next_autosave_renewal=0.0
         self.next_device_retention=0.0
+        self.next_desktop_cleanup=0.0
 
     async def start(self):
         # A process restart severs in-flight browser RPC ownership. Keep the
@@ -2376,11 +2428,28 @@ class DotRuntime:
             self.loop_task = None
         jobs = list(self.jobs.values())
         manual_jobs = list(self.manual_jobs.values())
-        for job in jobs + manual_jobs:
+        cleanup_jobs = list(self.cleanup_jobs.values())
+        for job in jobs + manual_jobs + cleanup_jobs:
             job.cancel()
-        await asyncio.gather(*jobs, *manual_jobs, return_exceptions=True)
+        await asyncio.gather(*jobs, *manual_jobs, *cleanup_jobs, return_exceptions=True)
         self.jobs.clear()
         self.manual_jobs.clear()
+        self.cleanup_jobs.clear()
+
+    async def cleanup_desktop_checkpoint(self, row):
+        owner,task_id=row["owner"],row["task_id"]
+        try:
+            # This operation is idempotent and remains permitted when desktop
+            # creation/autosave has been disabled; deletion must still remove
+            # any previously committed task checkpoint.
+            await asyncio.wait_for(execute_compute({"user_id":owner},"desktop_session","clear_workspace",{},
+                task_id=task_id,manual=True),timeout=95)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            await asyncio.to_thread(self.store.defer_desktop_cleanup,owner,task_id,str(error))
+        else:
+            await asyncio.to_thread(self.store.complete_desktop_cleanup,owner,task_id)
 
     def cancel_manual(self, owner, task_id, request_id):
         job=self.manual_jobs.get((owner,task_id,request_id))
@@ -3054,6 +3123,17 @@ class DotRuntime:
                 await asyncio.to_thread(self.store.clear_autosave,task["owner"],task["id"])
 
     async def tick(self):
+        for key,job in list(self.cleanup_jobs.items()):
+            if job.done():
+                self.cleanup_jobs.pop(key,None)
+                if not job.cancelled():
+                    job.exception()
+        if time.monotonic()>=self.next_desktop_cleanup:
+            self.next_desktop_cleanup=time.monotonic()+2
+            for row in await asyncio.to_thread(self.store.claim_desktop_cleanup):
+                key=(row["owner"],row["task_id"])
+                if key not in self.cleanup_jobs:
+                    self.cleanup_jobs[key]=asyncio.create_task(self.cleanup_desktop_checkpoint(row))
         await asyncio.to_thread(self.store.expire_manual)
         if time.monotonic()>=self.next_device_retention:
             self.next_device_retention=time.monotonic()+60
@@ -3865,9 +3945,9 @@ def install_dot_v1(app: FastAPI):
     async def dot_delete(task_id: uuid.UUID, request: Request):
         owner, _ = await identity(request, True)
         try:
-            await asyncio.to_thread(store.remove, owner, str(task_id))
+            cleanup_pending=await asyncio.to_thread(store.remove, owner, str(task_id))
         except (KeyError, ValueError) as error:
             raise conflict(error) from error
-        return JSONResponse({"ok": True}, headers=PRIVATE)
+        return JSONResponse({"ok": True,"cleanup_pending":cleanup_pending}, headers=PRIVATE)
 
     app.state.dot_v1_installed = True
