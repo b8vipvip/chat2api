@@ -1813,9 +1813,11 @@ def test_manual_stop_fences_and_cancels_inflight_interactive_action(tmp_path):
         next(item for item in store.list("a") if item["id"]==row2["id"])["updated"],"observe")
     runtime=DotRuntime(SimpleNamespace(state=SimpleNamespace()),store)
     async def scenario():
+        started=asyncio.Event()
         cancelled=asyncio.Event()
         async def manual_request():
             try:
+                started.set()
                 await asyncio.Event().wait()
             except asyncio.CancelledError:
                 cancelled.set()
@@ -1823,6 +1825,7 @@ def test_manual_stop_fences_and_cancels_inflight_interactive_action(tmp_path):
         job=asyncio.create_task(manual_request())
         key=("a",row2["id"],task2["request_id"])
         runtime.manual_jobs[key]=job
+        await asyncio.wait_for(started.wait(), timeout=1)
         stopped=store.control("a",row2["id"],"stop")
         assert stopped["stop_requested"]==1 and stopped["status"]=="manual"
         assert runtime.cancel_manual("a",row2["id"],task2["request_id"]) is True
