@@ -86,4 +86,4 @@ LABEL org.opencontainers.image.revision="${CHAT2API_BUILD_COMMIT}" \
 EXPOSE 8765
 # exec makes uvicorn PID 1 inside the container so Docker SIGTERM reaches the
 # server directly during an update instead of relying on /bin/sh forwarding it.
-CMD ["sh", "-c", "exec uvicorn app.entry:app --host ${CHAT2API_HOST:-0.0.0.0} --port ${CHAT2API_PORT:-8765}"]
+CMD ["sh", "-c", "exec uvicorn app.entry:app --host ${CHAT2API_HOST:-0.0.0.0} --port ${CHAT2API_PORT:-8765} --timeout-graceful-shutdown 35"]

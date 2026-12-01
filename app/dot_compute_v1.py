@@ -15,6 +15,7 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
 MAX_REPLY = 65536
+COMPUTE_CANCEL_ACK_TIMEOUT_SECONDS = 20
 
 
 def compute_binding(provider: str) -> str | None:
@@ -87,7 +88,7 @@ async def execute_compute(user, provider, tool, arguments, *, task_id=None, manu
             try:
                 writer.write(b"cancel\n")
                 await writer.drain()
-                line = await asyncio.wait_for(reader.readline(),timeout=20)
+                line = await asyncio.wait_for(reader.readline(),timeout=COMPUTE_CANCEL_ACK_TIMEOUT_SECONDS)
                 ack = json.loads(line) if line.endswith(b"\n") else {}
                 cancel_ack = ack.get("cancelled") is True and ack.get("cleanup_confirmed") is True
             except Exception:

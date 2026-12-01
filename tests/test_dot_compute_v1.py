@@ -1334,3 +1334,19 @@ def test_desktop_manual_runner_rejects_missing_frame_binding(monkeypatch):
     monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{})
     with pytest.raises(runner.Rejected,match="fresh desktop frame"):
         runner.desktop_command("a"*64,"b"*36,"click",{"x":1,"y":2},manual=True)
+
+
+
+def test_container_shutdown_grace_exceeds_compute_cancel_ack_timeout():
+    import re
+    from app.dot_compute_v1 import COMPUTE_CANCEL_ACK_TIMEOUT_SECONDS
+    root=Path(__file__).resolve().parents[1]
+    compose=(root/"docker-compose.yml").read_text(encoding="utf-8")
+    dockerfile=(root/"Dockerfile").read_text(encoding="utf-8")
+    compose_match=re.search(r"^\s*stop_grace_period:\s*(\d+)s\s*$",compose,re.MULTILINE)
+    uvicorn_match=re.search(r"--timeout-graceful-shutdown\s+(\d+)",dockerfile)
+    assert compose_match and uvicorn_match
+    docker_grace=int(compose_match.group(1))
+    uvicorn_grace=int(uvicorn_match.group(1))
+    assert uvicorn_grace>=COMPUTE_CANCEL_ACK_TIMEOUT_SECONDS+10
+    assert docker_grace>=uvicorn_grace+10
