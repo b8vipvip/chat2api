@@ -266,6 +266,8 @@
        /^\s*message\s+\w+\s*\{/m.test(source))return "protobuf";
     if(/^\s*(?:query|mutation|subscription|fragment)\s+\w+/m.test(source) &&
        /\{\s*\w+/m.test(source))return "graphql";
+    // A typed declaration is stronger evidence than a shared schema keyword.
+    if(/^\s*(?:const|let|var)\s+\w+\s*:\s*(?:string|number|boolean|[A-Z]\w*(?:<[^>]+>)?|\w+\[\])\s*=/m.test(source))return "typescript";
     if(/^\s*(?:type|interface|union|enum|input|scalar|schema|directive)\s+\w+/m.test(source) &&
        /\{\s*\w+/m.test(source) && !/^\s*(?:type|interface)\s+\w+\s*=/m.test(source))return "graphql";
     if(/^\s*package\s+main\s*$/m.test(source) && /^\s*func\s+(?:main|\w+)\s*\(/m.test(source))return "go";
@@ -277,7 +279,6 @@
     if(/^\s*public\s+(?:abstract\s+|final\s+)?class\s+\w+/m.test(source) ||
        /\bpublic\s+static\s+void\s+main\s*\(/.test(source) || /^\s*package\s+[\w.]+;/m.test(source))return "java";
     if(/^\s*(?:export\s+)?(?:interface|type|enum|namespace)\s+\w+/m.test(source) ||
-       /^\s*(?:const|let|var)\s+\w+\s*:\s*(?:string|number|boolean|[A-Z]\w*(?:<[^>]+>)?|\w+\[\])\s*=/m.test(source) ||
        /\b(?:implements|keyof|satisfies|readonly)\b/.test(source))return "typescript";
     if(/^\s*(?:export\s+)?(?:const|let|var)\s+[\w$]+\s*=/m.test(source) ||
        /^\s*(?:async\s+)?function\s+[\w$]+\s*\(/m.test(source) ||

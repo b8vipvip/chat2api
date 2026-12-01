@@ -666,6 +666,11 @@ const graphqlCode=new FakeElement("code");
 assert.equal(renderer.highlightCodeElement(graphqlCode,"query GetUser { user(id: 1) { id name } }","gql"),true);
 assert.equal(graphqlCode.attributes["data-code-language"],"graphql");
 assert.ok(findAll(graphqlCode,node=>node.className==="native-code-keyword").length>=1);
+const graphqlSchemaCode=new FakeElement("code");
+const graphqlSchemaSource="type Query {\n  user: User\n}\ntype User { id: ID! }";
+assert.equal(renderer.highlightCodeElement(graphqlSchemaCode,graphqlSchemaSource),true);
+assert.equal(graphqlSchemaCode.attributes["data-code-language"],"graphql");
+assert.equal(exactText(graphqlSchemaCode),graphqlSchemaSource);
 
 const protobufCode=new FakeElement("code");
 const protobufSource='syntax = "proto3"; // schema\n/* first\nsecond */\nmessage User { string name = 1; }';
