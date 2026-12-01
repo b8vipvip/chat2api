@@ -1861,6 +1861,14 @@ def test_dot_runtime_delivers_autosave_revocation_and_retries_runner_outage(tmp_
     asyncio.run(runtime.revoke_desktop_autosave())
     assert len(store.autosave_revocation_candidates())==1
 
+    async def missing_principal(*args,**kwargs):
+        raise HTTPException(404,"user account missing")
+    monkeypatch.setattr(module,"resolve_dot_task_principal",missing_principal)
+    monkeypatch.setattr(module,"execute_compute",execute)
+    asyncio.run(runtime.revoke_desktop_autosave())
+    assert len(store.autosave_revocation_candidates())==1
+
+    monkeypatch.setattr(module,"resolve_dot_task_principal",resolve)
     async def missing_session(*args,**kwargs):
         raise HTTPException(404,"desktop session missing")
     monkeypatch.setattr(module,"execute_compute",missing_session)

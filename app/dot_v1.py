@@ -2886,8 +2886,15 @@ class DotRuntime:
         # Persist revocation intent before contacting the separate runner.
         # A server restart therefore cannot lose a pending disable operation.
         for task in await asyncio.to_thread(self.store.autosave_revocation_candidates):
+            # Identity lookup is not a runner acknowledgement. If the account
+            # was deleted or its principal cannot be resolved, retain the
+            # durable revoke intent instead of treating an unrelated 404 as
+            # proof that the desktop process has stopped.
             try:
                 user,_=await resolve_dot_task_principal(self.app,task["owner"])
+            except Exception:
+                continue
+            try:
                 await asyncio.wait_for(execute_compute(user,"desktop_session","disable_autosave",{},
                     task_id=task["id"],manual=True),timeout=5)
             except HTTPException as error:
