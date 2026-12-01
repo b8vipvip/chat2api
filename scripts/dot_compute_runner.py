@@ -780,11 +780,29 @@ def workspace_files(files):
     return files
 
 
+def desktop_state_directory(*,allow_missing=False):
+    state_dir=os.environ.get("DOT_DESKTOP_STATE_DIR","")
+    if not state_dir:
+        if allow_missing:
+            return None
+        raise Rejected("Desktop workspace persistence is not configured")
+    if not state_dir.startswith("/"):
+        raise Rejected("Unsafe desktop checkpoint directory")
+    directory=Path(state_dir)
+    try:
+        info=os.lstat(directory)
+    except FileNotFoundError:
+        if allow_missing:
+            return None
+        raise Rejected("Desktop checkpoint directory is unavailable")
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077:
+        raise Rejected("Unsafe desktop checkpoint directory permissions")
+    return directory
+
+
 def desktop_state_config(*,allow_disabled=False):
     if not allow_disabled and os.environ.get("DOT_DESKTOP_PERSISTENCE_ENABLED") != "1":
         raise Rejected("Desktop workspace persistence disabled")
-    # No configured state directory means this runner could not have created
-    # a persistent checkpoint. Deletion can therefore be an idempotent no-op.
     if allow_disabled and not os.environ.get("DOT_DESKTOP_STATE_DIR"):
         return None
     return profile_config("DOT_DESKTOP_STATE_DIR", "DOT_DESKTOP_STATE_KEY_FILE")
@@ -827,12 +845,45 @@ def desktop_checkpoint(owner, task, *, files=None, clear=False, environment=None
     """Encrypted per-task snapshot with legacy read/clear compatibility."""
     if not re.fullmatch(r"[0-9a-f]{64}", owner) or not re.fullmatch(r"[0-9a-f-]{36}", task):
         raise Rejected("Invalid workspace identity")
-    configured=desktop_state_config(allow_disabled=clear)
-    if configured is None:
-        if clear and allow_missing:
+    if clear:
+        directory=desktop_state_directory(allow_missing=allow_missing)
+        if directory is None:
             return []
-        raise Rejected("Desktop workspace persistence is not configured")
-    directory,key,AESGCM=configured
+        try:
+            configured=profile_config("DOT_DESKTOP_STATE_DIR","DOT_DESKTOP_STATE_KEY_FILE")
+        except Rejected:
+            configured=None
+        if configured is None:
+            target=directory/("desktop-"+owner+"-"+task+".bin")
+            legacy=directory/("desktop-"+owner+".bin")
+            def remove_owned_checkpoint(path):
+                try:
+                    info=path.lstat()
+                except FileNotFoundError:
+                    return False
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
+                        or info.st_mode&0o077 or info.st_size>MAX_DESKTOP_IPC):
+                    raise Rejected("Unsafe desktop checkpoint")
+                path.unlink()
+                return True
+            remove_owned_checkpoint(target)
+            # The legacy owner-wide file may belong to another task. Without
+            # the encryption key its task binding cannot be verified, so keep
+            # the durable cleanup tombstone until the key becomes available.
+            if legacy.exists() or legacy.is_symlink():
+                raise Rejected("Legacy desktop checkpoint requires its encryption key for safe cleanup")
+            fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            return []
+        directory,key,AESGCM=configured
+    else:
+        configured=desktop_state_config()
+        if configured is None:
+            raise Rejected("Desktop workspace persistence is not configured")
+        directory,key,AESGCM=configured
     target=directory/("desktop-"+owner+"-"+task+".bin")
     legacy=directory/("desktop-"+owner+".bin")
     aad=b"chat2api-dot-desktop-v2:"+owner.encode()+b":"+task.encode()
