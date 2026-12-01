@@ -1126,6 +1126,22 @@ def test_desktop_autosave_runs_off_loop_and_revocation_interrupts_ipc(monkeypatc
     assert not session["autosave_thread"].is_alive()
 
 
+def test_cancelled_autosave_does_not_overwrite_disabled_status(monkeypatch):
+    import threading
+
+    owner="a"*64
+    cancel=threading.Event()
+    cancel.set()
+
+    class BusyLock:
+        def acquire(self,timeout=None): return False
+
+    session={"autosave":False,"autosave_status":"disabled","autosave_cancel":cancel,
+             "io_lock":BusyLock()}
+    runner.desktop_autosave_worker(owner,session,cancel)
+    assert session["autosave_status"]=="disabled"
+
+
 def test_autosave_lease_expires_and_renewal_never_reenables(monkeypatch):
     from types import SimpleNamespace
     owner,task="a"*64,"b"*36

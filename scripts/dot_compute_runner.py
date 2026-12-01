@@ -1042,7 +1042,8 @@ def desktop_autosave_worker(owner,session,cancel_event):
     if not lock.acquire(timeout=1):
         if session.get("autosave_cancel") is cancel_event:
             session["autosave_cancel"]=None
-        session["autosave_status"]="deferred"
+        if session.get("autosave") and not cancel_event.is_set():
+            session["autosave_status"]="deferred"
         return
     try:
         if (cancel_event.is_set() or DESKTOP_SESSIONS.get(owner) is not session
@@ -1059,13 +1060,15 @@ def desktop_autosave_worker(owner,session,cancel_event):
         try:
             desktop_state_config()
         except (Rejected,ValueError,OSError):
-            session["autosave"]=False
-            session["autosave_status"]="storage_unavailable"
+            if not cancel_event.is_set():
+                session["autosave"]=False
+                session["autosave_status"]="storage_unavailable"
             return
         try:
             result=desktop_exchange(session["process"],{"action":"save_workspace"},None,cancel_event)
         except WorkspaceRejected:
-            session["autosave_status"]="rejected"
+            if session.get("autosave") and not cancel_event.is_set():
+                session["autosave_status"]="rejected"
             return
         except Cancelled:
             if session.get("autosave"):
@@ -1089,7 +1092,8 @@ def desktop_autosave_worker(owner,session,cancel_event):
                                environment=result.get("environment"),image_digest=session.get("image",""))
             session["autosave_status"]="saved"
         except (Rejected,ValueError,OSError):
-            session["autosave_status"]="rejected"
+            if session.get("autosave") and not cancel_event.is_set():
+                session["autosave_status"]="rejected"
     finally:
         lock.release()
         if session.get("autosave_cancel") is cancel_event:
