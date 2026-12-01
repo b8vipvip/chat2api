@@ -18,13 +18,17 @@ MAX_REPLY = 65536
 COMPUTE_CANCEL_ACK_TIMEOUT_SECONDS = 20
 
 
-def compute_binding(provider: str) -> str | None:
+def compute_binding(provider: str, *, allow_cleanup: bool = False) -> str | None:
     if provider not in {"browser", "code", "browser_session", "desktop_session"}:
         return None
     path = os.environ.get("CHAT2API_DOT_COMPUTE_SOCKET", "")
     revision = os.environ.get("CHAT2API_DOT_COMPUTE_REVISION", "")
     enabled = os.environ.get("CHAT2API_DOT_COMPUTE_PROVIDERS", "").split(",")
-    if not path.startswith("/") or not revision or provider not in enabled:
+    # Task deletion must remain available after a provider is disabled so
+    # durable cleanup tombstones can close runner state and erase checkpoints.
+    # The caller may bypass only the provider enable-list; socket and revision
+    # identity checks remain mandatory.
+    if not path.startswith("/") or not revision or (provider not in enabled and not allow_cleanup):
         return None
     try:
         if not stat.S_ISSOCK(os.lstat(path).st_mode):
@@ -35,7 +39,11 @@ def compute_binding(provider: str) -> str | None:
 
 
 async def execute_compute(user, provider, tool, arguments, *, task_id=None, manual=False, visual=False):
-    if not compute_binding(provider):
+    cleanup = (provider, tool) in {
+        ("browser_session", "delete_task_session"),
+        ("desktop_session", "delete_task_state"),
+    }
+    if not compute_binding(provider, allow_cleanup=cleanup):
         raise HTTPException(503, "Dot compute runner disabled")
     allowed = {("browser", "open_url"), ("code", "run_python")} | {("browser_session",name) for name in ("navigate","click","type_text","scroll","observe","frame","press_key","clear_profile","grant_login","restore","delete_task_session")}
     allowed |= {("desktop_session",name) for name in ("start","open_app","observe","frame","close","click","type_text","scroll","press_key","save_workspace","restore_workspace","clear_workspace","delete_task_state","save_close","enable_autosave","disable_autosave","renew_autosave")}

@@ -42,6 +42,59 @@ def test_compute_disabled_without_socket(monkeypatch):
     assert compute_binding("code") is None
 
 
+
+def test_compute_binding_cleanup_bypasses_only_provider_enable_gate(monkeypatch):
+    import stat
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("CHAT2API_DOT_COMPUTE_SOCKET","/run/dot/runner.sock")
+    monkeypatch.setenv("CHAT2API_DOT_COMPUTE_REVISION","rev-1")
+    monkeypatch.setenv("CHAT2API_DOT_COMPUTE_PROVIDERS","")
+    monkeypatch.setattr("app.dot_compute_v1.os.lstat",
+                        lambda _:SimpleNamespace(st_mode=stat.S_IFSOCK))
+    assert compute_binding("desktop_session") is None
+    assert compute_binding("desktop_session",allow_cleanup=True)
+    assert compute_binding("browser_session",allow_cleanup=True)
+    assert compute_binding("code",allow_cleanup=True) is None
+
+
+def test_disabled_desktop_provider_still_allows_task_cleanup_only(tmp_path,monkeypatch):
+    import asyncio
+    import json
+    import uuid
+    from fastapi import HTTPException
+    from app.dot_compute_v1 import execute_compute
+
+    async def scenario():
+        path=str(tmp_path/"runner.sock")
+        seen=[]
+        async def handle(reader,writer):
+            seen.append(json.loads(await reader.readline()))
+            writer.write(b'{"ok":true,"data":[{"text":"Desktop task state deleted"}],"frame":""}\\n')
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+        server=await asyncio.start_unix_server(handle,path=path)
+        monkeypatch.setenv("CHAT2API_DOT_COMPUTE_SOCKET",path)
+        monkeypatch.setenv("CHAT2API_DOT_COMPUTE_REVISION","rev-1")
+        monkeypatch.setenv("CHAT2API_DOT_COMPUTE_PROVIDERS","")
+        try:
+            task_id=str(uuid.uuid4())
+            reply=await execute_compute({"user_id":"owner"},"desktop_session","delete_task_state",{},
+                                        task_id=task_id,manual=True)
+            assert json.loads(reply.body)["data"][0]["text"]=="Desktop task state deleted"
+            assert seen[0]["tool"]=="delete_task_state"
+            assert seen[0]["manual"] is True
+            with pytest.raises(HTTPException) as error:
+                await execute_compute({"user_id":"owner"},"desktop_session","observe",{},
+                                      task_id=task_id,manual=True)
+            assert error.value.status_code==503
+        finally:
+            server.close()
+            await server.wait_closed()
+    asyncio.run(scenario())
+
+
 def test_compute_tool_allowlist():
     task={"provider":"code","steps":"[]","goal":"calculate","instructions":""}
     assert parse_plan('{"action":"tool","name":"code.run_python","arguments":{"code":"print(2+2)"}}',task)["name"]=="code.run_python"
