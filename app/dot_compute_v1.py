@@ -37,7 +37,7 @@ def compute_binding(provider: str) -> str | None:
 async def execute_compute(user, provider, tool, arguments, *, task_id=None, manual=False, visual=False):
     if not compute_binding(provider):
         raise HTTPException(503, "Dot compute runner disabled")
-    allowed = {("browser", "open_url"), ("code", "run_python")} | {("browser_session",name) for name in ("navigate","click","type_text","scroll","observe","frame","press_key","clear_profile","grant_login","restore")}
+    allowed = {("browser", "open_url"), ("code", "run_python")} | {("browser_session",name) for name in ("navigate","click","type_text","scroll","observe","frame","press_key","clear_profile","grant_login","restore","delete_task_session")}
     allowed |= {("desktop_session",name) for name in ("start","open_app","observe","frame","close","click","type_text","scroll","press_key","save_workspace","restore_workspace","clear_workspace","delete_task_state","save_close","enable_autosave","disable_autosave","renew_autosave")}
     if provider == "desktop_session" and not manual:
         if tool in {"save_workspace","restore_workspace","clear_workspace","delete_task_state","save_close","enable_autosave","disable_autosave","renew_autosave"}:
