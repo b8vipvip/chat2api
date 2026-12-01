@@ -3761,9 +3761,17 @@ def install_dot_v1(app: FastAPI):
         try:
             result=await asyncio.to_thread(store.control, owner, str(task_id), action)
             if action=="stop" and result.get("status")=="manual":
+                if result.get("provider")=="desktop_session":
+                    # A paused desktop's WebRTC preview owns a separate aiortc
+                    # task, not a DotRuntime manual coroutine. Close it directly
+                    # so task Stop does not wait for the next frame heartbeat.
+                    await rtc.stop_task(owner,str(task_id),error="Desktop task stopped")
                 runtime=getattr(app.state,"dot_runtime",None)
                 if runtime is not None:
                     runtime.cancel_manual(owner,str(task_id),result["request_id"])
+                if result.get("provider")=="desktop_session":
+                    latest=await asyncio.to_thread(store.list,owner)
+                    result=next((item for item in latest if item["id"]==str(task_id)),result)
             return response(result)
         except (KeyError, ValueError) as error:
             raise conflict(error) from error
