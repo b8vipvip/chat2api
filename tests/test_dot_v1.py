@@ -802,6 +802,7 @@ def test_admin_quota_listing_includes_dot_only_accounts(tmp_path):
     assert store._owner_hash("cleanup-only") in rows
     assert store._owner_hash("memory-only") in rows
     assert rows[store._owner_hash("profile-only")]["tasks"]==0
+    assert store.admin_overview()["users"]==3
 
 
 def test_dot_admission_budget_survives_delete_and_restart(tmp_path):
