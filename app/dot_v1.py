@@ -1509,7 +1509,7 @@ class DotStore:
             # A stop request is terminal only after the isolated Runner confirms
             # cancellation/cleanup. Otherwise preserve an interrupted state so
             # the UI cannot mistake an uncertain remote action for a clean stop.
-            status = "cancelled" if row["stop_requested"] and stop_confirmed else ("interrupted" if error else "paused")
+            status = ("cancelled" if stop_confirmed else "interrupted") if row["stop_requested"] else ("interrupted" if error else "paused")
             # Never resume a stale Agent plan after a human changed the page.
             now=time.time()
             db.execute("""UPDATE dot_tasks SET status=?,phase='model',pending_call='',
@@ -3314,7 +3314,8 @@ def install_dot_v1(app: FastAPI):
             autosave=True if body.action=="enable_autosave" else (
                 False if body.action in {"disable_autosave","clear_workspace","close","save_close","start","restore_workspace"} else None)
             result = await asyncio.to_thread(store.manual_finish,task,evidence=bounded_evidence(payload),frame=frame,
-                                             clear_frame=body.action in {"close","save_close"},autosave=autosave)
+                                             clear_frame=body.action in {"close","save_close"},autosave=autosave,
+                                             stop_confirmed=True)
             return response(result)
         except asyncio.CancelledError as error:
             stop_confirmed=(not compute_started or getattr(error,"cleanup_confirmed",False) is True)
@@ -3329,7 +3330,9 @@ def install_dot_v1(app: FastAPI):
             try:
                 if (task["provider"]=="desktop_session" and body.action in {"save_workspace","restore_workspace","clear_workspace","save_close","enable_autosave","disable_autosave"}
                         and isinstance(error,HTTPException) and error.status_code==422):
-                    await asyncio.to_thread(store.manual_finish,task,evidence={"data":[{"text":"Workspace request rejected; no successful checkpoint transition"}]})
+                    await asyncio.to_thread(store.manual_finish,task,
+                        evidence={"data":[{"text":"Workspace request rejected; no successful checkpoint transition"}]},
+                        stop_confirmed=True)
                 else:
                     await asyncio.to_thread(store.manual_finish,task,error="Manual action failed; state uncertain")
             except ValueError:
@@ -3367,7 +3370,8 @@ def install_dot_v1(app: FastAPI):
             await execute_compute(user,"browser_session","grant_login",{},
                                   task_id=str(task_id),manual=True)
             result = await asyncio.to_thread(store.manual_finish,task,
-                evidence={"data":[{"text":"One same-origin POST login submission authorized for 60 seconds; grant is consumed by one POST."}]})
+                evidence={"data":[{"text":"One same-origin POST login submission authorized for 60 seconds; grant is consumed by one POST."}]},
+                stop_confirmed=True)
             return response(result)
         except asyncio.CancelledError as error:
             stop_confirmed=(not compute_started or getattr(error,"cleanup_confirmed",False) is True)

@@ -1852,6 +1852,15 @@ def test_manual_stop_without_runner_cleanup_ack_is_interrupted(tmp_path):
                                stop_confirmed=False)
     assert result["status"]=="interrupted"
     assert result["stop_requested"]==1
+    row2=store.create("a",DotGoal(goal="inspect second",model="default",provider="browser_session",
+        idempotency_key=uuid.uuid4()))
+    store.schedule("a",row2["id"])
+    store.control("a",row2["id"],"pause")
+    paused2=next(item for item in store.list("a") if item["id"]==row2["id"])
+    task2=store.manual_claim("a",row2["id"],paused2["updated"],"observe")
+    store.control("a",row2["id"],"stop")
+    result2=store.manual_finish(task2,stop_confirmed=False)
+    assert result2["status"]=="interrupted"
     with pytest.raises(ValueError,match="Pause the interactive task"):
         store.manual_claim("a",row["id"],result["updated"],"observe")
 
