@@ -1707,6 +1707,7 @@ def test_agent_local_input_loop_uses_fresh_post_action_frames_and_budget(tmp_pat
     Image.new("RGB",(32,32),(20,40,60)).save(image,format="JPEG")
     frame=base64.b64encode(image.getvalue()).decode("ascii")
     frame=store._sanitize_device_jpeg(frame)
+    stored_frame=store._sanitize_device_jpeg(frame)
     task=store.claim("a",row["id"])
 
     # Initial screenshot establishes the first exact pixel frame.
@@ -1745,7 +1746,7 @@ def test_agent_local_input_loop_uses_fresh_post_action_frames_and_budget(tmp_pat
     history=store.task_device_history_with_hash(task)
     assert [(action,digest) for action,_,digest in history]==[
         ("screenshot","a"*64),("click_once","b"*64),("navigation_key","c"*64)]
-    assert all(source==frame for _,source,_ in history)
+    assert all(source==stored_frame for _,source,_ in history)
     with pytest.raises(ValueError,match="Local request authorization unavailable"):
         store.request_agent_device_job(task,"click_once",{"x":10,"y":10,"frame_sha256":"c"*64})
 
@@ -1761,7 +1762,7 @@ def test_agent_local_input_loop_uses_fresh_post_action_frames_and_budget(tmp_pat
     runtime=module.DotRuntime(SimpleNamespace(state=SimpleNamespace(chat_completions_adapter=adapter)),store)
     asyncio.run(runtime.run(task))
     assert len(calls)==1
-    assert calls[0].count("data:image/jpeg;base64,"+frame)==3
+    assert calls[0].count("data:image/jpeg;base64,"+stored_frame)==3
     assert "fresh post-action screen" in calls[0]
     assert next(t for t in store.list("a") if t["id"]==row["id"])["result"]=="Local interaction completed"
 
