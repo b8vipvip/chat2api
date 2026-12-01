@@ -1388,14 +1388,17 @@ for (const mode of ["headers","body","stop"]) {
     "new-live-session-1","new-live-session-2","new-live-session-3",
   ]);
 
-  // A user stop/cancel while the next retry is pending must prevent a fourth
-  // session from being created; non-retryable auth failures never reconnect.
+  // A user stop/cancel while the next retry is pending must prevent the
+  // fourth automatic session. A separate fresh call then proves that a
+  // non-retryable auth failure never creates another reconnect timer.
   workerRestart(clients[2]);
   assert.equal(timers.size,1);
   api.cancelVoiceReconnect();
   assert.equal(timers.size,0);
-  clients[2].options.onEvent({type:"error",code:"API_KEY_REVOKED",retryable:false});
-  clients[2].options.onState("closed","API key revoked");
+  await api.startVoiceCall();
+  assert.equal(clients.length,4);
+  clients[3].options.onEvent({type:"error",code:"API_KEY_REVOKED",retryable:false});
+  clients[3].options.onState("closed","API key revoked");
   assert.equal(timers.size,0);
-  assert.equal(issuedSessions.length,3);
+  assert.equal(issuedSessions.length,4);
 }
