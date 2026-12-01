@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import subprocess
+from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
@@ -1104,7 +1105,14 @@ def test_voice_worker_event_ack_is_a_server_broker_ack_not_local_socket_send(tmp
 def test_live_voice_idle_public_socket_terminates_when_worker_disconnects(tmp_path: Path) -> None:
     """An idle browser call must not hang after its assigned Worker socket disappears."""
     app = app_live(tmp_path)
-    with TestClient(app) as client:
+    # This regression asserts durable admission holds, which app_live does
+    # not normally install for tests that only exercise the Voice relay.
+    with ExitStack() as stack:
+        quota_store = QuotaReservationStore(tmp_path)
+        stack.callback(quota_store.close)
+        app.state.quota_reservations = quota_store
+        install_quota_reservation_runtime_v1(app)
+        client = stack.enter_context(TestClient(app))
         managed_key = create_managed_key(client)
         client_id, extension_token = pair_extension(client)
         with client.websocket_connect(f"/ws/extensions/{client_id}?token={extension_token}") as extension:
