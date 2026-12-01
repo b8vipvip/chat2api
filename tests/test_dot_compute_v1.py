@@ -70,7 +70,7 @@ def test_disabled_desktop_provider_still_allows_task_cleanup_only(tmp_path,monke
         seen=[]
         async def handle(reader,writer):
             seen.append(json.loads(await reader.readline()))
-            writer.write(b'{"ok":true,"data":[{"text":"Desktop task state deleted"}],"frame":""}\\n')
+            writer.write(b'{"ok":true,"data":[{"text":"Desktop task state deleted"}],"frame":""}\n')
             await writer.drain()
             writer.close()
             await writer.wait_closed()
