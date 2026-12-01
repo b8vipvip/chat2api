@@ -813,12 +813,29 @@ class NativeChunkAssembler:
     def publish_snapshot(self, request_id: str, owner: str, snapshot: dict) -> bool:
         if not self.store.publish(request_id, owner, snapshot):
             return False
-        # A small final snapshot can supersede a chunked progress upload.
+        # A newer direct snapshot supersedes older chunks. An exact same-
+        # revision replay also retires its partial upload, but a conflicting
+        # same-revision payload must not erase already ACKed chunk bytes.
+        direct_identity = None
+        try:
+            raw = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            direct_identity = (
+                len(raw), math.ceil(len(raw) / self.CHUNK_BYTES),
+                hashlib.sha256(raw).hexdigest(),
+            )
+        except (TypeError, ValueError, UnicodeEncodeError):
+            pass
         with self._lock:
             pending = self._sessions.get(request_id)
             if pending:
-                pending_owner, revision, *_ = pending["identity"]
-                if pending_owner == owner and revision < snapshot["revision"]:
+                pending_owner, revision, size, count, digest = pending["identity"]
+                same_revision_replay = (
+                    revision == snapshot["revision"]
+                    and direct_identity == (size, count, digest)
+                )
+                if pending_owner == owner and (
+                    revision < snapshot["revision"] or same_revision_replay
+                ):
                     del self._sessions[request_id]
         return True
 

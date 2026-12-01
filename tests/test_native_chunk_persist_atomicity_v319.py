@@ -100,6 +100,28 @@ def test_direct_snapshot_only_retires_an_older_upload_for_its_owner(tmp_path):
     assert reopened.get(RID, "owner") == snapshot(12, "final")
 
 
+def test_direct_snapshot_retires_only_exact_same_revision_chunk_replay(tmp_path):
+    assembler = native.NativeChunkAssembler(native.NativeContentStore(tmp_path))
+    value = snapshot(15, "A" * 66000)
+    raw = json.dumps(value, separators=(",", ":")).encode()
+    chunks = chunk_envelopes(15, text="A" * 66000)
+    assert len(chunks) == 2
+    assert assembler.ingest(RID, "owner", chunks[0]) is False
+    assert assembler.progress(RID, "owner")["state"] == "incomplete"
+    assert assembler.publish_snapshot(RID, "owner", value)
+    assert assembler.progress(RID, "owner") == {"state": "none"}
+    assert assembler.store.get(RID, "owner") == value
+
+    # A different payload claiming the same immutable revision is not an
+    # exact replay and therefore cannot erase the already ACKed chunk.
+    other = native.NativeChunkAssembler(native.NativeContentStore(tmp_path / "other"))
+    conflicting = chunk_envelopes(16, text="B" * 66000)
+    assert other.ingest(RID, "owner", conflicting[0]) is False
+    assert other.publish_snapshot(RID, "owner", snapshot(16, "C" * 66000))
+    progress = other.progress(RID, "owner")
+    assert progress["state"] == "incomplete" and progress["revision"] == 16
+
+
 def test_cross_owner_chunk_revision_cannot_override_ongoing_transfer(tmp_path):
     assembler = native.NativeChunkAssembler(native.NativeContentStore(tmp_path))
     old = chunk_envelopes(11, text="A" * 66000)
