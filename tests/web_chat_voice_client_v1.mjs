@@ -1352,8 +1352,8 @@ for (const mode of ["headers","body","stop"]) {
   assert(reconnectStart>=0 && reconnectEnd>reconnectStart);
   assert(startCallStart>=0 && startCallEnd>startCallStart);
   const api=vm.runInContext(
-    chatClientSource.slice(reconnectStart,reconnectEnd)+"\\n"+
-    chatClientSource.slice(startCallStart,startCallEnd)+"\\n"+
+    chatClientSource.slice(reconnectStart,reconnectEnd)+"\n"+
+    chatClientSource.slice(startCallStart,startCallEnd)+"\n"+
     "({startVoiceCall,cancelVoiceReconnect})",
     context,
   );
