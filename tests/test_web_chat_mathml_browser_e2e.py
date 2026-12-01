@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import socket
 import threading
 import time
@@ -166,10 +167,114 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                     assert result["katexFontsReady"] is True, f"{engine_name}: vendored KaTeX fonts did not load"
                     assert int(result["wrapperWidth"]) <= 320
                     assert int(result["wrapperScrollWidth"]) >= int(result["wrapperWidth"])
-                    results[engine_name] = result
+
+                    image_bytes=base64.b64decode(
+                        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAGElEQVR4nAXBAQEAAAjDIG7/zhMWKafAA0LzBf5cKv1OAAAAAElFTkSuQmCC"
+                    )
+                    page.route(
+                        "**/api/media/media_123456/token_12345678",
+                        lambda route: route.fulfill(status=200,content_type="image/png",body=image_bytes),
+                    )
+                    native_visual=page.evaluate("""async () => {
+                      const host=document.createElement("div");
+                      host.id="native-rich-cross-engine";
+                      host.style.cssText=[
+                        "position:fixed","left:12px","top:12px","z-index:2147483647",
+                        "width:760px","max-width:760px","padding:16px",
+                        "background:#fff","color:#202020","font:16px Arial,sans-serif",
+                        "line-height:1.4","box-sizing:border-box"
+                      ].join(";");
+                      document.body.appendChild(host);
+                      const snapshot={
+                        version:1,revision:2,finality:"verified-final",
+                        assets:[location.origin+"/api/media/media_123456/token_12345678"],
+                        files:[],
+                        root:{tag:"div",children:[
+                          {tag:"h2",text:"原生富内容跨浏览器回归"},
+                          {tag:"table",style:{width:"100%"},children:[
+                            {tag:"tbody",children:[
+                              {tag:"tr",children:[
+                                {tag:"td",text:"商品名称"},
+                                {tag:"td",text:"专业录音设备"},
+                              ]},
+                              {tag:"tr",children:[
+                                {tag:"td",text:"价格"},
+                                {tag:"td",text:"$129.00"},
+                              ]},
+                            ]},
+                          ]},
+                          {tag:"img",media_index:0,intrinsic_width:320,intrinsic_height:180},
+                          {tag:"button",interaction_id:"nc_2_1",control:{
+                            kind:"action",label:"下一步",disabled:false,
+                          }},
+                          {tag:"input",interaction_id:"nc_2_2",style:{width:"240px"},control:{
+                            kind:"range",label:"强度",disabled:false,min:0,max:100,step:5,value:50,
+                          }},
+                          {tag:"select",interaction_id:"nc_2_3",style:{width:"240px"},control:{
+                            kind:"select",label:"图表类型",disabled:false,selected:"line",
+                          },children:[
+                            {tag:"option",text:"折线图",control:{
+                              kind:"option",value:"line",disabled:false,selected:true,
+                            }},
+                            {tag:"option",text:"柱状图",control:{
+                              kind:"option",value:"bar",disabled:false,selected:false,
+                            }},
+                          ]},
+                          {tag:"details",interaction_id:"nc_2_4",control:{
+                            kind:"disclosure",open:true,
+                          },children:[
+                            {tag:"summary",text:"详细说明"},
+                            {tag:"p",text:"保留原生折叠内容和状态。"},
+                          ]},
+                        ]},
+                      };
+                      const rendered=window.Chat2APINativeRendererV1.renderNativeSnapshot(
+                        host,snapshot,[],async()=>({ok:true,persisted:true}),
+                      );
+                      if(!rendered)throw new Error("native rich snapshot rejected");
+                      const image=host.querySelector("img");
+                      await image.decode();
+                      const box=selector=>{
+                        const rect=host.querySelector(selector)?.getBoundingClientRect();
+                        return rect?{width:rect.width,height:rect.height}:null;
+                      };
+                      const imageBox=box("img");
+                      return {
+                        rendered,
+                        table:box(".native-table-scroll"),
+                        image:imageBox,
+                        imageNaturalWidth:image.naturalWidth,
+                        action:box(".native-action-control"),
+                        range:box('input[type="range"]'),
+                        select:box("select"),
+                        disclosure:box("details"),
+                        rowCount:host.querySelectorAll("table tr").length,
+                        optionCount:host.querySelectorAll("select option").length,
+                      };
+                    }""")
+                    assert native_visual["rendered"] is True
+                    assert native_visual["imageNaturalWidth"] == 2
+                    assert native_visual["rowCount"] == 2
+                    assert native_visual["optionCount"] == 2
+                    for selector in ("table","image","action","range","select","disclosure"):
+                        assert native_visual[selector] is not None
+                        assert native_visual[selector]["width"] > 0
+                        assert native_visual[selector]["height"] > 0
+                    screenshot=page.locator("#native-rich-cross-engine").screenshot()
+                    assert len(screenshot)>1000
+                    results[engine_name] = {**result,"native_visual":native_visual}
                 finally:
                     context.close()
                     browser.close()
+
+        for metric in ("table","image","action","range","select","disclosure"):
+            for dimension in ("width","height"):
+                values=[float(results[name]["native_visual"][metric][dimension])
+                        for name in ("chromium","firefox","webkit")]
+                assert min(values)>0
+                assert (max(values)-min(values))/max(values)<=0.20, (
+                    f"Native {metric} {dimension} diverged across browser engines: {values}"
+                )
 
         # KaTeX uses the same vendored font files and renderer in all engines.
         # Allow small platform font rasterization differences, but catch a
