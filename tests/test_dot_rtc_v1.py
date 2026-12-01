@@ -65,6 +65,29 @@ def test_peer_close_owner_task_scope_and_exactly_once_finish():
     asyncio.run(scenario())
 
 
+def test_task_stop_closes_all_matching_desktop_rtc_peers():
+    async def scenario():
+        manager=DesktopRTC()
+        finished=[]
+        class Peer:
+            async def close(self):
+                finished.append("closed")
+        async def finish(frame,error):
+            finished.append((frame,error))
+        manager.peers["one"]={"owner":"a","task_id":"task","pc":Peer(),
+            "finish":finish,"last_frame":"frame-one"}
+        manager.peers["two"]={"owner":"a","task_id":"task","pc":Peer(),
+            "finish":finish,"last_frame":"frame-two"}
+        manager.peers["other"]={"owner":"b","task_id":"task","pc":Peer(),
+            "finish":finish,"last_frame":"other"}
+        assert await manager.stop_task("a","task",error="Desktop task stopped")==2
+        assert set(manager.peers)=={"other"}
+        assert finished.count(("frame-one","Desktop task stopped"))==1
+        assert finished.count(("frame-two","Desktop task stopped"))==1
+        assert finished.count("closed")==2
+    asyncio.run(scenario())
+
+
 def test_real_receive_only_rtc_decodes_video_and_releases_peer(monkeypatch):
     """Two in-process peers, no STUN/TURN or external network required."""
     import base64

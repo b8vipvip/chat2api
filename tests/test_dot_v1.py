@@ -2269,3 +2269,58 @@ def test_browser_frame_refresh_and_stream_register_for_immediate_stop(tmp_path,m
         assert final["status"]=="cancelled" and final["stop_requested"]==1
 
     asyncio.run(scenario())
+
+
+def test_stopping_manual_desktop_task_closes_its_webrtc_preview(tmp_path,monkeypatch):
+    import asyncio,uuid
+    from types import SimpleNamespace
+    from fastapi import FastAPI,Request
+    import app.dot_v1 as module
+    from app.dot_v1 import DotGoal
+
+    async def identity(request):
+        return {"user_id":"a","is_guest":False},SimpleNamespace(key_id="a")
+    async def background_identity(app,owner):
+        return {"user_id":owner,"is_guest":False},SimpleNamespace(key_id=owner)
+    monkeypatch.setattr(module,"resolve_web_chat_principal",identity)
+    monkeypatch.setattr(module,"resolve_dot_task_principal",background_identity)
+    monkeypatch.setattr(module,"web_chat_model_decision",lambda *args:{"allowed":True})
+    monkeypatch.setattr(module,"verify_binding",lambda *args:None)
+
+    instances=[]
+    class FakeRTC:
+        def __init__(self):
+            self.stops=[]
+            instances.append(self)
+        async def stop_task(self,owner,task_id,error=""):
+            self.stops.append((owner,task_id,error))
+            return 1
+    monkeypatch.setattr(module,"DesktopRTC",FakeRTC)
+
+    app=FastAPI()
+    app.state.settings=SimpleNamespace(data_dir=tmp_path)
+    module.install_dot_v1(app)
+    store=app.state.dot_store
+    row=store.create("a",DotGoal(goal="preview desktop",model="default",provider="desktop_session",
+        idempotency_key=uuid.uuid4()),"binding")
+    store.schedule("a",row["id"])
+    paused=store.control("a",row["id"],"pause")
+    store.frame_refresh_claim("a",row["id"],paused["updated"])
+    endpoints={route.path:route.endpoint for route in app.routes if hasattr(route,"path")}
+    control=endpoints["/api/user/chat/dot/tasks/{task_id}/control/{action}"]
+
+    def request(path):
+        return Request({
+            "type":"http","asgi":{"version":"3.0"},"http_version":"1.1","method":"POST",
+            "scheme":"http","path":path,"raw_path":path.encode(),"query_string":b"",
+            "headers":[(b"x-chat2api-user-id",b"a"),(b"origin",b"http://testserver"),
+                       (b"host",b"testserver")],
+            "server":("testserver",80),"client":("testclient",12345),"app":app,
+        })
+
+    result=asyncio.run(control(uuid.UUID(row["id"]),"stop",
+        request("/api/user/chat/dot/tasks/"+row["id"]+"/control/stop")))
+    assert result.status_code==200
+    assert instances[0].stops==[("a",row["id"],"Desktop task stopped")]
+    final=next(item for item in store.list("a") if item["id"]==row["id"])
+    assert final["status"]=="manual" and final["stop_requested"]==1
