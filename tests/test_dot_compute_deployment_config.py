@@ -1,0 +1,26 @@
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_api_container_mounts_only_read_only_dot_runner_socket():
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
+
+    assert "./data/dot-compute:/run/chat2api-dot:ro" in compose
+    assert "/var/run/docker.sock" not in compose
+    assert "CHAT2API_DOT_COMPUTE_SOCKET=/run/chat2api-dot/compute.sock" in env_example
+
+
+def test_dot_runner_template_pins_images_and_keeps_state_keys_operator_owned():
+    runner_env = (ROOT / "scripts/dot_compute_runner.env.example").read_text(encoding="utf-8")
+    deployment = (ROOT / "docs/DOT_COMPUTE_RUNNER.md").read_text(encoding="utf-8")
+
+    assert runner_env.count("@sha256:REPLACE_WITH_64_HEX_DIGEST") == 4
+    assert "DOT_DESKTOP_PERSISTENCE_ENABLED=1" in runner_env
+    assert "DOT_DESKTOP_STATE_KEY_FILE=" in runner_env
+    assert "DOT_BROWSER_STATE_KEY_FILE=" in runner_env
+    assert "runsc" in deployment
+    assert "must never receive the Docker socket" in deployment
+    assert "read-only" in deployment
