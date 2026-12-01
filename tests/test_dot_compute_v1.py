@@ -564,6 +564,15 @@ def test_delete_browser_task_closes_only_matching_session_and_preserves_profile(
     assert runner.load_browser_profile(owner)["dot_checkpoint_v1"]["task"]==other
 
 
+def test_delete_browser_task_without_profile_storage_is_idempotent(monkeypatch):
+    monkeypatch.delenv("DOT_BROWSER_STATE_DIR",raising=False)
+    monkeypatch.setenv("DOT_BROWSER_SESSION_ENABLED","0")
+    monkeypatch.setattr(runner,"SESSIONS",{})
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    result=runner.session_command("e"*64,"f"*36,"delete_task_session",{},manual=True)
+    assert result["ok"] is True
+
+
 def test_browser_restore_is_manual_and_never_closes_another_task(monkeypatch):
     monkeypatch.setenv("DOT_BROWSER_SESSION_ENABLED","1")
     monkeypatch.setenv("DOT_BROWSER_ALLOWED_HOSTS","example.com")
