@@ -544,11 +544,30 @@ def session_command(owner, task, tool, args, client=None, *, manual=False):
         session=SESSIONS.get(owner)
         if session is not None and session["task"]==task:
             close_session(owner)
-        # If browser profile persistence was never configured, this task could
-        # not have written a durable recovery pointer. Closing any live process
-        # is sufficient and avoids a permanent tombstone for unused tasks.
-        if not os.environ.get("DOT_BROWSER_STATE_DIR"):
+        # If profile storage or this user's profile file never existed, no
+        # durable recovery pointer can remain. Check before requiring the key:
+        # unused tasks must still be deletable after profile setup is removed.
+        raw_dir=os.environ.get("DOT_BROWSER_STATE_DIR","")
+        if not raw_dir:
             return {"ok":True,"data":[{"text":"Browser task session closed; no persistent profile configured"}]}
+        if not raw_dir.startswith("/"):
+            raise Rejected("Unsafe encrypted browser profile directory")
+        directory=Path(raw_dir)
+        try:
+            directory_info=os.lstat(directory)
+        except FileNotFoundError:
+            return {"ok":True,"data":[{"text":"Browser task session closed; no profile directory"}]}
+        if (not stat.S_ISDIR(directory_info.st_mode) or directory_info.st_uid!=os.getuid()
+                or directory_info.st_mode&0o077):
+            raise Rejected("Unsafe encrypted browser profile directory")
+        profile_path=directory/(owner+".bin")
+        try:
+            profile_info=os.lstat(profile_path)
+        except FileNotFoundError:
+            return {"ok":True,"data":[{"text":"Browser task session closed; no saved profile"}]}
+        if (not stat.S_ISREG(profile_info.st_mode) or profile_info.st_uid!=os.getuid()
+                or profile_info.st_mode&0o077 or profile_info.st_size>MAX_PROFILE_STATE+64):
+            raise Rejected("Unsafe encrypted browser profile")
         # Preserve cookies and origins for the user, but discard the deleted
         # task's safe-GET recovery pointer so it cannot be resumed later.
         state=load_browser_profile(owner)
