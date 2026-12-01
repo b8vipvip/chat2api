@@ -582,6 +582,56 @@ def test_native_radio_select_and_disclosure_actions_share_revision_chain(tmp_pat
         assert [item["revision"] for item in socket.sent]==[1,2,3]
 
 
+def test_web_chat_native_sse_emits_ready_archive_before_terminal_marker(tmp_path: Path) -> None:
+    settings=Settings(
+        CHAT2API_API_KEY="web-chat-native-sse-master-key",
+        CHAT2API_DATA_DIR=str(tmp_path),
+    )
+    app=create_app(settings)
+    shared_key=_install_shared_web_chat(app)
+    request_id="req_native_sse_archive_1234"
+    polls=[]
+
+    async def native_snapshot(_request_id,_owner,**_kwargs):
+        polls.append(1)
+        status="processing" if len(polls)==1 else "ready"
+        return {
+            "version":1,"revision":4,"finality":"verified-final",
+            "assets":[],
+            "files":[{"filename":"report.xlsx",
+                "url":"https://files.example.test/api/generated-files/pending/pgen_abcdef/token_12345678",
+                "bytes":128,"mime_type":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "status":status}],
+            "root":{"tag":"p","text":"原生内容已完成，文件归档仍在进行"},
+            "_pending_archive_pollable":len(polls)==1,
+        }
+
+    app.state.native_response_snapshot=native_snapshot
+    with TestClient(app) as client:
+        registered=client.post("/api/user/register",headers={"Origin":"http://testserver"},
+            json={"email":"native-sse-owner@example.test","password":"native-sse-owner-password"})
+        assert registered.status_code==200,registered.text
+        owner_key=client.get("/api/user/chat/session").json()["key_id"]
+        asyncio.run(app.state.telemetry.upsert({
+            "request_id":request_id,"api_key_id":owner_key,
+            "shared_api_key_id":shared_key["key_id"],"web_chat_mode":True,
+            "status":"completed","client_id":"worker-native-sse",
+            "diagnostics":{"native_snapshot_terminal_complete":True,
+                "native_capture_revision":4,"native_snapshot_received_revision":4,
+                "native_layout_summary":{"revision":4,"images":0,"archived_assets":0}},
+            "response_media":[],"response_generated_files":[],
+        }))
+        response=client.get(f"/api/user/chat/requests/{request_id}/native-content/events")
+        assert response.status_code==200,response.text
+        assert len(polls)==2
+        assert response.text.count("event: native.snapshot")==2
+        processing=response.text.index('"status":"processing"')
+        ready=response.text.index('"status":"ready"')
+        terminal=response.text.index("event: native.end")
+        assert processing<ready<terminal
+        assert response.text.count("event: native.end")==1
+
+
 def test_native_canvas_refresh_allows_bounded_live_frame_cadence(tmp_path: Path) -> None:
     import base64
     import io
