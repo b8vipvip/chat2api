@@ -488,8 +488,23 @@ class DotStore:
     def admin_users(self):
         now=time.time(); day=time.strftime("%Y-%m-%d",time.gmtime(now))
         with self.tx() as db:
-            owners=[row["owner"] for row in db.execute(
-                "SELECT owner FROM dot_tasks UNION SELECT owner FROM dot_user_policy UNION SELECT owner FROM dot_local_devices UNION SELECT owner FROM dot_device_jobs ORDER BY owner")]
+            owners=[row["owner"] for row in db.execute("""
+                SELECT owner FROM dot_tasks
+                UNION SELECT owner FROM dot_user_policy
+                UNION SELECT owner FROM dot_local_devices
+                UNION SELECT owner FROM dot_device_jobs
+                UNION SELECT owner FROM dot_profiles
+                UNION SELECT owner FROM dot_memory
+                UNION SELECT owner FROM dot_memory_settings
+                UNION SELECT owner FROM dot_memory_items
+                UNION SELECT owner FROM dot_memory_history
+                UNION SELECT owner FROM dot_proactive_rules
+                UNION SELECT owner FROM dot_notifications
+                UNION SELECT owner FROM dot_daily_usage
+                UNION SELECT owner FROM dot_task_admissions
+                UNION SELECT owner FROM dot_approval_audit
+                UNION SELECT owner FROM dot_desktop_cleanup
+                ORDER BY owner""")]
             result=[]
             for owner in owners:
                 policy=self._policy(db,owner)
