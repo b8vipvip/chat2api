@@ -2334,8 +2334,17 @@ class DotStore:
                 raise KeyError(task_id)
             if row["status"] in {"running", "scheduled", "paused", "manual"}:
                 raise ValueError("active task cannot be deleted; stop it first")
+            # Task-owned evidence can contain screenshots, selected text,
+            # provider results and temporary browser authorization. Remove it
+            # in the same transaction as the task so deletion cannot leave
+            # sensitive orphan records visible to later sessions.
             db.execute("DELETE FROM dot_agent_tool_steps WHERE owner=? AND task_id=?", (owner,task_id))
             db.execute("DELETE FROM dot_agent_partial_results WHERE owner=? AND task_id=?", (owner,task_id))
+            db.execute("DELETE FROM dot_device_jobs WHERE owner=? AND parent_task_id=?", (owner,task_id))
+            db.execute("DELETE FROM dot_notifications WHERE owner=? AND task_id=?", (owner,task_id))
+            db.execute("DELETE FROM dot_turn_grants WHERE owner=? AND task_id=?", (owner,task_id))
+            # Keep dot_task_admissions (anti-replay/quota) and approval audit
+            # records; neither is task payload or a reusable capability.
             db.execute("DELETE FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id))
 
 
