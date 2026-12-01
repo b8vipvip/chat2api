@@ -1786,6 +1786,25 @@ def test_dynamic_agent_scheduler_supports_six_bounded_nodes_and_dependencies(tmp
     assert len(ids)==MAX_DYNAMIC_AGENTS+6+1 and len(set(ids))==len(ids)
 
 
+def test_admin_policy_disable_marks_manual_requests_for_immediate_cancellation(tmp_path):
+    import hashlib,uuid
+    store=DotStore(tmp_path)
+    row=store.create("a",DotGoal(goal="inspect browser",model="default",provider="browser_session",
+        idempotency_key=uuid.uuid4()))
+    store.schedule("a",row["id"])
+    store.control("a",row["id"],"pause")
+    paused=next(item for item in store.list("a") if item["id"]==row["id"])
+    task=store.manual_claim("a",row["id"],paused["updated"],"observe")
+    owner_hash=hashlib.sha256(b"a").hexdigest()
+    store.admin_set_policy(owner_hash,{
+        "enabled":False,"max_active_tasks":1,"max_daily_tasks":100,
+        "max_daily_tool_calls":100,"max_browser_actions_per_task":30,
+        "require_approval_for_compute":False,
+    })
+    candidates=store.manual_stop_candidates(owner_hash)
+    assert candidates==[{"owner":"a","id":row["id"],"request_id":task["request_id"]}]
+
+
 def test_manual_stop_fences_and_cancels_inflight_interactive_action(tmp_path):
     import asyncio,uuid
     from types import SimpleNamespace

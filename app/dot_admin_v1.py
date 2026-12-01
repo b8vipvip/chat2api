@@ -111,6 +111,11 @@ def install_dot_admin_v1(app: FastAPI) -> None:
             result=store().admin_set_policy(owner_hash,body.model_dump())
         except (KeyError,ValueError) as error:
             raise HTTPException(status_code=422,detail="Unknown account or invalid policy") from error
+        if not body.enabled or body.require_approval_for_compute:
+            runtime=getattr(app.state,"dot_runtime",None)
+            if runtime is not None:
+                for task in store().manual_stop_candidates(owner_hash):
+                    runtime.cancel_manual(task["owner"],task["id"],task["request_id"])
         return JSONResponse(result,headers={"Cache-Control":"no-store"})
 
     @app.post("/api/admin/dot/tasks/{task_id}/approval")

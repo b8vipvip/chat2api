@@ -512,6 +512,15 @@ class DotStore:
                 "created":row["created"],"updated":row["updated"],"run_at":row["run_at"],
                 "error":row["error"][:160]} for row in rows]
 
+    def manual_stop_candidates(self, owner_hash):
+        # Resolve the opaque admin account hash internally; never expose the
+        # account ID in the administrator-facing task listing.
+        with self.tx() as db:
+            owner=self._owner_for_hash(db,owner_hash)
+            rows=db.execute("""SELECT id,request_id FROM dot_tasks
+                WHERE owner=? AND status='manual' AND stop_requested=1""",(owner,)).fetchall()
+            return [{"owner":owner,"id":row["id"],"request_id":row["request_id"]} for row in rows]
+
     def admin_set_policy(self, owner_hash, policy):
         now=time.time()
         with self.tx() as db:
