@@ -1008,13 +1008,30 @@ def test_desktop_environment_restore_rolls_back_when_app_launch_fails(tmp_path):
     desktop.apps=[]
     desktop.app_names={}
     desktop.children=[]
+    class FakeProcess:
+        pid=123
+        terminated=False
+        def poll(self):
+            return 0 if self.terminated else None
+        def terminate(self):
+            self.terminated=True
+        def wait(self,timeout=None):
+            return 0
+        def kill(self):
+            self.terminated=True
+    process=FakeProcess()
     def fail_open(app):
+        desktop.children.append(process)
+        desktop.apps.append(process)
+        desktop.app_names[process.pid]=app
         raise RuntimeError("app launch failed")
     desktop.open_app=fail_open
     env={"apps":["editor"],"config":[
         {"name":"mousepad/mousepadrc","data":base64.b64encode(b"first config").decode()}]}
     with pytest.raises(RuntimeError,match="app launch failed"):
         desktop.import_environment(env)
+    assert process.terminated
+    assert desktop.children==[] and desktop.apps==[] and desktop.app_names=={}
     assert not (desktop.config/"mousepad").exists()
 
 
