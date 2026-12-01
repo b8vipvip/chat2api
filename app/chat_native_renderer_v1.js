@@ -228,8 +228,9 @@
     py:"python",python3:"python",sh:"shell",bash:"shell",zsh:"shell",fish:"shell",
     yml:"yaml",htm:"html",xhtml:"html",svg:"xml",scss:"css",less:"css",
     c:"cpp",h:"cpp",cc:"cpp",cxx:"cpp",hpp:"cpp",cs:"csharp",
-    "c#":"csharp",golang:"go",rs:"rust",rb:"ruby",kt:"kotlin",
-    ps1:"powershell",psm1:"powershell",patch:"diff",
+    "c#":"csharp","c++":"cpp",golang:"go",rs:"rust",rb:"ruby",kt:"kotlin",
+    ps1:"powershell",psm1:"powershell",patch:"diff",docker:"dockerfile",
+    gql:"graphql",proto:"protobuf",properties:"ini",cfg:"ini",conf:"ini",
     txt:"plain",text:"plain",plaintext:"plain",none:"plain",plain:"plain",
   });
   function normalizeCodeLanguage(hint) {
@@ -238,7 +239,7 @@
     return CODE_LANGUAGE_ALIASES[raw] || (
       ["javascript","typescript","tsx","jsx","python","shell","sql","json","yaml","toml",
        "html","xml","css","diff","go","rust","java","csharp","cpp","php","ruby",
-       "kotlin","swift","powershell","plain"].includes(raw) ? raw : ""
+       "kotlin","swift","powershell","dockerfile","graphql","protobuf","ini","plain"].includes(raw) ? raw : ""
     );
   }
   function codeLanguage(text,hint) {
@@ -291,9 +292,9 @@
 
   const CODE_NUMBER_SOURCE="\\b(?:0[xX][\\da-fA-F]+|0[bB][01]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)(?:n)?\\b";
   const CODE_STRING_SOURCE="\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'|\\x60(?:\\\\.|[^\\x60\\\\\\n])*\\x60";
-  function codePattern(commentSource,keywordSource,stringSource=CODE_STRING_SOURCE) {
+  function codePattern(commentSource,keywordSource,stringSource=CODE_STRING_SOURCE,flags="g") {
     return {pattern:new RegExp("(" + commentSource + ")|(" + stringSource + ")|(" +
-      CODE_NUMBER_SOURCE + ")|\\b(" + keywordSource + ")\\b","g"),
+      CODE_NUMBER_SOURCE + ")|\\b(" + keywordSource + ")\\b",flags),
       types:["comment","string","number","keyword"]};
   }
   const CODE_HIGHLIGHTERS = {
@@ -335,6 +336,15 @@
       "alias|and|begin|break|case|class|def|defined|do|else|elsif|end|ensure|false|for|if|in|module|next|nil|not|or|redo|rescue|retry|return|self|super|then|true|undef|unless|until|when|while|yield|require"),
     powershell:codePattern("#[^\\n]*",
       "begin|break|catch|class|continue|data|define|do|dynamicparam|else|elseif|end|enum|exit|filter|finally|for|foreach|from|function|if|in|inlinescript|parallel|param|process|return|sequence|switch|throw|trap|try|until|using|var|while|workflow"),
+    dockerfile:codePattern("#[^\n]*",
+      "add|arg|cmd|copy|entrypoint|env|expose|from|healthcheck|label|maintainer|onbuild|run|shell|stopsignal|user|volume|workdir",
+      CODE_STRING_SOURCE,"gi"),
+    graphql:codePattern("#[^\n]*",
+      "query|mutation|subscription|fragment|on|scalar|type|interface|union|enum|input|extend|schema|directive|implements|repeatable|true|false|null"),
+    protobuf:codePattern("//[^\n]*|/\*[\s\S]*?\*/",
+      "syntax|edition|package|import|public|weak|option|message|enum|service|rpc|returns|stream|oneof|map|repeated|optional|required|reserved|extensions|extend|to|max|group"),
+    ini:{pattern:/(^[ \t]*[;#][^\n]*)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(\b\d+(?:\.\d+)?\b)|(\b(?:true|false|yes|no|on|off|null)\b)|(^\s*\[[^\]\n]+\])|(^\s*[A-Za-z_][\w.-]*(?=\s*=))/gim,
+      types:["comment","string","number","keyword","key","key"]},
     yaml:{pattern:/(#[^\n]*)|("(?:\\.|[^"\\])*"|'(?:''|[^'])*')|(\b-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|\b(true|false|null|yes|no|on|off)\b|(^\s*(?:-\s*)?[A-Za-z_][\w.-]*(?=\s*:))/gim,
       types:["comment","string","number","keyword","key"]},
     toml:{pattern:/(#[^\n]*)|("(?:\\.|[^"\\])*"|'(?:[^'])*')|(\b-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|\b(true|false)\b|(^\s*\[[^\]\n]+\]|^\s*[A-Za-z_][\w.-]*(?=\s*=))/gim,
