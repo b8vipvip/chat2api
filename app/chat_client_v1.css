@@ -201,7 +201,7 @@ a{color:inherit}
 .native-rich-root details>summary{cursor:pointer;font-weight:600;user-select:none}
 .native-rich-root input[type=checkbox],.native-rich-root input[type=radio]{accent-color:var(--accent);vertical-align:middle}
 .native-rich-root input[type=range]{box-sizing:border-box;min-height:24px;max-width:min(100%,360px);accent-color:var(--accent);vertical-align:middle}
-.native-rich-root select{max-width:100%;padding:6px 9px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--text)}
+.native-rich-root select{max-width:100%;min-height:44px;padding:6px 9px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--text)}
 .native-rich-root .native-copy-control{margin:4px 0;padding:5px 9px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--text);font:inherit;font-size:12px;cursor:pointer}
 .native-rich-root .native-copy-control:hover{border-color:var(--accent)}
 .native-generated-files{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
