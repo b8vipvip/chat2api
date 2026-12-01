@@ -94,9 +94,10 @@ def read_selected_text(path, check, confirm):
         if (not stat.S_ISREG(opened.st_mode) or not stat.S_ISREG(current.st_mode)
                 or identity(before)!=identity(opened) or identity(opened)!=identity(current)):
             raise ValueError("Selected file changed while opening")
-        # On platforms without O_NOFOLLOW, require stable file identity so a
-        # symlink swap between lstat and open fails closed.
-        if not getattr(os,"O_NOFOLLOW",0) and not opened.st_ino:
+        # Require a real file identity on every platform. O_NOFOLLOW blocks
+        # final-component symlinks where available; the inode comparison also
+        # catches a regular-file replacement between lstat and open.
+        if not before.st_ino or not opened.st_ino or not current.st_ino:
             raise ValueError("Filesystem cannot verify selected file identity")
         check()
         with os.fdopen(fd,"rb",closefd=False) as source:
