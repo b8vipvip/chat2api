@@ -1519,12 +1519,16 @@ class DotStore:
                  int(clear_frame),frame,task["owner"],task["id"]))
             if autosave is not None or status!="paused":
                 enabled=int(autosave is True and status=="paused")
+                # If an enable request may have reached the Runner but the
+                # task did not return to a resumable paused state, enqueue an
+                # explicit disable even when the DB had not recorded it yet.
+                revoke_requested=int(autosave is True and status!="paused")
                 db.execute("""UPDATE dot_tasks SET desktop_autosave=?,
                     desktop_autosave_revocation_pending=CASE
                         WHEN ?=1 THEN 0
-                        WHEN desktop_autosave=1 THEN 1
+                        WHEN desktop_autosave=1 OR ?=1 THEN 1
                         ELSE desktop_autosave_revocation_pending END
-                    WHERE owner=? AND id=?""",(enabled,enabled,task["owner"],task["id"]))
+                    WHERE owner=? AND id=?""",(enabled,enabled,revoke_requested,task["owner"],task["id"]))
             self._notify_terminal(db,task["owner"],task["id"],status,"",error,now)
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",
                                    (task["owner"],task["id"])).fetchone())
@@ -3322,6 +3326,7 @@ def install_dot_v1(app: FastAPI):
             try:
                 await asyncio.shield(asyncio.to_thread(store.manual_finish,task,
                     error="Manual action cancelled; remote cleanup "+("confirmed" if stop_confirmed else "not confirmed"),
+                    autosave=True if body.action=="enable_autosave" else None,
                     stop_confirmed=stop_confirmed))
             except ValueError:
                 pass
@@ -3334,7 +3339,8 @@ def install_dot_v1(app: FastAPI):
                         evidence={"data":[{"text":"Workspace request rejected; no successful checkpoint transition"}]},
                         stop_confirmed=True)
                 else:
-                    await asyncio.to_thread(store.manual_finish,task,error="Manual action failed; state uncertain")
+                    await asyncio.to_thread(store.manual_finish,task,error="Manual action failed; state uncertain",
+                        autosave=True if body.action=="enable_autosave" else None)
             except ValueError:
                 pass
             if isinstance(error,HTTPException):

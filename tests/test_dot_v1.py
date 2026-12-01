@@ -1865,6 +1865,40 @@ def test_manual_stop_without_runner_cleanup_ack_is_interrupted(tmp_path):
         store.manual_claim("a",row["id"],result["updated"],"observe")
 
 
+
+
+
+def test_enable_autosave_racing_stop_always_queues_runner_revocation(tmp_path):
+    import uuid
+    store=DotStore(tmp_path)
+    row=store.create("a",DotGoal(goal="enable desktop autosave",model="default",provider="desktop_session",
+        idempotency_key=uuid.uuid4()))
+    store.schedule("a",row["id"])
+    store.control("a",row["id"],"pause")
+    paused=next(item for item in store.list("a") if item["id"]==row["id"])
+    task=store.manual_claim("a",row["id"],paused["updated"],"enable_autosave")
+    # The DB still says autosave=0 while the remote Runner may already have
+    # enabled it; Stop must persist a revoke intent regardless of that old value.
+    store.control("a",row["id"],"stop")
+    result=store.manual_finish(task,error="Enable response lost during stop",
+                               autosave=True,stop_confirmed=False)
+    assert result["status"]=="interrupted"
+    assert result["desktop_autosave"]==0
+    assert result["desktop_autosave_revocation_pending"]==1
+    assert [item["id"] for item in store.autosave_revocation_candidates()]==[row["id"]]
+
+    row2=store.create("a",DotGoal(goal="enable autosave normally",model="default",provider="desktop_session",
+        idempotency_key=uuid.uuid4()))
+    store.schedule("a",row2["id"])
+    store.control("a",row2["id"],"pause")
+    paused2=next(item for item in store.list("a") if item["id"]==row2["id"])
+    task2=store.manual_claim("a",row2["id"],paused2["updated"],"enable_autosave")
+    result2=store.manual_finish(task2,autosave=True,stop_confirmed=True)
+    assert result2["status"]=="paused"
+    assert result2["desktop_autosave"]==1
+    assert result2["desktop_autosave_revocation_pending"]==0
+
+
 def test_desktop_autosave_revocation_is_durable_and_acknowledged(tmp_path):
     import uuid
     store=DotStore(tmp_path)
