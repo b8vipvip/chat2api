@@ -39,7 +39,8 @@ def compute_binding(provider: str, *, allow_cleanup: bool = False) -> str | None
     return "compute-v1:" + revision + ":" + provider
 
 
-async def execute_compute(user, provider, tool, arguments, *, task_id=None, manual=False, visual=False):
+async def execute_compute(user, provider, tool, arguments, *, task_id=None, manual=False, visual=False,
+                          timeout_seconds=90):
     cleanup = (provider, tool) in {
         ("browser_session", "delete_task_session"),
         ("desktop_session", "delete_task_state"),
@@ -69,7 +70,7 @@ async def execute_compute(user, provider, tool, arguments, *, task_id=None, manu
     writer = None
     cancel_ack = None
     try:
-        async with asyncio.timeout(90):
+        async with asyncio.timeout(timeout_seconds):
             reader, writer = await asyncio.open_unix_connection(
                 os.environ["CHAT2API_DOT_COMPUTE_SOCKET"], limit=MAX_REPLY)
             writer.write(payload)

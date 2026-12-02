@@ -3757,7 +3757,10 @@ def install_dot_v1(app: FastAPI):
             verify_binding(app,task)
             user,current=await resolve_dot_task_principal(app,owner)
             check_dot_model(app,current,task["model"])
-            reply=await execute_compute(user,"desktop_session","frame",{},task_id=str(task_id),manual=False)
+            # Frame capture is a latency-sensitive read. A wedged runner must
+            # not hold a WebRTC track for the generic 90-second tool deadline.
+            reply=await execute_compute(user,"desktop_session","frame",{},task_id=str(task_id),
+                                        manual=False,timeout_seconds=5)
             if not isinstance(reply,JSONResponse) or reply.status_code!=200:
                 raise RuntimeError("Desktop frame capture failed")
             frame=validated_frame(json.loads(reply.body).get("frame"))

@@ -197,6 +197,39 @@ def test_compute_client_preserves_confirmed_missing_session_status(tmp_path,monk
     asyncio.run(scenario())
 
 
+def test_compute_client_supports_short_read_deadlines(tmp_path,monkeypatch):
+    import asyncio
+    from fastapi import HTTPException
+    from app.dot_compute_v1 import execute_compute
+
+    async def scenario():
+        path=str(tmp_path/"slow-runner.sock")
+        disconnected=asyncio.Event()
+        async def handle(reader,writer):
+            try:
+                await reader.readline()
+                await reader.read()
+            finally:
+                disconnected.set()
+                writer.close()
+                await writer.wait_closed()
+        server=await asyncio.start_unix_server(handle,path=path)
+        monkeypatch.setenv("CHAT2API_DOT_COMPUTE_SOCKET",path)
+        monkeypatch.setenv("CHAT2API_DOT_COMPUTE_REVISION","test-revision")
+        monkeypatch.setenv("CHAT2API_DOT_COMPUTE_PROVIDERS","code")
+        try:
+            with pytest.raises(HTTPException) as error:
+                await execute_compute({"user_id":"a"},"code","run_python",{"code":"print(1)"},
+                                      timeout_seconds=0.02)
+            assert error.value.status_code==504
+            await asyncio.wait_for(disconnected.wait(),timeout=1)
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    asyncio.run(scenario())
+
+
 def test_socket_disconnect_signals_cancel():
     left,right = runner.socket.socketpair()
     try:
