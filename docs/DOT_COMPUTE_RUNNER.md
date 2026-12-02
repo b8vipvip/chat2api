@@ -119,7 +119,8 @@ fall back to an in-process or unsandboxed executor.
 
 The desktop checkpoint persists the user HOME/workspace (including
 Desktop, Documents, Downloads, hidden files, and user-space tools/libraries under
-`~/.local`, subject to file-count, size and sensitive-path limits). SSH/GPG
+`~/.local`, preserving the executable bit required by user-installed tools,
+subject to file-count, size and sensitive-path limits). SSH/GPG
 credentials, keyrings, KWallet data, shell startup/history and XDG cache/config
 roots are excluded. The separately restored configuration allowlist includes
 Mousepad, PCManFM and GTK 3 appearance settings. Only fixed allowlisted running
