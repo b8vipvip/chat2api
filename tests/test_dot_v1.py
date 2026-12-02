@@ -864,6 +864,14 @@ def test_admin_quota_listing_includes_dot_only_accounts(tmp_path):
     assert store._owner_hash("agent-result-only") in rows
     assert rows[store._owner_hash("profile-only")]["tasks"]==0
 
+    # Every owner source included in the admin listing must also be resolvable
+    # for policy changes, even when no dot_tasks/dot_user_policy row exists.
+    for owner in ("profile-only","cleanup-only","memory-only","pairing-only",
+                  "grant-only","agent-step-only","agent-result-only"):
+        changed=store.admin_set_policy(store._owner_hash(owner),
+            {**store._default_policy(),"enabled":False})
+        assert changed["enabled"] is False
+
 
 def test_dot_admission_budget_survives_delete_and_restart(tmp_path):
     store=DotStore(tmp_path)

@@ -448,7 +448,29 @@ class DotStore:
     def _owner_for_hash(self, db, owner_hash):
         if not isinstance(owner_hash,str) or len(owner_hash)!=64 or any(c not in "0123456789abcdef" for c in owner_hash):
             raise ValueError("invalid account hash")
-        rows=db.execute("SELECT owner FROM dot_tasks UNION SELECT owner FROM dot_user_policy UNION SELECT owner FROM dot_local_devices UNION SELECT owner FROM dot_device_jobs").fetchall()
+        # Keep account resolution aligned with admin_users()/admin_overview().
+        # A Dot account may exist only through memory, profiles, approvals,
+        # proactive rules, notifications or cleanup state and still needs to
+        # be addressable by an administrator before a policy row/task exists.
+        rows=db.execute("""SELECT owner FROM dot_tasks
+            UNION SELECT owner FROM dot_user_policy
+            UNION SELECT owner FROM dot_local_devices
+            UNION SELECT owner FROM dot_device_pairings
+            UNION SELECT owner FROM dot_device_jobs
+            UNION SELECT owner FROM dot_turn_grants
+            UNION SELECT owner FROM dot_agent_tool_steps
+            UNION SELECT owner FROM dot_agent_partial_results
+            UNION SELECT owner FROM dot_profiles
+            UNION SELECT owner FROM dot_memory
+            UNION SELECT owner FROM dot_memory_settings
+            UNION SELECT owner FROM dot_memory_items
+            UNION SELECT owner FROM dot_memory_history
+            UNION SELECT owner FROM dot_proactive_rules
+            UNION SELECT owner FROM dot_notifications
+            UNION SELECT owner FROM dot_daily_usage
+            UNION SELECT owner FROM dot_task_admissions
+            UNION SELECT owner FROM dot_approval_audit
+            UNION SELECT owner FROM dot_desktop_cleanup""").fetchall()
         for row in rows:
             if secrets.compare_digest(self._owner_hash(row["owner"]),owner_hash):
                 return row["owner"]
