@@ -203,6 +203,50 @@ def test_broker_uses_explicit_references_when_tool_metadata_was_truncated() -> N
     asyncio.run(scenario())
 
 
+def test_broker_merges_tool_references_into_the_final_web_chat_terminal() -> None:
+    async def scenario() -> None:
+        broker = RequestBroker()
+        state = await broker.create("req_tool_refs_union", "worker-client")
+        state.mode1_web_chat = True
+
+        accepted = await broker.publish("req_tool_refs_union", {
+            "type": "chat.tool.result",
+            "tool_name": "browser.search",
+            "call_id": "call-union",
+            "result_id": "result-union",
+            "status": "completed",
+            "output": "Found sources",
+            "metadata": {
+                "citations": [{
+                    "title": "Metadata source",
+                    "url": "https://metadata.example.org/source",
+                }],
+            },
+            "references": [{
+                "title": "Worker-extracted source",
+                "url": "https://worker.example.org/source",
+                "id": "turnWorker0",
+            }],
+        })
+        assert accepted is True
+        tool_event = await state.queue.get()
+        assert len(tool_event["references"]) == 2
+
+        accepted = await broker.publish("req_tool_refs_union", {
+            "type": "chat.completed",
+            "text": "The answer includes two cited sources.",
+            "diagnostics": {"native_citation_text_match": True},
+        })
+        assert accepted is True
+        terminal = await state.queue.get()
+        assert [item["url"] for item in terminal["references"]] == [
+            "https://metadata.example.org/source",
+            "https://worker.example.org/source",
+        ]
+
+    asyncio.run(scenario())
+
+
 def test_broker_does_not_forward_web_chat_citations_to_mode2_sdk_events() -> None:
     async def scenario() -> None:
         broker = RequestBroker()

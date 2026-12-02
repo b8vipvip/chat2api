@@ -672,11 +672,15 @@ class RequestBroker:
             # Citation metadata is attached only to the Web Chat presentation
             # lane. Ordinary Mode 2 SDK streams must not receive UI-only sources.
             if state.mode1_web_chat:
-                references = extract_tool_references(event.get("metadata"))
-                if not references:
-                    references = normalize_tool_references(event.get("references"))
+                references = normalize_tool_references([
+                    *extract_tool_references(event.get("metadata")),
+                    *normalize_tool_references(event.get("references")),
+                ])
                 if references:
                     normalized["references"] = references
+                    state.references = normalize_tool_references([
+                        *state.references, *references,
+                    ])
             event_cursor = event.get("event_id")
             if isinstance(event_cursor, int) and event_cursor > 0:
                 normalized["event_id"] = event_cursor
@@ -686,9 +690,10 @@ class RequestBroker:
             # It may enrich a reply but can never change answer text or finality.
             if not state.mode1_web_chat:
                 return True
-            references = extract_tool_references(event.get("metadata"))
-            if not references:
-                references = normalize_tool_references(event.get("references"))
+            references = normalize_tool_references([
+                *extract_tool_references(event.get("metadata")),
+                *normalize_tool_references(event.get("references")),
+            ])
             if not references:
                 return True
             state.references = normalize_tool_references([
@@ -704,9 +709,10 @@ class RequestBroker:
                 event["event_id"] = reference_event_id
         elif event_type == "chat.completed":
             if state.mode1_web_chat:
-                terminal_references = extract_tool_references(event.get("metadata"))
-                if not terminal_references:
-                    terminal_references = normalize_tool_references(event.get("references"))
+                terminal_references = normalize_tool_references([
+                    *extract_tool_references(event.get("metadata")),
+                    *normalize_tool_references(event.get("references")),
+                ])
                 if terminal_references:
                     state.references = normalize_tool_references([
                         *state.references, *terminal_references,

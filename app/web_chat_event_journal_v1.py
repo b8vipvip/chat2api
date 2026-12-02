@@ -212,9 +212,10 @@ class WebChatEventJournal:
             snapshot = _text(event.get("text"), _MAX_TEXT_CHARS)
             return ("worker.snapshot", {"text": snapshot}) if snapshot else None
         if event_type == "chat.references":
-            references = extract_tool_references(event.get("metadata"))
-            if not references:
-                references = normalize_tool_references(event.get("references"))
+            references = normalize_tool_references([
+                *extract_tool_references(event.get("metadata")),
+                *normalize_tool_references(event.get("references")),
+            ])
             if not references:
                 return None
             return "chat.references", {
@@ -232,9 +233,10 @@ class WebChatEventJournal:
                 "status": _text(event.get("status"), 24),
                 field: _text(event.get(field), _MAX_TOOL_TEXT_CHARS),
             }
-            references = extract_tool_references(event.get("metadata"))
-            if not references:
-                references = normalize_tool_references(event.get("references"))
+            references = normalize_tool_references([
+                *extract_tool_references(event.get("metadata")),
+                *normalize_tool_references(event.get("references")),
+            ])
             if references:
                 payload["references"] = references
             return event_type, payload
@@ -248,9 +250,10 @@ class WebChatEventJournal:
                 "text_chars": len(terminal_text) if isinstance(terminal_text, str) else 0,
             }
             if event_type == "chat.completed":
-                references = extract_tool_references(event.get("metadata"))
-                if not references:
-                    references = normalize_tool_references(event.get("references"))
+                references = normalize_tool_references([
+                    *extract_tool_references(event.get("metadata")),
+                    *normalize_tool_references(event.get("references")),
+                ])
                 if references:
                     payload["references"] = references
             return "worker.terminal", payload
