@@ -16,8 +16,8 @@ class FakeElement {
   querySelectorAll(selector) {
     const selectors=String(selector).split(",").map(item=>item.trim());
     const matches=node=>selectors.some(item=>{
-      if(item.startsWith("."))return String(node.className||"").split(/\\s+/).includes(item.slice(1));
-      const role=item.match(/^\\[role=['"]([^'"]+)['"]\\]$/);
+      if(item.startsWith("."))return String(node.className||"").split(/\s+/).includes(item.slice(1));
+      const role=item.match(/^\[role=['"]([^'"]+)['"]\]$/);
       if(role)return node.getAttribute?.("role")===role[1];
       return node.tagName?.toLowerCase()===item.toLowerCase();
     });
@@ -32,8 +32,8 @@ class FakeElement {
   querySelector(selector) { return this.querySelectorAll(selector)[0]||null; }
   closest(selector) {
     const matches=node=>{
-      if(selector.startsWith("."))return String(node.className||"").split(/\\s+/).includes(selector.slice(1));
-      const role=selector.match(/^\\[role=['"]([^'"]+)['"]\\]$/);
+      if(selector.startsWith("."))return String(node.className||"").split(/\s+/).includes(selector.slice(1));
+      const role=selector.match(/^\[role=['"]([^'"]+)['"]\]$/);
       return role ? node.getAttribute?.("role")===role[1] : node.tagName?.toLowerCase()===selector.toLowerCase();
     };
     for(let node=this;node;node=node.parentElement)if(matches(node))return node;
