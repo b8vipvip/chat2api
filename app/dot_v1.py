@@ -1539,17 +1539,26 @@ class DotStore:
                 return "agent_work_plan_state_mismatch"
             elif not dynamic and task["agent_allocation_state"] != "pending":
                 return "unexpected_agent_allocation_state"
+            if (dynamic and task["agent_state"] in {"ready","synthesizing","completed"}
+                    and task["agent_allocation_state"] not in {"ready","fallback"}):
+                return "agent_allocation_state_mismatch"
 
             max_agents = len(plan) if dynamic and plan else (MAX_DYNAMIC_AGENTS if dynamic else 3)
             if results:
                 if not 2 <= len(results) <= max_agents:
                     return "agent_results_count_invalid"
+                if task["agent_state"] not in {"ready","synthesizing","completed"}:
+                    return "agent_results_state_mismatch"
+                result_roles=set()
                 for item in results:
                     if (not isinstance(item,dict) or set(item)!={"role","content"}
                             or not isinstance(item["role"],str) or not item["role"].strip()
                             or len(item["role"])>40 or not isinstance(item["content"],str)
                             or not item["content"].strip() or len(item["content"])>4000):
                         return "agent_result_invalid"
+                    if item["role"] in result_roles:
+                        return "agent_result_role_duplicate"
+                    result_roles.add(item["role"])
             elif task["agent_state"] in {"ready","synthesizing","completed"}:
                 return "agent_results_missing"
 
@@ -1557,6 +1566,8 @@ class DotStore:
                 "SELECT agent,role,content,lease_id FROM dot_agent_partial_results WHERE owner=? AND task_id=?",
                 (task["owner"],task["id"]),
             ).fetchall()
+            partial_agents=set()
+            partial_roles=set()
             for item in partials:
                 if (type(item["agent"]) is not int or not 0 <= item["agent"] < max_agents
                         or (dynamic and plan and item["agent"] >= len(plan))
@@ -1565,6 +1576,14 @@ class DotStore:
                         or not item["content"].strip() or len(item["content"])>4000
                         or not isinstance(item["lease_id"],str) or not item["lease_id"]):
                     return "partial_agent_result_invalid"
+                if item["role"] in partial_roles:
+                    return "partial_agent_role_duplicate"
+                partial_roles.add(item["role"])
+                partial_agents.add(item["agent"])
+            if dynamic and plan:
+                for item in partials:
+                    if any(dep not in partial_agents for dep in plan[item["agent"]].get("depends_on",[])):
+                        return "partial_agent_dependency_missing"
 
             tool_steps = db.execute(
                 "SELECT agent,ordinal,provider,plan,status,evidence,lease_id FROM dot_agent_tool_steps WHERE owner=? AND task_id=?",

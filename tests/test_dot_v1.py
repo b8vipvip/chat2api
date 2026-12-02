@@ -3156,6 +3156,90 @@ def test_corrupt_multi_agent_tool_intent_is_quarantined_and_never_replayed(tmp_p
     assert store.admin_audit()[0]["decision"]=="checkpoint_corrupt"
 
 
+def test_multi_agent_restart_pressure_isolated_across_many_owners(tmp_path):
+    from app.dot_v1 import DotGoal,DotStore
+    store=DotStore(tmp_path)
+    tasks={}
+    owner_count=24
+    for index in range(owner_count):
+        owner=f"pressure-owner-{index:02d}"
+        row=store.create(owner,DotGoal(goal=f"parallel long-running task {index}",model="default",
+            provider="github,gmail,slack",multi_agent=True,idempotency_key=uuid.uuid4()),"binding")
+        task=store.claim(owner,row["id"])
+        assert store.start_agents(task)
+        for agent in range(3):
+            store.save_partial_agent_result(task,agent,{
+                "role":f"agent-{agent}","content":f"{owner}: durable result {agent}",
+            })
+        tasks[owner]=row["id"]
+
+    for cycle in range(3):
+        recovered=store.recover_after_restart()
+        assert recovered["multi_agent_resumed"]==owner_count
+        assert store.recover_after_restart()["multi_agent_resumed"]==0, "recovery must be idempotent until a task is claimed"
+        for owner,task_id in tasks.items():
+            task=store.claim(owner,task_id,scheduled=True)
+            assert task["agent_recoveries"]==cycle+1
+            assert store.start_agents(task)
+            for agent in range(3):
+                partial=store.partial_agent_result(task,agent)
+                assert partial["content"]==f"{owner}: durable result {agent}"
+
+    exhausted=store.recover_after_restart()
+    assert exhausted["multi_agent_interrupted"]==owner_count
+    for owner,task_id in tasks.items():
+        saved=next(item for item in store.list(owner) if item["id"]==task_id)
+        assert saved["status"]=="interrupted"
+        assert saved["agent_recoveries"]==3
+        assert saved["request_id"]==""
+        assert store.partial_agent_result({"owner":owner,"id":task_id,"request_id":"invalid"},0) is None
+
+
+def test_corrupt_multi_agent_dependency_and_duplicate_result_checkpoints_are_quarantined(tmp_path):
+    from app.dot_v1 import DotGoal,DotStore
+    store=DotStore(tmp_path)
+
+    dependency_owner="corrupt-agent-dependency"
+    dependency=store.create(dependency_owner,DotGoal(goal="validate agent dependencies",model="default",
+        provider="github",multi_agent=True,dynamic_agents=True,idempotency_key=uuid.uuid4()),"binding")
+    dependency_task=store.claim(dependency_owner,dependency["id"])
+    assert store.start_agents(dependency_task)
+    assert store.begin_agent_allocation(dependency_task)
+    store.save_agent_allocation(dependency_task,None,fallback=True)
+    with store.tx() as db:
+        row=db.execute("SELECT agent_work_plan FROM dot_tasks WHERE owner=? AND id=?",
+            (dependency_owner,dependency["id"])).fetchone()
+        plan=json.loads(row["agent_work_plan"])
+        plan[2]["depends_on"]=[0]
+        db.execute("UPDATE dot_tasks SET agent_work_plan=? WHERE owner=? AND id=?",
+            (json.dumps(plan),dependency_owner,dependency["id"]))
+        db.execute("""INSERT INTO dot_agent_partial_results(owner,task_id,agent,role,content,lease_id,updated)
+            VALUES(?,?,?,?,?,?,?)""",(dependency_owner,dependency["id"],2,"dependent","orphaned dependency",
+            dependency_task["request_id"],time.time()))
+
+    duplicate_owner="corrupt-agent-duplicate-role"
+    duplicate=store.create(duplicate_owner,DotGoal(goal="validate result roles",model="default",
+        provider="github",multi_agent=True,dynamic_agents=True,idempotency_key=uuid.uuid4()),"binding")
+    duplicate_task=store.claim(duplicate_owner,duplicate["id"])
+    assert store.start_agents(duplicate_task)
+    assert store.begin_agent_allocation(duplicate_task)
+    store.save_agent_allocation(duplicate_task,None,fallback=True)
+    store.save_agent_results(duplicate_task,[
+        {"role":"same-role","content":"finding one"},
+        {"role":"same-role","content":"finding two"},
+    ])
+
+    recovered=store.recover_after_restart()
+    assert recovered["checkpoint_corrupt"]==2
+    for owner,task_id in ((dependency_owner,dependency["id"]),(duplicate_owner,duplicate["id"])):
+        saved=next(item for item in store.list(owner) if item["id"]==task_id)
+        assert saved["status"]=="interrupted"
+        assert saved["request_id"]==""
+        assert saved["agent_state"]=="corrupt"
+    decisions=[item["decision"] for item in store.admin_audit()]
+    assert decisions.count("checkpoint_corrupt")==2
+
+
 def test_admin_device_revocation_clears_evidence_and_cancels_tasks(tmp_path,monkeypatch):
     from app.dot_v1 import DotDeviceJobRequest,DotDeviceJobResult
     monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
