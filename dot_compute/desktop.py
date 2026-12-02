@@ -184,7 +184,7 @@ class Desktop:
             with os.scandir(parent) as scan:
                 names=[]
                 for item in scan:
-                    if len(entries)+len(names)>=MAX_FILES:
+                    if len(entries)+len(symlink_candidates)+len(names)>=MAX_FILES:
                         raise ValueError("Workspace entry quota exceeded")
                     names.append(item.name)
             for name in sorted(names):
@@ -207,6 +207,8 @@ class Desktop:
                 fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent)
                 try:
                     info=os.fstat(fd)
+                    if signature(info)!=signature(lstat):
+                        raise ValueError("Workspace entry changed during save")
                     if stat.S_ISDIR(info.st_mode):
                         entries.append({"name":path,"directory":True})
                         entry_kinds[path]="directory"
@@ -283,7 +285,7 @@ class Desktop:
         for name in decoded:
             if "/" in name and (name.rsplit("/",1)[0] not in decoded or decoded[name.rsplit("/",1)[0]] is not None):
                 raise ValueError("Workspace parent directory missing")
-        for entry in decoded.values():
+        for name,entry in decoded.items():
             if isinstance(entry,dict) and "symlink" in entry:
                 target=workspace_symlink_target(name,entry["symlink"])
                 if target is None or not isinstance(decoded.get(target),tuple):
