@@ -159,6 +159,57 @@ def test_session_pipe_setup_failure_kills_process_and_removes_container(monkeypa
     assert events.index("removed_"+name)>events.index("stdout_closed")
 
 
+def test_session_reaper_releases_browser_and_desktop_capacity_under_pressure(monkeypatch):
+    import threading
+
+    now=10000.0
+    monkeypatch.setattr(runner.time,"monotonic",lambda:now)
+    browser={}
+    desktop={}
+    removed=[]
+    class Stream:
+        def __init__(self): self.closed=False
+        def close(self): self.closed=True
+    class Process:
+        def __init__(self,exited=False):
+            self.exited=exited
+            self.killed=False
+            self.waited=False
+            self.stdin=Stream()
+            self.stdout=Stream()
+        def poll(self): return 0 if self.exited or self.killed else None
+        def kill(self): self.killed=True
+        def wait(self,timeout=None): self.waited=True; return 0
+    for index in range(60):
+        owner=f"{index+1:064x}"
+        process=Process(exited=index%10==0)
+        browser[owner]={"task":f"{index+1:036x}","name":"dot-"+f"{index+1:032x}",
+            "process":process,"created":now-1,"last":now-runner.SESSION_IDLE-1}
+    for index in range(60):
+        owner=f"{index+1001:064x}"
+        process=Process(exited=index%10==0)
+        desktop[owner]={"task":f"{index+1001:036x}","name":"dot-"+f"{index+1001:032x}",
+            "process":process,"created":now-runner.SESSION_LIFETIME-1,"last":now-1,
+            "io_lock":threading.Lock(),"autosave":False}
+    live_browser=Process()
+    live_desktop=Process()
+    browser["f"*64]={"task":"a"*36,"name":"dot-"+"f"*32,"process":live_browser,
+        "created":now-1,"last":now-1}
+    desktop["e"*64]={"task":"b"*36,"name":"dot-"+"e"*32,"process":live_desktop,
+        "created":now-1,"last":now-1,"io_lock":threading.Lock(),"autosave":False}
+    monkeypatch.setattr(runner,"SESSIONS",browser)
+    monkeypatch.setattr(runner,"DESKTOP_SESSIONS",desktop)
+    monkeypatch.setattr(runner,"ensure_removed",lambda name:removed.append(name))
+
+    runner.reap_sessions()
+
+    assert list(browser)==["f"*64]
+    assert list(desktop)==["e"*64]
+    assert len(removed)==120
+    assert len(browser)+len(desktop)==runner.MAX_SESSIONS
+    assert live_browser.poll() is None and live_desktop.poll() is None
+
+
 def test_compute_client_unix_protocol(tmp_path, monkeypatch):
     import asyncio
     import json
