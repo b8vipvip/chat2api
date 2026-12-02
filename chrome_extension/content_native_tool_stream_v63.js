@@ -46,7 +46,7 @@
     }
   }
 
-  async function emitFinalReferences(detail, requestId) {
+  async function emitFinalReferences(detail, requestId, options = {}) {
     const REFERENCE_ROOT_KEYS = [
       "citations","content_references","search_result_groups","search_results","references","sources",
       "annotations","citation_annotations","url_citation","web_search_results","source_references","tool_references",
@@ -180,6 +180,10 @@
     const requestState=globalThis.__CHAT2API_REQUEST_CONTENT_V6__?.active;
     const requestOwned=requestState?.requestId===requestId;
     const extracted=extractFinalReferences(detail?.metadata);
+    // Tool metadata can exceed the diagnostic projection limit. Extract the
+    // bounded citation list from the original object before cleanMetadata()
+    // truncates unrelated search payloads for the event transport.
+    if(options.extractOnly===true)return extracted;
     if(requestOwned && requestState.nativeCitationMetadata?.references?.length) {
       requestState.nativeCitationText=bounded(detail?.text,1_000_000);
     }
@@ -296,6 +300,8 @@
     if (phase === "tool-call") {
       if (await blockNativeExternalAccountTool(detail, active)) return;
       state.calls += 1;
+      const references=await emitFinalReferences(
+        {metadata:detail.metadata},requestId,{extractOnly:true});
       await emit({
         type: "chat.tool.call",
         request_id: requestId,
@@ -305,12 +311,15 @@
         status: String(detail.status || "completed"),
         native: true,
         metadata: cleanMetadata(detail.metadata),
+        ...(references.length?{references}:{}),
       });
       return;
     }
 
     if (phase === "tool-result") {
       state.results += 1;
+      const references=await emitFinalReferences(
+        {metadata:detail.metadata},requestId,{extractOnly:true});
       await emit({
         type: "chat.tool.result",
         request_id: requestId,
@@ -321,6 +330,7 @@
         status: String(detail.status || "completed"),
         native: true,
         metadata: cleanMetadata(detail.metadata),
+        ...(references.length?{references}:{}),
       });
       return;
     }

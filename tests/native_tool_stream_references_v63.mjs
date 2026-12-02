@@ -71,4 +71,40 @@ await new Promise(resolve=>setImmediate(resolve));
 assert.equal(referenceEvents().length,2,"a metadata-free terminal snapshot must not emit an empty citation event");
 assert.equal(context.__CHAT2API_REQUEST_CONTENT_V6__.active.nativeCitationText,"The final complete answer.");
 
+
+const oversizedToolMetadata={
+  search_results:[{snippet:"x".repeat(200000)}],
+  citations:[{
+    title:"Tool result source",
+    ref_id:"turnTool0",
+    url:"https://tool.example.org/source",
+  }],
+};
+onMessage({source:vmGlobal,data:{
+  source:"chat2api-native-tool-stream-v63",
+  phase:"tool-result",
+  message_id:"native-tool-result-1",
+  tool_name:"browser.search",
+  call_id:"call-search-1",
+  result_id:"result-search-1",
+  output:"Found one source.",
+  status:"completed",
+  metadata:oversizedToolMetadata,
+}});
+await new Promise(resolve=>setImmediate(resolve));
+const toolResultEvent=sent.map(item=>item.event)
+  .find(event=>event?.type==="chat.tool.result" && event.result_id==="result-search-1");
+assert.ok(toolResultEvent,"native tool result should still be forwarded");
+assert.deepEqual(JSON.parse(JSON.stringify(toolResultEvent.references)),[{
+  url:"https://tool.example.org/source",
+  title:"Tool result source",
+  snippet:"",
+  id:"turnTool0",
+}],"citations after large search payloads must survive metadata truncation");
+assert.equal(
+  context.__CHAT2API_REQUEST_CONTENT_V6__.active.nativeCitationText,
+  "The final complete answer.",
+  "tool reference extraction must not overwrite final citation text matching state"
+);
+
 console.log("native-tool-stream-bounded-citations-passed");
