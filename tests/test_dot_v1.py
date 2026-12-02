@@ -929,6 +929,9 @@ def test_running_task_lease_renews_only_for_exact_live_unstopped_owner(tmp_path)
         db.execute("UPDATE dot_tasks SET pause_requested=0,stop_requested=1 WHERE owner=? AND id=?",
             ("lease-owner",task["id"]))
     assert store.renew_task_lease(running) is None
+    with store.tx() as db:
+        db.execute("UPDATE dot_tasks SET stop_requested=0 WHERE owner=? AND id=?",
+            ("lease-owner",task["id"]))
 
     stale=dict(running)
     stale["request_id"]="req_"+"0"*32
