@@ -1395,6 +1395,41 @@ assert.deepEqual(dispatchNativeAction("set_pressed",toggleNode.interaction_id,tr
 assert.ok(chartLegendToggle.dispatchedEvents.includes("click"),
   "pressed toggles must click only the captured semantic button in the original Worker tab");
 
+const customPressedButton=new Element("DIV",[],{
+  role:"button","aria-label":"Compact layout","aria-pressed":"false","aria-disabled":"false",
+});
+const customPressedSnapshot=interactionApi.snapshot({
+  requestId:"req_nativecustompressed1",submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[customPressedButton]),
+});
+const customPressedNode=customPressedSnapshot.root.children[0];
+assert.equal(customPressedNode.control.kind,"toggle");
+assert.equal(customPressedNode.control.pressed,false);
+assert.deepEqual(dispatchNativeAction("set_pressed",customPressedNode.interaction_id,true,1,
+  "req_nativecustompressed1"),{ok:true,revision:2});
+assert.ok(customPressedButton.dispatchedEvents.includes("click"));
+
+const invalidCustomPressedButton=new Element("DIV",[],{
+  role:"button","aria-label":"Mixed state","aria-pressed":"mixed",
+});
+assert.equal(interactionApi.snapshot({
+  requestId:"req_nativecustommixed1",submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[invalidCustomPressedButton]),
+}),null,"unsupported mixed pressed state must not degrade into a generic executable action");
+
+const staleCustomPressedButton=new Element("SPAN",[],{
+  role:"button","aria-label":"Stale layout","aria-pressed":"false",
+});
+const staleCustomPressedSnapshot=interactionApi.snapshot({
+  requestId:"req_nativestalepressed1",submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[staleCustomPressedButton]),
+});
+staleCustomPressedButton.setAttribute("aria-pressed","mixed");
+const staleCustomPressedNode=staleCustomPressedSnapshot.root.children[0];
+assert.equal(dispatchNativeAction("set_pressed",staleCustomPressedNode.interaction_id,true,1,
+  "req_nativestalepressed1").ok,false);
+assert.equal(staleCustomPressedButton.dispatchedEvents.includes("click"),false);
+
 const formAssociatedToggle=new Element("BUTTON",[],{"aria-label":"Unsafe submit toggle","aria-pressed":"false"});
 formAssociatedToggle.type="button";formAssociatedToggle.disabled=false;formAssociatedToggle.form={};
 const formToggleSnapshot=interactionApi.snapshot({
