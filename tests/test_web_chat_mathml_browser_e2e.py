@@ -239,6 +239,16 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                               kind:"listbox_option",label:"Savings",disabled:false,selected:false,group:"lb_1",
                             }},
                           ]},
+                          {tag:"div",style:{width:"240px"},control:{
+                            kind:"listbox",label:"筛选条件",disabled:false,group:"lb_2",multiselectable:true,
+                          },children:[
+                            {tag:"button",interaction_id:"nc_2_8",control:{
+                              kind:"listbox_option",label:"已打开",disabled:false,selected:true,group:"lb_2",multiselectable:true,
+                            }},
+                            {tag:"button",interaction_id:"nc_2_9",control:{
+                              kind:"listbox_option",label:"已分配",disabled:false,selected:true,group:"lb_2",multiselectable:true,
+                            }},
+                          ]},
                         ]},
                       };
                       return window.Chat2APINativeRendererV1.renderNativeSnapshot(
@@ -273,9 +283,12 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                         popupTrigger:box(".native-toggle-control[aria-expanded]"),
                         listbox:box(".native-listbox"),
                         listboxOption:box(".native-listbox-option"),
+                        multiListbox:box(".native-listbox[aria-multiselectable='true']"),
+                        multiListboxOption:box(".native-listbox[aria-multiselectable='true'] .native-listbox-option"),
+                        multiSelectedOptionCount:host.querySelectorAll(".native-listbox[aria-multiselectable='true'] .native-listbox-option[aria-selected='true']").length,
                         popupTriggerExpanded:host.querySelector(".native-toggle-control[aria-expanded]")?.getAttribute("aria-expanded")||"",
-                        listboxOptionCount:host.querySelectorAll(".native-listbox-option").length,
-                        selectedListboxOption:host.querySelector(".native-listbox-option[aria-selected='true']")?.textContent||"",
+                        listboxOptionCount:host.querySelectorAll(".native-listbox:not([aria-multiselectable='true']) .native-listbox-option").length,
+                        selectedListboxOption:host.querySelector(".native-listbox:not([aria-multiselectable='true']) .native-listbox-option[aria-selected='true']")?.textContent||"",
                         rowCount:host.querySelectorAll("table tr").length,
                         optionCount:host.querySelectorAll("select option").length,
                       };
@@ -286,8 +299,9 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                     assert native_visual["popupTriggerExpanded"] == "false"
                     assert native_visual["listboxOptionCount"] == 2
                     assert native_visual["selectedListboxOption"] == "Checking"
+                    assert native_visual["multiSelectedOptionCount"] == 2
                     for selector in ("table","image","action","range","select","disclosure",
-                                     "popupTrigger","listbox","listboxOption"):
+                                     "popupTrigger","listbox","listboxOption","multiListbox","multiListboxOption"):
                         assert native_visual[selector] is not None
                         assert native_visual[selector]["width"] > 0
                         assert native_visual[selector]["height"] > 0
@@ -299,7 +313,7 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                     browser.close()
 
         for metric in ("table","image","action","range","select","disclosure",
-                       "popupTrigger","listbox","listboxOption"):
+                       "popupTrigger","listbox","listboxOption","multiListbox","multiListboxOption"):
             for dimension in ("width","height"):
                 values=[float(results[name]["native_visual"][metric][dimension])
                         for name in ("chromium","firefox","webkit")]
