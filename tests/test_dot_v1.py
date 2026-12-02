@@ -910,6 +910,42 @@ def test_admin_quota_listing_includes_dot_only_accounts(tmp_path):
         assert changed["enabled"] is False
 
 
+def test_multi_agent_three_restart_cycles_reuse_partial_results_and_fence_tool_calls(tmp_path):
+    from app.dot_v1 import DotGoal,DotStore
+    store=DotStore(tmp_path)
+    row=store.create("long-run",DotGoal(goal="long running multi-agent evidence review",
+        model="default",provider="github,gmail,slack",multi_agent=True,
+        idempotency_key=uuid.uuid4()))
+    task=store.claim("long-run",row["id"])
+    assert store.start_agents(task)
+    calls=[
+        {"action":"tool","name":"github.get_repository","arguments":{"repository":"owner/repo"}},
+        {"action":"tool","name":"gmail.search_messages","arguments":{"query":"project evidence"}},
+        {"action":"tool","name":"slack.search_messages","arguments":{"query":"project decisions"}},
+    ]
+    for attempt in range(3):
+        store.save_partial_agent_result(task,attempt,{
+            "role":f"Agent {attempt}","content":f"durable finding {attempt}",
+        })
+        store.reserve_agent_tool(task,attempt,0,calls[attempt])
+        recovered=store.recover_after_restart()
+        assert recovered["multi_agent_resumed"]==1
+        task=store.claim("long-run",row["id"],scheduled=True)
+        assert task["agent_recoveries"]==attempt+1
+        assert store.start_agents(task)
+        partial=store.partial_agent_result(task,attempt)
+        assert partial["content"]==f"durable finding {attempt}"
+        history=store.agent_read_history(task,attempt)
+        assert len(history)==1 and history[0]["status"]=="uncertain"
+        assert history[0]["result"]["error"]=="Outcome uncertain after restart; not replayed"
+
+    exhausted=store.recover_after_restart()
+    assert exhausted["multi_agent_interrupted"]==1
+    assert store.list("long-run")[0]["status"]=="interrupted"
+    evidence=store.agent_tool_evidence("long-run",row["id"])
+    assert len(evidence)==3 and all(item["status"]=="uncertain" for item in evidence)
+
+
 def test_dot_admission_budget_survives_delete_and_restart(tmp_path):
     store=DotStore(tmp_path)
     owner="budget"
