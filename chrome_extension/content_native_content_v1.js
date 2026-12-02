@@ -1693,6 +1693,24 @@
     }
   }
 
+  function nativeTreeItemIdentityIsCurrent(element,target) {
+    const group=target?.group,identity=target?.identity;
+    if(!group?.isConnected || !identity || group.getAttribute?.("role")!=="tree" ||
+        element.closest?.("[role='tree']")!==group)return false;
+    const parent=element.parentElement || group;
+    const siblings=composedFind(parent,node=>node.getAttribute?.("role")==="treeitem" &&
+      node.parentElement===parent && node.closest?.("[role='tree']")===group,129);
+    const levelRaw=element.getAttribute?.("aria-level");
+    let level=levelRaw===null ? 1 : Number(levelRaw);
+    if(levelRaw===null){for(let ancestor=element.parentElement;ancestor && ancestor!==group;ancestor=ancestor.parentElement)
+      if(ancestor.getAttribute?.("role")==="treeitem")level++;}
+    const posRaw=element.getAttribute?.("aria-posinset");
+    const sizeRaw=element.getAttribute?.("aria-setsize");
+    const pos=posRaw===null ? siblings.indexOf(element)+1 : Number(posRaw);
+    const setsize=sizeRaw===null || Number(sizeRaw)===-1 ? Math.max(1,siblings.length) : Number(sizeRaw);
+    return siblings.includes(element) && Number.isInteger(level) && level===identity.level &&
+      Number.isInteger(pos) && pos===identity.posinset && Number.isInteger(setsize) && setsize===identity.setsize;
+  }
   function applyNativeInteraction(message) {
     const requestId = String(message?.request_id || "");
     const revision = Number(message?.revision);
@@ -1757,13 +1775,14 @@
             || (["div","span"].includes(tag) && element.getAttribute?.("role")==="button")))
         || (target.kind==="aria-toggle" && !(["button","div","span"].includes(tag) && ["checkbox","switch"].includes(element.getAttribute?.("role"))))
         || (target.kind==="aria-treeitem" && (!["button","div","span","li"].includes(tag) ||
-            element.getAttribute?.("role")!=="treeitem" || element.closest?.("[role='tree']")!==target.group ||
-            !target.group?.isConnected || ![null,"false"].includes(target.group.getAttribute?.("aria-disabled")) ||
+            element.getAttribute?.("role")!=="treeitem" || !nativeTreeItemIdentityIsCurrent(element,target) ||
+            ![null,"false"].includes(target.group?.getAttribute?.("aria-disabled")) ||
+            (target.multiselectable ? target.group?.getAttribute?.("aria-multiselectable")!=="true" :
+              ![null,"false"].includes(target.group?.getAttribute?.("aria-multiselectable"))) ||
             ![null,"false"].includes(element.getAttribute?.("aria-disabled")) ||
             ![null,"true","false"].includes(element.getAttribute?.("aria-selected")) ||
             ![null,"true","false"].includes(element.getAttribute?.("aria-expanded")) ||
-            (element.getAttribute?.("aria-expanded")!==null)!==Boolean(target.identity?.expandable) ||
-            Number(element.getAttribute?.("aria-level") || target.identity?.level)!==target.identity?.level))
+            (element.getAttribute?.("aria-expanded")!==null)!==Boolean(target.identity?.expandable)))
         || (target.kind==="aria-option" && (!["button","div","span","li"].includes(tag) ||
             element.getAttribute?.("role")!=="option" ||
             element.closest?.("[role='listbox']")!==target.group ||
