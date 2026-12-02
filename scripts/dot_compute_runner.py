@@ -1007,12 +1007,37 @@ def desktop_state_config(*,allow_disabled=False):
 
 DESKTOP_CONFIG_FILES = {"mousepad/mousepadrc", "pcmanfm/default/pcmanfm.conf", "gtk-3.0/settings.ini"}
 MAX_DESKTOP_CONFIG = 128 * 1024
+DESKTOP_WIDTH, DESKTOP_HEIGHT = 800, 450
+MAX_DESKTOP_WINDOWS = 12
 
 
 def desktop_environment(value):
-    if not isinstance(value,dict) or set(value)!={"apps","config"}:
+    if not isinstance(value,dict):
+        raise Rejected("Invalid desktop environment")
+    legacy=set(value)=={"apps","config"}
+    extended=set(value)=={"apps","config","display","windows","active_app"}
+    if not (legacy or extended):
         raise Rejected("Invalid desktop environment")
     apps,config=value["apps"],value["config"]
+    display=value.get("display",{"width":DESKTOP_WIDTH,"height":DESKTOP_HEIGHT})
+    windows=value.get("windows",[])
+    active_app=value.get("active_app","")
+    if (not isinstance(display,dict) or set(display)!={"width","height"}
+            or type(display.get("width")) is not int or type(display.get("height")) is not int
+            or display!={"width":DESKTOP_WIDTH,"height":DESKTOP_HEIGHT}):
+        raise Rejected("Invalid desktop display profile")
+    if not isinstance(windows,list) or len(windows)>MAX_DESKTOP_WINDOWS:
+        raise Rejected("Invalid desktop window layout")
+    if not isinstance(active_app,str) or (active_app and active_app not in apps):
+        raise Rejected("Invalid active desktop application")
+    for item in windows:
+        if (not isinstance(item,dict) or set(item)!={"app","x","y","width","height"}
+                or item.get("app") not in apps
+                or any(type(item.get(key)) is not int for key in ("x","y","width","height"))
+                or item["x"]<0 or item["y"]<0 or item["width"]<80 or item["height"]<60
+                or item["x"]+item["width"]>DESKTOP_WIDTH
+                or item["y"]+item["height"]>DESKTOP_HEIGHT):
+            raise Rejected("Invalid desktop window geometry")
     if (not isinstance(apps,list) or len(apps)>6 or
             any(not isinstance(app,str) or app not in DESKTOP_APPS for app in apps)):
         raise Rejected("Invalid desktop applications")
@@ -1034,7 +1059,10 @@ def desktop_environment(value):
         if total>MAX_DESKTOP_CONFIG:
             raise Rejected("Desktop configuration exceeds budget")
         seen.add(name)
-    return {"apps":list(apps),"config":list(config)}
+    if legacy:
+        return {"apps":list(apps),"config":list(config)}
+    return {"apps":list(apps),"config":list(config),"display":dict(display),
+            "windows":[dict(item) for item in windows],"active_app":active_app}
 
 
 def _desktop_checkpoint_unlocked(owner, task, *, files=None, clear=False, retire=False, environment=None, image_digest=None,

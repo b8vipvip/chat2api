@@ -1395,15 +1395,74 @@ def test_desktop_environment_checkpoint_is_encrypted_and_validated(tmp_path,monk
     env={"apps":["editor","files"],"config":[
         {"name":"mousepad/mousepadrc","data":base64.b64encode(b"private setting").decode()},
         {"name":"gtk-3.0/settings.ini","data":base64.b64encode(b"[Settings]\ngtk-application-prefer-dark-theme=true").decode()},
-    ]}
+    ],"display":{"width":800,"height":450},
+       "windows":[{"app":"editor","x":12,"y":18,"width":640,"height":360}],
+       "active_app":"editor"}
     runner.desktop_checkpoint(owner,task,files=[],environment=env)
     saved=runner.desktop_checkpoint(owner,task,include_environment=True)
     assert saved["environment"]==env
     assert b"mousepad" not in next(directory.glob("*.bin")).read_bytes()
-    for bad in [{"apps":["sh"],"config":[]},{"apps":[],"config":[{"name":"autostart/evil.desktop","data":""}]}]:
+    for bad in [
+        {"apps":["sh"],"config":[]},
+        {"apps":[],"config":[{"name":"autostart/evil.desktop","data":""}]},
+        {**env,"windows":[{"app":"editor","x":-1,"y":0,"width":640,"height":360}]},
+        {**env,"active_app":"terminal"},
+        {**env,"display":{"width":1920,"height":1080}},
+    ]:
         with pytest.raises(runner.Rejected):
             runner.desktop_checkpoint(owner,task,files=[],environment=bad)
     assert runner.desktop_checkpoint(owner,task,include_environment=True)==saved
+
+
+
+def test_desktop_window_layout_and_active_application_roundtrip(tmp_path,monkeypatch):
+    import importlib.util
+    spec=importlib.util.spec_from_file_location("desktop_child",Path(__file__).resolve().parents[1]/"dot_compute/desktop.py")
+    child=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(child)
+    calls=[]
+    def fake_run(argv,*,output=False):
+        calls.append(list(argv))
+        if argv[:4]==["xdotool","search","--onlyvisible","--pid"]:
+            return b"100\\n"
+        if argv[:3]==["xdotool","getwindowgeometry","--shell"]:
+            return b"WINDOW=100\\nX=12\\nY=18\\nWIDTH=640\\nHEIGHT=360\\nSCREEN=0\\n"
+        if argv==["xdotool","getactivewindow"]:
+            return b"100\\n"
+        if argv[:2]==["xdotool","getwindowpid"]:
+            return b"42\\n"
+        return b""
+    monkeypatch.setattr(child,"run",fake_run)
+    class Process:
+        pid=42
+        def poll(self): return None
+    process=Process()
+    source=child.Desktop.__new__(child.Desktop)
+    source.apps=[process]
+    source.app_names={42:"editor"}
+    source.config=tmp_path/"source-config"
+    source.config.mkdir()
+    exported=source.export_environment()
+    assert exported["display"]=={"width":800,"height":450}
+    assert exported["windows"]==[{"app":"editor","x":12,"y":18,"width":640,"height":360}]
+    assert exported["active_app"]=="editor"
+
+    target=child.Desktop.__new__(child.Desktop)
+    target.apps=[]
+    target.app_names={}
+    target.children=[]
+    target.config=tmp_path/"target-config"
+    target.config.mkdir()
+    def open_app(app):
+        assert app=="editor"
+        target.apps.append(process)
+        target.children.append(process)
+        target.app_names[42]=app
+    target.open_app=open_app
+    target.import_environment(exported)
+    assert [call[1] for call in calls if call[0]=="xdotool" and call[1] in {"windowmove","windowsize","windowactivate"}]==[
+        "windowmove","windowsize","windowactivate"]
+
 
 
 def test_desktop_save_close_only_after_checkpoint_commit(monkeypatch):

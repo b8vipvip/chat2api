@@ -15,6 +15,7 @@ import time
 import unicodedata
 
 WIDTH, HEIGHT = 800, 450
+MAX_WINDOWS = 12
 MAX_LINE = 48 * 1024 * 1024
 MAX_WORKSPACE = 24 * 1024 * 1024
 MAX_FILES = 2048
@@ -415,6 +416,75 @@ class Desktop:
         self.app_names[child.pid]=app
         time.sleep(.25)
 
+    def capture_window_layout(self):
+        """Capture only visible windows owned by allowlisted desktop app processes."""
+        result=[]
+        for process in self.apps:
+            app=self.app_names.get(getattr(process,"pid",None),"")
+            if app not in APPS or process.poll() is not None:
+                continue
+            try:
+                raw=run(["xdotool","search","--onlyvisible","--pid",str(process.pid)],output=True)
+            except (OSError,subprocess.SubprocessError):
+                continue
+            window_ids=[item for item in raw.decode("ascii","ignore").split() if item.isdigit()]
+            for window_id in window_ids:
+                if len(result)>=MAX_WINDOWS:
+                    return result
+                try:
+                    geometry=run(["xdotool","getwindowgeometry","--shell",window_id],output=True).decode("ascii","ignore")
+                except (OSError,subprocess.SubprocessError):
+                    continue
+                fields={}
+                for line in geometry.splitlines():
+                    key,separator,value=line.partition("=")
+                    if separator and key in {"X","Y","WIDTH","HEIGHT"} and value.lstrip("-").isdigit():
+                        fields[key]=int(value)
+                x,y,width,height=(fields.get(key) for key in ("X","Y","WIDTH","HEIGHT"))
+                if None in (x,y,width,height) or x<0 or y<0 or width<80 or height<60 or x>=WIDTH or y>=HEIGHT:
+                    continue
+                width=min(width,WIDTH-x);height=min(height,HEIGHT-y)
+                if width<80 or height<60:
+                    continue
+                result.append({"app":app,"x":x,"y":y,"width":width,"height":height})
+        return result
+
+    def active_application(self):
+        if not self.apps:
+            return ""
+        try:
+            window=run(["xdotool","getactivewindow"],output=True).decode("ascii","ignore").strip()
+            if not window.isdigit():
+                return ""
+            pid=run(["xdotool","getwindowpid",window],output=True).decode("ascii","ignore").strip()
+            return self.app_names.get(int(pid),"") if pid.isdigit() else ""
+        except (OSError,ValueError,subprocess.SubprocessError):
+            return ""
+
+    def restore_window_layout(self,windows,active_app=""):
+        """Restore bounded geometry for allowlisted app windows; never replay commands."""
+        window_ids={}
+        for app in dict.fromkeys(item["app"] for item in windows):
+            processes=[process for process in self.apps if self.app_names.get(process.pid)==app and process.poll() is None]
+            ids=[]
+            deadline=time.monotonic()+2.0
+            while not ids and time.monotonic()<deadline:
+                for process in processes:
+                    try:
+                        raw=run(["xdotool","search","--onlyvisible","--pid",str(process.pid)],output=True)
+                        ids.extend(item for item in raw.decode("ascii","ignore").split() if item.isdigit())
+                    except (OSError,subprocess.SubprocessError):
+                        continue
+                if not ids:
+                    time.sleep(.1)
+            window_ids[app]=ids[:MAX_WINDOWS]
+            saved=[item for item in windows if item["app"]==app]
+            for window_id,item in zip(window_ids[app],saved):
+                run(["xdotool","windowmove","--sync",window_id,str(item["x"]),str(item["y"])])
+                run(["xdotool","windowsize","--sync",window_id,str(item["width"]),str(item["height"])])
+        if active_app and window_ids.get(active_app):
+            run(["xdotool","windowactivate","--sync",window_ids[active_app][-1]])
+
     def config_parent(self,root,name,create=False,created_dirs=None):
         # All paths originate in CONFIG_FILES, not user input. Walk dirfds
         # without following links, including on restoration.
@@ -469,12 +539,36 @@ class Desktop:
                     os.close(parent)
         finally:
             os.close(root)
-        return {"apps":[self.app_names[p.pid] for p in self.apps if p.poll() is None],"config":config}
+        apps=[self.app_names[p.pid] for p in self.apps if p.poll() is None]
+        return {"apps":apps,"config":config,"display":{"width":WIDTH,"height":HEIGHT},
+                "windows":self.capture_window_layout(),"active_app":self.active_application()}
 
     def import_environment(self,environment):
-        if not isinstance(environment,dict) or set(environment)!={"apps","config"}:
+        if not isinstance(environment,dict):
+            raise ValueError("Invalid desktop environment")
+        legacy=set(environment)=={"apps","config"}
+        extended=set(environment)=={"apps","config","display","windows","active_app"}
+        if not (legacy or extended):
             raise ValueError("Invalid desktop environment")
         apps,config=environment["apps"],environment["config"]
+        display=environment.get("display",{"width":WIDTH,"height":HEIGHT})
+        windows=environment.get("windows",[])
+        active_app=environment.get("active_app","")
+        if (not isinstance(display,dict) or set(display)!={"width","height"}
+                or type(display.get("width")) is not int or type(display.get("height")) is not int
+                or display!={"width":WIDTH,"height":HEIGHT}):
+            raise ValueError("Invalid desktop display profile")
+        if not isinstance(windows,list) or len(windows)>MAX_WINDOWS:
+            raise ValueError("Invalid desktop window layout")
+        for item in windows:
+            if (not isinstance(item,dict) or set(item)!={"app","x","y","width","height"}
+                    or item.get("app") not in apps
+                    or any(type(item.get(key)) is not int for key in ("x","y","width","height"))
+                    or item["x"]<0 or item["y"]<0 or item["width"]<80 or item["height"]<60
+                    or item["x"]+item["width"]>WIDTH or item["y"]+item["height"]>HEIGHT):
+                raise ValueError("Invalid desktop window geometry")
+        if not isinstance(active_app,str) or (active_app and active_app not in apps):
+            raise ValueError("Invalid active desktop application")
         if not isinstance(apps,list) or len(apps)>6 or any(not isinstance(app,str) or app not in APPS for app in apps):
             raise ValueError("Invalid saved applications")
         if not isinstance(config,list) or len(config)>len(CONFIG_FILES):
@@ -509,10 +603,12 @@ class Desktop:
                             stream.write(raw)
                     finally:
                         os.close(parent)
-                # Relaunch only fixed allowlisted apps. No shell history, command
-                # line, unsaved window state or arbitrary program is replayed.
+                # Relaunch only fixed allowlisted apps, then restore visible
+                # window geometry/focus. No command line, shell history or
+                # unsaved process memory is replayed.
                 for app in apps:
                     self.open_app(app)
+                self.restore_window_layout(windows,active_app)
             except BaseException:
                 # Stop only processes created by this restore attempt. The X
                 # server/window manager belong to the desktop lifetime.
