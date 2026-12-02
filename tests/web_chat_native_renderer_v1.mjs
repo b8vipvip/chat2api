@@ -491,6 +491,44 @@ assert.equal(localOptions[0].attributes["aria-selected"],"true");
 assert.equal(localOptions[1].attributes["aria-selected"],"false");
 console.log("native-renderer-aria-listbox-actions-passed");
 
+const multiListboxSnapshot={
+  version:1,revision:14,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:[
+    {tag:"div",control:{kind:"listbox",label:"Filters",disabled:false,group:"lb_14",multiselectable:true},children:[
+      {tag:"button",interaction_id:"nc_14_1",
+        control:{kind:"listbox_option",label:"Open",disabled:false,selected:true,group:"lb_14",multiselectable:true}},
+      {tag:"button",interaction_id:"nc_14_2",
+        control:{kind:"listbox_option",label:"Assigned",disabled:false,selected:true,group:"lb_14",multiselectable:true}},
+      {tag:"button",interaction_id:"nc_14_3",
+        control:{kind:"listbox_option",label:"Closed",disabled:false,selected:false,group:"lb_14",multiselectable:true}},
+    ]},
+  ]},
+};
+assert.equal(interactiveRenderer.validateSnapshot(multiListboxSnapshot),true,
+  "multiple selected options are valid only in a declared multi-select listbox");
+const mismatchedMultiOption=structuredClone(multiListboxSnapshot);
+mismatchedMultiOption.root.children[0].children[2].control.multiselectable=false;
+assert.equal(interactiveRenderer.validateSnapshot(mismatchedMultiOption),false);
+const multiListboxHost=new FakeElement("host");
+const multiListboxCalls=[];
+assert.equal(interactiveRenderer.renderNativeSnapshot(multiListboxHost,multiListboxSnapshot,[],async payload=>{
+  multiListboxCalls.push(payload);
+  return {ok:true,revision:payload.revision+1,persisted:true};
+}),true);
+const renderedMultiListbox=findAll(multiListboxHost,node=>node.tagName==="div"&&node.attributes.role==="listbox")[0];
+const renderedMultiOptions=findAll(multiListboxHost,node=>node.tagName==="button"&&node.attributes.role==="option");
+assert.equal(renderedMultiListbox.attributes["aria-multiselectable"],"true");
+assert.equal(renderedMultiOptions.length,3);
+assert.deepEqual(renderedMultiOptions.map(node=>node.attributes["aria-selected"]),["true","true","false"]);
+await renderedMultiOptions[0].click();
+await renderedMultiOptions[2].click();
+assert.deepEqual(multiListboxCalls.map(call=>[call.interaction_id,call.action,call.value]),[
+  ["nc_14_1","set_selected",false],
+  ["nc_14_3","set_selected",true],
+]);
+assert.deepEqual(renderedMultiOptions.map(node=>node.attributes["aria-selected"]),["false","true","true"]);
+console.log("native-renderer-aria-multiselect-listbox-passed");
+
 const toggleSnapshot={
   version:1,revision:10,finality:"verified-final",assets:[],files:[],
   root:{tag:"div",children:[
