@@ -2605,6 +2605,46 @@ def test_browser_frame_refresh_and_stream_register_for_immediate_stop(tmp_path,m
     asyncio.run(scenario())
 
 
+def test_browser_profile_clear_rejects_paused_task_with_live_session(tmp_path,monkeypatch):
+    import asyncio,uuid
+    from types import SimpleNamespace
+    from fastapi import FastAPI,Request,HTTPException
+    import app.dot_v1 as module
+    from app.dot_v1 import DotGoal
+
+    async def identity(request):
+        return {"user_id":"a","is_guest":False},SimpleNamespace(key_id="a")
+    monkeypatch.setattr(module,"resolve_web_chat_principal",identity)
+    called=[]
+    async def compute(*args,**kwargs):
+        called.append((args,kwargs))
+    monkeypatch.setattr(module,"execute_compute",compute)
+
+    app=FastAPI()
+    app.state.settings=SimpleNamespace(data_dir=tmp_path)
+    module.install_dot_v1(app)
+    store=app.state.dot_store
+    row=store.create("a",DotGoal(goal="keep browser session",model="default",
+        provider="browser_session",idempotency_key=uuid.uuid4()),"binding")
+    store.schedule("a",row["id"])
+    store.control("a",row["id"],"pause")
+    endpoints={route.path:route.endpoint for route in app.routes if hasattr(route,"path")}
+    endpoint=endpoints["/api/user/chat/dot/browser/profile"]
+    path="/api/user/chat/dot/browser/profile"
+    request=Request({
+        "type":"http","asgi":{"version":"3.0"},"http_version":"1.1","method":"DELETE",
+        "scheme":"http","path":path,"raw_path":path.encode(),"query_string":b"",
+        "headers":[(b"x-chat2api-user-id",b"a"),(b"origin",b"http://testserver"),
+                   (b"host",b"testserver")],
+        "server":("testserver",80),"client":("testclient",12345),"app":app,
+    })
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(endpoint(request))
+    assert error.value.status_code==409
+    assert called==[]
+    assert next(item for item in store.list("a") if item["id"]==row["id"])["status"]=="paused"
+
+
 def test_webrtc_negotiation_does_not_publish_peer_after_concurrent_stop(tmp_path,monkeypatch):
     import asyncio,uuid
     from types import SimpleNamespace

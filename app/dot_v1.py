@@ -3878,7 +3878,7 @@ def install_dot_v1(app: FastAPI):
     async def dot_browser_profile_clear(request: Request):
         owner, _ = await identity(request, True)
         tasks = await asyncio.to_thread(store.list,owner)
-        if any(row.get("provider")=="browser_session" and row.get("status") in {"running","manual"}
+        if any(row.get("provider")=="browser_session" and row.get("status") in {"running","manual","paused"}
                for row in tasks):
             raise HTTPException(409,"Stop the active browser task before clearing its profile",headers=PRIVATE)
         user, _ = await resolve_dot_task_principal(app,owner)
