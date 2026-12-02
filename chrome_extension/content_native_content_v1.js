@@ -326,12 +326,14 @@
         || typeof id!=="string" || !/^[A-Za-z0-9_:-]{1,128}$/.test(id))return null;
     const panel=element.getRootNode?.().getElementById?.(id);
     const panelRole=String(panel?.getAttribute?.("role") || "").toLowerCase();
+    const implicitListbox=role==="combobox" && (popup===null || popup===undefined);
     if (!(panel instanceof Element) || panel===element || !panel.isConnected ||
         panel.getAttribute?.("id")!==id || panel.contains?.(element) ||
         panel.closest?.("form,nav,aside,header,footer,[role='menu'],[role='dialog'],[data-message-author-role='user'],[contenteditable='true']") ||
         ["menu","dialog","tree","grid"].includes(panelRole) ||
         (popup==="listbox" && panelRole!=="listbox") ||
-        (panelRole==="listbox" && popup!=="listbox"))return null;
+        (panelRole==="listbox" && popup!=="listbox" && !implicitListbox) ||
+        (role==="combobox" && panelRole!=="listbox"))return null;
     return panel;
   }
 
