@@ -174,6 +174,7 @@ class Desktop:
         entries=[]
         entry_kinds={}
         symlink_candidates={}
+        entry_count=[0]
         def signature(info):
             return (info.st_dev,info.st_ino,info.st_mode,info.st_nlink,info.st_size,
                     info.st_mtime_ns,info.st_ctime_ns)
@@ -184,9 +185,10 @@ class Desktop:
             with os.scandir(parent) as scan:
                 names=[]
                 for item in scan:
-                    if len(entries)+len(symlink_candidates)+len(names)>=MAX_FILES:
+                    if entry_count[0]+len(names)>=MAX_FILES:
                         raise ValueError("Workspace entry quota exceeded")
                     names.append(item.name)
+            entry_count[0]+=len(names)
             for name in sorted(names):
                 if depth>12 or not workspace_component(name):
                     raise ValueError("Invalid workspace path")
