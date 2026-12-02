@@ -600,6 +600,12 @@
         safeControlText(control.label,160) && control.label.trim().length>0 &&
         typeof control.disabled==="boolean" && typeof control.multiselectable==="boolean" &&
         typeof control.group==="string" && /^tr_[1-9][0-9]{0,3}$/.test(control.group);
+      if(control.kind==="grid") return exact(["kind","label","disabled","group","multiselectable","rowcount","colcount"]) &&
+        safeControlText(control.label,160) && control.label.trim().length>0 &&
+        typeof control.disabled==="boolean" && typeof control.multiselectable==="boolean" &&
+        Number.isInteger(control.rowcount) && control.rowcount>=1 && control.rowcount<=4096 &&
+        Number.isInteger(control.colcount) && control.colcount>=1 && control.colcount<=256 &&
+        typeof control.group==="string" && /^gr_[1-9][0-9]{0,3}$/.test(control.group);
       const base=["kind","label","disabled","group"];
       const multi=exact(base) ? false : exact([...base,"multiselectable"]) && typeof control.multiselectable==="boolean"
         ? control.multiselectable : null;
@@ -641,6 +647,13 @@
         Number.isInteger(control.posinset) && control.posinset>=1 && control.posinset<=128 &&
         Number.isInteger(control.setsize) && control.setsize>=1 && control.setsize<=128 &&
         control.posinset<=control.setsize && typeof control.group==="string" && /^tr_[1-9][0-9]{0,3}$/.test(control.group);
+      if(control.kind==="gridcell") return exact(["kind","label","disabled","selected","group","multiselectable","role","rowindex","colindex"]) &&
+        safeControlText(control.label,160) && control.label.trim().length>0 &&
+        typeof control.disabled==="boolean" && typeof control.selected==="boolean" &&
+        typeof control.multiselectable==="boolean" && ["gridcell","rowheader","columnheader"].includes(control.role) &&
+        Number.isInteger(control.rowindex) && control.rowindex>=1 && control.rowindex<=4096 &&
+        Number.isInteger(control.colindex) && control.colindex>=1 && control.colindex<=256 &&
+        typeof control.group==="string" && /^gr_[1-9][0-9]{0,3}$/.test(control.group);
       return control.kind==="action" && exact(["kind","label","disabled"]) &&
         safeControlText(control.label,160) && control.label.trim().length>0 &&
         typeof control.disabled==="boolean";
@@ -689,7 +702,7 @@
     if (controlRequired && value.control === undefined) return false;
     if (value.control !== undefined && !validControl(tag,value.control)) return false;
     if (value.control !== undefined && !controlRequired
-        && !(tag==="div" && ["tablist","listbox","tree"].includes(value.control.kind))) return false;
+        && !(tag==="div" && ["tablist","listbox","tree","grid"].includes(value.control.kind))) return false;
     if (value.interaction_id !== undefined) {
       if (!(counts.interactionIds instanceof Set) || counts.interactionIds.has(value.interaction_id)) return false;
       counts.interactionIds.add(value.interaction_id);
@@ -699,7 +712,7 @@
       if (tag==="details" && value.control?.kind!=="disclosure") return false;
       if (tag==="input" && !["checkbox","radio","range"].includes(value.control?.kind)) return false;
       if (tag==="select" && value.control?.kind!=="select") return false;
-      if (tag==="button" && !["tab","toggle","action","treeitem"].includes(value.control?.kind)) return false;
+      if (tag==="button" && !["tab","toggle","action","listbox_option","treeitem","gridcell"].includes(value.control?.kind)) return false;
     }
     let childTabGroup=parentTabGroup;
     let childListboxGroup=parentListboxGroup;
@@ -736,6 +749,19 @@
         if(value.interaction_id===undefined)return false;
         counts.treeItemGroups.add(group);
         counts.treeItemCounts.set(group,(counts.treeItemCounts.get(group)||0)+1);
+      } else if(tag==="div" && value.control.kind==="grid"){
+        const group=value.control.group;
+        if(counts.gridGroups.has(group))return false;
+        counts.gridGroups.add(group);
+        counts.gridMultiselectable.set(group,value.control.multiselectable===true);
+      } else if(tag==="button" && value.control.kind==="gridcell"){
+        const group=value.control.group;
+        if(value.interaction_id===undefined)return false;
+        counts.gridCellGroups.add(group);
+        counts.gridCellCounts.set(group,(counts.gridCellCounts.get(group)||0)+1);
+        const position=group+":"+value.control.rowindex+":"+value.control.colindex;
+        if(counts.gridPositions.has(position))return false;
+        counts.gridPositions.add(position);
       } else if(tag==="button" && value.control.kind==="listbox_option"){
         const group=value.control.group;
         if(parentListboxGroup!==group || value.interaction_id===undefined ||
@@ -756,7 +782,7 @@
         counts.tabSelected.set(group,selected);
       }
     }
-    if ((["details","select"].includes(tag) || tag==="div" && ["listbox","tree"].includes(value.control?.kind))
+    if ((["details","select"].includes(tag) || tag==="div" && ["listbox","tree","grid"].includes(value.control?.kind))
         && !Array.isArray(value.children)) return false;
     if (["input","select","button"].includes(tag) && value.text !== undefined) return false;
     if (["input","option","button"].includes(tag) && value.children !== undefined) return false;
@@ -802,6 +828,9 @@
       if(tag==="div" && value.control?.kind==="tree" &&
           (!value.children.length || value.children.length>128 ||
             value.children.some(child=>child?.tag!=="button" || child?.control?.kind!=="treeitem")))return false;
+      if(tag==="div" && value.control?.kind==="grid" &&
+          (!value.children.length || value.children.length>128 ||
+            value.children.some(child=>child?.tag!=="button" || child?.control?.kind!=="gridcell")))return false;
       if (tag==="details" && (value.children.filter(child=>child?.tag==="summary").length>1 || (value.children.some(child=>child?.tag==="summary") && value.children[0]?.tag!=="summary"))) return false;
       for (const child of value.children) if (!validateNode(child,depth+1,tag,counts,childTabGroup,childListboxGroup,childListboxDisabled,childListboxMultiselectable)) return false;
       if(tag==="div" && value.control?.kind==="tree"){
@@ -816,6 +845,19 @@
         }
         counts.treeChildCounts.set(group,value.children.length);
         counts.treeSelected.set(group,selected);
+        if(!value.control.multiselectable && selected>1)return false;
+      }
+      if(tag==="div" && value.control?.kind==="grid"){
+        const group=value.control.group;
+        let selected=0;
+        for(const child of value.children){
+          const cell=child?.control;
+          if(child?.tag!=="button" || cell?.kind!=="gridcell" || cell.group!==group ||
+              cell.multiselectable!==value.control.multiselectable || cell.rowindex>value.control.rowcount ||
+              cell.colindex>value.control.colcount || (value.control.disabled && !cell.disabled))return false;
+          if(cell.selected)selected++;
+        }
+        counts.gridChildCounts.set(group,value.children.length);
         if(!value.control.multiselectable && selected>1)return false;
       }
       if (tag==="select") {
@@ -838,6 +880,8 @@
       listboxGroups:new Set(),listboxOptionGroups:new Set(),listboxSelected:new Map(),listboxMultiselectable:new Map(),
       treeGroups:new Set(),treeItemGroups:new Set(),treeItemCounts:new Map(),treeChildCounts:new Map(),
       treeSelected:new Map(),treeMultiselectable:new Map(),
+      gridGroups:new Set(),gridCellGroups:new Set(),gridCellCounts:new Map(),gridChildCounts:new Map(),
+      gridPositions:new Set(),gridMultiselectable:new Map(),
     };
     if (!validateNode(snapshot.root,0,"",counts)) return false;
     return counts.tablistGroups.size===counts.tabControlGroups.size
@@ -848,7 +892,10 @@
         && (counts.listboxMultiselectable.get(group) || (counts.listboxSelected.get(group)||0)<=1))
       && counts.treeGroups.size===counts.treeItemGroups.size
       && [...counts.treeGroups].every(group=>counts.treeItemGroups.has(group)
-        && counts.treeChildCounts.get(group)===counts.treeItemCounts.get(group));
+        && counts.treeChildCounts.get(group)===counts.treeItemCounts.get(group))
+      && counts.gridGroups.size===counts.gridCellGroups.size
+      && [...counts.gridGroups].every(group=>counts.gridCellGroups.has(group)
+        && counts.gridChildCounts.get(group)===counts.gridCellCounts.get(group));
   }
   function bindNativeInteraction(element,value,context,eventName,action,readValue,restoreValue,onAccepted=null) {
     const interactionId = String(value?.interaction_id || "");
