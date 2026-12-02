@@ -1163,7 +1163,10 @@
   function createNode(value,snapshot,depth,context) {
     if (depth > 64) throw new Error("native tree depth exceeded");
     const tag = value.tag;
-    const sourceChip=sourceChipInfo(value,context.references);
+    // A source pill contains nested flex wrappers. The first matching
+    // ancestor owns the whole chip; descendants must not attach a second,
+    // partial set of links before the grouped "+N" label is processed.
+    const sourceChip=context.sourceChipOwned ? null : sourceChipInfo(value,context.references);
     if(tag==="math"){
       const annotated=renderAnnotatedMath(value);
       if(annotated) return annotated;
@@ -1395,7 +1398,8 @@
     const highlighted=tag==="code" && context.inPre && highlightPlainCode(element,value);
     if(!highlighted){
       if (typeof value.text === "string") element.appendChild(document.createTextNode(value.text));
-      const childContext=tag==="pre" ? {...context,inPre:true} : context;
+      const ownedChildContext=sourceChip ? {...context,sourceChipOwned:true} : context;
+      const childContext=tag==="pre" ? {...ownedChildContext,inPre:true} : ownedChildContext;
       for (const child of value.children || []) {
         if (context.layouts.get(value)?.tableShell && context.layouts.get(child)?.empty) continue;
         element.appendChild(createNode(child,snapshot,depth+1,childContext));

@@ -287,18 +287,38 @@ const sourceChipReferences=[
   {url:"https://research.example.org/",title:"Calendar research",snippet:"Regional study"},
   {url:"https://archive.example.org/",title:"Archive",snippet:"Historical calendar"},
 ];
-const sourceChipSnapshot={version:1,revision:14,finality:"verified-final",assets:[],files:[],
+const sourceChipSnapshot={version:1,revision:14,finality:"verified-final",
+  assets:["https://chat.example/api/media/media_123456/token_12345678"],files:[],
   root:{tag:"div",children:[{tag:"p",children:[{
-    tag:"span",style:{display:"inline-flex",gap:"4px"},children:[
-      {tag:"span",text:"old.narit.or.th "},
-      {tag:"span",text:"+3"}
-    ]
+    tag:"span",style:{display:"inline-flex",gap:"4px"},children:[{
+      tag:"span",style:{display:"flex",flexDirection:"column"},children:[{
+        tag:"div",style:{display:"flex",gap:"4px"},children:[
+          {tag:"img",media_index:0,intrinsic_width:12,intrinsic_height:12,
+            style:{display:"block",width:"12px",height:"12px"}},
+          {tag:"span",style:{display:"flex"},children:[
+            {tag:"span",text:"old.narit.or.th"}
+          ]},
+          {tag:"span",style:{display:"flex"},children:[
+            {tag:"span",text:"+3"}
+          ]}
+        ]
+      }]
+    }]
   }]}]}};
 const sourceChipHost=new FakeElement("host");
+// A citation event can arrive after the native snapshot. Re-rendering with
+// the request-owned references must restore the links without duplicating
+// nested host-only spans from the same grouped source chip.
+assert(renderer.renderNativeSnapshot(sourceChipHost,sourceChipSnapshot,[]));
+assert.equal(findAll(sourceChipHost,node=>node.className==="native-inline-reference").length,0);
 assert(renderer.renderNativeSnapshot(sourceChipHost,sourceChipSnapshot,sourceChipReferences));
 const inlineSourceLinks=findAll(sourceChipHost,node=>node.className==="native-inline-reference");
 assert.equal(inlineSourceLinks.length,4);
 assert.deepEqual(inlineSourceLinks.map(node=>node.href),sourceChipReferences.map(item=>item.url));
+const sourceChipLinkGroups=findAll(sourceChipHost,node=>node.className==="native-source-chip-links");
+assert.equal(sourceChipLinkGroups.length,1,
+  "nested flex wrappers must not split or duplicate one grouped source chip");
+assert.equal(sourceChipLinkGroups[0].childNodes.length,4);
 assert.equal(findAll(sourceChipHost,node=>node.className==="native-source-reference").length,0);
 const renderedAudio = findTag(renderedHost,"audio");
 const renderedVideo = findTag(renderedHost,"video");
