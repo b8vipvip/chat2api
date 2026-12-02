@@ -1055,6 +1055,13 @@
     for (const [key,item] of Object.entries(value.style || {})) {
       if (!validStyle(key,item,tag)) continue;
       if (envelope) continue;
+      // Native controls use the active Web Chat theme; ordinary authored
+      // text accents and inline badges retain their captured colors.
+      if (COLOR_STYLES.has(key) &&
+          (value.control || ["button","input","select","textarea"].includes(tag))) continue;
+      // Table-cell defaults are theme surfaces. Colored badges nested inside
+      // cells are separate nodes and keep their authored foreground colors.
+      if ((tag==="td" || tag==="th") && key==="color") continue;
       if (shell && SHELL_GEOMETRY.has(key)) continue;
       // Card contents must grow with wrapping and fonts. Retain the card's
       // real border and layout, never its frozen Worker viewport height.
