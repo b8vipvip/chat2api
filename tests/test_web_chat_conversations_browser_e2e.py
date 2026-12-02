@@ -295,6 +295,14 @@ def test_web_chat_native_snapshot_adapts_to_client_theme() -> None:
                   {tag:'p',text:'Native text',style:{color:'#111111'},children:[
                     {tag:'span',text:'Native accent',style:{color:'#008000'}}
                   ]},
+                  {tag:'p',children:[{tag:'span',style:{display:'inline-flex',gap:'4px'},children:[
+                    {tag:'span',style:{display:'flex',flexDirection:'column'},children:[
+                      {tag:'div',style:{display:'flex',gap:'4px'},children:[
+                        {tag:'span',style:{display:'flex'},children:[{tag:'span',text:'old.narit.or.th'}]},
+                        {tag:'span',style:{display:'flex'},children:[{tag:'span',text:'+3'}]}
+                      ]}
+                    ]}
+                  ]}]},
                   {tag:'div',style:{display:'flex',flexDirection:'column',width:'1558px',height:'295px',padding:'0 395px'},children:[
                     {tag:'div',style:{display:'block',width:'1558px',padding:'0 395px'},children:[
                       {tag:'table',style:{width:'768px',borderWidth:'3px',borderStyle:'solid'},children:[{tag:'tbody',children:[
@@ -310,7 +318,12 @@ def test_web_chat_native_snapshot_adapts_to_client_theme() -> None:
                   ]},
                   {tag:'p',text:'After table'}
                 ]}
-              })""")
+              }, [
+                {url:'https://old.narit.or.th/',title:'NARIT',snippet:'Thai calendar source'},
+                {url:'https://library.example.org/',title:'National library',snippet:'Calendar research'},
+                {url:'https://research.example.org/',title:'Calendar research',snippet:'Regional study'},
+                {url:'https://archive.example.org/',title:'Archive',snippet:'Historical calendar'}
+              ])""")
             for width in (390, 768, 1280):
                 page.set_viewport_size({"width": width, "height": 800})
                 for theme, text_color, page_color in (
@@ -319,6 +332,10 @@ def test_web_chat_native_snapshot_adapts_to_client_theme() -> None:
                 ):
                     page.evaluate("(theme) => document.documentElement.dataset.theme = theme", theme)
                     assert page.locator(".native-rich-root p").first.evaluate("(el) => getComputedStyle(el).color") == text_color
+                    assert page.locator(".native-inline-reference").count() == 4
+                    assert page.locator(".native-inline-reference").nth(0).get_attribute("href") == "https://old.narit.or.th/"
+                    assert page.locator(".native-inline-reference").nth(3).get_attribute("href") == "https://archive.example.org/"
+                    assert page.locator(".native-inline-reference").first.evaluate("(el) => getComputedStyle(el).textDecorationLine") == "underline"
                     assert page.get_by_text("Native accent", exact=True).evaluate(
                         "(el) => getComputedStyle(el).color"
                     ) == "rgb(0, 128, 0)"
