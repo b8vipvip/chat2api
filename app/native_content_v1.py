@@ -324,12 +324,16 @@ SAFE_STYLES = {
     "borderCollapse": {"collapse", "separate"},
     "alignSelf": {"auto", "start", "center", "end", "stretch", "baseline"},
     "justifySelf": {"auto", "start", "center", "end", "stretch"},
+    "alignContent": {"normal", "start", "end", "center", "stretch", "space-between", "space-around", "space-evenly", "baseline"},
+    "justifyItems": {"normal", "start", "end", "center", "stretch", "baseline", "left", "right", "self-start", "self-end"},
+    "gridAutoFlow": {"row", "column", "dense", "row dense", "column dense"},
+    "flexBasis": {"auto", "content", "min-content", "max-content"},
     "colorSource": {"authored"},
 }
 LENGTH_STYLES = {"gap", "rowGap", "columnGap", "padding", "marginTop", "marginBottom",
                  "marginLeft", "marginRight", "width", "minWidth", "maxWidth", "height",
                  "minHeight", "maxHeight", "borderRadius", "borderWidth",
-                 "letterSpacing", "fontSize", "lineHeight"}
+                 "letterSpacing", "fontSize", "lineHeight", "flexBasis"}
 COLOR_STYLES = {"color", "backgroundColor", "borderColor"}
 HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{3,8}$")
 RGB_COLOR = re.compile(r"^rgba?\([0-9.,\s]+\)$")
@@ -343,6 +347,11 @@ BORDER_SPACING = re.compile(
     r"^(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%))"
     r"(?:\s+(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%)))?$")
 GRID_COLUMNS = re.compile(r"^(?:\d{1,4}(?:\.\d{1,6})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,6})?px,\s*1fr\)|1fr)(?:\s+(?:\d{1,4}(?:\.\d{1,6})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,6})?px,\s*1fr\)|1fr)){0,5}$")
+ASPECT_RATIO = re.compile(r"^(?:auto(?:\s+\d{1,5}(?:\.\d{1,6})?(?:\s*/\s*\d{1,5}(?:\.\d{1,6})?)?)?|\d{1,5}(?:\.\d{1,6})?(?:\s*/\s*\d{1,5}(?:\.\d{1,6})?)?)$")
+OBJECT_POSITION = re.compile(r"^(?:(?:left|center|right|top|bottom)|(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|%)))(?:\s+(?:(?:left|center|right|top|bottom)|(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|%)))){0,3}$", re.I)
+GRID_LINE = re.compile(r"^(?:auto|span\s+\d{1,4}|\d{1,4})$")
+FLEX_FACTOR = re.compile(r"^(?:0|[1-9]\d{0,2}(?:\.\d{1,4})?)$")
+ORDER = re.compile(r"^-?\d{1,4}$")
 
 
 def _control_text(value: object, limit: int, *, allow_newlines: bool = False) -> bool:
@@ -956,6 +965,16 @@ def validate_native_snapshot(payload: object) -> dict:
                 elif key == "borderSpacing" and tag == "table" and len(item) <= 36 and BORDER_SPACING.fullmatch(item):
                     styles[key] = item
                 elif key == "gridTemplateColumns" and len(item) <= 120 and GRID_COLUMNS.fullmatch(item):
+                    styles[key] = item
+                elif key == "aspectRatio" and len(item) <= 64 and ASPECT_RATIO.fullmatch(item):
+                    styles[key] = item
+                elif key == "objectPosition" and len(item) <= 96 and OBJECT_POSITION.fullmatch(item):
+                    styles[key] = item
+                elif key in {"gridRowStart", "gridRowEnd", "gridColumnStart", "gridColumnEnd"} and GRID_LINE.fullmatch(item):
+                    styles[key] = item
+                elif key in {"flexGrow", "flexShrink"} and FLEX_FACTOR.fullmatch(item):
+                    styles[key] = item
+                elif key == "order" and ORDER.fullmatch(item):
                     styles[key] = item
                 elif key in COLOR_STYLES and len(item) <= 96 and (
                         HEX_COLOR.fullmatch(item) or RGB_COLOR.fullmatch(item)

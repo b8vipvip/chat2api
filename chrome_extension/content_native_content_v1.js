@@ -119,8 +119,12 @@
     borderCollapse: ["collapse","separate"],
     alignSelf: ["auto","start","center","end","stretch","baseline"],
     justifySelf: ["auto","start","center","end","stretch"],
+    alignContent: ["normal","start","end","center","stretch","space-between","space-around","space-evenly","baseline"],
+    justifyItems: ["normal","start","end","center","stretch","baseline","left","right","self-start","self-end"],
+    gridAutoFlow: ["row","column","dense","row dense","column dense"],
+    flexBasis: ["auto","content","min-content","max-content"],
   };
-  const allowedLength = new Set(["gap","rowGap","columnGap","padding","marginTop","marginBottom",
+  const allowedLength = new Set(["gap","rowGap","columnGap","padding","flexBasis","marginTop","marginBottom",
     "marginLeft","marginRight","width","minWidth","maxWidth","height","minHeight",
     "maxHeight","borderRadius","borderWidth","letterSpacing","fontSize","lineHeight"]);
   const length = /^(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%))$/;
@@ -131,11 +135,17 @@
   const borderSpacing = /^(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%))(?:\s+(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%)))?$/;
   const color = /^(?:#[0-9a-f]{3,8}|rgba?\([0-9.,\s]+\))$/i;
   const grid = /^(?:\d{1,4}(?:\.\d{1,6})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,6})?px,\s*1fr\)|1fr)(?:\s+(?:\d{1,4}(?:\.\d{1,6})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,6})?px,\s*1fr\)|1fr)){0,5}$/;
+  const aspectRatio = /^(?:auto(?:\s+\d{1,5}(?:\.\d{1,6})?(?:\s*\/\s*\d{1,5}(?:\.\d{1,6})?)?)?|\d{1,5}(?:\.\d{1,6})?(?:\s*\/\s*\d{1,5}(?:\.\d{1,6})?)?)$/;
+  const objectPosition = /^(?:(?:left|center|right|top|bottom)|(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|%)))(?:\s+(?:(?:left|center|right|top|bottom)|(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|%)))){0,3}$/i;
+  const gridLine = /^(?:auto|span\s+\d{1,4}|\d{1,4})$/;
+  const flexFactor = /^(?:0|[1-9]\d{0,2}(?:\.\d{1,4})?)$/;
+  const order = /^-?\d{1,4}$/;
   // Server validates at most 32 style keys per element. Chromium may emit
   // more, so prioritize actual visual styling before optional dimensions.
   const cssList = [...new Set([
-    "display","gridTemplateColumns","flexDirection","flexWrap",
-    "justifyContent","alignItems","objectFit","textAlign",
+    "display","gridTemplateColumns","flexDirection","flexWrap","gridAutoFlow",
+    "justifyContent","alignItems","alignContent","justifyItems","objectFit","objectPosition","aspectRatio","textAlign",
+    "gridRowStart","gridRowEnd","gridColumnStart","gridColumnEnd","flexGrow","flexShrink","flexBasis","order",
     "color","backgroundColor","borderColor","fontWeight",
     "fontSize","lineHeight","whiteSpace","wordBreak","overflowWrap",
     "gap","rowGap","columnGap","padding",
@@ -182,10 +192,27 @@
           key === "borderSpacing" && element.tagName?.toLowerCase()==="table"
             && value.length <= 36 && borderSpacing.test(value) ||
           ["color","backgroundColor","borderColor"].includes(key) && value.length <= 96 && (color.test(value)||modernColor.test(value)) ||
-          key === "gridTemplateColumns" && value.length <= 120 && grid.test(value)) {
+          key === "gridTemplateColumns" && value.length <= 120 && grid.test(value) ||
+          key === "aspectRatio" && value.length <= 64 && aspectRatio.test(value) ||
+          key === "objectPosition" && value.length <= 96 && objectPosition.test(value) ||
+          ["gridRowStart","gridRowEnd","gridColumnStart","gridColumnEnd"].includes(key) && gridLine.test(value) ||
+          ["flexGrow","flexShrink"].includes(key) && flexFactor.test(value) ||
+          key === "order" && order.test(value)) {
         obj[key] = value;
         if(key==="color" && hasExplicitColor)obj.colorSource="authored";
       }
+    }
+    if(element.tagName?.toLowerCase()==="img") {
+      // A captured IMG box is a crop/layout hint, not a fixed-size asset.
+      // Keep its rendered ratio and object positioning; let the client grid
+      // choose the width at its own viewport instead of replaying Worker px.
+      for(const key of ["width","minWidth","maxWidth","height","minHeight","maxHeight"])
+        delete obj[key];
+      let rect=null;
+      try{rect=element.getBoundingClientRect?.();}catch(_){}
+      const width=Number(rect?.width),height=Number(rect?.height);
+      if(Number.isFinite(width)&&Number.isFinite(height)&&width>=1&&height>=1&&width<=16384&&height<=16384)
+        obj.aspectRatio=String(Number(width.toFixed(6)))+" / "+String(Number(height.toFixed(6)));
     }
     return obj;
   }

@@ -49,14 +49,23 @@
     textDecorationLine:["none","underline","line-through","overline"],borderStyle:["none","solid","dashed","dotted","double"],
     boxSizing:["border-box","content-box"],borderCollapse:["collapse","separate"],
     alignSelf:["auto","start","center","end","stretch","baseline"],justifySelf:["auto","start","center","end","stretch"],
+    alignContent:["normal","start","end","center","stretch","space-between","space-around","space-evenly","baseline"],
+    justifyItems:["normal","start","end","center","stretch","baseline","left","right","self-start","self-end"],
+    gridAutoFlow:["row","column","dense","row dense","column dense"],
+    flexBasis:["auto","content","min-content","max-content"],
     colorSource:["authored"]
   };
-  const LENGTH_STYLES = new Set(["gap","rowGap","columnGap","padding","marginTop","marginBottom","marginLeft","marginRight","width","minWidth","maxWidth","height","minHeight","maxHeight","borderRadius","borderWidth","letterSpacing","fontSize","lineHeight"]);
+  const LENGTH_STYLES = new Set(["gap","rowGap","columnGap","padding","marginTop","marginBottom","marginLeft","marginRight","width","minWidth","maxWidth","height","minHeight","maxHeight","borderRadius","borderWidth","letterSpacing","fontSize","lineHeight","flexBasis"]);
   const COLOR_STYLES = new Set(["color","backgroundColor","borderColor"]);
   const LENGTH = /^(?:0|(?:\d{1,4}(?:\.\d{1,6})?)(?:px|rem|%))$/;
   const PADDING = /^(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%))(?:\s+(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%))){0,3}$/;
   const BORDER_SPACING = /^(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%))(?:\s+(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%)))?$/;
   const GRID_COLUMNS = /^(?:\d{1,4}(?:\.\d{1,6})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,6})?px,\s*1fr\)|1fr)(?:\s+(?:\d{1,4}(?:\.\d{1,6})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,6})?px,\s*1fr\)|1fr)){0,5}$/;
+  const ASPECT_RATIO = /^(?:auto(?:\s+\d{1,5}(?:\.\d{1,6})?(?:\s*\/\s*\d{1,5}(?:\.\d{1,6})?)?)?|\d{1,5}(?:\.\d{1,6})?(?:\s*\/\s*\d{1,5}(?:\.\d{1,6})?)?)$/;
+  const OBJECT_POSITION = /^(?:(?:left|center|right|top|bottom)|(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|%)))(?:\s+(?:(?:left|center|right|top|bottom)|(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|%)))){0,3}$/i;
+  const GRID_LINE = /^(?:auto|span\s+\d{1,4}|\d{1,4})$/;
+  const FLEX_FACTOR = /^(?:0|[1-9]\d{0,2}(?:\.\d{1,4})?)$/;
+  const ORDER = /^-?\d{1,4}$/;
   const HEX_COLOR = /^#[0-9a-fA-F]{3,8}$/;
   const RGB_COLOR = /^rgba?\([0-9.,\s%]+\)$/;
   const MODERN_COLOR = /^(?:(?:oklab|oklch)\(\s*[-+]?\d*\.?\d+\s+[-+]?\d*\.?\d+\s+[-+]?\d*\.?\d+(?:\s*\/\s*\d*\.?\d+)?\s*\)|color\(srgb\s+\d*\.?\d+\s+\d*\.?\d+\s+\d*\.?\d+(?:\s*\/\s*\d*\.?\d+)?\s*\))$/i;
@@ -509,6 +518,11 @@
     if (key === "padding") return value.length <= 64 && PADDING.test(value);
     if (key === "borderSpacing" && tag === "table") return value.length <= 36 && BORDER_SPACING.test(value);
     if (key === "gridTemplateColumns") return value.length <= 120 && GRID_COLUMNS.test(value);
+    if (key === "aspectRatio") return value.length <= 64 && ASPECT_RATIO.test(value);
+    if (key === "objectPosition") return value.length <= 96 && OBJECT_POSITION.test(value);
+    if (["gridRowStart","gridRowEnd","gridColumnStart","gridColumnEnd"].includes(key)) return GRID_LINE.test(value);
+    if (["flexGrow","flexShrink"].includes(key)) return FLEX_FACTOR.test(value);
+    if (key === "order") return ORDER.test(value);
     if (COLOR_STYLES.has(key) && value.length <= 96) return HEX_COLOR.test(value) || RGB_COLOR.test(value) || MODERN_COLOR.test(value);
     return false;
   }
@@ -1438,6 +1452,10 @@
       // Worker capture omits inherited text colors and transparent fills.
       // Preserve all remaining validated authored foreground, surface and border colors.
       if (shell && SHELL_GEOMETRY.has(key)) continue;
+      // Images keep their authored crop ratio/object-position but not the
+      // Worker viewport's fixed width/height. CSS max-width and aspect-ratio
+      // make the same media slot responsive in the client's grid/flex layout.
+      if (tag==="img" && ["width","minWidth","maxWidth","height","minHeight","maxHeight"].includes(key)) continue;
       // Card contents must grow with wrapping and fonts. Retain the card's
       // real border and layout, never its frozen Worker viewport height.
       if (layoutContainer && ["height","minHeight","maxHeight","minWidth","maxWidth","marginLeft","marginRight","boxSizing"].includes(key)) continue;
