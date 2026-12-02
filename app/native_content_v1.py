@@ -431,6 +431,27 @@ def _validate_native_control(tag: str, control: object) -> dict:
                     or not isinstance(control.get("group"),str)
                     or not re.fullmatch(r"gr_[1-9][0-9]{0,3}",control["group"])):
                 raise ValueError("Invalid native ARIA grid")
+        elif kind == "treegrid":
+            required={"kind","label","disabled","group","multiselectable","rowcount","colcount"}
+            if (set(control)!=required or not _control_text(control.get("label"),160)
+                    or not control["label"].strip() or type(control.get("disabled")) is not bool
+                    or type(control.get("multiselectable")) is not bool
+                    or type(control.get("rowcount")) is not int or not 1<=control["rowcount"]<=4096
+                    or type(control.get("colcount")) is not int or not 1<=control["colcount"]<=256
+                    or not isinstance(control.get("group"),str)
+                    or not re.fullmatch(r"tgr_[1-9][0-9]{0,3}",control["group"])):
+                raise ValueError("Invalid native ARIA treegrid")
+        elif kind == "treegridrow":
+            required={"kind","group","rowindex","level","expanded","expandable","selected","disabled","colcount"}
+            if (set(control)!=required or not isinstance(control.get("group"),str)
+                    or not re.fullmatch(r"tgr_[1-9][0-9]{0,3}",control["group"])
+                    or type(control.get("rowindex")) is not int or not 1<=control["rowindex"]<=4096
+                    or type(control.get("level")) is not int or not 1<=control["level"]<=64
+                    or type(control.get("expanded")) is not bool or type(control.get("expandable")) is not bool
+                    or (control["expanded"] and not control["expandable"])
+                    or type(control.get("selected")) is not bool or type(control.get("disabled")) is not bool
+                    or type(control.get("colcount")) is not int or not 1<=control["colcount"]<=256):
+                raise ValueError("Invalid native ARIA treegrid row")
         else:
             raise ValueError("Invalid native interactive container")
     elif tag == "button":
@@ -500,6 +521,17 @@ def _validate_native_control(tag: str, control: object) -> dict:
                     or not isinstance(control.get("group"),str)
                     or not re.fullmatch(r"gr_[1-9][0-9]{0,3}",control["group"])):
                 raise ValueError("Invalid native ARIA grid cell")
+        elif kind == "treegridcell":
+            required={"kind","label","disabled","selected","group","multiselectable","role","rowindex","colindex"}
+            if (set(control)!=required or not _control_text(control.get("label"),160)
+                    or not control["label"].strip() or type(control.get("disabled")) is not bool
+                    or type(control.get("selected")) is not bool or type(control.get("multiselectable")) is not bool
+                    or control.get("role") not in {"gridcell","rowheader","columnheader"}
+                    or type(control.get("rowindex")) is not int or not 1<=control["rowindex"]<=4096
+                    or type(control.get("colindex")) is not int or not 1<=control["colindex"]<=256
+                    or not isinstance(control.get("group"),str)
+                    or not re.fullmatch(r"tgr_[1-9][0-9]{0,3}",control["group"])):
+                raise ValueError("Invalid native ARIA treegrid cell")
         elif kind == "action":
             if set(control) != {"kind", "label", "disabled"}:
                 raise ValueError("Unsupported button action")
@@ -601,6 +633,16 @@ def validate_native_snapshot(payload: object) -> dict:
     grid_child_counts: dict[str,int] = {}
     grid_positions: set[tuple[str,int,int]] = set()
     grid_multiselectable: dict[str,bool] = {}
+    treegrid_groups: set[str] = set()
+    treegrid_row_groups: set[str] = set()
+    treegrid_cell_groups: set[str] = set()
+    treegrid_row_counts: dict[str,int] = {}
+    treegrid_cell_counts: dict[str,int] = {}
+    treegrid_root_row_counts: dict[str,int] = {}
+    treegrid_root_cell_counts: dict[str,int] = {}
+    treegrid_positions: set[tuple[str,int,int]] = set()
+    treegrid_row_positions: set[tuple[str,int]] = set()
+    treegrid_multiselectable: dict[str,bool] = {}
     selected_aria_radios: set[str] = set()
     canvas_surface_ids: set[int] = set()
 
@@ -771,6 +813,30 @@ def validate_native_snapshot(payload: object) -> dict:
                 grid_positions.add(position)
                 if "interaction_id" not in value:
                     raise ValueError("Native grid cell requires an interaction ID")
+            elif tag == "div" and control.get("kind") == "treegrid":
+                group=control["group"]
+                if group in treegrid_groups:
+                    raise ValueError("Duplicate native ARIA treegrid group")
+                treegrid_groups.add(group)
+                treegrid_multiselectable[group]=control["multiselectable"]
+            elif tag == "div" and control.get("kind") == "treegridrow":
+                group=control["group"]
+                treegrid_row_groups.add(group)
+                treegrid_row_counts[group]=treegrid_row_counts.get(group,0)+1
+                position=(group,control["rowindex"])
+                if position in treegrid_row_positions:
+                    raise ValueError("Duplicate native ARIA treegrid row position")
+                treegrid_row_positions.add(position)
+            elif tag == "button" and control.get("kind") == "treegridcell":
+                group=control["group"]
+                treegrid_cell_groups.add(group)
+                treegrid_cell_counts[group]=treegrid_cell_counts.get(group,0)+1
+                position=(group,control["rowindex"],control["colindex"])
+                if position in treegrid_positions:
+                    raise ValueError("Duplicate native ARIA treegrid cell position")
+                treegrid_positions.add(position)
+                if "interaction_id" not in value:
+                    raise ValueError("Native treegrid cell requires an interaction ID")
             elif tag == "button" and control.get("kind") == "listbox_option":
                 group=control["group"]
                 if parent_listbox_group!=group:
@@ -858,7 +924,7 @@ def validate_native_snapshot(payload: object) -> dict:
                                        "intrinsic_height", "source_sha256")):
             raise ValueError("Image reference on non-image element")
         if (tag in {"details", "select"} or
-                tag=="div" and (value.get("control") or {}).get("kind") in {"listbox","tree","grid"}) and "children" not in value:
+                tag=="div" and (value.get("control") or {}).get("kind") in {"listbox","tree","grid","treegrid","treegridrow"}) and "children" not in value:
             raise ValueError("Interactive container requires children")
         if tag in {"input", "select", "button"} and "text" in value:
             raise ValueError("Interactive control cannot carry arbitrary text")
@@ -919,6 +985,16 @@ def validate_native_snapshot(payload: object) -> dict:
                     or not isinstance(child.get("control"),dict)
                     or child["control"].get("kind")!="gridcell" for child in children)):
                 raise ValueError("ARIA grid must contain 1 to 128 typed cells")
+            if tag=="div" and (value.get("control") or {}).get("kind")=="treegrid" and (
+                    not 1<=len(children)<=128 or any(not isinstance(child,dict) or child.get("tag")!="div"
+                    or not isinstance(child.get("control"),dict)
+                    or child["control"].get("kind")!="treegridrow" for child in children)):
+                raise ValueError("ARIA treegrid must contain 1 to 128 typed rows")
+            if tag=="div" and (value.get("control") or {}).get("kind")=="treegridrow" and (
+                    not 1<=len(children)<=256 or any(not isinstance(child,dict) or child.get("tag")!="button"
+                    or not isinstance(child.get("control"),dict)
+                    or child["control"].get("kind")!="treegridcell" for child in children)):
+                raise ValueError("ARIA treegrid row must contain 1 to 256 typed cells")
             if tag == "details":
                 summaries = [index for index, child in enumerate(children)
                              if isinstance(child, dict) and child.get("tag") == "summary"]
@@ -967,6 +1043,39 @@ def validate_native_snapshot(payload: object) -> dict:
                 grid_child_counts[group]=len(result["children"])
                 if not control["multiselectable"] and selected>1:
                     raise ValueError("ARIA grid has multiple selected cells")
+            if tag=="div" and (result.get("control") or {}).get("kind")=="treegridrow":
+                control=result["control"]
+                group=control["group"]
+                cells=result["children"]
+                selected=0
+                for child in cells:
+                    cell=child.get("control",{})
+                    if (child.get("tag")!="button" or cell.get("kind")!="treegridcell"
+                            or cell.get("group")!=group or cell.get("rowindex")!=control["rowindex"]
+                            or cell.get("multiselectable")!=treegrid_multiselectable.get(group)
+                            or cell.get("colindex",0)>control["colcount"]
+                            or ((control["disabled"]) and not cell.get("disabled"))):
+                        raise ValueError("ARIA treegrid cell does not match its row")
+                    selected+=int(cell["selected"])
+                treegrid_root_cell_counts[group]=treegrid_root_cell_counts.get(group,0)+len(cells)
+                if not treegrid_multiselectable.get(group,False) and selected>1:
+                    raise ValueError("ARIA treegrid row has multiple selected cells")
+            if tag=="div" and (result.get("control") or {}).get("kind")=="treegrid":
+                control=result["control"]
+                group=control["group"]
+                selected=0
+                rows=result["children"]
+                for child in rows:
+                    row=child.get("control",{})
+                    if (child.get("tag")!="div" or row.get("kind")!="treegridrow"
+                            or row.get("group")!=group or row.get("rowindex",0)>control["rowcount"]
+                            or row.get("colcount")!=control["colcount"]
+                            or (control["disabled"] and not row.get("disabled"))):
+                        raise ValueError("ARIA treegrid row does not match its treegrid")
+                    selected+=int(row["selected"])
+                treegrid_root_row_counts[group]=len(rows)
+                if not control["multiselectable"] and selected>1:
+                    raise ValueError("ARIA treegrid has multiple selected rows")
         if tag == "select":
             option_controls = [child.get("control", {}) for child in result.get("children", [])]
             selected_options = [item for item in option_controls if item.get("selected") is True]
@@ -991,6 +1100,11 @@ def validate_native_snapshot(payload: object) -> dict:
     if grid_groups != grid_cell_groups or any(grid_cell_counts.get(group,0)!=grid_child_counts.get(group,0)
                                                for group in grid_groups):
         raise ValueError("Native grid cells must belong to a captured grid")
+    if (treegrid_groups != treegrid_row_groups or treegrid_groups != treegrid_cell_groups
+            or any(treegrid_row_counts.get(group,0)!=treegrid_root_row_counts.get(group,0)
+                   or treegrid_cell_counts.get(group,0)!=treegrid_root_cell_counts.get(group,0)
+                   for group in treegrid_groups)):
+        raise ValueError("Native treegrid rows and cells must belong to a captured treegrid")
     output = {"version": 1, "revision": revision, "root": root}
     if len(json.dumps(output, ensure_ascii=False).encode("utf-8")) > MAX_BYTES:
         raise ValueError("Native snapshot byte cap")

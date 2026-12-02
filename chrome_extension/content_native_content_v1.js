@@ -504,6 +504,13 @@
       if (!gridGroupIds.has(grid)) gridGroupIds.set(grid,"gr_"+(++gridGroupIndex));
       return gridGroupIds.get(grid);
     };
+    const treegridGroupIds = new Map();
+    let treegridGroupIndex = 0;
+    const treegridGroupId = treegrid => {
+      if (!treegrid || treegridGroupIndex >= 9999) return "";
+      if (!treegridGroupIds.has(treegrid)) treegridGroupIds.set(treegrid,"tgr_"+(++treegridGroupIndex));
+      return treegridGroupIds.get(treegrid);
+    };
     const ariaRadioGroups=new Map();
     const selectedAriaRadios=new Set();
     const ariaRadioGroupId=group=>{
@@ -796,6 +803,111 @@
       if (element.closest?.("form")) return null;
       const controlStyle=getComputedStyle(element);
       if(controlStyle.display==="none" || controlStyle.visibility==="hidden") return null;
+      if(semanticRole==="treegrid"){
+        const multi=element.getAttribute?.("aria-multiselectable");
+        const disabledRaw=element.getAttribute?.("aria-disabled");
+        const label=controlLabel(element);
+        if(!["div","table"].includes(tag) || (multi!==null && !["true","false"].includes(multi)) ||
+            (disabledRaw!==null && !["true","false"].includes(disabledRaw)) ||
+            !label || label.length>160 || element.form ||
+            element.closest?.("form,nav,aside,footer,header,[role='menu'],[role='dialog'],[contenteditable='true']"))return null;
+        const group=treegridGroupId(element);
+        if(!group)return null;
+        const rows=composedFind(element,node=>node.getAttribute?.("role")==="row" &&
+          node.closest?.("[role='treegrid']")===element,129);
+        if(!rows.length || rows.length>128){
+          active.nativeStructuralFailure="interactive-treegrid-row-cap";truncated=true;return null;
+        }
+        const rowNodes=[],multiselectable=multi==="true",groupDisabled=disabledRaw==="true";
+        const positions=new Set();
+        let maxRow=0,maxCol=0,labelChars=label.length,selectedRows=0;
+        for(const rowElement of rows){
+          const rowTag=rowElement.tagName?.toLowerCase();
+          const rowRaw=rowElement.getAttribute?.("aria-rowindex");
+          const rowindex=rowRaw===null ? rows.indexOf(rowElement)+1 : Number(rowRaw);
+          const levelRaw=rowElement.getAttribute?.("aria-level");
+          let level=levelRaw===null ? 1 : Number(levelRaw);
+          if(levelRaw===null){
+            for(let ancestor=rowElement.parentElement;ancestor && ancestor!==element;ancestor=ancestor.parentElement)
+              if(ancestor.getAttribute?.("role")==="row")level++;
+          }
+          const expandedRaw=rowElement.getAttribute?.("aria-expanded");
+          const selectedRaw=rowElement.getAttribute?.("aria-selected");
+          const rowDisabledRaw=rowElement.getAttribute?.("aria-disabled");
+          const rowStyle=getComputedStyle(rowElement),rowRect=rowElement.getBoundingClientRect?.();
+          const position=String(rowindex);
+          const cells=composedFind(rowElement,node=>["gridcell","rowheader","columnheader"].includes(node.getAttribute?.("role")) &&
+            node.closest?.("[role='row']")===rowElement && node.closest?.("[role='treegrid']")===element,257);
+          if(!["div","tr","span"].includes(rowTag) ||
+              !Number.isInteger(rowindex) || rowindex<1 || rowindex>4096 || positions.has(position) ||
+              !Number.isInteger(level) || level<1 || level>64 ||
+              (expandedRaw!==null && !["true","false"].includes(expandedRaw)) ||
+              (selectedRaw!==null && !["true","false"].includes(selectedRaw)) ||
+              (rowDisabledRaw!==null && !["true","false"].includes(rowDisabledRaw)) ||
+              !rowRect || rowRect.width<=0 || rowRect.height<=0 ||
+              rowStyle.display==="none" || rowStyle.visibility==="hidden" ||
+              !cells.length || cells.length>256)return null;
+          positions.add(position);maxRow=Math.max(maxRow,rowindex);
+          const expanded=expandedRaw==="true",expandable=expandedRaw!==null;
+          const selected=selectedRaw==="true";
+          if(selected && !multiselectable && ++selectedRows>1){
+            active.nativeStructuralFailure="interactive-treegrid-multiple-selection";truncated=true;return null;
+          }
+          const rowDisabled=groupDisabled || rowDisabledRaw==="true";
+          const rowChildren=[],colPositions=new Set();
+          for(const [cellIndex,cell] of cells.entries()){
+            const cellTag=cell.tagName?.toLowerCase();
+            const role=cell.getAttribute?.("role");
+            const cellRowRaw=cell.getAttribute?.("aria-rowindex");
+            const cellRow=cellRowRaw===null ? rowindex : Number(cellRowRaw);
+            const colRaw=cell.getAttribute?.("aria-colindex");
+            const colindex=colRaw===null ? cellIndex+1 : Number(colRaw);
+            const cellSelectedRaw=cell.getAttribute?.("aria-selected");
+            const cellDisabledRaw=cell.getAttribute?.("aria-disabled");
+            const cellLabel=controlLabel(cell) || plainText(cell).replace(/\s+/g," ").trim();
+            const cellStyle=getComputedStyle(cell),cellRect=cell.getBoundingClientRect?.();
+            const nested=composedFind(cell,node=>node!==cell && node.matches?.(
+              "button,input,select,textarea,a[href],[role='button'],[role='link']"),1);
+            if(!["div","span","button","td","th"].includes(cellTag) ||
+                !["gridcell","rowheader","columnheader"].includes(role) ||
+                cell.closest?.("[role='row']")!==rowElement || cell.closest?.("[role='treegrid']")!==element ||
+                cellRow!==rowindex || !Number.isInteger(colindex) || colindex<1 || colindex>256 ||
+                colPositions.has(colindex) || !cellLabel || cellLabel.length>160 ||
+                (cellSelectedRaw!==null && !["true","false"].includes(cellSelectedRaw)) ||
+                (cellDisabledRaw!==null && !["true","false"].includes(cellDisabledRaw)) ||
+                cell.form || nested.length || cell.parentElement?.closest?.("a[href],button,[role='button'],[role='link']") ||
+                cell.closest?.("form,nav,aside,footer,header,[role='menu'],[role='dialog'],[contenteditable='true']") ||
+                !cellRect || cellRect.width<=0 || cellRect.height<=0 ||
+                cellStyle.display==="none" || cellStyle.visibility==="hidden")return null;
+            colPositions.add(colindex);maxCol=Math.max(maxCol,colindex);
+            if(chars+labelChars+cellLabel.length>textBudget){
+              active.nativeStructuralFailure="interactive-treegrid-label-budget";truncated=true;return null;
+            }
+            labelChars+=cellLabel.length;
+            const disabled=rowDisabled || cellDisabledRaw==="true" || Boolean(cell.disabled || cell.matches?.(":disabled"));
+            const identity={rowindex,colindex,role,rowElement,level,expanded,expandable};
+            const interactionId=bindControl(cell,"aria-treegridcell",element,null,multiselectable,identity);
+            if(!interactionId)return null;
+            rowChildren.push({tag:"button",interaction_id:interactionId,style:safeStyle(cell),
+              control:{kind:"treegridcell",label:cellLabel,disabled,selected:cellSelectedRaw==="true",
+                group,multiselectable,role,rowindex,colindex}});
+          }
+          rowNodes.push({tag:"div",style:safeStyle(rowElement),
+            control:{kind:"treegridrow",group,rowindex,level,expanded,expandable,selected,
+              disabled:rowDisabled,colcount:Math.max(1,colPositions.size)},children:rowChildren});
+        }
+        const rowCountRaw=element.getAttribute?.("aria-rowcount");
+        const colCountRaw=element.getAttribute?.("aria-colcount");
+        const rowcount=rowCountRaw===null || Number(rowCountRaw)===-1 ? maxRow : Number(rowCountRaw);
+        const colcount=colCountRaw===null || Number(colCountRaw)===-1 ? maxCol : Number(colCountRaw);
+        if(!Number.isInteger(rowcount) || rowcount<maxRow || rowcount>4096 ||
+            !Number.isInteger(colcount) || colcount<maxCol || colcount>256)return null;
+        for(const row of rowNodes)row.control.colcount=colcount;
+        chars+=labelChars;nodes+=rowNodes.length+rowNodes.reduce((sum,row)=>sum+row.children.length,0)+1;
+        return {tag:"div",style:safeStyle(element),
+          control:{kind:"treegrid",label,disabled:groupDisabled,group,multiselectable,rowcount,colcount},
+          children:rowNodes};
+      }
       if(semanticRole==="grid"){
         const multi=element.getAttribute?.("aria-multiselectable");
         const disabledRaw=element.getAttribute?.("aria-disabled");
@@ -1814,6 +1926,28 @@
     return rowindex===identity.rowindex && colindex===identity.colindex &&
       element.getAttribute?.("role")===identity.role;
   }
+  function nativeTreeGridCellIdentityIsCurrent(element,target) {
+    const group=target?.group,identity=target?.identity;
+    if(!group?.isConnected || !identity || group.getAttribute?.("role")!=="treegrid" ||
+        element.closest?.("[role='treegrid']")!==group)return false;
+    const rowElement=element.closest?.("[role='row']");
+    if(!rowElement || rowElement!==identity.rowElement || rowElement.closest?.("[role='treegrid']")!==group)return false;
+    const rowRaw=rowElement.getAttribute?.("aria-rowindex");
+    const rowindex=rowRaw===null ? composedFind(group,node=>node.getAttribute?.("role")==="row" &&
+      node.closest?.("[role='treegrid']")===group,129).indexOf(rowElement)+1 : Number(rowRaw);
+    const levelRaw=rowElement.getAttribute?.("aria-level");
+    let level=levelRaw===null?1:Number(levelRaw);
+    if(levelRaw===null)for(let ancestor=rowElement.parentElement;ancestor && ancestor!==group;ancestor=ancestor.parentElement)
+      if(ancestor.getAttribute?.("role")==="row")level++;
+    const expandedRaw=rowElement.getAttribute?.("aria-expanded");
+    const colRaw=element.getAttribute?.("aria-colindex");
+    const cells=composedFind(rowElement,node=>["gridcell","rowheader","columnheader"].includes(node.getAttribute?.("role")) &&
+      node.closest?.("[role='row']")===rowElement && node.closest?.("[role='treegrid']")===group,257);
+    const colindex=colRaw===null?cells.indexOf(element)+1:Number(colRaw);
+    return cells.includes(element) && rowindex===identity.rowindex && colindex===identity.colindex &&
+      element.getAttribute?.("role")===identity.role && level===identity.level &&
+      (expandedRaw!==null)===identity.expandable && (expandedRaw==="true")===identity.expanded;
+  }
   function applyNativeInteraction(message) {
     const requestId = String(message?.request_id || "");
     const revision = Number(message?.revision);
@@ -1884,7 +2018,15 @@
             (target.multiselectable ? target.group?.getAttribute?.("aria-multiselectable")!=="true" :
               ![null,"false"].includes(target.group?.getAttribute?.("aria-multiselectable"))) ||
             ![null,"false"].includes(element.getAttribute?.("aria-disabled")) ||
-            ![null,"true","false"].includes(element.getAttribute?.("aria-selected"))))        || (target.kind==="aria-treeitem" && (!["button","div","span","li"].includes(tag) ||
+            ![null,"true","false"].includes(element.getAttribute?.("aria-selected"))))        || (target.kind==="aria-treegridcell" && (![ "button","div","span","td","th" ].includes(tag) ||
+            !["gridcell","rowheader","columnheader"].includes(element.getAttribute?.("role")) ||
+            !nativeTreeGridCellIdentityIsCurrent(element,target) ||
+            ![null,"false"].includes(target.group?.getAttribute?.("aria-disabled")) ||
+            (target.multiselectable ? target.group?.getAttribute?.("aria-multiselectable")!=="true" :
+              ![null,"false"].includes(target.group?.getAttribute?.("aria-multiselectable")) ) ||
+            ![null,"false"].includes(element.getAttribute?.("aria-disabled")) ||
+            ![null,"true","false"].includes(element.getAttribute?.("aria-selected"))))
+        || (target.kind==="aria-treeitem" && (!["button","div","span","li"].includes(tag) ||
             element.getAttribute?.("role")!=="treeitem" || !nativeTreeItemIdentityIsCurrent(element,target) ||
             ![null,"false"].includes(target.group?.getAttribute?.("aria-disabled")) ||
             (target.multiselectable ? target.group?.getAttribute?.("aria-multiselectable")!=="true" :
@@ -1985,7 +2127,7 @@
         // Never forge aria-checked or synthesize extra events: the subsequent
         // DOM recapture must reflect the component's actual state.
         if ((current==="true") !== value) element.click();
-      } else if (target.kind === "aria-gridcell" && action === "activate" && value === null) {
+      } else if ((target.kind === "aria-gridcell" || target.kind === "aria-treegridcell") && action === "activate" && value === null) {
         element.click();
       } else if (target.kind === "aria-treeitem" && action === "activate" && value === null) {
         element.click();
