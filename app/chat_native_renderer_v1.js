@@ -596,6 +596,10 @@
     if (tag==="div") {
       if(control.kind==="tablist") return exact(["kind","group"]) &&
         typeof control.group==="string" && /^tg_[1-9][0-9]{0,3}$/.test(control.group);
+      if(control.kind==="tree") return exact(["kind","label","disabled","group","multiselectable"]) &&
+        safeControlText(control.label,160) && control.label.trim().length>0 &&
+        typeof control.disabled==="boolean" && typeof control.multiselectable==="boolean" &&
+        typeof control.group==="string" && /^tr_[1-9][0-9]{0,3}$/.test(control.group);
       const base=["kind","label","disabled","group"];
       const multi=exact(base) ? false : exact([...base,"multiselectable"]) && typeof control.multiselectable==="boolean"
         ? control.multiselectable : null;
@@ -627,6 +631,16 @@
           typeof control.disabled==="boolean" && typeof control.selected==="boolean" &&
           typeof control.group==="string" && /^lb_[1-9][0-9]{0,3}$/.test(control.group);
       }
+      if(control.kind==="treeitem") return exact(["kind","label","disabled","selected","expanded","expandable",
+        "group","multiselectable","level","posinset","setsize"]) &&
+        safeControlText(control.label,160) && control.label.trim().length>0 &&
+        typeof control.disabled==="boolean" && typeof control.selected==="boolean" &&
+        typeof control.expanded==="boolean" && typeof control.expandable==="boolean" &&
+        (!control.expanded || control.expandable) && typeof control.multiselectable==="boolean" &&
+        Number.isInteger(control.level) && control.level>=1 && control.level<=64 &&
+        Number.isInteger(control.posinset) && control.posinset>=1 && control.posinset<=128 &&
+        Number.isInteger(control.setsize) && control.setsize>=1 && control.setsize<=128 &&
+        control.posinset<=control.setsize && typeof control.group==="string" && /^tr_[1-9][0-9]{0,3}$/.test(control.group);
       return control.kind==="action" && exact(["kind","label","disabled"]) &&
         safeControlText(control.label,160) && control.label.trim().length>0 &&
         typeof control.disabled==="boolean";
@@ -675,7 +689,7 @@
     if (controlRequired && value.control === undefined) return false;
     if (value.control !== undefined && !validControl(tag,value.control)) return false;
     if (value.control !== undefined && !controlRequired
-        && !(tag==="div" && ["tablist","listbox"].includes(value.control.kind))) return false;
+        && !(tag==="div" && ["tablist","listbox","tree"].includes(value.control.kind))) return false;
     if (value.interaction_id !== undefined) {
       if (!(counts.interactionIds instanceof Set) || counts.interactionIds.has(value.interaction_id)) return false;
       counts.interactionIds.add(value.interaction_id);
@@ -685,7 +699,7 @@
       if (tag==="details" && value.control?.kind!=="disclosure") return false;
       if (tag==="input" && !["checkbox","radio","range"].includes(value.control?.kind)) return false;
       if (tag==="select" && value.control?.kind!=="select") return false;
-      if (tag==="button" && !["tab","toggle","action","listbox_option"].includes(value.control?.kind)) return false;
+      if (tag==="button" && !["tab","toggle","action","listbox_option","treeitem"].includes(value.control?.kind)) return false;
     }
     let childTabGroup=parentTabGroup;
     let childListboxGroup=parentListboxGroup;
@@ -712,6 +726,16 @@
         childListboxDisabled=value.control.disabled;
         childListboxMultiselectable=value.control.multiselectable===true;
         counts.listboxMultiselectable.set(group,childListboxMultiselectable);
+      } else if(tag==="div" && value.control.kind==="tree"){
+        const group=value.control.group;
+        if(counts.treeGroups.has(group))return false;
+        counts.treeGroups.add(group);
+        counts.treeMultiselectable.set(group,value.control.multiselectable===true);
+      } else if(tag==="button" && value.control.kind==="treeitem"){
+        const group=value.control.group;
+        if(value.interaction_id===undefined)return false;
+        counts.treeItemGroups.add(group);
+        counts.treeItemCounts.set(group,(counts.treeItemCounts.get(group)||0)+1);
       } else if(tag==="button" && value.control.kind==="listbox_option"){
         const group=value.control.group;
         if(parentListboxGroup!==group || value.interaction_id===undefined ||
@@ -732,7 +756,7 @@
         counts.tabSelected.set(group,selected);
       }
     }
-    if ((["details","select"].includes(tag) || tag==="div" && value.control?.kind==="listbox")
+    if ((["details","select"].includes(tag) || tag==="div" && ["listbox","tree"].includes(value.control?.kind))
         && !Array.isArray(value.children)) return false;
     if (["input","select","button"].includes(tag) && value.text !== undefined) return false;
     if (["input","option","button"].includes(tag) && value.children !== undefined) return false;
@@ -775,8 +799,25 @@
       if(tag==="div" && value.control?.kind==="listbox" &&
           (!value.children.length || value.children.length>64 ||
             value.children.some(child=>child?.tag!=="button" || child?.control?.kind!=="listbox_option")))return false;
+      if(tag==="div" && value.control?.kind==="tree" &&
+          (!value.children.length || value.children.length>128 ||
+            value.children.some(child=>child?.tag!=="button" || child?.control?.kind!=="treeitem")))return false;
       if (tag==="details" && (value.children.filter(child=>child?.tag==="summary").length>1 || (value.children.some(child=>child?.tag==="summary") && value.children[0]?.tag!=="summary"))) return false;
       for (const child of value.children) if (!validateNode(child,depth+1,tag,counts,childTabGroup,childListboxGroup,childListboxDisabled,childListboxMultiselectable)) return false;
+      if(tag==="div" && value.control?.kind==="tree"){
+        const group=value.control.group;
+        let selected=0;
+        for(const child of value.children){
+          const item=child?.control;
+          if(child?.tag!=="button" || item?.kind!=="treeitem" || item.group!==group ||
+              item.multiselectable!==value.control.multiselectable ||
+              (value.control.disabled && !item.disabled))return false;
+          if(item.selected)selected++;
+        }
+        counts.treeChildCounts.set(group,value.children.length);
+        counts.treeSelected.set(group,selected);
+        if(!value.control.multiselectable && selected>1)return false;
+      }
       if (tag==="select") {
         const selected=value.children.filter(child=>child.control?.selected===true);
         if (selected.length!==1 || selected[0].control.value!==value.control.selected) return false;
@@ -795,6 +836,8 @@
       nodes:0,chars:0,interactionIds:new Set(),surfaceIds:new Set(),
       tablistGroups:new Set(),tabControlGroups:new Set(),tabSelected:new Map(),selectedAriaRadios:new Set(),
       listboxGroups:new Set(),listboxOptionGroups:new Set(),listboxSelected:new Map(),listboxMultiselectable:new Map(),
+      treeGroups:new Set(),treeItemGroups:new Set(),treeItemCounts:new Map(),treeChildCounts:new Map(),
+      treeSelected:new Map(),treeMultiselectable:new Map(),
     };
     if (!validateNode(snapshot.root,0,"",counts)) return false;
     return counts.tablistGroups.size===counts.tabControlGroups.size
@@ -802,7 +845,10 @@
         && counts.tabSelected.get(group)===1)
       && counts.listboxGroups.size===counts.listboxOptionGroups.size
       && [...counts.listboxGroups].every(group=>counts.listboxOptionGroups.has(group)
-        && (counts.listboxMultiselectable.get(group) || (counts.listboxSelected.get(group)||0)<=1));
+        && (counts.listboxMultiselectable.get(group) || (counts.listboxSelected.get(group)||0)<=1))
+      && counts.treeGroups.size===counts.treeItemGroups.size
+      && [...counts.treeGroups].every(group=>counts.treeItemGroups.has(group)
+        && counts.treeChildCounts.get(group)===counts.treeItemCounts.get(group));
   }
   function bindNativeInteraction(element,value,context,eventName,action,readValue,restoreValue,onAccepted=null) {
     const interactionId = String(value?.interaction_id || "");
