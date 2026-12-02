@@ -812,12 +812,12 @@
           node.closest?.("[role='grid']")===element,129);
         const children=[],multiselectable=multi==="true",groupDisabled=disabledRaw==="true";
         const positions=new Set();
-        let maxRow=0,maxCol=0,labelChars=label.length;
+        let maxRow=0,maxCol=0,labelChars=label.length,selectedCount=0;
         for(const cell of cells){
           const cellTag=cell.tagName?.toLowerCase();
           const role=cell.getAttribute?.("role");
           const rowElement=cell.closest?.("[role='row']");
-          const rowRaw=cell.getAttribute?.("aria-rowindex");
+          const rowRaw=cell.getAttribute?.("aria-rowindex") ?? rowElement?.getAttribute?.("aria-rowindex") ?? null;
           const colRaw=cell.getAttribute?.("aria-colindex");
           const rowCells=rowElement ? composedFind(rowElement,node=>cellRoles.has(node.getAttribute?.("role")) &&
             node.closest?.("[role='row']")===rowElement && node.closest?.("[role='grid']")===element,129) : [];
@@ -846,6 +846,9 @@
           }
           labelChars+=cellLabel.length;
           const selected=selectedRaw==="true";
+          if(selected && !multiselectable && ++selectedCount>1){
+            active.nativeStructuralFailure="interactive-grid-multiple-selection";truncated=true;return null;
+          }
           const disabled=groupDisabled || cellDisabledRaw==="true" || Boolean(cell.disabled || cell.matches?.(":disabled"));
           const identity={rowindex,colindex,role};
           const interactionId=bindControl(cell,"aria-gridcell",element,null,multiselectable,identity);
@@ -1794,7 +1797,7 @@
     if(!group?.isConnected || !identity || group.getAttribute?.("role")!=="grid" ||
         element.closest?.("[role='grid']")!==group)return false;
     const rowElement=element.closest?.("[role='row']");
-    const rowRaw=element.getAttribute?.("aria-rowindex");
+    const rowRaw=element.getAttribute?.("aria-rowindex") ?? rowElement?.getAttribute?.("aria-rowindex") ?? null;
     const colRaw=element.getAttribute?.("aria-colindex");
     const rows=composedFind(group,node=>node.getAttribute?.("role")==="row" &&
       node.closest?.("[role='grid']")===group,4097);
