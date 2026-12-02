@@ -582,6 +582,28 @@ class DotStore:
                 "created":row["created"],"updated":row["updated"],"run_at":row["run_at"],
                 "error":row["error"][:160]} for row in rows]
 
+    def admin_audit(self, limit=100):
+        limit=max(1,min(int(limit),200))
+        with self.tx() as db:
+            rows=db.execute("""SELECT id,owner,task_id,decision,reason,reviewer,created
+                FROM dot_approval_audit ORDER BY created DESC,id DESC LIMIT ?""",(limit,)).fetchall()
+            result=[]
+            for row in rows:
+                decision=row["decision"]
+                entity_type=("policy" if decision=="policy_updated" else
+                             "device" if decision.startswith("device_") else "task")
+                result.append({
+                    "id":row["id"],
+                    "owner_hash":self._owner_hash(row["owner"]),
+                    "entity_type":entity_type,
+                    "entity_id":row["task_id"],
+                    "decision":decision,
+                    "reason":row["reason"][:1000],
+                    "reviewer":row["reviewer"],
+                    "created":row["created"],
+                })
+            return result
+
     def manual_stop_candidates(self, owner_hash):
         # Resolve the opaque admin account hash internally; never expose the
         # account ID in the administrator-facing task listing.
@@ -595,6 +617,7 @@ class DotStore:
         now=time.time()
         with self.tx() as db:
             owner=self._owner_for_hash(db,owner_hash)
+            previous=self._policy(db,owner)
             db.execute("""INSERT INTO dot_user_policy(owner,enabled,max_active_tasks,max_daily_tasks,
                 max_daily_tool_calls,max_browser_actions_per_task,require_approval_for_compute,updated)
                 VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(owner) DO UPDATE SET
@@ -633,7 +656,12 @@ class DotStore:
                 db.execute("""UPDATE dot_tasks SET stop_requested=1,updated=? WHERE owner=?
                     AND provider IN ('browser','browser_session','desktop_session','code') AND status IN ('running','manual')
                     AND approval_status!='approved'""",(now,owner))
-            return {"owner_hash":owner_hash,**self._policy(db,owner)}
+            updated_policy=self._policy(db,owner)
+            if previous!=updated_policy:
+                details=json.dumps({"before":previous,"after":updated_policy},sort_keys=True,separators=(",",":"))
+                db.execute("INSERT INTO dot_approval_audit VALUES(?,?,?,?,?,?,?)",
+                    (str(uuid.uuid4()),owner,"","policy_updated",details,"master-admin",now))
+            return {"owner_hash":owner_hash,**updated_policy}
 
     def admin_decide(self, owner_hash, task_id, approve, reason=""):
         with self.tx() as db:
@@ -1805,6 +1833,9 @@ class DotStore:
                 local_device_job_id='',error='Local device authorization revoked',updated=?,lease_until=0
                 WHERE owner=? AND local_device_id=? AND status IN ('queued','scheduled','paused','pending_approval')""",
                 (now,owner,device_id))
+            db.execute("INSERT INTO dot_approval_audit VALUES(?,?,?,?,?,?,?)",
+                (str(uuid.uuid4()),owner,device_id,"device_revoked",
+                 "Local device authorization revoked by account owner","account-owner",now))
 
     def _device_job_authority(self,db,owner,device_id,token):
         row=db.execute("SELECT * FROM dot_local_devices WHERE owner=? AND id=? AND expires>?",
