@@ -9,23 +9,25 @@ from .native_content_v1 import _safe_external_link
 
 
 MAX_TOOL_REFERENCES = 8
-_MAX_METADATA_NODES = 256
+_MAX_METADATA_NODES = 2048
 _MAX_METADATA_DEPTH = 6
 _ROOT_KEYS = (
     "citations",
     "content_references",
-    "search_result_groups",
-    "search_results",
-    "references",
-    "sources",
-    # Responses-style annotations and the current web-search metadata envelope.
+    # Citation-bearing Responses envelopes must be visited before large
+    # unrelated search-result payloads consume the bounded traversal budget.
     "annotations",
     "citation_annotations",
     "url_citation",
-    "web_search_results",
     "source_references",
     "tool_references",
+    "references",
+    "sources",
+    "web_search_results",
+    "search_result_groups",
+    "search_results",
 )
+_ROOT_KEY_PRIORITY = {key: index for index, key in enumerate(_ROOT_KEYS)}
 _URL_KEYS = (
     "url", "href", "safe_url", "source_url", "web_url", "link_url",
     "canonical_url", "resolved_url", "target_url",
@@ -118,7 +120,7 @@ def extract_tool_references(metadata: Any) -> list[dict[str, Any]]:
               inherited_snippet: str = "", inherited_start: int | None = None,
               inherited_end: int | None = None) -> None:
         nonlocal visited
-        if depth > _MAX_METADATA_DEPTH or visited >= _MAX_METADATA_NODES:
+        if depth > _MAX_METADATA_DEPTH or visited >= _MAX_METADATA_NODES or len(candidates) >= 128:
             return
         visited += 1
         if isinstance(value, list):
@@ -179,7 +181,12 @@ def extract_tool_references(metadata: Any) -> list[dict[str, Any]]:
                     elif isinstance(item, (dict, list)):
                         visit(item, depth + 1, title, snippet, start_index, end_index)
 
-        for child in value.values():
+        # Visit citation-bearing nested envelopes before large search-result
+        # arrays; URL values have already been handled by the direct-key pass.
+        for child_key in sorted(value, key=lambda key: _ROOT_KEY_PRIORITY.get(key, len(_ROOT_KEYS))):
+            if child_key in _URL_KEYS or child_key in _URL_LIST_KEYS:
+                continue
+            child = value[child_key]
             if isinstance(child, (dict, list)):
                 visit(child, depth + 1, title, snippet, start_index, end_index)
 

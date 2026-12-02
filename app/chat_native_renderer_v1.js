@@ -52,10 +52,10 @@
   };
   const LENGTH_STYLES = new Set(["gap","rowGap","columnGap","padding","marginTop","marginBottom","marginLeft","marginRight","width","minWidth","maxWidth","height","minHeight","maxHeight","borderRadius","borderWidth","letterSpacing","fontSize","lineHeight"]);
   const COLOR_STYLES = new Set(["color","backgroundColor","borderColor"]);
-  const LENGTH = /^(?:0|(?:\d{1,4}(?:\.\d{1,3})?)(?:px|rem|%))$/;
-  const PADDING = /^(?:0|\d{1,4}(?:\.\d{1,3})?(?:px|rem|%))(?:\s+(?:0|\d{1,4}(?:\.\d{1,3})?(?:px|rem|%))){0,3}$/;
-  const BORDER_SPACING = /^(?:0|\d{1,4}(?:\.\d{1,3})?(?:px|rem|%))(?:\s+(?:0|\d{1,4}(?:\.\d{1,3})?(?:px|rem|%)))?$/;
-  const GRID_COLUMNS = /^(?:\d{1,4}(?:\.\d{1,3})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,3})?px,\s*1fr\)|1fr)(?:\s+(?:\d{1,4}(?:\.\d{1,3})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,3})?px,\s*1fr\)|1fr)){0,5}$/;
+  const LENGTH = /^(?:0|(?:\d{1,4}(?:\.\d{1,6})?)(?:px|rem|%))$/;
+  const PADDING = /^(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%))(?:\s+(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%))){0,3}$/;
+  const BORDER_SPACING = /^(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%))(?:\s+(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%)))?$/;
+  const GRID_COLUMNS = /^(?:\d{1,4}(?:\.\d{1,6})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,6})?px,\s*1fr\)|1fr)(?:\s+(?:\d{1,4}(?:\.\d{1,6})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,6})?px,\s*1fr\)|1fr)){0,5}$/;
   const HEX_COLOR = /^#[0-9a-fA-F]{3,8}$/;
   const RGB_COLOR = /^rgba?\([0-9.,\s%]+\)$/;
   const MODERN_COLOR = /^(?:(?:oklab|oklch)\(\s*[-+]?\d*\.?\d+\s+[-+]?\d*\.?\d+\s+[-+]?\d*\.?\d+(?:\s*\/\s*\d*\.?\d+)?\s*\)|color\(srgb\s+\d*\.?\d+\s+\d*\.?\d+\s+\d*\.?\d+(?:\s*\/\s*\d*\.?\d+)?\s*\))$/i;
@@ -1299,14 +1299,12 @@
       if (envelope) continue;
       // Native controls use the active Web Chat theme; ordinary authored
       // text accents and inline badges retain their captured colors.
-      if (COLOR_STYLES.has(key) &&
-          (value.control || ["button","input","select","textarea"].includes(tag))) continue;
+      // Authored control colors are preserved; inherited defaults were removed by Worker capture.
       // Computed Worker styles repeat the reply's default palette on prose
       // nodes. Let those values inherit the client theme; a distinct authored
       // accent or card surface still keeps its captured color.
-      if (layout?.prose && key==="color" && item===context.replyPalette?.color) continue;
-      if ((tag==="th" || tag==="td") && key==="backgroundColor"
-          && item===context.replyPalette?.backgroundColor) continue;
+      // Do not replace a validated authored foreground color with the local theme.
+      // Explicit cell backgrounds are authored surfaces and must be retained.
       // Table-cell defaults follow the client theme, but an explicit
       // foreground accent on the cell itself remains authored content.
       if ((tag==="td" || tag==="th") && key==="color" &&

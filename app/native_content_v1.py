@@ -332,16 +332,16 @@ LENGTH_STYLES = {"gap", "rowGap", "columnGap", "padding", "marginTop", "marginBo
 COLOR_STYLES = {"color", "backgroundColor", "borderColor"}
 HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{3,8}$")
 RGB_COLOR = re.compile(r"^rgba?\([0-9.,\s]+\)$")
-LENGTH = re.compile(r"^(?:0|(?:\d{1,4}(?:\.\d{1,3})?)(?:px|rem|%))$")
+LENGTH = re.compile(r"^(?:0|(?:\d{1,4}(?:\.\d{1,6})?)(?:px|rem|%))$")
 # Up to 4 bounded side lengths. Covers observed ChatGPT th/td padding;
 # no calc(), url(), var(), !important, or arbitrary CSS survives.
 PADDING_SHORTHAND = re.compile(
-    r"^(?:0|\d{1,4}(?:\.\d{1,3})?(?:px|rem|%))"
-    r"(?:\s+(?:0|\d{1,4}(?:\.\d{1,3})?(?:px|rem|%))){0,3}$")
+    r"^(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%))"
+    r"(?:\s+(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%))){0,3}$")
 BORDER_SPACING = re.compile(
-    r"^(?:0|\d{1,4}(?:\.\d{1,3})?(?:px|rem|%))"
-    r"(?:\s+(?:0|\d{1,4}(?:\.\d{1,3})?(?:px|rem|%)))?$")
-GRID_COLUMNS = re.compile(r"^(?:\d{1,4}(?:\.\d{1,3})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,3})?px,\s*1fr\)|1fr)(?:\s+(?:\d{1,4}(?:\.\d{1,3})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,3})?px,\s*1fr\)|1fr)){0,5}$")
+    r"^(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%))"
+    r"(?:\s+(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%)))?$")
+GRID_COLUMNS = re.compile(r"^(?:\d{1,4}(?:\.\d{1,6})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,6})?px,\s*1fr\)|1fr)(?:\s+(?:\d{1,4}(?:\.\d{1,6})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,6})?px,\s*1fr\)|1fr)){0,5}$")
 
 
 def _control_text(value: object, limit: int, *, allow_newlines: bool = False) -> bool:

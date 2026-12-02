@@ -48,13 +48,15 @@
 
   async function emitFinalReferences(detail, requestId, options = {}) {
     const REFERENCE_ROOT_KEYS = [
-      "citations","content_references","search_result_groups","search_results","references","sources",
-      "annotations","citation_annotations","url_citation","web_search_results","source_references","tool_references",
+      "citations","content_references","annotations","citation_annotations","url_citation",
+      "source_references","tool_references","references","sources",
+      "web_search_results","search_result_groups","search_results",
     ];
     const REFERENCE_URL_KEYS = [
       "url","href","safe_url","source_url","web_url","link_url","canonical_url","resolved_url","target_url",
     ];
     const REFERENCE_URL_LIST_KEYS = ["safe_urls","urls"];
+    const REFERENCE_DIRECT_URL_KEYS = new Set([...REFERENCE_URL_KEYS,...REFERENCE_URL_LIST_KEYS]);
     const REFERENCE_TITLE_KEYS = ["title","display_title","name","label","source_name","source_title","site_name","publisher"];
     const REFERENCE_SNIPPET_KEYS = ["snippet","description","excerpt","summary","matched_text"];
     const REFERENCE_ID_KEYS = ["ref_id","citation_id","reference_id","source_id","result_id","annotation_id","source_ref","id"];
@@ -83,7 +85,7 @@
       const candidates=[];
       let visited=0;
       function visit(value,depth=0,inherited={}) {
-        if(depth>6 || visited>=256 || candidates.length>=32)return;
+        if(depth>6 || visited>=2048 || candidates.length>=128)return;
         visited++;
         if(Array.isArray(value)) {
           for(const item of value.slice(0,32))visit(item,depth+1,inherited);
@@ -119,9 +121,15 @@
             else if(item && typeof item==="object")visit(item,depth+1,{title,snippet,start_index:start,end_index:end});
           }
         }
-        for(const child of Object.values(value)) {
-          if(child && typeof child==="object")visit(child,depth+1,{title,snippet,start_index:start,end_index:end});
-        }
+        const nested=Object.entries(value).filter(([key,child])=>
+          !REFERENCE_DIRECT_URL_KEYS.has(key) && child && typeof child==="object");
+        const priority=key=>{
+          const index=REFERENCE_ROOT_KEYS.indexOf(key);
+          return index<0?REFERENCE_ROOT_KEYS.length:index;
+        };
+        nested.sort((left,right)=>priority(left[0])-priority(right[0]));
+        for(const [,child] of nested)
+          visit(child,depth+1,{title,snippet,start_index:start,end_index:end});
       }
       for(const key of REFERENCE_ROOT_KEYS) {
         if(Object.prototype.hasOwnProperty.call(metadata,key))visit(metadata[key]);

@@ -4766,19 +4766,43 @@
     return true;
   }
 
+  const messageReferenceRenderSignatures = new WeakMap();
+
   function applyMessageReferences(assistant, value) {
     if (!assistant || assistant.role !== "assistant") return false;
     const incoming = normalizeToolReferences(value);
     if (!incoming.length) return false;
-    const previous = Array.isArray(assistant.references) ? assistant.references : [];
-    const merged = normalizeToolReferences([...previous, ...incoming]);
-    const changed = !toolReferencesEqual(merged, previous);
-    if (!changed) return false;
-    assistant.references = merged;
-    saveHistory();
     const activeConversation=currentConversation();
-    if(activeConversation?.messages?.includes(assistant))renderMessages();
-    return true;
+    const activeMessage=activeConversation?.messages?.find(item =>
+      item===assistant ||
+      (assistant.id && item?.id===assistant.id) ||
+      (assistant.requestId && item?.requestId===assistant.requestId)
+    ) || null;
+    const targets=activeMessage && activeMessage!==assistant
+      ? [assistant,activeMessage] : [assistant];
+    let changed=false;
+    for(const target of targets) {
+      const previous=Array.isArray(target.references)?target.references:[];
+      const merged=normalizeToolReferences([...previous,...incoming]);
+      if(toolReferencesEqual(merged,previous))continue;
+      target.references=merged;
+      changed=true;
+    }
+    const renderMessage=activeMessage;
+    const renderReferences=renderMessage && Array.isArray(renderMessage.references)
+      ? renderMessage.references : [];
+    const renderSignature=JSON.stringify(renderReferences);
+    // Tool-result events can persist sources before the separate citation
+    // event arrives. Repaint once even when the data is already identical.
+    const needsRender=Boolean(renderMessage &&
+      messageReferenceRenderSignatures.get(renderMessage)!==renderSignature);
+    if(!changed && !needsRender)return false;
+    if(changed)saveHistory();
+    if(needsRender) {
+      messageReferenceRenderSignatures.set(renderMessage,renderSignature);
+      renderMessages();
+    }
+    return changed || needsRender;
   }
 
   function renderStandaloneMessageReferences(body, message) {

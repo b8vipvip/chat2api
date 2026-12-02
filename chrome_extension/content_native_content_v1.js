@@ -123,14 +123,14 @@
   const allowedLength = new Set(["gap","rowGap","columnGap","padding","marginTop","marginBottom",
     "marginLeft","marginRight","width","minWidth","maxWidth","height","minHeight",
     "maxHeight","borderRadius","borderWidth","letterSpacing","fontSize","lineHeight"]);
-  const length = /^(?:0|\d{1,4}(?:\.\d{1,3})?(?:px|rem|%))$/;
+  const length = /^(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%))$/;
   // Actual table cells in the 2026-11-05 Windows/Linux evidence use
   // e.g. padding:8px 8px 8px 0px. Keep at most four safe length tokens.
-  const paddingShorthand = /^(?:0|\d{1,4}(?:\.\d{1,3})?(?:px|rem|%))(?:\s+(?:0|\d{1,4}(?:\.\d{1,3})?(?:px|rem|%))){0,3}$/;
+  const paddingShorthand = /^(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%))(?:\s+(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%))){0,3}$/;
   // Table border spacing is a bounded one/two-value CSS length, never CSS text.
-  const borderSpacing = /^(?:0|\d{1,4}(?:\.\d{1,3})?(?:px|rem|%))(?:\s+(?:0|\d{1,4}(?:\.\d{1,3})?(?:px|rem|%)))?$/;
+  const borderSpacing = /^(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%))(?:\s+(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%)))?$/;
   const color = /^(?:#[0-9a-f]{3,8}|rgba?\([0-9.,\s]+\))$/i;
-  const grid = /^(?:\d{1,4}(?:\.\d{1,3})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,3})?px,\s*1fr\)|1fr)(?:\s+(?:\d{1,4}(?:\.\d{1,3})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,3})?px,\s*1fr\)|1fr)){0,5}$/;
+  const grid = /^(?:\d{1,4}(?:\.\d{1,6})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,6})?px,\s*1fr\)|1fr)(?:\s+(?:\d{1,4}(?:\.\d{1,6})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,6})?px,\s*1fr\)|1fr)){0,5}$/;
   // Server validates at most 32 style keys per element. Chromium may emit
   // more, so prioritize actual visual styling before optional dimensions.
   const cssList = [...new Set([
@@ -164,11 +164,15 @@
     const css = getComputedStyle(element), obj = {};
     const parentColor=element.parentElement
       ? String(getComputedStyle(element.parentElement).color || "").trim() : "";
+    // Computed colors equal to the parent are normally inherited. Keep them
+    // only when the node explicitly authors a foreground color inline.
+    const inlineColor=String(element.style?.getPropertyValue?.("color") || element.style?.color || "").trim();
+    const hasExplicitColor=Boolean(inlineColor) || element.hasAttribute?.("color")===true;
     const hasBorder=visibleBorder(css);
     for (const key of cssList) {
       if (Object.keys(obj).length >= 32) break;
       const value = String(css[key] || "").trim();
-      if(key==="color" && parentColor && value===parentColor)continue;
+      if(key==="color" && parentColor && value===parentColor && !hasExplicitColor)continue;
       if(key==="backgroundColor" && transparentColor(value))continue;
       if(key==="borderColor" && !hasBorder)continue;
       if (styleKeys[key]?.includes(value) ||
