@@ -197,6 +197,67 @@ def test_global_capacity_and_original_terminal_recovery(tmp_path, monkeypatch):
     assert store.claim("b", second["id"], scheduled=True)["status"] == "running"
 
 
+def test_multi_agent_synthesis_reconciles_exact_worker_delivery_after_restart(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    import app.dot_v1 as module
+
+    store=DotStore(tmp_path)
+    task=store.create("a",DotGoal(goal="synthesize durable findings",model="default",
+        multi_agent=True,idempotency_key=uuid.uuid4()),"binding")
+    running=store.claim("a",task["id"])
+    assert store.start_agents(running)
+    store.save_agent_results(running,[
+        {"role":"investigator","content":"persisted fact"},
+        {"role":"critic","content":"persisted counterexample"},
+    ])
+    ready=store.active()[0]
+    assert ready["agent_state"]=="ready"
+    assert store.begin_agent_synthesis(ready)
+    synthesizing=store.active()[0]
+    request_id=synthesizing["request_id"]
+    assert synthesizing["agent_state"]=="synthesizing"
+
+    # Startup recovery must preserve the exact dispatched synthesis request;
+    # an absent telemetry row is not permission to send a duplicate request.
+    recovery=store.recover_after_restart()
+    assert recovery["multi_agent_resumed"]==0
+    preserved=store.active()[0]
+    assert preserved["request_id"]==request_id
+    assert preserved["agent_state"]=="synthesizing"
+
+    class Telemetry:
+        def __init__(self): self.row=None
+        def get(self,rid): return self.row if rid==request_id else None
+        def get_many_persisted(self,ids): return {request_id:self.row} if request_id in ids and self.row else {}
+
+    class Journal:
+        async def snapshot(self,rid,owner):
+            assert rid==request_id and owner=="a-key"
+            return {"terminal_status":"completed","delivered_text":"exact synthesized delivery"}
+
+    telemetry=Telemetry()
+    app=SimpleNamespace(state=SimpleNamespace(
+        telemetry=telemetry,
+        user_accounts=SimpleNamespace(owns_key=lambda owner,key:owner=="a" and key=="a-key"),
+        web_chat_event_journal=Journal(),
+    ))
+    runtime=module.DotRuntime(app,store)
+    delivered=[]
+    async def capture_result(current,text):
+        delivered.append((current["request_id"],current["agent_state"],text))
+    runtime.model_result=capture_result
+
+    assert asyncio.run(runtime.reconcile(preserved)) is False
+    telemetry.row={"status":"completed","api_key_id":"a-key","web_chat_mode":True}
+    assert asyncio.run(runtime.reconcile(preserved)) is True
+    assert delivered==[(request_id,"completed","exact synthesized delivery")]
+    final=store.list("a")[0]
+    assert final["status"]=="running"
+    assert final["request_id"]==request_id
+    assert final["agent_state"]=="completed"
+
+
 def test_runtime_rejects_other_owner_terminal(tmp_path, monkeypatch):
     import asyncio
     from types import SimpleNamespace
