@@ -1111,6 +1111,7 @@
       if(!target&&!activate)return;
       event.preventDefault?.();
       if(activate&&current){current.click();return;}
+      root.tabIndex=-1;
       for(const item of items)item.tabIndex=item===target?0:-1;
       target?.focus?.();
     });
@@ -1148,6 +1149,7 @@
       if(!target&&!activate)return;
       event.preventDefault?.();
       if(activate&&current){current.click();return;}
+      root.tabIndex=-1;
       for(const cell of ordered)cell.tabIndex=cell===target?0:-1;
       target?.focus?.();
     });
@@ -1625,7 +1627,7 @@
       element.setAttribute("aria-multiselectable",String(value.control.multiselectable===true));
       const disabled=value.control.disabled || typeof context?.onInteraction!=="function";
       element.setAttribute("aria-disabled",String(disabled));
-      element.tabIndex=disabled?-1:0;
+      element.tabIndex=disabled?-1:(value.children.some(child=>child?.control?.selected && !child.control.disabled)?-1:0);
       element.style.display="flex";element.style.flexDirection="column";element.style.gap="2px";
       bindNativeTreeKeyboardNavigation(element);
     }
@@ -1638,7 +1640,7 @@
       element.setAttribute("aria-colcount",String(value.control.colcount));
       const disabled=value.control.disabled || typeof context?.onInteraction!=="function";
       element.setAttribute("aria-disabled",String(disabled));
-      element.tabIndex=disabled?-1:0;
+      element.tabIndex=disabled?-1:(value.children.some(child=>child?.control?.selected && !child.control.disabled)?-1:0);
       element.style.display="grid";
       element.style.gridTemplateColumns="repeat("+value.control.colcount+", minmax(0,1fr))";
       element.style.gridAutoRows="minmax(min-content, auto)";
