@@ -1327,6 +1327,16 @@ for(const [suffix,mutate] of [
   assert.equal(dispatchNativeAction("set_selected",captured.interaction_id,true,snapshot.revision,requestId).ok,false);
   assert.equal(tab.dispatchedEvents.includes("click"),false);
 }
+const invalidDisabledTab=new Element("DIV",[],{
+  role:"tab","aria-selected":"false","aria-label":"Invalid disabled tab",
+});
+const invalidDisabledTabList=new Element("DIV",[invalidDisabledTab],{
+  role:"tablist","aria-disabled":"mixed",
+});
+assert.equal(interactionApi.snapshot({
+  requestId:"req_nativeinvalidtabdisabled",submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[invalidDisabledTabList]),
+}),null,"invalid tablist aria-disabled values must fail closed");
 
 const chartLegendToggle=new Element("BUTTON",[],{"aria-label":"Revenue series","aria-pressed":"false"});
 chartLegendToggle.type="button";chartLegendToggle.disabled=false;
@@ -1874,6 +1884,9 @@ assert.match(code,/new MediaStreamTrackProcessor\(\{track\}\)/);
   assert.equal(dispatchNativeAction("set_checked",bb.interaction_id,true,2,requestId).error,
     "native-control-kind-changed");
   assert.equal(b.dispatchedEvents.length,count);
+  group2.setAttribute("aria-disabled","mixed");
+  assert.equal(dispatchNativeAction("set_checked",bb.interaction_id,true,2,requestId).ok,false,
+    "a radio moved into a group with invalid aria-disabled state must not be activated");
 }
 
 

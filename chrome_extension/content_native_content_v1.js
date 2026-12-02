@@ -506,6 +506,8 @@
       // duplicating graphics and exhausting the 40-candidate cap before a
       // later image. Apply visibility before the bounded match limit.
       const semanticRole=String(element.getAttribute?.("role") || "").toLowerCase();
+      const ariaDisabledRaw=element.getAttribute?.("aria-disabled");
+      if(ariaDisabledRaw!==null && !["true","false"].includes(ariaDisabledRaw))return null;
       if(element.getAttribute?.("aria-expanded")!==null && element.getAttribute?.("aria-expanded")!==undefined &&
           (tag==="button" || ["div","span"].includes(tag) && semanticRole==="button")){
         const panel=nativeDisclosurePanel(element);
@@ -531,10 +533,12 @@
       }
       if(semanticRole==="radio"){
         const group=element.closest?.("[role='radiogroup']");
+        const groupDisabledRaw=group?.getAttribute?.("aria-disabled");
         const checked=element.getAttribute?.("aria-checked");
         const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
         const computed=getComputedStyle(element);
         if(!["button","div","span"].includes(tag) || !group || group===element ||
+            (groupDisabledRaw!==null && !["true","false"].includes(groupDisabledRaw)) ||
             !["true","false"].includes(checked) || !label || label.length>160 ||
             element.form || element.closest?.("form,nav,aside,footer,header,[role='menu'],[role='dialog'],[contenteditable='true']") ||
             element.parentElement?.closest?.("a[href],button,[role='button'],[role='link']") ||
@@ -562,9 +566,11 @@
       }
       if (semanticRole === "tab") {
         const tabList=element.closest?.("[role='tablist']");
+        const tabListDisabledRaw=tabList?.getAttribute?.("aria-disabled");
         const selectedRaw=element.getAttribute?.("aria-selected");
         const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
         if (!tabList || tabList===element || !label || label.length>160
+            || (tabListDisabledRaw!==null && !["true","false"].includes(tabListDisabledRaw))
             || !["true","false"].includes(selectedRaw)
             || element.form
             || element.closest?.("nav,aside,footer,header,form,[role='menu'],[role='dialog'],[contenteditable='true'],[data-message-author-role='user']")
@@ -1618,6 +1624,9 @@
     if (!element || !element.isConnected) return {ok:false,error:"native-control-no-longer-connected"};
     if (element.disabled || element.matches?.(":disabled") || element.getAttribute?.("aria-disabled")==="true")
       return {ok:false,error:"native-control-disabled"};
+    const liveAriaDisabled=element.getAttribute?.("aria-disabled");
+    if(liveAriaDisabled!==null && !["true","false"].includes(liveAriaDisabled))
+      return {ok:false,error:"native-control-disabled-state-invalid"};
     // The original node may have been repurposed by the live page since
     // capture. A stale checkbox must never click a newly assigned submit
     // button, or mutate a control that moved into an account/form surface.
@@ -1629,7 +1638,8 @@
     if ((["checkbox","radio","range"].includes(target.kind) && (tag!=="input" || liveType!==target.kind))
         || (target.kind==="aria-radio" && (!["button","div","span"].includes(tag)
             || element.getAttribute?.("role")!=="radio" || element.closest?.("[role='radiogroup']")!==target.group
-            || !target.group?.isConnected || target.group.getAttribute?.("aria-disabled")==="true"
+            || !target.group?.isConnected
+            || ![null,"false"].includes(target.group.getAttribute?.("aria-disabled"))
             || !["true","false"].includes(element.getAttribute?.("aria-checked"))))
         || (target.kind==="select" && (tag!=="select" || element.multiple))
         || (target.kind==="aria-disclosure" && (nativeDisclosurePanel(element)!==target.group ||
@@ -1700,7 +1710,8 @@
         if (element.getAttribute?.("role") !== "tab"
             || (element.tagName?.toLowerCase() === "button" && element.form)
             || element.closest?.("[role='tablist']") !== target.group
-            || !target.group?.isConnected || target.group.getAttribute?.("aria-disabled")==="true"
+            || !target.group?.isConnected
+            || ![null,"false"].includes(target.group.getAttribute?.("aria-disabled"))
             || element.getAttribute?.("aria-disabled") === "true"
             || !["true","false"].includes(element.getAttribute?.("aria-selected"))) {
           return {ok:false,error:"native-tab-no-longer-valid"};
