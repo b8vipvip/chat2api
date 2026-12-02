@@ -42,6 +42,7 @@ small,.muted{color:#666}.grid{display:grid;grid-template-columns:repeat(auto-fit
 <section><h2>用户配额与审批策略</h2><div class="scroll"><table><thead><tr><th>账户哈希</th><th>今日工具调用</th><th>并发</th><th>24小时任务</th><th>每日工具调用</th><th>人工浏览器动作</th><th>策略</th><th>保存</th></tr></thead><tbody id="users"></tbody></table></div></section>
 <section><h2>任务与审批队列</h2><div class="scroll"><table><thead><tr><th>状态</th><th>账户</th><th>目标摘要</th><th>工具</th><th>创建时间</th><th>审批</th></tr></thead><tbody id="tasks"></tbody></table></div></section>
 <section><h2>本地设备请求审批</h2><p>仅显示操作类型、账户哈希与审批状态，不读取截图或文件。</p><div class="scroll"><table><thead><tr><th>账户</th><th>操作</th><th>有效期</th><th>审批</th></tr></thead><tbody id="deviceJobs"></tbody></table></div></section>
+<section><h2>操作审计</h2><div class="scroll"><table><thead><tr><th>时间</th><th>账户哈希</th><th>对象类型</th><th>对象 ID</th><th>操作</th><th>详情</th><th>操作者</th></tr></thead><tbody id="audit"></tbody></table></div></section>
 <script>
 (()=>{const el=id=>document.getElementById(id);let key="";
 async function api(path,method="GET",body){const h={"Authorization":"Bearer "+key,"Accept":"application/json"};if(body!==undefined)h["Content-Type"]="application/json";
@@ -49,7 +50,7 @@ const r=await fetch(path,{method,headers:h,credentials:"same-origin",cache:"no-s
 if(!r.ok)throw Error("请求失败 "+r.status);return r.json();}
 const cell=(tr,value)=>{const td=document.createElement("td");td.textContent=String(value??"");tr.append(td);return td;};
 function numberInput(value,min,max){const x=document.createElement("input");x.type="number";x.min=min;x.max=max;x.value=value;return x;}
-async function refresh(){const [o,u,t,d]=await Promise.all([api("/api/admin/dot/overview"),api("/api/admin/dot/users"),api("/api/admin/dot/tasks?limit=100"),api("/api/admin/dot/device-jobs")]);
+async function refresh(){const [o,u,t,d,a]=await Promise.all([api("/api/admin/dot/overview"),api("/api/admin/dot/users"),api("/api/admin/dot/tasks?limit=100"),api("/api/admin/dot/device-jobs"),api("/api/admin/dot/audit?limit=100")]);
 el("metrics").replaceChildren();for(const [k,v] of Object.entries({用户:o.users,任务:o.tasks,近24小时:o.tasks_24h,运行中:o.active,待审批:o.pending_approval})){const d=document.createElement("div");d.className="metric";d.textContent=k+"："+v;el("metrics").append(d);}
 el("users").replaceChildren();for(const user of u.data){const tr=document.createElement("tr");cell(tr,user.owner_hash);cell(tr,user.tool_calls_today);const fields={};
 for(const [k,min,max] of [["max_active_tasks",1,10],["max_daily_tasks",1,10000],["max_daily_tool_calls",0,100000],["max_browser_actions_per_task",1,1000]]){const td=document.createElement("td"),x=numberInput(user[k],min,max);td.append(x);fields[k]=x;tr.append(td);}
@@ -57,7 +58,8 @@ const policy=document.createElement("td"),enabled=document.createElement("input"
 const save=document.createElement("button");save.textContent="保存";save.onclick=async()=>{try{const body={enabled:enabled.checked,require_approval_for_compute:approval.checked};for(const [k,x] of Object.entries(fields)){const n=Number(x.value);if(!Number.isInteger(n)||n<Number(x.min)||n>Number(x.max))throw Error("配额数值无效");body[k]=n;}await api("/api/admin/dot/users/"+user.owner_hash+"/policy","PUT",body);el("status").textContent="策略已保存";await refresh();}catch(e){el("status").textContent=e.message;}};cell(tr,"").append(save);el("users").append(tr);}
 el("tasks").replaceChildren();for(const task of t.data){const tr=document.createElement("tr");cell(tr,task.status);cell(tr,task.owner_hash);cell(tr,task.goal_preview);cell(tr,task.provider||"无");cell(tr,new Date(task.created*1000).toLocaleString());const td=document.createElement("td");
 if(task.status==="pending_approval"){for(const approve of [true,false]){const b=document.createElement("button");b.textContent=approve?"批准":"拒绝";b.onclick=async()=>{try{const reason=approve?"":(prompt("拒绝原因")||"");await api("/api/admin/dot/tasks/"+task.id+"/approval","POST",{owner_hash:task.owner_hash,approve,reason});await refresh();}catch(e){el("status").textContent=e.message;}};td.append(b);}}tr.append(td);el("tasks").append(tr);}
-el("deviceJobs").replaceChildren();for(const job of d.data){const tr=document.createElement("tr");cell(tr,job.owner_hash);cell(tr,job.action);cell(tr,new Date(job.expires*1000).toLocaleString());const td=cell(tr,"");for(const approve of [true,false]){const b=document.createElement("button");b.textContent=approve?"批准":"拒绝";b.onclick=async()=>{try{await api("/api/admin/dot/device-jobs/"+job.id+"/approval","POST",{owner_hash:job.owner_hash,approve,reason:""});await refresh();}catch(e){el("status").textContent=e.message;}};td.append(b);}el("deviceJobs").append(tr);}}
+el("deviceJobs").replaceChildren();for(const job of d.data){const tr=document.createElement("tr");cell(tr,job.owner_hash);cell(tr,job.action);cell(tr,new Date(job.expires*1000).toLocaleString());const td=cell(tr,"");for(const approve of [true,false]){const b=document.createElement("button");b.textContent=approve?"批准":"拒绝";b.onclick=async()=>{try{await api("/api/admin/dot/device-jobs/"+job.id+"/approval","POST",{owner_hash:job.owner_hash,approve,reason:""});await refresh();}catch(e){el("status").textContent=e.message;}};td.append(b);}el("deviceJobs").append(tr);}
+el("audit").replaceChildren();for(const item of a.data){const tr=document.createElement("tr");cell(tr,new Date(item.created*1000).toLocaleString());cell(tr,item.owner_hash);cell(tr,item.entity_type);cell(tr,item.entity_id||"—");cell(tr,item.decision);cell(tr,item.reason);cell(tr,item.reviewer);el("audit").append(tr);}}
 el("connect").onclick=async()=>{key=el("key").value;if(!key){el("status").textContent="请输入主管理员 API Key";return;}try{await refresh();el("status").textContent="已连接";el("refresh").disabled=false;}catch(e){key="";el("status").textContent=e.message;}};
 el("refresh").onclick=async()=>{try{await refresh();el("status").textContent="已刷新";}catch(e){el("status").textContent=e.message;key="";el("refresh").disabled=true;}};
 })();
@@ -101,6 +103,11 @@ def install_dot_admin_v1(app: FastAPI) -> None:
         if status and status not in {"queued","pending_approval","scheduled","paused","running","manual","completed","failed","interrupted","cancelled"}:
             raise HTTPException(status_code=422,detail="Invalid task status")
         return JSONResponse({"data":store().admin_tasks(status,limit)},headers={"Cache-Control":"no-store"})
+
+    @app.get("/api/admin/dot/audit")
+    async def dot_admin_audit(request: Request,limit: int=100):
+        require_admin(request)
+        return JSONResponse({"data":store().admin_audit(limit)},headers={"Cache-Control":"no-store"})
 
     @app.put("/api/admin/dot/users/{owner_hash}/policy")
     async def dot_admin_policy(owner_hash: str,body: DotAdminPolicy,request: Request):
