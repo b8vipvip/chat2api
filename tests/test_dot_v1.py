@@ -1074,6 +1074,63 @@ def test_pure_multi_agent_pause_before_synthesis_preserves_ready_results(tmp_pat
 
 
 
+def test_multi_agent_restart_honors_pause_stop_and_ready_recovery_limit(tmp_path):
+    from app.dot_v1 import DotGoal,DotStore
+    store=DotStore(tmp_path)
+
+    ready=store.create("ready-pause",DotGoal(goal="ready checkpoint",model="default",
+        multi_agent=True,idempotency_key=uuid.uuid4()),"binding")
+    ready_task=store.claim("ready-pause",ready["id"])
+    assert store.start_agents(ready_task)
+    results=[{"role":"investigator","content":"fact A"},{"role":"critic","content":"risk B"}]
+    store.save_agent_results(ready_task,results)
+    store.control("ready-pause",ready["id"],"pause")
+    recovered=store.recover_after_restart()
+    assert recovered["multi_agent_paused"]==1
+    paused=store.list("ready-pause")[0]
+    assert paused["status"]=="paused" and paused["agent_state"]=="ready"
+    assert paused["agent_recoveries"]==0 and paused["pause_requested"]==0
+    store.control("ready-pause",ready["id"],"resume")
+    resumed=store.claim("ready-pause",ready["id"],scheduled=True)
+    assert store.begin_agent_synthesis(resumed)
+    store.complete_agent_synthesis(resumed)
+    store.finish("ready-pause",ready["id"],resumed["request_id"],"completed","done")
+
+    exhausted=store.create("ready-exhausted",DotGoal(goal="exhausted checkpoint",model="default",
+        multi_agent=True,idempotency_key=uuid.uuid4()),"binding")
+    exhausted_task=store.claim("ready-exhausted",exhausted["id"])
+    assert store.start_agents(exhausted_task)
+    store.save_agent_results(exhausted_task,results)
+    with store.tx() as db:
+        db.execute("UPDATE dot_tasks SET agent_recoveries=3 WHERE owner=? AND id=?",
+            ("ready-exhausted",exhausted["id"]))
+    recovered=store.recover_after_restart()
+    assert recovered["multi_agent_interrupted"]==1
+    assert store.list("ready-exhausted")[0]["status"]=="interrupted"
+
+    running=store.create("running-pause",DotGoal(goal="running checkpoint",model="default",
+        multi_agent=True,idempotency_key=uuid.uuid4()),"binding")
+    running_task=store.claim("running-pause",running["id"])
+    assert store.start_agents(running_task)
+    partial={"role":"investigator","content":"durable finding"}
+    store.save_partial_agent_result(running_task,0,partial)
+    store.control("running-pause",running["id"],"pause")
+    recovered=store.recover_after_restart()
+    assert recovered["multi_agent_paused"]==1
+    paused_running=store.list("running-pause")[0]
+    assert paused_running["status"]=="paused" and paused_running["agent_state"]=="pending"
+    assert paused_running["agent_recoveries"]==0
+
+    stopped=store.create("running-stop",DotGoal(goal="stop checkpoint",model="default",
+        multi_agent=True,idempotency_key=uuid.uuid4()),"binding")
+    stopped_task=store.claim("running-stop",stopped["id"])
+    assert store.start_agents(stopped_task)
+    store.control("running-stop",stopped["id"],"stop")
+    recovered=store.recover_after_restart()
+    assert recovered["multi_agent_cancelled"]==1
+    assert store.list("running-stop")[0]["status"]=="cancelled"
+
+
 def test_dot_admission_budget_survives_delete_and_restart(tmp_path):
     store=DotStore(tmp_path)
     owner="budget"
