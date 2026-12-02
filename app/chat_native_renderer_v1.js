@@ -1356,6 +1356,28 @@
       element.style.paddingInlineStart=String(Math.max(0,value.control.level-1)*16)+"px";
       bindNativeActionInteraction(element,value,context);
       return element;
+    } else if(tag==="button" && value.control?.kind==="gridcell"){
+      element=document.createElement("button");
+      element.type="button";
+      element.className="native-grid-cell";
+      const interactionAvailable=typeof context?.onInteraction==="function";
+      const disabled=value.control.disabled || !interactionAvailable;
+      element.disabled=disabled;
+      element.textContent=value.control.label;
+      element.setAttribute("role",value.control.role);
+      element.setAttribute("aria-label",value.control.label);
+      element.setAttribute("aria-rowindex",String(value.control.rowindex));
+      element.setAttribute("aria-colindex",String(value.control.colindex));
+      element.setAttribute("aria-selected",String(value.control.selected));
+      element.setAttribute("aria-disabled",String(disabled));
+      element.tabIndex=disabled?-1:(value.control.selected?0:-1);
+      element.style.gridRowStart=String(value.control.rowindex);
+      element.style.gridColumnStart=String(value.control.colindex);
+      applyCapturedStyle(element,value,depth,context);
+      element.style.width="100%";element.style.minWidth="0";element.style.textAlign="start";
+      element.style.boxSizing="border-box";
+      bindNativeActionInteraction(element,value,context);
+      return element;
     } else if(tag==="button" && value.control?.kind==="listbox_option"){
       element=document.createElement("button");
       element.type="button";
@@ -1504,6 +1526,21 @@
       element.tabIndex=disabled?-1:0;
       element.style.display="flex";element.style.flexDirection="column";element.style.gap="2px";
     }
+    if(value.control?.kind==="grid"){
+      element.className="native-grid";
+      element.setAttribute("role","grid");
+      element.setAttribute("aria-label",value.control.label);
+      element.setAttribute("aria-multiselectable",String(value.control.multiselectable===true));
+      element.setAttribute("aria-rowcount",String(value.control.rowcount));
+      element.setAttribute("aria-colcount",String(value.control.colcount));
+      const disabled=value.control.disabled || typeof context?.onInteraction!=="function";
+      element.setAttribute("aria-disabled",String(disabled));
+      element.tabIndex=disabled?-1:0;
+      element.style.display="grid";
+      element.style.gridTemplateColumns="repeat("+value.control.colcount+", minmax(0,1fr))";
+      element.style.gridAutoRows="minmax(min-content, auto)";
+      element.style.gap="4px 8px";
+    }
     if(value.control?.kind==="listbox"){
       element.className="native-listbox";
       element.setAttribute("role","listbox");
@@ -1572,7 +1609,7 @@
       if (!node || typeof node!=="object") continue;
       if (["input","select","details"].includes(node.tag)
           && (!node.interaction_id || typeof onInteraction!=="function")) return true;
-      if (node.tag==="button" && ["tab","toggle","action","listbox_option","treeitem"].includes(node.control?.kind)
+      if (node.tag==="button" && ["tab","toggle","action","treeitem","gridcell"].includes(node.control?.kind)
           && (!node.interaction_id || typeof onInteraction!=="function")) return true;
       pending.push(...(node.children || []));
     }
