@@ -226,6 +226,19 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                             {tag:"summary",text:"详细说明"},
                             {tag:"p",text:"保留原生折叠内容和状态。"},
                           ]},
+                          {tag:"button",interaction_id:"nc_2_5",control:{
+                            kind:"toggle",role:"disclosure",label:"选择账户",disabled:false,pressed:false,
+                          }},
+                          {tag:"div",style:{width:"240px"},control:{
+                            kind:"listbox",label:"账户列表",disabled:false,group:"lb_1",
+                          },children:[
+                            {tag:"button",interaction_id:"nc_2_6",control:{
+                              kind:"listbox_option",label:"Checking",disabled:false,selected:true,group:"lb_1",
+                            }},
+                            {tag:"button",interaction_id:"nc_2_7",control:{
+                              kind:"listbox_option",label:"Savings",disabled:false,selected:false,group:"lb_1",
+                            }},
+                          ]},
                         ]},
                       };
                       return window.Chat2APINativeRendererV1.renderNativeSnapshot(
@@ -257,6 +270,12 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                         range:box('input[type="range"]'),
                         select:box("select"),
                         disclosure:box("details"),
+                        popupTrigger:box(".native-toggle-control[aria-expanded]"),
+                        listbox:box(".native-listbox"),
+                        listboxOption:box(".native-listbox-option"),
+                        popupTriggerExpanded:host.querySelector(".native-toggle-control[aria-expanded]")?.getAttribute("aria-expanded")||"",
+                        listboxOptionCount:host.querySelectorAll(".native-listbox-option").length,
+                        selectedListboxOption:host.querySelector(".native-listbox-option[aria-selected='true']")?.textContent||"",
                         rowCount:host.querySelectorAll("table tr").length,
                         optionCount:host.querySelectorAll("select option").length,
                       };
@@ -264,7 +283,11 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                     assert native_visual["imageNaturalWidth"] == 2
                     assert native_visual["rowCount"] == 2
                     assert native_visual["optionCount"] == 2
-                    for selector in ("table","image","action","range","select","disclosure"):
+                    assert native_visual["popupTriggerExpanded"] == "false"
+                    assert native_visual["listboxOptionCount"] == 2
+                    assert native_visual["selectedListboxOption"] == "Checking"
+                    for selector in ("table","image","action","range","select","disclosure",
+                                     "popupTrigger","listbox","listboxOption"):
                         assert native_visual[selector] is not None
                         assert native_visual[selector]["width"] > 0
                         assert native_visual[selector]["height"] > 0
@@ -275,7 +298,8 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                     context.close()
                     browser.close()
 
-        for metric in ("table","image","action","range","select","disclosure"):
+        for metric in ("table","image","action","range","select","disclosure",
+                       "popupTrigger","listbox","listboxOption"):
             for dimension in ("width","height"):
                 values=[float(results[name]["native_visual"][metric][dimension])
                         for name in ("chromium","firefox","webkit")]
