@@ -1526,7 +1526,7 @@ def test_native_aria_treegrid_schema_preserves_nested_rows_and_cell_identity():
         validate_native_snapshot(duplicate_row)
 
     mismatched_cell=json.loads(json.dumps(payload))
-    mismatched_cell["root"]["children"][0]["children"][1]["children"][0]["control"]["rowindex"]=1
+    mismatched_cell["root"]["children"][0]["children"][1]["children"][0]["control"]["rowindex"]=3
     with pytest.raises(ValueError,match="does not match its row"):
         validate_native_snapshot(mismatched_cell)
 
