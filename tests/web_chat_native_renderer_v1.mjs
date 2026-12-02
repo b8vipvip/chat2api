@@ -757,7 +757,8 @@ const themeSnapshot = {
     ]},
     {tag:"svg",attrs:{viewBox:"0 0 10 10"},children:[{tag:"path",attrs:{d:"M0 0 L10 10",stroke:"#123456"}}]},
     {tag:"button",style:{color:"#111111",backgroundColor:"#ffffff"},control:{kind:"copy",label:"复制",text:"test"}},
-    {tag:"p",text:"Same as reply default",style:{color:"rgb(13, 13, 13)"}}
+    {tag:"p",text:"Same as reply default",style:{color:"rgb(13, 13, 13)"}},
+    {tag:"p",text:"Explicit same as reply default",style:{color:"rgb(13, 13, 13)",colorSource:"authored"}}
   ]}
 };
 const themeHost=new FakeElement("div");
@@ -773,6 +774,8 @@ assert.equal(themedRoot.childNodes[0].style.color,"#111111",
   "authored text foreground colors must survive native rendering");
 assert.equal(themedRoot.childNodes[4].style.color,undefined,
   "prose repeating the root capture color must inherit the client theme");
+assert.equal(themedRoot.childNodes[5].style.color,"rgb(13, 13, 13)",
+  "explicitly authored text color must survive even when it matches the root palette");
 const tableContainer=themedRoot.childNodes[1];
 assert.equal(tableContainer.style.marginLeft,undefined);
 assert.equal(tableContainer.childNodes[0].className,"native-table-scroll");
@@ -781,7 +784,8 @@ assert.equal(findTag(themeHost,"td").style.whiteSpace,undefined);
 assert.equal(findTag(themeHost,"td").style.color,undefined,
   "default black table text must inherit the local theme instead of becoming invisible in dark mode");
 assert.equal(findTag(themeHost,"path").attributes.stroke,"#123456");
-assert.equal(findTag(themeHost,"button").style.backgroundColor,undefined);
+assert.equal(findTag(themeHost,"button").style.backgroundColor,"#ffffff",
+  "explicit native control backgrounds must be preserved");
 assert.equal(JSON.stringify(themeSnapshot),beforeThemeRender,"rendering must not mutate archive evidence");
 
 

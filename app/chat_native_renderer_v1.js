@@ -48,7 +48,8 @@
     verticalAlign:["baseline","middle","top","bottom","sub","super"],
     textDecorationLine:["none","underline","line-through","overline"],borderStyle:["none","solid","dashed","dotted","double"],
     boxSizing:["border-box","content-box"],borderCollapse:["collapse","separate"],
-    alignSelf:["auto","start","center","end","stretch","baseline"],justifySelf:["auto","start","center","end","stretch"]
+    alignSelf:["auto","start","center","end","stretch","baseline"],justifySelf:["auto","start","center","end","stretch"],
+    colorSource:["authored"]
   };
   const LENGTH_STYLES = new Set(["gap","rowGap","columnGap","padding","marginTop","marginBottom","marginLeft","marginRight","width","minWidth","maxWidth","height","minHeight","maxHeight","borderRadius","borderWidth","letterSpacing","fontSize","lineHeight"]);
   const COLOR_STYLES = new Set(["color","backgroundColor","borderColor"]);
@@ -1433,7 +1434,7 @@
     else if (layoutContainer) element.className=layout?.prose ? "native-prose-flow native-layout-container" : "native-layout-container";
     for (const [key,item] of Object.entries(value.style || {})) {
       if (!validStyle(key,item,tag)) continue;
-      if (envelope) continue;
+      if (key==="colorSource" || envelope) continue;
       // Worker capture omits inherited text colors and transparent fills.
       // Preserve all remaining validated authored foreground, surface and border colors.
       if (shell && SHELL_GEOMETRY.has(key)) continue;
@@ -1448,7 +1449,11 @@
         element.style[key]=responsivePadding(item);
         continue;
       }
-      if ((flow || inlineText) && key==="color" && item===context.replyPalette?.color) continue;
+      const authoredColor=value.style?.colorSource==="authored";
+      if ((flow || inlineText) && key==="color" && item===context.replyPalette?.color && !authoredColor) continue;
+      if ((tag==="td" || tag==="th") && key==="color" && !authoredColor &&
+          (item===context.replyPalette?.color || ["#000","#000000","black","rgb(0,0,0)","rgba(0,0,0,1)"].includes(
+            typeof item==="string" ? item.trim().toLowerCase().replace(/\s+/g,"") : ""))) continue;
       if ((flow || inlineText) && FLOW_DIMENSIONS.has(key)) continue;
       if ((flow || inlineText) && tag!=="pre" && key==="whiteSpace" && item==="nowrap") continue;
       // Normal text should reflow at the client's type scale. Preserve

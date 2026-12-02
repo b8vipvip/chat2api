@@ -31,6 +31,7 @@ def test_native_snapshot_accepts_valid_css_color4_foreground_surface_and_border(
         "color": "oklab(0.683029 -0.16619 0.102668 / 0.15)",
         "backgroundColor": "oklab(0.159065 0.00000723451 0.00000317395 / 0.08)",
         "borderColor": "color(srgb 0.952941 0.952941 0.952941 / 0.82)",
+        "colorSource": "authored",
     }
     payload["root"]["style"].update(colors)
     validated = validate_native_snapshot(payload)

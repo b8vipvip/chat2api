@@ -324,6 +324,7 @@ SAFE_STYLES = {
     "borderCollapse": {"collapse", "separate"},
     "alignSelf": {"auto", "start", "center", "end", "stretch", "baseline"},
     "justifySelf": {"auto", "start", "center", "end", "stretch"},
+    "colorSource": {"authored"},
 }
 LENGTH_STYLES = {"gap", "rowGap", "columnGap", "padding", "marginTop", "marginBottom",
                  "marginLeft", "marginRight", "width", "minWidth", "maxWidth", "height",

@@ -248,6 +248,8 @@ const explicitColorSnapshot=explicitColorCtx.__CHAT2API_NATIVE_CONTENT_V1__.snap
 });
 assert.equal(explicitColorSnapshot.root.children[0].style.color,"rgb(13, 13, 13)",
   "explicit text color must survive even when equal to its parent's computed color");
+assert.equal(explicitColorSnapshot.root.children[0].style.colorSource,"authored",
+  "the renderer needs provenance to distinguish explicit colors from inherited defaults");
 
 const forbiddenStyleCtx={...ctx,getComputedStyle:()=>({
   display:"block",visibility:"visible",

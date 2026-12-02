@@ -170,7 +170,8 @@
     const hasExplicitColor=Boolean(inlineColor) || element.hasAttribute?.("color")===true;
     const hasBorder=visibleBorder(css);
     for (const key of cssList) {
-      if (Object.keys(obj).length >= 32) break;
+      // Reserve one bounded style slot for the color provenance marker.
+      if (Object.keys(obj).length >= (hasExplicitColor ? 31 : 32)) break;
       const value = String(css[key] || "").trim();
       if(key==="color" && parentColor && value===parentColor && !hasExplicitColor)continue;
       if(key==="backgroundColor" && transparentColor(value))continue;
@@ -183,6 +184,7 @@
           ["color","backgroundColor","borderColor"].includes(key) && value.length <= 96 && (color.test(value)||modernColor.test(value)) ||
           key === "gridTemplateColumns" && value.length <= 120 && grid.test(value)) {
         obj[key] = value;
+        if(key==="color" && hasExplicitColor)obj.colorSource="authored";
       }
     }
     return obj;

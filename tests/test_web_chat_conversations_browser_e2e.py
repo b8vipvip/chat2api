@@ -293,7 +293,7 @@ def test_web_chat_native_snapshot_adapts_to_client_theme() -> None:
                 version:1, revision:1, finality:'verified-final', assets:[], files:[],
                 root:{tag:'div',style:{color:'#111111',backgroundColor:'#ffffff',width:'1100px',marginLeft:'350px'},children:[
                   {tag:'p',text:'Native text',children:[
-                    {tag:'span',text:'Native accent',style:{color:'#008000',backgroundColor:'#e6f4ea',borderColor:'#b7dfc2',borderWidth:'1px',borderStyle:'solid'}}
+                    {tag:'span',text:'Native accent',style:{color:'#008000',colorSource:'authored',backgroundColor:'#e6f4ea',borderColor:'#b7dfc2',borderWidth:'1px',borderStyle:'solid'}}
                   ]},
                   {tag:'p',children:[{tag:'span',style:{display:'inline-flex',gap:'4px'},children:[
                     {tag:'span',style:{display:'flex',flexDirection:'column'},children:[
@@ -310,7 +310,7 @@ def test_web_chat_native_snapshot_adapts_to_client_theme() -> None:
                           {tag:'th',text:'Content'}]},
                         ...Array.from({length:7},(_,i)=>({tag:'tr',style:{height:'37px',borderWidth:'3px',borderStyle:'solid'},children:[
                           {tag:'td',text:'Stage '+i,style:{whiteSpace:'nowrap',width:'220px'}},
-                          {tag:'td',...(i===6?{style:{color:'#c00000'}}:i===5?{style:{color:'#000000'}}:{}),children:[{tag:'p',text:'Value '+i,style:{width:'548px',height:'20px'}}]}
+                          {tag:'td',...(i===6?{style:{color:'#c00000',colorSource:'authored'}}:i===5?{style:{color:'#000000',colorSource:'authored'}}:{}),children:[{tag:'p',text:'Value '+i,style:{width:'548px',height:'20px'}}]}
                         ]}))
                       ]}]}
                     ]},
