@@ -915,7 +915,7 @@ def test_multi_agent_three_restart_cycles_reuse_partial_results_and_fence_tool_c
     store=DotStore(tmp_path)
     row=store.create("long-run",DotGoal(goal="long running multi-agent evidence review",
         model="default",provider="github,gmail,slack",multi_agent=True,
-        idempotency_key=uuid.uuid4()))
+        idempotency_key=uuid.uuid4()),"binding")
     task=store.claim("long-run",row["id"])
     assert store.start_agents(task)
     calls=[
