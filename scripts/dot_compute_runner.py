@@ -187,12 +187,17 @@ def run_sandbox(payload, image, browser=False, client=None):
                 except subprocess.TimeoutExpired:
                     timed_out = True
         finally:
-            if process.poll() is None:
-                process.kill()
-            process.wait(timeout=5)
-            process.stdout.close()
-            # Killing docker CLI alone does not stop the container.
-            ensure_removed(name)
+            try:
+                if process.poll() is None:
+                    process.kill()
+                process.wait(timeout=5)
+            finally:
+                try:
+                    process.stdout.close()
+                finally:
+                    # Killing docker CLI alone does not stop the container;
+                    # removal must still run if wait/pipe cleanup fails.
+                    ensure_removed(name)
         return {"output":output.decode("utf-8","replace"),"exit_code":process.returncode,
                 "timed_out":timed_out,"truncated":truncated}
 
