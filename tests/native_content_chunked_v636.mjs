@@ -9,6 +9,7 @@ class Element {
     this.tagName=tagName;this.childNodes=children;this.isConnected=true;
   }
   getBoundingClientRect(){return {width:440,height:200};}
+  getAttribute(){return null;}
   matches(){return false;}
   closest(){return null;}
 }
