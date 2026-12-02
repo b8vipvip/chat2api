@@ -195,7 +195,12 @@ class Desktop:
                         total_bytes[0]+=len(raw)
                         if total_bytes[0]>MAX_WORKSPACE:
                             raise ValueError("Workspace byte quota exceeded")
-                        entries.append({"name":path,"data":base64.b64encode(raw).decode("ascii")})
+                        entry={"name":path,"data":base64.b64encode(raw).decode("ascii")}
+                        # Preserve only the executable bit needed for user-space
+                        # tools under ~/.local/bin; restore all other files private.
+                        if info.st_mode & 0o111:
+                            entry["executable"]=True
+                        entries.append(entry)
                     else:
                         raise ValueError("Unsupported workspace file")
                 finally:
@@ -215,7 +220,8 @@ class Desktop:
         decoded={}
         total=0
         for item in files:
-            if not isinstance(item,dict) or set(item) not in ({"name","data"},{"name","directory"}):
+            if not isinstance(item,dict) or set(item) not in (
+                    {"name","data"},{"name","data","executable"},{"name","directory"}):
                 raise ValueError("Invalid workspace entry")
             name=item["name"]
             if not workspace_path(name) or name in decoded:
@@ -225,6 +231,9 @@ class Desktop:
                     raise ValueError("Invalid workspace directory")
                 decoded[name]=None
                 continue
+            executable=item.get("executable",False)
+            if type(executable) is not bool:
+                raise ValueError("Invalid workspace executable flag")
             data=item["data"]
             if not isinstance(data,str) or len(data)>4*((MAX_WORKSPACE+2)//3):
                 raise ValueError("Invalid workspace data")
@@ -232,7 +241,7 @@ class Desktop:
             total+=len(raw)
             if total>MAX_WORKSPACE:
                 raise ValueError("Workspace byte quota exceeded")
-            decoded[name]=raw
+            decoded[name]=(raw,executable)
         for name in decoded:
             if "/" in name and (name.rsplit("/",1)[0] not in decoded or decoded[name.rsplit("/",1)[0]] is not None):
                 raise ValueError("Workspace parent directory missing")
@@ -249,15 +258,17 @@ class Desktop:
                 raise
         created=[]
         try:
-            for name,raw in sorted(decoded.items(),key=lambda item:(item[0].count("/"),item[0])):
+            for name,entry in sorted(decoded.items(),key=lambda item:(item[0].count("/"),item[0])):
                 parent=parent_fd(name)
                 leaf=name.rsplit("/",1)[-1]
                 try:
-                    if raw is None:
+                    if entry is None:
                         os.mkdir(leaf,0o700,dir_fd=parent)
                         created.append((name,True))
                     else:
-                        fd=os.open(leaf,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=parent)
+                        raw,executable=entry
+                        mode=0o700 if executable else 0o600
+                        fd=os.open(leaf,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,mode,dir_fd=parent)
                         created.append((name,False))
                         with os.fdopen(fd,"wb") as stream:
                             stream.write(raw)
