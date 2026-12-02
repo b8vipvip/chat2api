@@ -2210,8 +2210,11 @@ console.log("native-aria-grid-capture-and-stale-target-regressions-passed");
 }
 
 {
-  const rowA=new Element("DIV",[],{role:"row","aria-rowindex":"1","aria-level":"1","aria-selected":"true"});
-  const rowB=new Element("DIV",[],{role:"row","aria-rowindex":"2","aria-level":"1","aria-selected":"true"});
+  const cellA=new Element("DIV",[],{role:"gridcell","aria-label":"One"});
+  const cellB=new Element("DIV",[],{role:"gridcell","aria-label":"Two"});
+  const rowA=new Element("DIV",[cellA],{role:"row","aria-rowindex":"1","aria-level":"1","aria-selected":"true"});
+  const rowB=new Element("DIV",[cellB],{role:"row","aria-rowindex":"2","aria-level":"1","aria-selected":"true"});
+  cellA.parentElement=rowA;cellB.parentElement=rowB;
   const invalid=new Element("DIV",[rowA,rowB],{role:"treegrid","aria-label":"Invalid treegrid",
     "aria-rowcount":"2","aria-colcount":"1","aria-multiselectable":"false"});
   rowA.parentElement=invalid;rowB.parentElement=invalid;
