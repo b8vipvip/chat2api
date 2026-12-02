@@ -524,7 +524,10 @@
     if (tag==="div") {
       if(control.kind==="tablist") return exact(["kind","group"]) &&
         typeof control.group==="string" && /^tg_[1-9][0-9]{0,3}$/.test(control.group);
-      return exact(["kind","label","disabled","group"]) && control.kind==="listbox" &&
+      const base=["kind","label","disabled","group"];
+      const multi=exact(base) ? false : exact([...base,"multiselectable"]) && typeof control.multiselectable==="boolean"
+        ? control.multiselectable : null;
+      return multi!==null && control.kind==="listbox" &&
         safeControlText(control.label,160) && control.label.trim().length>0 &&
         typeof control.disabled==="boolean" && typeof control.group==="string" &&
         /^lb_[1-9][0-9]{0,3}$/.test(control.group);
@@ -544,10 +547,14 @@
           typeof control.disabled==="boolean" && typeof control.pressed==="boolean" &&
           (control.role===undefined || ["checkbox","switch","disclosure"].includes(control.role));
       }
-      if(control.kind==="listbox_option") return exact(["kind","label","disabled","selected","group"]) &&
-        safeControlText(control.label,160) && control.label.trim().length>0 &&
-        typeof control.disabled==="boolean" && typeof control.selected==="boolean" &&
-        typeof control.group==="string" && /^lb_[1-9][0-9]{0,3}$/.test(control.group);
+      if(control.kind==="listbox_option") {
+        const base=["kind","label","disabled","selected","group"];
+        const multi=exact(base) ? false : exact([...base,"multiselectable"]) && typeof control.multiselectable==="boolean"
+          ? control.multiselectable : null;
+        return multi!==null && safeControlText(control.label,160) && control.label.trim().length>0 &&
+          typeof control.disabled==="boolean" && typeof control.selected==="boolean" &&
+          typeof control.group==="string" && /^lb_[1-9][0-9]{0,3}$/.test(control.group);
+      }
       return control.kind==="action" && exact(["kind","label","disabled"]) &&
         safeControlText(control.label,160) && control.label.trim().length>0 &&
         typeof control.disabled==="boolean";
@@ -555,7 +562,7 @@
     return false;
   }
   let renderSequence=0;
-  function validateNode(value,depth,parentTag,counts,parentTabGroup=null,parentListboxGroup=null,parentListboxDisabled=false) {
+  function validateNode(value,depth,parentTag,counts,parentTabGroup=null,parentListboxGroup=null,parentListboxDisabled=false,parentListboxMultiselectable=false) {
     if (!value || typeof value !== "object" || Array.isArray(value) || depth > 64 || counts.nodes >= MAX_NODES) return false;
     counts.nodes += 1;
     const tag = value.tag;
@@ -611,6 +618,7 @@
     let childTabGroup=parentTabGroup;
     let childListboxGroup=parentListboxGroup;
     let childListboxDisabled=parentListboxDisabled;
+    let childListboxMultiselectable=parentListboxMultiselectable;
     if (value.control !== undefined) {
       // Copy text is the same adjacent code block already counted in the tree.
       counts.chars += (value.control.label || "").length;
@@ -630,14 +638,17 @@
         counts.listboxGroups.add(group);
         childListboxGroup=group;
         childListboxDisabled=value.control.disabled;
+        childListboxMultiselectable=value.control.multiselectable===true;
+        counts.listboxMultiselectable.set(group,childListboxMultiselectable);
       } else if(tag==="button" && value.control.kind==="listbox_option"){
         const group=value.control.group;
         if(parentListboxGroup!==group || value.interaction_id===undefined ||
+            value.control.multiselectable!==parentListboxMultiselectable ||
             parentListboxDisabled && !value.control.disabled)return false;
         counts.listboxOptionGroups.add(group);
         if(value.control.selected){
           const selected=(counts.listboxSelected.get(group)||0)+1;
-          if(selected>1)return false;
+          if(!parentListboxMultiselectable && selected>1)return false;
           counts.listboxSelected.set(group,selected);
         }
       } else if (tag==="button" && value.control.kind==="tab") {
@@ -693,7 +704,7 @@
           (!value.children.length || value.children.length>64 ||
             value.children.some(child=>child?.tag!=="button" || child?.control?.kind!=="listbox_option")))return false;
       if (tag==="details" && (value.children.filter(child=>child?.tag==="summary").length>1 || (value.children.some(child=>child?.tag==="summary") && value.children[0]?.tag!=="summary"))) return false;
-      for (const child of value.children) if (!validateNode(child,depth+1,tag,counts,childTabGroup,childListboxGroup,childListboxDisabled)) return false;
+      for (const child of value.children) if (!validateNode(child,depth+1,tag,counts,childTabGroup,childListboxGroup,childListboxDisabled,childListboxMultiselectable)) return false;
       if (tag==="select") {
         const selected=value.children.filter(child=>child.control?.selected===true);
         if (selected.length!==1 || selected[0].control.value!==value.control.selected) return false;
@@ -711,7 +722,7 @@
     const counts={
       nodes:0,chars:0,interactionIds:new Set(),surfaceIds:new Set(),
       tablistGroups:new Set(),tabControlGroups:new Set(),tabSelected:new Map(),selectedAriaRadios:new Set(),
-      listboxGroups:new Set(),listboxOptionGroups:new Set(),listboxSelected:new Map(),
+      listboxGroups:new Set(),listboxOptionGroups:new Set(),listboxSelected:new Map(),listboxMultiselectable:new Map(),
     };
     if (!validateNode(snapshot.root,0,"",counts)) return false;
     return counts.tablistGroups.size===counts.tabControlGroups.size
@@ -719,7 +730,7 @@
         && counts.tabSelected.get(group)===1)
       && counts.listboxGroups.size===counts.listboxOptionGroups.size
       && [...counts.listboxGroups].every(group=>counts.listboxOptionGroups.has(group)
-        && (counts.listboxSelected.get(group)||0)<=1);
+        && (counts.listboxMultiselectable.get(group) || (counts.listboxSelected.get(group)||0)<=1));
   }
   function bindNativeInteraction(element,value,context,eventName,action,readValue,restoreValue,onAccepted=null) {
     const interactionId = String(value?.interaction_id || "");
@@ -858,27 +869,34 @@
     const interactionId=String(value?.interaction_id || "");
     const control=value?.control || {};
     const group=String(control.group || "");
-    if(control.selected && group)context.listboxSelection.set(group,element);
+    const multiselectable=control.multiselectable===true;
+    if(control.selected && group && !multiselectable)context.listboxSelection.set(group,element);
     if(!interactionId || typeof context?.onInteraction!=="function")return false;
     element.addEventListener("click",async()=>{
-      if(context.pendingListboxGroups.has(group) || element.disabled ||
-          element.getAttribute("aria-selected")==="true")return;
+      const current=element.getAttribute("aria-selected")==="true";
+      if(context.pendingListboxGroups.has(group) || element.disabled || (!multiselectable && current))return;
+      const next=multiselectable?!current:true;
       context.pendingListboxGroups.add(group);
       element.setAttribute("aria-busy","true");
       try{
         const result=await context.onInteraction({
           interaction_id:interactionId,revision:context.revision,
-          action:"set_selected",value:true,
+          action:"set_selected",value:next,
         });
         if(result?.ok!==true)throw new Error("native listbox option was not acknowledged");
-        const previous=context.listboxSelection.get(group);
-        if(previous && previous!==element){
-          previous.setAttribute("aria-selected","false");
-          previous.tabIndex=-1;
+        if(multiselectable){
+          element.setAttribute("aria-selected",String(next));
+          element.tabIndex=0;
+        }else{
+          const previous=context.listboxSelection.get(group);
+          if(previous && previous!==element){
+            previous.setAttribute("aria-selected","false");
+            previous.tabIndex=-1;
+          }
+          element.setAttribute("aria-selected","true");
+          element.tabIndex=0;
+          context.listboxSelection.set(group,element);
         }
-        element.setAttribute("aria-selected","true");
-        element.tabIndex=0;
-        context.listboxSelection.set(group,element);
         element.removeAttribute?.("aria-invalid");
         if(result.persisted===false)
           element.setAttribute("title","选项已同步到 Worker，但服务器尚未确认持久化");
@@ -1146,7 +1164,7 @@
       element.setAttribute("aria-label",value.control.label);
       element.setAttribute("aria-selected",String(value.control.selected));
       element.setAttribute("aria-disabled",String(disabled));
-      element.tabIndex=disabled?-1:(value.control.selected?0:-1);
+      element.tabIndex=disabled?-1:(value.control.multiselectable || value.control.selected?0:-1);
       applyCapturedStyle(element,value,depth,context);
       bindListboxOptionInteraction(element,value,context);
       return element;
@@ -1275,6 +1293,7 @@
       element.className="native-listbox";
       element.setAttribute("role","listbox");
       element.setAttribute("aria-label",value.control.label);
+      element.setAttribute("aria-multiselectable",String(value.control.multiselectable===true));
       const disabled=value.control.disabled || typeof context?.onInteraction!=="function";
       element.setAttribute("aria-disabled",String(disabled));
       element.tabIndex=disabled?-1:0;
