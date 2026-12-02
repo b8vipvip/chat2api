@@ -643,7 +643,7 @@
       } else if(tag==="button" && value.control.kind==="listbox_option"){
         const group=value.control.group;
         if(parentListboxGroup!==group || value.interaction_id===undefined ||
-            value.control.multiselectable!==parentListboxMultiselectable ||
+            (value.control.multiselectable===true)!==parentListboxMultiselectable ||
             parentListboxDisabled && !value.control.disabled)return false;
         counts.listboxOptionGroups.add(group);
         if(value.control.selected){
