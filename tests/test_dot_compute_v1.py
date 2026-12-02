@@ -1487,6 +1487,50 @@ def test_desktop_environment_restore_rolls_back_partial_config_on_symlink_parent
     assert list(outside.iterdir())==[]
 
 
+def test_desktop_close_reaps_all_children_when_one_exits_during_terminate(tmp_path):
+    import importlib.util
+    spec=importlib.util.spec_from_file_location("desktop_child_teardown_race",
+        Path(__file__).resolve().parents[1]/"dot_compute/desktop.py")
+    child=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(child)
+    desktop=child.Desktop.__new__(child.Desktop)
+    desktop.workspace_fd=None
+    events=[]
+    class ExitedDuringTerminate:
+        pid=101
+        def poll(self): return None
+        def terminate(self):
+            events.append("race_terminate")
+            raise ProcessLookupError("already exited")
+        def wait(self,timeout=None): events.append("race_wait")
+    class NeedsKill:
+        pid=102
+        def __init__(self): self.waits=0; self.killed=False
+        def poll(self): return None if not self.killed else 0
+        def terminate(self): events.append("stubborn_terminate")
+        def wait(self,timeout=None):
+            self.waits+=1
+            events.append("stubborn_wait_"+str(self.waits))
+            if self.waits==1: raise child.subprocess.TimeoutExpired("app",timeout)
+        def kill(self): self.killed=True; events.append("stubborn_kill")
+    class Healthy:
+        pid=103
+        def poll(self): return None
+        def terminate(self): events.append("healthy_terminate")
+        def wait(self,timeout=None): events.append("healthy_wait")
+    stubborn=NeedsKill()
+    desktop.children=[ExitedDuringTerminate(),stubborn,Healthy()]
+    desktop.apps=list(desktop.children)
+    desktop.app_names={process.pid:"app" for process in desktop.children}
+
+    desktop.close()
+
+    assert "race_wait" in events
+    assert stubborn.killed and "stubborn_wait_2" in events
+    assert "healthy_terminate" in events and "healthy_wait" in events
+    assert desktop.children==[] and desktop.apps==[] and desktop.app_names=={}
+
+
 def test_desktop_environment_restore_rolls_back_when_app_launch_fails(tmp_path):
     import base64
     import importlib.util
