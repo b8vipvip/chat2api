@@ -1417,6 +1417,7 @@ def test_desktop_workspace_unicode_hidden_deep_tree_and_expanded_quota(tmp_path,
         {"name":".local","directory":True},
         {"name":".local/bin","directory":True},
         {"name":".local/bin/dot-helper","data":base64.b64encode(b"#!/usr/bin/env python3\nprint('restored')\n").decode(),"executable":True},
+        {"name":".local/bin/dot-helper-link","symlink":"dot-helper"},
         {"name":".local/lib","directory":True},
         {"name":".local/lib/python3.12","directory":True},
         {"name":".local/lib/python3.12/site-packages","directory":True},
@@ -1428,9 +1429,15 @@ def test_desktop_workspace_unicode_hidden_deep_tree_and_expanded_quota(tmp_path,
         desk.import_workspace(files)
         assert desk.export_workspace() == files
         assert os.stat(root/".local/bin/dot-helper").st_mode & 0o100
+        assert os.readlink(root/".local/bin/dot-helper-link")=="dot-helper"
+        assert (root/".local/bin/dot-helper-link").resolve()==(root/".local/bin/dot-helper").resolve()
         assert not (os.stat(root/".local/lib/python3.12/site-packages/dot_extension.py").st_mode & 0o111)
         with pytest.raises(runner.Rejected,match="executable"):
             runner.workspace_files([{"name":"bad","data":"","executable":"yes"}])
+        with pytest.raises(runner.Rejected,match="symlink"):
+            runner.workspace_files([{"name":"bad-link","symlink":"../../../../etc/passwd"}])
+        with pytest.raises(runner.Rejected,match="symlink target"):
+            runner.workspace_files([{"name":"bad-link","symlink":"missing"}])
         for invalid in ("../x", "a/../b", "/x", "a//b", "a\\b", "x\u202e", "x\ud800", "界"*86, "/".join(["a"]*13),
                         ".profile", ".bashrc", ".config/settings", ".ssh/key", ".local/share/keyrings/key"):
             assert not child.workspace_path(invalid)
