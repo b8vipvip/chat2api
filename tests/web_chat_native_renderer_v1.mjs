@@ -13,7 +13,7 @@ class FakeElement {
   removeAttribute(name) { delete this.attributes[name]; }
   addEventListener(name,callback) { this.events??={}; this.events[name]=callback; }
   contains(node) { return this===node || this.childNodes.some(child=>child===node || child?.contains?.(node)); }
-  click() { return this.events?.click?.(); }
+  click() { return this.events?.click?.({preventDefault(){},stopPropagation(){}}); }
 }
 const windowListeners=new Map();
 const documentListeners=new Map();
