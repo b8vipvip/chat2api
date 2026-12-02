@@ -108,15 +108,20 @@ assert.equal(mediaEvictWithLive({finality:"verified-final",root:{tag:"canvas_sur
 assert.equal(mediaEvictWithLive({finality:"verified-final",root:{tag:"canvas_raster"}},null,"live-canvas"),false,
   "a Canvas raster backing an active live stream must stay mounted");
 
-const stressRows=Array.from({length:1200},(_,index)=>({
+// Stress ten thousand archived replies, each carrying a multi-megabyte
+// snapshot estimate. The selector must converge without materializing DOM.
+const stressRows=Array.from({length:10000},(_,index)=>({
   requestId:"stress-"+index,bytes:2*1024*1024,distance:2000+index,
   evictable:true,
 }));
 const stressEvictions=Array.from(selectEvictions(stressRows,8,24*1024*1024));
-assert.equal(stressEvictions.length,1192);
+assert.equal(stressEvictions.length,9992);
 assert.equal(stressRows.length-stressEvictions.length,8);
+
+// Mix ten thousand image/interactive snapshots with live media. Static replies
+// are rehydratable; live streams remain mounted even when far offscreen.
 const dynamicRows=[
-  ...Array.from({length:1200},(_,index)=>({
+  ...Array.from({length:10000},(_,index)=>({
     requestId:"mixed-"+index,bytes:128*1024,distance:3000+index,evictable:true,
   })),
   ...Array.from({length:4},(_,index)=>({
@@ -124,12 +129,32 @@ const dynamicRows=[
   })),
 ];
 const mixedEvictions=Array.from(selectEvictions(dynamicRows,8,24*1024*1024));
-assert.equal(mixedEvictions.length,1196);
+assert.equal(mixedEvictions.length,9996);
 assert(mixedEvictions.every(id=>id.startsWith("mixed-")));
 assert.equal(dynamicRows.length-mixedEvictions.length,8,
   "long sessions with many images and interactive replies must converge to both active budgets");
 const liveIds=new Set(["live-0","live-1","live-2","live-3"]);
 assert(liveIds.size===dynamicRows.filter(row=>!row.evictable).length);
+
+// When more than eight items are genuinely non-evictable (active playback,
+// visible controls, or live media), never destroy them merely to satisfy a
+// count cap. All 10,000 offscreen static snapshots should still be evicted.
+const protectedRows=[
+  ...Array.from({length:10000},(_,index)=>({
+    requestId:"archive-"+index,bytes:128*1024,distance:4000+index,evictable:true,
+  })),
+  ...Array.from({length:4},(_,index)=>({
+    requestId:"active-media-"+index,bytes:2*1024*1024,distance:12000+index,evictable:false,
+  })),
+  ...Array.from({length:8},(_,index)=>({
+    requestId:"active-interaction-"+index,bytes:512*1024,distance:13000+index,evictable:false,
+  })),
+];
+const protectedEvictions=Array.from(selectEvictions(protectedRows,8,24*1024*1024));
+assert.equal(protectedEvictions.length,10000);
+assert(protectedEvictions.every(id=>id.startsWith("archive-")));
+assert.equal(protectedRows.length-protectedEvictions.length,12,
+  "active playback and interaction state must remain recoverable even when the count cap is exceeded");
 
 const notFoundState={nativeSnapshotNotFound:new Set()};
 const markMissing=vm.runInNewContext(
