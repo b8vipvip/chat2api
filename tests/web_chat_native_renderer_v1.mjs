@@ -1240,3 +1240,57 @@ assert.equal(localTreeItems[0].disabled,true);
 await localTreeItems[0].click();
 assert.equal(treeCalls.length,1,"local preview must not dispatch tree interactions");
 console.log("native-renderer-aria-tree-actions-passed");
+
+
+const gridSnapshot={
+  version:1,revision:41,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:[
+    {tag:"div",control:{kind:"grid",label:"Tasks",disabled:false,group:"gr_41",
+      multiselectable:false,rowcount:2,colcount:2},children:[
+      {tag:"button",interaction_id:"nc_41_1",control:{kind:"gridcell",label:"Open",disabled:false,
+        selected:true,group:"gr_41",multiselectable:false,role:"gridcell",rowindex:1,colindex:1}},
+      {tag:"button",interaction_id:"nc_41_2",control:{kind:"gridcell",label:"Assigned",disabled:false,
+        selected:false,group:"gr_41",multiselectable:false,role:"gridcell",rowindex:1,colindex:2}},
+      {tag:"button",interaction_id:"nc_41_3",control:{kind:"gridcell",label:"Closed",disabled:false,
+        selected:false,group:"gr_41",multiselectable:false,role:"gridcell",rowindex:2,colindex:1}},
+    ]},
+  ]},
+};
+assert.equal(interactiveRenderer.validateSnapshot(gridSnapshot),true);
+const multiSelectedGrid=structuredClone(gridSnapshot);
+multiSelectedGrid.root.children[0].children[1].control.selected=true;
+assert.equal(interactiveRenderer.validateSnapshot(multiSelectedGrid),false);
+const duplicateGridPosition=structuredClone(gridSnapshot);
+duplicateGridPosition.root.children[0].children[1].control.colindex=1;
+assert.equal(interactiveRenderer.validateSnapshot(duplicateGridPosition),false);
+const mismatchedGridCell=structuredClone(gridSnapshot);
+mismatchedGridCell.root.children[0].children[1].control.group="gr_42";
+assert.equal(interactiveRenderer.validateSnapshot(mismatchedGridCell),false);
+const enabledCellInDisabledGrid=structuredClone(gridSnapshot);
+enabledCellInDisabledGrid.root.children[0].control.disabled=true;
+assert.equal(interactiveRenderer.validateSnapshot(enabledCellInDisabledGrid),false);
+const gridHost=new FakeElement("host");
+const gridCalls=[];
+assert.equal(interactiveRenderer.renderNativeSnapshot(gridHost,gridSnapshot,[],async payload=>{
+  gridCalls.push(payload);return {ok:true,revision:payload.revision+1,persisted:true};
+}),true);
+const renderedGrid=findAll(gridHost,node=>node.tagName==="div"&&node.attributes.role==="grid")[0];
+const renderedCells=findAll(gridHost,node=>node.tagName==="button"&&node.attributes.role==="gridcell");
+assert.equal(renderedGrid.attributes["aria-label"],"Tasks");
+assert.equal(renderedGrid.attributes["aria-rowcount"],"2");
+assert.equal(renderedGrid.attributes["aria-colcount"],"2");
+assert.equal(renderedGrid.style.gridTemplateColumns,"repeat(2, minmax(0,1fr))");
+assert.equal(renderedCells.length,3);
+assert.equal(renderedCells[2].style.gridRowStart,"2");
+assert.equal(renderedCells[1].style.gridColumnStart,"2");
+await renderedCells[1].click();
+assert.deepEqual(gridCalls.map(call=>[call.interaction_id,call.action,call.value,call.revision]),[
+  ["nc_41_2","activate",null,41],
+]);
+const localGridHost=new FakeElement("host");
+assert.equal(interactiveRenderer.renderNativeSnapshot(localGridHost,gridSnapshot),true);
+const localGridCells=findAll(localGridHost,node=>node.tagName==="button"&&node.attributes.role==="gridcell");
+assert.equal(localGridCells[0].disabled,true);
+await localGridCells[0].click();
+assert.equal(gridCalls.length,1,"local preview must not dispatch grid interactions");
+console.log("native-renderer-aria-grid-actions-passed");
