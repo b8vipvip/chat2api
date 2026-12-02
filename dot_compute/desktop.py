@@ -4,6 +4,7 @@ import io
 import hashlib
 import json
 import os
+import posixpath
 import re
 import stat
 from pathlib import Path
@@ -54,6 +55,17 @@ def workspace_path(name):
     return (isinstance(name, str) and all(workspace_component(part) for part in name.split("/"))
             and len(name.split("/")) <= 12 and len(name.encode("utf-8")) <= 1024
             and not workspace_path_excluded(name))
+
+
+def workspace_symlink_target(name,target):
+    """Resolve a relative symlink to a checkpointed regular file inside HOME."""
+    if (not isinstance(target,str) or not target or target.startswith("/") or "\\" in target
+            or len(target.encode("utf-8"))>1024
+            or any(unicodedata.category(ch).startswith("C") for ch in target)):
+        return None
+    parent=name.rsplit("/",1)[0] if "/" in name else ""
+    resolved=posixpath.normpath(posixpath.join(parent,target))
+    return resolved if workspace_path(resolved) else None
 
 
 def run(argv, *, output=False):
@@ -160,6 +172,8 @@ class Desktop:
 
     def export_workspace(self):
         entries=[]
+        entry_kinds={}
+        symlink_candidates={}
         def signature(info):
             return (info.st_dev,info.st_ino,info.st_mode,info.st_nlink,info.st_size,
                     info.st_mtime_ns,info.st_ctime_ns)
@@ -181,11 +195,21 @@ class Desktop:
                     continue
                 if not workspace_path(path) or len(entries)>=MAX_FILES:
                     raise ValueError("Workspace entry quota exceeded")
+                lstat=os.stat(name,dir_fd=parent,follow_symlinks=False)
+                if stat.S_ISLNK(lstat.st_mode):
+                    target=os.readlink(name,dir_fd=parent)
+                    if signature(os.stat(name,dir_fd=parent,follow_symlinks=False))!=signature(lstat):
+                        raise ValueError("Workspace symlink changed during save")
+                    resolved=workspace_symlink_target(path,target)
+                    if resolved:
+                        symlink_candidates[path]=(target,resolved)
+                    continue
                 fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent)
                 try:
                     info=os.fstat(fd)
                     if stat.S_ISDIR(info.st_mode):
                         entries.append({"name":path,"directory":True})
+                        entry_kinds[path]="directory"
                         visit(fd,path+"/",depth+1)
                     elif stat.S_ISREG(info.st_mode) and info.st_nlink==1 and info.st_size<=MAX_WORKSPACE-total_bytes[0]:
                         with os.fdopen(os.dup(fd),"rb") as stream:
@@ -201,6 +225,7 @@ class Desktop:
                         if info.st_mode & 0o111:
                             entry["executable"]=True
                         entries.append(entry)
+                        entry_kinds[path]="file"
                     else:
                         raise ValueError("Unsupported workspace file")
                 finally:
@@ -209,6 +234,13 @@ class Desktop:
                 raise ValueError("Workspace directory changed during save")
         total_bytes=[0]
         visit(self.workspace_fd,"",1)
+        # Only restore relative file links whose targets are included as
+        # regular checkpoint files. Directory links, cycles and external links
+        # are omitted rather than aborting an otherwise valid checkpoint.
+        for path,(target,resolved) in symlink_candidates.items():
+            if entry_kinds.get(resolved)=="file":
+                entries.append({"name":path,"symlink":target})
+        entries.sort(key=lambda item:item["name"])
         return entries
 
     def import_workspace(self,files):
@@ -221,7 +253,7 @@ class Desktop:
         total=0
         for item in files:
             if not isinstance(item,dict) or set(item) not in (
-                    {"name","data"},{"name","data","executable"},{"name","directory"}):
+                    {"name","data"},{"name","data","executable"},{"name","directory"},{"name","symlink"}):
                 raise ValueError("Invalid workspace entry")
             name=item["name"]
             if not workspace_path(name) or name in decoded:
@@ -230,6 +262,12 @@ class Desktop:
                 if item["directory"] is not True:
                     raise ValueError("Invalid workspace directory")
                 decoded[name]=None
+                continue
+            if "symlink" in item:
+                target=item["symlink"]
+                if workspace_symlink_target(name,target) is None:
+                    raise ValueError("Invalid workspace symlink")
+                decoded[name]={"symlink":target}
                 continue
             executable=item.get("executable",False)
             if type(executable) is not bool:
@@ -245,6 +283,11 @@ class Desktop:
         for name in decoded:
             if "/" in name and (name.rsplit("/",1)[0] not in decoded or decoded[name.rsplit("/",1)[0]] is not None):
                 raise ValueError("Workspace parent directory missing")
+        for entry in decoded.values():
+            if isinstance(entry,dict) and "symlink" in entry:
+                target=workspace_symlink_target(name,entry["symlink"])
+                if target is None or not isinstance(decoded.get(target),tuple):
+                    raise ValueError("Workspace symlink target must be a checkpointed regular file")
         def parent_fd(path):
             fd=os.dup(self.workspace_fd)
             try:
@@ -265,6 +308,9 @@ class Desktop:
                     if entry is None:
                         os.mkdir(leaf,0o700,dir_fd=parent)
                         created.append((name,True))
+                    elif isinstance(entry,dict) and "symlink" in entry:
+                        os.symlink(entry["symlink"],leaf,dir_fd=parent)
+                        created.append((name,False))
                     else:
                         raw,executable=entry
                         mode=0o700 if executable else 0o600
