@@ -273,7 +273,8 @@ def test_web_chat_delivery_text_merges_terminal_metadata_and_explicit_references
     }
 
     delivered = web_chat_delivery_text(text, text, terminal)
-    assert delivered.count("\\uE200cite\\uE202") == 2
+    marker = chr(0xE200) + "cite" + chr(0xE202)
+    assert delivered.count(marker) == 2
     assert "turnApi0" in delivered
     assert "turnDocs0" in delivered
 
