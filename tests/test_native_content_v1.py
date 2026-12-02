@@ -1477,3 +1477,56 @@ def test_native_aria_tree_schema_selection_and_group_invariants():
     orphan["root"]["children"].append(item(4,"orphan",level=1,pos=1,size=1))
     with pytest.raises(ValueError,match="must belong"):
         validate_native_snapshot(orphan)
+
+
+def test_native_aria_grid_schema_positions_and_selection_invariants():
+    group="gr_41"
+    def cell(index,label,row,col,*,selected=False,role="gridcell",multiselectable=False):
+        return {"tag":"button","interaction_id":f"nc_41_{index}","control":{
+            "kind":"gridcell","label":label,"disabled":False,"selected":selected,
+            "group":group,"multiselectable":multiselectable,"role":role,
+            "rowindex":row,"colindex":col,
+        }}
+    payload={"version":1,"revision":41,"root":{"tag":"div","children":[{
+        "tag":"div","control":{"kind":"grid","label":"Tasks","disabled":False,
+            "group":group,"multiselectable":False,"rowcount":2,"colcount":2},
+        "children":[cell(1,"Open",1,1,selected=True),cell(2,"Assigned",1,2),cell(3,"Closed",2,1)],
+    }]}}
+    assert validate_native_snapshot(payload)==payload
+
+    multiple=json.loads(json.dumps(payload))
+    multiple["root"]["children"][0]["children"][1]["control"]["selected"]=True
+    with pytest.raises(ValueError,match="multiple selected cells"):
+        validate_native_snapshot(multiple)
+
+    duplicate=json.loads(json.dumps(payload))
+    duplicate["root"]["children"][0]["children"][1]["control"]["colindex"]=1
+    with pytest.raises(ValueError,match="Duplicate native ARIA grid cell position"):
+        validate_native_snapshot(duplicate)
+
+    mismatch=json.loads(json.dumps(payload))
+    mismatch["root"]["children"][0]["children"][1]["control"]["group"]="gr_42"
+    with pytest.raises(ValueError,match="does not match its grid"):
+        validate_native_snapshot(mismatch)
+
+    out_of_bounds=json.loads(json.dumps(payload))
+    out_of_bounds["root"]["children"][0]["children"][2]["control"]["rowindex"]=3
+    with pytest.raises(ValueError,match="does not match its grid"):
+        validate_native_snapshot(out_of_bounds)
+
+    missing_id=json.loads(json.dumps(payload))
+    missing_id["root"]["children"][0]["children"][0].pop("interaction_id")
+    with pytest.raises(ValueError,match="interaction ID"):
+        validate_native_snapshot(missing_id)
+
+    orphan=json.loads(json.dumps(payload))
+    orphan["root"]["children"].append(cell(4,"Orphan",1,2))
+    with pytest.raises(ValueError,match="must belong"):
+        validate_native_snapshot(orphan)
+
+    multi=json.loads(json.dumps(payload))
+    multi["root"]["children"][0]["control"]["multiselectable"]=True
+    for entry in multi["root"]["children"][0]["children"]:
+        entry["control"]["multiselectable"]=True
+    multi["root"]["children"][0]["children"][1]["control"]["selected"]=True
+    assert validate_native_snapshot(multi)==multi
