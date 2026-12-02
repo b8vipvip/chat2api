@@ -762,6 +762,58 @@ def test_final_message_citation_metadata_is_durable_in_worker_and_terminal_recor
 
 
 
+def test_event_journal_merges_metadata_and_explicit_worker_references(tmp_path):
+    async def scenario():
+        journal = WebChatEventJournal(tmp_path)
+        await journal.open()
+        metadata = {
+            "citations": [{
+                "title": "Metadata source",
+                "url": "https://metadata.example.org/source",
+            }],
+        }
+        explicit = [{
+            "title": "Worker-extracted source",
+            "url": "https://worker.example.org/source",
+            "id": "turnWorker0",
+        }]
+        await journal.append_worker_event(
+            "req_reference_union", "key-reference-union",
+            {
+                "type": "chat.tool.result",
+                "worker_event_id": "req_reference_union:tool-result:1",
+                "tool_name": "browser.search",
+                "call_id": "call-union",
+                "result_id": "result-union",
+                "status": "completed",
+                "output": "Found sources",
+                "metadata": metadata,
+                "references": explicit,
+            },
+        )
+        await journal.append_worker_event(
+            "req_reference_union", "key-reference-union",
+            {
+                "type": "chat.completed",
+                "worker_event_id": "req_reference_union:terminal:1",
+                "text": "The answer cites both sources.",
+                "metadata": metadata,
+                "references": explicit,
+            },
+        )
+        expected_urls = [
+            "https://metadata.example.org/source",
+            "https://worker.example.org/source",
+        ]
+        snapshot = await journal.snapshot("req_reference_union", "key-reference-union")
+        assert [item["url"] for item in snapshot["references"]] == expected_urls
+        page = await journal.events_after("req_reference_union", "key-reference-union", 0)
+        assert [item["url"] for item in page["events"][0]["data"]["references"]] == expected_urls
+        assert [item["url"] for item in page["events"][1]["data"]["references"]] == expected_urls
+
+    asyncio.run(scenario())
+
+
 def test_durable_delivery_journal_stores_the_exact_native_citation_projection(tmp_path):
     async def scenario():
         journal = WebChatEventJournal(tmp_path)
