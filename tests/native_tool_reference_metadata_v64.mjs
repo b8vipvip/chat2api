@@ -115,7 +115,7 @@ assert.equal(largeFinalEvents[1].metadata.citations[0].url,
 // request before forwarding the auxiliary references event. request-v6 can
 // then attach the same metadata to its sole canonical chat.completed event.
 const contentSource = readFileSync("chrome_extension/content_native_tool_stream_v63.js", "utf8");
-const bridgeMatch = contentSource.match(/async function emitFinalReferences\(detail, requestId\) \{[\s\S]*?\n  \}/);
+const bridgeMatch = contentSource.match(/async function emitFinalReferences\(detail, requestId(?:, options = \{\})?\) \{[\s\S]*?\n  \}/);
 assert.ok(bridgeMatch, "production final-reference bridge must remain extractable");
 const bridgeEvents = [];
 const activeRequestState = {requestId:"req-citation-1"};
