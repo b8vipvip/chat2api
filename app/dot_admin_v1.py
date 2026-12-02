@@ -161,7 +161,7 @@ def install_dot_admin_v1(app: FastAPI) -> None:
         if not same_origin_admin_request(request):
             raise HTTPException(status_code=403,detail="Same-origin request required")
         try:
-            result=store().admin_revoke_local_device(body.owner_hash,device_id)
+            result=store().admin_revoke_local_device(body.owner_hash,device_id,body.reason)
         except KeyError as error:
             raise HTTPException(status_code=404,detail="Unknown account or device") from error
         except ValueError as error:
