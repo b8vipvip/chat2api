@@ -1948,7 +1948,7 @@ assert.match(code,/new MediaStreamTrackProcessor\(\{track\}\)/);
   const root=new Element("DIV",[trigger,popup]);
   root.contains=node=>node===trigger||node===popup||node===first||node===second;
   trigger.getRootNode=()=>({getElementById:id=>id==="account-options"?popup:null});
-  trigger.click=()=>{trigger.attributes["aria-expanded"]="true";trigger.dispatchEvent({type:"click"});};
+  trigger.click=()=>{trigger.attributes["aria-expanded"]=trigger.getAttribute("aria-expanded")==="true"?"false":"true";trigger.dispatchEvent({type:"click"});};
   const requestId="req_aria_combobox_popup_123";
   const snapshot=interactionApi.snapshot({
     requestId,submitStartedAt:Date.now(),lastCandidateNode:root,
@@ -1963,8 +1963,13 @@ assert.match(code,/new MediaStreamTrackProcessor\(\{track\}\)/);
   assert.deepEqual(dispatchNativeAction("set_pressed",triggerNode.interaction_id,true,
     snapshot.revision,requestId),{ok:true,revision:snapshot.revision+1});
   assert.equal(trigger.getAttribute("aria-expanded"),"true");
+  delete trigger.attributes["aria-haspopup"];
+  assert.deepEqual(dispatchNativeAction("set_pressed",triggerNode.interaction_id,false,
+    snapshot.revision+1,requestId),{ok:true,revision:snapshot.revision+2},
+    "combobox implicit aria-haspopup must still resolve to its listbox popup");
+  assert.equal(trigger.getAttribute("aria-expanded"),"false");
   trigger.attributes["aria-haspopup"]="menu";
-  assert.equal(dispatchNativeAction("set_pressed",triggerNode.interaction_id,false,
-    snapshot.revision+1,requestId).error,"native-control-kind-changed",
+  assert.equal(dispatchNativeAction("set_pressed",triggerNode.interaction_id,true,
+    snapshot.revision+2,requestId).error,"native-control-kind-changed",
     "a combobox trigger repurposed as a menu must be rejected");
 }
