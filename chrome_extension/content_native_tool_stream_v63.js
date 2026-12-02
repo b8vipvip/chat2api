@@ -49,8 +49,8 @@
   async function emitFinalReferences(detail, requestId, options = {}) {
     const REFERENCE_ROOT_KEYS = [
       "citations","content_references","annotations","citation_annotations","url_citation",
-      "source_references","tool_references","references","sources",
-      "web_search_results","search_result_groups","search_results",
+      "source_references","tool_references","search_result_groups","search_results",
+      "references","sources","web_search_results",
     ];
     const REFERENCE_URL_KEYS = [
       "url","href","safe_url","source_url","web_url","link_url","canonical_url","resolved_url","target_url",
