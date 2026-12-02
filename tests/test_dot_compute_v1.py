@@ -1449,6 +1449,27 @@ def test_desktop_workspace_unicode_hidden_deep_tree_and_expanded_quota(tmp_path,
         os.close(desk.workspace_fd)
 
 
+def test_desktop_workspace_skips_external_symlinks_without_breaking_checkpoint(tmp_path):
+    import base64
+    import importlib.util
+    import os
+    from pathlib import Path
+    spec=importlib.util.spec_from_file_location("desktop_child_symlink_skip",Path(__file__).resolve().parents[1]/"dot_compute/desktop.py")
+    child=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(child)
+    root=tmp_path/"workspace"
+    root.mkdir()
+    (root/"notes.txt").write_bytes(b"kept")
+    (root/"external-link").symlink_to("/etc/passwd")
+    desk=child.Desktop.__new__(child.Desktop)
+    desk.workspace_fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        entries=desk.export_workspace()
+        assert entries==[{"name":"notes.txt","data":base64.b64encode(b"kept").decode()}]
+    finally:
+        os.close(desk.workspace_fd)
+
+
 def test_desktop_standard_user_folders_are_checkpointed_without_home_scripts(tmp_path):
     import base64
     import importlib.util
