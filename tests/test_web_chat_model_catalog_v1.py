@@ -144,7 +144,7 @@ def test_web_chat_admin_projection_does_not_restore_denied_models(tmp_path: Path
         assert dispatched == ["default", "gpt-5.6-sol"]
 
         # A deny on the mapped concrete target must also deny the logical alias.
-        store.upsert("key", shared["key_id"], "deny", ["gpt-5.6-sol"])
+        store.upsert("key", shared["key_id"], "deny", ["gpt-5.5", "gpt-5.6-sol"])
         assert ids() == []
         denied_default = send("default")
         assert denied_default.status_code == 403, denied_default.text
