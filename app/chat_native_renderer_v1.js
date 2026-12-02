@@ -1040,9 +1040,9 @@
     const tag=value.tag;
     const layout=context.layouts.get(value);
     const shell=layout?.tableShell;
-    // The reply root is a transport envelope, not an authored card. Never
-    // replay its Worker dimensions, flex/grid alignment, borders or padding;
-    // explicitly captured foreground and visible surface colors remain valid.
+    // The reply root is a transport envelope, not an authored element.
+    // Do not replay its computed styles; child elements retain their authored
+    // colors, layout and borders where the native renderer allows them.
     const envelope=depth===0 && tag==="div" && !value.control && !value.interaction_id;
     const layoutContainer=tag==="div" && !shell && !envelope;
     const flow=TEXT_FLOW_TAGS.has(tag) || (tag==="div" && (depth===0 || layout?.prose));
@@ -1054,7 +1054,7 @@
     else if (layoutContainer) element.className=layout?.prose ? "native-prose-flow native-layout-container" : "native-layout-container";
     for (const [key,item] of Object.entries(value.style || {})) {
       if (!validStyle(key,item,tag)) continue;
-      if (envelope && !COLOR_STYLES.has(key)) continue;
+      if (envelope) continue;
       if (shell && SHELL_GEOMETRY.has(key)) continue;
       // Card contents must grow with wrapping and fonts. Retain the card's
       // real border and layout, never its frozen Worker viewport height.
