@@ -947,8 +947,7 @@ def test_desktop_workspace_child_rejects_links_and_restores_files(tmp_path):
         with pytest.raises(ValueError):
             desktop.import_workspace(files)
         (tmp_path/"linked").symlink_to("/etc/passwd")
-        with pytest.raises((OSError,ValueError)):
-            desktop.export_workspace()
+        assert desktop.export_workspace()==files, "external symlinks are omitted without breaking valid checkpoints"
         (tmp_path/"linked").unlink()
         (tmp_path/"example.txt").unlink()
         with pytest.raises(ValueError):
@@ -1130,8 +1129,7 @@ def test_workspace_nested_tree_and_independent_task_checkpoints(tmp_path,monkeyp
         assert (root/"project/empty").is_dir()
         assert (root/"project/file.txt").stat().st_mode&0o777==0o600
         (root/"project/link").symlink_to("/etc/passwd")
-        with pytest.raises((OSError,ValueError)):
-            desk.export_workspace()
+        assert desk.export_workspace()==tree, "external symlinks must not abort independent task checkpoints"
     finally:
         os.close(desk.workspace_fd)
 
