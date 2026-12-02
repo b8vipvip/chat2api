@@ -247,6 +247,37 @@ def test_broker_merges_tool_references_into_the_final_web_chat_terminal() -> Non
     asyncio.run(scenario())
 
 
+def test_web_chat_delivery_text_merges_terminal_metadata_and_explicit_references() -> None:
+    text = "Read API docs"
+    terminal = {
+        "diagnostics": {"native_citation_text_match": True},
+        "metadata": {
+            "annotations": [{
+                "type": "url_citation",
+                "start_index": 0,
+                "end_index": 4,
+                "url_citation": {
+                    "url": "https://api.example.org/",
+                    "title": "API source",
+                    "ref_id": "turnApi0",
+                },
+            }],
+        },
+        "references": [{
+            "url": "https://docs.example.org/",
+            "title": "Docs source",
+            "id": "turnDocs0",
+            "start_index": 5,
+            "end_index": len(text),
+        }],
+    }
+
+    delivered = web_chat_delivery_text(text, text, terminal)
+    assert delivered.count("\\uE200cite\\uE202") == 2
+    assert "turnApi0" in delivered
+    assert "turnDocs0" in delivered
+
+
 def test_broker_does_not_forward_web_chat_citations_to_mode2_sdk_events() -> None:
     async def scenario() -> None:
         broker = RequestBroker()

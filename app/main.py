@@ -25,7 +25,9 @@ from .admin import admin_response
 from .admin_auth import same_origin_admin_request
 from .api_keys import ApiKeyStore, ApiPrincipal, UNSET
 from .broker import RequestBroker, RequestState
-from .chat_tool_references_v1 import apply_inline_citation_markers, extract_tool_references
+from .chat_tool_references_v1 import (
+    apply_inline_citation_markers, extract_tool_references, normalize_tool_references,
+)
 from .web_chat_event_journal_v1 import WebChatEventJournal
 from .web_chat_terminal_replay_v1 import (
     is_already_finalized_worker_terminal,
@@ -114,9 +116,10 @@ def web_chat_delivery_text(final_text: str, source_text: str, terminal: dict[str
         or diagnostics.get("native_citation_text_match") is not True
     ):
         return final_text
-    references = terminal.get("references")
-    if not isinstance(references, list) or not references:
-        references = extract_tool_references(terminal.get("metadata"))
+    references = normalize_tool_references([
+        *extract_tool_references(terminal.get("metadata")),
+        *normalize_tool_references(terminal.get("references")),
+    ])
     if not references:
         return final_text
     return apply_inline_citation_markers(final_text, references)
