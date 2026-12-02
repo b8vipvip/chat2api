@@ -1666,7 +1666,9 @@
             element.closest?.("[role='listbox']")!==target.group ||
             !target.group?.isConnected ||
             ![null,"false"].includes(target.group.getAttribute?.("aria-disabled")) ||
-            ![null,"false"].includes(target.group.getAttribute?.("aria-multiselectable")) ||
+            (target.multiselectable
+              ? target.group.getAttribute?.("aria-multiselectable")!=="true"
+              : ![null,"false"].includes(target.group.getAttribute?.("aria-multiselectable"))) ||
             ![null,"false"].includes(element.getAttribute?.("aria-disabled")) ||
             ![null,"true","false"].includes(element.getAttribute?.("aria-selected")))))
       return {ok:false,error:"native-control-kind-changed"};
@@ -1681,15 +1683,18 @@
         // Only the upstream component may change selection; do not forge
         // aria-checked or activate another radio on its behalf.
         if(element.getAttribute("aria-checked")!=="true")element.click();
-      } else if (target.kind === "aria-option" && action === "set_selected" && value === true) {
+      } else if (target.kind === "aria-option" && action === "set_selected" && typeof value === "boolean") {
         if(element.closest?.("[role='listbox']")!==target.group ||
             !target.group?.isConnected ||
             ![null,"false"].includes(target.group.getAttribute?.("aria-disabled")) ||
-            ![null,"false"].includes(target.group.getAttribute?.("aria-multiselectable")) ||
+            (target.multiselectable
+              ? target.group.getAttribute?.("aria-multiselectable")!=="true"
+              : ![null,"false"].includes(target.group.getAttribute?.("aria-multiselectable"))) ||
             ![null,"false"].includes(element.getAttribute?.("aria-disabled")) ||
-            ![null,"true","false"].includes(element.getAttribute?.("aria-selected")))
+            ![null,"true","false"].includes(element.getAttribute?.("aria-selected")) ||
+            (!target.multiselectable && value!==true))
           return {ok:false,error:"native-listbox-option-no-longer-valid"};
-        if(element.getAttribute("aria-selected")!=="true")element.click();
+        if((element.getAttribute("aria-selected")==="true")!==value)element.click();
       } else if (target.kind === "range" && action === "set_value"
           && typeof value === "number" && Number.isFinite(value)) {
         const min = Number(element.min || 0), max = Number(element.max || 100);
