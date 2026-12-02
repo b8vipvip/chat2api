@@ -800,7 +800,8 @@ def workspace_files(files):
     names = {}
     size = 0
     for item in files:
-        if not isinstance(item, dict) or set(item) not in ({"name","data"},{"name","directory"}):
+        if not isinstance(item, dict) or set(item) not in (
+                {"name","data"},{"name","data","executable"},{"name","directory"}):
             raise Rejected("Invalid workspace entry")
         name = item["name"]
         if not workspace_path(name) or name in names:
@@ -810,6 +811,9 @@ def workspace_files(files):
                 raise Rejected("Invalid directory entry")
             names[name]=True
             continue
+        executable=item.get("executable",False)
+        if type(executable) is not bool:
+            raise Rejected("Invalid workspace executable flag")
         data=item["data"]
         if not isinstance(data,str) or len(data)>4*((MAX_DESKTOP_WORKSPACE+2)//3):
             raise Rejected("Invalid workspace data")
