@@ -703,7 +703,7 @@ class RequestBroker:
             event = {
                 "type": "chat.references",
                 "message_id": str(event.get("message_id") or "")[:128],
-                "references": state.references,
+                "references": references,
             }
             if isinstance(reference_event_id, int) and reference_event_id > 0:
                 event["event_id"] = reference_event_id
