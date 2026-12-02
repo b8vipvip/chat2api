@@ -1287,6 +1287,28 @@
         });
       });
       return element;
+    } else if(tag==="button" && value.control?.kind==="treeitem"){
+      element=document.createElement("button");
+      element.type="button";
+      element.className="native-tree-item";
+      const interactionAvailable=typeof context?.onInteraction==="function";
+      const disabled=value.control.disabled || !interactionAvailable;
+      element.disabled=disabled;
+      element.textContent=value.control.label;
+      element.setAttribute("role","treeitem");
+      element.setAttribute("aria-label",value.control.label);
+      element.setAttribute("aria-selected",String(value.control.selected));
+      element.setAttribute("aria-disabled",String(disabled));
+      element.setAttribute("aria-level",String(value.control.level));
+      element.setAttribute("aria-posinset",String(value.control.posinset));
+      element.setAttribute("aria-setsize",String(value.control.setsize));
+      if(value.control.expandable)element.setAttribute("aria-expanded",String(value.control.expanded));
+      element.tabIndex=disabled?-1:(value.control.selected?0:-1);
+      applyCapturedStyle(element,value,depth,context);
+      element.style.display="block";element.style.width="100%";element.style.textAlign="start";
+      element.style.paddingInlineStart=String(Math.max(0,value.control.level-1)*16)+"px";
+      bindNativeActionInteraction(element,value,context);
+      return element;
     } else if(tag==="button" && value.control?.kind==="listbox_option"){
       element=document.createElement("button");
       element.type="button";
@@ -1425,6 +1447,16 @@
     });
     if (value.control?.kind==="disclosure") element.open=value.control.open;
     if (value.control?.kind==="tablist") element.setAttribute("role","tablist");
+    if(value.control?.kind==="tree"){
+      element.className="native-tree";
+      element.setAttribute("role","tree");
+      element.setAttribute("aria-label",value.control.label);
+      element.setAttribute("aria-multiselectable",String(value.control.multiselectable===true));
+      const disabled=value.control.disabled || typeof context?.onInteraction!=="function";
+      element.setAttribute("aria-disabled",String(disabled));
+      element.tabIndex=disabled?-1:0;
+      element.style.display="flex";element.style.flexDirection="column";element.style.gap="2px";
+    }
     if(value.control?.kind==="listbox"){
       element.className="native-listbox";
       element.setAttribute("role","listbox");
@@ -1493,7 +1525,7 @@
       if (!node || typeof node!=="object") continue;
       if (["input","select","details"].includes(node.tag)
           && (!node.interaction_id || typeof onInteraction!=="function")) return true;
-      if (node.tag==="button" && ["tab","toggle","action"].includes(node.control?.kind)
+      if (node.tag==="button" && ["tab","toggle","action","listbox_option","treeitem"].includes(node.control?.kind)
           && (!node.interaction_id || typeof onInteraction!=="function")) return true;
       pending.push(...(node.children || []));
     }
