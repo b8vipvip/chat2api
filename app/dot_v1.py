@@ -1998,23 +1998,6 @@ class DotStore:
         with self.tx() as db:
             self._revoke_local_device_in_tx(db,owner,device_id,now,"account-owner")
 
-    def admin_devices(self):
-        now=time.time()
-        with self.tx() as db:
-            self._prune_devices(db,now)
-            rows=db.execute("""SELECT owner,id,name,created,expires,last_seen,protocol
-                FROM dot_local_devices ORDER BY created DESC LIMIT 500""").fetchall()
-            return [{"owner_hash":self._owner_hash(row["owner"]),"id":row["id"],
-                "name":row["name"],"created":row["created"],"expires":row["expires"],
-                "last_seen":row["last_seen"],"protocol":row["protocol"],
-                "online":local_device_enabled() and now-row["last_seen"]<=90} for row in rows]
-
-    def admin_revoke_local_device(self,owner_hash,device_id):
-        now=time.time()
-        with self.tx() as db:
-            owner=self._owner_for_hash(db,owner_hash)
-            self._revoke_local_device_in_tx(db,owner,device_id,now,"master-admin")
-            return {"owner":owner,"owner_hash":owner_hash,"id":device_id,"revoked":True}
 
     def _device_job_authority(self,db,owner,device_id,token):
         row=db.execute("SELECT * FROM dot_local_devices WHERE owner=? AND id=? AND expires>?",
