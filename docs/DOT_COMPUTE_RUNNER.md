@@ -120,8 +120,9 @@ fall back to an in-process or unsandboxed executor.
 The runner admits at most two browser/desktop containers concurrently. Each
 container is restricted to 512 MiB memory, one CPU, 128 processes, a 96 MiB
 temporary filesystem, a read-only root filesystem, dropped Linux capabilities
-and a disabled network namespace except for the browser's explicitly proxied
-egress path.
+and a fully disabled network namespace. The current browser image disables
+background networking and does not fetch remote assets or credentials; public
+web egress is not enabled by this runner.
 
 Browser and desktop sessions have a 15-minute idle deadline and a four-hour
 absolute lifetime. The container's `timeout` is derived from the same

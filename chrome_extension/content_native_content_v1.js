@@ -1800,8 +1800,8 @@
     if(identity.rowElement && rowElement!==identity.rowElement)return false;
     const rowRaw=element.getAttribute?.("aria-rowindex") ?? rowElement?.getAttribute?.("aria-rowindex") ?? null;
     const colRaw=element.getAttribute?.("aria-colindex");
-    const rows=composedFind(group,node=>node.getAttribute?.("role")==="row" &&
-      node.closest?.("[role='grid']")===group,4097);
+    const rows=rowRaw===null && rowElement ? composedFind(group,node=>node.getAttribute?.("role")==="row" &&
+      node.closest?.("[role='grid']")===group,129) : [];
     const rowindex=rowRaw===null ? (rowElement ? rows.indexOf(rowElement)+1 : 0) : Number(rowRaw);
     const cellRoles=new Set(["gridcell","rowheader","columnheader"]);
     const rowCells=rowElement ? composedFind(rowElement,node=>cellRoles.has(node.getAttribute?.("role")) &&

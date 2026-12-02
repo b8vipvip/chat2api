@@ -1366,6 +1366,7 @@
       element.style.paddingBlock=value.style?.paddingBlock||"6px";
       element.style.paddingInlineEnd=value.style?.paddingInlineEnd||"8px";
       element.style.minHeight="32px";element.style.cursor=disabled?"default":"pointer";
+      element.style.boxSizing="border-box";
       element.style.display="block";element.style.width="100%";element.style.textAlign="start";
       element.style.paddingInlineStart=String(Math.max(0,value.control.level-1)*16)+"px";
       bindNativeActionInteraction(element,value,context);

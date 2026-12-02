@@ -180,7 +180,7 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                       host.id="native-rich-cross-engine";
                       host.style.cssText=[
                         "position:fixed","left:12px","top:12px","z-index:2147483647",
-                        "width:760px","max-width:760px","padding:16px",
+                        "width:760px","max-width:760px","max-height:80vh","overflow-y:auto","padding:16px",
                         "background:#fff","color:#202020","font:16px Arial,sans-serif",
                         "line-height:1.4","box-sizing:border-box"
                       ].join(";");
