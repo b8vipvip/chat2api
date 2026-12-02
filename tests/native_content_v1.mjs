@@ -142,7 +142,10 @@ assert.equal(verifiedSent[0].event.snapshot.root.children[0].children[1].media_i
 const styleCtx={...ctx,getComputedStyle:()=>({
   display:"grid",gridTemplateColumns:"1fr 1fr",flexDirection:"row",
   flexWrap:"nowrap",justifyContent:"start",alignItems:"center",
-  objectFit:"cover",textAlign:"center",fontWeight:"700",whiteSpace:"pre-wrap",
+  objectFit:"cover",objectPosition:"50% 50%",aspectRatio:"1 / 1",
+  alignContent:"center",justifyItems:"stretch",gridAutoFlow:"row dense",
+  gridRowStart:"1",gridColumnStart:"2",flexGrow:"1",flexShrink:"1",flexBasis:"0px",order:"2",
+  textAlign:"center",fontWeight:"700",whiteSpace:"pre-wrap",
   wordBreak:"break-word",overflowWrap:"anywhere",verticalAlign:"middle",
   textDecorationLine:"underline",borderStyle:"solid",alignSelf:"auto",
   justifySelf:"auto",color:"#123456",backgroundColor:"#abcdef",
@@ -163,6 +166,11 @@ assert.ok(Object.keys(styleTree.root.style).length<=32);
 assert.equal(styleTree.root.style.color,"#123456");
 assert.equal(styleTree.root.style.backgroundColor,"#abcdef");
 assert.equal(styleTree.root.style.gridTemplateColumns,"1fr 1fr");
+assert.equal(styleTree.root.style.objectPosition,"50% 50%");
+assert.equal(styleTree.root.style.aspectRatio,"1 / 1");
+assert.equal(styleTree.root.style.gridAutoFlow,"row dense");
+assert.equal(styleTree.root.style.gridColumnStart,"2");
+assert.equal(styleTree.root.style.flexBasis,"0px");
 
 const subpixelGridCtx={...ctx,getComputedStyle:()=>({
   display:"grid",visibility:"visible",
@@ -696,6 +704,27 @@ dimensionImage.naturalWidth=900;dimensionImage.naturalHeight=900;
 const dimensionSnapshot=capture.snapshot(candidateFor([dimensionImage]));
 assert.equal(dimensionSnapshot.root.children[0].intrinsic_width,900);
 assert.equal(dimensionSnapshot.root.children[0].intrinsic_height,900);
+
+const responsiveImageCtx={...ctx,getComputedStyle:()=>({
+  display:"block",visibility:"visible",width:"250.65625px",height:"201px",
+  objectFit:"cover",objectPosition:"50% 50%",aspectRatio:"auto",
+  gridRowStart:"1",gridColumnStart:"2"
+})};
+delete responsiveImageCtx.__CHAT2API_NATIVE_CONTENT_V1__;
+runInNewContext(code,responsiveImageCtx);
+const responsiveImage=new Element("IMG");
+responsiveImage.getBoundingClientRect=()=>({width:250.65625,height:201});
+responsiveImage.naturalWidth=1024;responsiveImage.naturalHeight=1024;
+const responsiveImageSnapshot=responsiveImageCtx.__CHAT2API_NATIVE_CONTENT_V1__.snapshot(candidateFor([responsiveImage]));
+const responsiveImageStyle=responsiveImageSnapshot.root.children[0].style;
+assert.equal(responsiveImageStyle.aspectRatio,"250.65625 / 201");
+assert.equal(responsiveImageStyle.objectFit,"cover");
+assert.equal(responsiveImageStyle.objectPosition,"50% 50%");
+assert.equal(responsiveImageStyle.gridRowStart,"1");
+assert.equal(responsiveImageStyle.gridColumnStart,"2");
+for(const key of ["width","minWidth","maxWidth","height","minHeight","maxHeight"])
+  assert.equal(responsiveImageStyle[key],undefined,
+    "Worker image pixel dimensions must not freeze the client layout");
 
 
 // A 30-month earnings chart may be a large SVG containing no HTML <img>.

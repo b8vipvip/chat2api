@@ -200,19 +200,23 @@ const imageGridSnapshot={
   files:[],
   root:{tag:"div",children:[{
     tag:"div",
-    style:{display:"grid",gridTemplateColumns:"250.65625px 250.671875px 250.671875px",gap:"8px"},
+    style:{display:"grid",gridTemplateColumns:"250.65625px 250.671875px 250.671875px",
+      gridAutoFlow:"row dense",justifyItems:"stretch",gap:"8px"},
     children:[
       {tag:"div",style:{display:"grid",gridTemplateColumns:"250.65625px"},children:[
         {tag:"img",media_index:0,intrinsic_width:1024,intrinsic_height:1024,
-          style:{display:"block",width:"250.65625px",height:"201px"}}
+          style:{display:"block",width:"250.65625px",height:"201px",aspectRatio:"250.65625 / 201",
+            objectFit:"cover",objectPosition:"50% 50%",gridRowStart:"1",gridColumnStart:"1"}}
       ]},
       {tag:"div",style:{display:"grid",gridTemplateColumns:"250.671875px"},children:[
         {tag:"img",media_index:1,intrinsic_width:1147,intrinsic_height:860,
-          style:{display:"block",width:"250.671875px",height:"201px"}}
+          style:{display:"block",width:"250.671875px",height:"201px",aspectRatio:"250.671875 / 201",
+            objectFit:"cover",objectPosition:"50% 50%",gridRowStart:"1",gridColumnStart:"2"}}
       ]},
       {tag:"div",style:{display:"grid",gridTemplateColumns:"250.671875px"},children:[
         {tag:"img",media_index:2,intrinsic_width:1024,intrinsic_height:1024,
-          style:{display:"block",width:"250.671875px",height:"201px"}}
+          style:{display:"block",width:"250.671875px",height:"201px",aspectRatio:"250.671875 / 201",
+            objectFit:"cover",objectPosition:"50% 50%",gridRowStart:"1",gridColumnStart:"3"}}
       ]}
     ]
   }]}
@@ -225,9 +229,17 @@ assert.equal(imageGridContainer.style.gridTemplateColumns,
   "minmax(0,250.65625fr) minmax(0,250.671875fr) minmax(0,250.671875fr)");
 const restoredImages=findAll(imageGridHost,node=>node.tagName==="img");
 assert.equal(restoredImages.length,3);
-assert.deepEqual(restoredImages.map(node=>node.style.width),
-  ["250.65625px","250.671875px","250.671875px"]);
-assert.deepEqual(restoredImages.map(node=>node.style.height),["201px","201px","201px"]);
+assert.deepEqual(restoredImages.map(node=>node.style.width),[undefined,undefined,undefined],
+  "responsive images must not retain Worker viewport pixel widths");
+assert.deepEqual(restoredImages.map(node=>node.style.height),[undefined,undefined,undefined],
+  "responsive images must not retain Worker viewport pixel heights");
+assert.deepEqual(restoredImages.map(node=>node.style.aspectRatio),
+  ["250.65625 / 201","250.671875 / 201","250.671875 / 201"]);
+assert.deepEqual(restoredImages.map(node=>node.style.objectFit),["cover","cover","cover"]);
+assert.deepEqual(restoredImages.map(node=>node.style.objectPosition),["50% 50%","50% 50%","50% 50%"]);
+assert.deepEqual(restoredImages.map(node=>node.style.gridColumnStart),["1","2","3"]);
+assert.equal(imageGridContainer.style.gridAutoFlow,"row dense");
+assert.equal(imageGridContainer.style.justifyItems,"stretch");
 
 
 // Dynamic Canvas snapshots render a stable PNG fallback with a dedicated

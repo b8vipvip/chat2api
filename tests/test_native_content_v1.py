@@ -25,6 +25,36 @@ def test_native_grid_accepts_six_decimal_computed_track_and_image_widths():
     assert validated["root"]["children"][0]["style"]["width"] == "250.671875px"
 
 
+def test_native_image_layout_styles_are_bounded_and_round_trip():
+    payload = snapshot()
+    styles = {
+        "objectFit": "cover",
+        "objectPosition": "50% 50%",
+        "aspectRatio": "250.65625 / 201",
+        "gridAutoFlow": "row dense",
+        "gridRowStart": "1",
+        "gridColumnStart": "2",
+        "alignContent": "center",
+        "justifyItems": "stretch",
+        "flexGrow": "1",
+        "flexShrink": "1",
+        "flexBasis": "0px",
+        "order": "2",
+    }
+    payload["root"]["style"].update(styles)
+    validated = validate_native_snapshot(payload)
+    for key, value in styles.items():
+        assert validated["root"]["style"][key] == value
+
+    for key, value in (("objectPosition", "left;display:block"),
+                       ("aspectRatio", "calc(1 / 1)"),
+                       ("gridColumnStart", "span 999999")):
+        invalid = snapshot()
+        invalid["root"]["style"][key] = value
+        with pytest.raises(ValueError, match="Unsupported CSS property"):
+            validate_native_snapshot(invalid)
+
+
 def test_native_snapshot_accepts_valid_css_color4_foreground_surface_and_border():
     payload = snapshot()
     colors = {
