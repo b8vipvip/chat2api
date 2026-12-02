@@ -280,11 +280,19 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                       );
                     }""")
                     assert rendered_native_visual is True, f"{engine_name}: native rich snapshot rejected"
-                    page.locator("#native-rich-cross-engine .native-tree-item").first.click()
-                    page.locator("#native-rich-cross-engine .native-grid-cell").nth(1).click()
+                    page.locator("#native-rich-cross-engine .native-tree").focus()
+                    page.keyboard.press("ArrowDown")
+                    tree_focus=page.evaluate("() => document.activeElement?.getAttribute('aria-label')")
+                    page.keyboard.press("Enter")
+                    page.locator("#native-rich-cross-engine .native-grid").focus()
+                    page.keyboard.press("ArrowDown")
+                    page.keyboard.press("ArrowRight")
+                    grid_focus=page.evaluate("() => document.activeElement?.getAttribute('aria-colindex')")
+                    page.keyboard.press("Enter")
                     page.wait_for_function("() => window.__nativeInteractionLog?.length === 2", timeout=10000)
                     interactions=page.evaluate("() => window.__nativeInteractionLog.map(item => [item.action,item.value])")
-                    assert interactions == [["activate",None],["activate",None]], f"{engine_name}: Tree/Grid actions did not dispatch"
+                    assert tree_focus == "src" and grid_focus == "2", f"{engine_name}: Tree/Grid keyboard focus navigation failed"
+                    assert interactions == [["activate",None],["activate",None]], f"{engine_name}: Tree/Grid keyboard activation did not dispatch"
 
                     # The native renderer inserts a lazy image. Wait for the
                     # browser to load it before asking for a decoded frame.

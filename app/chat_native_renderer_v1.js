@@ -1077,6 +1077,81 @@
     return true;
   }
 
+  function bindNativeTreeKeyboardNavigation(root){
+    if(root.__nativeTreeKeyboardBound)return;
+    root.__nativeTreeKeyboardBound=true;
+    root.addEventListener("keydown",event=>{
+      if(root.getAttribute("aria-disabled")==="true")return;
+      const items=Array.from(root.querySelectorAll(".native-tree-item")).filter(item=>!item.disabled);
+      if(!items.length)return;
+      const current=event.target?.closest?.(".native-tree-item")||null;
+      const index=current?items.indexOf(current):-1;
+      let target=null,activate=false;
+      if(event.key==="ArrowDown")target=items[index<0?0:Math.min(items.length-1,index+1)];
+      else if(event.key==="ArrowUp")target=items[index<0?items.length-1:Math.max(0,index-1)];
+      else if(event.key==="Home")target=items[0];
+      else if(event.key==="End")target=items[items.length-1];
+      else if(event.key==="ArrowRight"){
+        if(!current)target=items[0];
+        else if(current.getAttribute("aria-expanded")==="false")activate=true;
+        else {
+          const level=Number(current.getAttribute("aria-level")||1);
+          target=items.slice(index+1).find(item=>Number(item.getAttribute("aria-level")||1)>level)||null;
+        }
+      } else if(event.key==="ArrowLeft"){
+        if(!current)return;
+        if(current.getAttribute("aria-expanded")==="true")activate=true;
+        else {
+          const level=Number(current.getAttribute("aria-level")||1);
+          target=items.slice(0,index).reverse().find(item=>Number(item.getAttribute("aria-level")||1)<level)||null;
+        }
+      } else if(event.key==="Enter"||event.key===" "){
+        if(current)activate=true;else target=items[0];
+      } else return;
+      if(!target&&!activate)return;
+      event.preventDefault?.();
+      if(activate&&current){current.click();return;}
+      for(const item of items)item.tabIndex=item===target?0:-1;
+      target?.focus?.();
+    });
+  }
+
+  function bindNativeGridKeyboardNavigation(root){
+    if(root.__nativeGridKeyboardBound)return;
+    root.__nativeGridKeyboardBound=true;
+    root.addEventListener("keydown",event=>{
+      if(root.getAttribute("aria-disabled")==="true")return;
+      const cells=Array.from(root.querySelectorAll(".native-grid-cell")).filter(cell=>!cell.disabled);
+      if(!cells.length)return;
+      const current=event.target?.closest?.(".native-grid-cell")||null;
+      const rowOf=cell=>Number(cell.getAttribute("aria-rowindex")||0);
+      const colOf=cell=>Number(cell.getAttribute("aria-colindex")||0);
+      const ordered=[...cells].sort((a,b)=>rowOf(a)-rowOf(b)||colOf(a)-colOf(b));
+      const index=current?ordered.indexOf(current):-1;
+      let target=null,activate=false;
+      const row=index>=0?rowOf(current):0;
+      const col=index>=0?colOf(current):0;
+      const rowCells=targetRow=>ordered.filter(cell=>rowOf(cell)===targetRow);
+      const nearest=(list,targetCol)=>list.sort((a,b)=>Math.abs(colOf(a)-targetCol)-Math.abs(colOf(b)-targetCol)||colOf(a)-colOf(b))[0]||null;
+      if(event.key==="ArrowRight")target=index<0?ordered[0]:rowCells(row).filter(cell=>colOf(cell)>col).sort((a,b)=>colOf(a)-colOf(b))[0]||null;
+      else if(event.key==="ArrowLeft")target=index<0?ordered[ordered.length-1]:rowCells(row).filter(cell=>colOf(cell)<col).sort((a,b)=>colOf(b)-colOf(a))[0]||null;
+      else if(event.key==="ArrowDown"){
+        if(index<0)target=ordered[0];
+        else {const nextRow=ordered.map(rowOf).filter(value=>value>row).sort((a,b)=>a-b)[0];target=nextRow?nearest(rowCells(nextRow),col):null;}
+      } else if(event.key==="ArrowUp"){
+        if(index<0)target=ordered[ordered.length-1];
+        else {const previousRows=ordered.map(rowOf).filter(value=>value<row).sort((a,b)=>b-a);target=previousRows.length?nearest(rowCells(previousRows[0]),col):null;}
+      } else if(event.key==="Home")target=event.ctrlKey||event.metaKey?ordered[0]:(index<0?ordered[0]:rowCells(row)[0]||null);
+      else if(event.key==="End")target=event.ctrlKey||event.metaKey?ordered[ordered.length-1]:(index<0?ordered[ordered.length-1]:rowCells(row).slice(-1)[0]||null);
+      else if(event.key==="Enter"||event.key===" "){if(current)activate=true;else target=ordered[0];}
+      else return;
+      if(!target&&!activate)return;
+      event.preventDefault?.();
+      if(activate&&current){current.click();return;}
+      for(const cell of ordered)cell.tabIndex=cell===target?0:-1;
+      target?.focus?.();
+    });
+  }
   function bindNativeActionInteraction(element,value,context) {
     const interactionId=String(value?.interaction_id || "");
     if(!interactionId || typeof context?.onInteraction!=="function") return false;
@@ -1552,6 +1627,7 @@
       element.setAttribute("aria-disabled",String(disabled));
       element.tabIndex=disabled?-1:0;
       element.style.display="flex";element.style.flexDirection="column";element.style.gap="2px";
+      bindNativeTreeKeyboardNavigation(element);
     }
     if(value.control?.kind==="grid"){
       element.className="native-grid";
@@ -1567,6 +1643,7 @@
       element.style.gridTemplateColumns="repeat("+value.control.colcount+", minmax(0,1fr))";
       element.style.gridAutoRows="minmax(min-content, auto)";
       element.style.gap="4px 8px";
+      bindNativeGridKeyboardNavigation(element);
     }
     if(value.control?.kind==="listbox"){
       element.className="native-listbox";
