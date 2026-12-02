@@ -942,13 +942,13 @@ def test_runtime_lease_keeper_refreshes_local_deadline_for_long_multi_agent_work
     import app.dot_v1 as dot_module
     from app.dot_v1 import DotGoal,DotRuntime,DotStore
 
+    monkeypatch.setattr(dot_module,"LEASE_SECONDS",2)
+    monkeypatch.setattr(dot_module,"TASK_LEASE_RENEW_INTERVAL_SECONDS",0.01)
     store=DotStore(tmp_path)
     row=store.create("lease-runtime",DotGoal(goal="long multi-agent task",model="default",
         multi_agent=True,idempotency_key=uuid.uuid4()))
     task=store.claim("lease-runtime",row["id"])
     original=task["lease_until"]
-    monkeypatch.setattr(dot_module,"LEASE_SECONDS",2)
-    monkeypatch.setattr(dot_module,"TASK_LEASE_RENEW_INTERVAL_SECONDS",0.01)
     runtime=DotRuntime(SimpleNamespace(state=SimpleNamespace()),store)
 
     async def scenario():
