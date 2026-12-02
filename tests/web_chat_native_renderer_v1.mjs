@@ -206,7 +206,8 @@ const imageGridSnapshot={
       {tag:"div",style:{display:"grid",gridTemplateColumns:"250.65625px"},children:[
         {tag:"img",media_index:0,intrinsic_width:1024,intrinsic_height:1024,
           style:{display:"block",width:"250.65625px",height:"201px",aspectRatio:"250.65625 / 201",
-            objectFit:"cover",objectPosition:"50% 50%",gridRowStart:"1",gridColumnStart:"1"}}
+            objectFit:"cover",objectPosition:"50% 50%",gridRowStart:"1",gridColumnStart:"1",
+            flexBasis:"0px",flexGrow:"1",flexShrink:"1"}}
       ]},
       {tag:"div",style:{display:"grid",gridTemplateColumns:"250.671875px"},children:[
         {tag:"img",media_index:1,intrinsic_width:1147,intrinsic_height:860,
@@ -238,6 +239,9 @@ assert.deepEqual(restoredImages.map(node=>node.style.aspectRatio),
 assert.deepEqual(restoredImages.map(node=>node.style.objectFit),["cover","cover","cover"]);
 assert.deepEqual(restoredImages.map(node=>node.style.objectPosition),["50% 50%","50% 50%","50% 50%"]);
 assert.deepEqual(restoredImages.map(node=>node.style.gridColumnStart),["1","2","3"]);
+assert.equal(restoredImages[0].style.flexBasis,"0px");
+assert.equal(restoredImages[0].style.flexGrow,"1");
+assert.equal(restoredImages[0].style.flexShrink,"1");
 assert.equal(imageGridContainer.style.gridAutoFlow,"row dense");
 assert.equal(imageGridContainer.style.justifyItems,"stretch");
 
