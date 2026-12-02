@@ -570,6 +570,8 @@ def validate_native_snapshot(payload: object) -> dict:
     selected_listbox_options: dict[str,int] = {}
     tree_groups: set[str] = set()
     tree_item_groups: set[str] = set()
+    tree_item_counts: dict[str,int] = {}
+    tree_child_counts: dict[str,int] = {}
     selected_tree_items: dict[str,int] = {}
     tree_multiselectable: dict[str,bool] = {}
     selected_aria_radios: set[str] = set()
@@ -721,7 +723,9 @@ def validate_native_snapshot(payload: object) -> dict:
                 tree_groups.add(group)
                 tree_multiselectable[group]=control["multiselectable"]
             elif tag == "button" and control.get("kind") == "treeitem":
-                tree_item_groups.add(control["group"])
+                group=control["group"]
+                tree_item_groups.add(group)
+                tree_item_counts[group]=tree_item_counts.get(group,0)+1
                 if "interaction_id" not in value:
                     raise ValueError("Native tree item requires an interaction ID")
             elif tag == "button" and control.get("kind") == "listbox_option":
@@ -895,6 +899,7 @@ def validate_native_snapshot(payload: object) -> dict:
                         raise ValueError("ARIA tree item does not match its tree")
                     selected+=int(item["selected"])
                 selected_tree_items[group]=selected
+                tree_child_counts[group]=len(result["children"])
                 if not control["multiselectable"] and selected>1:
                     raise ValueError("ARIA tree has multiple selected items")
         if tag == "select":
@@ -915,7 +920,8 @@ def validate_native_snapshot(payload: object) -> dict:
     if any(not listbox_multiselectable.get(group,False) and selected_listbox_options.get(group,0)>1
            for group in listbox_groups):
         raise ValueError("Native listbox has multiple selected options")
-    if tree_groups != tree_item_groups:
+    if tree_groups != tree_item_groups or any(tree_item_counts.get(group,0)!=tree_child_counts.get(group,0)
+                                              for group in tree_groups):
         raise ValueError("Native tree items must belong to a captured tree")
     output = {"version": 1, "revision": revision, "root": root}
     if len(json.dumps(output, ensure_ascii=False).encode("utf-8")) > MAX_BYTES:
