@@ -885,7 +885,8 @@
             }
             labelChars+=cellLabel.length;
             const disabled=rowDisabled || cellDisabledRaw==="true" || Boolean(cell.disabled || cell.matches?.(":disabled"));
-            const identity={rowindex,colindex,role,rowElement,level,expanded,expandable};
+            const identity={rowindex,colindex,role,rowElement,level,expanded,expandable,
+              rowSelected:selected,rowDisabled};
             const interactionId=bindControl(cell,"aria-treegridcell",element,null,multiselectable,identity);
             if(!interactionId)return null;
             rowChildren.push({tag:"button",interaction_id:interactionId,style:safeStyle(cell),
@@ -1946,7 +1947,9 @@
     const colindex=colRaw===null?cells.indexOf(element)+1:Number(colRaw);
     return cells.includes(element) && rowindex===identity.rowindex && colindex===identity.colindex &&
       element.getAttribute?.("role")===identity.role && level===identity.level &&
-      (expandedRaw!==null)===identity.expandable && (expandedRaw==="true")===identity.expanded;
+      (expandedRaw!==null)===identity.expandable && (expandedRaw==="true")===identity.expanded &&
+      (rowElement.getAttribute?.("aria-selected")==="true")===identity.rowSelected &&
+      (rowElement.getAttribute?.("aria-disabled")==="true")===identity.rowDisabled;
   }
   function applyNativeInteraction(message) {
     const requestId = String(message?.request_id || "");

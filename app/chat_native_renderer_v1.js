@@ -1254,8 +1254,16 @@
       const levelOf=item=>Number(item.row.getAttribute("aria-level")||1);
       const colOf=item=>Number(item.cell.getAttribute("aria-colindex")||1);
       let target=null,activate=false;
-      if(event.key==="ArrowDown")target=cells[currentIndex<0?0:Math.min(cells.length-1,currentIndex+1)];
-      else if(event.key==="ArrowUp")target=cells[currentIndex<0?cells.length-1:Math.max(0,currentIndex-1)];
+      const rowCells=targetRow=>cells.filter(item=>item.row===targetRow);
+      const nearestCell=(targetRow,targetCol)=>rowCells(targetRow).sort((a,b)=>
+        Math.abs(colOf(a)-targetCol)-Math.abs(colOf(b)-targetCol)||colOf(a)-colOf(b))[0]||null;
+      if(event.key==="ArrowDown"){
+        if(currentIndex<0)target=cells[0];
+        else {const nextRow=rows[rowIndex+1]||null;target=nextRow?nearestCell(nextRow,colOf(cells[currentIndex])):null;}
+      } else if(event.key==="ArrowUp"){
+        if(currentIndex<0)target=cells[cells.length-1];
+        else {const previousRow=rows[rowIndex-1]||null;target=previousRow?nearestCell(previousRow,colOf(cells[currentIndex])):null;}
+      }
       else if(event.key==="ArrowRight"){
         if(!row)target=cells[0];
         else if(row.getAttribute("aria-expanded")==="false")activate=true;
@@ -1850,6 +1858,16 @@
         if (context.layouts.get(value)?.tableShell && context.layouts.get(child)?.empty) continue;
         element.appendChild(createNode(child,snapshot,depth+1,childContext));
       }
+    }
+    if(value.control?.kind==="treegrid" && typeof element.querySelectorAll==="function"){
+      const rows=Array.from(element.querySelectorAll(".native-treegrid-row"));
+      const cells=rows.flatMap(row=>Array.from(row.querySelectorAll(".native-treegrid-cell")));
+      const selectedCell=cells.find(cell=>cell.getAttribute("aria-selected")==="true")||null;
+      const selectedRow=rows.find(row=>row.getAttribute("aria-selected")==="true")||null;
+      const active=selectedCell || selectedRow?.querySelector?.(".native-treegrid-cell") || cells[0] || null;
+      for(const cell of cells)cell.tabIndex=cell===active?0:-1;
+      const disabled=value.control.disabled || typeof context?.onInteraction!=="function";
+      element.tabIndex=disabled||active?-1:0;
     }
     if (tag==="select") {
       element.value=value.control.selected;
