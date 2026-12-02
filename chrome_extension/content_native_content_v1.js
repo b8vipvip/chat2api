@@ -850,7 +850,7 @@
             active.nativeStructuralFailure="interactive-grid-multiple-selection";truncated=true;return null;
           }
           const disabled=groupDisabled || cellDisabledRaw==="true" || Boolean(cell.disabled || cell.matches?.(":disabled"));
-          const identity={rowindex,colindex,role};
+          const identity={rowindex,colindex,role,rowElement};
           const interactionId=bindControl(cell,"aria-gridcell",element,null,multiselectable,identity);
           if(!interactionId)return null;
           children.push({tag:"button",interaction_id:interactionId,style:safeStyle(cell),
@@ -1797,6 +1797,7 @@
     if(!group?.isConnected || !identity || group.getAttribute?.("role")!=="grid" ||
         element.closest?.("[role='grid']")!==group)return false;
     const rowElement=element.closest?.("[role='row']");
+    if(identity.rowElement && rowElement!==identity.rowElement)return false;
     const rowRaw=element.getAttribute?.("aria-rowindex") ?? rowElement?.getAttribute?.("aria-rowindex") ?? null;
     const colRaw=element.getAttribute?.("aria-colindex");
     const rows=composedFind(group,node=>node.getAttribute?.("role")==="row" &&
