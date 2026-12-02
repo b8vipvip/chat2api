@@ -1242,7 +1242,10 @@ def test_desktop_environment_checkpoint_is_encrypted_and_validated(tmp_path,monk
     monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
     monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
     owner,task="a"*64,"b"*36
-    env={"apps":["editor","files"],"config":[{"name":"mousepad/mousepadrc","data":base64.b64encode(b"private setting").decode()}]}
+    env={"apps":["editor","files"],"config":[
+        {"name":"mousepad/mousepadrc","data":base64.b64encode(b"private setting").decode()},
+        {"name":"gtk-3.0/settings.ini","data":base64.b64encode(b"[Settings]\ngtk-application-prefer-dark-theme=true").decode()},
+    ]}
     runner.desktop_checkpoint(owner,task,files=[],environment=env)
     saved=runner.desktop_checkpoint(owner,task,include_environment=True)
     assert saved["environment"]==env
@@ -1291,8 +1294,10 @@ def test_desktop_configuration_child_only_restores_allowlisted_files(tmp_path,mo
     desktop.children=[]
     opened=[]
     desktop.open_app=lambda app:opened.append(app)
-    env={"apps":["editor"],"config":[{"name":"pcmanfm/default/pcmanfm.conf",
-           "data":base64.b64encode(b"[config]\nshow_hidden=1").decode()}]}
+    env={"apps":["editor"],"config":[
+        {"name":"pcmanfm/default/pcmanfm.conf","data":base64.b64encode(b"[config]\nshow_hidden=1").decode()},
+        {"name":"gtk-3.0/settings.ini","data":base64.b64encode(b"[Settings]\ngtk-application-prefer-dark-theme=true").decode()},
+    ]}
     desktop.import_environment(env)
     assert opened==["editor"]
     assert desktop.export_environment()["config"]==env["config"]
@@ -1406,6 +1411,17 @@ def test_desktop_workspace_unicode_hidden_deep_tree_and_expanded_quota(tmp_path,
         folder += "/层" + str(part)
         files.append({"name": folder, "directory": True})
     files.append({"name": folder + "/.设置", "data": base64.b64encode(b"x" * (3 * 1024 * 1024)).decode()})
+    # User-space Python tools and libraries live under ~/.local and must
+    # survive a full desktop checkpoint restore; only credential stores are excluded.
+    files.extend([
+        {"name":".local","directory":True},
+        {"name":".local/bin","directory":True},
+        {"name":".local/bin/dot-helper","data":base64.b64encode(b"#!/usr/bin/env python3\nprint('restored')\n").decode()},
+        {"name":".local/lib","directory":True},
+        {"name":".local/lib/python3.12","directory":True},
+        {"name":".local/lib/python3.12/site-packages","directory":True},
+        {"name":".local/lib/python3.12/site-packages/dot_extension.py","data":base64.b64encode(b"VALUE = 'restored'\n").decode()},
+    ])
     try:
         assert runner.workspace_files(files) == files
         desk.import_workspace(files)
