@@ -1520,7 +1520,7 @@ def test_native_aria_grid_schema_positions_and_selection_invariants():
         validate_native_snapshot(missing_id)
 
     orphan=json.loads(json.dumps(payload))
-    orphan["root"]["children"].append(cell(4,"Orphan",1,2))
+    orphan["root"]["children"].append(cell(4,"Orphan",2,2))
     with pytest.raises(ValueError,match="must belong"):
         validate_native_snapshot(orphan)
 
