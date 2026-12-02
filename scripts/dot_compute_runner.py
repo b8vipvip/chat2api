@@ -13,6 +13,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import posixpath
 import re
 import selectors
 import socket
@@ -793,15 +794,26 @@ def workspace_path(name):
             and not workspace_path_excluded(name))
 
 
+def workspace_symlink_target(name,target):
+    if (not isinstance(target,str) or not target or target.startswith("/") or "\\" in target
+            or len(target.encode("utf-8"))>1024
+            or any(unicodedata.category(ch).startswith("C") for ch in target)):
+        return None
+    parent=name.rsplit("/",1)[0] if "/" in name else ""
+    resolved=posixpath.normpath(posixpath.join(parent,target))
+    return resolved if workspace_path(resolved) else None
+
+
 def workspace_files(files):
     """Validate a bounded tree independently of the untrusted child."""
     if not isinstance(files, list) or len(files) > MAX_DESKTOP_FILES:
         raise Rejected("Invalid workspace entries")
     names = {}
+    symlinks = {}
     size = 0
     for item in files:
         if not isinstance(item, dict) or set(item) not in (
-                {"name","data"},{"name","data","executable"},{"name","directory"}):
+                {"name","data"},{"name","data","executable"},{"name","directory"},{"name","symlink"}):
             raise Rejected("Invalid workspace entry")
         name = item["name"]
         if not workspace_path(name) or name in names:
@@ -810,6 +822,13 @@ def workspace_files(files):
             if item["directory"] is not True:
                 raise Rejected("Invalid directory entry")
             names[name]=True
+            continue
+        if "symlink" in item:
+            resolved=workspace_symlink_target(name,item["symlink"])
+            if resolved is None:
+                raise Rejected("Invalid workspace symlink")
+            names[name]="symlink"
+            symlinks[name]=resolved
             continue
         executable=item.get("executable",False)
         if type(executable) is not bool:
@@ -828,6 +847,9 @@ def workspace_files(files):
     for name in names:
         if "/" in name and names.get(name.rsplit("/",1)[0]) is not True:
             raise Rejected("Workspace parent directory missing")
+    for name,target in symlinks.items():
+        if names.get(target) is not False:
+            raise Rejected("Workspace symlink target must be a checkpointed regular file")
     return files
 
 
