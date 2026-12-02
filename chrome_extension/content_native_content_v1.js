@@ -486,6 +486,13 @@
       if (!listboxGroupIds.has(listbox)) listboxGroupIds.set(listbox,"lb_"+(++listboxGroupIndex));
       return listboxGroupIds.get(listbox);
     };
+    const treeGroupIds = new Map();
+    let treeGroupIndex = 0;
+    const treeGroupId = tree => {
+      if (!tree || treeGroupIndex >= 9999) return "";
+      if (!treeGroupIds.has(tree)) treeGroupIds.set(tree,"tr_"+(++treeGroupIndex));
+      return treeGroupIds.get(tree);
+    };
     const ariaRadioGroups=new Map();
     const selectedAriaRadios=new Set();
     const ariaRadioGroupId=group=>{
@@ -493,10 +500,10 @@
       if(!ariaRadioGroups.has(group))ariaRadioGroups.set(group,"aria:"+(ariaRadioGroups.size+1));
       return ariaRadioGroups.get(group);
     };
-    const bindControl = (element, kind, group=null, roots=null, multiselectable=false) => {
+    const bindControl = (element, kind, group=null, roots=null, multiselectable=false, identity=null) => {
       if (revision > 999999 || controlIndex >= 9999) return null;
       const id = "nc_" + revision + "_" + (++controlIndex);
-      controlTargets.set(id, {element, kind, group, roots, multiselectable});
+      controlTargets.set(id, {element, kind, group, roots, multiselectable, identity});
       return id;
     };
     // 17b4 exceeded the previous 3,200-node budget while the rich reply
@@ -778,6 +785,73 @@
       if (element.closest?.("form")) return null;
       const controlStyle=getComputedStyle(element);
       if(controlStyle.display==="none" || controlStyle.visibility==="hidden") return null;
+      if(semanticRole==="tree"){
+        const multi=element.getAttribute?.("aria-multiselectable");
+        const disabledRaw=element.getAttribute?.("aria-disabled");
+        const label=controlLabel(element);
+        if(!["div","ul","ol"].includes(tag) || (multi!==null && !["true","false"].includes(multi)) ||
+            (disabledRaw!==null && !["true","false"].includes(disabledRaw)) ||
+            !label || label.length>160 || element.form ||
+            element.closest?.("form,nav,aside,footer,header,[role='menu'],[role='dialog'],[contenteditable='true']"))return null;
+        const group=treeGroupId(element);
+        if(!group)return null;
+        const items=composedFind(element,node=>node.getAttribute?.("role")==="treeitem" &&
+          node.closest?.("[role='tree']")===element,129);
+        if(!items.length || items.length>128){
+          active.nativeStructuralFailure="interactive-tree-item-cap";truncated=true;return null;
+        }
+        const children=[],multiselectable=multi==="true",groupDisabled=disabledRaw==="true";
+        let selectedCount=0,labelChars=label.length;
+        for(const [index,item] of items.entries()){
+          const itemTag=item.tagName?.toLowerCase();
+          const selectedRaw=item.getAttribute?.("aria-selected");
+          const expandedRaw=item.getAttribute?.("aria-expanded");
+          const itemDisabledRaw=item.getAttribute?.("aria-disabled");
+          const levelRaw=item.getAttribute?.("aria-level");
+          const posRaw=item.getAttribute?.("aria-posinset");
+          const sizeRaw=item.getAttribute?.("aria-setsize");
+          const itemLabel=controlLabel(item) || plainText(item).replace(/\\s+/g," ").trim();
+          const itemStyle=getComputedStyle(item),itemRect=item.getBoundingClientRect?.();
+          const parent=item.parentElement || element;
+          const siblings=composedFind(parent,node=>node.getAttribute?.("role")==="treeitem" &&
+            node.parentElement===parent && node.closest?.("[role='tree']")===element,129);
+          let level=levelRaw===null ? 1 : Number(levelRaw);
+          if(levelRaw===null){for(let ancestor=item.parentElement;ancestor && ancestor!==element;ancestor=ancestor.parentElement)
+            if(ancestor.getAttribute?.("role")==="treeitem")level++;}
+          const pos=posRaw===null ? siblings.indexOf(item)+1 : Number(posRaw);
+          const setsize=sizeRaw===null || Number(sizeRaw)===-1 ? Math.max(1,siblings.length) : Number(sizeRaw);
+          if(!["button","div","span","li"].includes(itemTag) ||
+              item.closest?.("[role='tree']")!==element ||
+              !itemLabel || itemLabel.length>160 ||
+              (selectedRaw!==null && !["true","false"].includes(selectedRaw)) ||
+              (expandedRaw!==null && !["true","false"].includes(expandedRaw)) ||
+              (itemDisabledRaw!==null && !["true","false"].includes(itemDisabledRaw)) ||
+              !Number.isInteger(level) || level<1 || level>64 ||
+              !Number.isInteger(pos) || pos<1 || !Number.isInteger(setsize) || setsize<1 || setsize>128 || pos>setsize ||
+              item.form || item.parentElement?.closest?.("a[href],button,[role='button'],[role='link']") ||
+              item.closest?.("form,nav,aside,footer,header,[role='menu'],[role='dialog'],[contenteditable='true']") ||
+              !itemRect || itemRect.width<=0 || itemRect.height<=0 ||
+              itemStyle.display==="none" || itemStyle.visibility==="hidden")return null;
+          const selected=selectedRaw==="true",expandable=expandedRaw!==null,expanded=expandedRaw==="true";
+          if(selected && !multiselectable && ++selectedCount>1){
+            active.nativeStructuralFailure="interactive-tree-multiple-selection";truncated=true;return null;
+          }
+          if(chars+labelChars+itemLabel.length>textBudget){
+            active.nativeStructuralFailure="interactive-tree-label-budget";truncated=true;return null;
+          }
+          labelChars+=itemLabel.length;
+          const disabled=groupDisabled || itemDisabledRaw==="true" || Boolean(item.disabled || item.matches?.(":disabled"));
+          const identity={level,posinset:pos,setsize,expandable};
+          const interactionId=bindControl(item,"aria-treeitem",element,null,multiselectable,identity);
+          if(!interactionId)return null;
+          children.push({tag:"button",interaction_id:interactionId,style:safeStyle(item),
+            control:{kind:"treeitem",label:itemLabel,disabled,selected,expanded,expandable,group,
+              multiselectable,level,posinset:pos,setsize}});
+        }
+        chars+=labelChars;nodes+=children.length+1;
+        return {tag:"div",style:safeStyle(element),
+          control:{kind:"tree",label,disabled:groupDisabled,group,multiselectable},children};
+      }
       if(semanticRole==="listbox"){
         const multi=element.getAttribute?.("aria-multiselectable");
         const disabledRaw=element.getAttribute?.("aria-disabled");
@@ -1682,6 +1756,14 @@
               && (!element.getAttribute?.("role") || element.getAttribute?.("role")==="button"))
             || (["div","span"].includes(tag) && element.getAttribute?.("role")==="button")))
         || (target.kind==="aria-toggle" && !(["button","div","span"].includes(tag) && ["checkbox","switch"].includes(element.getAttribute?.("role"))))
+        || (target.kind==="aria-treeitem" && (!["button","div","span","li"].includes(tag) ||
+            element.getAttribute?.("role")!=="treeitem" || element.closest?.("[role='tree']")!==target.group ||
+            !target.group?.isConnected || ![null,"false"].includes(target.group.getAttribute?.("aria-disabled")) ||
+            ![null,"false"].includes(element.getAttribute?.("aria-disabled")) ||
+            ![null,"true","false"].includes(element.getAttribute?.("aria-selected")) ||
+            ![null,"true","false"].includes(element.getAttribute?.("aria-expanded")) ||
+            (element.getAttribute?.("aria-expanded")!==null)!==Boolean(target.identity?.expandable) ||
+            Number(element.getAttribute?.("aria-level") || target.identity?.level)!==target.identity?.level))
         || (target.kind==="aria-option" && (!["button","div","span","li"].includes(tag) ||
             element.getAttribute?.("role")!=="option" ||
             element.closest?.("[role='listbox']")!==target.group ||
@@ -1774,6 +1856,8 @@
         // Never forge aria-checked or synthesize extra events: the subsequent
         // DOM recapture must reflect the component's actual state.
         if ((current==="true") !== value) element.click();
+      } else if (target.kind === "aria-treeitem" && action === "activate" && value === null) {
+        element.click();
       } else if (target.kind === "action" && action === "activate" && value === null) {
         if (!(tag==="button" || (["div","span"].includes(tag) && element.getAttribute?.("role")==="button"))) {
           return {ok:false,error:"native-action-button-no-longer-valid"};
