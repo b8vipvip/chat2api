@@ -404,12 +404,15 @@ def _validate_native_control(tag: str, control: object) -> dict:
                     or not re.fullmatch(r"tg_[1-9][0-9]{0,3}", control["group"])):
                 raise ValueError("Invalid native tablist")
         elif kind == "listbox":
-            if (set(control) != {"kind", "label", "disabled", "group"}
+            required={"kind", "label", "disabled", "group"}
+            if (set(control) not in (required,required|{"multiselectable"})
                     or not _control_text(control.get("label"),160) or not control["label"].strip()
                     or type(control.get("disabled")) is not bool
+                    or ("multiselectable" in control and type(control["multiselectable"]) is not bool)
                     or not isinstance(control.get("group"),str)
                     or not re.fullmatch(r"lb_[1-9][0-9]{0,3}",control["group"])):
                 raise ValueError("Invalid native listbox")
+            control.setdefault("multiselectable",False)
         else:
             raise ValueError("Invalid native interactive container")
     elif tag == "button":
@@ -441,14 +444,17 @@ def _validate_native_control(tag: str, control: object) -> dict:
                     or ("role" in control and control["role"] not in {"checkbox", "switch", "disclosure"})):
                 raise ValueError("Invalid native toggle control")
         elif kind == "listbox_option":
-            if set(control) != {"kind", "label", "disabled", "selected", "group"}:
+            required={"kind", "label", "disabled", "selected", "group"}
+            if set(control) not in (required,required|{"multiselectable"}):
                 raise ValueError("Unsupported listbox option")
             if (not _control_text(control.get("label"),160) or not control["label"].strip()
                     or type(control.get("disabled")) is not bool
                     or type(control.get("selected")) is not bool
+                    or ("multiselectable" in control and type(control["multiselectable"]) is not bool)
                     or not isinstance(control.get("group"),str)
                     or not re.fullmatch(r"lb_[1-9][0-9]{0,3}",control["group"])):
                 raise ValueError("Invalid native listbox option")
+            control.setdefault("multiselectable",False)
         elif kind == "action":
             if set(control) != {"kind", "label", "disabled"}:
                 raise ValueError("Unsupported button action")
@@ -536,6 +542,7 @@ def validate_native_snapshot(payload: object) -> dict:
     selected_tabs: dict[str, int] = {}
     listbox_groups: set[str] = set()
     listbox_option_groups: set[str] = set()
+    listbox_multiselectable: dict[str,bool] = {}
     selected_listbox_options: dict[str,int] = {}
     selected_aria_radios: set[str] = set()
     canvas_surface_ids: set[int] = set()
@@ -543,7 +550,8 @@ def validate_native_snapshot(payload: object) -> dict:
     def node(value: object, depth: int, parent_tag: str | None = None,
              parent_tab_group: str | None = None,
              parent_listbox_group: str | None = None,
-             parent_listbox_disabled: bool = False) -> dict:
+             parent_listbox_disabled: bool = False,
+             parent_listbox_multiselectable: bool = False) -> dict:
         nonlocal count, chars, raster_count, raster_pixels
         if depth > MAX_DEPTH or count >= MAX_NODES or not isinstance(value, dict):
             raise ValueError("Native tree exceeds limit")
@@ -651,6 +659,7 @@ def validate_native_snapshot(payload: object) -> dict:
         child_tab_group = parent_tab_group
         child_listbox_group = parent_listbox_group
         child_listbox_disabled = parent_listbox_disabled
+        child_listbox_multiselectable = parent_listbox_multiselectable
         if "control" in value:
             result["control"] = _validate_native_control(tag, value["control"])
             control = result["control"]
@@ -675,15 +684,19 @@ def validate_native_snapshot(payload: object) -> dict:
                 listbox_groups.add(group)
                 child_listbox_group=group
                 child_listbox_disabled=control["disabled"]
+                child_listbox_multiselectable=control["multiselectable"]
+                listbox_multiselectable[group]=control["multiselectable"]
             elif tag == "button" and control.get("kind") == "listbox_option":
                 group=control["group"]
                 if parent_listbox_group!=group:
                     raise ValueError("Native listbox option is outside its listbox")
+                if control["multiselectable"]!=parent_listbox_multiselectable:
+                    raise ValueError("Native listbox option mode does not match its listbox")
                 if parent_listbox_disabled and not control["disabled"]:
                     raise ValueError("Enabled option inside a disabled listbox")
                 listbox_option_groups.add(group)
                 selected_listbox_options[group]=selected_listbox_options.get(group,0)+int(control["selected"])
-                if selected_listbox_options[group]>1:
+                if not parent_listbox_multiselectable and selected_listbox_options[group]>1:
                     raise ValueError("Native listbox has multiple selected options")
                 if "interaction_id" not in value:
                     raise ValueError("Native listbox option requires an interaction ID")
@@ -824,7 +837,8 @@ def validate_native_snapshot(payload: object) -> dict:
             if tag in SVG_TAGS and any(not isinstance(child, dict)
                     or child.get("tag") not in SVG_TAGS for child in children):
                 raise ValueError("Invalid SVG children")
-            result["children"] = [node(child, depth + 1, tag, child_tab_group, child_listbox_group, child_listbox_disabled) for child in children]
+            result["children"] = [node(child, depth + 1, tag, child_tab_group, child_listbox_group,
+                                     child_listbox_disabled, child_listbox_multiselectable) for child in children]
         if tag == "select":
             option_controls = [child.get("control", {}) for child in result.get("children", [])]
             selected_options = [item for item in option_controls if item.get("selected") is True]
@@ -840,7 +854,8 @@ def validate_native_snapshot(payload: object) -> dict:
         raise ValueError("Native tablist must have exactly one selected tab")
     if listbox_option_groups != listbox_groups:
         raise ValueError("Native listbox options must belong to a captured listbox")
-    if any(selected_listbox_options.get(group,0)>1 for group in listbox_groups):
+    if any(not listbox_multiselectable.get(group,False) and selected_listbox_options.get(group,0)>1
+           for group in listbox_groups):
         raise ValueError("Native listbox has multiple selected options")
     output = {"version": 1, "revision": revision, "root": root}
     if len(json.dumps(output, ensure_ascii=False).encode("utf-8")) > MAX_BYTES:
