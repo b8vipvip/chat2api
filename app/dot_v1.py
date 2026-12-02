@@ -613,6 +613,13 @@ class DotStore:
                 WHERE owner=? AND status='manual' AND stop_requested=1""",(owner,)).fetchall()
             return [{"owner":owner,"id":row["id"],"request_id":row["request_id"]} for row in rows]
 
+    def device_manual_stop_candidates(self, owner, device_id):
+        with self.tx() as db:
+            rows=db.execute("""SELECT id,request_id FROM dot_tasks
+                WHERE owner=? AND local_device_id=? AND status='manual' AND stop_requested=1""",
+                (owner,device_id)).fetchall()
+            return [{"owner":owner,"id":row["id"],"request_id":row["request_id"]} for row in rows]
+
     def admin_set_policy(self, owner_hash, policy):
         now=time.time()
         with self.tx() as db:
@@ -3399,6 +3406,10 @@ def install_dot_v1(app: FastAPI):
             await asyncio.to_thread(store.revoke_local_device,owner,device_id)
         except KeyError as error:
             raise HTTPException(404,"Device not found",headers=PRIVATE) from error
+        runtime=getattr(app.state,"dot_runtime",None)
+        if runtime is not None:
+            for task in await asyncio.to_thread(store.device_manual_stop_candidates,owner,device_id):
+                runtime.cancel_manual(task["owner"],task["id"],task["request_id"])
         return JSONResponse({"ok":True},headers=PRIVATE)
 
     @app.post("/api/dot-local/v1/pair")
