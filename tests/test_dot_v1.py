@@ -910,7 +910,7 @@ def test_admin_quota_listing_includes_dot_only_accounts(tmp_path):
         assert changed["enabled"] is False
 
 
-def test_running_task_lease_renews_only_for_exact_live_unpaused_owner(tmp_path):
+def test_running_task_lease_renews_only_for_exact_live_unstopped_owner(tmp_path):
     store=DotStore(tmp_path)
     task=store.create("lease-owner",DotGoal(goal="long task",model="default",
         idempotency_key=uuid.uuid4()))
@@ -919,10 +919,12 @@ def test_running_task_lease_renews_only_for_exact_live_unpaused_owner(tmp_path):
     renewed=store.renew_task_lease(running)
     assert renewed is not None and renewed>original
 
+    # A pause is a safe checkpoint request, not a lost lease. Keep the current
+    # wave alive until its durable pause transition commits.
     with store.tx() as db:
         db.execute("UPDATE dot_tasks SET pause_requested=1 WHERE owner=? AND id=?",
             ("lease-owner",task["id"]))
-    assert store.renew_task_lease(running) is None
+    assert store.renew_task_lease(running) is not None
     with store.tx() as db:
         db.execute("UPDATE dot_tasks SET pause_requested=0,stop_requested=1 WHERE owner=? AND id=?",
             ("lease-owner",task["id"]))
