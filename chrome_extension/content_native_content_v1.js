@@ -319,15 +319,19 @@
     const role=String(element.getAttribute?.("role") || "").toLowerCase();
     const tag=element.tagName?.toLowerCase();
     const popup=element.getAttribute?.("aria-haspopup");
-    if (!(tag==="button" && (!role || role==="button") || ["div","span"].includes(tag) && role==="button")
-        || (popup!==null && popup!==undefined && popup!=="false")
+    if (!(tag==="button" && (!role || role==="button" || role==="combobox")
+          || ["div","span"].includes(tag) && ["button","combobox"].includes(role))
+        || (popup!==null && popup!==undefined && popup!=="false" && popup!=="listbox")
         || !["true","false"].includes(element.getAttribute?.("aria-expanded"))
         || typeof id!=="string" || !/^[A-Za-z0-9_:-]{1,128}$/.test(id))return null;
     const panel=element.getRootNode?.().getElementById?.(id);
+    const panelRole=String(panel?.getAttribute?.("role") || "").toLowerCase();
     if (!(panel instanceof Element) || panel===element || !panel.isConnected ||
         panel.getAttribute?.("id")!==id || panel.contains?.(element) ||
-        panel.closest?.("form,nav,aside,header,footer,[role='menu'],[role='dialog'],[role='listbox'],[data-message-author-role='user'],[contenteditable='true']") ||
-        ["menu","dialog","listbox","tree","grid"].includes(panel.getAttribute?.("role")))return null;
+        panel.closest?.("form,nav,aside,header,footer,[role='menu'],[role='dialog'],[data-message-author-role='user'],[contenteditable='true']") ||
+        ["menu","dialog","tree","grid"].includes(panelRole) ||
+        (popup==="listbox" && panelRole!=="listbox") ||
+        (panelRole==="listbox" && popup!=="listbox"))return null;
     return panel;
   }
 
@@ -509,7 +513,8 @@
       const ariaDisabledRaw=element.getAttribute?.("aria-disabled");
       if(ariaDisabledRaw!==null && !["true","false"].includes(ariaDisabledRaw))return null;
       if(element.getAttribute?.("aria-expanded")!==null && element.getAttribute?.("aria-expanded")!==undefined &&
-          (tag==="button" || ["div","span"].includes(tag) && semanticRole==="button")){
+          (tag==="button" && (!semanticRole || ["button","combobox"].includes(semanticRole)) ||
+           ["div","span"].includes(tag) && ["button","combobox"].includes(semanticRole))){
         const panel=nativeDisclosurePanel(element);
         const roots=scopedRoots?.length?scopedRoots:[reply];
         const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
