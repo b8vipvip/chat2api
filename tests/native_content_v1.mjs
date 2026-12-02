@@ -1430,6 +1430,15 @@ assert.equal(dispatchNativeAction("set_pressed",staleCustomPressedNode.interacti
   "req_nativestalepressed1").ok,false);
 assert.equal(staleCustomPressedButton.dispatchedEvents.includes("click"),false);
 
+const invalidNativePressedButton=new Element("BUTTON",[],{
+  "aria-label":"Mixed native state","aria-pressed":"mixed",
+});
+invalidNativePressedButton.type="button";invalidNativePressedButton.disabled=false;
+assert.equal(interactionApi.snapshot({
+  requestId:"req_nativemixedbutton1",submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[invalidNativePressedButton]),
+}),null,"mixed native pressed states must not degrade into executable action buttons");
+
 const formAssociatedToggle=new Element("BUTTON",[],{"aria-label":"Unsafe submit toggle","aria-pressed":"false"});
 formAssociatedToggle.type="button";formAssociatedToggle.disabled=false;formAssociatedToggle.form={};
 const formToggleSnapshot=interactionApi.snapshot({

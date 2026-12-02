@@ -613,6 +613,7 @@
             control:{kind:"toggle",label,disabled,pressed:checkedRaw==="true",role:semanticRole}};
         }
         const pressedRaw=element.getAttribute?.("aria-pressed");
+        if (pressedRaw!==null && !["true","false"].includes(pressedRaw)) return null;
         if (pressedRaw==="true" || pressedRaw==="false") {
           const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
           const computed=getComputedStyle(element);
