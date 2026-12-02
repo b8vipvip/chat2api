@@ -378,7 +378,9 @@ def test_r05_short_reply_stability_provenance_uses_single_request_v6_policy():
 def test_final_citation_metadata_is_attached_by_the_single_request_v6_terminal_owner():
     request = read("chrome_extension/content_request_v6.js")
     native_stream = read("chrome_extension/content_native_tool_stream_v63.js")
-    assert "requestState.nativeCitationMetadata = metadata" in native_stream
+    assert "const requestOwned=requestState?.requestId===requestId" in native_stream
+    assert "requestState.nativeCitationMetadata={references}" in native_stream
+    assert "requestState.nativeCitationText=bounded(detail?.text,1_000_000)" in native_stream
     assert 'event?.type === "chat.completed" && active?.nativeCitationMetadata' in request
     assert "metadata: {" in request
     assert "...active.nativeCitationMetadata" in request

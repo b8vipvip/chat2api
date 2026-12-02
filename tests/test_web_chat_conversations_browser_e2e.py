@@ -292,7 +292,9 @@ def test_web_chat_native_snapshot_adapts_to_client_theme() -> None:
               document.querySelector('#reply'), {
                 version:1, revision:1, finality:'verified-final', assets:[], files:[],
                 root:{tag:'div',style:{color:'#111111',backgroundColor:'#ffffff',width:'1100px',marginLeft:'350px'},children:[
-                  {tag:'p',text:'Native text',style:{color:'#111111'}},
+                  {tag:'p',text:'Native text',style:{color:'#111111'},children:[
+                    {tag:'span',text:'Native accent',style:{color:'#008000'}}
+                  ]},
                   {tag:'div',style:{display:'flex',flexDirection:'column',width:'1558px',height:'295px',padding:'0 395px'},children:[
                     {tag:'div',style:{display:'block',width:'1558px',padding:'0 395px'},children:[
                       {tag:'table',style:{width:'768px',borderWidth:'3px',borderStyle:'solid'},children:[{tag:'tbody',children:[
@@ -317,6 +319,9 @@ def test_web_chat_native_snapshot_adapts_to_client_theme() -> None:
                 ):
                     page.evaluate("(theme) => document.documentElement.dataset.theme = theme", theme)
                     assert page.locator(".native-rich-root p").first.evaluate("(el) => getComputedStyle(el).color") == text_color
+                    assert page.get_by_text("Native accent", exact=True).evaluate(
+                        "(el) => getComputedStyle(el).color"
+                    ) == "rgb(0, 128, 0)"
                     assert page.locator(".native-rich-root td").first.evaluate("(el) => getComputedStyle(el).color") == text_color
                     assert page.locator(".native-rich-root th").first.evaluate("(el) => getComputedStyle(el).backgroundColor") == "rgba(0, 0, 0, 0)"
                     assert page.locator(".main-panel").evaluate("(el) => getComputedStyle(el).backgroundColor") == page_color

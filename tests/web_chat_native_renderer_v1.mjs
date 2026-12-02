@@ -707,7 +707,8 @@ const themeSnapshot = {
       ]}
     ]},
     {tag:"svg",attrs:{viewBox:"0 0 10 10"},children:[{tag:"path",attrs:{d:"M0 0 L10 10",stroke:"#123456"}}]},
-    {tag:"button",style:{color:"#111111",backgroundColor:"#ffffff"},control:{kind:"copy",label:"复制",text:"test"}}
+    {tag:"button",style:{color:"#111111",backgroundColor:"#ffffff"},control:{kind:"copy",label:"复制",text:"test"}},
+    {tag:"p",text:"Same as reply default",style:{color:"rgb(13, 13, 13)"}}
   ]}
 };
 const themeHost=new FakeElement("div");
@@ -721,6 +722,8 @@ assert.equal(themedRoot.style.marginLeft,undefined);
 assert.equal(themedRoot.childNodes[0].style.height,undefined);
 assert.equal(themedRoot.childNodes[0].style.color,"#111111",
   "authored text foreground colors must survive native rendering");
+assert.equal(themedRoot.childNodes[4].style.color,undefined,
+  "prose repeating the root capture color must inherit the client theme");
 const tableContainer=themedRoot.childNodes[1];
 assert.equal(tableContainer.style.marginLeft,undefined);
 assert.equal(tableContainer.childNodes[0].className,"native-table-scroll");

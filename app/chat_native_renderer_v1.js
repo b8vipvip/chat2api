@@ -1125,6 +1125,12 @@
       // text accents and inline badges retain their captured colors.
       if (COLOR_STYLES.has(key) &&
           (value.control || ["button","input","select","textarea"].includes(tag))) continue;
+      // Computed Worker styles repeat the reply's default palette on prose
+      // nodes. Let those values inherit the client theme; a distinct authored
+      // accent or card surface still keeps its captured color.
+      if (layout?.prose && key==="color" && item===context.replyPalette?.color) continue;
+      if ((tag==="th" || tag==="td") && key==="backgroundColor"
+          && item===context.replyPalette?.backgroundColor) continue;
       // Table-cell defaults are theme surfaces. Colored badges nested inside
       // cells are separate nodes and keep their authored foreground colors.
       if ((tag==="td" || tag==="th") && key==="color") continue;
@@ -1520,7 +1526,7 @@
       const references = normalizeSourceReferences(sourceReferences);
       const inlineReferenceUrls=new Set();
       const root = document.createElement("div"); root.className = "native-rich-root";
-      root.appendChild(createNode(snapshot.root,snapshot,0,{references,inlineReferenceUrls,layouts:classifyLayout(snapshot.root),radioGroups:new Map(),radioSelection:new Map(),radioMembers:new Map(),pendingRadioGroups:new Set(),radioIndex:0,tabSelection:new Map(),pendingTabGroups:new Set(),listboxSelection:new Map(),pendingListboxGroups:new Set(),prefix:"native-"+(++renderSequence),onInteraction,revision:snapshot.revision}));
+      root.appendChild(createNode(snapshot.root,snapshot,0,{references,inlineReferenceUrls,layouts:classifyLayout(snapshot.root),replyPalette:snapshot.root.tag==="div" && !snapshot.root.control && !snapshot.root.interaction_id ? snapshot.root.style : null,radioGroups:new Map(),radioSelection:new Map(),radioMembers:new Map(),pendingRadioGroups:new Set(),radioIndex:0,tabSelection:new Map(),pendingTabGroups:new Set(),listboxSelection:new Map(),pendingListboxGroups:new Set(),prefix:"native-"+(++renderSequence),onInteraction,revision:snapshot.revision}));
       const files = document.createElement("div"); files.className = "native-generated-files";
       for (const item of snapshot.files) {
         if (!item || typeof item !== "object" || typeof item.filename !== "string") continue;
