@@ -1020,10 +1020,8 @@ def test_pure_multi_agent_restart_reuses_partial_results_and_supports_pause(tmp_
 
     second={"role":"planner","content":"durable finding B"}
     store.save_partial_agent_result(resumed,1,second)
-    store.save_agent_results(resumed,[first,second,third])
     store.control("pure-analysis",row["id"],"pause")
     assert store.read_agent_intent(resumed)=="pause"
-    assert store.begin_agent_synthesis(resumed) is False
     assert store.pause_read_agents(resumed)
     assert store.list("pure-analysis")[0]["status"]=="paused"
 
@@ -1033,6 +1031,37 @@ def test_pure_multi_agent_restart_reuses_partial_results_and_supports_pause(tmp_
     assert store.partial_agent_result(resumed_again,0)==first
     assert store.partial_agent_result(resumed_again,1)==second
     assert store.partial_agent_result(resumed_again,2)==third
+    store.save_agent_results(resumed_again,[first,second,third])
+    assert store.begin_agent_synthesis(resumed_again)
+
+
+def test_pure_multi_agent_pause_before_synthesis_preserves_ready_results(tmp_path):
+    from app.dot_v1 import DotGoal,DotStore
+    store=DotStore(tmp_path)
+    row=store.create("pure-ready",DotGoal(goal="synthesis pause",model="default",
+        multi_agent=True,idempotency_key=uuid.uuid4()),"binding")
+    task=store.claim("pure-ready",row["id"])
+    assert store.start_agents(task)
+    results=[
+        {"role":"investigator","content":"finding one"},
+        {"role":"critic","content":"finding two"},
+        {"role":"planner","content":"finding three"},
+    ]
+    for index,result in enumerate(results):
+        store.save_partial_agent_result(task,index,result)
+    store.save_agent_results(task,results)
+    store.control("pure-ready",row["id"],"pause")
+    assert store.begin_agent_synthesis(task) is False
+    assert store.pause_read_agents(task)
+    paused=store.list("pure-ready")[0]
+    assert paused["status"]=="paused" and paused["agent_state"]=="ready"
+    assert json.loads(paused["agent_results"])==results
+    store.control("pure-ready",row["id"],"resume")
+    resumed=store.claim("pure-ready",row["id"],scheduled=True)
+    assert resumed["agent_state"]=="ready"
+    assert store.begin_agent_synthesis(resumed)
+
+
 
 
 def test_dot_admission_budget_survives_delete_and_restart(tmp_path):
