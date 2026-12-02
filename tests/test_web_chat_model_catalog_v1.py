@@ -126,19 +126,30 @@ def test_web_chat_admin_projection_does_not_restore_denied_models(tmp_path: Path
         assert dispatched == []
         disabled.clear()
 
-        # A global allowlist does not prove the hidden page-default identity.
+        # A configured default alias is checked against its concrete mapping,
+        # not rejected as an unresolved logical ID by an otherwise valid allowlist.
         store.upsert("global", "default", "allow", ["gpt-5.5", "gpt-5.6-sol", "gpt-6-sol"])
         store.upsert("key", shared["key_id"], "deny", ["gpt-5.5"])
         store.upsert("user", user_id, "deny", ["gpt-6-sol"])
-        assert ids() == ["gpt-5.6-sol"]
-        for model in ("default", "gpt-5.5", "gpt-6-sol"):
+        assert ids() == ["default", "gpt-5.6-sol"]
+        for model in ("gpt-5.5", "gpt-6-sol"):
             response = send(model)
             assert response.status_code == 403, response.text
             assert response.json()["detail"]["code"] == "model_not_entitled"
-        assert dispatched == []
+        allowed_default = send("default")
+        assert allowed_default.status_code == 200, allowed_default.text
+        assert dispatched == ["default"]
         allowed = send("gpt-5.6-sol")
         assert allowed.status_code == 200, allowed.text
-        assert dispatched == ["gpt-5.6-sol"]
+        assert dispatched == ["default", "gpt-5.6-sol"]
+
+        # A deny on the mapped concrete target must also deny the logical alias.
+        store.upsert("key", shared["key_id"], "deny", ["gpt-5.6-sol"])
+        assert ids() == []
+        denied_default = send("default")
+        assert denied_default.status_code == 403, denied_default.text
+        assert denied_default.json()["detail"]["code"] == "model_not_entitled"
+        assert dispatched == ["default", "gpt-5.6-sol"]
 
 
 def test_web_chat_ready_page_default_survives_failed_manual_model_sync(tmp_path: Path):
@@ -169,6 +180,8 @@ def test_web_chat_ready_page_default_survives_failed_manual_model_sync(tmp_path:
         "legacy_minimum_model": "gpt-5.6-sol",
         "disabled": disabled,
     }
+    # A concrete-model allowlist must authorize the mapped logical default.
+    app.state.model_entitlements.upsert("global", "default", "allow", ["gpt-5.6-sol"])
     from fastapi.responses import JSONResponse
     calls = []
     async def adapter(body, request, client_id, request_id, principal):

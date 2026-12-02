@@ -1184,3 +1184,24 @@ def test_subscription_assignment_audit_completion_failure_reports_pending_withou
     )
     assert not any(row["action"] == "subscription.assignment_completed" for row in rows)
 
+def test_default_alias_entitlement_uses_configured_mapping_for_worker_dispatch(tmp_path: Path):
+    app, _ = build_app(tmp_path)
+    registry = app.state.registry
+    store = app.state.model_entitlements
+    registry.legacy_minimum_model = lambda: "gpt-5.6-sol"
+    registry.routing_key_context.set("key_1")
+    store.upsert("key", "key_1", "allow", ["gpt-5.6-sol"])
+
+    tokens = set_model_context("default")
+    try:
+        # The logical alias is checked against the concrete administrator mapping.
+        assert registry.resolve_client(None) == "worker_1"
+
+        # A denial of that mapped model still blocks the default alias.
+        store.upsert("key", "key_1", "deny", ["gpt-5.6-sol"])
+        with pytest.raises(HTTPException) as denied:
+            registry.resolve_client(None)
+        assert denied.value.status_code == 403
+        assert denied.value.detail["reason"] == "explicit_deny"
+    finally:
+        reset_model_context(tokens)

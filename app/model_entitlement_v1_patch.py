@@ -19,6 +19,7 @@ from .admin_audit import AdminAuditError, AdminAuditStore
 from .admin_auth import SESSION_COOKIE
 from .user_commerce import USER_SESSION_COOKIE
 from .user_subscriptions import UserSubscriptionError, UserSubscriptionStore
+from .model_catalog import normalize_concrete_model_id, normalize_model_id
 from .model_entitlements import (
     ModelEntitlementError,
     ModelEntitlementStore,
@@ -332,18 +333,31 @@ def install_model_entitlements(app: FastAPI) -> FastAPI:
 
     # Web Chat carries two independent identities: the per-user key ID for
     # account/tenant policies and the shared managed key ID for service-level
-    # key policies. Both must allow a model.
+    # key policies. Both must allow a model. Resolve the logical default alias
+    # to the administrator's concrete mapping before evaluating either policy;
+    # without a mapping, the existing unresolved-alias fail-closed behavior
+    # remains in force.
     registry.shared_api_key_context = contextvars.ContextVar(
         "chat2api_shared_api_key_context", default=""
     )
 
+    def _entitlement_target_model(model_id: str | None) -> str:
+        normalized = normalize_model_id(model_id)
+        if normalized == "default":
+            getter = getattr(registry, "legacy_minimum_model", None)
+            mapped = normalize_concrete_model_id(getter()) if callable(getter) else None
+            if mapped:
+                return mapped
+        return normalized or str(model_id or "")
+
     def _decision_with_shared_key(key_id: str | None, model_id: str | None) -> dict[str, Any]:
-        user_decision = _decision(key_id, model_id)
+        entitlement_model = _entitlement_target_model(model_id)
+        user_decision = _decision(key_id, entitlement_model)
         shared_key_id = str(registry.shared_api_key_context.get() or "").strip()
         if not shared_key_id or shared_key_id == key_id or shared_key_id == "master":
             return user_decision
         shared_decision = store.evaluate(
-            str(model_id or ""),
+            entitlement_model,
             key_id=shared_key_id,
             user_id=None,
             tenant_id=None,
