@@ -112,6 +112,38 @@ def test_video_stream_close_and_idle_expiry():
     assert again["stream_id"] not in store.sessions
 
 
+def test_worker_restart_reopens_same_request_with_fresh_keyframe_and_no_old_frames():
+    store=NativeVideoStreamStore()
+    old_socket=object()
+    first=store.create(request_id="req_native_worker_restart123",owner_key_id="owner",
+        client_id="worker",websocket=old_socket,revision=9,
+        canvases=[{"index":0,"width":320,"height":240}])
+    assert store.ingest(client_id="worker",websocket=old_socket,owner_key_id="owner",
+        message=event(first,frames=[frame(0,1_000_000,True,b"before-restart")]))["accepted"]
+    assert store.close_socket(old_socket)==1
+    assert first["stream_id"] not in store.sessions
+    assert store.poll(stream_id=first["stream_id"],owner_key_id="owner",
+        request_id=first["request_id"],canvas_index=0,after=-1) is None
+
+    new_socket=object()
+    resumed=store.create(request_id=first["request_id"],owner_key_id="owner",
+        client_id="worker",websocket=new_socket,revision=9,
+        canvases=[{"index":0,"width":320,"height":240}])
+    assert resumed["stream_id"]!=first["stream_id"]
+    delta=event(resumed,batch="b"*32,frames=[frame(1,1_033_333,False,b"delta-after-restart")])
+    assert store.ingest(client_id="worker",websocket=new_socket,owner_key_id="owner",
+        message=delta)["reason"]=="keyframe-required"
+    keyframe=event(resumed,batch="c"*32,frames=[frame(2,1_066_666,True,b"recovery-keyframe")])
+    assert store.ingest(client_id="worker",websocket=new_socket,owner_key_id="owner",
+        message=keyframe)["accepted"]
+    recovered=store.poll(stream_id=resumed["stream_id"],owner_key_id="owner",
+        request_id=resumed["request_id"],canvas_index=0,after=-1)
+    assert [item["sequence"] for item in recovered["frames"]]==[2]
+    assert recovered["frames"][0]["keyframe"] is True
+    assert recovered["frames"][0]["timestamp_us"]>1_000_000
+    assert b"before-restart" not in base64.b64decode(recovered["frames"][0]["data"])
+
+
 def test_worker_heartbeat_keeps_static_stream_alive_and_expires_dead_worker():
     now=[0.0]
     store=NativeVideoStreamStore(clock=lambda:now[0])
