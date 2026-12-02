@@ -167,6 +167,42 @@ def test_broker_extracts_forwarded_citation_roots_for_web_chat_mode() -> None:
     asyncio.run(scenario())
 
 
+def test_broker_uses_explicit_references_when_tool_metadata_was_truncated() -> None:
+    async def scenario() -> None:
+        broker = RequestBroker()
+        state = await broker.create("req_tool_refs_truncated", "worker-client")
+        state.mode1_web_chat = True
+
+        accepted = await broker.publish("req_tool_refs_truncated", {
+            "type": "chat.tool.result",
+            "tool_name": "browser.search",
+            "call_id": "call-truncated",
+            "result_id": "result-truncated",
+            "status": "completed",
+            "output": "Found sources",
+            "metadata": {
+                "truncated": True,
+                "preview": "{\\"search_results\\":[large unrelated payload]",
+            },
+            "references": [{
+                "url": "https://tool.example.org/source",
+                "title": "Tool result source",
+                "id": "turnTool0",
+            }],
+        })
+
+        assert accepted is True
+        event = await state.queue.get()
+        assert event["references"] == [{
+            "url": "https://tool.example.org/source",
+            "title": "Tool result source",
+            "snippet": "",
+            "id": "turnTool0",
+        }]
+
+    asyncio.run(scenario())
+
+
 def test_broker_does_not_forward_web_chat_citations_to_mode2_sdk_events() -> None:
     async def scenario() -> None:
         broker = RequestBroker()
