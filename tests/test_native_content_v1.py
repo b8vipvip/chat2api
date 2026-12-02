@@ -71,6 +71,57 @@ def test_native_interaction_ids_are_unique_typed_and_private_to_web_chat():
 
 
 
+def test_native_multi_select_listbox_is_typed_and_backward_compatible():
+    from app.native_content_v1 import native_public_v1_tree
+
+    payload={
+        "version":1,"revision":12,
+        "root":{"tag":"div","children":[
+            {"tag":"div","control":{"kind":"listbox","label":"Filters","disabled":False,
+                "group":"lb_12","multiselectable":True},"children":[
+                {"tag":"button","interaction_id":"nc_12_1","control":{
+                    "kind":"listbox_option","label":"Open","disabled":False,"selected":True,
+                    "group":"lb_12","multiselectable":True}},
+                {"tag":"button","interaction_id":"nc_12_2","control":{
+                    "kind":"listbox_option","label":"Assigned","disabled":False,"selected":True,
+                    "group":"lb_12","multiselectable":True}},
+                {"tag":"button","interaction_id":"nc_12_3","control":{
+                    "kind":"listbox_option","label":"Closed","disabled":False,"selected":False,
+                    "group":"lb_12","multiselectable":True}},
+            ]},
+        ]},
+    }
+    validated=validate_native_snapshot(payload)
+    listbox=validated["root"]["children"][0]
+    assert listbox["control"]["multiselectable"] is True
+    assert [item["control"]["selected"] for item in listbox["children"]]==[True,True,False]
+    assert "interaction_id" not in json.dumps(native_public_v1_tree(validated["root"]))
+
+    legacy={
+        "version":1,"revision":13,
+        "root":{"tag":"div","children":[
+            {"tag":"div","control":{"kind":"listbox","label":"Legacy","disabled":False,"group":"lb_13"},
+             "children":[
+                {"tag":"button","interaction_id":"nc_13_1","control":{
+                    "kind":"listbox_option","label":"A","disabled":False,"selected":True,"group":"lb_13"}},
+                {"tag":"button","interaction_id":"nc_13_2","control":{
+                    "kind":"listbox_option","label":"B","disabled":False,"selected":False,"group":"lb_13"}},
+             ]},
+        ]},
+    }
+    assert validate_native_snapshot(legacy)["root"]["children"][0]["control"]["multiselectable"] is False
+
+    single_invalid=json.loads(json.dumps(legacy))
+    single_invalid["root"]["children"][0]["children"][1]["control"]["selected"]=True
+    with pytest.raises(ValueError,match="multiple selected"):
+        validate_native_snapshot(single_invalid)
+
+    mismatched=json.loads(json.dumps(payload))
+    mismatched["root"]["children"][0]["children"][0]["control"]["multiselectable"]=False
+    with pytest.raises(ValueError,match="mode"):
+        validate_native_snapshot(mismatched)
+
+
 def test_native_semantic_tabs_are_typed_and_private_to_web_chat():
     from app.native_content_v1 import native_public_v1_tree
 
