@@ -131,6 +131,70 @@
     return rows;
   }
 
+  function snapshotPlainText(value,limit=240) {
+    if(!value || typeof value!=="object" || limit<=0)return "";
+    let text=typeof value.text==="string"?value.text:"";
+    for(const child of value.children||[]) {
+      if(text.length>=limit)break;
+      text+=snapshotPlainText(child,limit-text.length);
+    }
+    return text.slice(0,limit);
+  }
+
+  function sourceChipInfo(value,references) {
+    if(!value || !Array.isArray(references) || !references.length)return null;
+    const actionButton=value.tag==="button" && value.control?.kind==="action";
+    const inlineChip=["span","div"].includes(value.tag) &&
+      ["inline-flex","flex"].includes(value.style?.display);
+    if(!actionButton && !inlineChip)return null;
+    const raw=actionButton?value.control.label:snapshotPlainText(value);
+    const text=String(raw||"").replace(/\\s+/g,"").toLowerCase();
+    if(!text || text.length>220)return null;
+    for(let index=0;index<references.length;index++) {
+      const host=new URL(references[index].url).hostname.toLowerCase();
+      if(text===host)return {index,count:1};
+      if(text.startsWith(host+"+")) {
+        const extra=text.slice(host.length+1);
+        if(/^\\d{1,2}$/.test(extra))
+          return {index,count:Math.min(8,Number(extra)+1)};
+      }
+    }
+    return null;
+  }
+
+  function appendSourceChipLinks(element,info,context) {
+    const references=(context.references||[]).slice(info.index,info.index+info.count);
+    const fresh=references.filter(reference=>!context.inlineReferenceUrls?.has(reference.url));
+    if(!fresh.length)return element;
+    const wrapper=document.createElement("span");
+    wrapper.className="native-source-chip-with-links";
+    wrapper.style.display="inline-flex";
+    wrapper.style.alignItems="center";
+    wrapper.style.gap="4px";
+    wrapper.appendChild(element);
+    const links=document.createElement("span");
+    links.className="native-source-chip-links";
+    links.style.display="inline-flex";
+    links.style.alignItems="center";
+    links.style.gap="3px";
+    for(const reference of fresh) {
+      const index=context.references.findIndex(item=>item.url===reference.url);
+      if(index<0)continue;
+      const link=document.createElement("a");
+      link.className="native-inline-reference";
+      link.href=reference.url;
+      link.target="_blank";
+      link.rel="noopener noreferrer nofollow";
+      link.referrerPolicy="no-referrer";
+      decorateReference(link,reference,index);
+      link.textContent="["+(index+1)+"]";
+      links.appendChild(link);
+      context.inlineReferenceUrls?.add(reference.url);
+    }
+    if(links.childNodes.length)wrapper.appendChild(links);
+    return wrapper;
+  }
+
   function decorateReference(link,reference,index) {
     const host=new URL(reference.url).hostname;
     const preview=[reference.title,host,reference.snippet].filter(Boolean).join("\n");
@@ -1091,6 +1155,7 @@
   function createNode(value,snapshot,depth,context) {
     if (depth > 64) throw new Error("native tree depth exceeded");
     const tag = value.tag;
+    const sourceChip=sourceChipInfo(value,context.references);
     if(tag==="math"){
       const annotated=renderAnnotatedMath(value);
       if(annotated) return annotated;
@@ -1198,7 +1263,7 @@
       element.setAttribute("aria-disabled",String(value.control.disabled));
       applyCapturedStyle(element,value,depth,context);
       bindNativeActionInteraction(element,value,context);
-      return element;
+      return sourceChip?appendSourceChipLinks(element,sourceChip,context):element;
     } else if (tag==="button" && value.control?.kind==="toggle") {
       element=document.createElement("button");
       element.type="button";
@@ -1282,6 +1347,7 @@
         if(referenceIndex>=0){
           element.className="native-inline-reference";
           decorateReference(element,context.references[referenceIndex],referenceIndex);
+          context.inlineReferenceUrls?.add(href);
         }
       }
     } else element = document.createElement(tag);
@@ -1339,6 +1405,7 @@
       element.className="native-code-pre";
       element.setAttribute("tabindex","0");
     }
+    if(sourceChip && tag!=="button")element=appendSourceChipLinks(element,sourceChip,context);
     if(tag==="math" && value.math_attrs?.display==="block"){
       const wrapper=document.createElement("div");
       wrapper.className="native-math-scroll";
@@ -1449,8 +1516,9 @@
       state.textContent = (snapshot.finality === "verified-final" ? "ChatGPT 原生内容 · 终态快照已校验" : "ChatGPT 原生内容 · 实时更新，最终校验中") +
         (hasLocalOnlyControls(snapshot.root,onInteraction) ? " · 部分控件仅在本地预览" : "");
       const references = normalizeSourceReferences(sourceReferences);
+      const inlineReferenceUrls=new Set();
       const root = document.createElement("div"); root.className = "native-rich-root";
-      root.appendChild(createNode(snapshot.root,snapshot,0,{references,layouts:classifyLayout(snapshot.root),radioGroups:new Map(),radioSelection:new Map(),radioMembers:new Map(),pendingRadioGroups:new Set(),radioIndex:0,tabSelection:new Map(),pendingTabGroups:new Set(),listboxSelection:new Map(),pendingListboxGroups:new Set(),prefix:"native-"+(++renderSequence),onInteraction,revision:snapshot.revision}));
+      root.appendChild(createNode(snapshot.root,snapshot,0,{references,inlineReferenceUrls,layouts:classifyLayout(snapshot.root),radioGroups:new Map(),radioSelection:new Map(),radioMembers:new Map(),pendingRadioGroups:new Set(),radioIndex:0,tabSelection:new Map(),pendingTabGroups:new Set(),listboxSelection:new Map(),pendingListboxGroups:new Set(),prefix:"native-"+(++renderSequence),onInteraction,revision:snapshot.revision}));
       const files = document.createElement("div"); files.className = "native-generated-files";
       for (const item of snapshot.files) {
         if (!item || typeof item !== "object" || typeof item.filename !== "string") continue;
@@ -1485,14 +1553,16 @@
       }
       host.replaceChildren(state,root);
       if (files.childNodes.length) host.appendChild(files);
-      if (references.length) {
+      const remainingReferences=references.filter(reference=>!inlineReferenceUrls.has(reference.url));
+      if (remainingReferences.length) {
         const section = document.createElement("section");
         section.className = "native-source-references";
         const heading = document.createElement("div");
         heading.className = "native-source-references-title";
         heading.textContent = "引用来源";
         section.appendChild(heading);
-        references.forEach((reference,index) => {
+        remainingReferences.forEach(reference => {
+          const index=references.findIndex(item=>item.url===reference.url);
           const link = document.createElement("a");
           link.className = "native-source-reference";
           link.href = reference.url;

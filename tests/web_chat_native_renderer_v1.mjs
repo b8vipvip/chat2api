@@ -270,13 +270,42 @@ function findAll(node,predicate,result=[]) {
   return result;
 }
 const sourceCards = findAll(renderedHost,node=>node.className==="native-source-reference");
-assert.equal(sourceCards.length,1);
-assert.equal(sourceCards[0].href,"https://docs.python.org/3/");
-assert.equal(sourceCards[0].target,"_blank");
-assert.equal(sourceCards[0].rel,"noopener noreferrer nofollow");
-assert.equal(sourceCards[0].referrerPolicy,"no-referrer");
-assert.equal(sourceCards[0].childNodes[0].textContent,"[1] Python docs");
-assert.equal(sourceCards[0].childNodes[1].textContent,"Official documentation");
+assert.equal(sourceCards.length,0,
+  "an already-rendered native anchor must not be duplicated in the source footer");
+
+const fallbackSourceHost=new FakeElement("host");
+const fallbackSourceSnapshot={version:1,revision:13,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:[{tag:"p",text:"A reply without a native source anchor."}]}};
+assert(renderer.renderNativeSnapshot(fallbackSourceHost,fallbackSourceSnapshot,[{
+  url:"https://docs.python.org/3/",title:"Python docs",snippet:"Official documentation"
+}]));
+const fallbackSourceCards=findAll(fallbackSourceHost,node=>node.className==="native-source-reference");
+assert.equal(fallbackSourceCards.length,1);
+assert.equal(fallbackSourceCards[0].href,"https://docs.python.org/3/");
+assert.equal(fallbackSourceCards[0].childNodes[0].textContent,"[1] Python docs");
+assert.equal(fallbackSourceCards[0].childNodes[1].textContent,"Official documentation");
+
+// A ChatGPT source pill may be an inline-flex span rather than an anchor.
+// Reattach all grouped public URLs as inline numbered links at that exact spot.
+const sourceChipReferences=[
+  {url:"https://old.narit.or.th/",title:"NARIT",snippet:"Thai calendar source"},
+  {url:"https://library.example.org/",title:"National library",snippet:"Calendar research"},
+  {url:"https://research.example.org/",title:"Calendar research",snippet:"Regional study"},
+  {url:"https://archive.example.org/",title:"Archive",snippet:"Historical calendar"},
+];
+const sourceChipSnapshot={version:1,revision:14,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:[{tag:"p",children:[{
+    tag:"span",style:{display:"inline-flex",gap:"4px"},children:[
+      {tag:"span",text:"old.narit.or.th"},
+      {tag:"span",text:"+3"}
+    ]
+  }]}]}};
+const sourceChipHost=new FakeElement("host");
+assert(renderer.renderNativeSnapshot(sourceChipHost,sourceChipSnapshot,sourceChipReferences));
+const inlineSourceLinks=findAll(sourceChipHost,node=>node.className==="native-inline-reference");
+assert.equal(inlineSourceLinks.length,4);
+assert.deepEqual(inlineSourceLinks.map(node=>node.href),sourceChipReferences.map(item=>item.url));
+assert.equal(findAll(sourceChipHost,node=>node.className==="native-source-reference").length,0);
 const renderedAudio = findTag(renderedHost,"audio");
 const renderedVideo = findTag(renderedHost,"video");
 assert.ok(renderedAudio);
