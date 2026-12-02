@@ -123,6 +123,32 @@ def ensure_removed(name):
         raise RuntimeError("Sandbox cleanup could not be verified") from exc
 
 
+def start_session_process(command,name):
+    """Start a long-lived sandbox and publish no session until its IPC pipes are ready."""
+    process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL,close_fds=True)
+    try:
+        os.set_blocking(process.stdin.fileno(),False)
+        os.set_blocking(process.stdout.fileno(),False)
+    except BaseException:
+        try:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=5)
+        finally:
+            try:
+                process.stdin.close()
+            finally:
+                try:
+                    process.stdout.close()
+                finally:
+                    # Killing the docker CLI alone does not guarantee removal
+                    # of the named container if pipe setup failed.
+                    ensure_removed(name)
+        raise
+    return process
+
+
 def run_sandbox(payload, image, browser=False, client=None):
     name = "dot-" + uuid.uuid4().hex
     cmd = sandbox_command(name,image,browser)
@@ -658,10 +684,7 @@ def session_command(owner, task, tool, args, client=None, *, manual=False):
         cmd = sandbox_command(name,configured_image("DOT_BROWSER_SESSION_IMAGE"),browser=True)
         idx = cmd.index("30s")
         cmd[idx:] = ["1800s","python3","-I","-B","/opt/dot/session.py"]
-        proc = subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL,close_fds=True)
-        os.set_blocking(proc.stdin.fileno(),False)
-        os.set_blocking(proc.stdout.fileno(),False)
+        proc = start_session_process(cmd,name)
         session = {"task":task,"name":name,"process":proc,"last":time.monotonic(),"created":time.monotonic()}
         SESSIONS[owner] = session
     proc = session["process"]
@@ -1553,10 +1576,7 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
         cmd=desktop_sandbox_command(name,image_digest)
         idx=cmd.index("30s")
         cmd[idx:]=["1800s","python3","-I","-B","/opt/dot/desktop.py"]
-        proc=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL,close_fds=True)
-        os.set_blocking(proc.stdin.fileno(),False)
-        os.set_blocking(proc.stdout.fileno(),False)
+        proc=start_session_process(cmd,name)
         session={"task":task,"name":name,"process":proc,"created":time.monotonic(),"last":time.monotonic(),
                  "image":image_digest,"io_lock":threading.Lock(),"autosave_thread":None,"autosave_cancel":None}
         DESKTOP_SESSIONS[owner]=session
