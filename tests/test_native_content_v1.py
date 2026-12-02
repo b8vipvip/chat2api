@@ -1474,6 +1474,6 @@ def test_native_aria_tree_schema_selection_and_group_invariants():
         validate_native_snapshot(empty)
 
     orphan=json.loads(json.dumps(payload))
-    orphan["root"]["children"][0]["children"][1]["control"]["group"]="tr_33"
+    orphan["root"]["children"].append(item(4,"orphan",level=1,pos=1,size=1))
     with pytest.raises(ValueError,match="must belong"):
         validate_native_snapshot(orphan)
