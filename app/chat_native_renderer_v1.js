@@ -152,12 +152,18 @@
     if(!text || text.length>220)return null;
     for(let index=0;index<references.length;index++) {
       const host=new URL(references[index].url).hostname.toLowerCase();
-      const hostIndex=text.indexOf(host);
-      if(hostIndex<0)continue;
-      const suffix=text.slice(hostIndex+host.length);
-      if(!suffix)return {index,count:1};
-      const extra=suffix.match(/^\+(\d{1,2})$/);
-      if(extra)return {index,count:Math.min(8,Number(extra[1])+1)};
+      // ChatGPT's visible source pill often omits the conventional "www."
+      // prefix even when the canonical citation URL retains it (or vice versa).
+      const hostVariants=host.startsWith("www.")
+        ? [host,host.slice(4)] : [host,"www."+host];
+      for(const candidate of hostVariants) {
+        const hostIndex=text.indexOf(candidate);
+        if(hostIndex<0)continue;
+        const suffix=text.slice(hostIndex+candidate.length);
+        if(!suffix)return {index,count:1};
+        const extra=suffix.match(/^\+(\d{1,2})$/);
+        if(extra)return {index,count:Math.min(8,Number(extra[1])+1)};
+      }
     }
     if(actionButton && /\b(?:sources?|citations?|references?)\b/i.test(String(raw||"")))
       return {index:0,count:references.length};

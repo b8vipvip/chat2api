@@ -282,7 +282,7 @@ assert.equal(sourceCards[0].childNodes[1].textContent,"Official documentation");
 // A ChatGPT source pill may be an inline-flex span rather than an anchor.
 // Reattach all grouped public URLs as inline numbered links at that exact spot.
 const sourceChipReferences=[
-  {url:"https://old.narit.or.th/",title:"NARIT",snippet:"Thai calendar source"},
+  {url:"https://www.old.narit.or.th/",title:"NARIT",snippet:"Thai calendar source"},
   {url:"https://library.example.org/",title:"National library",snippet:"Calendar research"},
   {url:"https://research.example.org/",title:"Calendar research",snippet:"Regional study"},
   {url:"https://archive.example.org/",title:"Archive",snippet:"Historical calendar"},

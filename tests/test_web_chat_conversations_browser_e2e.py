@@ -319,7 +319,7 @@ def test_web_chat_native_snapshot_adapts_to_client_theme() -> None:
                   {tag:'p',text:'After table'}
                 ]}
               }, [
-                {url:'https://old.narit.or.th/',title:'NARIT',snippet:'Thai calendar source'},
+                {url:'https://www.old.narit.or.th/',title:'NARIT',snippet:'Thai calendar source'},
                 {url:'https://library.example.org/',title:'National library',snippet:'Calendar research'},
                 {url:'https://research.example.org/',title:'Calendar research',snippet:'Regional study'},
                 {url:'https://archive.example.org/',title:'Archive',snippet:'Historical calendar'}
@@ -333,7 +333,7 @@ def test_web_chat_native_snapshot_adapts_to_client_theme() -> None:
                     page.evaluate("(theme) => document.documentElement.dataset.theme = theme", theme)
                     assert page.locator(".native-rich-root p").first.evaluate("(el) => getComputedStyle(el).color") == text_color
                     assert page.locator(".native-inline-reference").count() == 4
-                    assert page.locator(".native-inline-reference").nth(0).get_attribute("href") == "https://old.narit.or.th/"
+                    assert page.locator(".native-inline-reference").nth(0).get_attribute("href") == "https://www.old.narit.or.th/"
                     assert page.locator(".native-inline-reference").nth(3).get_attribute("href") == "https://archive.example.org/"
                     assert page.locator(".native-inline-reference").first.evaluate("(el) => getComputedStyle(el).textDecorationLine") == "underline"
                     assert page.get_by_text("Native accent", exact=True).evaluate(
