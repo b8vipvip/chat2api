@@ -413,6 +413,14 @@ def _validate_native_control(tag: str, control: object) -> dict:
                     or not re.fullmatch(r"lb_[1-9][0-9]{0,3}",control["group"])):
                 raise ValueError("Invalid native listbox")
             control.setdefault("multiselectable",False)
+        elif kind == "tree":
+            required={"kind","label","disabled","group","multiselectable"}
+            if (set(control)!=required or not _control_text(control.get("label"),160)
+                    or not control["label"].strip() or type(control.get("disabled")) is not bool
+                    or type(control.get("multiselectable")) is not bool
+                    or not isinstance(control.get("group"),str)
+                    or not re.fullmatch(r"tr_[1-9][0-9]{0,3}",control["group"])):
+                raise ValueError("Invalid native ARIA tree")
         else:
             raise ValueError("Invalid native interactive container")
     elif tag == "button":
@@ -455,6 +463,22 @@ def _validate_native_control(tag: str, control: object) -> dict:
                     or not re.fullmatch(r"lb_[1-9][0-9]{0,3}",control["group"])):
                 raise ValueError("Invalid native listbox option")
             control.setdefault("multiselectable",False)
+        elif kind == "treeitem":
+            required={"kind","label","disabled","selected","expanded","expandable","group",
+                      "multiselectable","level","posinset","setsize"}
+            if (set(control)!=required or not _control_text(control.get("label"),160)
+                    or not control["label"].strip() or type(control.get("disabled")) is not bool
+                    or type(control.get("selected")) is not bool or type(control.get("expanded")) is not bool
+                    or type(control.get("expandable")) is not bool
+                    or (control["expanded"] and not control["expandable"])
+                    or type(control.get("multiselectable")) is not bool
+                    or type(control.get("level")) is not int or not 1<=control["level"]<=64
+                    or type(control.get("posinset")) is not int or not 1<=control["posinset"]<=128
+                    or type(control.get("setsize")) is not int or not 1<=control["setsize"]<=128
+                    or control["posinset"]>control["setsize"]
+                    or not isinstance(control.get("group"),str)
+                    or not re.fullmatch(r"tr_[1-9][0-9]{0,3}",control["group"])):
+                raise ValueError("Invalid native ARIA tree item")
         elif kind == "action":
             if set(control) != {"kind", "label", "disabled"}:
                 raise ValueError("Unsupported button action")
@@ -544,6 +568,10 @@ def validate_native_snapshot(payload: object) -> dict:
     listbox_option_groups: set[str] = set()
     listbox_multiselectable: dict[str,bool] = {}
     selected_listbox_options: dict[str,int] = {}
+    tree_groups: set[str] = set()
+    tree_item_groups: set[str] = set()
+    selected_tree_items: dict[str,int] = {}
+    tree_multiselectable: dict[str,bool] = {}
     selected_aria_radios: set[str] = set()
     canvas_surface_ids: set[int] = set()
 
@@ -686,6 +714,16 @@ def validate_native_snapshot(payload: object) -> dict:
                 child_listbox_disabled=control["disabled"]
                 child_listbox_multiselectable=control["multiselectable"]
                 listbox_multiselectable[group]=control["multiselectable"]
+            elif tag == "div" and control.get("kind") == "tree":
+                group=control["group"]
+                if group in tree_groups:
+                    raise ValueError("Duplicate native ARIA tree group")
+                tree_groups.add(group)
+                tree_multiselectable[group]=control["multiselectable"]
+            elif tag == "button" and control.get("kind") == "treeitem":
+                tree_item_groups.add(control["group"])
+                if "interaction_id" not in value:
+                    raise ValueError("Native tree item requires an interaction ID")
             elif tag == "button" and control.get("kind") == "listbox_option":
                 group=control["group"]
                 if parent_listbox_group!=group:
@@ -773,7 +811,7 @@ def validate_native_snapshot(payload: object) -> dict:
                                        "intrinsic_height", "source_sha256")):
             raise ValueError("Image reference on non-image element")
         if (tag in {"details", "select"} or
-                tag=="div" and (value.get("control") or {}).get("kind")=="listbox") and "children" not in value:
+                tag=="div" and (value.get("control") or {}).get("kind") in {"listbox","tree"}) and "children" not in value:
             raise ValueError("Interactive container requires children")
         if tag in {"input", "select", "button"} and "text" in value:
             raise ValueError("Interactive control cannot carry arbitrary text")
@@ -824,6 +862,11 @@ def validate_native_snapshot(payload: object) -> dict:
                     or not isinstance(child.get("control"),dict)
                     or child["control"].get("kind")!="listbox_option" for child in children)):
                 raise ValueError("Listbox must contain 1 to 64 typed options")
+            if tag=="div" and (value.get("control") or {}).get("kind")=="tree" and (
+                    not 1<=len(children)<=128 or any(not isinstance(child,dict) or child.get("tag")!="button"
+                    or not isinstance(child.get("control"),dict)
+                    or child["control"].get("kind")!="treeitem" for child in children)):
+                raise ValueError("ARIA tree must contain 1 to 128 typed tree items")
             if tag == "details":
                 summaries = [index for index, child in enumerate(children)
                              if isinstance(child, dict) and child.get("tag") == "summary"]
@@ -839,6 +882,21 @@ def validate_native_snapshot(payload: object) -> dict:
                 raise ValueError("Invalid SVG children")
             result["children"] = [node(child, depth + 1, tag, child_tab_group, child_listbox_group,
                                      child_listbox_disabled, child_listbox_multiselectable) for child in children]
+            if tag=="div" and (result.get("control") or {}).get("kind")=="tree":
+                control=result["control"]
+                group=control["group"]
+                selected=0
+                for child in result["children"]:
+                    item=child.get("control",{})
+                    if (child.get("tag")!="button" or item.get("kind")!="treeitem"
+                            or item.get("group")!=group
+                            or item.get("multiselectable")!=control["multiselectable"]
+                            or (control["disabled"] and not item.get("disabled"))):
+                        raise ValueError("ARIA tree item does not match its tree")
+                    selected+=int(item["selected"])
+                selected_tree_items[group]=selected
+                if not control["multiselectable"] and selected>1:
+                    raise ValueError("ARIA tree has multiple selected items")
         if tag == "select":
             option_controls = [child.get("control", {}) for child in result.get("children", [])]
             selected_options = [item for item in option_controls if item.get("selected") is True]
@@ -857,6 +915,8 @@ def validate_native_snapshot(payload: object) -> dict:
     if any(not listbox_multiselectable.get(group,False) and selected_listbox_options.get(group,0)>1
            for group in listbox_groups):
         raise ValueError("Native listbox has multiple selected options")
+    if tree_groups != tree_item_groups:
+        raise ValueError("Native tree items must belong to a captured tree")
     output = {"version": 1, "revision": revision, "root": root}
     if len(json.dumps(output, ensure_ascii=False).encode("utf-8")) > MAX_BYTES:
         raise ValueError("Native snapshot byte cap")
