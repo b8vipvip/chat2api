@@ -530,6 +530,9 @@ assert.deepEqual(renderedMultiOptions.map(node=>node.attributes["aria-selected"]
 // the next action uses the new request-scoped control IDs and revision.
 const refreshedMultiListbox=structuredClone(multiListboxSnapshot);
 refreshedMultiListbox.revision=15;
+refreshedMultiListbox.root.children[0].children.forEach((item,index)=>{
+  item.interaction_id="nc_15_"+(index+1);
+});
 refreshedMultiListbox.root.children[0].children[0].control.selected=false;
 const refreshedHost=new FakeElement("host");
 const refreshedCalls=[];
