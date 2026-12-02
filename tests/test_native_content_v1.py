@@ -1429,3 +1429,51 @@ def test_custom_disclosure_control_is_typed_without_arbitrary_target():
     node["control"]["target"]="arbitrary-dom-id"
     with pytest.raises(ValueError):
         validate_native_snapshot(doc)
+
+
+def test_native_aria_tree_schema_selection_and_group_invariants():
+    group="tr_31"
+    def item(index,label,*,selected=False,level=1,pos=1,size=1,expanded=False,expandable=False):
+        return {"tag":"button","interaction_id":f"nc_31_{index}","control":{
+            "kind":"treeitem","label":label,"disabled":False,"selected":selected,
+            "expanded":expanded,"expandable":expandable,"group":group,"multiselectable":False,
+            "level":level,"posinset":pos,"setsize":size,
+        }}
+    payload={"version":1,"revision":31,"root":{"tag":"div","children":[{
+        "tag":"div","control":{"kind":"tree","label":"Files","disabled":False,
+            "group":group,"multiselectable":False},
+        "children":[item(1,"src",selected=True,level=1,pos=1,size=2,expanded=True,expandable=True),
+                    item(2,"index.ts",level=2,pos=1,size=1),
+                    item(3,"README.md",level=1,pos=2,size=2)],
+    }]}}
+    assert validate_native_snapshot(payload)==payload
+
+    multiple=json.loads(json.dumps(payload))
+    multiple["root"]["children"][0]["children"][1]["control"]["selected"]=True
+    with pytest.raises(ValueError,match="multiple selected"):
+        validate_native_snapshot(multiple)
+
+    mismatched=json.loads(json.dumps(payload))
+    mismatched["root"]["children"][0]["children"][1]["control"]["group"]="tr_32"
+    with pytest.raises(ValueError,match="does not match"):
+        validate_native_snapshot(mismatched)
+
+    enabled_child=json.loads(json.dumps(payload))
+    enabled_child["root"]["children"][0]["control"]["disabled"]=True
+    with pytest.raises(ValueError,match="does not match"):
+        validate_native_snapshot(enabled_child)
+
+    missing_interaction=json.loads(json.dumps(payload))
+    missing_interaction["root"]["children"][0]["children"][0].pop("interaction_id")
+    with pytest.raises(ValueError,match="interaction ID"):
+        validate_native_snapshot(missing_interaction)
+
+    empty=json.loads(json.dumps(payload))
+    empty["root"]["children"][0]["children"]=[]
+    with pytest.raises(ValueError,match="1 to 128"):
+        validate_native_snapshot(empty)
+
+    orphan=json.loads(json.dumps(payload))
+    orphan["root"]["children"][0]["children"][1]["control"]["group"]="tr_33"
+    with pytest.raises(ValueError,match="must belong"):
+        validate_native_snapshot(orphan)
