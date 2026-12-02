@@ -1487,14 +1487,15 @@ def test_desktop_environment_restore_rolls_back_partial_config_on_symlink_parent
     assert list(outside.iterdir())==[]
 
 
-def test_desktop_close_reaps_all_children_when_one_exits_during_terminate(tmp_path):
+def test_desktop_close_reaps_all_children_when_one_exits_during_terminate(tmp_path,monkeypatch):
     import importlib.util
     spec=importlib.util.spec_from_file_location("desktop_child_teardown_race",
         Path(__file__).resolve().parents[1]/"dot_compute/desktop.py")
     child=importlib.util.module_from_spec(spec)
     spec.loader.exec_module(child)
     desktop=child.Desktop.__new__(child.Desktop)
-    desktop.workspace_fd=None
+    desktop.workspace_fd=123
+    monkeypatch.setattr(child.os,"close",lambda fd:(_ for _ in ()).throw(OSError("already closed")))
     events=[]
     class ExitedDuringTerminate:
         pid=101
@@ -1528,6 +1529,7 @@ def test_desktop_close_reaps_all_children_when_one_exits_during_terminate(tmp_pa
     assert "race_wait" in events
     assert stubborn.killed and "stubborn_wait_2" in events
     assert "healthy_terminate" in events and "healthy_wait" in events
+    assert desktop.workspace_fd is None
     assert desktop.children==[] and desktop.apps==[] and desktop.app_names=={}
 
 
