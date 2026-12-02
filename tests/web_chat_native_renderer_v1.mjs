@@ -521,12 +521,28 @@ assert.equal(renderedMultiListbox.attributes["aria-multiselectable"],"true");
 assert.equal(renderedMultiOptions.length,3);
 assert.deepEqual(renderedMultiOptions.map(node=>node.attributes["aria-selected"]),["true","true","false"]);
 await renderedMultiOptions[0].click();
-await renderedMultiOptions[2].click();
-assert.deepEqual(multiListboxCalls.map(call=>[call.interaction_id,call.action,call.value]),[
-  ["nc_14_1","set_selected",false],
-  ["nc_14_3","set_selected",true],
+assert.deepEqual(multiListboxCalls.map(call=>[call.interaction_id,call.action,call.value,call.revision]),[
+  ["nc_14_1","set_selected",false,14],
 ]);
-assert.deepEqual(renderedMultiOptions.map(node=>node.attributes["aria-selected"]),["false","true","true"]);
+assert.deepEqual(renderedMultiOptions.map(node=>node.attributes["aria-selected"]),["false","true","false"]);
+
+// Acknowledgement refreshes the immutable snapshot and advances its revision;
+// the next action uses the new request-scoped control IDs and revision.
+const refreshedMultiListbox=structuredClone(multiListboxSnapshot);
+refreshedMultiListbox.revision=15;
+refreshedMultiListbox.root.children[0].children[0].control.selected=false;
+const refreshedHost=new FakeElement("host");
+const refreshedCalls=[];
+assert.equal(interactiveRenderer.renderNativeSnapshot(refreshedHost,refreshedMultiListbox,[],async payload=>{
+  refreshedCalls.push(payload);
+  return {ok:true,revision:payload.revision+1,persisted:true};
+}),true);
+const refreshedOptions=findAll(refreshedHost,node=>node.tagName==="button"&&node.attributes.role==="option");
+await refreshedOptions[2].click();
+assert.deepEqual(refreshedCalls.map(call=>[call.interaction_id,call.action,call.value,call.revision]),[
+  ["nc_15_3","set_selected",true,15],
+]);
+assert.deepEqual(refreshedOptions.map(node=>node.attributes["aria-selected"]),["false","true","true"]);
 console.log("native-renderer-aria-multiselect-listbox-passed");
 
 const toggleSnapshot={
