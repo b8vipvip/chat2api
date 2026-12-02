@@ -269,6 +269,25 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                             {tag:"button",interaction_id:"nc_2_15",control:{kind:"gridcell",label:"Closed",disabled:false,
                               selected:false,group:"gr_2",multiselectable:false,role:"gridcell",rowindex:2,colindex:1}},
                           ]},
+                          {tag:"div",style:{width:"320px"},control:{
+                            kind:"treegrid",label:"项目任务",disabled:false,group:"tgr_2",
+                            multiselectable:false,rowcount:2,colcount:2,
+                          },children:[
+                            {tag:"div",control:{kind:"treegridrow",group:"tgr_2",rowindex:1,level:1,
+                              expanded:true,expandable:true,selected:true,disabled:false,colcount:2},children:[
+                              {tag:"button",interaction_id:"nc_2_16",control:{kind:"treegridcell",label:"src",disabled:false,
+                                selected:true,group:"tgr_2",multiselectable:false,role:"rowheader",rowindex:1,colindex:1}},
+                              {tag:"button",interaction_id:"nc_2_17",control:{kind:"treegridcell",label:"Open",disabled:false,
+                                selected:false,group:"tgr_2",multiselectable:false,role:"gridcell",rowindex:1,colindex:2}},
+                            ]},
+                            {tag:"div",control:{kind:"treegridrow",group:"tgr_2",rowindex:2,level:2,
+                              expanded:false,expandable:false,selected:false,disabled:false,colcount:2},children:[
+                              {tag:"button",interaction_id:"nc_2_18",control:{kind:"treegridcell",label:"index.ts",disabled:false,
+                                selected:false,group:"tgr_2",multiselectable:false,role:"rowheader",rowindex:2,colindex:1}},
+                              {tag:"button",interaction_id:"nc_2_19",control:{kind:"treegridcell",label:"Assigned",disabled:false,
+                                selected:false,group:"tgr_2",multiselectable:false,role:"gridcell",rowindex:2,colindex:2}},
+                            ]},
+                          ]},
                         ]},
                       };
                       window.__nativeInteractionLog=[];
@@ -289,10 +308,18 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                     page.keyboard.press("ArrowRight")
                     grid_focus=page.evaluate("() => document.activeElement?.getAttribute('aria-colindex')")
                     page.keyboard.press("Enter")
-                    page.wait_for_function("() => window.__nativeInteractionLog?.length === 2", timeout=10000)
+                    page.locator("#native-rich-cross-engine .native-treegrid").focus()
+                    page.keyboard.press("ArrowDown")
+                    page.keyboard.press("ArrowRight")
+                    treegrid_child_level=page.evaluate("() => document.activeElement?.closest('.native-treegrid-row')?.getAttribute('aria-level')")
+                    page.keyboard.press("ArrowLeft")
+                    treegrid_parent_level=page.evaluate("() => document.activeElement?.closest('.native-treegrid-row')?.getAttribute('aria-level')")
+                    page.keyboard.press("Enter")
+                    page.wait_for_function("() => window.__nativeInteractionLog?.length === 3", timeout=10000)
                     interactions=page.evaluate("() => window.__nativeInteractionLog.map(item => [item.action,item.value])")
                     assert tree_focus == "src" and grid_focus == "2", f"{engine_name}: Tree/Grid keyboard focus navigation failed"
-                    assert interactions == [["activate",None],["activate",None]], f"{engine_name}: Tree/Grid keyboard activation did not dispatch"
+                    assert treegrid_child_level == "2" and treegrid_parent_level == "1", f"{engine_name}: TreeGrid hierarchical keyboard navigation failed"
+                    assert interactions == [["activate",None],["activate",None],["activate",None]], f"{engine_name}: Tree/Grid/TreeGrid keyboard activation did not dispatch"
 
                     # The native renderer inserts a lazy image. Wait for the
                     # browser to load it before asking for a decoded frame.
@@ -326,6 +353,13 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                         treeItem:box(".native-tree-item"),
                         grid:box(".native-grid"),
                         gridCell:box(".native-grid-cell"),
+                        treegrid:box(".native-treegrid"),
+                        treegridRow:box(".native-treegrid-row"),
+                        treegridCell:box(".native-treegrid-cell"),
+                        treegridRole:host.querySelector(".native-treegrid")?.getAttribute("role")||"",
+                        treegridLevel:host.querySelector(".native-treegrid-row[aria-level='2']")?.getAttribute("aria-level")||"",
+                        treegridRowCount:host.querySelectorAll(".native-treegrid-row").length,
+                        treegridCellCount:host.querySelectorAll(".native-treegrid-cell").length,
                         treeRole:host.querySelector(".native-tree")?.getAttribute("role")||"",
                         treeLevel:host.querySelector(".native-tree-item[aria-level='2']")?.getAttribute("aria-level")||"",
                         gridRole:host.querySelector(".native-grid")?.getAttribute("role")||"",
@@ -351,9 +385,11 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                     assert native_visual["treeRole"] == "tree" and native_visual["treeLevel"] == "2"
                     assert native_visual["gridRole"] == "grid" and native_visual["gridRowIndex"] == "2" and native_visual["gridColIndex"] == "2"
                     assert native_visual["treeItemCount"] == 3 and native_visual["gridCellCount"] == 3
+                    assert native_visual["treegridRole"] == "treegrid" and native_visual["treegridLevel"] == "2"
+                    assert native_visual["treegridRowCount"] == 2 and native_visual["treegridCellCount"] == 4
                     for selector in ("table","image","action","range","select","disclosure",
                                      "popupTrigger","listbox","listboxOption","multiListbox","multiListboxOption",
-                                     "tree","treeItem","grid","gridCell"):
+                                     "tree","treeItem","grid","gridCell","treegrid","treegridRow","treegridCell"):
                         assert native_visual[selector] is not None
                         assert native_visual[selector]["width"] > 0
                         assert native_visual[selector]["height"] > 0
@@ -366,7 +402,7 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
 
         for metric in ("table","image","action","range","select","disclosure",
                        "popupTrigger","listbox","listboxOption","multiListbox","multiListboxOption",
-                       "tree","treeItem","grid","gridCell"):
+                       "tree","treeItem","grid","gridCell","treegrid","treegridRow","treegridCell"):
             for dimension in ("width","height"):
                 values=[float(results[name]["native_visual"][metric][dimension])
                         for name in ("chromium","firefox","webkit")]

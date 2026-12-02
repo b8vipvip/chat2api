@@ -33,6 +33,10 @@ class Element {
       for(let node=this;node;node=node.parentElement)
         if(node.getAttribute?.("role")==="tablist")return node;
     }
+    if(selector.includes("[role='treegrid']")){
+      for(let node=this;node;node=node.parentElement)
+        if(node.getAttribute?.("role")==="treegrid")return node;
+    }
     if(selector.includes("[role='grid']")){
       for(let node=this;node;node=node.parentElement)
         if(node.getAttribute?.("role")==="grid")return node;

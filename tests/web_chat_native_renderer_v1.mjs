@@ -4,15 +4,43 @@ import vm from "node:vm";
 
 const source = await readFile(new URL("../app/chat_native_renderer_v1.js", import.meta.url), "utf8");
 class FakeElement {
-  constructor(tagName) { this.tagName=tagName; this.childNodes=[]; this.style={}; this.attributes={}; }
-  appendChild(node) { this.childNodes.push(node); return node; }
-  append(...nodes) { this.childNodes.push(...nodes); }
-  replaceChildren(...nodes) { this.childNodes=nodes; }
+  constructor(tagName) { this.tagName=tagName; this.childNodes=[]; this.style={}; this.attributes={}; this.parentElement=null; this.className=""; this.disabled=false; }
+  appendChild(node) { if(node && typeof node==="object")node.parentElement=this; this.childNodes.push(node); return node; }
+  append(...nodes) { for(const node of nodes)this.appendChild(node); }
+  replaceChildren(...nodes) { this.childNodes=[]; this.append(...nodes); }
   setAttribute(name,value) { this.attributes[name]=value; }
   getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attributes,name)?this.attributes[name]:null; }
   removeAttribute(name) { delete this.attributes[name]; }
   addEventListener(name,callback) { this.events??={}; this.events[name]=callback; }
   contains(node) { return this===node || this.childNodes.some(child=>child===node || child?.contains?.(node)); }
+  querySelectorAll(selector) {
+    const selectors=String(selector).split(",").map(item=>item.trim());
+    const matches=node=>selectors.some(item=>{
+      if(item.startsWith("."))return String(node.className||"").split(/\\s+/).includes(item.slice(1));
+      const role=item.match(/^\\[role=['"]([^'"]+)['"]\\]$/);
+      if(role)return node.getAttribute?.("role")===role[1];
+      return node.tagName?.toLowerCase()===item.toLowerCase();
+    });
+    const result=[];
+    const visit=node=>{for(const child of node.childNodes||[])if(child && typeof child==="object"){
+      if(child.tagName && matches(child))result.push(child);
+      if(child.childNodes)visit(child);
+    }};
+    visit(this);
+    return result;
+  }
+  querySelector(selector) { return this.querySelectorAll(selector)[0]||null; }
+  closest(selector) {
+    const matches=node=>{
+      if(selector.startsWith("."))return String(node.className||"").split(/\\s+/).includes(selector.slice(1));
+      const role=selector.match(/^\\[role=['"]([^'"]+)['"]\\]$/);
+      return role ? node.getAttribute?.("role")===role[1] : node.tagName?.toLowerCase()===selector.toLowerCase();
+    };
+    for(let node=this;node;node=node.parentElement)if(matches(node))return node;
+    return null;
+  }
+  focus() { document.activeElement=this; }
+  dispatchEvent(event) { event.target??=document.activeElement||this; return this.events?.[event.type]?.(event); }
   click() { return this.events?.click?.({preventDefault(){},stopPropagation(){}}); }
 }
 const windowListeners=new Map();
@@ -23,6 +51,7 @@ const document = {
   createElement:(tag)=>new FakeElement(tag),
   createElementNS:(_namespace,tag)=>new FakeElement(tag),
   createTextNode:(text)=>({nodeType:3,textContent:String(text)}),
+  activeElement:null,
 };
 const window = {
   location:{origin:"https://chat.example"},
@@ -1294,3 +1323,76 @@ assert.equal(localGridCells[0].disabled,true);
 await localGridCells[0].click();
 assert.equal(gridCalls.length,1,"local preview must not dispatch grid interactions");
 console.log("native-renderer-aria-grid-actions-passed");
+
+
+
+const treeGridSnapshot={
+  version:1,revision:51,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:[
+    {tag:"div",control:{kind:"treegrid",label:"Project tasks",disabled:false,group:"tgr_51",
+      multiselectable:false,rowcount:2,colcount:2},children:[
+      {tag:"div",control:{kind:"treegridrow",group:"tgr_51",rowindex:1,level:1,
+        expanded:true,expandable:true,selected:true,disabled:false,colcount:2},children:[
+        {tag:"button",interaction_id:"nc_51_1",control:{kind:"treegridcell",label:"src",disabled:false,
+          selected:true,group:"tgr_51",multiselectable:false,role:"rowheader",rowindex:1,colindex:1}},
+        {tag:"button",interaction_id:"nc_51_2",control:{kind:"treegridcell",label:"Open",disabled:false,
+          selected:false,group:"tgr_51",multiselectable:false,role:"gridcell",rowindex:1,colindex:2}},
+      ]},
+      {tag:"div",control:{kind:"treegridrow",group:"tgr_51",rowindex:2,level:2,
+        expanded:false,expandable:false,selected:false,disabled:false,colcount:2},children:[
+        {tag:"button",interaction_id:"nc_51_3",control:{kind:"treegridcell",label:"index.ts",disabled:false,
+          selected:false,group:"tgr_51",multiselectable:false,role:"rowheader",rowindex:2,colindex:1}},
+        {tag:"button",interaction_id:"nc_51_4",control:{kind:"treegridcell",label:"Assigned",disabled:false,
+          selected:false,group:"tgr_51",multiselectable:false,role:"gridcell",rowindex:2,colindex:2}},
+      ]},
+    ]},
+  ]},
+};
+assert.equal(interactiveRenderer.validateSnapshot(treeGridSnapshot),true);
+const duplicateTreeGridRow=structuredClone(treeGridSnapshot);
+duplicateTreeGridRow.root.children[0].children[1].control.rowindex=1;
+duplicateTreeGridRow.root.children[0].children[1].children.forEach(cell=>cell.control.rowindex=1);
+assert.equal(interactiveRenderer.validateSnapshot(duplicateTreeGridRow),false);
+const mismatchedTreeGridCell=structuredClone(treeGridSnapshot);
+mismatchedTreeGridCell.root.children[0].children[1].children[0].control.rowindex=1;
+assert.equal(interactiveRenderer.validateSnapshot(mismatchedTreeGridCell),false);
+const orphanTreeGridCell=structuredClone(treeGridSnapshot);
+orphanTreeGridCell.root.children[0].children.push(structuredClone(treeGridSnapshot.root.children[0].children[0].children[0]));
+orphanTreeGridCell.root.children[0].children[2].interaction_id="nc_51_5";
+assert.equal(interactiveRenderer.validateSnapshot(orphanTreeGridCell),false);
+const treeGridHost=new FakeElement("host");
+const treeGridCalls=[];
+assert.equal(interactiveRenderer.renderNativeSnapshot(treeGridHost,treeGridSnapshot,[],async payload=>{
+  treeGridCalls.push(payload);return {ok:true,revision:payload.revision+1,persisted:true};
+}),true);
+const renderedTreeGrid=findAll(treeGridHost,node=>node.tagName==="div"&&node.attributes.role==="treegrid")[0];
+const renderedTreeGridRows=findAll(treeGridHost,node=>node.tagName==="div"&&node.attributes.role==="row");
+const renderedTreeGridCells=findAll(treeGridHost,node=>node.tagName==="button"&&node.attributes.role==="gridcell"||node.tagName==="button"&&node.attributes.role==="rowheader");
+assert.equal(renderedTreeGrid.attributes["aria-rowcount"],"2");
+assert.equal(renderedTreeGridRows.length,2);
+assert.equal(renderedTreeGridRows[1].attributes["aria-level"],"2");
+assert.equal(renderedTreeGridRows[0].attributes["aria-expanded"],"true");
+assert.equal(renderedTreeGridCells.length,4);
+assert.equal(renderedTreeGridCells[0].tabIndex,0);
+renderedTreeGrid.focus();
+const key=(name)=>renderedTreeGrid.dispatchEvent({type:"keydown",key:name,preventDefault(){}});
+key("ArrowDown");
+assert.equal(document.activeElement,renderedTreeGridCells[0]);
+key("ArrowRight");
+assert.equal(document.activeElement,renderedTreeGridCells[2]);
+key("ArrowLeft");
+assert.equal(document.activeElement,renderedTreeGridCells[0]);
+key("Enter");
+await Promise.resolve();await Promise.resolve();
+assert.deepEqual(treeGridCalls.map(call=>[call.interaction_id,call.action,call.value,call.revision]),[
+  ["nc_51_1","activate",null,51],
+]);
+const localTreeGridHost=new FakeElement("host");
+assert.equal(interactiveRenderer.renderNativeSnapshot(localTreeGridHost,treeGridSnapshot),true);
+const localTreeGridCells=findAll(localTreeGridHost,node=>node.tagName==="button"&&
+  ["gridcell","rowheader","columnheader"].includes(node.attributes.role));
+assert.equal(localTreeGridCells.length,4);
+assert.equal(localTreeGridCells[0].disabled,true);
+await localTreeGridCells[0].click();
+assert.equal(treeGridCalls.length,1,"local preview must not dispatch TreeGrid interactions");
+console.log("native-renderer-aria-treegrid-actions-passed");
