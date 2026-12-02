@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import socket
 import threading
 import time
@@ -569,5 +570,91 @@ def test_web_chat_long_worker_reply_remains_complete_and_scrollable() -> None:
             assert page.locator("#chatScreen").evaluate(
                 "node => node.scrollHeight > node.clientHeight"
             )
+        finally:
+            browser.close()
+
+def test_web_chat_native_images_reflow_and_keep_authored_crop() -> None:
+    """Native image grids must not replay Worker viewport px as client image sizes."""
+    root = Path(__file__).resolve().parents[1]
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aR6kAAAAASUVORK5CYII="
+    )
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True, args=["--no-sandbox"])
+        try:
+            page = browser.new_page(viewport={"width": 390, "height": 600})
+            page.route(
+                "http://chat2api.test/",
+                lambda route: route.fulfill(
+                    status=200, content_type="text/html",
+                    body="""<!doctype html><html data-theme="light"><body>
+                      <main class="main-panel"><div class="chat-screen"><div class="messages">
+                        <article class="message assistant"><div class="message-content">
+                          <div class="message-body" id="reply"></div>
+                        </div></article>
+                      </div></div></main></body></html>""",
+                ),
+            )
+            page.route(
+                "http://chat2api.test/api/media/**",
+                lambda route: route.fulfill(status=200, content_type="image/png", body=png),
+            )
+            page.goto("http://chat2api.test/")
+            page.add_style_tag(path=str(root / "app" / "chat_client_v1.css"))
+            page.add_script_tag(path=str(root / "app" / "chat_native_renderer_v1.js"))
+            assert page.evaluate("""() => window.Chat2APINativeRendererV1.renderNativeSnapshot(
+              document.querySelector("#reply"), {
+                version:1,revision:31,finality:"verified-final",
+                assets:[
+                  "/api/media/media_123456/token_12345678",
+                  "/api/media/media_234567/token_23456789",
+                  "/api/media/media_345678/token_34567890"
+                ],
+                files:[],
+                root:{tag:"div",children:[{
+                  tag:"div",
+                  style:{display:"grid",width:"768px",
+                    gridTemplateColumns:"250.65625px 250.671875px 250.671875px",
+                    gridAutoFlow:"row dense",justifyItems:"stretch",gap:"8px"},
+                  children:[
+                    {tag:"img",media_index:0,intrinsic_width:1024,intrinsic_height:1024,
+                      style:{display:"block",width:"250.65625px",height:"201px",
+                        aspectRatio:"250.65625 / 201",objectFit:"cover",objectPosition:"50% 50%"}},
+                    {tag:"img",media_index:1,intrinsic_width:1147,intrinsic_height:860,
+                      style:{display:"block",width:"250.671875px",height:"201px",
+                        aspectRatio:"250.671875 / 201",objectFit:"cover",objectPosition:"50% 50%"}},
+                    {tag:"img",media_index:2,intrinsic_width:1024,intrinsic_height:1024,
+                      style:{display:"block",width:"250.671875px",height:"201px",
+                        aspectRatio:"250.671875 / 201",objectFit:"cover",objectPosition:"50% 50%"}}
+                  ]
+                }]}
+              })""")
+            for width in (390, 768, 1280):
+                page.set_viewport_size({"width": width, "height": 600})
+                result = page.evaluate("""() => {
+                  const root=document.querySelector(".native-rich-root");
+                  const grid=root.querySelector(".native-layout-container");
+                  const images=[...grid.querySelectorAll("img")];
+                  const rects=images.map(image=>image.getBoundingClientRect());
+                  const gridRect=grid.getBoundingClientRect();
+                  return {
+                    count:images.length,
+                    sameRow:Math.max(...rects.map(rect=>rect.top))-Math.min(...rects.map(rect=>rect.top))<1,
+                    ordered:rects[0].left<rects[1].left && rects[1].left<rects[2].left,
+                    fits:root.scrollWidth<=root.clientWidth+1 && grid.scrollWidth<=grid.clientWidth+1,
+                    inside:rects.every(rect=>rect.left>=gridRect.left-1 && rect.right<=gridRect.right+1),
+                    widths:rects.map(rect=>rect.width),
+                    heights:rects.map(rect=>rect.height),
+                    inlineDimensions:images.map(image=>[image.style.width,image.style.height]),
+                    crop:images.map(image=>[getComputedStyle(image).objectFit,getComputedStyle(image).objectPosition]),
+                  };
+                }""")
+                assert result["count"] == 3
+                assert result["sameRow"] and result["ordered"], result
+                assert result["fits"] and result["inside"], result
+                assert all(value > 40 for value in result["widths"]), result
+                assert all(value > 20 for value in result["heights"]), result
+                assert result["inlineDimensions"] == [["",""],["",""],["",""]], result
+                assert result["crop"] == [["cover","50% 50%"]]*3, result
         finally:
             browser.close()

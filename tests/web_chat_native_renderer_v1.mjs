@@ -365,6 +365,31 @@ assert.equal(sourceChipLinkGroups.length,1,
   "nested flex wrappers must not split or duplicate one grouped source chip");
 assert.equal(sourceChipLinkGroups[0].childNodes.length,4);
 assert.equal(findAll(sourceChipHost,node=>node.className==="native-source-reference").length,0);
+
+// Newer source pills may show the publisher/title rather than a hostname.
+const titleOnlyHost=new FakeElement("host");
+const titleOnlySnapshot={version:1,revision:15,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:[{tag:"p",children:[{
+    tag:"span",style:{display:"inline-flex"},text:"National library"
+  }]}]}};
+assert(renderer.renderNativeSnapshot(titleOnlyHost,titleOnlySnapshot,[{
+  url:"https://library.example.org/catalog",title:"National library",snippet:"Public catalogue"
+}]));
+const titleOnlyLink=findAll(titleOnlyHost,node=>node.className==="native-inline-reference")[0];
+assert.ok(titleOnlyLink,"title-only source pill must still become a clickable citation");
+assert.equal(titleOnlyLink.href,"https://library.example.org/catalog");
+
+// Generic source-count pills must recover the complete grouped reference set.
+const genericSourceHost=new FakeElement("host");
+const genericSourceSnapshot={version:1,revision:16,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:[{tag:"p",children:[{
+    tag:"span",style:{display:"inline-flex"},text:"Sources +2"
+  }]}]}};
+assert(renderer.renderNativeSnapshot(genericSourceHost,genericSourceSnapshot,sourceChipReferences));
+const genericSourceLinks=findAll(genericSourceHost,node=>node.className==="native-inline-reference");
+assert.equal(genericSourceLinks.length,3);
+assert.deepEqual(genericSourceLinks.map(node=>node.href),sourceChipReferences.slice(0,3).map(item=>item.url));
+
 const renderedAudio = findTag(renderedHost,"audio");
 const renderedVideo = findTag(renderedHost,"video");
 assert.ok(renderedAudio);

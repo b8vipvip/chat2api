@@ -164,9 +164,10 @@
       const host=new URL(references[index].url).hostname.toLowerCase();
       // ChatGPT's visible source pill often omits the conventional "www."
       // prefix even when the canonical citation URL retains it (or vice versa).
-      const hostVariants=host.startsWith("www.")
-        ? [host,host.slice(4)] : [host,"www."+host];
-      for(const candidate of hostVariants) {
+      const title=cleanSourceText(references[index].title,180).replace(/\s+/g,"").toLowerCase();
+      const candidates=[...hostVariants];
+      if(title && (title.length>=5 || text===title))candidates.push(title);
+      for(const candidate of new Set(candidates)) {
         const hostIndex=text.indexOf(candidate);
         if(hostIndex<0)continue;
         const suffix=text.slice(hostIndex+candidate.length);
@@ -174,6 +175,15 @@
         const extra=suffix.match(/^\+(\d{1,2})$/);
         if(extra)return {index,count:Math.min(8,Number(extra[1])+1)};
       }
+    }
+    // Some ChatGPT versions render a generic "Sources", "3 sources" or
+    // "Sources +2" pill without exposing any hostname in its visible text.
+    const generic=text.match(/^(?:(\d{1,2}))?(sources?|citations?|references?)(?:\+(\d{1,2}))?$/);
+    if(generic) {
+      const leading=Number(generic[1]||0),extra=Number(generic[3]||0);
+      const plural=/(?:sources|citations|references)$/.test(generic[2]);
+      const count=extra?extra+1:leading|| (plural?references.length:1);
+      return {index:0,count:Math.min(references.length,count)};
     }
     if(actionButton && /\b(?:sources?|citations?|references?)\b/i.test(String(raw||"")))
       return {index:0,count:references.length};
