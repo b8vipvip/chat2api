@@ -270,20 +270,14 @@ function findAll(node,predicate,result=[]) {
   return result;
 }
 const sourceCards = findAll(renderedHost,node=>node.className==="native-source-reference");
-assert.equal(sourceCards.length,0,
-  "an already-rendered native anchor must not be duplicated in the source footer");
-
-const fallbackSourceHost=new FakeElement("host");
-const fallbackSourceSnapshot={version:1,revision:13,finality:"verified-final",assets:[],files:[],
-  root:{tag:"div",children:[{tag:"p",text:"A reply without a native source anchor."}]}};
-assert(renderer.renderNativeSnapshot(fallbackSourceHost,fallbackSourceSnapshot,[{
-  url:"https://docs.python.org/3/",title:"Python docs",snippet:"Official documentation"
-}]));
-const fallbackSourceCards=findAll(fallbackSourceHost,node=>node.className==="native-source-reference");
-assert.equal(fallbackSourceCards.length,1);
-assert.equal(fallbackSourceCards[0].href,"https://docs.python.org/3/");
-assert.equal(fallbackSourceCards[0].childNodes[0].textContent,"[1] Python docs");
-assert.equal(fallbackSourceCards[0].childNodes[1].textContent,"Official documentation");
+assert.equal(sourceCards.length,1,
+  "sources not represented by a native anchor must remain available in the footer");
+assert.equal(sourceCards[0].href,"https://docs.python.org/3/");
+assert.equal(sourceCards[0].target,"_blank");
+assert.equal(sourceCards[0].rel,"noopener noreferrer nofollow");
+assert.equal(sourceCards[0].referrerPolicy,"no-referrer");
+assert.equal(sourceCards[0].childNodes[0].textContent,"[1] Python docs");
+assert.equal(sourceCards[0].childNodes[1].textContent,"Official documentation");
 
 // A ChatGPT source pill may be an inline-flex span rather than an anchor.
 // Reattach all grouped public URLs as inline numbered links at that exact spot.
@@ -803,6 +797,9 @@ assert(renderer.renderNativeSnapshot(componentHost,components,[{url:"https://doc
 const nativeCitation=findTag(componentHost,"a");
 assert.equal(nativeCitation.className,"native-inline-reference");
 assert.match(nativeCitation.attributes.title,/docs.python.org/);
+const componentSourceCards=findAll(componentHost,node=>node.className==="native-source-reference");
+assert.equal(componentSourceCards.length,0,
+  "an already-rendered native anchor must not be duplicated in the source footer");
 assert.equal(findAll(componentHost,n=>n.className==="native-math-scroll").length,1);
 const highlightedCode=findTag(componentHost,"code");
 assert(findAll(highlightedCode,n=>n.className==="native-code-keyword").length>=1);
