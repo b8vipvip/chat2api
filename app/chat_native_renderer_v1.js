@@ -1426,19 +1426,8 @@
     for (const [key,item] of Object.entries(value.style || {})) {
       if (!validStyle(key,item,tag)) continue;
       if (envelope) continue;
-      // Native controls use the active Web Chat theme; ordinary authored
-      // text accents and inline badges retain their captured colors.
-      // Authored control colors are preserved; inherited defaults were removed by Worker capture.
-      // Computed Worker styles repeat the reply's default palette on prose
-      // nodes. Let those values inherit the client theme; a distinct authored
-      // accent or card surface still keeps its captured color.
-      // Do not replace a validated authored foreground color with the local theme.
-      // Explicit cell backgrounds are authored surfaces and must be retained.
-      // Table-cell defaults follow the client theme, but an explicit
-      // foreground accent on the cell itself remains authored content.
-      if ((tag==="td" || tag==="th") && key==="color" &&
-          (item===context.replyPalette?.color || ["#000","#000000","black","rgb(0,0,0)","rgba(0,0,0,1)"].includes(
-            typeof item==="string" ? item.trim().toLowerCase().replace(/\s+/g,"") : ""))) continue;
+      // Worker capture omits inherited text colors and transparent fills.
+      // Preserve all remaining validated authored foreground, surface and border colors.
       if (shell && SHELL_GEOMETRY.has(key)) continue;
       // Card contents must grow with wrapping and fonts. Retain the card's
       // real border and layout, never its frozen Worker viewport height.

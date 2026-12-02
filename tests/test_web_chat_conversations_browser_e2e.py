@@ -310,7 +310,7 @@ def test_web_chat_native_snapshot_adapts_to_client_theme() -> None:
                           {tag:'th',text:'Content'}]},
                         ...Array.from({length:7},(_,i)=>({tag:'tr',style:{height:'37px',borderWidth:'3px',borderStyle:'solid'},children:[
                           {tag:'td',text:'Stage '+i,style:{whiteSpace:'nowrap',width:'220px'}},
-                          {tag:'td',...(i===6?{style:{color:'#c00000'}}:{}),children:[{tag:'p',text:'Value '+i,style:{width:'548px',height:'20px'}}]}
+                          {tag:'td',...(i===6?{style:{color:'#c00000'}}:i===5?{style:{color:'#000000'}}:{}),children:[{tag:'p',text:'Value '+i,style:{width:'548px',height:'20px'}}]}
                         ]}))
                       ]}]}
                     ]},
@@ -347,6 +347,7 @@ def test_web_chat_native_snapshot_adapts_to_client_theme() -> None:
                     ) == "rgb(183, 223, 194)"
                     assert page.locator(".native-rich-root td").first.evaluate("(el) => getComputedStyle(el).color") == text_color
                     assert page.locator(".native-rich-root tr:last-child td:last-child").evaluate("(el) => getComputedStyle(el).color") == "rgb(192, 0, 0)"
+                    assert page.locator(".native-rich-root tr:nth-child(7) td:last-child").evaluate("(el) => getComputedStyle(el).color") == "rgb(0, 0, 0)"
                     assert page.locator(".native-rich-root th").first.evaluate("(el) => getComputedStyle(el).backgroundColor") == "rgb(255, 255, 255)"
                     assert page.locator(".main-panel").evaluate("(el) => getComputedStyle(el).backgroundColor") == page_color
                     assert page.locator(".composer textarea").evaluate("(el) => getComputedStyle(el).color") == text_color

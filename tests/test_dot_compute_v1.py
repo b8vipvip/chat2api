@@ -451,7 +451,7 @@ def test_resource_proxy_limits(monkeypatch):
 def test_runner_restart_reaps_large_orphan_container_set_before_admission(monkeypatch):
     names=[f"dot-{index:032x}" for index in range(96)]
     removed=[]
-    monkeypatch.setattr(runner.subprocess,"check_output",lambda *args,**kwargs:("\\n".join(names)).encode())
+    monkeypatch.setattr(runner.subprocess,"check_output",lambda *args,**kwargs:("\n".join(names)).encode())
     monkeypatch.setattr(runner,"ensure_removed",lambda name:removed.append(name))
     assert runner.cleanup_orphaned_containers()==96
     assert removed==names
@@ -459,7 +459,7 @@ def test_runner_restart_reaps_large_orphan_container_set_before_admission(monkey
 
 def test_runner_restart_fails_closed_on_unexpected_labeled_container(monkeypatch):
     removed=[]
-    monkeypatch.setattr(runner.subprocess,"check_output",lambda *args,**kwargs:b"dot-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\nunknown-container\\n")
+    monkeypatch.setattr(runner.subprocess,"check_output",lambda *args,**kwargs:b"dot-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nunknown-container\n")
     monkeypatch.setattr(runner,"ensure_removed",lambda name:removed.append(name))
     with pytest.raises(RuntimeError,match="Unexpected labeled container"):
         runner.cleanup_orphaned_containers()
