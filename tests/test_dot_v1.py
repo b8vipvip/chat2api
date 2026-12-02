@@ -3102,3 +3102,55 @@ def test_stopping_manual_desktop_task_closes_its_webrtc_preview(tmp_path,monkeyp
     assert instances[0].stops==[("a",row["id"],"Desktop task stopped")]
     final=next(item for item in store.list("a") if item["id"]==row["id"])
     assert final["status"]=="manual" and final["stop_requested"]==1
+
+
+def test_corrupt_multi_agent_result_checkpoint_is_interrupted_without_replay(tmp_path):
+    owner="corrupt-agent-results"
+    store=DotStore(tmp_path)
+    row=store.create(owner,DotGoal(goal="validate recovery",model="default",provider="github",
+        multi_agent=True,dynamic_agents=True,idempotency_key=uuid.uuid4()),"binding")
+    task=store.claim(owner,row["id"])
+    assert store.start_agents(task)
+    assert store.begin_agent_allocation(task)
+    store.save_agent_allocation(task,None,fallback=True)
+    results=[
+        {"role":"investigator","content":"durable finding A"},
+        {"role":"critic","content":"durable finding B"},
+    ]
+    store.save_agent_results(task,results)
+    with store.tx() as db:
+        db.execute("UPDATE dot_tasks SET agent_results=? WHERE owner=? AND id=?",
+                   ("{corrupt-json",owner,row["id"]))
+
+    recovered=store.recover_after_restart()
+    assert recovered["checkpoint_corrupt"]==1
+    saved=next(item for item in store.list(owner) if item["id"]==row["id"])
+    assert saved["status"]=="interrupted"
+    assert saved["request_id"]==""
+    assert saved["agent_state"]=="corrupt"
+    assert saved["agent_work_plan"]=="[]" and saved["agent_results"]=="[]"
+    assert any(item["decision"]=="checkpoint_corrupt" for item in store.admin_audit())
+
+
+def test_corrupt_multi_agent_tool_intent_is_quarantined_and_never_replayed(tmp_path):
+    owner="corrupt-agent-tool"
+    store=DotStore(tmp_path)
+    row=store.create(owner,DotGoal(goal="read repository",model="default",provider="github",
+        multi_agent=True,idempotency_key=uuid.uuid4()),"binding")
+    task=store.claim(owner,row["id"])
+    assert store.start_agents(task)
+    store.reserve_agent_tool(task,0,0,{"action":"tool","name":"github.get_repository",
+        "arguments":{"repository":"owner/repo"}})
+    with store.tx() as db:
+        db.execute("UPDATE dot_agent_tool_steps SET plan=? WHERE owner=? AND task_id=?",
+                   ("not-json",owner,row["id"]))
+
+    recovered=store.recover_after_restart()
+    assert recovered["checkpoint_corrupt"]==1
+    saved=next(item for item in store.list(owner) if item["id"]==row["id"])
+    assert saved["status"]=="interrupted" and saved["request_id"]==""
+    with store.tx() as db:
+        step=db.execute("SELECT status,evidence FROM dot_agent_tool_steps WHERE owner=? AND task_id=?",
+                        (owner,row["id"])).fetchone()
+    assert tuple(step)==("uncertain","")
+    assert store.admin_audit()[0]["decision"]=="checkpoint_corrupt"
