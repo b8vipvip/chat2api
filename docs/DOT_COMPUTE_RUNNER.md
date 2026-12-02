@@ -73,6 +73,11 @@ Enable only the providers and capabilities that are actually deployed:
 The runner's user needs Docker-daemon access. Membership in the Docker group is
 effectively root access; isolate this runner from the public API process.
 
+Long-running Dot tasks renew their exact database lease every 30 seconds while
+the task remains running. A pause request keeps the current wave alive until its
+safe checkpoint commits; a stop request prevents further renewal. A process
+restart stops renewal, and uncertain browser/device actions are never replayed.
+
 ## 4. Configure the API container
 
 In the API container's `.env`, set:
