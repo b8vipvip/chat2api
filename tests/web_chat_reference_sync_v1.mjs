@@ -78,6 +78,23 @@ assert.deepEqual(
   "locally captured citations must survive a server snapshot that has not synced them yet",
 );
 
+const applyReferencesMatch=source.match(/function applyMessageReferences\(assistant, value\) \{[\s\S]*?\n  \}/);
+assert.ok(applyReferencesMatch,"production applyMessageReferences function must remain extractable");
+let referenceRenders=0,referenceSaves=0;
+const activeAssistant={role:"assistant",references:[]};
+const applyMessageReferences=runInNewContext("(" + applyReferencesMatch[0] + ")",{
+  normalizeToolReferences:normalizeMergeReferences,
+  toolReferencesEqual:(left,right)=>JSON.stringify(left)===JSON.stringify(right),
+  saveHistory:()=>{referenceSaves+=1;},
+  currentConversation:()=>({messages:[activeAssistant]}),
+  renderMessages:()=>{referenceRenders+=1;},
+});
+assert.equal(applyMessageReferences(activeAssistant,[sourceRef]),true);
+assert.equal(referenceSaves,1);
+assert.equal(referenceRenders,1,"a late citation event must repaint the active native reply");
+assert.equal(applyMessageReferences(activeAssistant,[sourceRef]),false);
+assert.equal(referenceRenders,1,"duplicate citation events must not cause redundant renders");
+
 console.log("Web Chat conversation merge preserves final-message citations across devices");
 
 const repeatedServerRow = {

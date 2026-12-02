@@ -147,6 +147,18 @@ assert.equal(styleTree.root.style.color,"#123456");
 assert.equal(styleTree.root.style.backgroundColor,"#abcdef");
 assert.equal(styleTree.root.style.gridTemplateColumns,"1fr 1fr");
 
+const subpixelGridCtx={...ctx,getComputedStyle:()=>({
+  display:"grid",visibility:"visible",
+  gridTemplateColumns:"250.656px 250.672px 250.672px",gap:"8px"
+})};
+delete subpixelGridCtx.__CHAT2API_NATIVE_CONTENT_V1__;
+runInNewContext(code,subpixelGridCtx);
+const subpixelGrid=subpixelGridCtx.__CHAT2API_NATIVE_CONTENT_V1__.snapshot({
+  requestId:"req_subpixelgrid123",submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[{nodeType:3,nodeValue:"grid"}])
+});
+assert.equal(subpixelGrid.root.style.gridTemplateColumns,"250.656px 250.672px 250.672px");
+
 // Real Windows hot-1.0.4 and Linux v1.3.11 exports contain these computed
 // CSS Color 4 values; previously the Worker silently dropped card colors.
 const modernStyleValues={
@@ -158,7 +170,7 @@ const modernCtx={...ctx,getComputedStyle:()=>({
   display:"block",visibility:"visible",
   color:modernStyleValues.oklabAccent,
   backgroundColor:modernStyleValues.oklab,
-  borderColor:modernStyleValues.srgb
+  borderColor:modernStyleValues.srgb,borderWidth:"1px",borderStyle:"solid"
 })};
 delete modernCtx.__CHAT2API_NATIVE_CONTENT_V1__;
 runInNewContext(code,modernCtx);
@@ -169,6 +181,29 @@ const modernResult=modernCtx.__CHAT2API_NATIVE_CONTENT_V1__.snapshot({
 assert.equal(modernResult.root.style.color,modernStyleValues.oklabAccent);
 assert.equal(modernResult.root.style.backgroundColor,modernStyleValues.oklab);
 assert.equal(modernResult.root.style.borderColor,modernStyleValues.srgb);
+
+const sameColorChild=new Element("SPAN",[{nodeType:3,nodeValue:"same inherited color"}]);
+const accentChild=new Element("SPAN",[{nodeType:3,nodeValue:"accent"},sameColorChild]);
+const accentRoot=new Element("DIV",[accentChild]);
+const accentColorCtx={...ctx,getComputedStyle:element=>({
+  display:"block",visibility:"visible",
+  color:element===accentRoot?"rgb(13, 13, 13)":"rgb(0, 128, 0)",
+  backgroundColor:element===accentChild?"rgb(230, 244, 234)":"rgba(0, 0, 0, 0)",
+  borderColor:"rgb(183, 223, 194)",
+  borderWidth:element===accentChild?"1px":"0px",borderStyle:"solid"
+})};
+delete accentColorCtx.__CHAT2API_NATIVE_CONTENT_V1__;
+runInNewContext(code,accentColorCtx);
+const accentSnapshot=accentColorCtx.__CHAT2API_NATIVE_CONTENT_V1__.snapshot({
+  requestId:"req_accentcolor123",submitStartedAt:Date.now(),lastCandidateNode:accentRoot
+});
+assert.equal(accentSnapshot.root.style.color,"rgb(13, 13, 13)");
+assert.equal(accentSnapshot.root.children[0].style.color,"rgb(0, 128, 0)");
+assert.equal(accentSnapshot.root.children[0].style.backgroundColor,"rgb(230, 244, 234)");
+assert.equal(accentSnapshot.root.children[0].style.borderColor,"rgb(183, 223, 194)");
+assert.equal(accentSnapshot.root.children[0].children[0].style.color,undefined,
+  "inherited color should be applied once at its nearest authored parent");
+
 const forbiddenStyleCtx={...ctx,getComputedStyle:()=>({
   display:"block",visibility:"visible",
   backgroundColor:"color(srgb 0 0 0);background:url(https://evil.invalid/pixel)",

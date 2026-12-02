@@ -55,7 +55,7 @@
   const LENGTH = /^(?:0|(?:\d{1,4}(?:\.\d{1,3})?)(?:px|rem|%))$/;
   const PADDING = /^(?:0|\d{1,4}(?:\.\d{1,3})?(?:px|rem|%))(?:\s+(?:0|\d{1,4}(?:\.\d{1,3})?(?:px|rem|%))){0,3}$/;
   const BORDER_SPACING = /^(?:0|\d{1,4}(?:\.\d{1,3})?(?:px|rem|%))(?:\s+(?:0|\d{1,4}(?:\.\d{1,3})?(?:px|rem|%)))?$/;
-  const GRID_COLUMNS = /^(?:\d{1,4}(?:\.\d{1,2})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,2})?px,\s*1fr\)|1fr)(?:\s+(?:\d{1,4}(?:\.\d{1,2})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,2})?px,\s*1fr\)|1fr)){0,5}$/;
+  const GRID_COLUMNS = /^(?:\d{1,4}(?:\.\d{1,3})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,3})?px,\s*1fr\)|1fr)(?:\s+(?:\d{1,4}(?:\.\d{1,3})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,3})?px,\s*1fr\)|1fr)){0,5}$/;
   const HEX_COLOR = /^#[0-9a-fA-F]{3,8}$/;
   const RGB_COLOR = /^rgba?\([0-9.,\s%]+\)$/;
   const MODERN_COLOR = /^(?:(?:oklab|oklch)\(\s*[-+]?\d*\.?\d+\s+[-+]?\d*\.?\d+\s+[-+]?\d*\.?\d+(?:\s*\/\s*\d*\.?\d+)?\s*\)|color\(srgb\s+\d*\.?\d+\s+\d*\.?\d+\s+\d*\.?\d+(?:\s*\/\s*\d*\.?\d+)?\s*\))$/i;
@@ -1038,11 +1038,11 @@
   }
   function applyCapturedStyle(element,value,depth,context) {
     const tag=value.tag;
-    const graphic=SVG_TAGS.has(tag);
     const layout=context.layouts.get(value);
     const shell=layout?.tableShell;
     // The reply root is a transport envelope, not an authored card. Never
-    // replay its Worker dimensions, flex/grid alignment, borders or padding.
+    // replay its Worker dimensions, flex/grid alignment, borders or padding;
+    // explicitly captured foreground and visible surface colors remain valid.
     const envelope=depth===0 && tag==="div" && !value.control && !value.interaction_id;
     const layoutContainer=tag==="div" && !shell && !envelope;
     const flow=TEXT_FLOW_TAGS.has(tag) || (tag==="div" && (depth===0 || layout?.prose));
@@ -1054,8 +1054,7 @@
     else if (layoutContainer) element.className=layout?.prose ? "native-prose-flow native-layout-container" : "native-layout-container";
     for (const [key,item] of Object.entries(value.style || {})) {
       if (!validStyle(key,item,tag)) continue;
-      if (!graphic && COLOR_STYLES.has(key)) continue;
-      if (envelope) continue;
+      if (envelope && !COLOR_STYLES.has(key)) continue;
       if (shell && SHELL_GEOMETRY.has(key)) continue;
       // Card contents must grow with wrapping and fonts. Retain the card's
       // real border and layout, never its frozen Worker viewport height.

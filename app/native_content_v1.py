@@ -341,7 +341,7 @@ PADDING_SHORTHAND = re.compile(
 BORDER_SPACING = re.compile(
     r"^(?:0|\d{1,4}(?:\.\d{1,3})?(?:px|rem|%))"
     r"(?:\s+(?:0|\d{1,4}(?:\.\d{1,3})?(?:px|rem|%)))?$")
-GRID_COLUMNS = re.compile(r"^(?:\d{1,4}(?:\.\d{1,2})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,2})?px,\s*1fr\)|1fr)(?:\s+(?:\d{1,4}(?:\.\d{1,2})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,2})?px,\s*1fr\)|1fr)){0,5}$")
+GRID_COLUMNS = re.compile(r"^(?:\d{1,4}(?:\.\d{1,3})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,3})?px,\s*1fr\)|1fr)(?:\s+(?:\d{1,4}(?:\.\d{1,3})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,3})?px,\s*1fr\)|1fr)){0,5}$")
 
 
 def _control_text(value: object, limit: int, *, allow_newlines: bool = False) -> bool:

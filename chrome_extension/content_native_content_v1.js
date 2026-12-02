@@ -130,7 +130,7 @@
   // Table border spacing is a bounded one/two-value CSS length, never CSS text.
   const borderSpacing = /^(?:0|\d{1,4}(?:\.\d{1,3})?(?:px|rem|%))(?:\s+(?:0|\d{1,4}(?:\.\d{1,3})?(?:px|rem|%)))?$/;
   const color = /^(?:#[0-9a-f]{3,8}|rgba?\([0-9.,\s]+\))$/i;
-  const grid = /^(?:\d{1,4}(?:\.\d{1,2})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,2})?px,\s*1fr\)|1fr)(?:\s+(?:\d{1,4}(?:\.\d{1,2})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,2})?px,\s*1fr\)|1fr)){0,5}$/;
+  const grid = /^(?:\d{1,4}(?:\.\d{1,3})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,3})?px,\s*1fr\)|1fr)(?:\s+(?:\d{1,4}(?:\.\d{1,3})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,3})?px,\s*1fr\)|1fr)){0,5}$/;
   // Server validates at most 32 style keys per element. Chromium may emit
   // more, so prioritize actual visual styling before optional dimensions.
   const cssList = [...new Set([
@@ -145,11 +145,32 @@
     "height","minHeight","maxHeight","borderRadius","borderWidth",
     ...Object.keys(styleKeys),...allowedLength,
   ])];
+  function transparentColor(value) {
+    const normalized=String(value || "").trim().toLowerCase();
+    if(normalized==="transparent")return true;
+    const rgba=normalized.match(/^rgba\(\s*[^,]+,\s*[^,]+,\s*[^,]+,\s*([0-9.]+)\s*\)$/);
+    if(rgba && Number(rgba[1])<=0)return true;
+    const alpha=normalized.match(/\/\s*([0-9.]+)\s*\)$/);
+    return Boolean(alpha && Number(alpha[1])<=0);
+  }
+  function visibleBorder(css) {
+    return ["Top","Right","Bottom","Left"].some(side=>{
+      const width=Number.parseFloat(String(css["border"+side+"Width"] ?? css.borderWidth ?? "0"));
+      const style=String(css["border"+side+"Style"] ?? css.borderStyle ?? "solid");
+      return Number.isFinite(width) && width>0 && style!=="none";
+    });
+  }
   function safeStyle(element) {
     const css = getComputedStyle(element), obj = {};
+    const parentColor=element.parentElement
+      ? String(getComputedStyle(element.parentElement).color || "").trim() : "";
+    const hasBorder=visibleBorder(css);
     for (const key of cssList) {
       if (Object.keys(obj).length >= 32) break;
       const value = String(css[key] || "").trim();
+      if(key==="color" && parentColor && value===parentColor)continue;
+      if(key==="backgroundColor" && transparentColor(value))continue;
+      if(key==="borderColor" && !hasBorder)continue;
       if (styleKeys[key]?.includes(value) ||
           allowedLength.has(key) && value.length <= 16 && length.test(value) ||
           key === "padding" && value.length <= 64 && paddingShorthand.test(value) ||

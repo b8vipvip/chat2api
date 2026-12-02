@@ -46,10 +46,128 @@
     }
   }
 
+  const REFERENCE_ROOT_KEYS = [
+    "citations","content_references","search_result_groups","search_results","references","sources",
+    "annotations","citation_annotations","url_citation","web_search_results","source_references","tool_references",
+  ];
+  const REFERENCE_URL_KEYS = [
+    "url","href","safe_url","source_url","web_url","link_url","canonical_url","resolved_url","target_url",
+  ];
+  const REFERENCE_URL_LIST_KEYS = ["safe_urls","urls"];
+  const REFERENCE_TITLE_KEYS = ["title","display_title","name","label","source_name","source_title","site_name","publisher"];
+  const REFERENCE_SNIPPET_KEYS = ["snippet","description","excerpt","summary","matched_text"];
+  const REFERENCE_ID_KEYS = ["ref_id","citation_id","reference_id","source_id","result_id","annotation_id","source_ref","id"];
+
+  function referenceText(value,limit) {
+    if(typeof value!=="string")return "";
+    return value.replace(/[\u0000-\u001f\u007f]/g," ").replace(/\s+/g," ").trim().slice(0,limit);
+  }
+  function safeReferenceUrl(raw) {
+    if(typeof raw!=="string" || !raw || raw.length>2048 || raw!==raw.trim()
+        || /[\u0000-\u001f\u007f]/.test(raw))return "";
+    try {
+      const url=new URL(raw);
+      const host=url.hostname.toLowerCase().replace(/\.$/,"");
+      if(url.protocol!=="https:" || url.username || url.password ||
+          (url.port && url.port!=="443") || !host || host.includes(":") ||
+          /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) ||
+          ["chatgpt.com","chat.openai.com","localhost"].includes(host) ||
+          /(?:^|\.)(?:chatgpt\.com|localhost|local|internal|test|invalid|example|onion)$/.test(host) ||
+          !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host))return "";
+      return url.href;
+    } catch (_) { return ""; }
+  }
+  function extractFinalReferences(metadata) {
+    if(!metadata || typeof metadata!=="object" || Array.isArray(metadata))return [];
+    const candidates=[];
+    let visited=0;
+    function visit(value,depth=0,inherited={}) {
+      if(depth>6 || visited>=256 || candidates.length>=32)return;
+      visited++;
+      if(Array.isArray(value)) {
+        for(const item of value.slice(0,32))visit(item,depth+1,inherited);
+        return;
+      }
+      if(!value || typeof value!=="object")return;
+      const title=REFERENCE_TITLE_KEYS.map(key=>referenceText(value[key],180)).find(Boolean) || inherited.title || "";
+      const snippet=REFERENCE_SNIPPET_KEYS.map(key=>referenceText(value[key],420)).find(Boolean) || inherited.snippet || "";
+      const id=REFERENCE_ID_KEYS.map(key=>referenceText(value[key],128)).find(candidate=>/^[A-Za-z0-9_.:-]{1,128}$/.test(candidate)) || "";
+      const start=Number.isSafeInteger(value.start_index) && value.start_index>=0 && value.start_index<=1000000
+        ? value.start_index : inherited.start_index;
+      const end=Number.isSafeInteger(value.end_index) && value.end_index>=0 && value.end_index<=1000000
+        ? value.end_index : inherited.end_index;
+      const add=raw=>{
+        const url=safeReferenceUrl(raw);
+        if(!url)return;
+        candidates.push({url,title,snippet,...(id?{id}:{}),
+          ...(Number.isSafeInteger(start) && Number.isSafeInteger(end) && start<end
+            ? {start_index:start,end_index:end}: {})});
+      };
+      for(const key of REFERENCE_URL_KEYS) {
+        const raw=value[key];
+        if(typeof raw==="string")add(raw);
+        else if(Array.isArray(raw))for(const item of raw.slice(0,16)) {
+          if(typeof item==="string")add(item);
+          else if(item && typeof item==="object")visit(item,depth+1,{title,snippet,start_index:start,end_index:end});
+        }
+      }
+      for(const key of REFERENCE_URL_LIST_KEYS) {
+        const rows=value[key];
+        if(Array.isArray(rows))for(const item of rows.slice(0,16)) {
+          if(typeof item==="string")add(item);
+          else if(item && typeof item==="object")visit(item,depth+1,{title,snippet,start_index:start,end_index:end});
+        }
+      }
+      for(const child of Object.values(value)) {
+        if(child && typeof child==="object")visit(child,depth+1,{title,snippet,start_index:start,end_index:end});
+      }
+    }
+    for(const key of REFERENCE_ROOT_KEYS) {
+      if(Object.prototype.hasOwnProperty.call(metadata,key))visit(metadata[key]);
+    }
+    const rows=[],seen=new Set();
+    for(const item of candidates) {
+      const validRange=Number.isSafeInteger(item.start_index) && Number.isSafeInteger(item.end_index)
+        && item.start_index<item.end_index;
+      const identity=(item.id?"id:"+item.id:"url:"+item.url)
+        +(validRange?":"+item.start_index+":"+item.end_index:"");
+      if(seen.has(identity))continue;
+      seen.add(identity);
+      rows.push({
+        url:item.url,
+        title:item.title || new URL(item.url).hostname,
+        snippet:item.snippet || "",
+        ...(item.id?{id:item.id}:{}),
+        ...(validRange?{start_index:item.start_index,end_index:item.end_index}:{}),
+      });
+      if(rows.length>=8)break;
+    }
+    return rows;
+  }
+  function mergeFinalReferences(left,right) {
+    const rows=[],positions=new Map();
+    for(const item of [...(Array.isArray(left)?left:[]),...(Array.isArray(right)?right:[])]) {
+      if(!item || typeof item.url!=="string")continue;
+      const validRange=Number.isSafeInteger(item.start_index) && Number.isSafeInteger(item.end_index)
+        && item.start_index<item.end_index;
+      const identity=(item.id?"id:"+item.id:"url:"+item.url)
+        +(validRange?":"+item.start_index+":"+item.end_index:"");
+      const existing=positions.get(identity);
+      if(existing!==undefined) {
+        rows[existing]={
+          ...rows[existing],
+          title:item.title || rows[existing].title,
+          snippet:item.snippet || rows[existing].snippet,
+        };
+      } else if(rows.length<8) {
+        positions.set(identity,rows.length);
+        rows.push(item);
+      }
+    }
+    return rows;
+  }
+
   async function emitFinalReferences(detail, requestId) {
-    // Keep this helper local to the bridge function: isolated bridge tests
-    // extract this exact function, and production must not depend on an
-    // unbound closure from another content-script module.
     const stableEventHash = value => {
       let hash = 2166136261;
       const text = String(value || "");
@@ -59,34 +177,37 @@
       }
       return (hash >>> 0).toString(16);
     };
-    const metadata = cleanMetadata(detail?.metadata);
-    if (!metadata || typeof metadata !== "object" || !Object.keys(metadata).length
-        || metadata.truncated === true) return;
-    const messageId = String(detail?.message_id || "").slice(0, 128);
-    let signature = "";
-    let serializedMetadata = "";
-    try {
-      serializedMetadata = JSON.stringify(metadata);
-      signature = serializedMetadata.slice(0, 2048);
-    } catch (_) { return; }
-    const requestState = globalThis.__CHAT2API_REQUEST_CONTENT_V6__?.active;
-    if (requestState?.requestId === requestId) {
-      requestState.nativeCitationMetadata = metadata;
-      requestState.nativeCitationText = bounded(detail?.text, 1_000_000);
+    const requestState=globalThis.__CHAT2API_REQUEST_CONTENT_V6__?.active;
+    const requestOwned=requestState?.requestId===requestId;
+    const extracted=extractFinalReferences(detail?.metadata);
+    if(requestOwned && requestState.nativeCitationMetadata?.references?.length) {
+      requestState.nativeCitationText=bounded(detail?.text,1_000_000);
     }
-    if (!signature || state.finalReferenceSignatures.get(messageId) === signature) return;
-    state.finalReferenceSignatures.set(messageId, signature);
-    if (state.finalReferenceSignatures.size > 32) {
-      const oldest = state.finalReferenceSignatures.keys().next().value;
+    if(!extracted.length)return;
+    const messageId=String(detail?.message_id || "").slice(0,128);
+    const references=mergeFinalReferences(
+      requestOwned ? requestState.nativeCitationMetadata?.references : [],
+      extracted,
+    );
+    const serializedReferences=JSON.stringify(references);
+    if(requestOwned) {
+      requestState.nativeCitationMetadata={references};
+      requestState.nativeCitationText=bounded(detail?.text,1_000_000);
+    }
+    const signatureKey=requestId+":"+messageId;
+    if(!serializedReferences || state.finalReferenceSignatures.get(signatureKey)===serializedReferences)return;
+    state.finalReferenceSignatures.set(signatureKey,serializedReferences);
+    if(state.finalReferenceSignatures.size>32) {
+      const oldest=state.finalReferenceSignatures.keys().next().value;
       state.finalReferenceSignatures.delete(oldest);
     }
     await emit({
-      type: "chat.references",
-      request_id: requestId,
-      worker_event_id: `${String(requestId).slice(0, 72)}:references:${stableEventHash(`${messageId}:${serializedMetadata}`)}`,
-      message_id: messageId,
-      metadata,
-      native: true,
+      type:"chat.references",
+      request_id:requestId,
+      worker_event_id:String(requestId).slice(0,72)+":references:"+stableEventHash(messageId+":"+serializedReferences),
+      message_id:messageId,
+      references,
+      native:true,
     });
   }
 

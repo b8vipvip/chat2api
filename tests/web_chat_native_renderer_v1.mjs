@@ -134,6 +134,29 @@ function findClass(node,className) {
   return null;
 }
 
+const visualFidelitySnapshot={
+  version:1,revision:4,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:[{
+    tag:"div",
+    style:{display:"grid",gridTemplateColumns:"250.656px 250.672px 250.672px",gap:"8px"},
+    children:[{
+      tag:"span",
+      style:{color:"#008000",backgroundColor:"#e6f4ea",borderColor:"#b7dfc2",borderWidth:"1px"},
+      text:"比较普遍"
+    }]
+  }]}
+};
+assert.equal(renderer.validateSnapshot(visualFidelitySnapshot),true);
+const visualFidelityHost=new FakeElement("host");
+assert.equal(renderer.renderNativeSnapshot(visualFidelityHost,visualFidelitySnapshot),true);
+const restoredGrid=findClass(visualFidelityHost,"native-layout-container");
+assert.equal(restoredGrid.style.gridTemplateColumns,
+  "minmax(0,250.656fr) minmax(0,250.672fr) minmax(0,250.672fr)");
+const restoredLabel=findTag(visualFidelityHost,"span");
+assert.equal(restoredLabel.style.color,"#008000");
+assert.equal(restoredLabel.style.backgroundColor,"#e6f4ea");
+assert.equal(restoredLabel.style.borderColor,"#b7dfc2");
+
 // Dynamic Canvas snapshots render a stable PNG fallback with a dedicated
 // overlaid video canvas; the video layer must not affect static layout.
 const liveCanvasHost=new FakeElement("host");

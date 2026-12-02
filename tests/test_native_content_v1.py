@@ -15,6 +15,13 @@ def snapshot(revision=1):
                                   {"tag": "p", "text": "example"}]}}
 
 
+def test_native_grid_accepts_three_decimal_computed_track_widths():
+    payload = snapshot()
+    payload["root"]["style"]["gridTemplateColumns"] = "250.656px 250.672px 250.672px"
+    validated = validate_native_snapshot(payload)
+    assert validated["root"]["style"]["gridTemplateColumns"] == "250.656px 250.672px 250.672px"
+
+
 def test_native_content_worker_interaction_vm():
     node = shutil.which("node")
     if node is None:

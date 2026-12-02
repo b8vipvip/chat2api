@@ -1,4 +1,7 @@
 import asyncio
+import shutil
+import subprocess
+from pathlib import Path
 
 from app.broker import RequestBroker
 from app.main import web_chat_delivery_text
@@ -409,3 +412,16 @@ def test_web_chat_delivery_text_requires_verified_exact_native_citation_spans() 
         },
     }
     assert web_chat_delivery_text(text, text, prompt_echo_removed) == text
+
+
+def test_native_tool_stream_bridge_keeps_references_from_oversized_metadata() -> None:
+    node = shutil.which("node")
+    if node is None:
+        return
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [node, "tests/native_tool_stream_references_v63.mjs"],
+        cwd=root, check=False, capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "native-tool-stream-bounded-citations-passed" in result.stdout

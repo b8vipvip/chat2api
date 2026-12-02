@@ -4776,6 +4776,8 @@
     if (!changed) return false;
     assistant.references = merged;
     saveHistory();
+    const activeConversation=currentConversation();
+    if(activeConversation?.messages?.includes(assistant))renderMessages();
     return true;
   }
 
