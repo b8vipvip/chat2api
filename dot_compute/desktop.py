@@ -23,7 +23,9 @@ EXCLUDED_HOME_ROOTS = {".config",".cache",".ssh",".gnupg",".profile",".bashrc","
 EXCLUDED_HOME_PATHS = {(".local","share","keyrings"),(".local","share","kwallet")}
 APPS = {"terminal": ["xterm"], "editor": ["mousepad"],
         "files": ["pcmanfm", "--no-desktop"], "calculator": ["xcalc"]}
-CONFIG_FILES = {"mousepad/mousepadrc", "pcmanfm/default/pcmanfm.conf"}
+# GTK appearance settings are data-only INI values; never restore arbitrary
+# autostart, window-manager command bindings or shell startup files.
+CONFIG_FILES = {"mousepad/mousepadrc", "pcmanfm/default/pcmanfm.conf", "gtk-3.0/settings.ini"}
 MAX_CONFIG = 128 * 1024
 USER_FOLDERS = {"DESKTOP":"Desktop","DOCUMENTS":"Documents","DOWNLOAD":"Downloads",
                 "PICTURES":"Pictures","MUSIC":"Music","VIDEOS":"Videos",
