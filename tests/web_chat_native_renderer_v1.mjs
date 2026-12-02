@@ -1187,3 +1187,52 @@ assert.equal(customButtons[1].attributes["aria-checked"],"true");
   assert.equal(calls.length,3);
   assert.ok(calls.every(call=>call.action==="set_checked"&&call.value===true));
 }
+
+
+const treeSnapshot={
+  version:1,revision:21,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:[
+    {tag:"div",control:{kind:"tree",label:"Files",disabled:false,group:"tr_21",multiselectable:false},children:[
+      {tag:"button",interaction_id:"nc_21_1",control:{kind:"treeitem",label:"src",disabled:false,
+        selected:true,expanded:true,expandable:true,group:"tr_21",multiselectable:false,level:1,posinset:1,setsize:2}},
+      {tag:"button",interaction_id:"nc_21_2",control:{kind:"treeitem",label:"index.ts",disabled:false,
+        selected:false,expanded:false,expandable:false,group:"tr_21",multiselectable:false,level:2,posinset:1,setsize:1}},
+      {tag:"button",interaction_id:"nc_21_3",control:{kind:"treeitem",label:"README.md",disabled:false,
+        selected:false,expanded:false,expandable:false,group:"tr_21",multiselectable:false,level:1,posinset:2,setsize:2}},
+    ]},
+  ]},
+};
+assert.equal(interactiveRenderer.validateSnapshot(treeSnapshot),true);
+const multiSelectedTree=structuredClone(treeSnapshot);
+multiSelectedTree.root.children[0].children[1].control.selected=true;
+assert.equal(interactiveRenderer.validateSnapshot(multiSelectedTree),false);
+const mismatchedTreeItem=structuredClone(treeSnapshot);
+mismatchedTreeItem.root.children[0].children[1].control.group="tr_22";
+assert.equal(interactiveRenderer.validateSnapshot(mismatchedTreeItem),false);
+const enabledItemInDisabledTree=structuredClone(treeSnapshot);
+enabledItemInDisabledTree.root.children[0].control.disabled=true;
+assert.equal(interactiveRenderer.validateSnapshot(enabledItemInDisabledTree),false);
+const treeHost=new FakeElement("host");
+const treeCalls=[];
+assert.equal(interactiveRenderer.renderNativeSnapshot(treeHost,treeSnapshot,[],async payload=>{
+  treeCalls.push(payload);return {ok:true,revision:payload.revision+1,persisted:true};
+}),true);
+const renderedTree=findAll(treeHost,node=>node.tagName==="div"&&node.attributes.role==="tree")[0];
+const renderedTreeItems=findAll(treeHost,node=>node.tagName==="button"&&node.attributes.role==="treeitem");
+assert.equal(renderedTree.attributes["aria-label"],"Files");
+assert.equal(renderedTree.attributes["aria-multiselectable"],"false");
+assert.equal(renderedTreeItems.length,3);
+assert.equal(renderedTreeItems[1].attributes["aria-level"],"2");
+assert.equal(renderedTreeItems[0].attributes["aria-expanded"],"true");
+assert.equal(renderedTreeItems[1].attributes["aria-expanded"],null);
+await renderedTreeItems[1].click();
+assert.deepEqual(treeCalls.map(call=>[call.interaction_id,call.action,call.value,call.revision]),[
+  ["nc_21_2","activate",null,21],
+]);
+const localTreeHost=new FakeElement("host");
+assert.equal(interactiveRenderer.renderNativeSnapshot(localTreeHost,treeSnapshot),true);
+const localTreeItems=findAll(localTreeHost,node=>node.tagName==="button"&&node.attributes.role==="treeitem");
+assert.equal(localTreeItems[0].disabled,true);
+await localTreeItems[0].click();
+assert.equal(treeCalls.length,1,"local preview must not dispatch tree interactions");
+console.log("native-renderer-aria-tree-actions-passed");
