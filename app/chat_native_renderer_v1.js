@@ -699,7 +699,7 @@
       if (tag==="details" && value.control?.kind!=="disclosure") return false;
       if (tag==="input" && !["checkbox","radio","range"].includes(value.control?.kind)) return false;
       if (tag==="select" && value.control?.kind!=="select") return false;
-      if (tag==="button" && !["tab","toggle","action","listbox_option","treeitem"].includes(value.control?.kind)) return false;
+      if (tag==="button" && !["tab","toggle","action","treeitem"].includes(value.control?.kind)) return false;
     }
     let childTabGroup=parentTabGroup;
     let childListboxGroup=parentListboxGroup;
