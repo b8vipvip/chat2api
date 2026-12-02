@@ -7,6 +7,7 @@ const sent = [];
 class Element {
   constructor(tagName, children=[], attributes={}) { this.tagName=tagName; this.childNodes=children;
     this.attributes=attributes;
+    this.style={getPropertyValue(name){return String(this[name] || "");}};
     this.dispatchedEvents=[];
     this.isConnected=true; this.parentElement=null;
     for(const c of children) if(c instanceof Element)c.parentElement=this;
@@ -161,7 +162,7 @@ assert.equal(styleTree.root.style.gridTemplateColumns,"1fr 1fr");
 
 const subpixelGridCtx={...ctx,getComputedStyle:()=>({
   display:"grid",visibility:"visible",
-  gridTemplateColumns:"250.656px 250.672px 250.672px",gap:"8px"
+  gridTemplateColumns:"250.65625px 250.671875px 250.671875px",gap:"8px"
 })};
 delete subpixelGridCtx.__CHAT2API_NATIVE_CONTENT_V1__;
 runInNewContext(code,subpixelGridCtx);
@@ -169,7 +170,19 @@ const subpixelGrid=subpixelGridCtx.__CHAT2API_NATIVE_CONTENT_V1__.snapshot({
   requestId:"req_subpixelgrid123",submitStartedAt:Date.now(),
   lastCandidateNode:new Element("DIV",[{nodeType:3,nodeValue:"grid"}])
 });
-assert.equal(subpixelGrid.root.style.gridTemplateColumns,"250.656px 250.672px 250.672px");
+assert.equal(subpixelGrid.root.style.gridTemplateColumns,"250.65625px 250.671875px 250.671875px");
+
+const subpixelWidthCtx={...ctx,getComputedStyle:()=>({
+  display:"block",visibility:"visible",width:"250.671875px"
+})};
+delete subpixelWidthCtx.__CHAT2API_NATIVE_CONTENT_V1__;
+runInNewContext(code,subpixelWidthCtx);
+const subpixelWidthSnapshot=subpixelWidthCtx.__CHAT2API_NATIVE_CONTENT_V1__.snapshot({
+  requestId:"req_subpixelwidth123",submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[{nodeType:3,nodeValue:"fractional image column"}])
+});
+assert.equal(subpixelWidthSnapshot.root.style.width,"250.671875px",
+  "six-decimal computed pixel widths must survive Worker capture");
 
 // Real Windows hot-1.0.4 and Linux v1.3.11 exports contain these computed
 // CSS Color 4 values; previously the Worker silently dropped card colors.
@@ -215,6 +228,22 @@ assert.equal(accentSnapshot.root.children[0].style.backgroundColor,"rgb(230, 244
 assert.equal(accentSnapshot.root.children[0].style.borderColor,"rgb(183, 223, 194)");
 assert.equal(accentSnapshot.root.children[1].style.color,undefined,
   "inherited color should be applied once at its nearest authored parent");
+
+const explicitColorChild=new Element("SPAN",[{nodeType:3,nodeValue:"explicit same-color accent"}]);
+explicitColorChild.style.color="rgb(13, 13, 13)";
+const explicitColorRoot=new Element("DIV",[explicitColorChild]);
+const explicitColorCtx={...ctx,getComputedStyle:()=>({
+  display:"block",visibility:"visible",color:"rgb(13, 13, 13)",
+  backgroundColor:"rgba(0, 0, 0, 0)",borderColor:"rgb(183, 223, 194)",
+  borderWidth:"0px",borderStyle:"none"
+})};
+delete explicitColorCtx.__CHAT2API_NATIVE_CONTENT_V1__;
+runInNewContext(code,explicitColorCtx);
+const explicitColorSnapshot=explicitColorCtx.__CHAT2API_NATIVE_CONTENT_V1__.snapshot({
+  requestId:"req_explicitcolor123",submitStartedAt:Date.now(),lastCandidateNode:explicitColorRoot
+});
+assert.equal(explicitColorSnapshot.root.children[0].style.color,"rgb(13, 13, 13)",
+  "explicit text color must survive even when equal to its parent's computed color");
 
 const forbiddenStyleCtx={...ctx,getComputedStyle:()=>({
   display:"block",visibility:"visible",

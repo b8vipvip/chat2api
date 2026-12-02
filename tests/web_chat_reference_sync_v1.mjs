@@ -85,6 +85,7 @@ const activeAssistant={role:"assistant",references:[]};
 const applyMessageReferences=runInNewContext("(" + applyReferencesMatch[0] + ")",{
   normalizeToolReferences:normalizeMergeReferences,
   toolReferencesEqual:(left,right)=>JSON.stringify(left)===JSON.stringify(right),
+  messageReferenceRenderSignatures:new WeakMap(),
   saveHistory:()=>{referenceSaves+=1;},
   currentConversation:()=>({messages:[activeAssistant]}),
   renderMessages:()=>{referenceRenders+=1;},
@@ -94,6 +95,42 @@ assert.equal(referenceSaves,1);
 assert.equal(referenceRenders,1,"a late citation event must repaint the active native reply");
 assert.equal(applyMessageReferences(activeAssistant,[sourceRef]),false);
 assert.equal(referenceRenders,1,"duplicate citation events must not cause redundant renders");
+
+const canonicalAssistant={role:"assistant",id:"assistant-stable",requestId:"req-stable",references:[]};
+const staleAssistant={...canonicalAssistant,references:[]};
+let stableRenders=0,stableSaves=0;
+const applyStaleReferences=runInNewContext("(" + applyReferencesMatch[0] + ")",{
+  normalizeToolReferences:normalizeMergeReferences,
+  toolReferencesEqual:(left,right)=>JSON.stringify(left)===JSON.stringify(right),
+  messageReferenceRenderSignatures:new WeakMap(),
+  saveHistory:()=>{stableSaves+=1;},
+  currentConversation:()=>({messages:[canonicalAssistant]}),
+  renderMessages:()=>{stableRenders+=1;},
+});
+assert.equal(applyStaleReferences(staleAssistant,[sourceRef]),true);
+assert.deepEqual(canonicalAssistant.references,[sourceRef],
+  "late references must update the canonical message by stable ID");
+assert.equal(stableSaves,1);
+assert.equal(stableRenders,1);
+assert.equal(applyStaleReferences(staleAssistant,[sourceRef]),false);
+assert.equal(stableRenders,1,"duplicate stale-object citation events must not repaint again");
+
+const persistedAssistant={role:"assistant",id:"assistant-persisted",requestId:"req-persisted",references:[sourceRef]};
+const stalePersistedAssistant={...persistedAssistant,references:[sourceRef]};
+let persistedRenders=0;
+const applyPersistedReferences=runInNewContext("(" + applyReferencesMatch[0] + ")",{
+  normalizeToolReferences:normalizeMergeReferences,
+  toolReferencesEqual:(left,right)=>JSON.stringify(left)===JSON.stringify(right),
+  messageReferenceRenderSignatures:new WeakMap(),
+  saveHistory:()=>{},
+  currentConversation:()=>({messages:[persistedAssistant]}),
+  renderMessages:()=>{persistedRenders+=1;},
+});
+assert.equal(applyPersistedReferences(stalePersistedAssistant,[sourceRef]),true);
+assert.equal(persistedRenders,1,
+  "already-persisted citation data still needs its first message repaint");
+assert.equal(applyPersistedReferences(stalePersistedAssistant,[sourceRef]),false);
+assert.equal(persistedRenders,1);
 
 console.log("Web Chat conversation merge preserves final-message citations across devices");
 

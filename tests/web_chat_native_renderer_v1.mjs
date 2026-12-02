@@ -138,7 +138,7 @@ const visualFidelitySnapshot={
   version:1,revision:4,finality:"verified-final",assets:[],files:[],
   root:{tag:"div",children:[{
     tag:"div",
-    style:{display:"grid",gridTemplateColumns:"250.656px 250.672px 250.672px",gap:"8px"},
+    style:{display:"grid",gridTemplateColumns:"250.65625px 250.671875px 250.671875px",gap:"8px"},
     children:[{
       tag:"span",
       style:{color:"#008000",backgroundColor:"#e6f4ea",borderColor:"#b7dfc2",borderWidth:"1px"},
@@ -151,7 +151,7 @@ const visualFidelityHost=new FakeElement("host");
 assert.equal(renderer.renderNativeSnapshot(visualFidelityHost,visualFidelitySnapshot),true);
 const restoredGrid=findClass(visualFidelityHost,"native-layout-container");
 assert.equal(restoredGrid.style.gridTemplateColumns,
-  "minmax(0,250.656fr) minmax(0,250.672fr) minmax(0,250.672fr)");
+  "minmax(0,250.65625fr) minmax(0,250.671875fr) minmax(0,250.671875fr)");
 const restoredLabel=findTag(visualFidelityHost,"span");
 assert.equal(restoredLabel.style.color,"#008000");
 assert.equal(restoredLabel.style.backgroundColor,"#e6f4ea");
@@ -171,19 +171,19 @@ const imageGridSnapshot={
   files:[],
   root:{tag:"div",children:[{
     tag:"div",
-    style:{display:"grid",gridTemplateColumns:"250.656px 250.672px 250.672px",gap:"8px"},
+    style:{display:"grid",gridTemplateColumns:"250.65625px 250.671875px 250.671875px",gap:"8px"},
     children:[
-      {tag:"div",style:{display:"grid",gridTemplateColumns:"250.656px"},children:[
+      {tag:"div",style:{display:"grid",gridTemplateColumns:"250.65625px"},children:[
         {tag:"img",media_index:0,intrinsic_width:1024,intrinsic_height:1024,
-          style:{display:"block",width:"250.656px",height:"201px"}}
+          style:{display:"block",width:"250.65625px",height:"201px"}}
       ]},
-      {tag:"div",style:{display:"grid",gridTemplateColumns:"250.672px"},children:[
+      {tag:"div",style:{display:"grid",gridTemplateColumns:"250.671875px"},children:[
         {tag:"img",media_index:1,intrinsic_width:1147,intrinsic_height:860,
-          style:{display:"block",width:"250.672px",height:"201px"}}
+          style:{display:"block",width:"250.671875px",height:"201px"}}
       ]},
-      {tag:"div",style:{display:"grid",gridTemplateColumns:"250.672px"},children:[
+      {tag:"div",style:{display:"grid",gridTemplateColumns:"250.671875px"},children:[
         {tag:"img",media_index:2,intrinsic_width:1024,intrinsic_height:1024,
-          style:{display:"block",width:"250.672px",height:"201px"}}
+          style:{display:"block",width:"250.671875px",height:"201px"}}
       ]}
     ]
   }]}
@@ -193,11 +193,11 @@ const imageGridHost=new FakeElement("host");
 assert.equal(renderer.renderNativeSnapshot(imageGridHost,imageGridSnapshot),true);
 const imageGridContainer=findClass(imageGridHost,"native-layout-container");
 assert.equal(imageGridContainer.style.gridTemplateColumns,
-  "minmax(0,250.656fr) minmax(0,250.672fr) minmax(0,250.672fr)");
+  "minmax(0,250.65625fr) minmax(0,250.671875fr) minmax(0,250.671875fr)");
 const restoredImages=findAll(imageGridHost,node=>node.tagName==="img");
 assert.equal(restoredImages.length,3);
 assert.deepEqual(restoredImages.map(node=>node.style.width),
-  ["250.656px","250.672px","250.672px"]);
+  ["250.65625px","250.671875px","250.671875px"]);
 assert.deepEqual(restoredImages.map(node=>node.style.height),["201px","201px","201px"]);
 
 

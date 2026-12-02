@@ -1,4 +1,5 @@
 import asyncio
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -51,6 +52,30 @@ def test_extracts_bounded_public_citations_from_supported_metadata_roots() -> No
             "snippet": "A public source.",
         },
     ]
+
+
+def test_large_unrelated_search_metadata_does_not_starve_late_citation_annotations() -> None:
+    metadata = {
+        "search_result_groups": [
+            {"results": [{"snippet": "x" * 420} for _ in range(16)]}
+            for _ in range(32)
+        ],
+        "annotations": [{
+            "type": "url_citation",
+            "url_citation": {
+                "url": "https://docs.example.org/large-metadata",
+                "title": "Late annotation source",
+                "ref_id": "turnLate0",
+            },
+        }],
+    }
+    assert len(json.dumps(metadata)) > 180_000
+    assert extract_tool_references(metadata) == [{
+        "url": "https://docs.example.org/large-metadata",
+        "title": "Late annotation source",
+        "snippet": "",
+        "id": "turnLate0",
+    }]
 
 
 def test_normalizes_persisted_references_with_deduplication_and_bounds() -> None:

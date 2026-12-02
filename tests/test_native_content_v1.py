@@ -15,11 +15,27 @@ def snapshot(revision=1):
                                   {"tag": "p", "text": "example"}]}}
 
 
-def test_native_grid_accepts_three_decimal_computed_track_widths():
+def test_native_grid_accepts_six_decimal_computed_track_and_image_widths():
     payload = snapshot()
-    payload["root"]["style"]["gridTemplateColumns"] = "250.656px 250.672px 250.672px"
+    columns = "250.65625px 250.671875px 250.671875px"
+    payload["root"]["style"]["gridTemplateColumns"] = columns
+    payload["root"]["children"][0]["style"] = {"width": "250.671875px"}
     validated = validate_native_snapshot(payload)
-    assert validated["root"]["style"]["gridTemplateColumns"] == "250.656px 250.672px 250.672px"
+    assert validated["root"]["style"]["gridTemplateColumns"] == columns
+    assert validated["root"]["children"][0]["style"]["width"] == "250.671875px"
+
+
+def test_native_snapshot_accepts_valid_css_color4_foreground_surface_and_border():
+    payload = snapshot()
+    colors = {
+        "color": "oklab(0.683029 -0.16619 0.102668 / 0.15)",
+        "backgroundColor": "oklab(0.159065 0.00000723451 0.00000317395 / 0.08)",
+        "borderColor": "color(srgb 0.952941 0.952941 0.952941 / 0.82)",
+    }
+    payload["root"]["style"].update(colors)
+    validated = validate_native_snapshot(payload)
+    for key, value in colors.items():
+        assert validated["root"]["style"][key] == value
 
 
 def test_native_content_worker_interaction_vm():

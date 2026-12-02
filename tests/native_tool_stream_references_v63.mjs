@@ -107,4 +107,43 @@ assert.equal(
   "tool reference extraction must not overwrite final citation text matching state"
 );
 
+const oversizedAnnotationsMetadata={
+  search_result_groups:Array.from({length:32},()=>({
+    results:Array.from({length:16},()=>({snippet:"x".repeat(420)}))
+  })),
+  annotations:[{
+    type:"url_citation",
+    url_citation:{
+      url:"https://docs.example.org/large-metadata",
+      title:"Late annotation source",
+      ref_id:"turnLate0"
+    }
+  }]
+};
+assert.ok(JSON.stringify(oversizedAnnotationsMetadata).length>180000,
+  "regression metadata must exceed the 180KB projection budget");
+onMessage({source:vmGlobal,data:{
+  source:"chat2api-native-tool-stream-v63",
+  phase:"tool-result",
+  message_id:"native-tool-result-large-annotations",
+  tool_name:"browser.search",
+  call_id:"call-search-large",
+  result_id:"result-search-large",
+  output:"Large search result payload with one citation.",
+  status:"completed",
+  metadata:oversizedAnnotationsMetadata,
+}});
+await new Promise(resolve=>setImmediate(resolve));
+const largeMetadataEvent=sent.map(item=>item.event)
+  .find(event=>event?.type==="chat.tool.result" && event.result_id==="result-search-large");
+assert.ok(largeMetadataEvent,"large tool result must still be forwarded");
+assert.equal(largeMetadataEvent.metadata.truncated,true,
+  "unrelated metadata remains bounded on the transport");
+assert.deepEqual(JSON.parse(JSON.stringify(largeMetadataEvent.references)),[{
+  url:"https://docs.example.org/large-metadata",
+  title:"Late annotation source",
+  snippet:"",
+  id:"turnLate0",
+}],"late citation annotations must survive metadata larger than 180KB");
+
 console.log("native-tool-stream-bounded-citations-passed");

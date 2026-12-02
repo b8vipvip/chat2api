@@ -292,8 +292,8 @@ def test_web_chat_native_snapshot_adapts_to_client_theme() -> None:
               document.querySelector('#reply'), {
                 version:1, revision:1, finality:'verified-final', assets:[], files:[],
                 root:{tag:'div',style:{color:'#111111',backgroundColor:'#ffffff',width:'1100px',marginLeft:'350px'},children:[
-                  {tag:'p',text:'Native text',style:{color:'#111111'},children:[
-                    {tag:'span',text:'Native accent',style:{color:'#008000'}}
+                  {tag:'p',text:'Native text',children:[
+                    {tag:'span',text:'Native accent',style:{color:'#008000',backgroundColor:'#e6f4ea',borderColor:'#b7dfc2',borderWidth:'1px',borderStyle:'solid'}}
                   ]},
                   {tag:'p',children:[{tag:'span',style:{display:'inline-flex',gap:'4px'},children:[
                     {tag:'span',style:{display:'flex',flexDirection:'column'},children:[
@@ -306,10 +306,10 @@ def test_web_chat_native_snapshot_adapts_to_client_theme() -> None:
                   {tag:'div',style:{display:'flex',flexDirection:'column',width:'1558px',height:'295px',padding:'0 395px'},children:[
                     {tag:'div',style:{display:'block',width:'1558px',padding:'0 395px'},children:[
                       {tag:'table',style:{width:'768px',borderWidth:'3px',borderStyle:'solid'},children:[{tag:'tbody',children:[
-                        {tag:'tr',children:[{tag:'th',text:'Heading',style:{backgroundColor:'#ffffff',color:'#111111'}},
+                        {tag:'tr',children:[{tag:'th',text:'Heading',style:{backgroundColor:'#ffffff'}},
                           {tag:'th',text:'Content'}]},
                         ...Array.from({length:7},(_,i)=>({tag:'tr',style:{height:'37px',borderWidth:'3px',borderStyle:'solid'},children:[
-                          {tag:'td',text:'Stage '+i,style:{color:'#111111',whiteSpace:'nowrap',width:'220px'}},
+                          {tag:'td',text:'Stage '+i,style:{whiteSpace:'nowrap',width:'220px'}},
                           {tag:'td',...(i===6?{style:{color:'#c00000'}}:{}),children:[{tag:'p',text:'Value '+i,style:{width:'548px',height:'20px'}}]}
                         ]}))
                       ]}]}
@@ -339,9 +339,15 @@ def test_web_chat_native_snapshot_adapts_to_client_theme() -> None:
                     assert page.get_by_text("Native accent", exact=True).evaluate(
                         "(el) => getComputedStyle(el).color"
                     ) == "rgb(0, 128, 0)"
+                    assert page.get_by_text("Native accent", exact=True).evaluate(
+                        "(el) => getComputedStyle(el).backgroundColor"
+                    ) == "rgb(230, 244, 234)"
+                    assert page.get_by_text("Native accent", exact=True).evaluate(
+                        "(el) => getComputedStyle(el).borderColor"
+                    ) == "rgb(183, 223, 194)"
                     assert page.locator(".native-rich-root td").first.evaluate("(el) => getComputedStyle(el).color") == text_color
                     assert page.locator(".native-rich-root tr:last-child td:last-child").evaluate("(el) => getComputedStyle(el).color") == "rgb(192, 0, 0)"
-                    assert page.locator(".native-rich-root th").first.evaluate("(el) => getComputedStyle(el).backgroundColor") == "rgba(0, 0, 0, 0)"
+                    assert page.locator(".native-rich-root th").first.evaluate("(el) => getComputedStyle(el).backgroundColor") == "rgb(255, 255, 255)"
                     assert page.locator(".main-panel").evaluate("(el) => getComputedStyle(el).backgroundColor") == page_color
                     assert page.locator(".composer textarea").evaluate("(el) => getComputedStyle(el).color") == text_color
                     assert page.locator(".native-rich-root").evaluate("(el) => el.scrollWidth <= el.clientWidth + 1")
