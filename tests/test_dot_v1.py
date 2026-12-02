@@ -910,6 +910,57 @@ def test_admin_quota_listing_includes_dot_only_accounts(tmp_path):
         assert changed["enabled"] is False
 
 
+def test_running_task_lease_renews_only_for_exact_live_unpaused_owner(tmp_path):
+    store=DotStore(tmp_path)
+    task=store.create("lease-owner",DotGoal(goal="long task",model="default",
+        idempotency_key=uuid.uuid4()))
+    running=store.claim("lease-owner",task["id"])
+    original=running["lease_until"]
+    renewed=store.renew_task_lease(running)
+    assert renewed is not None and renewed>original
+
+    with store.tx() as db:
+        db.execute("UPDATE dot_tasks SET pause_requested=1 WHERE owner=? AND id=?",
+            ("lease-owner",task["id"]))
+    assert store.renew_task_lease(running) is None
+    with store.tx() as db:
+        db.execute("UPDATE dot_tasks SET pause_requested=0,stop_requested=1 WHERE owner=? AND id=?",
+            ("lease-owner",task["id"]))
+    assert store.renew_task_lease(running) is None
+
+    stale=dict(running)
+    stale["request_id"]="req_"+"0"*32
+    assert store.renew_task_lease(stale) is None
+    other=dict(running)
+    other["owner"]="another-account"
+    assert store.renew_task_lease(other) is None
+
+
+def test_runtime_lease_keeper_refreshes_local_deadline_for_long_multi_agent_work(tmp_path,monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    import app.dot_v1 as dot_module
+    from app.dot_v1 import DotGoal,DotRuntime,DotStore
+
+    store=DotStore(tmp_path)
+    row=store.create("lease-runtime",DotGoal(goal="long multi-agent task",model="default",
+        multi_agent=True,idempotency_key=uuid.uuid4()))
+    task=store.claim("lease-runtime",row["id"])
+    original=task["lease_until"]
+    monkeypatch.setattr(dot_module,"LEASE_SECONDS",2)
+    monkeypatch.setattr(dot_module,"TASK_LEASE_RENEW_INTERVAL_SECONDS",0.01)
+    runtime=DotRuntime(SimpleNamespace(state=SimpleNamespace()),store)
+
+    async def scenario():
+        keeper=asyncio.create_task(runtime.keep_task_lease(task))
+        await asyncio.sleep(0.04)
+        keeper.cancel()
+        await asyncio.gather(keeper,return_exceptions=True)
+
+    asyncio.run(scenario())
+    assert task["lease_until"]>original
+
+
 def test_multi_agent_three_restart_cycles_reuse_partial_results_and_fence_tool_calls(tmp_path):
     from app.dot_v1 import DotGoal,DotStore
     store=DotStore(tmp_path)
