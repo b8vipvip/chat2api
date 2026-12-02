@@ -1690,11 +1690,12 @@
     }
     if(value.control?.kind==="tree" || value.control?.kind==="grid"){
       const selector=value.control.kind==="tree"?".native-tree-item":".native-grid-cell";
-      const controls=Array.from(element.querySelectorAll(selector)).filter(control=>!control.disabled);
+      const controls=typeof element.querySelectorAll==="function"
+        ? Array.from(element.querySelectorAll(selector)).filter(control=>!control.disabled) : [];
       const active=controls.find(control=>control.getAttribute("aria-selected")==="true")||null;
       for(const control of controls)control.tabIndex=control===active?0:-1;
       const disabled=value.control.disabled || typeof context?.onInteraction!=="function";
-      element.tabIndex=disabled||active?-1:0;
+      if(typeof element.querySelectorAll==="function")element.tabIndex=disabled||active?-1:0;
     }
     if (tag==="pre") {
       element.className="native-code-pre";
