@@ -1448,6 +1448,7 @@
         element.style[key]=responsivePadding(item);
         continue;
       }
+      if ((flow || inlineText) && key==="color" && item===context.replyPalette?.color) continue;
       if ((flow || inlineText) && FLOW_DIMENSIONS.has(key)) continue;
       if ((flow || inlineText) && tag!=="pre" && key==="whiteSpace" && item==="nowrap") continue;
       // Normal text should reflow at the client's type scale. Preserve
