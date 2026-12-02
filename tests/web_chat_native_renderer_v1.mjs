@@ -155,7 +155,51 @@ assert.equal(restoredGrid.style.gridTemplateColumns,
 const restoredLabel=findTag(visualFidelityHost,"span");
 assert.equal(restoredLabel.style.color,"#008000");
 assert.equal(restoredLabel.style.backgroundColor,"#e6f4ea");
+
 assert.equal(restoredLabel.style.borderColor,"#b7dfc2");
+
+// Match the request-native DOM evidence: three 251px images occupy one
+// 768px row with 8px gaps. A rejected fractional track used to collapse the
+// restored reply into a narrow, vertically stacked image column.
+const imageGridSnapshot={
+  version:1,revision:5,finality:"verified-final",
+  assets:[
+    "https://chat.example/api/media/media_123456/token_12345678",
+    "https://chat.example/api/media/media_234567/token_23456789",
+    "https://chat.example/api/media/media_345678/token_34567890"
+  ],
+  files:[],
+  root:{tag:"div",children:[{
+    tag:"div",
+    style:{display:"grid",gridTemplateColumns:"250.656px 250.672px 250.672px",gap:"8px"},
+    children:[
+      {tag:"div",style:{display:"grid",gridTemplateColumns:"250.656px"},children:[
+        {tag:"img",media_index:0,intrinsic_width:1024,intrinsic_height:1024,
+          style:{display:"block",width:"250.656px",height:"201px"}}
+      ]},
+      {tag:"div",style:{display:"grid",gridTemplateColumns:"250.672px"},children:[
+        {tag:"img",media_index:1,intrinsic_width:1147,intrinsic_height:860,
+          style:{display:"block",width:"250.672px",height:"201px"}}
+      ]},
+      {tag:"div",style:{display:"grid",gridTemplateColumns:"250.672px"},children:[
+        {tag:"img",media_index:2,intrinsic_width:1024,intrinsic_height:1024,
+          style:{display:"block",width:"250.672px",height:"201px"}}
+      ]}
+    ]
+  }]}
+};
+assert.equal(renderer.validateSnapshot(imageGridSnapshot),true);
+const imageGridHost=new FakeElement("host");
+assert.equal(renderer.renderNativeSnapshot(imageGridHost,imageGridSnapshot),true);
+const imageGridContainer=findClass(imageGridHost,"native-layout-container");
+assert.equal(imageGridContainer.style.gridTemplateColumns,
+  "minmax(0,250.656fr) minmax(0,250.672fr) minmax(0,250.672fr)");
+const restoredImages=findAll(imageGridHost,node=>node.tagName==="img");
+assert.equal(restoredImages.length,3);
+assert.deepEqual(restoredImages.map(node=>node.style.width),
+  ["250.656px","250.672px","250.672px"]);
+assert.deepEqual(restoredImages.map(node=>node.style.height),["201px","201px","201px"]);
+
 
 // Dynamic Canvas snapshots render a stable PNG fallback with a dedicated
 // overlaid video canvas; the video layer must not affect static layout.
