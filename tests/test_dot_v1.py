@@ -673,6 +673,7 @@ def test_dot_admin_routes_require_master_key_and_same_origin(tmp_path):
     install_dot_admin_v1(app)
     client=TestClient(app)
     assert client.get("/api/admin/dot/users").status_code==401
+    assert client.get("/api/admin/dot/audit").status_code==401
     assert client.get("/api/admin/dot/users",headers={"Authorization":"Bearer managed-user-key"}).status_code==401
     headers={"Authorization":"Bearer master-secret"}
     users=client.get("/api/admin/dot/users",headers=headers)
@@ -683,7 +684,43 @@ def test_dot_admin_routes_require_master_key_and_same_origin(tmp_path):
     assert client.put("/api/admin/dot/users/"+owner_hash+"/policy",headers=headers,json=policy).status_code==403
     write_headers={**headers,"Origin":"http://testserver"}
     assert client.put("/api/admin/dot/users/"+owner_hash+"/policy",headers=write_headers,json=policy).status_code==200
+    audit=client.get("/api/admin/dot/audit",headers=headers)
+    assert audit.status_code==200
+    assert any(row["decision"]=="policy_updated" and row["owner_hash"]==owner_hash for row in audit.json()["data"])
+    assert "操作审计" in client.get("/admin/dot").text
     assert client.get("/admin/dot").status_code==200
+
+
+def test_dot_admin_audit_tracks_task_device_and_policy_changes(tmp_path,monkeypatch):
+    from app.dot_v1 import DotDeviceJobRequest
+    store=DotStore(tmp_path)
+    owner="audit-owner"
+    owner_hash=store._owner_hash(owner)
+    task=store.create(owner,DotGoal(goal="approved browser task",model="default",
+        idempotency_key=uuid.uuid4(),provider="browser_session"),"binding")
+    policy={**store._default_policy(),"require_approval_for_compute":True,"max_daily_tool_calls":80}
+    store.admin_set_policy(owner_hash,policy)
+    pending=store.list(owner)[0]
+    assert pending["status"]=="pending_approval"
+    store.admin_decide(owner_hash,task["id"],True,"task reviewed")
+
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    device=store.pair_local_device(store.create_device_pairing(owner)["code"],"Audit PC",protocol=2)
+    job_id=store.create_device_job(owner,device["id"],DotDeviceJobRequest(
+        action="read_text",idempotency_key=uuid.uuid4()))
+    assert next(row for row in store.list_device_jobs(owner) if row["id"]==job_id)["status"]=="pending_approval"
+    store.admin_decide_device_job(owner_hash,job_id,True,"device request reviewed")
+    store.revoke_local_device(owner,device["id"])
+
+    rows=store.admin_audit(100)
+    decisions={row["decision"]:row for row in rows}
+    assert {"policy_updated","approved","device_approved","device_revoked"} <= set(decisions)
+    assert decisions["policy_updated"]["entity_type"]=="policy"
+    assert decisions["approved"]["entity_type"]=="task"
+    assert decisions["device_approved"]["entity_type"]=="device"
+    assert decisions["device_revoked"]["entity_id"]==device["id"]
+    assert all(row["owner_hash"]==owner_hash for row in rows)
+    assert "audit-owner" not in json.dumps(rows)
 
 
 def test_disabling_dot_cancels_queued_and_scheduled_tasks(tmp_path):
