@@ -290,7 +290,7 @@ const sourceChipReferences=[
 const sourceChipSnapshot={version:1,revision:14,finality:"verified-final",assets:[],files:[],
   root:{tag:"div",children:[{tag:"p",children:[{
     tag:"span",style:{display:"inline-flex",gap:"4px"},children:[
-      {tag:"span",text:"old.narit.or.th"},
+      {tag:"span",text:"old.narit.or.th "},
       {tag:"span",text:"+3"}
     ]
   }]}]}};

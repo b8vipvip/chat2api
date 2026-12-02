@@ -148,17 +148,19 @@
       ["inline-flex","flex"].includes(value.style?.display);
     if(!actionButton && !inlineChip)return null;
     const raw=actionButton?value.control.label:snapshotPlainText(value);
-    const text=String(raw||"").replace(/\\s+/g,"").toLowerCase();
+    const text=String(raw||"").replace(/\s+/g,"").toLowerCase();
     if(!text || text.length>220)return null;
     for(let index=0;index<references.length;index++) {
       const host=new URL(references[index].url).hostname.toLowerCase();
-      if(text===host)return {index,count:1};
-      if(text.startsWith(host+"+")) {
-        const extra=text.slice(host.length+1);
-        if(/^\\d{1,2}$/.test(extra))
-          return {index,count:Math.min(8,Number(extra)+1)};
-      }
+      const hostIndex=text.indexOf(host);
+      if(hostIndex<0)continue;
+      const suffix=text.slice(hostIndex+host.length);
+      if(!suffix)return {index,count:1};
+      const extra=suffix.match(/^\+(\d{1,2})$/);
+      if(extra)return {index,count:Math.min(8,Number(extra[1])+1)};
     }
+    if(actionButton && /\b(?:sources?|citations?|references?)\b/i.test(String(raw||"")))
+      return {index:0,count:references.length};
     return null;
   }
 
