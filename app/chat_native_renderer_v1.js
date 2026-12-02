@@ -1137,9 +1137,10 @@
       if (layout?.prose && key==="color" && item===context.replyPalette?.color) continue;
       if ((tag==="th" || tag==="td") && key==="backgroundColor"
           && item===context.replyPalette?.backgroundColor) continue;
-      // Table-cell defaults are theme surfaces. Colored badges nested inside
-      // cells are separate nodes and keep their authored foreground colors.
-      if ((tag==="td" || tag==="th") && key==="color") continue;
+      // Table-cell defaults follow the client theme, but an explicit
+      // foreground accent on the cell itself remains authored content.
+      if ((tag==="td" || tag==="th") && key==="color"
+          && item===context.replyPalette?.color) continue;
       if (shell && SHELL_GEOMETRY.has(key)) continue;
       // Card contents must grow with wrapping and fonts. Retain the card's
       // real border and layout, never its frozen Worker viewport height.
