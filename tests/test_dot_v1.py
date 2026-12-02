@@ -1660,17 +1660,20 @@ def test_dynamic_agent_dependency_graph_validation_and_durable_admission(tmp_pat
     assert store.start_agents(task)
     assert store.begin_agent_allocation(task)
     store.save_agent_allocation(task,plan)
-    result={"role":"analysis","content":"finding"}
+    results=[{"role":f"analysis-{index}","content":f"finding {index}"} for index in range(3)]
     with pytest.raises(ValueError,match="dependency"):
-        store.save_partial_agent_result(task,1,result)
-    store.save_partial_agent_result(task,0,result)
-    store.save_partial_agent_result(task,1,result)
-    store.recover_after_restart()
+        store.save_partial_agent_result(task,1,results[1])
+    store.save_partial_agent_result(task,0,results[0])
+    store.save_partial_agent_result(task,1,results[1])
+    recovery=store.recover_after_restart()
+    assert recovery["multi_agent_resumed"]==1
+    assert recovery["checkpoint_corrupt"]==0
     resumed=store.claim("a",row["id"],scheduled=True)
     assert store.start_agents(resumed)
-    assert store.partial_agent_result(resumed,1)==result
-    store.save_partial_agent_result(resumed,2,result)
-    assert store.partial_agent_result(resumed,2)==result
+    assert store.partial_agent_result(resumed,0)==results[0]
+    assert store.partial_agent_result(resumed,1)==results[1]
+    store.save_partial_agent_result(resumed,2,results[2])
+    assert store.partial_agent_result(resumed,2)==results[2]
 
 
 def test_dynamic_dependency_graph_runtime_keeps_provider_isolation(tmp_path,monkeypatch):
@@ -3174,26 +3177,37 @@ def test_multi_agent_restart_pressure_isolated_across_many_owners(tmp_path):
             })
         tasks[owner]=row["id"]
 
-    for cycle in range(3):
-        recovered=store.recover_after_restart()
-        assert recovered["multi_agent_resumed"]==owner_count
-        assert store.recover_after_restart()["multi_agent_resumed"]==0, "recovery must be idempotent until a task is claimed"
-        for owner,task_id in tasks.items():
+    recovered=store.recover_after_restart()
+    assert recovered["multi_agent_resumed"]==owner_count
+    assert store.recover_after_restart()["multi_agent_resumed"]==0, "recovery must be idempotent until a task is claimed"
+    owners=list(tasks)
+    final_leases={}
+    for owner,task_id in tasks.items():
+        for cycle in range(3):
+            # Automatic resumes use the single scheduled executor slot even
+            # though the original foreground tasks were active concurrently.
             task=store.claim(owner,task_id,scheduled=True)
             assert task["agent_recoveries"]==cycle+1
+            final_leases[owner]=task
             assert store.start_agents(task)
             for agent in range(3):
                 partial=store.partial_agent_result(task,agent)
                 assert partial["content"]==f"{owner}: durable result {agent}"
+            if owner==owners[0] and cycle==0:
+                with pytest.raises(ValueError,match="Dot executor capacity reached"):
+                    store.claim(owners[1],tasks[owners[1]],scheduled=True)
+            recovered=store.recover_after_restart()
+            assert recovered["multi_agent_resumed"]==int(cycle<2)
+            assert recovered["multi_agent_interrupted"]==int(cycle==2)
+            assert recovered["checkpoint_corrupt"]==0
+            assert store.recover_after_restart()["multi_agent_resumed"]==0
 
-    exhausted=store.recover_after_restart()
-    assert exhausted["multi_agent_interrupted"]==owner_count
     for owner,task_id in tasks.items():
         saved=next(item for item in store.list(owner) if item["id"]==task_id)
         assert saved["status"]=="interrupted"
         assert saved["agent_recoveries"]==3
         assert saved["request_id"]==""
-        assert store.partial_agent_result({"owner":owner,"id":task_id,"request_id":"invalid"},0) is None
+        assert store.partial_agent_result(final_leases[owner],0) is None
 
 
 def test_corrupt_multi_agent_dependency_and_duplicate_result_checkpoints_are_quarantined(tmp_path):

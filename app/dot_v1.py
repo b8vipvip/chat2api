@@ -1706,7 +1706,10 @@ class DotStore:
                 AND (agent_tool_mode=1 OR EXISTS (
                     SELECT 1 FROM dot_agent_partial_results p
                     WHERE p.owner=dot_tasks.owner AND p.task_id=dot_tasks.id))""",(now,now)).rowcount
+            # Exhausted analysis must relinquish its request ID just like
+            # an exhausted pre-synthesis checkpoint above.
             uncertain=db.execute("""UPDATE dot_tasks SET status='interrupted',lease_until=0,
+                request_id=CASE WHEN phase='model' AND agent_recoveries>=3 THEN '' ELSE request_id END,
                 error='Multi-agent analysis interrupted by service restart; not replayed',updated=?
                 WHERE status='running' AND multi_agent=1 AND agent_state='running'""",(now,)).rowcount
             db.execute("""UPDATE dot_agent_tool_steps SET status='uncertain',updated=?
