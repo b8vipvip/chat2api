@@ -659,7 +659,8 @@ assert.equal(tableContainer.style.marginLeft,undefined);
 assert.equal(tableContainer.childNodes[0].className,"native-table-scroll");
 assert.equal(findTag(themeHost,"table").style.width,undefined);
 assert.equal(findTag(themeHost,"td").style.whiteSpace,undefined);
-assert.equal(findTag(themeHost,"td").style.color,undefined);
+assert.equal(findTag(themeHost,"td").style.color,"#000000",
+  "authored table-cell foreground colors must survive native rendering");
 assert.equal(findTag(themeHost,"path").attributes.stroke,"#123456");
 assert.equal(findTag(themeHost,"button").style.backgroundColor,undefined);
 assert.equal(JSON.stringify(themeSnapshot),beforeThemeRender,"rendering must not mutate archive evidence");
