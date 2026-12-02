@@ -159,6 +159,37 @@ def test_session_pipe_setup_failure_kills_process_and_removes_container(monkeypa
     assert events.index("removed_"+name)>events.index("stdout_closed")
 
 
+def test_one_shot_sandbox_removes_container_when_process_wait_fails(monkeypatch):
+    events=[]
+    class Stream:
+        closed=False
+        def fileno(self): return 10
+        def close(self): self.closed=True; events.append("stdout_closed")
+    class Process:
+        def __init__(self): self.stdout=Stream(); self.killed=False
+        def poll(self): return 0 if self.killed else None
+        def kill(self): self.killed=True; events.append("killed")
+        def wait(self,timeout=None):
+            events.append("wait_failed")
+            raise runner.subprocess.TimeoutExpired("docker",timeout)
+    class Selector:
+        def __enter__(self): return self
+        def __exit__(self,*args): return False
+        def register(self,*args): pass
+        def select(self,*args): return []
+    process=Process()
+    monkeypatch.setattr(runner.subprocess,"Popen",lambda *a,**k:process)
+    monkeypatch.setattr(runner.selectors,"DefaultSelector",Selector)
+    name_holder=[]
+    monkeypatch.setattr(runner.uuid,"uuid4",lambda:SimpleNamespace(hex="d"*32))
+    monkeypatch.setattr(runner,"ensure_removed",lambda name:(name_holder.append(name),events.append("removed")))
+    with pytest.raises(runner.subprocess.TimeoutExpired):
+        runner.run_sandbox(b"print(1)", "example/image@sha256:"+"e"*64)
+    assert process.killed and process.stdout.closed
+    assert name_holder==["dot-"+"d"*32]
+    assert events.index("removed")>events.index("stdout_closed")
+
+
 def test_session_close_removes_container_even_when_pipe_close_fails(monkeypatch):
     events=[]
     class Stream:
