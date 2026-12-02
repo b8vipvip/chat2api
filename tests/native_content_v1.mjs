@@ -32,6 +32,10 @@ class Element {
       for(let node=this;node;node=node.parentElement)
         if(node.getAttribute?.("role")==="tablist")return node;
     }
+    if(selector.includes("[role='tree']")){
+      for(let node=this;node;node=node.parentElement)
+        if(node.getAttribute?.("role")==="tree")return node;
+    }
     if(selector.includes("[role='listbox']")){
       for(let node=this;node;node=node.parentElement)
         if(node.getAttribute?.("role")==="listbox")return node;
@@ -2028,3 +2032,50 @@ assert.match(code,/new MediaStreamTrackProcessor\(\{track\}\)/);
     snapshot.revision+2,requestId).error,"native-control-kind-changed",
     "a combobox trigger repurposed as a menu must be rejected");
 }
+
+
+// Bounded ARIA trees preserve hierarchy metadata and dispatch only to the
+// original treeitem while it remains inside the same live tree.
+{
+  const parentItem=new Element("LI",[],{role:"treeitem","aria-label":"src","aria-selected":"true",
+    "aria-expanded":"true","aria-level":"1","aria-posinset":"1","aria-setsize":"2"});
+  const childItem=new Element("LI",[],{role:"treeitem","aria-label":"index.ts","aria-selected":"false",
+    "aria-level":"2","aria-posinset":"1","aria-setsize":"1"});
+  const childGroup=new Element("UL",[childItem],{role:"group"});
+  parentItem.childNodes=[childGroup];childGroup.parentElement=parentItem;childItem.parentElement=childGroup;
+  const secondItem=new Element("LI",[],{role:"treeitem","aria-label":"README.md","aria-selected":"false",
+    "aria-level":"1","aria-posinset":"2","aria-setsize":"2"});
+  const tree=new Element("UL",[parentItem,secondItem],{role:"tree","aria-label":"Files","aria-multiselectable":"false"});
+  parentItem.parentElement=tree;secondItem.parentElement=tree;
+  parentItem.click=()=>{parentItem.attributes["aria-expanded"]="false";parentItem.dispatchEvent({type:"click"});};
+  const requestId="req_aria_tree_native_12345";
+  const snapshot=interactionApi.snapshot({requestId,submitStartedAt:Date.now(),lastCandidateNode:tree});
+  assert.ok(snapshot,"a bounded ARIA tree must be captured");
+  const treeNode=snapshot.root.children[0];
+  assert.equal(treeNode.control.kind,"tree");
+  assert.equal(treeNode.children.length,3);
+  assert.deepEqual(treeNode.children.map(item=>[item.control.kind,item.control.level,item.control.posinset,item.control.setsize]),[
+    ["treeitem",1,1,2],["treeitem",2,1,1],["treeitem",1,2,2],
+  ]);
+  const parentNode=treeNode.children[0];
+  assert.deepEqual(dispatchNativeAction("activate",parentNode.interaction_id,null,snapshot.revision,requestId),
+    {ok:true,revision:snapshot.revision+1});
+  assert.equal(parentItem.getAttribute("aria-expanded"),"false");
+  const before=parentItem.dispatchedEvents.length;
+  const movedTree=new Element("UL",[parentItem],{role:"tree","aria-label":"Other tree"});
+  parentItem.parentElement=movedTree;
+  assert.equal(dispatchNativeAction("activate",parentNode.interaction_id,null,snapshot.revision+1,requestId).error,
+    "native-control-kind-changed","a treeitem moved to another tree must not retain its old interaction authority");
+  assert.equal(parentItem.dispatchedEvents.length,before);
+}
+
+{
+  const selectedA=new Element("LI",[],{role:"treeitem","aria-label":"A","aria-selected":"true"});
+  const selectedB=new Element("LI",[],{role:"treeitem","aria-label":"B","aria-selected":"true"});
+  const invalidTree=new Element("UL",[selectedA,selectedB],{role:"tree","aria-label":"Invalid tree"});
+  selectedA.parentElement=invalidTree;selectedB.parentElement=invalidTree;
+  assert.equal(interactionApi.snapshot({requestId:"req_aria_tree_multi_12345",submitStartedAt:Date.now(),
+    lastCandidateNode:invalidTree}),null,"single-select trees cannot contain multiple selected treeitems");
+}
+
+console.log("native-aria-tree-capture-and-stale-target-regressions-passed");
