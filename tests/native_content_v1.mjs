@@ -1314,6 +1314,7 @@ assert.equal(lateFormTab.dispatchedEvents.includes("click"),false);
 for(const [suffix,mutate] of [
   ["moved",(tab,group)=>{new Element("DIV",[tab],{role:"tablist"});group.childNodes=[];}],
   ["disabled",(tab,group)=>group.setAttribute("aria-disabled","true")],
+  ["invalid-disabled",(tab,group)=>group.setAttribute("aria-disabled","mixed")],
   ["invalid",(tab)=>tab.setAttribute("aria-selected","mixed")],
   ["detached",(tab,group)=>{group.isConnected=false;}],
 ]){
@@ -1884,9 +1885,20 @@ assert.match(code,/new MediaStreamTrackProcessor\(\{track\}\)/);
   assert.equal(dispatchNativeAction("set_checked",bb.interaction_id,true,2,requestId).error,
     "native-control-kind-changed");
   assert.equal(b.dispatchedEvents.length,count);
-  group2.setAttribute("aria-disabled","mixed");
-  assert.equal(dispatchNativeAction("set_checked",bb.interaction_id,true,2,requestId).ok,false,
-    "a radio moved into a group with invalid aria-disabled state must not be activated");
+  const invalidGroupRadio=new Element("DIV",[],{
+    role:"radio","aria-label":"Safe radio","aria-checked":"false",
+  });
+  const invalidRadioGroup=new Element("DIV",[invalidGroupRadio],{role:"radiogroup"});
+  const invalidRadioRequest="req_radio_invalid_disabled_123";
+  const invalidRadioSnapshot=interactionApi.snapshot({
+    requestId:invalidRadioRequest,submitStartedAt:Date.now(),
+    lastCandidateNode:new Element("DIV",[invalidRadioGroup]),
+  });
+  const invalidRadioNode=invalidRadioSnapshot.root.children[0].children[0];
+  invalidRadioGroup.setAttribute("aria-disabled","mixed");
+  assert.equal(dispatchNativeAction("set_checked",invalidRadioNode.interaction_id,true,
+    invalidRadioSnapshot.revision,invalidRadioRequest).ok,false,
+    "a radio in a group with invalid aria-disabled state must not be activated");
 }
 
 
