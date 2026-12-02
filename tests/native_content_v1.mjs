@@ -182,12 +182,12 @@ assert.equal(modernResult.root.style.color,modernStyleValues.oklabAccent);
 assert.equal(modernResult.root.style.backgroundColor,modernStyleValues.oklab);
 assert.equal(modernResult.root.style.borderColor,modernStyleValues.srgb);
 
-const sameColorChild=new Element("SPAN",[{nodeType:3,nodeValue:"same inherited color"}]);
-const accentChild=new Element("SPAN",[{nodeType:3,nodeValue:"accent"},sameColorChild]);
-const accentRoot=new Element("DIV",[accentChild]);
+const accentChild=new Element("DIV",[{nodeType:3,nodeValue:"accent"}]);
+const sameColorChild=new Element("DIV",[{nodeType:3,nodeValue:"same inherited color"}]);
+const accentRoot=new Element("DIV",[accentChild,sameColorChild]);
 const accentColorCtx={...ctx,getComputedStyle:element=>({
   display:"block",visibility:"visible",
-  color:element===accentRoot?"rgb(13, 13, 13)":"rgb(0, 128, 0)",
+  color:element===accentChild?"rgb(0, 128, 0)":"rgb(13, 13, 13)",
   backgroundColor:element===accentChild?"rgb(230, 244, 234)":"rgba(0, 0, 0, 0)",
   borderColor:"rgb(183, 223, 194)",
   borderWidth:element===accentChild?"1px":"0px",borderStyle:"solid"
@@ -201,7 +201,7 @@ assert.equal(accentSnapshot.root.style.color,"rgb(13, 13, 13)");
 assert.equal(accentSnapshot.root.children[0].style.color,"rgb(0, 128, 0)");
 assert.equal(accentSnapshot.root.children[0].style.backgroundColor,"rgb(230, 244, 234)");
 assert.equal(accentSnapshot.root.children[0].style.borderColor,"rgb(183, 223, 194)");
-assert.equal(accentSnapshot.root.children[0].children[0].style.color,undefined,
+assert.equal(accentSnapshot.root.children[1].style.color,undefined,
   "inherited color should be applied once at its nearest authored parent");
 
 const forbiddenStyleCtx={...ctx,getComputedStyle:()=>({
