@@ -1228,7 +1228,7 @@ assert.equal(renderedTree.attributes["aria-multiselectable"],"false");
 assert.equal(renderedTreeItems.length,3);
 assert.equal(renderedTreeItems[1].attributes["aria-level"],"2");
 assert.equal(renderedTreeItems[0].attributes["aria-expanded"],"true");
-assert.equal(renderedTreeItems[1].attributes["aria-expanded"],null);
+assert.equal(renderedTreeItems[1].attributes["aria-expanded"],undefined);
 await renderedTreeItems[1].click();
 assert.deepEqual(treeCalls.map(call=>[call.interaction_id,call.action,call.value,call.revision]),[
   ["nc_21_2","activate",null,21],
