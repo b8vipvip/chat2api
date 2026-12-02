@@ -1162,7 +1162,7 @@ class DotStore:
         with self.tx() as db:
             changed=db.execute("""UPDATE dot_tasks SET lease_until=?
                 WHERE owner=? AND id=? AND request_id=? AND status='running'
-                AND stop_requested=0 AND pause_requested=0 AND lease_until>?""",
+                AND stop_requested=0 AND lease_until>?""",
                 (renewed_until,task["owner"],task["id"],task["request_id"],now)).rowcount
             return renewed_until if changed==1 else None
 
