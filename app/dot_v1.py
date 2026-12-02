@@ -3668,7 +3668,7 @@ def install_dot_v1(app: FastAPI):
             check_dot_model(app,principal,task["model"])
             # A timer must never consume a user's one-time login/write grant.
             reply=await execute_compute(user,task["provider"],"observe",{},
-                                        task_id=str(task_id),manual=False)
+                                        task_id=str(task_id),manual=False,timeout_seconds=10)
             if await asyncio.to_thread(store.manual_stop_requested,task):
                 raise asyncio.CancelledError()
             if not isinstance(reply,JSONResponse) or reply.status_code!=200:
@@ -3835,7 +3835,7 @@ def install_dot_v1(app: FastAPI):
                     user,principal=await resolve_dot_task_principal(app,owner)
                     check_dot_model(app,principal,task["model"])
                     reply=await execute_compute(user,task["provider"],"frame",{},
-                                                task_id=str(task_id),manual=False)
+                                                task_id=str(task_id),manual=False,timeout_seconds=5)
                     if not isinstance(reply,JSONResponse) or reply.status_code!=200:
                         raise RuntimeError("Browser frame capture failed")
                     payload=json.loads(reply.body)

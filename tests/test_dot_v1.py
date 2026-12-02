@@ -2536,9 +2536,11 @@ def test_browser_frame_refresh_and_stream_register_for_immediate_stop(tmp_path,m
     stream=endpoints["/api/user/chat/dot/tasks/{task_id}/browser/stream"]
     control=endpoints["/api/user/chat/dot/tasks/{task_id}/control/{action}"]
     started={}
+    timeouts={}
 
     async def blocked_compute(*args,**kwargs):
         started[kwargs["task_id"]].set()
+        timeouts[kwargs["task_id"]]=kwargs.get("timeout_seconds",90)
         await asyncio.Event().wait()
     monkeypatch.setattr(module,"execute_compute",blocked_compute)
 
@@ -2580,6 +2582,7 @@ def test_browser_frame_refresh_and_stream_register_for_immediate_stop(tmp_path,m
         await stop_task(row["id"])
         with pytest.raises(asyncio.CancelledError):
             await refresh_job
+        assert timeouts[row["id"]]==10
         final=next(item for item in store.list("a") if item["id"]==row["id"])
         assert final["status"]=="cancelled" and final["stop_requested"]==1
 
@@ -2595,6 +2598,7 @@ def test_browser_frame_refresh_and_stream_register_for_immediate_stop(tmp_path,m
         await stop_task(row["id"])
         with pytest.raises(asyncio.CancelledError):
             await stream_job
+        assert timeouts[row["id"]]==5
         final=next(item for item in store.list("a") if item["id"]==row["id"])
         assert final["status"]=="cancelled" and final["stop_requested"]==1
 
