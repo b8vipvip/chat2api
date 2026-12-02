@@ -1518,6 +1518,92 @@ class DotStore:
             if not changed:
                 raise ValueError("Multi-agent synthesis lease lost")
 
+    @staticmethod
+    def _multi_agent_checkpoint_error(db, task):
+        """Validate durable Agent state before any automatic restart recovery."""
+        try:
+            if task["agent_state"] not in {"pending","running","ready","synthesizing","completed"}:
+                return "agent_state_invalid"
+            if task["agent_allocation_state"] not in {"pending","dispatching","ready","fallback"}:
+                return "agent_allocation_state_invalid"
+
+            plan = json.loads(task["agent_work_plan"] or "[]")
+            results = json.loads(task["agent_results"] or "[]")
+            if not isinstance(plan,list) or not isinstance(results,list):
+                return "agent_checkpoint_shape_invalid"
+
+            dynamic = bool(task["dynamic_agents"])
+            if dynamic and task["agent_allocation_state"] in {"ready","fallback"}:
+                plan = validate_agent_work_plan({"assignments":plan},task["provider"])
+            elif plan:
+                return "agent_work_plan_state_mismatch"
+            elif not dynamic and task["agent_allocation_state"] != "pending":
+                return "unexpected_agent_allocation_state"
+
+            max_agents = len(plan) if dynamic and plan else (MAX_DYNAMIC_AGENTS if dynamic else 3)
+            if results:
+                if not 2 <= len(results) <= max_agents:
+                    return "agent_results_count_invalid"
+                for item in results:
+                    if (not isinstance(item,dict) or set(item)!={"role","content"}
+                            or not isinstance(item["role"],str) or not item["role"].strip()
+                            or len(item["role"])>40 or not isinstance(item["content"],str)
+                            or not item["content"].strip() or len(item["content"])>4000):
+                        return "agent_result_invalid"
+            elif task["agent_state"] in {"ready","synthesizing","completed"}:
+                return "agent_results_missing"
+
+            partials = db.execute(
+                "SELECT agent,role,content,lease_id FROM dot_agent_partial_results WHERE owner=? AND task_id=?",
+                (task["owner"],task["id"]),
+            ).fetchall()
+            for item in partials:
+                if (type(item["agent"]) is not int or not 0 <= item["agent"] < max_agents
+                        or (dynamic and plan and item["agent"] >= len(plan))
+                        or not isinstance(item["role"],str) or not item["role"].strip()
+                        or len(item["role"])>40 or not isinstance(item["content"],str)
+                        or not item["content"].strip() or len(item["content"])>4000
+                        or not isinstance(item["lease_id"],str) or not item["lease_id"]):
+                    return "partial_agent_result_invalid"
+
+            tool_steps = db.execute(
+                "SELECT agent,ordinal,provider,plan,status,evidence,lease_id FROM dot_agent_tool_steps WHERE owner=? AND task_id=?",
+                (task["owner"],task["id"]),
+            ).fetchall()
+            if tool_steps and not task["agent_tool_mode"]:
+                return "unexpected_agent_tool_ledger"
+            providers = read_agent_providers(task["provider"]) if task["agent_tool_mode"] else []
+            if task["agent_tool_mode"] and not providers:
+                return "agent_provider_set_invalid"
+            ordinals = {}
+            for step in tool_steps:
+                agent,ordinal = step["agent"],step["ordinal"]
+                if (type(agent) is not int or not 0 <= agent < len(providers)
+                        or type(ordinal) is not int or not 0 <= ordinal < MAX_AGENT_READ_STEPS
+                        or step["provider"] != providers[agent]
+                        or step["status"] not in {"pending","completed","failed","uncertain"}
+                        or not isinstance(step["lease_id"],str) or not step["lease_id"]
+                        or not isinstance(step["plan"],str)):
+                    return "agent_tool_step_metadata_invalid"
+                context = {**dict(task),"provider":step["provider"],"steps":"[]",
+                           "finished_providers":"[]","browser_frame":""}
+                parsed = parse_plan(step["plan"],context)
+                if parsed.get("action") != "tool":
+                    return "agent_tool_plan_invalid"
+                evidence_text = step["evidence"] or ""
+                if evidence_text:
+                    evidence = json.loads(evidence_text)
+                    if not isinstance(evidence,dict) or len(json.dumps(evidence,ensure_ascii=False)) > 12000:
+                        return "agent_tool_evidence_invalid"
+                elif step["status"] in {"completed","failed"}:
+                    return "agent_tool_evidence_missing"
+                ordinals.setdefault(agent,[]).append(ordinal)
+            for values in ordinals.values():
+                if sorted(values) != list(range(len(values))):
+                    return "agent_tool_step_order_invalid"
+        except (TypeError,ValueError,KeyError,OverflowError):
+            return "agent_checkpoint_invalid"
+        return ""
     def recover_after_restart(self):
         """Fence browser actions whose HTTP/runner owner disappeared during restart.
 
@@ -1526,6 +1612,27 @@ class DotStore:
         """
         now=time.time()
         with self.tx() as db:
+            checkpoint_corrupt=0
+            for task in db.execute("""SELECT * FROM dot_tasks WHERE multi_agent=1
+                AND status IN ('queued','scheduled','paused','running')""").fetchall():
+                reason=self._multi_agent_checkpoint_error(db,task)
+                if not reason:
+                    continue
+                changed=db.execute("""UPDATE dot_tasks SET status='interrupted',request_id='',
+                    lease_until=0,pause_requested=0,stop_requested=1,agent_state='corrupt',
+                    agent_allocation_state='corrupt',agent_work_plan='[]',agent_results='[]',
+                    browser_frame='',updated=?,error=?
+                    WHERE owner=? AND id=? AND status IN ('queued','scheduled','paused','running')""",
+                    (now,"Persisted multi-agent checkpoint is corrupt; not replayed ("+reason+")",
+                     task["owner"],task["id"])).rowcount
+                if changed:
+                    db.execute("""UPDATE dot_agent_tool_steps SET status='uncertain',evidence='',updated=?
+                        WHERE owner=? AND task_id=? AND status='pending'""",
+                        (now,task["owner"],task["id"]))
+                    db.execute("INSERT INTO dot_approval_audit VALUES(?,?,?,?,?,?,?)",
+                        (str(uuid.uuid4()),task["owner"],task["id"],"checkpoint_corrupt",
+                         reason,"system-recovery",now))
+                    checkpoint_corrupt+=1
             db.execute("""UPDATE dot_tasks SET desktop_autosave_revocation_pending=1,desktop_autosave=0
                 WHERE desktop_autosave!=0""")
             # Never re-dispatch a request that may have executed on a device.
@@ -1604,6 +1711,7 @@ class DotStore:
                     "multi_agent_interrupted":uncertain+exhausted_pending,
                     "multi_agent_paused":paused_pending+paused_running,
                     "multi_agent_cancelled":stopped_pending+stopped_running,
+                    "checkpoint_corrupt":checkpoint_corrupt,
                     "browser_actions":browser,"manual_actions":manual}
 
     def active(self):
@@ -3406,7 +3514,11 @@ def install_dot_v1(app: FastAPI):
         if "browser_frame" in row:
             result["has_frame"] = bool(row["browser_frame"])
         if row.get("dynamic_agents"):
-            result["agent_assignments"]=json.loads(row.get("agent_work_plan") or "[]")
+            try:
+                assignments=json.loads(row.get("agent_work_plan") or "[]")
+                result["agent_assignments"]=assignments if isinstance(assignments,list) else []
+            except (TypeError,ValueError):
+                result["agent_assignments"]=[]
         if "steps" in row:
             result["tool_steps"] = [{"name":s["call"]["name"],"step_id":s["step_id"]} for s in json.loads(row["steps"])]
         return result
