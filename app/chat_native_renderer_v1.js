@@ -1353,6 +1353,19 @@
       if(value.control.expandable)element.setAttribute("aria-expanded",String(value.control.expanded));
       element.tabIndex=disabled?-1:(value.control.selected?0:-1);
       applyCapturedStyle(element,value,depth,context);
+      element.style.appearance="none";
+      element.style.fontFamily=value.style?.fontFamily||"inherit";
+      element.style.fontSize=value.style?.fontSize||"inherit";
+      element.style.fontWeight=value.style?.fontWeight||"inherit";
+      element.style.color=value.style?.color||"inherit";
+      const treeBackground=value.style?.backgroundColor;
+      element.style.backgroundColor=treeBackground && !["transparent","rgba(0, 0, 0, 0)","rgba(0,0,0,0)"].includes(String(treeBackground).toLowerCase())
+        ? treeBackground : (value.control.selected?"rgba(127,127,127,0.16)":"transparent");
+      element.style.border=value.style?.border||"0";
+      element.style.borderRadius=value.style?.borderRadius||"6px";
+      element.style.paddingBlock=value.style?.paddingBlock||"6px";
+      element.style.paddingInlineEnd=value.style?.paddingInlineEnd||"8px";
+      element.style.minHeight="32px";element.style.cursor=disabled?"default":"pointer";
       element.style.display="block";element.style.width="100%";element.style.textAlign="start";
       element.style.paddingInlineStart=String(Math.max(0,value.control.level-1)*16)+"px";
       bindNativeActionInteraction(element,value,context);
@@ -1373,6 +1386,18 @@
       element.setAttribute("aria-disabled",String(disabled));
       element.tabIndex=disabled?-1:(value.control.selected?0:-1);
       applyCapturedStyle(element,value,depth,context);
+      element.style.appearance="none";
+      element.style.fontFamily=value.style?.fontFamily||"inherit";
+      element.style.fontSize=value.style?.fontSize||"inherit";
+      element.style.fontWeight=value.style?.fontWeight||"inherit";
+      element.style.color=value.style?.color||"inherit";
+      const gridBackground=value.style?.backgroundColor;
+      element.style.backgroundColor=gridBackground && !["transparent","rgba(0, 0, 0, 0)","rgba(0,0,0,0)"].includes(String(gridBackground).toLowerCase())
+        ? gridBackground : (value.control.selected?"rgba(127,127,127,0.16)":"transparent");
+      element.style.border=value.style?.border||"1px solid rgba(127,127,127,0.28)";
+      element.style.borderRadius=value.style?.borderRadius||"6px";
+      element.style.padding=value.style?.padding||"6px 8px";
+      element.style.minHeight="32px";element.style.cursor=disabled?"default":"pointer";
       element.style.gridRowStart=String(value.control.rowindex);
       element.style.gridColumnStart=String(value.control.colindex);
       element.style.width="100%";element.style.minWidth="0";element.style.textAlign="start";

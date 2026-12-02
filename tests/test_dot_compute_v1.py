@@ -2183,3 +2183,10 @@ def test_container_shutdown_grace_exceeds_compute_cancel_ack_timeout():
     uvicorn_grace=int(uvicorn_match.group(1))
     assert uvicorn_grace>=COMPUTE_CANCEL_ACK_TIMEOUT_SECONDS+10
     assert docker_grace>=uvicorn_grace+10
+
+
+def test_browser_and_desktop_session_deadlines_share_a_bounded_long_lived_timeout():
+    assert runner.SESSION_IDLE == 15 * 60
+    assert runner.SESSION_LIFETIME == 4 * 60 * 60
+    assert runner.session_timeout_arg() == "14400s"
+    assert runner.MAX_SESSIONS == 2

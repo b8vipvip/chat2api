@@ -59,6 +59,12 @@ assert.equal(canEvict({finality:"verified-final",root:{tag:"div",children:[
   {tag:"button",interaction_id:"nc_1_1",control:{kind:"action"}},
   {tag:"img",media_index:0},
 ]}}),true,"offscreen interactive and static-image replies can be rehydrated");
+assert.equal(canEvict({finality:"verified-final",root:{tag:"div",control:{kind:"tree",group:"tr_1"},children:[
+  {tag:"button",interaction_id:"nc_1_2",control:{kind:"treeitem",group:"tr_1"}},
+]}}),true,"offscreen ARIA tree replies remain rehydratable under the rich-history memory budget");
+assert.equal(canEvict({finality:"verified-final",root:{tag:"div",control:{kind:"grid",group:"gr_1"},children:[
+  {tag:"button",interaction_id:"nc_1_3",control:{kind:"gridcell",group:"gr_1"}},
+]}}),true,"offscreen ARIA grid replies remain rehydratable under the rich-history memory budget");
 for(const tag of ["audio","video"]){
   assert.equal(canEvict({finality:"verified-final",root:{tag}}),false,tag+" without a playback checkpoint must stay resident");
 }

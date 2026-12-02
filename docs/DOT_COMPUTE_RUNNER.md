@@ -115,7 +115,25 @@ will report the compute provider as unavailable until the socket is a real
 Unix socket and the configured provider is enabled. A missing socket does not
 fall back to an in-process or unsandboxed executor.
 
-## 6. Persistence and recovery boundary
+## 6. Session duration and resource ceilings
+
+The runner admits at most two browser/desktop containers concurrently. Each
+container is restricted to 512 MiB memory, one CPU, 128 processes, a 96 MiB
+temporary filesystem, a read-only root filesystem, dropped Linux capabilities
+and a disabled network namespace except for the browser's explicitly proxied
+egress path.
+
+Browser and desktop sessions have a 15-minute idle deadline and a four-hour
+absolute lifetime. The container's `timeout` is derived from the same
+`SESSION_LIFETIME` value used by the reaper, so the process cannot silently
+outlive the runner's cleanup policy. Idle or absolute expiry triggers
+container teardown. Browser profile and desktop workspace checkpoints can be
+restored into a fresh bounded container; live processes and unsaved window
+state are not replayed. If container removal cannot be verified, the runner
+poisons the capacity slot and refuses to start another session rather than
+assuming cleanup succeeded.
+
+## 7. Persistence and recovery boundary
 
 The desktop checkpoint persists the user HOME/workspace (including
 Desktop, Documents, Downloads, hidden files, and user-space tools/libraries under

@@ -249,13 +249,42 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                               kind:"listbox_option",label:"已分配",disabled:false,selected:true,group:"lb_2",multiselectable:true,
                             }},
                           ]},
+                          {tag:"div",style:{width:"240px"},control:{
+                            kind:"tree",label:"文件树",disabled:false,group:"tr_2",multiselectable:false,
+                          },children:[
+                            {tag:"button",interaction_id:"nc_2_10",control:{kind:"treeitem",label:"src",disabled:false,
+                              selected:true,expanded:true,expandable:true,group:"tr_2",multiselectable:false,level:1,posinset:1,setsize:2}},
+                            {tag:"button",interaction_id:"nc_2_11",control:{kind:"treeitem",label:"index.ts",disabled:false,
+                              selected:false,expanded:false,expandable:false,group:"tr_2",multiselectable:false,level:2,posinset:1,setsize:1}},
+                            {tag:"button",interaction_id:"nc_2_12",control:{kind:"treeitem",label:"README.md",disabled:false,
+                              selected:false,expanded:false,expandable:false,group:"tr_2",multiselectable:false,level:1,posinset:2,setsize:2}},
+                          ]},
+                          {tag:"div",style:{width:"240px"},control:{
+                            kind:"grid",label:"任务表",disabled:false,group:"gr_2",multiselectable:false,rowcount:2,colcount:2,
+                          },children:[
+                            {tag:"button",interaction_id:"nc_2_13",control:{kind:"gridcell",label:"Open",disabled:false,
+                              selected:true,group:"gr_2",multiselectable:false,role:"gridcell",rowindex:1,colindex:1}},
+                            {tag:"button",interaction_id:"nc_2_14",control:{kind:"gridcell",label:"Assigned",disabled:false,
+                              selected:false,group:"gr_2",multiselectable:false,role:"gridcell",rowindex:1,colindex:2}},
+                            {tag:"button",interaction_id:"nc_2_15",control:{kind:"gridcell",label:"Closed",disabled:false,
+                              selected:false,group:"gr_2",multiselectable:false,role:"gridcell",rowindex:2,colindex:1}},
+                          ]},
                         ]},
                       };
+                      window.__nativeInteractionLog=[];
                       return window.Chat2APINativeRendererV1.renderNativeSnapshot(
-                        host,snapshot,[],async()=>({ok:true,persisted:true}),
+                        host,snapshot,[],async payload=>{
+                          window.__nativeInteractionLog.push({interaction_id:payload.interaction_id,action:payload.action,value:payload.value});
+                          return {ok:true,persisted:true,revision:payload.revision+1};
+                        },
                       );
                     }""")
                     assert rendered_native_visual is True, f"{engine_name}: native rich snapshot rejected"
+                    page.locator("#native-rich-cross-engine .native-tree-item").first.click()
+                    page.locator("#native-rich-cross-engine .native-grid-cell").nth(1).click()
+                    page.wait_for_function("() => window.__nativeInteractionLog?.length === 2", timeout=10000)
+                    interactions=page.evaluate("() => window.__nativeInteractionLog.map(item => [item.action,item.value])")
+                    assert interactions == [["activate",None],["activate",None]], f"{engine_name}: Tree/Grid actions did not dispatch"
 
                     # The native renderer inserts a lazy image. Wait for the
                     # browser to load it before asking for a decoded frame.
@@ -285,6 +314,17 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                         listboxOption:box(".native-listbox-option"),
                         multiListbox:box(".native-listbox[aria-multiselectable='true']"),
                         multiListboxOption:box(".native-listbox[aria-multiselectable='true'] .native-listbox-option"),
+                        tree:box(".native-tree"),
+                        treeItem:box(".native-tree-item"),
+                        grid:box(".native-grid"),
+                        gridCell:box(".native-grid-cell"),
+                        treeRole:host.querySelector(".native-tree")?.getAttribute("role")||"",
+                        treeLevel:host.querySelector(".native-tree-item[aria-level='2']")?.getAttribute("aria-level")||"",
+                        gridRole:host.querySelector(".native-grid")?.getAttribute("role")||"",
+                        gridRowIndex:host.querySelector(".native-grid-cell[aria-rowindex='2']")?.getAttribute("aria-rowindex")||"",
+                        gridColIndex:host.querySelector(".native-grid-cell[aria-colindex='2']")?.getAttribute("aria-colindex")||"",
+                        treeItemCount:host.querySelectorAll(".native-tree-item").length,
+                        gridCellCount:host.querySelectorAll(".native-grid-cell").length,
                         multiSelectedOptionCount:host.querySelectorAll(".native-listbox[aria-multiselectable='true'] .native-listbox-option[aria-selected='true']").length,
                         popupTriggerExpanded:host.querySelector(".native-toggle-control[aria-expanded]")?.getAttribute("aria-expanded")||"",
                         listboxOptionCount:host.querySelectorAll(".native-listbox:not([aria-multiselectable='true']) .native-listbox-option").length,
@@ -300,8 +340,12 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                     assert native_visual["listboxOptionCount"] == 2
                     assert native_visual["selectedListboxOption"] == "Checking"
                     assert native_visual["multiSelectedOptionCount"] == 2
+                    assert native_visual["treeRole"] == "tree" and native_visual["treeLevel"] == "2"
+                    assert native_visual["gridRole"] == "grid" and native_visual["gridRowIndex"] == "2" and native_visual["gridColIndex"] == "2"
+                    assert native_visual["treeItemCount"] == 3 and native_visual["gridCellCount"] == 3
                     for selector in ("table","image","action","range","select","disclosure",
-                                     "popupTrigger","listbox","listboxOption","multiListbox","multiListboxOption"):
+                                     "popupTrigger","listbox","listboxOption","multiListbox","multiListboxOption",
+                                     "tree","treeItem","grid","gridCell"):
                         assert native_visual[selector] is not None
                         assert native_visual[selector]["width"] > 0
                         assert native_visual[selector]["height"] > 0
@@ -313,7 +357,8 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                     browser.close()
 
         for metric in ("table","image","action","range","select","disclosure",
-                       "popupTrigger","listbox","listboxOption","multiListbox","multiListboxOption"):
+                       "popupTrigger","listbox","listboxOption","multiListbox","multiListboxOption",
+                       "tree","treeItem","grid","gridCell"):
             for dimension in ("width","height"):
                 values=[float(results[name]["native_visual"][metric][dimension])
                         for name in ("chromium","firefox","webkit")]

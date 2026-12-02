@@ -41,8 +41,13 @@ MAX_SESSION_LINE = 2 * 1024 * 1024 + 128 * 1024
 MAX_PROFILE_STATE = 512 * 1024
 PROFILE_MAGIC = b'DOTP1'
 MAX_SESSIONS = 2
-SESSION_IDLE = 600
-SESSION_LIFETIME = 1800
+SESSION_IDLE = 15 * 60
+SESSION_LIFETIME = 4 * 60 * 60
+
+
+def session_timeout_arg() -> str:
+    """Keep the container process deadline aligned with the session reaper."""
+    return f"{SESSION_LIFETIME}s"
 SESSIONS = {}
 DESKTOP_SESSIONS = {}
 MAX_DESKTOP_IPC = 48 * 1024 * 1024
@@ -694,7 +699,7 @@ def session_command(owner, task, tool, args, client=None, *, manual=False):
         name = "dot-"+uuid.uuid4().hex
         cmd = sandbox_command(name,configured_image("DOT_BROWSER_SESSION_IMAGE"),browser=True)
         idx = cmd.index("30s")
-        cmd[idx:] = ["1800s","python3","-I","-B","/opt/dot/session.py"]
+        cmd[idx:] = [session_timeout_arg(),"python3","-I","-B","/opt/dot/session.py"]
         proc = start_session_process(cmd,name)
         session = {"task":task,"name":name,"process":proc,"last":time.monotonic(),"created":time.monotonic()}
         SESSIONS[owner] = session
@@ -1586,7 +1591,7 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
         name="dot-"+uuid.uuid4().hex
         cmd=desktop_sandbox_command(name,image_digest)
         idx=cmd.index("30s")
-        cmd[idx:]=["1800s","python3","-I","-B","/opt/dot/desktop.py"]
+        cmd[idx:]=[session_timeout_arg(),"python3","-I","-B","/opt/dot/desktop.py"]
         proc=start_session_process(cmd,name)
         session={"task":task,"name":name,"process":proc,"created":time.monotonic(),"last":time.monotonic(),
                  "image":image_digest,"io_lock":threading.Lock(),"autosave_thread":None,"autosave_cancel":None}
