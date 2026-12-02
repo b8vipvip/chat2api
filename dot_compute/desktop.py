@@ -185,6 +185,8 @@ class Desktop:
             with os.scandir(parent) as scan:
                 names=[]
                 for item in scan:
+                    if workspace_path_excluded(prefix+item.name):
+                        continue
                     if entry_count[0]+len(names)>=MAX_FILES:
                         raise ValueError("Workspace entry quota exceeded")
                     names.append(item.name)
