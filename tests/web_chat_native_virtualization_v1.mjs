@@ -65,6 +65,10 @@ assert.equal(canEvict({finality:"verified-final",root:{tag:"div",control:{kind:"
 assert.equal(canEvict({finality:"verified-final",root:{tag:"div",control:{kind:"grid",group:"gr_1"},children:[
   {tag:"button",interaction_id:"nc_1_3",control:{kind:"gridcell",group:"gr_1"}},
 ]}}),true,"offscreen ARIA grid replies remain rehydratable under the rich-history memory budget");
+assert.equal(canEvict({finality:"verified-final",root:{tag:"div",control:{kind:"treegrid",group:"tgr_1"},children:[
+  {tag:"div",control:{kind:"treegridrow",group:"tgr_1",rowindex:1,level:1,expanded:true,expandable:true},
+    children:[{tag:"button",interaction_id:"nc_1_4",control:{kind:"treegridcell",group:"tgr_1",rowindex:1,colindex:1}}]},
+]}}),true,"offscreen ARIA TreeGrid replies remain rehydratable under the rich-history memory budget");
 for(const tag of ["audio","video"]){
   assert.equal(canEvict({finality:"verified-final",root:{tag}}),false,tag+" without a playback checkpoint must stay resident");
 }
@@ -123,6 +127,17 @@ const stressRows=Array.from({length:10000},(_,index)=>({
 const stressEvictions=Array.from(selectEvictions(stressRows,8,24*1024*1024));
 assert.equal(stressEvictions.length,9992);
 assert.equal(stressRows.length-stressEvictions.length,8);
+
+// Fifty thousand long-lived replies exercise the selector at a history size
+// well beyond ordinary sessions without constructing or retaining DOM nodes.
+const veryLongRows=Array.from({length:50000},(_,index)=>({
+  requestId:"very-long-"+index,bytes:64*1024,distance:2500+index,evictable:true,
+}));
+const veryLongEvictions=Array.from(selectEvictions(veryLongRows,8,24*1024*1024));
+assert.equal(veryLongEvictions.length,49992);
+assert.equal(veryLongRows.length-veryLongEvictions.length,8);
+assert.equal(veryLongEvictions[0],"very-long-49999",
+  "the oldest/farthest static snapshot is evicted first under sustained history pressure");
 
 // Mix ten thousand image/interactive snapshots with live media. Static replies
 // are rehydratable; live streams remain mounted even when far offscreen.

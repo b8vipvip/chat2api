@@ -423,3 +423,86 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
     finally:
         server.should_exit = True
         server_thread.join(timeout=10)
+
+
+
+def test_web_chat_long_rich_history_scroll_and_memory_across_browser_engines() -> None:
+    metrics_by_engine={}
+    with sync_playwright() as playwright:
+        for engine_name in ("chromium","firefox","webkit"):
+            engine=getattr(playwright,engine_name)
+            browser=engine.launch(headless=True,args=["--no-sandbox"] if engine_name=="chromium" else [])
+            page=browser.new_page(viewport={"width":1024,"height":768})
+            try:
+                page.set_content("""<!doctype html><html><head><meta charset="utf-8">
+                  <style>
+                    :root{--line:#d8d8d8;--link:#2463a6;--panel2:#f5f6f7;--accent:#3977c3}
+                    body{margin:0;padding:12px;font:15px Arial,sans-serif;background:#fff;color:#202020}
+                    #history{height:680px;overflow:auto;overflow-anchor:none;contain:layout paint style}
+                    .chat-message{content-visibility:auto;contain-intrinsic-size:260px 220px;min-height:220px;
+                      padding:12px 14px;border-bottom:1px solid #ddd;box-sizing:border-box}
+                    .native-rich-root{display:block;max-width:100%;overflow-wrap:anywhere}
+                    .native-rich-root table{border-collapse:collapse;width:100%;table-layout:fixed}
+                    .native-rich-root td{border:1px solid #ddd;padding:4px}
+                    .native-rich-root pre{white-space:pre-wrap;overflow-wrap:anywhere}
+                    .native-rich-root a{color:var(--link);text-decoration:underline}
+                  </style></head><body><main id="history"></main></body></html>""")
+                metrics=page.evaluate("""async () => {
+                  const history=document.getElementById("history");
+                  const fragment=document.createDocumentFragment();
+                  for(let index=0;index<1200;index++){
+                    const article=document.createElement("article");
+                    article.className="chat-message";
+                    article.dataset.requestId="history-"+index;
+                    const rich=document.createElement("div");rich.className="native-rich-root";
+                    const heading=document.createElement("h3");heading.textContent="Rich reply "+index;
+                    const paragraph=document.createElement("p");
+                    paragraph.textContent=("A retained assistant reply with table, code, references and wrapping content. ").repeat(2);
+                    const table=document.createElement("table");
+                    const row=document.createElement("tr");
+                    const first=document.createElement("td");first.textContent="row "+index;
+                    const second=document.createElement("td");second.textContent="status "+(index%7);
+                    row.append(first,second);table.append(row);
+                    const pre=document.createElement("pre");const code=document.createElement("code");
+                    code.textContent="const reply = "+index+";\\nreturn reply;";pre.append(code);
+                    const link=document.createElement("a");link.href="#source-"+index;link.textContent="Source "+index;
+                    rich.append(heading,paragraph,table,pre,link);article.append(rich);fragment.append(article);
+                  }
+                  history.append(fragment);
+                  const first=history.firstElementChild,last=history.lastElementChild;
+                  const nodeCount=history.querySelectorAll("*").length;
+                  const start=performance.now();
+                  for(let step=0;step<24;step++){
+                    history.scrollTop=step%2?0:history.scrollHeight;
+                    await new Promise(resolve=>requestAnimationFrame(resolve));
+                  }
+                  const scrollMs=performance.now()-start;
+                  history.scrollTop=0;await new Promise(resolve=>requestAnimationFrame(resolve));
+                  const firstHeight=first.getBoundingClientRect().height;
+                  const firstText=first.textContent;
+                  history.scrollTop=history.scrollHeight;await new Promise(resolve=>requestAnimationFrame(resolve));
+                  const lastHeight=last.getBoundingClientRect().height;
+                  const lastText=last.textContent;
+                  return {
+                    count:history.children.length,nodeCount,scrollHeight:history.scrollHeight,
+                    scrollMs,firstHeight,lastHeight,firstText,lastText,
+                    contentVisibility:getComputedStyle(first).contentVisibility,
+                    heap:performance.memory?.usedJSHeapSize||null,
+                  };
+                }""")
+                assert metrics["count"]==1200,f"{engine_name}: long history lost messages"
+                assert metrics["nodeCount"]<18000,f"{engine_name}: rich history DOM node count exceeded its budget"
+                assert metrics["scrollHeight"]>200000,f"{engine_name}: content-visibility did not preserve scroll geometry"
+                assert metrics["scrollMs"]<5000,f"{engine_name}: repeated long-history scrolling stalled"
+                assert "Rich reply 0" in metrics["firstText"] and "Source 0" in metrics["firstText"]
+                assert "Rich reply 1199" in metrics["lastText"] and "Source 1199" in metrics["lastText"]
+                assert metrics["contentVisibility"]=="auto",f"{engine_name}: offscreen rich replies must defer layout"
+                if metrics["heap"] is not None:
+                    assert metrics["heap"]<256*1024*1024,f"{engine_name}: browser heap exceeded 256 MiB"
+                metrics_by_engine[engine_name]=metrics
+            finally:
+                page.close()
+                browser.close()
+    heights=[metrics_by_engine[name]["firstHeight"] for name in ("chromium","firefox","webkit")]
+    assert max(heights)-min(heights)<=max(heights)*0.2,"long-history message layout diverged materially across engines"
+
