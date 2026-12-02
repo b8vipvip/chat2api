@@ -1532,6 +1532,21 @@ def test_local_device_pairing_one_use_account_bound_and_revocable(tmp_path,monke
         store.heartbeat_local_device("a",device["id"],device["token"])
 
 
+def test_device_revocation_exposes_manual_operations_for_immediate_cancel(tmp_path,monkeypatch):
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    store=DotStore(tmp_path)
+    owner="manual-device-owner"
+    device=store.pair_local_device(store.create_device_pairing(owner)["code"],"Manual PC",protocol=2)
+    task=store.create(owner,DotGoal(goal="manual device task",model="default",
+        idempotency_key=uuid.uuid4(),local_device_id=device["id"]))
+    claimed=store.claim(owner,task["id"])
+    with store.tx() as db:
+        db.execute("UPDATE dot_tasks SET status='manual' WHERE owner=? AND id=?",(owner,task["id"]))
+    store.revoke_local_device(owner,device["id"])
+    candidates=store.device_manual_stop_candidates(owner,device["id"])
+    assert candidates==[{"owner":owner,"id":task["id"],"request_id":claimed["request_id"]}]
+
+
 def test_local_device_jobs_approval_fencing_recovery_and_owner_isolation(tmp_path,monkeypatch):
     from app.dot_v1 import DotDeviceJobRequest, DotDeviceJobResult
     monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
