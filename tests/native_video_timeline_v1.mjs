@@ -58,6 +58,41 @@ assert.equal(nativeVideoKeyframeRequestAllowed(session,1,1200),true,
 assert.equal(nativeVideoKeyframeRequestAllowed(session,0,1500),true);
 assert.ok(source.includes("function recoverNativeVideoPreview(session)"),
   "polling must recover a lost Worker stream instead of permanently stopping the preview");
+const recoveryStart=source.indexOf("  function nativeVideoRecoveryScopeActive(session)");
+const recoveryEnd=source.indexOf("  function resumeVisibleNativeVideo()",recoveryStart);
+assert.ok(recoveryStart>=0 && recoveryEnd>recoveryStart,"native video reconnect state machine must remain bounded");
+const recoveryCode=source.slice(recoveryStart,recoveryEnd)+"\\n({nativeVideoRecoveryScopeActive,recoverNativeVideoPreview})";
+const requestId="req_native_video_restart_12345";
+const owner="owner-restart",scope="device-restart",conversationId="conversation-restart";
+const snapshot={revision:9,finality:"verified-final"};
+const host={getAttribute:()=> "9"};
+const oldSession={requestId,revision:9,owner,scope,conversationId,stopped:false};
+const newSession={requestId,revision:9,stopped:false,streamId:"fresh-stream"};
+const nativeVideoSessions=new Map([[requestId,oldSession]]);
+const recoveryCalls=[];
+const recoveryContext=vm.createContext({
+  state:{user:{user_id:owner},storageKey:scope,streaming:false,voiceActive:false,
+    nativeSnapshots:new Map([[requestId,snapshot]])},
+  document:{hidden:false},
+  nativeVideoHost:()=>host,
+  nativeVideoHostVisible:()=>true,
+  currentConversation:()=>({id:conversationId}),
+  nativeVideoSessions,
+  nativeVideoRecoveryTasks:new Map(),
+  stopNativeVideoPreview:async(id,notify)=>{recoveryCalls.push(["stop",id,notify]);nativeVideoSessions.delete(id);},
+  startNativeVideoPreview:async(id,current)=>{recoveryCalls.push(["start",id,current.revision]);nativeVideoSessions.set(id,newSession);},
+  window:{setTimeout(callback){callback();return 1;}},
+});
+const recovery=vm.runInContext(recoveryCode,recoveryContext);
+assert.equal(recovery.nativeVideoRecoveryScopeActive(oldSession),true);
+await recovery.recoverNativeVideoPreview(oldSession);
+assert.deepEqual(recoveryCalls,[["stop",requestId,false],["start",requestId,9]]);
+assert.equal(nativeVideoSessions.get(requestId),newSession,
+  "a lost Worker stream must be replaced by a fresh decoder/session bound to the same visible revision");
+const staleSession={...oldSession,scope:"revoked-device"};
+assert.equal(recovery.nativeVideoRecoveryScopeActive(staleSession),false,
+  "reconnect must stop when the device/session scope changes");
+
 assert.ok(source.includes("response.status===404 || response.status===410"),
   "expired server streams must enter the reconnect path");
 assert.ok(source.includes("nativeVideoRecoveryScopeActive(session)"),

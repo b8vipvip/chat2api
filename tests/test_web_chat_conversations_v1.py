@@ -1228,3 +1228,84 @@ def test_owned_empty_terminal_status_and_reference_only_reply_do_not_block_sync(
     message.update(references=[],content="   ")
     with pytest.raises(ValueError,match="content is empty"):
         normalize()
+
+
+def test_native_video_worker_socket_restart_reopens_canvas_and_webgl_channels(tmp_path):
+    from types import SimpleNamespace
+
+    app=create_app(Settings(
+        CHAT2API_API_KEY="native-video-worker-restart-master-key",
+        CHAT2API_DATA_DIR=str(tmp_path),
+    ))
+    _install_web_chat_test_features(app)
+    request_id="req_native_worker_restart_12345"
+    client_id="worker-native-video-restart"
+    owner_key_id="native-video-owner-key"
+    old_socket=object()
+    new_socket=object()
+    registry=app.state.registry
+    registry.sockets[client_id]=old_socket
+    registry.native_interaction_routes[request_id]={
+        "client_id":client_id,"websocket":old_socket,"expires_mono":time.monotonic()+600,
+    }
+    app.state.telemetry=SimpleNamespace(get=lambda candidate:{
+        "status":"completed","client_id":client_id,"api_key_id":owner_key_id,
+    } if candidate==request_id else None)
+    store=app.state.native_video_streams
+    channels=[{"index":0,"width":320,"height":240},{"index":1,"width":320,"height":240}]
+    opened=store.create(request_id=request_id,owner_key_id=owner_key_id,client_id=client_id,
+        websocket=old_socket,revision=7,canvases=channels,codec="vp8")
+    old_stream_id=opened["stream_id"]
+
+    async def send_frame(socket,stream_id,channel,sequence,timestamp,keyframe,batch):
+        return await app.state.native_video_chunk_receiver(client_id,socket,{
+            "type":"chat.native.video.chunk","request_id":request_id,"stream_id":stream_id,
+            "revision":7,"codec":"vp8","canvas_index":channel,"width":320,"height":240,
+            "batch_id":batch,"frames":[{"sequence":sequence,"timestamp_us":timestamp,
+                "keyframe":keyframe,"data":base64.b64encode(b"encoded-frame-"+bytes([sequence])).decode()}],
+        })
+
+    first=asyncio.run(send_frame(old_socket,old_stream_id,0,0,1000,True,"a"*32))
+    second=asyncio.run(send_frame(old_socket,old_stream_id,1,0,1000,True,"b"*32))
+    assert first["accepted"] is True and second["accepted"] is True
+    assert store.poll(stream_id=old_stream_id,owner_key_id=owner_key_id,request_id=request_id,
+        canvas_index=0,after=-1)["frames"][0]["keyframe"] is True
+
+    # The original Worker socket closes. The new Worker binds the same request
+    # route but receives a fresh stream ID and must re-prime both decoders.
+    assert store.close_socket(old_socket)==1
+    registry.sockets[client_id]=new_socket
+    registry.native_interaction_routes[request_id]={
+        "client_id":client_id,"websocket":new_socket,"expires_mono":time.monotonic()+600,
+    }
+    reopened=store.create(request_id=request_id,owner_key_id=owner_key_id,client_id=client_id,
+        websocket=new_socket,revision=7,canvases=channels,codec="vp8")
+    new_stream_id=reopened["stream_id"]
+    assert new_stream_id!=old_stream_id
+    stale=asyncio.run(send_frame(old_socket,old_stream_id,0,1,2000,True,"c"*32))
+    assert stale["accepted"] is False
+    assert stale["reason"]=="request-or-socket-not-active"
+
+    # A delta from the restarted encoder is rejected until its fresh keyframe.
+    delta=asyncio.run(send_frame(new_socket,new_stream_id,0,0,1000,False,"d"*32))
+    assert delta["accepted"] is False and delta["reason"]=="keyframe-required"
+    canvas_key=asyncio.run(send_frame(new_socket,new_stream_id,0,1,2000,True,"e"*32))
+    webgl_key=asyncio.run(send_frame(new_socket,new_stream_id,1,0,1000,True,"f"*32))
+    assert canvas_key["accepted"] is True and webgl_key["accepted"] is True
+
+    canvas_frames=store.poll(stream_id=new_stream_id,owner_key_id=owner_key_id,request_id=request_id,
+        canvas_index=0,after=-1)["frames"]
+    webgl_frames=store.poll(stream_id=new_stream_id,owner_key_id=owner_key_id,request_id=request_id,
+        canvas_index=1,after=-1)["frames"]
+    assert [(frame["sequence"],frame["keyframe"]) for frame in canvas_frames]==[(1,True)]
+    assert [(frame["sequence"],frame["keyframe"]) for frame in webgl_frames]==[(0,True)]
+    assert asyncio.run(app.state.native_video_heartbeat_receiver(client_id,new_socket,{
+        "type":"chat.native.video.heartbeat","request_id":request_id,
+        "stream_id":new_stream_id,"revision":7,
+    })) is True
+    assert registry.native_interaction_routes[request_id]["expires_mono"]>time.monotonic()+1700
+    assert store.poll(stream_id=old_stream_id,owner_key_id=owner_key_id,request_id=request_id,
+        canvas_index=0,after=-1) is None
+    assert store.close_socket(new_socket)==1
+    assert store.total_bytes==0,"all frame buffers must be released after the restarted Worker disconnects"
+

@@ -104,6 +104,29 @@ assert.equal(invalidState.pending.length,0);
 assert.equal(invalidState.waitingKeyframe,true);
 assert.equal(invalidState.forceKeyframe,true);
 
+// A restarted Worker creates a new encoder state for the new stream ID.
+// Sequence/timestamps start fresh and the first encoded frame is always a keyframe.
+const restartState={
+  stopped:false,failed:false,streamId:"new-worker-stream",pendingBitrate:0,bitrate:400000,
+  encoderConfig:{bitrate:400000,framerate:30},currentFps:30,fps:30,
+  encoder:{encodeQueueSize:0,encode(frame,options){encoded.push({timestamp:frame.timestamp,duration:frame.duration,keyFrame:options.keyFrame,streamId:restartState.streamId});restartState.sequence++;},configure(){}},
+  output:{},outputContext:{clearRect(){},drawImage(){}},
+  lastCapture:0,lastKeyframeAt:-Infinity,lastTimestamp:-1,startedAt:500,
+  captureTimestampOrigin:null,captureMonotonicOrigin:null,lastSampleHash:null,
+  forceKeyframe:true,waitingKeyframe:true,sequence:0,
+};
+const beforeRestart=encoded.length;
+helpers.encodeNativeVideoSourceFrame(restartState,{timestamp:9000},600);
+assert.equal(encoded.length,beforeRestart+1);
+assert.equal(encoded.at(-1).streamId,"new-worker-stream");
+assert.equal(encoded.at(-1).keyFrame,true);
+assert.equal(restartState.sequence,1);
+const startFn=source.slice(source.indexOf("  async function startNativeVideoStream("),
+  source.indexOf("  async function stopNativeVideoStream(",source.indexOf("  async function startNativeVideoStream(")));
+assert.match(startFn,/sequence:0/);
+assert.match(startFn,/forceKeyframe:true/);
+assert.match(startFn,/waitingKeyframe:true/);
+
 // WebGL-backed HTMLCanvasElements use a capture-stream track and processor
 // when the browser exposes them; rAF remains the bounded compatibility path.
 assert.ok(source.includes("source.captureStream(fps)"));
