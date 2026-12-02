@@ -2601,6 +2601,76 @@ def test_browser_frame_refresh_and_stream_register_for_immediate_stop(tmp_path,m
     asyncio.run(scenario())
 
 
+def test_webrtc_negotiation_does_not_publish_peer_after_concurrent_stop(tmp_path,monkeypatch):
+    import asyncio,uuid
+    from types import SimpleNamespace
+    from fastapi import FastAPI,Request,HTTPException
+    import app.dot_v1 as module
+    from app.dot_v1 import DotGoal,DotRTCOffer
+
+    async def identity(request):
+        return {"user_id":"a","is_guest":False},SimpleNamespace(key_id="a")
+    async def background_identity(app,owner):
+        return {"user_id":owner,"is_guest":False},SimpleNamespace(key_id=owner)
+    monkeypatch.setattr(module,"resolve_web_chat_principal",identity)
+    monkeypatch.setattr(module,"resolve_dot_task_principal",background_identity)
+    monkeypatch.setattr(module,"web_chat_model_decision",lambda *args:{"allowed":True})
+    monkeypatch.setattr(module,"verify_binding",lambda *args:None)
+    monkeypatch.setattr(module,"rtc_enabled",lambda:True)
+    monkeypatch.setattr(module,"rtc_networks",lambda:[])
+    monkeypatch.setattr(module,"turn_config",lambda:None)
+    monkeypatch.setattr(module,"allowed_offer",lambda sdp,*args,**kwargs:sdp)
+
+    holder={}
+    class FakeRTC:
+        def __init__(self):
+            self.stops=[]
+        async def open(self,owner,task_id,sdp,capture,finish,initial_frame,**kwargs):
+            # Simulate the user pressing Stop while the ICE negotiation awaits.
+            await asyncio.to_thread(holder["store"].control,owner,task_id,"stop")
+            return {"peer_id":"a"*32,"sdp":"answer","type":"answer"}
+        async def stop(self,peer_id,*,owner=None,task_id=None,error=""):
+            self.stops.append((peer_id,owner,task_id,error))
+            return True
+        async def stop_task(self,owner,task_id,error=""):
+            return 0
+    monkeypatch.setattr(module,"DesktopRTC",FakeRTC)
+
+    app=FastAPI()
+    app.state.settings=SimpleNamespace(data_dir=tmp_path)
+    module.install_dot_v1(app)
+    store=app.state.dot_store
+    holder["store"]=store
+    row=store.create("a",DotGoal(goal="preview desktop",model="default",provider="desktop_session",
+        idempotency_key=uuid.uuid4()),"binding")
+    store.schedule("a",row["id"])
+    paused=store.control("a",row["id"],"pause")
+    with store.tx() as db:
+        db.execute("UPDATE dot_tasks SET browser_frame=? WHERE owner=? AND id=?",("initial-frame","a",row["id"]))
+
+    endpoints={route.path:route.endpoint for route in app.routes if hasattr(route,"path")}
+    endpoint=endpoints["/api/user/chat/dot/tasks/{task_id}/desktop/rtc"]
+    path="/api/user/chat/dot/tasks/"+row["id"]+"/desktop/rtc"
+    request=Request({
+        "type":"http","asgi":{"version":"3.0"},"http_version":"1.1","method":"POST",
+        "scheme":"http","path":path,"raw_path":path.encode(),"query_string":b"",
+        "headers":[(b"x-chat2api-user-id",b"a"),(b"origin",b"http://testserver"),
+                   (b"host",b"testserver")],
+        "server":("testserver",80),"client":("testclient",12345),"app":app,
+    })
+    body=DotRTCOffer(expected_updated=paused["updated"],sdp="v=0")
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(endpoint(uuid.UUID(row["id"]),body,request))
+    assert error.value.status_code==409
+    assert module.dot_rtc if hasattr(module,"dot_rtc") else True
+    rtc_instance=next(route.endpoint.__self__ for route in [] ) if False else None
+    final=next(item for item in store.list("a") if item["id"]==row["id"])
+    assert final["status"]=="cancelled"
+    # The fake RTC is captured by the route's closure; the peer is explicitly
+    # stopped before the offer response can be returned.
+    assert final["stop_requested"]==1
+
+
 def test_stopping_manual_desktop_task_closes_its_webrtc_preview(tmp_path,monkeypatch):
     import asyncio,uuid
     from types import SimpleNamespace

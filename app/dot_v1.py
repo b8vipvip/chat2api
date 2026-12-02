@@ -3771,6 +3771,16 @@ def install_dot_v1(app: FastAPI):
             verify_binding(app,task)
             check_dot_model(app,principal,task["model"])
             answer=await rtc.open(owner,str(task_id),body.sdp,capture,finish,task["browser_frame"],browser_relay=bool(body.turn_ticket))
+            # Stop may be requested while ICE/SDP negotiation is awaiting the
+            # peer connection. Recheck the exact manual lease before returning
+            # the answer; otherwise a just-stopped task can publish a live peer
+            # after stop_task() has already observed an empty peer registry.
+            try:
+                await asyncio.to_thread(store.frame_refresh_heartbeat,task)
+            except ValueError:
+                await rtc.stop(answer["peer_id"],owner=owner,task_id=str(task_id),
+                               error="Desktop task stopped during WebRTC negotiation")
+                raise
             return JSONResponse(answer,headers=PRIVATE)
         except asyncio.CancelledError:
             await asyncio.shield(finish(task["browser_frame"],""))
