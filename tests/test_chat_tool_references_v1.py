@@ -182,7 +182,7 @@ def test_broker_uses_explicit_references_when_tool_metadata_was_truncated() -> N
             "output": "Found sources",
             "metadata": {
                 "truncated": True,
-                "preview": "{\\"search_results\\":[large unrelated payload]",
+                "preview": "large unrelated metadata omitted",
             },
             "references": [{
                 "url": "https://tool.example.org/source",
