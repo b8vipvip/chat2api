@@ -1295,8 +1295,8 @@ def test_desktop_configuration_child_only_restores_allowlisted_files(tmp_path,mo
     opened=[]
     desktop.open_app=lambda app:opened.append(app)
     env={"apps":["editor"],"config":[
-        {"name":"pcmanfm/default/pcmanfm.conf","data":base64.b64encode(b"[config]\nshow_hidden=1").decode()},
         {"name":"gtk-3.0/settings.ini","data":base64.b64encode(b"[Settings]\ngtk-application-prefer-dark-theme=true").decode()},
+        {"name":"pcmanfm/default/pcmanfm.conf","data":base64.b64encode(b"[config]\nshow_hidden=1").decode()},
     ]}
     desktop.import_environment(env)
     assert opened==["editor"]
