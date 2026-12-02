@@ -3154,3 +3154,71 @@ def test_corrupt_multi_agent_tool_intent_is_quarantined_and_never_replayed(tmp_p
                         (owner,row["id"])).fetchone()
     assert tuple(step)==("uncertain","")
     assert store.admin_audit()[0]["decision"]=="checkpoint_corrupt"
+
+
+def test_admin_device_revocation_clears_evidence_and_cancels_tasks(tmp_path,monkeypatch):
+    from app.dot_v1 import DotDeviceJobRequest,DotDeviceJobResult
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    store=DotStore(tmp_path)
+    owner="admin-revoke-owner"
+    device=store.pair_local_device(store.create_device_pairing(owner)["code"],"Workstation",protocol=2)
+    row=store.create(owner,DotGoal(goal="local device task",model="default",
+        idempotency_key=uuid.uuid4(),local_device_id=device["id"]))
+    job=store.create_device_job(owner,device["id"],DotDeviceJobRequest(
+        action="read_text",idempotency_key=uuid.uuid4()))
+    claim=store.claim_device_job(owner,device["id"],device["token"])
+    store.complete_device_job(owner,device["id"],device["token"],job,
+        DotDeviceJobResult(claim=claim["claim"],status="completed",data="sensitive device evidence"))
+    with store.tx() as db:
+        assert db.execute("SELECT result_encrypted FROM dot_device_jobs WHERE owner=? AND id=?",
+                          (owner,job)).fetchone()[0]==1
+    listed=store.admin_devices()
+    assert len(listed)==1 and listed[0]["id"]==device["id"]
+    assert "token" not in listed[0] and listed[0]["owner_hash"]==store._owner_hash(owner)
+
+    result=store.admin_revoke_local_device(store._owner_hash(owner),device["id"],"device reported compromised")
+    assert result["revoked"] is True and result["owner"]==owner
+    assert next(item for item in store.list(owner) if item["id"]==row["id"])["status"]=="cancelled"
+    with store.tx() as db:
+        saved=db.execute("SELECT status,result,result_encrypted,claim_hash FROM dot_device_jobs WHERE owner=? AND id=?",
+                         (owner,job)).fetchone()
+    assert tuple(saved)==("cancelled","",0,"")
+    assert store.admin_devices()==[]
+    audit=next(item for item in store.admin_audit() if item["decision"]=="device_revoked")
+    assert audit["reviewer"]=="master-admin"
+    assert audit["reason"]=="device reported compromised"
+    assert audit["entity_type"]=="device" and audit["entity_id"]==device["id"]
+
+
+def test_dot_admin_device_revoke_api_is_authenticated_same_origin_and_redacted(tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.dot_admin_v1 import install_dot_admin_v1
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    owner="admin-api-revoke-owner"
+    store=DotStore(tmp_path)
+    device=store.pair_local_device(store.create_device_pairing(owner)["code"],"Office PC",protocol=2)
+    app=FastAPI()
+    app.state.settings=SimpleNamespace(api_key="master-secret")
+    app.state.dot_store=store
+    install_dot_admin_v1(app)
+    client=TestClient(app)
+    assert client.get("/api/admin/dot/devices").status_code==401
+    headers={"Authorization":"Bearer master-secret"}
+    listed=client.get("/api/admin/dot/devices",headers=headers)
+    assert listed.status_code==200 and len(listed.json()["data"])==1
+    assert "token" not in listed.json()["data"][0]
+    body={"owner_hash":store._owner_hash(owner),"reason":"security review"}
+    assert client.post("/api/admin/dot/devices/"+device["id"]+"/revoke",headers=headers,json=body).status_code==403
+    write_headers={**headers,"Origin":"http://testserver"}
+    response=client.post("/api/admin/dot/devices/"+device["id"]+"/revoke",headers=write_headers,json=body)
+    assert response.status_code==200
+    payload=response.json()
+    assert payload=={"owner_hash":body["owner_hash"],"id":device["id"],"revoked":True}
+    assert "owner" not in payload and "token" not in payload
+    assert client.get("/api/admin/dot/devices",headers=headers).json()["data"]==[]
+    audit=client.get("/api/admin/dot/audit",headers=headers).json()["data"]
+    assert any(item["decision"]=="device_revoked" and item["reason"]=="security review"
+               and item["reviewer"]=="master-admin" for item in audit)
+    assert "已授权本地设备" in client.get("/admin/dot").text
