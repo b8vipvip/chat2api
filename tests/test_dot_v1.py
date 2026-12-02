@@ -515,6 +515,11 @@ def test_multi_agent_runtime_runs_parallel_roles_and_synthesis(tmp_path):
     asyncio.run(scenario())
     assert len(calls)==4
     assert store.list("a")[0]["agent_state"]=="completed"
+    with store.tx() as db:
+        checkpoints=db.execute("""SELECT agent,role,content FROM dot_agent_partial_results
+            WHERE owner=? AND task_id=? ORDER BY agent""",("a",task["id"])).fetchall()
+    assert [row["agent"] for row in checkpoints]==[0,1,2]
+    assert all(row["content"]=="independent finding" for row in checkpoints)
 
 
 def test_multi_agent_requires_two_successful_subagents(tmp_path):
