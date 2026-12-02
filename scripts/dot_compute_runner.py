@@ -402,9 +402,15 @@ def close_session(owner, *, sessions=None, lock_held=False, wait=True):
                 proc.kill()
             proc.wait(timeout=5)
         finally:
-            proc.stdin.close()
-            proc.stdout.close()
-            ensure_removed(session["name"])
+            # A broken pipe must not skip closing the other pipe or removing
+            # the named container; the session has already been fenced out.
+            try:
+                proc.stdin.close()
+            finally:
+                try:
+                    proc.stdout.close()
+                finally:
+                    ensure_removed(session["name"])
         return True
     finally:
         if acquired:
