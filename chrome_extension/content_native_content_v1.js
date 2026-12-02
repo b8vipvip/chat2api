@@ -472,10 +472,10 @@
       if(!ariaRadioGroups.has(group))ariaRadioGroups.set(group,"aria:"+(ariaRadioGroups.size+1));
       return ariaRadioGroups.get(group);
     };
-    const bindControl = (element, kind, group=null, roots=null) => {
+    const bindControl = (element, kind, group=null, roots=null, multiselectable=false) => {
       if (revision > 999999 || controlIndex >= 9999) return null;
       const id = "nc_" + revision + "_" + (++controlIndex);
-      controlTargets.set(id, {element, kind, group, roots});
+      controlTargets.set(id, {element, kind, group, roots, multiselectable});
       return id;
     };
     // 17b4 exceeded the previous 3,200-node budget while the rich reply
@@ -761,7 +761,7 @@
         const multi=element.getAttribute?.("aria-multiselectable");
         const disabledRaw=element.getAttribute?.("aria-disabled");
         const label=controlLabel(element);
-        if(!["div","ul","ol"].includes(tag) || (multi!==null && multi!=="false") ||
+        if(!["div","ul","ol"].includes(tag) || (multi!==null && !["true","false"].includes(multi)) ||
             (disabledRaw!==null && !["true","false"].includes(disabledRaw)) ||
             !label || label.length>160 || element.form ||
             element.closest?.("form,nav,aside,footer,header,[role='menu'],[role='dialog'],[contenteditable='true']"))
@@ -777,6 +777,7 @@
         }
         const children=[];
         const groupDisabled=disabledRaw==="true";
+        const multiselectable=multi==="true";
         let selectedCount=0,labelChars=label.length;
         for(const option of options){
           const optionTag=option.tagName?.toLowerCase();
@@ -798,7 +799,7 @@
               optionStyle.display==="none" || optionStyle.visibility==="hidden")
             return null;
           const selected=selectedRaw==="true";
-          if(selected && ++selectedCount>1){
+          if(selected && !multiselectable && ++selectedCount>1){
             active.nativeStructuralFailure="interactive-listbox-multiple-selection";
             truncated=true;
             return null;
@@ -811,15 +812,15 @@
           labelChars+=optionLabel.length;
           const disabled=groupDisabled || optionDisabledRaw==="true" ||
             Boolean(option.disabled || option.matches?.(":disabled"));
-          const interactionId=bindControl(option,"aria-option",element);
+          const interactionId=bindControl(option,"aria-option",element,null,multiselectable);
           if(!interactionId)return null;
           children.push({tag:"button",interaction_id:interactionId,style:safeStyle(option),
-            control:{kind:"listbox_option",label:optionLabel,disabled,selected,group}});
+            control:{kind:"listbox_option",label:optionLabel,disabled,selected,group,multiselectable}});
         }
         chars+=labelChars;
         nodes+=children.length+1;
         return {tag:"div",style:safeStyle(element),
-          control:{kind:"listbox",label,disabled:groupDisabled,group},children};
+          control:{kind:"listbox",label,disabled:groupDisabled,group,multiselectable},children};
       }
       if (["div","span"].includes(tag) && ["checkbox","switch"].includes(semanticRole)) {
         const checkedRaw=element.getAttribute?.("aria-checked");
