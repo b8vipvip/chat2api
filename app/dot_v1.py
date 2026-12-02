@@ -69,6 +69,7 @@ def dot_frame_interval(provider):
 def dot_frame_should_send(previous, current, elapsed):
     return not previous or previous!=current or elapsed>=DOT_FRAME_KEEPALIVE_SECONDS
 LEASE_SECONDS = 1800
+TASK_LEASE_RENEW_INTERVAL_SECONDS = 30
 
 
 class DotProfile(BaseModel):
@@ -1154,6 +1155,16 @@ class DotStore:
                 tool_attempt=tool_attempt+? WHERE owner=? AND id=?""",
                 (request_id, now, now + LEASE_SECONDS, int(row["phase"] == "tool"), owner, task_id))
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone())
+
+    def renew_task_lease(self, task):
+        now=time.time()
+        renewed_until=now+LEASE_SECONDS
+        with self.tx() as db:
+            changed=db.execute("""UPDATE dot_tasks SET lease_until=?
+                WHERE owner=? AND id=? AND request_id=? AND status='running'
+                AND stop_requested=0 AND pause_requested=0 AND lease_until>?""",
+                (renewed_until,task["owner"],task["id"],task["request_id"],now)).rowcount
+            return renewed_until if changed==1 else None
 
     def finish(self, owner, task_id, request_id, status, result="", error=""):
         if status not in {"completed", "failed", "interrupted", "cancelled"}:
@@ -2543,6 +2554,15 @@ class DotRuntime:
         self.manual_jobs.clear()
         self.cleanup_jobs.clear()
 
+    async def keep_task_lease(self, task):
+        """Renew only the exact live task lease; never revive expired or stopped work."""
+        while True:
+            await asyncio.sleep(TASK_LEASE_RENEW_INTERVAL_SECONDS)
+            renewed_until=await asyncio.to_thread(self.store.renew_task_lease,task)
+            if renewed_until is None:
+                return
+            task["lease_until"]=renewed_until
+
     async def cleanup_desktop_checkpoint(self, row):
         owner,task_id=row["owner"],row["task_id"]
         provider=row.get("provider","desktop_session")
@@ -2971,6 +2991,7 @@ class DotRuntime:
 
     async def run(self, task):
         owner, rid = task["owner"], task["request_id"]
+        lease_keeper=asyncio.create_task(self.keep_task_lease(task))
         try:
             if await asyncio.to_thread(self.store.stopped, owner, task["id"], rid):
                 await self.finish(task, "cancelled")
@@ -3104,6 +3125,9 @@ class DotRuntime:
                     await asyncio.to_thread(self.store.retry_tool, task, "Read-only tool failed; bounded recovery")
             else:
                 await self.reconcile(task)
+        finally:
+            lease_keeper.cancel()
+            await asyncio.gather(lease_keeper,return_exceptions=True)
 
     async def reconcile(self, task):
         rid = task["request_id"]
