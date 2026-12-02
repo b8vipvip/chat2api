@@ -159,6 +159,35 @@ def test_session_pipe_setup_failure_kills_process_and_removes_container(monkeypa
     assert events.index("removed_"+name)>events.index("stdout_closed")
 
 
+def test_session_close_removes_container_even_when_pipe_close_fails(monkeypatch):
+    events=[]
+    class Stream:
+        def __init__(self,name,fail=False): self.name=name; self.fail=fail; self.closed=False
+        def close(self):
+            self.closed=True
+            events.append(self.name+"_closed")
+            if self.fail: raise OSError("stdin close failed")
+    class Process:
+        def __init__(self):
+            self.stdin=Stream("stdin",fail=True)
+            self.stdout=Stream("stdout")
+            self.killed=False
+        def poll(self): return 0 if self.killed else None
+        def kill(self): self.killed=True; events.append("killed")
+        def wait(self,timeout=None): events.append("waited"); return 0
+    owner="a"*64
+    process=Process()
+    session={"task":"b"*36,"name":"dot-"+"c"*32,"process":process}
+    sessions={owner:session}
+    monkeypatch.setattr(runner,"SESSIONS",sessions)
+    monkeypatch.setattr(runner,"ensure_removed",lambda name:events.append("removed_"+name))
+    with pytest.raises(OSError,match="stdin close"):
+        runner.close_session(owner)
+    assert owner not in sessions
+    assert process.killed and process.stdout.closed
+    assert events.index("removed_"+session["name"])>events.index("stdout_closed")
+
+
 def test_session_reaper_releases_browser_and_desktop_capacity_under_pressure(monkeypatch):
     import threading
 
