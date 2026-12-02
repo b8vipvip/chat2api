@@ -164,6 +164,8 @@
       const host=new URL(references[index].url).hostname.toLowerCase();
       // ChatGPT's visible source pill often omits the conventional "www."
       // prefix even when the canonical citation URL retains it (or vice versa).
+      const hostVariants=host.startsWith("www.")
+        ? [host,host.slice(4)] : [host,"www."+host];
       const title=cleanSourceText(references[index].title,180).replace(/\s+/g,"").toLowerCase();
       const candidates=[...hostVariants];
       if(title && (title.length>=5 || text===title))candidates.push(title);
