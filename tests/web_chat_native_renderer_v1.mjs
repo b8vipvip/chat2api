@@ -652,7 +652,8 @@ assert.equal(themedRoot.style.backgroundColor,undefined);
 assert.equal(themedRoot.style.width,undefined);
 assert.equal(themedRoot.style.marginLeft,undefined);
 assert.equal(themedRoot.childNodes[0].style.height,undefined);
-assert.equal(themedRoot.childNodes[0].style.color,undefined);
+assert.equal(themedRoot.childNodes[0].style.color,"#111111",
+  "authored text foreground colors must survive native rendering");
 const tableContainer=themedRoot.childNodes[1];
 assert.equal(tableContainer.style.marginLeft,undefined);
 assert.equal(tableContainer.childNodes[0].className,"native-table-scroll");
