@@ -940,7 +940,7 @@ def desktop_state_config(*,allow_disabled=False):
     return profile_config("DOT_DESKTOP_STATE_DIR", "DOT_DESKTOP_STATE_KEY_FILE")
 
 
-DESKTOP_CONFIG_FILES = {"mousepad/mousepadrc", "pcmanfm/default/pcmanfm.conf"}
+DESKTOP_CONFIG_FILES = {"mousepad/mousepadrc", "pcmanfm/default/pcmanfm.conf", "gtk-3.0/settings.ini"}
 MAX_DESKTOP_CONFIG = 128 * 1024
 
 
