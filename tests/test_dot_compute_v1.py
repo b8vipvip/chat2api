@@ -118,6 +118,47 @@ def test_cleanup_unverified_poison_runner(monkeypatch):
     assert runner.handle({}) == {"ok":False,"status":503}
 
 
+def test_session_pipe_setup_failure_kills_process_and_removes_container(monkeypatch):
+    events=[]
+    class Stream:
+        def __init__(self,name,fd):
+            self.name=name
+            self.fd=fd
+            self.closed=False
+        def fileno(self): return self.fd
+        def close(self):
+            self.closed=True
+            events.append(self.name+"_closed")
+    class Process:
+        def __init__(self):
+            self.stdin=Stream("stdin",10)
+            self.stdout=Stream("stdout",11)
+            self.killed=False
+            self.waited=False
+        def poll(self): return 0 if self.killed else None
+        def kill(self):
+            self.killed=True
+            events.append("killed")
+        def wait(self,timeout=None):
+            self.waited=True
+            events.append("waited")
+            return 0
+    process=Process()
+    monkeypatch.setattr(runner.subprocess,"Popen",lambda *a,**k:process)
+    def set_blocking(fd,blocking):
+        events.append("blocking_"+str(fd))
+        if fd==11:
+            raise OSError("stdout pipe became unavailable")
+    monkeypatch.setattr(runner.os,"set_blocking",set_blocking)
+    monkeypatch.setattr(runner,"ensure_removed",lambda name:events.append("removed_"+name))
+    name="dot-"+"a"*32
+    with pytest.raises(OSError,match="stdout pipe"):
+        runner.start_session_process(["docker","run",name],name)
+    assert process.killed and process.waited
+    assert process.stdin.closed and process.stdout.closed
+    assert events.index("removed_"+name)>events.index("stdout_closed")
+
+
 def test_compute_client_unix_protocol(tmp_path, monkeypatch):
     import asyncio
     import json
