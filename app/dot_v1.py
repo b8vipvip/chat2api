@@ -1974,7 +1974,7 @@ class DotStore:
             return [{**dict(row),"online":local_device_enabled() and now-row["last_seen"]<=90} for row in rows]
 
     @staticmethod
-    def _revoke_local_device_in_tx(db,owner,device_id,now,reviewer):
+    def _revoke_local_device_in_tx(db,owner,device_id,now,reviewer,reason=""):
         if db.execute("DELETE FROM dot_local_devices WHERE owner=? AND id=?",(owner,device_id)).rowcount!=1:
             raise KeyError(device_id)
         # Revoke every retained artifact, including completed encrypted
@@ -1988,10 +1988,11 @@ class DotStore:
             local_device_job_id='',error='Local device authorization revoked',updated=?,lease_until=0
             WHERE owner=? AND local_device_id=? AND status IN ('queued','scheduled','paused','pending_approval')""",
             (now,owner,device_id))
-        reason=("Local device authorization revoked by administrator" if reviewer=="master-admin"
-                else "Local device authorization revoked by account owner")
+        default_reason=("Local device authorization revoked by administrator" if reviewer=="master-admin"
+                        else "Local device authorization revoked by account owner")
+        audit_reason=(reason.strip()[:500] if isinstance(reason,str) and reason.strip() else default_reason)
         db.execute("INSERT INTO dot_approval_audit VALUES(?,?,?,?,?,?,?)",
-            (str(uuid.uuid4()),owner,device_id,"device_revoked",reason,reviewer,now))
+            (str(uuid.uuid4()),owner,device_id,"device_revoked",audit_reason,reviewer,now))
 
     def revoke_local_device(self, owner, device_id):
         now=time.time()
@@ -2454,11 +2455,11 @@ class DotStore:
                 "last_seen":row["last_seen"],"protocol":row["protocol"],
                 "online":local_device_enabled() and now-row["last_seen"]<=90} for row in rows]
 
-    def admin_revoke_local_device(self,owner_hash,device_id):
+    def admin_revoke_local_device(self,owner_hash,device_id,reason=""):
         now=time.time()
         with self.tx() as db:
             owner=self._owner_for_hash(db,owner_hash)
-            self._revoke_local_device_in_tx(db,owner,device_id,now,"master-admin")
+            self._revoke_local_device_in_tx(db,owner,device_id,now,"master-admin",reason)
             return {"owner":owner,"owner_hash":owner_hash,"id":device_id,"revoked":True}
 
     def admin_decide_device_job(self,owner_hash,job_id,approve,reason=""):
