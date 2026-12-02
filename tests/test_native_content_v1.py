@@ -1495,6 +1495,61 @@ def test_native_aria_tree_schema_selection_and_group_invariants():
         validate_native_snapshot(orphan)
 
 
+def test_native_aria_treegrid_schema_preserves_nested_rows_and_cell_identity():
+    group="tgr_51"
+    def cell(index,label,row,col,*,selected=False,role="gridcell"):
+        return {"tag":"button","interaction_id":f"nc_51_{index}","control":{
+            "kind":"treegridcell","label":label,"disabled":False,"selected":selected,
+            "group":group,"multiselectable":False,"role":role,"rowindex":row,"colindex":col,
+        }}
+    def row(index,level,*,expanded=False,expandable=False,selected=False,cells=None,disabled=False):
+        return {"tag":"div","control":{"kind":"treegridrow","group":group,"rowindex":index,
+            "level":level,"expanded":expanded,"expandable":expandable,"selected":selected,
+            "disabled":disabled,"colcount":2},"children":cells or []}
+    payload={"version":1,"revision":51,"root":{"tag":"div","children":[{
+        "tag":"div","control":{"kind":"treegrid","label":"Project tasks","disabled":False,
+            "group":group,"multiselectable":False,"rowcount":2,"colcount":2},
+        "children":[
+            row(1,1,expanded=True,expandable=True,selected=True,cells=[
+                cell(1,"src",1,1,selected=True,role="rowheader"),cell(2,"Open",1,2)]),
+            row(2,2,cells=[cell(3,"index.ts",2,1,role="rowheader"),cell(4,"Assigned",2,2)]),
+        ],
+    }]}}
+    assert validate_native_snapshot(payload)==payload
+
+    duplicate_row=json.loads(json.dumps(payload))
+    duplicate_row["root"]["children"][0]["children"][1]["control"]["rowindex"]=1
+    for cell_node in duplicate_row["root"]["children"][0]["children"][1]["children"]:
+        cell_node["control"]["rowindex"]=1
+    with pytest.raises(ValueError,match="Duplicate native ARIA treegrid row position"):
+        validate_native_snapshot(duplicate_row)
+
+    mismatched_cell=json.loads(json.dumps(payload))
+    mismatched_cell["root"]["children"][0]["children"][1]["children"][0]["control"]["rowindex"]=1
+    with pytest.raises(ValueError,match="does not match its row"):
+        validate_native_snapshot(mismatched_cell)
+
+    disabled_row=json.loads(json.dumps(payload))
+    disabled_row["root"]["children"][0]["children"][0]["control"]["disabled"]=True
+    with pytest.raises(ValueError,match="does not match its row"):
+        validate_native_snapshot(disabled_row)
+
+    invalid_expansion=json.loads(json.dumps(payload))
+    invalid_expansion["root"]["children"][0]["children"][0]["control"]["expandable"]=False
+    with pytest.raises(ValueError,match="Invalid native ARIA treegrid row"):
+        validate_native_snapshot(invalid_expansion)
+
+    orphan_cell=json.loads(json.dumps(payload))
+    orphan_cell["root"]["children"][0]["children"].append(cell(5,"orphan",2,1))
+    with pytest.raises(ValueError,match="typed rows"):
+        validate_native_snapshot(orphan_cell)
+
+    multi_selected=json.loads(json.dumps(payload))
+    multi_selected["root"]["children"][0]["children"][1]["control"]["selected"]=True
+    with pytest.raises(ValueError,match="multiple selected rows"):
+        validate_native_snapshot(multi_selected)
+
+
 def test_native_aria_grid_schema_positions_and_selection_invariants():
     group="gr_41"
     def cell(index,label,row,col,*,selected=False,role="gridcell",multiselectable=False):

@@ -2158,3 +2158,60 @@ console.log("native-aria-tree-capture-and-stale-target-regressions-passed");
 }
 
 console.log("native-aria-grid-capture-and-stale-target-regressions-passed");
+
+
+// ARIA TreeGrid keeps nested row hierarchy and cell coordinates in the
+// capture contract; interactions are rejected when row identity changes.
+{
+  const cellA=new Element("DIV",[],{role:"rowheader","aria-label":"src","aria-selected":"true"});
+  const cellB=new Element("DIV",[],{role:"gridcell","aria-label":"Open","aria-selected":"false"});
+  const cellC=new Element("DIV",[],{role:"rowheader","aria-label":"index.ts","aria-selected":"false"});
+  const cellD=new Element("DIV",[],{role:"gridcell","aria-label":"Assigned","aria-selected":"false"});
+  const rowOne=new Element("DIV",[cellA,cellB],{role:"row","aria-rowindex":"1","aria-level":"1",
+    "aria-expanded":"true","aria-selected":"true","aria-disabled":"false"});
+  const rowTwo=new Element("DIV",[cellC,cellD],{role:"row","aria-rowindex":"2","aria-level":"2",
+    "aria-expanded":"false","aria-selected":"false","aria-disabled":"false"});
+  const treegrid=new Element("DIV",[rowOne,rowTwo],{role:"treegrid","aria-label":"Project tasks",
+    "aria-rowcount":"2","aria-colcount":"2","aria-multiselectable":"false"});
+  rowOne.parentElement=treegrid;rowTwo.parentElement=treegrid;
+  for(const cell of [cellA,cellB])cell.parentElement=rowOne;
+  for(const cell of [cellC,cellD])cell.parentElement=rowTwo;
+  cellA.click=()=>{rowOne.attributes["aria-expanded"]="false";cellA.dispatchEvent({type:"click"});};
+  const requestId="req_aria_treegrid_native_12345";
+  const snapshot=interactionApi.snapshot({requestId,submitStartedAt:Date.now(),lastCandidateNode:treegrid});
+  assert.ok(snapshot,"a bounded ARIA TreeGrid must be captured");
+  const root=snapshot.root;
+  assert.equal(root.control.kind,"treegrid");
+  assert.equal(root.children.length,2);
+  assert.deepEqual(JSON.parse(JSON.stringify(root.children.map(row=>[
+    row.control.kind,row.control.rowindex,row.control.level,row.control.expanded,row.children.length,
+  ]))),[["treegridrow",1,1,true,2],["treegridrow",2,2,false,2]]);
+  const firstCell=root.children[0].children[0];
+  assert.deepEqual(dispatchNativeAction("activate",firstCell.interaction_id,null,snapshot.revision,requestId),
+    {ok:true,revision:snapshot.revision+1});
+  assert.equal(rowOne.getAttribute("aria-expanded"),"false");
+  const before=cellA.dispatchedEvents.length;
+  assert.equal(dispatchNativeAction("activate",firstCell.interaction_id,null,snapshot.revision+1,requestId).error,
+    "native-control-kind-changed","a row whose expanded state changed must lose its old cell interaction authority");
+  assert.equal(cellA.dispatchedEvents.length,before);
+
+  const staleCell=root.children[1].children[0];
+  const otherRow=new Element("DIV",[cellC],{role:"row","aria-rowindex":"1","aria-level":"1"});
+  const otherTreegrid=new Element("DIV",[otherRow],{role:"treegrid","aria-label":"Other treegrid"});
+  otherRow.parentElement=otherTreegrid;cellC.parentElement=otherRow;
+  assert.equal(dispatchNativeAction("activate",staleCell.interaction_id,null,snapshot.revision+1,requestId).error,
+    "native-control-kind-changed","a cell moved to another treegrid row must lose its prior authority");
+}
+
+{
+  const rowA=new Element("DIV",[],{role:"row","aria-rowindex":"1","aria-level":"1","aria-selected":"true"});
+  const rowB=new Element("DIV",[],{role:"row","aria-rowindex":"2","aria-level":"1","aria-selected":"true"});
+  const invalid=new Element("DIV",[rowA,rowB],{role:"treegrid","aria-label":"Invalid treegrid",
+    "aria-rowcount":"2","aria-colcount":"1","aria-multiselectable":"false"});
+  rowA.parentElement=invalid;rowB.parentElement=invalid;
+  assert.equal(interactionApi.snapshot({requestId:"req_aria_treegrid_multi_12345",submitStartedAt:Date.now(),
+    lastCandidateNode:invalid}),null,"single-select TreeGrids cannot have multiple selected rows");
+}
+
+console.log("native-aria-treegrid-capture-and-stale-target-regressions-passed");
+
