@@ -61,7 +61,7 @@ assert.ok(source.includes("function recoverNativeVideoPreview(session)"),
 const recoveryStart=source.indexOf("  function nativeVideoRecoveryScopeActive(session)");
 const recoveryEnd=source.indexOf("  function resumeVisibleNativeVideo()",recoveryStart);
 assert.ok(recoveryStart>=0 && recoveryEnd>recoveryStart,"native video reconnect state machine must remain bounded");
-const recoveryCode=source.slice(recoveryStart,recoveryEnd)+"\\n({nativeVideoRecoveryScopeActive,recoverNativeVideoPreview})";
+const recoveryCode=source.slice(recoveryStart,recoveryEnd)+"\n({nativeVideoRecoveryScopeActive,recoverNativeVideoPreview})";
 const requestId="req_native_video_restart_12345";
 const owner="owner-restart",scope="device-restart",conversationId="conversation-restart";
 const snapshot={revision:9,finality:"verified-final"};
