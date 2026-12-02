@@ -1424,13 +1424,13 @@ def test_desktop_window_layout_and_active_application_roundtrip(tmp_path,monkeyp
     def fake_run(argv,*,output=False):
         calls.append(list(argv))
         if argv[:4]==["xdotool","search","--onlyvisible","--pid"]:
-            return b"100\\n"
+            return b"100\n"
         if argv[:3]==["xdotool","getwindowgeometry","--shell"]:
-            return b"WINDOW=100\\nX=12\\nY=18\\nWIDTH=640\\nHEIGHT=360\\nSCREEN=0\\n"
+            return b"WINDOW=100\nX=12\nY=18\nWIDTH=640\nHEIGHT=360\nSCREEN=0\n"
         if argv==["xdotool","getactivewindow"]:
-            return b"100\\n"
+            return b"100\n"
         if argv[:2]==["xdotool","getwindowpid"]:
-            return b"42\\n"
+            return b"42\n"
         return b""
     monkeypatch.setattr(child,"run",fake_run)
     class Process:

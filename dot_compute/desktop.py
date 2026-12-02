@@ -551,6 +551,8 @@ class Desktop:
         if not (legacy or extended):
             raise ValueError("Invalid desktop environment")
         apps,config=environment["apps"],environment["config"]
+        if not isinstance(apps,list):
+            raise ValueError("Invalid saved applications")
         display=environment.get("display",{"width":WIDTH,"height":HEIGHT})
         windows=environment.get("windows",[])
         active_app=environment.get("active_app","")

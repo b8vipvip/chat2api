@@ -143,9 +143,11 @@ targets are also checkpointed; external and directory symlinks are omitted.
 This remains subject to file-count, size and sensitive-path limits. SSH/GPG
 credentials, keyrings, KWallet data, shell startup/history and XDG cache/config
 roots are excluded. The separately restored configuration allowlist includes
-Mousepad, PCManFM and GTK 3 appearance settings. Only fixed allowlisted running
-applications are reopened; unsaved window state and arbitrary application
-processes are not replayed.
+Mousepad, PCManFM and GTK 3 appearance settings. The desktop profile also
+records the fixed 800x450 display mode, visible window positions/sizes for
+allowlisted apps, and the active app; restoration reopens only those apps and
+reapplies bounded window geometry/focus. It does not replay arbitrary commands,
+shell history, unsaved documents, live process memory, or unapproved programs.
 
 The base desktop image is immutable and pinned by digest; restore rejects a
 mismatched digest. Arbitrary root-filesystem changes, OS package installations,

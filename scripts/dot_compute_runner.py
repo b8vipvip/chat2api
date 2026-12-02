@@ -1019,6 +1019,8 @@ def desktop_environment(value):
     if not (legacy or extended):
         raise Rejected("Invalid desktop environment")
     apps,config=value["apps"],value["config"]
+    if not isinstance(apps,list):
+        raise Rejected("Invalid desktop applications")
     display=value.get("display",{"width":DESKTOP_WIDTH,"height":DESKTOP_HEIGHT})
     windows=value.get("windows",[])
     active_app=value.get("active_app","")
