@@ -37,12 +37,14 @@ onMessage({source:vmGlobal,data:{
 await new Promise(resolve=>setImmediate(resolve));
 assert.equal(sent.length,1,"large unrelated metadata must not suppress a valid citation event");
 assert.equal(sent[0].event.type,"chat.references");
-assert.deepEqual(sent[0].event.references,[{
+assert.deepEqual(JSON.parse(JSON.stringify(sent[0].event.references)),[{
   url:"https://docs.example.org/source",title:"Official source",snippet:"",
   id:"turn0search0",start_index:0,end_index:12
 }]);
-assert.deepEqual(context.__CHAT2API_REQUEST_CONTENT_V6__.active.nativeCitationMetadata.references,
-  sent[0].event.references);
+assert.equal(
+  JSON.stringify(context.__CHAT2API_REQUEST_CONTENT_V6__.active.nativeCitationMetadata.references),
+  JSON.stringify(sent[0].event.references)
+);
 
 onMessage({source:vmGlobal,data:{
   source:"chat2api-native-tool-stream-v63",phase:"final-complete",
@@ -55,7 +57,7 @@ onMessage({source:vmGlobal,data:{
 await new Promise(resolve=>setImmediate(resolve));
 assert.equal(sent.length,2,"later final metadata should enrich, not replace, earlier sources");
 assert.equal(sent[1].event.references.length,2);
-assert.deepEqual(sent[1].event.references.map(item=>item.id),["turn0search0","turn0search1"]);
+assert.deepEqual(JSON.parse(JSON.stringify(sent[1].event.references)).map(item=>item.id),["turn0search0","turn0search1"]);
 assert.equal(context.__CHAT2API_REQUEST_CONTENT_V6__.active.nativeCitationMetadata.references.length,2);
 
 onMessage({source:vmGlobal,data:{
