@@ -87,6 +87,7 @@ const bridgeEvents = [];
 const activeRequestState = {requestId:"req-citation-1"};
 const bridgeState = {finalReferenceSignatures:new Map()};
 const emitFinalReferences = runInNewContext("(" + bridgeMatch[0] + ")", {
+  URL,
   state: bridgeState,
   __CHAT2API_REQUEST_CONTENT_V6__:{active:activeRequestState},
   cleanMetadata: value => value,
@@ -101,11 +102,14 @@ await emitFinalReferences({
     url_citation:{url:"https://docs.example.org/api",title:"API reference",ref_id:"turn0search0"},
   }]},
 }, "req-citation-1");
-assert.equal(activeRequestState.nativeCitationMetadata.annotations.length, 1);
+assert.equal(activeRequestState.nativeCitationMetadata.references.length, 1);
+assert.equal(activeRequestState.nativeCitationMetadata.references[0].url, "https://docs.example.org/api");
+assert.equal(activeRequestState.nativeCitationMetadata.references[0].id, "turn0search0");
 assert.equal(activeRequestState.nativeCitationText, "The API is documented here.");
 assert.equal(bridgeEvents.length, 1);
 assert.equal(bridgeEvents[0].type, "chat.references");
 assert.equal(bridgeEvents[0].request_id, "req-citation-1");
+assert.equal(bridgeEvents[0].references[0].url, "https://docs.example.org/api");
 
 const requestSource = readFileSync("chrome_extension/content_request_v6.js", "utf8");
 assert.match(

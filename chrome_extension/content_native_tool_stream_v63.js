@@ -46,128 +46,128 @@
     }
   }
 
-  const REFERENCE_ROOT_KEYS = [
-    "citations","content_references","search_result_groups","search_results","references","sources",
-    "annotations","citation_annotations","url_citation","web_search_results","source_references","tool_references",
-  ];
-  const REFERENCE_URL_KEYS = [
-    "url","href","safe_url","source_url","web_url","link_url","canonical_url","resolved_url","target_url",
-  ];
-  const REFERENCE_URL_LIST_KEYS = ["safe_urls","urls"];
-  const REFERENCE_TITLE_KEYS = ["title","display_title","name","label","source_name","source_title","site_name","publisher"];
-  const REFERENCE_SNIPPET_KEYS = ["snippet","description","excerpt","summary","matched_text"];
-  const REFERENCE_ID_KEYS = ["ref_id","citation_id","reference_id","source_id","result_id","annotation_id","source_ref","id"];
-
-  function referenceText(value,limit) {
-    if(typeof value!=="string")return "";
-    return value.replace(/[\u0000-\u001f\u007f]/g," ").replace(/\s+/g," ").trim().slice(0,limit);
-  }
-  function safeReferenceUrl(raw) {
-    if(typeof raw!=="string" || !raw || raw.length>2048 || raw!==raw.trim()
-        || /[\u0000-\u001f\u007f]/.test(raw))return "";
-    try {
-      const url=new URL(raw);
-      const host=url.hostname.toLowerCase().replace(/\.$/,"");
-      if(url.protocol!=="https:" || url.username || url.password ||
-          (url.port && url.port!=="443") || !host || host.includes(":") ||
-          /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) ||
-          ["chatgpt.com","chat.openai.com","localhost"].includes(host) ||
-          /(?:^|\.)(?:chatgpt\.com|localhost|local|internal|test|invalid|example|onion)$/.test(host) ||
-          !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host))return "";
-      return url.href;
-    } catch (_) { return ""; }
-  }
-  function extractFinalReferences(metadata) {
-    if(!metadata || typeof metadata!=="object" || Array.isArray(metadata))return [];
-    const candidates=[];
-    let visited=0;
-    function visit(value,depth=0,inherited={}) {
-      if(depth>6 || visited>=256 || candidates.length>=32)return;
-      visited++;
-      if(Array.isArray(value)) {
-        for(const item of value.slice(0,32))visit(item,depth+1,inherited);
-        return;
-      }
-      if(!value || typeof value!=="object")return;
-      const title=REFERENCE_TITLE_KEYS.map(key=>referenceText(value[key],180)).find(Boolean) || inherited.title || "";
-      const snippet=REFERENCE_SNIPPET_KEYS.map(key=>referenceText(value[key],420)).find(Boolean) || inherited.snippet || "";
-      const id=REFERENCE_ID_KEYS.map(key=>referenceText(value[key],128)).find(candidate=>/^[A-Za-z0-9_.:-]{1,128}$/.test(candidate)) || "";
-      const start=Number.isSafeInteger(value.start_index) && value.start_index>=0 && value.start_index<=1000000
-        ? value.start_index : inherited.start_index;
-      const end=Number.isSafeInteger(value.end_index) && value.end_index>=0 && value.end_index<=1000000
-        ? value.end_index : inherited.end_index;
-      const add=raw=>{
-        const url=safeReferenceUrl(raw);
-        if(!url)return;
-        candidates.push({url,title,snippet,...(id?{id}:{}),
-          ...(Number.isSafeInteger(start) && Number.isSafeInteger(end) && start<end
-            ? {start_index:start,end_index:end}: {})});
-      };
-      for(const key of REFERENCE_URL_KEYS) {
-        const raw=value[key];
-        if(typeof raw==="string")add(raw);
-        else if(Array.isArray(raw))for(const item of raw.slice(0,16)) {
-          if(typeof item==="string")add(item);
-          else if(item && typeof item==="object")visit(item,depth+1,{title,snippet,start_index:start,end_index:end});
-        }
-      }
-      for(const key of REFERENCE_URL_LIST_KEYS) {
-        const rows=value[key];
-        if(Array.isArray(rows))for(const item of rows.slice(0,16)) {
-          if(typeof item==="string")add(item);
-          else if(item && typeof item==="object")visit(item,depth+1,{title,snippet,start_index:start,end_index:end});
-        }
-      }
-      for(const child of Object.values(value)) {
-        if(child && typeof child==="object")visit(child,depth+1,{title,snippet,start_index:start,end_index:end});
-      }
-    }
-    for(const key of REFERENCE_ROOT_KEYS) {
-      if(Object.prototype.hasOwnProperty.call(metadata,key))visit(metadata[key]);
-    }
-    const rows=[],seen=new Set();
-    for(const item of candidates) {
-      const validRange=Number.isSafeInteger(item.start_index) && Number.isSafeInteger(item.end_index)
-        && item.start_index<item.end_index;
-      const identity=(item.id?"id:"+item.id:"url:"+item.url)
-        +(validRange?":"+item.start_index+":"+item.end_index:"");
-      if(seen.has(identity))continue;
-      seen.add(identity);
-      rows.push({
-        url:item.url,
-        title:item.title || new URL(item.url).hostname,
-        snippet:item.snippet || "",
-        ...(item.id?{id:item.id}:{}),
-        ...(validRange?{start_index:item.start_index,end_index:item.end_index}:{}),
-      });
-      if(rows.length>=8)break;
-    }
-    return rows;
-  }
-  function mergeFinalReferences(left,right) {
-    const rows=[],positions=new Map();
-    for(const item of [...(Array.isArray(left)?left:[]),...(Array.isArray(right)?right:[])]) {
-      if(!item || typeof item.url!=="string")continue;
-      const validRange=Number.isSafeInteger(item.start_index) && Number.isSafeInteger(item.end_index)
-        && item.start_index<item.end_index;
-      const identity=(item.id?"id:"+item.id:"url:"+item.url)
-        +(validRange?":"+item.start_index+":"+item.end_index:"");
-      const existing=positions.get(identity);
-      if(existing!==undefined) {
-        rows[existing]={
-          ...rows[existing],
-          title:item.title || rows[existing].title,
-          snippet:item.snippet || rows[existing].snippet,
-        };
-      } else if(rows.length<8) {
-        positions.set(identity,rows.length);
-        rows.push(item);
-      }
-    }
-    return rows;
-  }
-
   async function emitFinalReferences(detail, requestId) {
+    const REFERENCE_ROOT_KEYS = [
+      "citations","content_references","search_result_groups","search_results","references","sources",
+      "annotations","citation_annotations","url_citation","web_search_results","source_references","tool_references",
+    ];
+    const REFERENCE_URL_KEYS = [
+      "url","href","safe_url","source_url","web_url","link_url","canonical_url","resolved_url","target_url",
+    ];
+    const REFERENCE_URL_LIST_KEYS = ["safe_urls","urls"];
+    const REFERENCE_TITLE_KEYS = ["title","display_title","name","label","source_name","source_title","site_name","publisher"];
+    const REFERENCE_SNIPPET_KEYS = ["snippet","description","excerpt","summary","matched_text"];
+    const REFERENCE_ID_KEYS = ["ref_id","citation_id","reference_id","source_id","result_id","annotation_id","source_ref","id"];
+
+    function referenceText(value,limit) {
+      if(typeof value!=="string")return "";
+      return value.replace(/[\u0000-\u001f\u007f]/g," ").replace(/\s+/g," ").trim().slice(0,limit);
+    }
+    function safeReferenceUrl(raw) {
+      if(typeof raw!=="string" || !raw || raw.length>2048 || raw!==raw.trim()
+          || /[\u0000-\u001f\u007f]/.test(raw))return "";
+      try {
+        const url=new URL(raw);
+        const host=url.hostname.toLowerCase().replace(/\.$/,"");
+        if(url.protocol!=="https:" || url.username || url.password ||
+            (url.port && url.port!=="443") || !host || host.includes(":") ||
+            /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) ||
+            ["chatgpt.com","chat.openai.com","localhost"].includes(host) ||
+            /(?:^|\.)(?:chatgpt\.com|localhost|local|internal|test|invalid|example|onion)$/.test(host) ||
+            !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host))return "";
+        return url.href;
+      } catch (_) { return ""; }
+    }
+    function extractFinalReferences(metadata) {
+      if(!metadata || typeof metadata!=="object" || Array.isArray(metadata))return [];
+      const candidates=[];
+      let visited=0;
+      function visit(value,depth=0,inherited={}) {
+        if(depth>6 || visited>=256 || candidates.length>=32)return;
+        visited++;
+        if(Array.isArray(value)) {
+          for(const item of value.slice(0,32))visit(item,depth+1,inherited);
+          return;
+        }
+        if(!value || typeof value!=="object")return;
+        const title=REFERENCE_TITLE_KEYS.map(key=>referenceText(value[key],180)).find(Boolean) || inherited.title || "";
+        const snippet=REFERENCE_SNIPPET_KEYS.map(key=>referenceText(value[key],420)).find(Boolean) || inherited.snippet || "";
+        const id=REFERENCE_ID_KEYS.map(key=>referenceText(value[key],128)).find(candidate=>/^[A-Za-z0-9_.:-]{1,128}$/.test(candidate)) || "";
+        const start=Number.isSafeInteger(value.start_index) && value.start_index>=0 && value.start_index<=1000000
+          ? value.start_index : inherited.start_index;
+        const end=Number.isSafeInteger(value.end_index) && value.end_index>=0 && value.end_index<=1000000
+          ? value.end_index : inherited.end_index;
+        const add=raw=>{
+          const url=safeReferenceUrl(raw);
+          if(!url)return;
+          candidates.push({url,title,snippet,...(id?{id}:{}),
+            ...(Number.isSafeInteger(start) && Number.isSafeInteger(end) && start<end
+              ? {start_index:start,end_index:end}: {})});
+        };
+        for(const key of REFERENCE_URL_KEYS) {
+          const raw=value[key];
+          if(typeof raw==="string")add(raw);
+          else if(Array.isArray(raw))for(const item of raw.slice(0,16)) {
+            if(typeof item==="string")add(item);
+            else if(item && typeof item==="object")visit(item,depth+1,{title,snippet,start_index:start,end_index:end});
+          }
+        }
+        for(const key of REFERENCE_URL_LIST_KEYS) {
+          const rows=value[key];
+          if(Array.isArray(rows))for(const item of rows.slice(0,16)) {
+            if(typeof item==="string")add(item);
+            else if(item && typeof item==="object")visit(item,depth+1,{title,snippet,start_index:start,end_index:end});
+          }
+        }
+        for(const child of Object.values(value)) {
+          if(child && typeof child==="object")visit(child,depth+1,{title,snippet,start_index:start,end_index:end});
+        }
+      }
+      for(const key of REFERENCE_ROOT_KEYS) {
+        if(Object.prototype.hasOwnProperty.call(metadata,key))visit(metadata[key]);
+      }
+      const rows=[],seen=new Set();
+      for(const item of candidates) {
+        const validRange=Number.isSafeInteger(item.start_index) && Number.isSafeInteger(item.end_index)
+          && item.start_index<item.end_index;
+        const identity=(item.id?"id:"+item.id:"url:"+item.url)
+          +(validRange?":"+item.start_index+":"+item.end_index:"");
+        if(seen.has(identity))continue;
+        seen.add(identity);
+        rows.push({
+          url:item.url,
+          title:item.title || new URL(item.url).hostname,
+          snippet:item.snippet || "",
+          ...(item.id?{id:item.id}:{}),
+          ...(validRange?{start_index:item.start_index,end_index:item.end_index}:{}),
+        });
+        if(rows.length>=8)break;
+      }
+      return rows;
+    }
+    function mergeFinalReferences(left,right) {
+      const rows=[],positions=new Map();
+      for(const item of [...(Array.isArray(left)?left:[]),...(Array.isArray(right)?right:[])]) {
+        if(!item || typeof item.url!=="string")continue;
+        const validRange=Number.isSafeInteger(item.start_index) && Number.isSafeInteger(item.end_index)
+          && item.start_index<item.end_index;
+        const identity=(item.id?"id:"+item.id:"url:"+item.url)
+          +(validRange?":"+item.start_index+":"+item.end_index:"");
+        const existing=positions.get(identity);
+        if(existing!==undefined) {
+          rows[existing]={
+            ...rows[existing],
+            title:item.title || rows[existing].title,
+            snippet:item.snippet || rows[existing].snippet,
+          };
+        } else if(rows.length<8) {
+          positions.set(identity,rows.length);
+          rows.push(item);
+        }
+      }
+      return rows;
+    }
+
     const stableEventHash = value => {
       let hash = 2166136261;
       const text = String(value || "");
@@ -191,6 +191,8 @@
     );
     const serializedReferences=JSON.stringify(references);
     if(requestOwned) {
+      // Keep only the bounded citation projection. Large unrelated search
+      // payloads must not suppress the source links needed by Web Chat.
       requestState.nativeCitationMetadata={references};
       requestState.nativeCitationText=bounded(detail?.text,1_000_000);
     }
@@ -210,50 +212,6 @@
       native:true,
     });
   }
-
-  function externalAccountProvider(toolName) {
-    const normalized = String(toolName || "").replace(/[^a-z0-9]+/gi, " ").trim();
-    const match = normalized.match(/\b(github|gmail|google drive|google calendar|google docs|google sheets|slack|notion|linear|outlook|microsoft teams|onedrive|sharepoint|dropbox|box|salesforce|hubspot|jira|confluence|figma)\b/i);
-    return match ? String(match[1]).toLowerCase().replace(/\s+/g, "_") : "";
-  }
-
-  async function blockNativeExternalAccountTool(detail, active) {
-    const toolName = String(detail?.tool_name || "tool").slice(0, 160);
-    const provider = externalAccountProvider(toolName);
-    if (!provider) return false;
-    if (active.nativeExternalToolViolation) return true;
-
-    active.nativeExternalToolViolation = {
-      provider,
-      toolName,
-      at_ms: Date.now(),
-    };
-    active.cancelReason = "Blocked native connected-account tool invocation by chat2api isolation guard";
-    active.cancelled = true;
-    state.native_external_tool_violations += 1;
-
-    try {
-      const stop = document.querySelector(
-        "button[data-testid='stop-button'],button[aria-label='Stop streaming'],button[aria-label='Stop generating']",
-      );
-      if (stop && !stop.disabled && stop.getAttribute("aria-disabled") !== "true") stop.click();
-    } catch (_) {}
-
-    await emit({
-      type: "chat.diagnostics",
-      request_id: String(active.requestId),
-      diagnostics: {
-        tool_isolation: "tool-isolation-v49",
-        native_external_tool_violation: true,
-        native_external_tool_abort_requested: true,
-        native_external_tool_prevented_before_execution: false,
-        native_external_tool_provider: provider,
-        native_external_tool_name: toolName,
-      },
-    });
-    return true;
-  }
-
   async function handle(detail) {
     const phase = String(detail?.phase || "");
     if (["topic-subscribe", "topic-unsubscribe"].includes(phase)) return;
