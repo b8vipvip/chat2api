@@ -712,7 +712,7 @@
       if (tag==="details" && value.control?.kind!=="disclosure") return false;
       if (tag==="input" && !["checkbox","radio","range"].includes(value.control?.kind)) return false;
       if (tag==="select" && value.control?.kind!=="select") return false;
-      if (tag==="button" && !["tab","toggle","action","listbox_option","treeitem","gridcell"].includes(value.control?.kind)) return false;
+      if (tag==="button" && !["tab","toggle","action","treeitem","gridcell"].includes(value.control?.kind)) return false;
     }
     let childTabGroup=parentTabGroup;
     let childListboxGroup=parentListboxGroup;
@@ -1371,9 +1371,9 @@
       element.setAttribute("aria-selected",String(value.control.selected));
       element.setAttribute("aria-disabled",String(disabled));
       element.tabIndex=disabled?-1:(value.control.selected?0:-1);
+      applyCapturedStyle(element,value,depth,context);
       element.style.gridRowStart=String(value.control.rowindex);
       element.style.gridColumnStart=String(value.control.colindex);
-      applyCapturedStyle(element,value,depth,context);
       element.style.width="100%";element.style.minWidth="0";element.style.textAlign="start";
       element.style.boxSizing="border-box";
       bindNativeActionInteraction(element,value,context);
