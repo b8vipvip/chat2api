@@ -32,6 +32,14 @@ class Element {
       for(let node=this;node;node=node.parentElement)
         if(node.getAttribute?.("role")==="tablist")return node;
     }
+    if(selector.includes("[role='grid']")){
+      for(let node=this;node;node=node.parentElement)
+        if(node.getAttribute?.("role")==="grid")return node;
+    }
+    if(selector.includes("[role='row']")){
+      for(let node=this;node;node=node.parentElement)
+        if(node.getAttribute?.("role")==="row")return node;
+    }
     if(selector.includes("[role='tree']")){
       for(let node=this;node;node=node.parentElement)
         if(node.getAttribute?.("role")==="tree")return node;
@@ -2079,3 +2087,45 @@ assert.match(code,/new MediaStreamTrackProcessor\(\{track\}\)/);
 }
 
 console.log("native-aria-tree-capture-and-stale-target-regressions-passed");
+
+// ARIA grids are captured as bounded, indexed cells; dispatch is fenced to
+// the same live grid and cell coordinates after the page mutates.
+{
+  const cellA=new Element("DIV",[],{role:"gridcell","aria-label":"Open","aria-selected":"true"});
+  const cellB=new Element("DIV",[],{role:"gridcell","aria-label":"Assigned","aria-selected":"false"});
+  const cellC=new Element("DIV",[],{role:"gridcell","aria-label":"Closed","aria-selected":"false"});
+  const rowOne=new Element("DIV",[cellA,cellB],{role:"row"});
+  const rowTwo=new Element("DIV",[cellC],{role:"row"});
+  const grid=new Element("DIV",[rowOne,rowTwo],{role:"grid","aria-label":"Tasks",
+    "aria-rowcount":"2","aria-colcount":"2","aria-multiselectable":"false"});
+  rowOne.parentElement=grid;rowTwo.parentElement=grid;
+  const requestId="req_aria_grid_native_12345";
+  const snapshot=interactionApi.snapshot({requestId,submitStartedAt:Date.now(),lastCandidateNode:grid});
+  assert.ok(snapshot,"a bounded ARIA grid must be captured");
+  const gridNode=snapshot.root.children[0];
+  assert.equal(gridNode.control.kind,"grid");
+  assert.deepEqual(gridNode.children.map(cell=>[cell.control.rowindex,cell.control.colindex]),[[1,1],[1,2],[2,1]]);
+  const firstCell=gridNode.children[0];
+  assert.deepEqual(dispatchNativeAction("activate",firstCell.interaction_id,null,snapshot.revision,requestId),
+    {ok:true,revision:snapshot.revision+1});
+  assert.equal(cellA.dispatchedEvents.includes("click"),true);
+  const before=cellA.dispatchedEvents.length;
+  const otherGrid=new Element("DIV",[cellA],{role:"grid","aria-label":"Other grid",
+    "aria-rowcount":"1","aria-colcount":"1"});
+  cellA.parentElement=otherGrid;
+  assert.equal(dispatchNativeAction("activate",firstCell.interaction_id,null,snapshot.revision+1,requestId).error,
+    "native-control-kind-changed","a cell moved to another grid must lose its original interaction authority");
+  assert.equal(cellA.dispatchedEvents.length,before);
+}
+
+{
+  const selectedA=new Element("DIV",[],{role:"gridcell","aria-label":"A","aria-rowindex":"1","aria-colindex":"1","aria-selected":"true"});
+  const selectedB=new Element("DIV",[],{role:"gridcell","aria-label":"B","aria-rowindex":"1","aria-colindex":"2","aria-selected":"true"});
+  const invalidGrid=new Element("DIV",[selectedA,selectedB],{role:"grid","aria-label":"Invalid grid",
+    "aria-rowcount":"1","aria-colcount":"2","aria-multiselectable":"false"});
+  selectedA.parentElement=invalidGrid;selectedB.parentElement=invalidGrid;
+  assert.equal(interactionApi.snapshot({requestId:"req_aria_grid_multi_12345",submitStartedAt:Date.now(),
+    lastCandidateNode:invalidGrid}),null,"single-select grids cannot contain multiple selected cells");
+}
+
+console.log("native-aria-grid-capture-and-stale-target-regressions-passed");
