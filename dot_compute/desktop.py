@@ -125,16 +125,37 @@ class Desktop:
     def close(self):
         fd=getattr(self,"workspace_fd",None)
         if fd is not None:
-            os.close(fd)
-            self.workspace_fd=None
+            try:
+                os.close(fd)
+            finally:
+                self.workspace_fd=None
         for process in reversed(self.children):
-            if process.poll() is None:
-                process.terminate()
+            try:
+                if process.poll() is None:
+                    try:
+                        process.terminate()
+                    except ProcessLookupError:
+                        # The child can exit between poll() and terminate().
+                        pass
                 try:
                     process.wait(timeout=1)
                 except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=1)
+                    try:
+                        process.kill()
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        process.wait(timeout=1)
+                    except subprocess.TimeoutExpired:
+                        # Continue cleaning the remaining owned children.
+                        pass
+            except (OSError,subprocess.SubprocessError):
+                # One already-exited or unresponsive child must not prevent
+                # teardown from attempting every other process.
+                continue
+        self.children.clear()
+        self.apps.clear()
+        self.app_names.clear()
 
     def capture_surface(self):
         from PIL import Image, ImageGrab
