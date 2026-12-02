@@ -1533,10 +1533,25 @@ class DotStore:
                 result=CASE WHEN action='preview' THEN '' ELSE result END,
                 result_encrypted=CASE WHEN action='preview' THEN 0 ELSE result_encrypted END
                 WHERE status='claimed'""",(now,))
-            resumable=db.execute("""UPDATE dot_tasks SET status=CASE WHEN stop_requested THEN 'cancelled' ELSE 'scheduled' END,
-                request_id='',run_at=?,lease_until=0,updated=?,error='Resuming persisted multi-agent analysis'
+            stopped_pending=db.execute("""UPDATE dot_tasks SET status='cancelled',request_id='',
+                run_at=?,lease_until=0,updated=?,error='Multi-agent task cancelled before restart recovery'
                 WHERE status='running' AND multi_agent=1 AND agent_state IN ('pending','ready')
-                AND phase='model'""",(now,now)).rowcount
+                AND phase='model' AND stop_requested=1""",(now,now)).rowcount
+            paused_pending=db.execute("""UPDATE dot_tasks SET status='paused',request_id='',
+                run_at=?,lease_until=0,pause_requested=0,updated=?,error='Multi-agent task paused before restart recovery'
+                WHERE status='running' AND multi_agent=1 AND agent_state IN ('pending','ready')
+                AND phase='model' AND stop_requested=0 AND pause_requested=1""",(now,now)).rowcount
+            resumable=db.execute("""UPDATE dot_tasks SET status='scheduled',request_id='',
+                agent_recoveries=agent_recoveries+1,run_at=?,lease_until=0,updated=?,
+                error='Resuming persisted multi-agent analysis'
+                WHERE status='running' AND multi_agent=1 AND agent_state IN ('pending','ready')
+                AND phase='model' AND stop_requested=0 AND pause_requested=0 AND agent_recoveries<3""",
+                (now,now)).rowcount
+            exhausted_pending=db.execute("""UPDATE dot_tasks SET status='interrupted',request_id='',
+                lease_until=0,updated=?,error='Multi-agent recovery limit reached before synthesis'
+                WHERE status='running' AND multi_agent=1 AND agent_state IN ('pending','ready')
+                AND phase='model' AND stop_requested=0 AND pause_requested=0 AND agent_recoveries>=3""",
+                (now,)).rowcount
             # Both pure-analysis and provider-scoped read agents can resume from
             # committed sub-agent results. Pending provider tool intents are
             # consumed as uncertain and are never replayed.
@@ -1547,12 +1562,21 @@ class DotStore:
             # Never replay an allocation model request with uncertain completion.
             db.execute("""UPDATE dot_tasks SET agent_allocation_state='fallback'
                 WHERE status='running' AND agent_allocation_state='dispatching' AND dynamic_agents=1""")
-            read_resumed=db.execute("""UPDATE dot_tasks SET
-                status=CASE WHEN stop_requested THEN 'cancelled' WHEN pause_requested THEN 'paused' ELSE 'scheduled' END,
-                request_id='',agent_state='pending',agent_recoveries=agent_recoveries+1,
-                run_at=?,lease_until=0,pause_requested=0,updated=?,error='Replanning from persisted read-agent evidence; uncertain calls not replayed'
+            stopped_running=db.execute("""UPDATE dot_tasks SET status='cancelled',request_id='',
+                agent_state='pending',run_at=?,lease_until=0,updated=?,
+                error='Multi-agent task cancelled while sub-agents were running'
                 WHERE status='running' AND multi_agent=1 AND agent_state='running'
-                AND phase='model' AND agent_recoveries<3
+                AND phase='model' AND stop_requested=1""",(now,now)).rowcount
+            paused_running=db.execute("""UPDATE dot_tasks SET status='paused',request_id='',
+                agent_state='pending',run_at=?,lease_until=0,pause_requested=0,updated=?,
+                error='Multi-agent task paused while sub-agents were running'
+                WHERE status='running' AND multi_agent=1 AND agent_state='running'
+                AND phase='model' AND stop_requested=0 AND pause_requested=1""",(now,now)).rowcount
+            read_resumed=db.execute("""UPDATE dot_tasks SET status='scheduled',
+                request_id='',agent_state='pending',agent_recoveries=agent_recoveries+1,
+                run_at=?,lease_until=0,updated=?,error='Replanning from persisted read-agent evidence; uncertain calls not replayed'
+                WHERE status='running' AND multi_agent=1 AND agent_state='running'
+                AND phase='model' AND stop_requested=0 AND pause_requested=0 AND agent_recoveries<3
                 AND (agent_tool_mode=1 OR EXISTS (
                     SELECT 1 FROM dot_agent_partial_results p
                     WHERE p.owner=dot_tasks.owner AND p.task_id=dot_tasks.id))""",(now,now)).rowcount
@@ -1576,7 +1600,10 @@ class DotStore:
                     CASE status WHEN 'interrupted' THEN 'Dot 任务已中断' ELSE 'Dot 任务已取消' END,
                     substr(error,1,1200),updated FROM dot_tasks
                 WHERE updated=? AND status IN ('interrupted','cancelled')""",(now,))
-            return {"multi_agent_resumed":resumable+read_resumed,"multi_agent_interrupted":uncertain,
+            return {"multi_agent_resumed":resumable+read_resumed,
+                    "multi_agent_interrupted":uncertain+exhausted_pending,
+                    "multi_agent_paused":paused_pending+paused_running,
+                    "multi_agent_cancelled":stopped_pending+stopped_running,
                     "browser_actions":browser,"manual_actions":manual}
 
     def active(self):
