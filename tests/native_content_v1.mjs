@@ -1930,3 +1930,41 @@ assert.match(code,/new MediaStreamTrackProcessor\(\{track\}\)/);
   button.attributes["aria-haspopup"]="dialog";
   assert.equal(dispatchNativeAction("set_pressed",control.interaction_id,false,2,requestId).error,"native-control-kind-changed");
 }
+
+
+// ARIA combobox buttons may control a separate, single-select listbox popup.
+// The popup is accepted only when aria-haspopup, aria-controls and the live
+// listbox role still agree; menu/dialog popups remain outside this protocol.
+{
+  const trigger=new Element("BUTTON",[],{
+    role:"combobox","aria-label":"Choose account","aria-expanded":"false",
+    "aria-controls":"account-options","aria-haspopup":"listbox",
+  });
+  const first=new Element("DIV",[],{role:"option","aria-label":"Checking","aria-selected":"true"});
+  const second=new Element("DIV",[],{role:"option","aria-label":"Savings","aria-selected":"false"});
+  const popup=new Element("DIV",[first,second],{
+    id:"account-options",role:"listbox","aria-label":"Accounts","aria-multiselectable":"false",
+  });
+  const root=new Element("DIV",[trigger,popup]);
+  root.contains=node=>node===trigger||node===popup||node===first||node===second;
+  trigger.getRootNode=()=>({getElementById:id=>id==="account-options"?popup:null});
+  trigger.click=()=>{trigger.attributes["aria-expanded"]="true";trigger.dispatchEvent({type:"click"});};
+  const requestId="req_aria_combobox_popup_123";
+  const snapshot=interactionApi.snapshot({
+    requestId,submitStartedAt:Date.now(),lastCandidateNode:root,
+  });
+  assert.ok(snapshot,"a safe ARIA combobox/listbox popup must be captured");
+  const [triggerNode,popupNode]=snapshot.root.children;
+  assert.equal(triggerNode.control.kind,"toggle");
+  assert.equal(triggerNode.control.role,"disclosure");
+  assert.equal(triggerNode.control.pressed,false);
+  assert.equal(popupNode.control.kind,"listbox");
+  assert.equal(popupNode.children.length,2);
+  assert.deepEqual(dispatchNativeAction("set_pressed",triggerNode.interaction_id,true,
+    snapshot.revision,requestId),{ok:true,revision:snapshot.revision+1});
+  assert.equal(trigger.getAttribute("aria-expanded"),"true");
+  trigger.attributes["aria-haspopup"]="menu";
+  assert.equal(dispatchNativeAction("set_pressed",triggerNode.interaction_id,false,
+    snapshot.revision+1,requestId).error,"native-control-kind-changed",
+    "a combobox trigger repurposed as a menu must be rejected");
+}
