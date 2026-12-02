@@ -1386,11 +1386,31 @@ const multipleListbox=new Element("DIV",[
 ],{role:"listbox","aria-label":"Invalid multi selected"});
 assert.equal(interactionApi.snapshot({requestId:"req_listbox_multi_12345",submitStartedAt:Date.now(),
   lastCandidateNode:new Element("DIV",[multipleListbox])}),null);
-const multiSelectListbox=new Element("DIV",[
+const multiSelectA=new Element("DIV",[],{role:"option","aria-label":"A","aria-selected":"true"});
+const multiSelectB=new Element("LI",[],{role:"option","aria-label":"B","aria-selected":"true"});
+const multiSelectListbox=new Element("UL",[multiSelectA,multiSelectB],{
+  role:"listbox","aria-label":"Multi","aria-multiselectable":"true",
+});
+const multiSelectRequest="req_listbox_multiselect_123";
+const multiSelectSnapshot=interactionApi.snapshot({requestId:multiSelectRequest,submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[multiSelectListbox])});
+assert.ok(multiSelectSnapshot,"a bounded multi-select listbox with multiple selected options must be captured");
+const capturedMulti=multiSelectSnapshot.root.children[0];
+assert.equal(capturedMulti.control.multiselectable,true);
+assert.deepEqual(capturedMulti.children.map(item=>item.control.selected),[true,true]);
+assert.equal(capturedMulti.children.every(item=>item.control.multiselectable),true);
+assert.deepEqual(dispatchNativeAction("set_selected",capturedMulti.children[0].interaction_id,false,
+  multiSelectSnapshot.revision,multiSelectRequest),{ok:true,revision:multiSelectSnapshot.revision+1});
+assert.ok(multiSelectA.dispatchedEvents.includes("click"),
+  "multi-select options must support deselection without forging aria-selected");
+assert.deepEqual(dispatchNativeAction("set_selected",capturedMulti.children[1].interaction_id,false,
+  multiSelectSnapshot.revision+1,multiSelectRequest),{ok:true,revision:multiSelectSnapshot.revision+2});
+assert.ok(multiSelectB.dispatchedEvents.includes("click"));
+const invalidMultiSelectFlag=new Element("DIV",[
   new Element("DIV",[],{role:"option","aria-label":"A","aria-selected":"false"}),
-],{role:"listbox","aria-label":"Multi","aria-multiselectable":"true"});
-assert.equal(interactionApi.snapshot({requestId:"req_listbox_multiselect_123",submitStartedAt:Date.now(),
-  lastCandidateNode:new Element("DIV",[multiSelectListbox])}),null);
+],{role:"listbox","aria-label":"Invalid","aria-multiselectable":"mixed"});
+assert.equal(interactionApi.snapshot({requestId:"req_listbox_invalidmulti_123",submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[invalidMultiSelectFlag])}),null);
 console.log("native-aria-listbox-selection-and-stale-target-regressions-passed");
 
 const toggleSnapshot=interactionApi.snapshot({
