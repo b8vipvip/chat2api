@@ -204,8 +204,10 @@ def test_compute_client_supports_short_read_deadlines(tmp_path,monkeypatch):
 
     async def scenario():
         path=str(tmp_path/"slow-runner.sock")
+        accepted=asyncio.Event()
         disconnected=asyncio.Event()
         async def handle(reader,writer):
+            accepted.set()
             try:
                 await reader.readline()
                 await reader.read()
@@ -218,9 +220,11 @@ def test_compute_client_supports_short_read_deadlines(tmp_path,monkeypatch):
         monkeypatch.setenv("CHAT2API_DOT_COMPUTE_REVISION","test-revision")
         monkeypatch.setenv("CHAT2API_DOT_COMPUTE_PROVIDERS","code")
         try:
+            pending=asyncio.create_task(execute_compute({"user_id":"a"},"code","run_python",
+                {"code":"print(1)"},timeout_seconds=0.2))
+            await asyncio.wait_for(accepted.wait(),timeout=1)
             with pytest.raises(HTTPException) as error:
-                await execute_compute({"user_id":"a"},"code","run_python",{"code":"print(1)"},
-                                      timeout_seconds=0.02)
+                await pending
             assert error.value.status_code==504
             await asyncio.wait_for(disconnected.wait(),timeout=1)
         finally:
