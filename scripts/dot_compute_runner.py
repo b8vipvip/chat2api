@@ -1779,6 +1779,19 @@ class RunnerServer(socketserver.UnixStreamServer):
             desktop_autosave_tick()
 
 
+def cleanup_orphaned_containers():
+    """Remove every labeled container left by a previous runner process."""
+    stale=subprocess.check_output(["docker","ps","-a","--filter",
+        "label=chat2api.dot.ephemeral=1","--format","{{.Names}}"],timeout=15).decode().splitlines()
+    removed=0
+    for name in stale:
+        if not re.fullmatch(r"dot-[0-9a-f]{32}",name):
+            raise RuntimeError("Unexpected labeled container")
+        ensure_removed(name)
+        removed+=1
+    return removed
+
+
 def main():
     if os.environ.get("DOT_BROWSER_SESSION_ENABLED") == "1":
         profile_config()
@@ -1801,12 +1814,7 @@ def main():
     fd = os.open(path.parent / ".dot-compute.lock",os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
     try:
         fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        stale = subprocess.check_output(["docker","ps","-a","--filter",
-            "label=chat2api.dot.ephemeral=1","--format","{{.Names}}"],timeout=15).decode().splitlines()
-        for name in stale:
-            if not re.fullmatch(r"dot-[0-9a-f]{32}",name):
-                raise RuntimeError("Unexpected labeled container")
-            ensure_removed(name)
+        cleanup_orphaned_containers()
         with RunnerServer(str(path),Handler) as server:
             try:
                 os.chmod(path,0o660)

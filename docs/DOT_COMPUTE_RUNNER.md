@@ -124,7 +124,7 @@ and a fully disabled network namespace. The current browser image disables
 background networking and does not fetch remote assets or credentials; public
 web egress is not enabled by this runner.
 
-Browser and desktop sessions have a 15-minute idle deadline and a four-hour
+On every runner process start, all containers carrying the dedicated ephemeral label are enumerated and removed before the Unix socket begins accepting work. Unexpected names or unverified removals abort startup rather than leaking an untracked container.\n\nBrowser and desktop sessions have a 15-minute idle deadline and a four-hour
 absolute lifetime. The container's `timeout` is derived from the same
 `SESSION_LIFETIME` value used by the reaper, so the process cannot silently
 outlive the runner's cleanup policy. Idle or absolute expiry triggers
