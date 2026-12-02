@@ -1232,8 +1232,9 @@
           && item===context.replyPalette?.backgroundColor) continue;
       // Table-cell defaults follow the client theme, but an explicit
       // foreground accent on the cell itself remains authored content.
-      if ((tag==="td" || tag==="th") && key==="color"
-          && item===context.replyPalette?.color) continue;
+      if ((tag==="td" || tag==="th") && key==="color" &&
+          (item===context.replyPalette?.color || ["#000","#000000","black","rgb(0,0,0)","rgba(0,0,0,1)"].includes(
+            typeof item==="string" ? item.trim().toLowerCase().replace(/\\s+/g,"") : ""))) continue;
       if (shell && SHELL_GEOMETRY.has(key)) continue;
       // Card contents must grow with wrapping and fonts. Retain the card's
       // real border and layout, never its frozen Worker viewport height.
