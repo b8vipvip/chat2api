@@ -2622,9 +2622,11 @@ def test_webrtc_negotiation_does_not_publish_peer_after_concurrent_stop(tmp_path
     monkeypatch.setattr(module,"allowed_offer",lambda sdp,*args,**kwargs:sdp)
 
     holder={}
+    instances=[]
     class FakeRTC:
         def __init__(self):
             self.stops=[]
+            instances.append(self)
         async def open(self,owner,task_id,sdp,capture,finish,initial_frame,**kwargs):
             # Simulate the user pressing Stop while the ICE negotiation awaits.
             await asyncio.to_thread(holder["store"].control,owner,task_id,"stop")
@@ -2662,13 +2664,11 @@ def test_webrtc_negotiation_does_not_publish_peer_after_concurrent_stop(tmp_path
     with pytest.raises(HTTPException) as error:
         asyncio.run(endpoint(uuid.UUID(row["id"]),body,request))
     assert error.value.status_code==409
-    assert module.dot_rtc if hasattr(module,"dot_rtc") else True
-    rtc_instance=next(route.endpoint.__self__ for route in [] ) if False else None
+    assert instances[0].stops==[(
+        "a"*32,"a",row["id"],"Desktop task stopped during WebRTC negotiation",
+    )]
     final=next(item for item in store.list("a") if item["id"]==row["id"])
-    assert final["status"]=="cancelled"
-    # The fake RTC is captured by the route's closure; the peer is explicitly
-    # stopped before the offer response can be returned.
-    assert final["stop_requested"]==1
+    assert final["status"]=="cancelled" and final["stop_requested"]==1
 
 
 def test_stopping_manual_desktop_task_closes_its_webrtc_preview(tmp_path,monkeypatch):
