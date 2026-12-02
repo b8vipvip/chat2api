@@ -292,6 +292,34 @@ def test_resource_proxy_limits(monkeypatch):
         runner.fetch_resource("https://example.com/a","GET",{},{"count":0,"bytes":8*1024*1024})
 
 
+def test_browser_profile_clear_never_closes_a_live_task_session(monkeypatch):
+    import time
+    import uuid
+
+    owner="a"*64
+    task=str(uuid.uuid4())
+    class LiveProcess:
+        def poll(self):
+            return None
+    session={"task":task,"name":"dot-"+uuid.uuid4().hex,"process":LiveProcess(),
+             "last":time.monotonic(),"created":time.monotonic()}
+    calls=[]
+    monkeypatch.setenv("DOT_BROWSER_SESSION_ENABLED","1")
+    monkeypatch.setattr(runner,"clear_browser_profile",lambda account:calls.append(account))
+    runner.SESSIONS[owner]=session
+    try:
+        with pytest.raises(runner.Rejected,match="Stop the active browser task"):
+            runner.session_command(owner,task,"clear_profile",{})
+        assert runner.SESSIONS[owner] is session
+        assert calls==[]
+        runner.SESSIONS.pop(owner,None)
+        result=runner.session_command(owner,task,"clear_profile",{})
+        assert result["ok"] is True
+        assert calls==[owner]
+    finally:
+        runner.SESSIONS.pop(owner,None)
+
+
 def test_browser_profile_encrypted_roundtrip_and_clear(tmp_path,monkeypatch):
     state_dir=tmp_path/"profiles"; state_dir.mkdir(mode=0o700); state_dir.chmod(0o700)
     key_file=tmp_path/"key.bin"; key_file.write_bytes(b"k"*32); key_file.chmod(0o600)

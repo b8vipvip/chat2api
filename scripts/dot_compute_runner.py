@@ -585,7 +585,10 @@ def session_command(owner, task, tool, args, client=None, *, manual=False):
         raise Rejected("Interactive browser disabled")
     reap_sessions()
     if tool == "clear_profile" and not args:
-        close_session(owner)
+        # Profile reset is not a task-stop operation. Never silently tear down
+        # a live browser that may belong to a paused/rescheduled task.
+        if owner in SESSIONS:
+            raise Rejected("Stop the active browser task before clearing profile")
         clear_browser_profile(owner)
         return {"ok":True,"data":[{"text":"Browser profile cleared"}]}
     session = SESSIONS.get(owner)
