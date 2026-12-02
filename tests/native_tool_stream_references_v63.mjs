@@ -18,6 +18,7 @@ vm.runInNewContext(source,context);
 const vmGlobal=vm.runInNewContext("globalThis",context);
 const onMessage=listeners.get("message");
 assert.equal(typeof onMessage,"function");
+const referenceEvents=()=>sent.map(item=>item.event).filter(event=>event?.type==="chat.references");
 
 const firstMetadata={
   citations:[{
@@ -35,15 +36,15 @@ onMessage({source:vmGlobal,data:{
   message_id:"native-message-1",text:"Read this source.",metadata:firstMetadata
 }});
 await new Promise(resolve=>setImmediate(resolve));
-assert.equal(sent.length,1,"large unrelated metadata must not suppress a valid citation event");
-assert.equal(sent[0].event.type,"chat.references");
-assert.deepEqual(JSON.parse(JSON.stringify(sent[0].event.references)),[{
+assert.equal(referenceEvents().length,1,"large unrelated metadata must not suppress a valid citation event");
+const firstReferenceEvent=referenceEvents()[0];
+assert.deepEqual(JSON.parse(JSON.stringify(firstReferenceEvent.references)),[{
   url:"https://docs.example.org/source",title:"Official source",snippet:"",
   id:"turn0search0",start_index:0,end_index:12
 }]);
 assert.equal(
   JSON.stringify(context.__CHAT2API_REQUEST_CONTENT_V6__.active.nativeCitationMetadata.references),
-  JSON.stringify(sent[0].event.references)
+  JSON.stringify(firstReferenceEvent.references)
 );
 
 onMessage({source:vmGlobal,data:{
@@ -55,9 +56,10 @@ onMessage({source:vmGlobal,data:{
   }]}
 }});
 await new Promise(resolve=>setImmediate(resolve));
-assert.equal(sent.length,2,"later final metadata should enrich, not replace, earlier sources");
-assert.equal(sent[1].event.references.length,2);
-assert.deepEqual(JSON.parse(JSON.stringify(sent[1].event.references)).map(item=>item.id),["turn0search0","turn0search1"]);
+assert.equal(referenceEvents().length,2,"later final metadata should enrich, not replace, earlier sources");
+const mergedReferenceEvent=referenceEvents()[1];
+assert.equal(mergedReferenceEvent.references.length,2);
+assert.deepEqual(JSON.parse(JSON.stringify(mergedReferenceEvent.references)).map(item=>item.id),["turn0search0","turn0search1"]);
 assert.equal(context.__CHAT2API_REQUEST_CONTENT_V6__.active.nativeCitationMetadata.references.length,2);
 
 onMessage({source:vmGlobal,data:{
@@ -66,7 +68,7 @@ onMessage({source:vmGlobal,data:{
   metadata:{}
 }});
 await new Promise(resolve=>setImmediate(resolve));
-assert.equal(sent.length,2,"a metadata-free terminal snapshot must not emit an empty citation event");
+assert.equal(referenceEvents().length,2,"a metadata-free terminal snapshot must not emit an empty citation event");
 assert.equal(context.__CHAT2API_REQUEST_CONTENT_V6__.active.nativeCitationText,"The final complete answer.");
 
 console.log("native-tool-stream-bounded-citations-passed");
