@@ -74,7 +74,41 @@ maybeEmitFinal({
 assert.equal(finalEvents.length, 2);
 assert.equal(finalEvents[0].phase, "final-snapshot");
 assert.equal(finalEvents[1].phase, "final-complete");
+
 assert.equal(finalEvents[1].metadata.annotations[0].url_citation.ref_id, "turn0search0");
+
+// A citation update may be appended after a large search-result payload while
+// the final answer text and status are unchanged. Prefix-only signatures used
+// to suppress that later source update.
+const largeFinalEvents = [];
+const largeFinalState = {final_snapshots:0, final_completions:0};
+const largeFinalEmitted = new Map();
+const maybeEmitLargeFinal = runInNewContext("(" + finalMatch[0] + ")", {
+  state: largeFinalState,
+  emitted: largeFinalEmitted,
+  contentText: value => typeof value === "string" ? value : (value?.text || ""),
+  safeToolMetadata,
+  post: value => largeFinalEvents.push(value),
+});
+const largeSearchPayload = "x".repeat(6000);
+const largeFinalMessage = url => ({
+  id:"assistant-final-large-metadata",
+  author:{role:"assistant"},
+  channel:"final",
+  status:"in_progress",
+  content:"The same final answer text.",
+  metadata:{
+    search_results:[{snippet:largeSearchPayload}],
+    citations:[{title:"Source",url}],
+  },
+});
+maybeEmitLargeFinal(largeFinalMessage("https://source-one.example.org/item"));
+maybeEmitLargeFinal(largeFinalMessage("https://source-two.example.org/item"));
+assert.equal(largeFinalEvents.length, 2,
+  "citation metadata changes after 2 KiB must emit a fresh final snapshot");
+assert.equal(largeFinalEvents[1].metadata.citations[0].url,
+  "https://source-two.example.org/item");
+
 
 
 // The isolated content bridge stores the final metadata on the active

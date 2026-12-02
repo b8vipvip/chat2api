@@ -127,7 +127,18 @@
     const status = String(message.status || "");
     const metadata = safeToolMetadata(message.metadata);
     const metadataSignature = (() => {
-      try { return JSON.stringify(metadata).slice(0, 2048); } catch (_) { return ""; }
+      let serialized = "";
+      try { serialized = JSON.stringify(metadata); } catch (_) { return ""; }
+      if (!serialized) return "";
+      // Citation metadata can be appended after large search-result payloads.
+      // Hash the full bounded WebSocket object so late source changes are not
+      // hidden by an unchanged 2 KiB prefix.
+      let hash = 2166136261;
+      for (let index = 0; index < serialized.length; index += 1) {
+        hash ^= serialized.charCodeAt(index);
+        hash = Math.imul(hash, 16777619);
+      }
+      return serialized.length + ":" + (hash >>> 0).toString(16);
     })();
     const key = `final:${message.id || ""}:${status}:${text.length}:${text.slice(-120)}:${metadataSignature}`;
     if (emitted.get(`final:${message.id || ""}`) === key) return;
