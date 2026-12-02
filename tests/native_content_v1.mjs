@@ -2059,7 +2059,7 @@ assert.match(code,/new MediaStreamTrackProcessor\(\{track\}\)/);
   const requestId="req_aria_tree_native_12345";
   const snapshot=interactionApi.snapshot({requestId,submitStartedAt:Date.now(),lastCandidateNode:tree});
   assert.ok(snapshot,"a bounded ARIA tree must be captured");
-  const treeNode=snapshot.root.children[0];
+  const treeNode=snapshot.root;
   assert.equal(treeNode.control.kind,"tree");
   assert.equal(treeNode.children.length,3);
   assert.deepEqual(treeNode.children.map(item=>[item.control.kind,item.control.level,item.control.posinset,item.control.setsize]),[
@@ -2102,7 +2102,7 @@ console.log("native-aria-tree-capture-and-stale-target-regressions-passed");
   const requestId="req_aria_grid_native_12345";
   const snapshot=interactionApi.snapshot({requestId,submitStartedAt:Date.now(),lastCandidateNode:grid});
   assert.ok(snapshot,"a bounded ARIA grid must be captured");
-  const gridNode=snapshot.root.children[0];
+  const gridNode=snapshot.root;
   assert.equal(gridNode.control.kind,"grid");
   assert.deepEqual(gridNode.children.map(cell=>[cell.control.rowindex,cell.control.colindex]),[[1,1],[1,2],[2,1]]);
   const firstCell=gridNode.children[0];
