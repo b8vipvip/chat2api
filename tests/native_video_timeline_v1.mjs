@@ -86,7 +86,7 @@ const recoveryContext=vm.createContext({
 const recovery=vm.runInContext(recoveryCode,recoveryContext);
 assert.equal(recovery.nativeVideoRecoveryScopeActive(oldSession),true);
 await recovery.recoverNativeVideoPreview(oldSession);
-assert.deepEqual(recoveryCalls,[["stop",requestId,false],["start",requestId,9]]);
+assert.deepEqual(JSON.parse(JSON.stringify(recoveryCalls)),[["stop",requestId,false],["start",requestId,9]]);
 assert.equal(nativeVideoSessions.get(requestId),newSession,
   "a lost Worker stream must be replaced by a fresh decoder/session bound to the same visible revision");
 const staleSession={...oldSession,scope:"revoked-device"};
