@@ -2108,7 +2108,7 @@ console.log("native-aria-tree-capture-and-stale-target-regressions-passed");
   const firstCell=gridNode.children[0];
   assert.deepEqual(dispatchNativeAction("activate",firstCell.interaction_id,null,snapshot.revision,requestId),
     {ok:true,revision:snapshot.revision+1});
-  assert.equal(cellA.dispatchedEvents.includes("click"),true);
+  assert.equal(cellA.dispatchedEvents.some(event=>event?.type==="click"),true);
   const before=cellA.dispatchedEvents.length;
   const otherGrid=new Element("DIV",[cellA],{role:"grid","aria-label":"Other grid",
     "aria-rowcount":"1","aria-colcount":"1"});
