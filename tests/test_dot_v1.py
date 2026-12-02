@@ -997,6 +997,44 @@ def test_multi_agent_three_restart_cycles_reuse_partial_results_and_fence_tool_c
     assert len(evidence)==3 and all(item["status"]=="uncertain" for item in evidence)
 
 
+def test_pure_multi_agent_restart_reuses_partial_results_and_supports_pause(tmp_path):
+    from app.dot_v1 import DotGoal,DotStore
+    store=DotStore(tmp_path)
+    row=store.create("pure-analysis",DotGoal(goal="long running pure analysis",
+        model="default",multi_agent=True,idempotency_key=uuid.uuid4()),"binding")
+    task=store.claim("pure-analysis",row["id"])
+    assert store.start_agents(task)
+    first={"role":"investigator","content":"durable finding A"}
+    third={"role":"reviewer","content":"durable finding C"}
+    store.save_partial_agent_result(task,0,first)
+    store.save_partial_agent_result(task,2,third)
+
+    recovered=store.recover_after_restart()
+    assert recovered["multi_agent_resumed"]==1
+    resumed=store.claim("pure-analysis",row["id"],scheduled=True)
+    assert resumed["agent_recoveries"]==1
+    assert store.start_agents(resumed)
+    assert store.partial_agent_result(resumed,0)==first
+    assert store.partial_agent_result(resumed,2)==third
+    assert store.read_agent_intent(resumed)=="continue"
+
+    second={"role":"planner","content":"durable finding B"}
+    store.save_partial_agent_result(resumed,1,second)
+    store.save_agent_results(resumed,[first,second,third])
+    store.control("pure-analysis",row["id"],"pause")
+    assert store.read_agent_intent(resumed)=="pause"
+    assert store.begin_agent_synthesis(resumed) is False
+    assert store.pause_read_agents(resumed)
+    assert store.list("pure-analysis")[0]["status"]=="paused"
+
+    store.control("pure-analysis",row["id"],"resume")
+    resumed_again=store.claim("pure-analysis",row["id"],scheduled=True)
+    assert store.start_agents(resumed_again)
+    assert store.partial_agent_result(resumed_again,0)==first
+    assert store.partial_agent_result(resumed_again,1)==second
+    assert store.partial_agent_result(resumed_again,2)==third
+
+
 def test_dot_admission_budget_survives_delete_and_restart(tmp_path):
     store=DotStore(tmp_path)
     owner="budget"
