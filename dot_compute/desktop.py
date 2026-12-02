@@ -127,6 +127,10 @@ class Desktop:
         if fd is not None:
             try:
                 os.close(fd)
+            except OSError:
+                # Continue process teardown even if the descriptor was
+                # already closed by an earlier rollback path.
+                pass
             finally:
                 self.workspace_fd=None
         for process in reversed(self.children):
