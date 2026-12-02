@@ -1397,7 +1397,7 @@ const multiSelectSnapshot=interactionApi.snapshot({requestId:multiSelectRequest,
 assert.ok(multiSelectSnapshot,"a bounded multi-select listbox with multiple selected options must be captured");
 const capturedMulti=multiSelectSnapshot.root.children[0];
 assert.equal(capturedMulti.control.multiselectable,true);
-assert.deepEqual(capturedMulti.children.map(item=>item.control.selected),[true,true]);
+assert.deepEqual(Array.from(capturedMulti.children,item=>item.control.selected),[true,true]);
 assert.equal(capturedMulti.children.every(item=>item.control.multiselectable),true);
 assert.deepEqual(dispatchNativeAction("set_selected",capturedMulti.children[0].interaction_id,false,
   multiSelectSnapshot.revision,multiSelectRequest),{ok:true,revision:multiSelectSnapshot.revision+1});
