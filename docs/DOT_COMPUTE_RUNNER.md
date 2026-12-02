@@ -112,13 +112,20 @@ fall back to an in-process or unsandboxed executor.
 
 ## 6. Persistence and recovery boundary
 
-The desktop checkpoint persists the entire user HOME/workspace (including the
-standard Desktop, Documents and Downloads folders, subject to file-count,
-size and sensitive-path limits) plus a small allowlist of application settings.
+The desktop checkpoint persists the user HOME/workspace (including
+Desktop, Documents, Downloads, hidden files, and user-space tools/libraries under
+`~/.local`, subject to file-count, size and sensitive-path limits). SSH/GPG
+credentials, keyrings, KWallet data, shell startup/history and XDG cache/config
+roots are excluded. The separately restored configuration allowlist includes
+Mousepad, PCManFM and GTK 3 appearance settings. Only fixed allowlisted running
+applications are reopened; unsaved window state and arbitrary application
+processes are not replayed.
+
 The base desktop image is immutable and pinned by digest; restore rejects a
-mismatched digest. Arbitrary root-filesystem changes and package installations
-are intentionally not persisted. This avoids turning a user-controlled
-container writable layer into a trusted reusable image.
+mismatched digest. Arbitrary root-filesystem changes, OS package installations,
+system services and host-level modifications are intentionally not persisted.
+This avoids turning a user-controlled container writable layer into a trusted
+reusable image.
 
 This guide describes configuration only. It does not claim a live deployment
 or real Worker/browser acceptance; those must be verified on the operator's
