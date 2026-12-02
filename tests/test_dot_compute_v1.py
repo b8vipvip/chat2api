@@ -1422,6 +1422,7 @@ def test_desktop_workspace_unicode_hidden_deep_tree_and_expanded_quota(tmp_path,
         {"name":".local/lib/python3.12/site-packages","directory":True},
         {"name":".local/lib/python3.12/site-packages/dot_extension.py","data":base64.b64encode(b"VALUE = 'restored'\n").decode()},
     ])
+    files=sorted(files,key=lambda item:item["name"])
     try:
         assert runner.workspace_files(files) == files
         desk.import_workspace(files)
