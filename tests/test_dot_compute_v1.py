@@ -1079,6 +1079,88 @@ def test_corrupt_checkpoint_with_unsafe_permissions_is_not_deleted(tmp_path,monk
     assert target.exists()
 
 
+
+def test_desktop_checkpoint_recovers_previous_committed_generation_when_latest_is_corrupt(tmp_path,monkeypatch):
+    import base64
+    directory=tmp_path/"desktop-backup"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"key"
+    key.write_bytes(b"b"*32)
+    key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+    owner,task="1"*64,"2"*36
+    target=directory/("desktop-"+owner+"-"+task+".bin")
+    backup=directory/(target.name+".prev")
+    first_files=[{"name":"notes.txt","data":base64.b64encode(b"first committed notes").decode()}]
+    second_files=[{"name":"notes.txt","data":base64.b64encode(b"second committed notes").decode()}]
+    first_environment={"apps":["editor"],"config":[],"display":{"width":800,"height":450},
+                       "windows":[],"active_app":""}
+    second_environment={"apps":["files"],"config":[],"display":{"width":800,"height":450},
+                        "windows":[],"active_app":""}
+
+    runner.desktop_checkpoint(owner,task,files=first_files,environment=first_environment,
+                              image_digest="registry.example/desktop@sha256:"+"a"*64)
+    runner.desktop_checkpoint(owner,task,files=second_files,environment=second_environment,
+                              image_digest="registry.example/desktop@sha256:"+"a"*64)
+    assert target.exists() and backup.exists()
+    current=runner.desktop_checkpoint(owner,task,include_environment=True)
+    assert current["files"]==second_files
+    assert current["environment"]==second_environment
+
+    damaged=bytearray(target.read_bytes())
+    damaged[-1]^=0x01
+    target.write_bytes(damaged)
+    target.chmod(0o600)
+    recovered=runner.desktop_checkpoint(owner,task,include_environment=True)
+    assert recovered["files"]==first_files
+    assert recovered["environment"]==first_environment
+    assert recovered["_recovered_from_backup"] is True
+
+    # A new explicit save replaces the corrupt head while preserving the last
+    # authenticated generation. A later damaged head still falls back safely.
+    third_files=[{"name":"notes.txt","data":base64.b64encode(b"third committed notes").decode()}]
+    runner.desktop_checkpoint(owner,task,files=third_files,environment=second_environment,
+                              image_digest="registry.example/desktop@sha256:"+"a"*64)
+    assert runner.desktop_checkpoint(owner,task)==third_files
+    damaged=bytearray(target.read_bytes())
+    damaged[-1]^=0x01
+    target.write_bytes(damaged)
+    target.chmod(0o600)
+    assert runner.desktop_checkpoint(owner,task)==first_files
+
+
+def test_desktop_checkpoint_delete_removes_both_corrupt_generations(tmp_path,monkeypatch):
+    directory=tmp_path/"desktop-backup-delete"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"key"
+    key.write_bytes(b"d"*32)
+    key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+    monkeypatch.setenv("DOT_DESKTOP_SESSION_ENABLED","0")
+    owner,task="3"*64,"4"*36
+    target=directory/("desktop-"+owner+"-"+task+".bin")
+    backup=directory/(target.name+".prev")
+    runner.desktop_checkpoint(owner,task,files=[])
+    runner.desktop_checkpoint(owner,task,files=[{"name":"next.txt","data":"bmV4dA=="}])
+    assert target.exists() and backup.exists()
+    for path in (target,backup):
+        damaged=bytearray(path.read_bytes())
+        damaged[-1]^=0x01
+        path.write_bytes(damaged)
+        path.chmod(0o600)
+    with pytest.raises(runner.CheckpointCorrupt,match="No valid desktop checkpoint generation"):
+        runner.desktop_checkpoint(owner,task)
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{})
+    result=runner.desktop_command(owner,task,"delete_task_state",{},manual=True)
+    assert result["ok"] is True
+    assert not target.exists() and not backup.exists()
+    assert runner.desktop_task_retired(owner,task)
+
 def test_deleted_desktop_task_state_can_be_removed_after_key_loss(tmp_path,monkeypatch):
     directory=tmp_path/"desktop"
     directory.mkdir(mode=0o700)

@@ -70,6 +70,10 @@ class Rejected(ValueError):
     pass
 
 
+class CheckpointCorrupt(Rejected):
+    """A task-scoped encrypted checkpoint failed integrity or schema validation."""
+
+
 class Cancelled(Exception):
     pass
 
@@ -1069,7 +1073,7 @@ def desktop_environment(value):
 
 def _desktop_checkpoint_unlocked(owner, task, *, files=None, clear=False, retire=False, environment=None, image_digest=None,
                        include_environment=False, allow_missing=False):
-    """Encrypted per-task snapshot with legacy read/clear compatibility."""
+    """Encrypted per-task snapshot with a last-known-good recovery generation."""
     if not re.fullmatch(r"[0-9a-f]{64}", owner) or not re.fullmatch(r"[0-9a-f-]{36}", task):
         raise Rejected("Invalid workspace identity")
     if retire and not clear:
@@ -1077,7 +1081,27 @@ def _desktop_checkpoint_unlocked(owner, task, *, files=None, clear=False, retire
     if not clear and desktop_task_retired(owner,task):
         raise Rejected("Desktop task has been deleted")
     target_name="desktop-"+owner+"-"+task+".bin"
+    backup_name=target_name+".prev"
     legacy_name="desktop-"+owner+".bin"
+
+    def remove_owned_checkpoint(path):
+        try:
+            info=path.lstat()
+        except FileNotFoundError:
+            return False
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
+                or info.st_mode&0o077 or info.st_size>MAX_DESKTOP_IPC or info.st_nlink!=1):
+            raise Rejected("Unsafe desktop checkpoint")
+        path.unlink()
+        return True
+
+    def sync_directory(directory):
+        fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
     if clear:
         directory=desktop_state_directory(allow_missing=allow_missing)
         if directory is None:
@@ -1087,35 +1111,22 @@ def _desktop_checkpoint_unlocked(owner, task, *, files=None, clear=False, retire
             # runner processes must reject a late autosave for this task.
             write_desktop_retirement_marker(directory,owner,task)
         target=directory/target_name
+        backup=directory/backup_name
         legacy=directory/legacy_name
         try:
             configured=profile_config("DOT_DESKTOP_STATE_DIR","DOT_DESKTOP_STATE_KEY_FILE")
         except Rejected:
             configured=None
-
-        def remove_owned_checkpoint(path):
-            try:
-                info=path.lstat()
-            except FileNotFoundError:
-                return False
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
-                    or info.st_mode&0o077 or info.st_size>MAX_DESKTOP_IPC):
-                raise Rejected("Unsafe desktop checkpoint")
-            path.unlink()
-            return True
-
         if configured is None:
-            remove_owned_checkpoint(target)
+            removed=remove_owned_checkpoint(target)
+            removed=remove_owned_checkpoint(backup) or removed
             # The legacy owner-wide file may belong to another task. Without
             # the encryption key its task binding cannot be verified, so keep
             # the durable cleanup tombstone until the key becomes available.
             if legacy.exists() or legacy.is_symlink():
                 raise Rejected("Legacy desktop checkpoint requires its encryption key for safe cleanup")
-            fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+            if removed:
+                sync_directory(directory)
             return []
         directory,key,AESGCM=configured
     else:
@@ -1123,7 +1134,9 @@ def _desktop_checkpoint_unlocked(owner, task, *, files=None, clear=False, retire
         if configured is None:
             raise Rejected("Desktop workspace persistence is not configured")
         directory,key,AESGCM=configured
+
     target=directory/target_name
+    backup=directory/backup_name
     legacy=directory/legacy_name
     aad=b"chat2api-dot-desktop-v2:"+owner.encode()+b":"+task.encode()
     legacy_aad=b"chat2api-dot-desktop:"+owner.encode()
@@ -1133,17 +1146,25 @@ def _desktop_checkpoint_unlocked(owner, task, *, files=None, clear=False, retire
             fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
         except FileNotFoundError:
             return None
+        except OSError as exc:
+            raise Rejected("Unsafe desktop checkpoint") from exc
         try:
             info=os.fstat(fd)
             if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
-                    or info.st_mode&0o077 or info.st_size>MAX_DESKTOP_IPC):
+                    or info.st_mode&0o077 or info.st_size>MAX_DESKTOP_IPC or info.st_nlink!=1):
                 raise Rejected("Unsafe desktop checkpoint")
+            signature=(info.st_dev,info.st_ino,info.st_mode,info.st_nlink,info.st_size,
+                       info.st_mtime_ns,info.st_ctime_ns)
             with os.fdopen(os.dup(fd),"rb") as source:
                 encrypted=source.read(MAX_DESKTOP_IPC+1)
+            after=os.fstat(fd)
+            if signature!=(after.st_dev,after.st_ino,after.st_mode,after.st_nlink,after.st_size,
+                           after.st_mtime_ns,after.st_ctime_ns):
+                raise Rejected("Desktop checkpoint changed during read")
         finally:
             os.close(fd)
         if len(encrypted)<33 or len(encrypted)>MAX_DESKTOP_IPC or encrypted[:5]!=DESKTOP_MAGIC:
-            raise Rejected("Invalid desktop checkpoint")
+            raise CheckpointCorrupt("Invalid desktop checkpoint")
         try:
             state=json.loads(AESGCM(key).decrypt(encrypted[5:17],encrypted[17:],binding))
             if not isinstance(state,dict) or set(state) not in (
@@ -1156,94 +1177,175 @@ def _desktop_checkpoint_unlocked(owner, task, *, files=None, clear=False, retire
                 raise ValueError("Invalid desktop image identity")
             return state
         except Exception as exc:
-            raise Rejected("Desktop checkpoint authentication failed") from exc
+            raise CheckpointCorrupt("Desktop checkpoint authentication failed") from exc
 
-    def sync_directory():
-        fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    def read_task_checkpoint(path):
+        state=read_checkpoint(path,aad)
+        if state is not None and state["task"]!=task:
+            raise CheckpointCorrupt("Desktop checkpoint task mismatch")
+        return state
+
+    def read_checkpoint_bytes(path):
         try:
-            os.fsync(fd)
+            fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise Rejected("Unsafe desktop checkpoint") from exc
+        try:
+            before=os.fstat(fd)
+            if (not stat.S_ISREG(before.st_mode) or before.st_uid!=os.getuid()
+                    or before.st_mode&0o077 or before.st_size>MAX_DESKTOP_IPC or before.st_nlink!=1):
+                raise Rejected("Unsafe desktop checkpoint")
+            signature=(before.st_dev,before.st_ino,before.st_mode,before.st_nlink,before.st_size,
+                       before.st_mtime_ns,before.st_ctime_ns)
+            with os.fdopen(os.dup(fd),"rb") as source:
+                raw=source.read(MAX_DESKTOP_IPC+1)
+            after=os.fstat(fd)
+            if (signature!=(after.st_dev,after.st_ino,after.st_mode,after.st_nlink,after.st_size,
+                            after.st_mtime_ns,after.st_ctime_ns)
+                    or len(raw)!=before.st_size or len(raw)>MAX_DESKTOP_IPC):
+                raise Rejected("Desktop checkpoint changed during copy")
+            return raw
         finally:
             os.close(fd)
 
-    corrupt_target_removed=False
+    def atomic_write(path,payload):
+        temp=directory/("."+owner+"."+uuid.uuid4().hex+".tmp")
+        try:
+            fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+            try:
+                view=memoryview(payload)
+                while view:
+                    written=os.write(fd,view)
+                    if written<=0:
+                        raise OSError("Short desktop checkpoint write")
+                    view=view[written:]
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.replace(temp,path)
+            sync_directory(directory)
+        finally:
+            temp.unlink(missing_ok=True)
+
+    old=None
+    backup_state=None
+    corrupt_target=False
+    corrupt_backup=False
     try:
-        old=read_checkpoint(target,aad)
-    except Rejected:
-        if not clear:
-            raise
-        # The task-scoped filename and private directory bind this cleanup to
-        # exactly one owner/task. If its ciphertext is damaged, an explicit
-        # delete may remove that unusable blob without decrypting it. Unsafe
-        # permissions, links and non-regular files are still rejected below.
-        remove_owned_checkpoint(target)
-        sync_directory()
-        old=None
-        corrupt_target_removed=True
-    if old is not None and old["task"]!=task:
-        raise Rejected("Desktop checkpoint task mismatch")
-    previous=read_checkpoint(legacy,legacy_aad) if old is None or clear else None
-    legacy_matches=previous is not None and previous["task"]==task
+        old=read_task_checkpoint(target)
+    except CheckpointCorrupt:
+        corrupt_target=True
+    try:
+        backup_state=read_task_checkpoint(backup)
+    except CheckpointCorrupt:
+        corrupt_backup=True
+
     if clear:
-        if old is None and not legacy_matches:
-            if allow_missing or corrupt_target_removed:
+        removed=False
+        if corrupt_target:
+            removed=remove_owned_checkpoint(target) or removed
+        if corrupt_backup:
+            removed=remove_owned_checkpoint(backup) or removed
+        # A legacy owner-wide record is read only to prove that it belongs to
+        # this task before deletion; never unlink it based on filename alone.
+        previous=read_checkpoint(legacy,legacy_aad) if old is None or clear else None
+        legacy_matches=previous is not None and previous["task"]==task
+        if old is None and backup_state is None and not legacy_matches:
+            if allow_missing or corrupt_target or corrupt_backup:
+                if removed:
+                    sync_directory(directory)
                 return []
             raise Rejected("No workspace checkpoint for this task")
-        # Delete the matching legacy copy first, so an interrupted clear
-        # cannot accidentally resurrect it after removing the new record.
         if legacy_matches:
             legacy.unlink()
+            removed=True
         if old is not None:
-            target.unlink()
-        sync_directory()
+            removed=remove_owned_checkpoint(target) or removed
+        if backup_state is not None:
+            removed=remove_owned_checkpoint(backup) or removed
+        if removed:
+            sync_directory(directory)
         return []
+
     if files is None:
-        state=old if old is not None else (previous if legacy_matches else None)
+        state=old
+        recovered_from_backup=False
+        if state is None and backup_state is not None:
+            state=backup_state
+            recovered_from_backup=True
         if state is None:
+            previous=read_checkpoint(legacy,legacy_aad) if old is None else None
+            legacy_matches=previous is not None and previous["task"]==task
+            if legacy_matches:
+                state=previous
+        if state is None:
+            if corrupt_target or corrupt_backup:
+                raise CheckpointCorrupt("No valid desktop checkpoint generation")
             if allow_missing:
                 return None
             raise Rejected("No workspace checkpoint for this task")
+        if recovered_from_backup:
+            state=dict(state)
+            state["_recovered_from_backup"]=True
         return state if include_environment else state["files"]
+
+    # Saving a new generation first preserves the current authenticated
+    # generation as .prev. If the current file is damaged, keep the existing
+    # authenticated backup instead of copying corrupt bytes over it.
+    previous=read_checkpoint(legacy,legacy_aad) if old is None else None
+    legacy_matches=previous is not None and previous["task"]==task
+    backup_payload=read_checkpoint_bytes(target) if old is not None else None
+
     files=workspace_files(files)
     environment=desktop_environment(environment if environment is not None else {"apps":[],"config":[]})
     image_digest=image_digest or ""
     if image_digest and not IMAGE.fullmatch(image_digest):
         raise Rejected("Invalid desktop image digest")
-    plain=json.dumps({"task":task,"files":files,"environment":environment,"image":image_digest},separators=(",",":")).encode()
+    plain=json.dumps({"task":task,"files":files,"environment":environment,"image":image_digest},
+                     separators=(",",":")).encode()
     nonce=os.urandom(12)
     encrypted=DESKTOP_MAGIC+nonce+AESGCM(key).encrypt(nonce,plain,aad)
     if len(encrypted)>MAX_DESKTOP_IPC:
         raise Rejected("Desktop checkpoint exceeds storage budget")
+
     records=[]
-    for entry in directory.glob("desktop-*.bin"):
+    for entry in directory.glob("desktop-*.bin*"):
         info=entry.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077:
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
+                or info.st_mode&0o077 or info.st_nlink!=1):
             raise Rejected("Unsafe desktop checkpoint storage")
         records.append((entry,info.st_size))
-    owned=sum(1 for entry,_ in records if entry.name.startswith("desktop-"+owner+"-") or entry==legacy)
     replacing={target}
+    if backup_payload is not None or corrupt_backup:
+        replacing.add(backup)
     if legacy_matches:
         replacing.add(legacy)
     retained=[(entry,size) for entry,size in records if entry not in replacing]
-    if (len(retained)>=256 or sum(size for _,size in retained)+len(encrypted)>MAX_DESKTOP_STORAGE
-            or (old is None and not legacy_matches and owned>=MAX_DESKTOP_CHECKPOINTS_PER_OWNER)):
+    extra_size=len(encrypted)+(len(backup_payload) if backup_payload is not None else 0)
+    owner_prefix="desktop-"+owner+"-"
+    owned_tasks=set()
+    for entry,_ in records:
+        if entry.name==legacy_name:
+            owned_tasks.add(legacy_name)
+        elif entry.name.startswith(owner_prefix):
+            normalized=entry.name[:-5] if entry.name.endswith(".prev") else entry.name
+            if normalized.endswith(".bin"):
+                owned_tasks.add(normalized)
+    task_has_checkpoint=(old is not None or backup_state is not None or corrupt_target or corrupt_backup)
+    if (len(retained)>=256 or sum(size for _,size in retained)+extra_size>MAX_DESKTOP_STORAGE
+            or (not task_has_checkpoint and not legacy_matches and len(owned_tasks)>=MAX_DESKTOP_CHECKPOINTS_PER_OWNER)):
         raise Rejected("Desktop checkpoint storage capacity reached")
-    temp=directory/("."+owner+"."+uuid.uuid4().hex+".tmp")
-    try:
-        fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
-        try:
-            view=memoryview(encrypted)
-            while view:
-                view=view[os.write(fd,view):]
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        os.replace(temp,target)
-        sync_directory()
-        if legacy_matches:
-            legacy.unlink()
-            sync_directory()
-    finally:
-        temp.unlink(missing_ok=True)
+
+    if backup_payload is not None:
+        atomic_write(backup,backup_payload)
+    elif corrupt_backup:
+        remove_owned_checkpoint(backup)
+    atomic_write(target,encrypted)
+    if legacy_matches:
+        legacy.unlink()
+        sync_directory(directory)
     return files
 
 
@@ -1651,7 +1753,11 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
                 raise SessionMissing("Desktop task was deleted")
             if restored is not None:
                 result["data"][0]["workspace_restored"]=True
-                result["data"][0]["text"]="Desktop started and the last committed workspace checkpoint was restored"
+                if restored.get("_recovered_from_backup"):
+                    result["data"][0]["checkpoint_recovered_from_backup"]=True
+                    result["data"][0]["text"]="Desktop started and recovered the previous committed workspace checkpoint"
+                else:
+                    result["data"][0]["text"]="Desktop started and the last committed workspace checkpoint was restored"
             files = result.pop("workspace",None)
             environment=result.pop("environment",None)
             if tool in {"save_workspace","save_close"}:
