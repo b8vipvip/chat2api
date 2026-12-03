@@ -2516,3 +2516,50 @@ def test_desktop_checkpoint_keeps_last_committed_generation_when_head_replace_cr
     assert runner.desktop_checkpoint(owner,task,include_environment=True)["files"]==first
     assert not list(directory.glob("*.tmp"))
 
+
+
+def test_desktop_checkpoint_prefers_valid_head_and_reseals_corrupt_backup(tmp_path,monkeypatch):
+    directory=tmp_path/"desktop-corrupt-backup"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"key"
+    key.write_bytes(b"v"*32)
+    key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+    owner,task="7"*64,"8"*36
+    target=directory/("desktop-"+owner+"-"+task+".bin")
+    backup=directory/(target.name+".prev")
+    first=[{"name":"workspace.txt","data":"Zmlyc3Q="}]
+    second=[{"name":"workspace.txt","data":"c2Vjb25k"}]
+    third=[{"name":"workspace.txt","data":"dGhpcmQ="}]
+
+    runner.desktop_checkpoint(owner,task,files=first)
+    runner.desktop_checkpoint(owner,task,files=second)
+    assert target.exists() and backup.exists()
+
+    damaged=bytearray(backup.read_bytes())
+    damaged[-1]^=0x01
+    backup.write_bytes(damaged)
+    backup.chmod(0o600)
+
+    current=runner.desktop_checkpoint(owner,task,include_environment=True)
+    assert current["files"]==second
+    assert current.get("_recovered_from_backup") is not True, (
+        "a corrupt previous generation must never override a valid committed head"
+    )
+
+    # The next successful commit must reseal the backup from the valid head,
+    # rather than propagating the corrupt .prev bytes into the recovery chain.
+    runner.desktop_checkpoint(owner,task,files=third)
+    assert runner.desktop_checkpoint(owner,task)==third
+    damaged=bytearray(target.read_bytes())
+    damaged[-1]^=0x01
+    target.write_bytes(damaged)
+    target.chmod(0o600)
+
+    recovered=runner.desktop_checkpoint(owner,task,include_environment=True)
+    assert recovered["files"]==second
+    assert recovered["_recovered_from_backup"] is True
+    assert recovered["_recovery_head_repaired"] is True
+    assert target.read_bytes()==backup.read_bytes()
