@@ -445,17 +445,16 @@ async function recoverPageOwnedVoiceSession(connection=socket) {
     }catch(_){return null;}
   }));
   const pageStates=candidates.filter(Boolean);
-  const active=pageStates.filter(row=>row.active);
-  if(active.length>1 || pageStates.length>1)
+  const owned=pageStates.filter(row=>row.requestId && row.sessionId);
+  const active=owned.filter(row=>row.active);
+  if(active.length>1 || owned.length>1)
     return {requestId:"",resumed:false,ambiguous:true};
-  if(pageStates.length===0)return {requestId:"",resumed:false,ambiguous:false};
-  const session=pageStates[0];
-  if(!session.requestId || !session.sessionId)
-    return {requestId:"",resumed:false,ambiguous:true};
+  if(owned.length===0)return {requestId:"",resumed:false,ambiguous:false};
+  const session=owned[0];
   // The isolated controller may still own a request while the MAIN-world
   // bridge is being re-established. Do not send its queued events until the
   // matching MAIN-world probe succeeds; block only that request ID.
-  if(active.length!==1)
+  if(!session.active || active.length!==1)
     return {requestId:session.requestId,resumed:false,ambiguous:false};
   const result=await awaitVoiceSessionResume(session.requestId,session.sessionId,connection);
   if(!result.ok)console.warn("chat2api Voice session resume rejected",result.error);
