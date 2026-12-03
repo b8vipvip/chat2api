@@ -859,7 +859,7 @@ assert.equal(canvasActive.nativeGraphicsUnsupported,1);
 assert.ok(!JSON.stringify(safeWithoutCanvas).includes("canvas"));
 
 const iframeElement=new Element("IFRAME",[],{
-  title:"Embedded analytics",
+  title:"\\u0001Embedded analytics",
   src:"https://widgets.example.test/analytics",
 });
 iframeElement.ownerDocument={baseURI:"https://chatgpt.com/"};
