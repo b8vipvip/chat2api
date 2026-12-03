@@ -9,9 +9,9 @@ class FakeElement {
     this.tagName=tagName; this.childNodes=[]; this.style={}; this.attributes={};
     this.parentElement=null; this.className=""; this.disabled=false;
     this.classList={
-      contains:name=>String(this.className||"").split(/\\s+/).includes(name),
+      contains:name=>String(this.className||"").split(/\s+/).includes(name),
       add:name=>{if(!this.classList.contains(name))this.className=[this.className,name].filter(Boolean).join(" ");},
-      remove:name=>{this.className=String(this.className||"").split(/\\s+/).filter(item=>item&&item!==name).join(" ");},
+      remove:name=>{this.className=String(this.className||"").split(/\s+/).filter(item=>item&&item!==name).join(" ");},
     };
   }
   appendChild(node) { if(node && typeof node==="object")node.parentElement=this; this.childNodes.push(node); return node; }
@@ -426,8 +426,8 @@ const sourceChipWrapper=findAll(googlePlaySourceHost,node=>node.className==="nat
 const sourceChipTrigger=findAll(googlePlaySourceHost,node=>node.className==="native-source-chip-trigger")[0];
 assert.ok(sourceChipWrapper && sourceChipTrigger);
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false");
-assert.match(stylesheet,/\\.native-source-chip-links\\s*\\{display:none;/);
-assert.match(stylesheet,/\\.native-source-chip-trigger\\[aria-expanded="true"\\]\\+\\.native-source-chip-links\\s*\\{display:grid\\}/);
+assert.match(stylesheet, /\.native-source-chip-links\s*\{display:none;/);
+assert.match(stylesheet, /\.native-source-chip-trigger\[aria-expanded="true"\]\+\.native-source-chip-links\s*\{display:grid\}/);
 sourceChipTrigger.click();
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
   "the source control must open its grouped citation cards on touch/click");
