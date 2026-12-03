@@ -64,6 +64,25 @@ assert.equal(state.bitrate,250000);
 assert.equal(configured.length,1);
 assert.equal(state.forceKeyframe,false,"a reconfigured encoder must resume with a keyframe");
 
+// WebGL context loss pauses frame encoding without destroying the stream;
+// context restoration resumes with a fresh keyframe and monotonic PTS.
+const beforeContextLoss=encoded.length;
+state.contextLost=true;
+helpers.encodeNativeVideoSourceFrame(state,{timestamp:200000},500);
+assert.equal(encoded.length,beforeContextLoss,
+  "a lost WebGL context must not enqueue blank frames");
+state.contextLost=false;
+state.lastCapture=0;
+state.lastSampleHash=null;
+state.waitingKeyframe=true;
+state.forceKeyframe=true;
+helpers.encodeNativeVideoSourceFrame(state,{timestamp:200000},540);
+assert.equal(encoded.length,beforeContextLoss+1);
+assert.equal(encoded.at(-1).keyFrame,true,
+  "restoring WebGL must resume with a keyframe instead of a dependent delta frame");
+assert.ok(encoded.at(-1).timestamp>encoded.at(-2).timestamp,
+  "WebGL context restoration must preserve monotonic frame timestamps");
+
 // A fatal encode error must stop the stream and close the VideoFrame even
 // when WebCodecs throws synchronously from encode().
 let stopCalls=0;
@@ -129,6 +148,14 @@ assert.match(startFn,/waitingKeyframe:true/);
 
 // WebGL-backed HTMLCanvasElements use a capture-stream track and processor
 // when the browser exposes them; rAF remains the bounded compatibility path.
+assert.ok(source.includes('source.addEventListener("webglcontextlost"'),
+  "WebGL context loss must be observed for every captured canvas");
+assert.ok(source.includes('source.addEventListener("webglcontextrestored"'),
+  "WebGL context restoration must resume the existing stream");
+assert.ok(source.includes('removeEventListener("webglcontextlost"') &&
+  source.includes('removeEventListener("webglcontextrestored"'),
+  "context listeners must be released on stream stop and startup rollback");
+assert.ok(source.includes("state.stopped || state.failed || state.contextLost"));
 assert.ok(source.includes("source.captureStream(fps)"));
 assert.ok(source.includes("new MediaStreamTrackProcessor({track})"));
 assert.ok(source.includes("else state.raf=requestAnimationFrame(tick)"));
