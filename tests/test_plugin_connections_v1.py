@@ -1676,7 +1676,15 @@ def test_github_artifacts_pr_file_patch_and_commit_compare_are_read_only_and_pag
                     "additions":2,"deletions":1,"changes":3,"sha":"c"*40,
                     "patch":"@@ -1 +1,2 @@\n-old\n+new\n+extra\n",
                     "html_url":"https://github.com/acme/project/pull/12/files",
+                },{
+                    "filename":"src/no-patch.py","previous_filename":None,"status":"modified",
+                    "additions":1,"deletions":1,"changes":2,"sha":"d"*40,
+                    "html_url":"https://github.com/acme/project/pull/12/files",
                 }])
+            if url.endswith("/contents/src/no-patch.py"):
+                ref=kwargs["params"]["ref"]
+                value="old\n" if ref=="a"*40 else "new\n"
+                return FakeResponse({"size":len(value),"content":base64.b64encode(value.encode()).decode()})
             if "/compare/main...feature%2Fpatch" in url or "/compare/main...feature/patch" in url:
                 return FakeResponse({
                     "status":"ahead","ahead_by":2,"behind_by":0,"total_commits":2,
@@ -1711,6 +1719,9 @@ def test_github_artifacts_pr_file_patch_and_commit_compare_are_read_only_and_pag
         assert "extra" in patch["data"][0]["patch"]
         assert patch["data"][0]["patch_source"] == "github"
         assert patch["data"][0]["patch_available"] is True
+        reconstructed=call("get_pull_request_file_patch",{"repository":"acme/project","pull_number":12,"path":"src/no-patch.py"})
+        assert reconstructed["data"][0]["patch_source"] == "reconstructed"
+        assert "-old" in reconstructed["data"][0]["patch"] and "+new" in reconstructed["data"][0]["patch"]
 
         compared=call("compare_commits",{"repository":"acme/project","base":"main","head":"feature/patch"})
         row=compared["data"][0]
