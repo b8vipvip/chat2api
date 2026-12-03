@@ -1444,6 +1444,43 @@ assert.equal(dispatchNativeAction("activate",staleMenuNode.interaction_id,null,
 assert.equal(staleMenuItem.dispatchedEvents.includes("click"),false,
   "a menu repurposed as a dialog must not receive a stale action");
 
+// A visible dialog contained in the verified assistant reply may expose only
+// explicit non-submit buttons. Its exact dialog scope is revalidated at click.
+const dialogButton=new Element("BUTTON",[],{type:"button","aria-label":"Confirm export"});
+dialogButton.type="button";
+dialogButton.disabled=false;
+const dialogGroup=new Element("DIV",[dialogButton],{role:"dialog","aria-label":"Export options","aria-modal":"true"});
+const dialogRequestId="req_nativedialog12345";
+const dialogSnapshot=interactionApi.snapshot({
+  requestId:dialogRequestId,submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[dialogGroup]),
+});
+assert.ok(dialogSnapshot);
+const dialogButtonNode=dialogSnapshot.root.children[0].children[0];
+assert.equal(dialogButtonNode.tag,"button");
+assert.deepEqual(JSON.parse(JSON.stringify(dialogButtonNode.control)),
+  {kind:"action",label:"Confirm export",disabled:false});
+assert.deepEqual(dispatchNativeAction("activate",dialogButtonNode.interaction_id,null,
+  dialogSnapshot.revision,dialogRequestId),{ok:true,revision:2});
+assert.ok(dialogButton.dispatchedEvents.includes("click"));
+dialogGroup.setAttribute("aria-hidden","true");
+assert.equal(dispatchNativeAction("activate",dialogButtonNode.interaction_id,null,
+  2,dialogRequestId).ok,false,
+  "a dialog hidden after capture must not receive a stale click");
+assert.equal(dialogButton.dispatchedEvents.filter(event=>event==="click").length,1);
+
+const submitDialogButton=new Element("BUTTON",[],{type:"submit","aria-label":"Submit form"});
+submitDialogButton.type="submit";
+submitDialogButton.form={};
+const submitDialog=new Element("DIV",[submitDialogButton],{role:"dialog","aria-modal":"true"});
+const submitDialogSnapshot=interactionApi.snapshot({
+  requestId:"req_nativedialogsubmit123",submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[submitDialog]),
+});
+assert.ok(submitDialogSnapshot);
+assert.equal(submitDialogSnapshot.root.children[0].children,undefined,
+  "form submit controls inside a dialog remain excluded");
+
 assert.equal(dispatchNativeAction("set_checked",checkboxNode.interaction_id,false,1).ok,false,
   "a consumed native revision must not be replayed");
 const duplicateActionId="f".repeat(32);
