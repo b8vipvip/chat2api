@@ -697,6 +697,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
         return app
     store = PluginOAuthStore(app.state.settings.data_dir)
     app.state.plugin_oauth_store = store
+    token_refresh_locks: dict[tuple[str, str], asyncio.Lock] = {}
 
     def current_user(request: Request) -> dict[str, Any]:
         accounts = getattr(request.app.state, "user_accounts", None)
@@ -1108,16 +1109,29 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
             "provider_revocation": revocation_status,
         }, headers=_PRIVATE_HEADERS)
 
-    async def access_token_for(user_id: str, provider_id: str, *, force_refresh: bool = False) -> str:
-        connection = store.connection(user_id, provider_id)
-        if not connection:
-            raise HTTPException(409, "请先连接此插件账户", headers=_PRIVATE_HEADERS)
-        expires_at = connection.get("expires_at")
-        if not force_refresh and (not expires_at or int(expires_at) > int(time.time()) + 60):
-            return str(connection["access_token"])
-        if not connection.get("refresh_token"):
-            store.disconnect(user_id, provider_id)
-            raise HTTPException(409, "插件授权已过期，请重新连接账户", headers=_PRIVATE_HEADERS)
+    async def access_token_for(
+        user_id: str, provider_id: str, *, force_refresh: bool = False,
+        rejected_access_token: str | None = None,
+    ) -> str:
+        lock = token_refresh_locks.get((user_id, provider_id))
+        if lock is None:
+            lock = token_refresh_locks.setdefault((user_id, provider_id), asyncio.Lock())
+        async with lock:
+            connection = store.connection(user_id, provider_id)
+            if not connection:
+                raise HTTPException(409, "请先连接此插件账户", headers=_PRIVATE_HEADERS)
+            current_access_token = str(connection["access_token"])
+            expires_at = connection.get("expires_at")
+            if rejected_access_token and current_access_token != rejected_access_token and (
+                not expires_at or int(expires_at) > int(time.time()) + 60
+            ):
+                # Another in-flight request already rotated this credential.
+                return current_access_token
+            if not force_refresh and (not expires_at or int(expires_at) > int(time.time()) + 60):
+                return current_access_token
+            if not connection.get("refresh_token"):
+                store.disconnect(user_id, provider_id)
+                raise HTTPException(409, "插件授权已过期，请重新连接账户", headers=_PRIVATE_HEADERS)
         config = store.provider(provider_id)
         if not config or not config.get("enabled"):
             raise HTTPException(403, "插件已由管理员停用", headers=_PRIVATE_HEADERS)
@@ -1268,7 +1282,9 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         if response.status_code == 401:
                             # A provider-side 401 may be an expired access token even
                             # when its cached expires_at is still in the future.
-                            token = await access_token_for(user_id, provider_id, force_refresh=True)
+                            token = await access_token_for(
+                                user_id, provider_id, force_refresh=True, rejected_access_token=token,
+                            )
                             request_headers = kwargs.get("headers")
                             if isinstance(request_headers, dict):
                                 request_headers["Authorization"] = "Bearer " + token

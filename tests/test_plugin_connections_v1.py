@@ -1889,3 +1889,64 @@ def test_github_primary_rate_limit_retries_when_reset_is_imminent(monkeypatch):
     response=asyncio.run(_github_request_with_retry(fake,"GET","https://api.github.com/repos/acme/project"))
     assert response.status_code == 200
     assert fake.calls == 2
+
+
+
+def test_github_concurrent_401s_share_one_rotating_refresh_token(tmp_path: Path, monkeypatch):
+    app=make_app(tmp_path)
+    store: PluginOAuthStore=app.state.plugin_oauth_store
+    store.save_provider("github",enabled=True,client_id="gh-client",
+                        client_secret="gh-secret",private_repos=False)
+    original_async_client=httpx.AsyncClient
+    with TestClient(app) as client:
+        user=register(client,"github-concurrent-refresh@example.com")
+        store.save_connection(user["user_id"],"github","42","octocat",
+                              "stale-token","rotating-refresh",["read:user"],int(time.time())+3600)
+        assert client.post("/api/user/login",json={"email":"github-concurrent-refresh@example.com",
+            "password":PASSWORD},headers=ORIGIN).status_code==200
+        refresh_calls=[]
+        class Response:
+            def __init__(self,status,payload=None):
+                self.status_code=status
+                self.payload=payload or {}
+                self.headers={}
+            def json(self):
+                return self.payload
+            def raise_for_status(self):
+                if self.status_code>=400:
+                    request=httpx.Request("GET","https://api.github.com/mock")
+                    raise httpx.HTTPStatusError("mock",request=request,
+                        response=httpx.Response(self.status_code,request=request))
+        class FakeAsyncClient:
+            def __init__(self,*args,**kwargs):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self,*args):
+                return False
+            async def post(self,url,**kwargs):
+                refresh_calls.append(url)
+                await asyncio.sleep(0.03)
+                return Response(200,{"access_token":"fresh-token","refresh_token":"fresh-refresh","expires_in":3600})
+            async def get(self,url,**kwargs):
+                token=kwargs["headers"]["Authorization"]
+                if token=="Bearer stale-token":
+                    await asyncio.sleep(0.02)
+                    return Response(401,{"message":"Bad credentials"})
+                assert token=="Bearer fresh-token"
+                return Response(200,{"items":[{"full_name":"acme/project","html_url":"https://github.com/acme/project"}],"total_count":1})
+        monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient",FakeAsyncClient)
+        async def send_two():
+            async with original_async_client(
+                transport=httpx.ASGITransport(app=app),base_url="http://testserver",
+                cookies=dict(client.cookies),
+            ) as web:
+                return await asyncio.gather(*[
+                    web.post("/api/user/plugins/github/tools/search_repositories",headers=ORIGIN,
+                             json={"query":"acme/project"})
+                    for _ in range(2)
+                ])
+        responses=asyncio.run(send_two())
+        assert [response.status_code for response in responses]==[200,200]
+        assert len(refresh_calls)==1
+        assert store.connection(user["user_id"],"github")["refresh_token"]=="fresh-refresh"
