@@ -152,6 +152,8 @@ assert.ok(source.includes('source.addEventListener("webglcontextlost"'),
   "WebGL context loss must be observed for every captured canvas");
 assert.ok(source.includes('source.addEventListener("webglcontextrestored"'),
   "WebGL context restoration must resume the existing stream");
+assert.ok(source.includes("event?.preventDefault?.()"),
+  "the loss handler must permit the browser to restore the WebGL context");
 assert.ok(source.includes('removeEventListener("webglcontextlost"') &&
   source.includes('removeEventListener("webglcontextrestored"'),
   "context listeners must be released on stream stop and startup rollback");
