@@ -428,6 +428,8 @@ assert.ok(sourceChipWrapper && sourceChipTrigger);
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false");
 assert.match(stylesheet, /\.native-source-chip-links\s*\{display:none;/);
 assert.match(stylesheet, /\.native-source-chip-trigger\[aria-expanded="true"\]\+\.native-source-chip-links\s*\{display:grid\}/);
+assert.match(stylesheet,/\.native-reference-overlay\{position:fixed;/,
+  "inline citation previews must retain their positioned, themed overlay card");
 sourceChipTrigger.click();
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
   "the source control must open its grouped citation cards on touch/click");
