@@ -1,6 +1,7 @@
 /* Mode 1 native-content renderer. */
 (() => {
   "use strict";
+  let sourceChipPopoverSequence = 0;
   const HTML_TAGS = new Set(["div","p","span","strong","em","h1","h2","h3","h4","ul","ol","li","blockquote","pre","code","table","thead","tbody","tr","td","th","figure","figcaption","img","hr","br","a","details","summary","input","select","option","button"]);
   const MATH_TAGS = new Set(["math","semantics","mrow","mi","mo","mn","msub","mfrac","mtext","annotation","mover","munder","munderover","msup","msubsup","msqrt","mroot","mspace","mstyle","mtable","mtr","mtd","mmultiscripts","mphantom","menclose","mpadded","merror","ms","mfenced","mprescripts","none","mstack","mlongdiv","msgroup","msrow","mscarries","mscarry","msline"]);
   const MATH_GLOBAL_ATTRS = new Set(["mathvariant","mathsize","mathcolor","mathbackground","displaystyle","scriptlevel","dir"]);
@@ -221,9 +222,12 @@
     trigger.textContent="↗";
     trigger.setAttribute("aria-haspopup","true");
     trigger.setAttribute("aria-label","查看 "+fresh.length+" 个来源");
+    trigger.setAttribute("aria-expanded","false");
     wrapper.appendChild(trigger);
     const links=document.createElement("span");
     links.className="native-source-chip-links";
+    links.id="native-source-chip-links-"+(++sourceChipPopoverSequence);
+    trigger.setAttribute("aria-controls",links.id);
     links.setAttribute("role","group");
     links.setAttribute("aria-label","来源列表");
     for(const reference of fresh) {
@@ -254,6 +258,29 @@
       context.inlineReferenceUrls?.add(reference.url);
     }
     if(links.childNodes.length)wrapper.appendChild(links);
+    const setExpanded=expanded=>trigger.setAttribute("aria-expanded",expanded?"true":"false");
+    wrapper.addEventListener("mouseenter",()=>{
+      if(!wrapper.classList.contains("native-source-chip-dismissed"))setExpanded(true);
+    });
+    wrapper.addEventListener("mouseleave",()=>{
+      wrapper.classList.remove("native-source-chip-dismissed");
+      if(!wrapper.contains(document.activeElement))setExpanded(false);
+    });
+    wrapper.addEventListener("focusin",()=>{
+      wrapper.classList.remove("native-source-chip-dismissed");
+      setExpanded(true);
+    });
+    wrapper.addEventListener("focusout",event=>{
+      if(!wrapper.contains(event.relatedTarget) && !wrapper.matches(":hover"))setExpanded(false);
+    });
+    wrapper.addEventListener("keydown",event=>{
+      if(event.key!=="Escape")return;
+      event.preventDefault();
+      wrapper.classList.add("native-source-chip-dismissed");
+      const active=document.activeElement;
+      if(active && wrapper.contains(active))active.blur();
+      setExpanded(false);
+    });
     return wrapper;
   }
 

@@ -484,7 +484,7 @@ body.sidebar-collapsed .sidebar{display:none}
 .native-source-chip-trigger{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 5px;border:1px solid var(--line);border-radius:999px;background:var(--panel2);color:var(--link);font:inherit;font-size:11px;line-height:1;cursor:pointer}
 .native-source-chip-trigger:hover,.native-source-chip-trigger:focus-visible{border-color:var(--accent);outline:2px solid var(--accent);outline-offset:2px}
 .native-source-chip-links{position:absolute;display:none;left:0;bottom:calc(100% + 8px);z-index:1000;width:min(360px,calc(100vw - 32px));max-height:min(360px,60vh);overflow:auto;padding:8px;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--text);box-shadow:0 8px 30px rgba(0,0,0,.24);gap:6px;pointer-events:auto}
-.native-source-chip-with-links:hover .native-source-chip-links,.native-source-chip-with-links:focus-within .native-source-chip-links{display:grid}
+.native-source-chip-with-links:not(.native-source-chip-dismissed):hover .native-source-chip-links,.native-source-chip-with-links:not(.native-source-chip-dismissed):focus-within .native-source-chip-links{display:grid}
 .native-source-chip-links a.native-inline-reference{display:grid;gap:3px;max-width:none;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);color:var(--text);font-size:12px;line-height:1.4;text-decoration:underline;white-space:normal}
 .native-source-chip-links a.native-inline-reference strong{font-size:12px;font-weight:650}
 .native-source-chip-links a.native-inline-reference small,.native-source-chip-links a.native-inline-reference span{color:var(--muted);font-size:11px;line-height:1.4}
