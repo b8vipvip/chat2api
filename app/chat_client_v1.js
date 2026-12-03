@@ -6414,10 +6414,13 @@
     if (!selectedKeyHasScope("chat")) { toast("服务端统一 API Key 缺少 chat 权限。"); return; }
     const clean = String(text || "").trim();
     if (state.streaming) return;
-    if (!resumeFrom && state.user && !state.user.is_guest && !state.pluginCatalogLoaded) {
+    if (!resumeFrom && state.user && !state.user.is_guest && !state.pluginCatalogLoaded
+        && typeof loadPluginCatalog === "function") {
       await loadPluginCatalog();
     }
-    const mentionResolution = resumeFrom ? {providers:[],unavailable:[]} : resolvePluginMentions(clean);
+    const mentionResolution = resumeFrom ? {providers:[],unavailable:[]} :
+      (typeof resolvePluginMentions === "function"
+        ? resolvePluginMentions(clean) : {providers:[],unavailable:[]});
     if (mentionResolution.unavailable.length) {
       if (!state.user || state.user.is_guest) {
         toast("使用 @ 插件需要先登录账户并完成插件授权。");
