@@ -35,6 +35,8 @@ jobs:
         run: pytest -q tests/test_request_logs_batch_export_v213.py --timeout=120
       - name: Dot WebRTC and desktop persistence focused regressions
         run: pytest -q tests/test_dot_rtc_v1.py tests/test_dot_compute_v1.py --timeout=90
+      - name: Dot local device credential and approval client regression
+        run: pytest -q tests/test_dot_local_client.py --timeout=30
       - name: Python compile
         run: |
           python -m compileall -q app
