@@ -2034,6 +2034,31 @@ assert.equal(Boolean(popupButtonSnapshot?.root?.children?.some(node=>node.contro
 
 {
   const trigger=new Element("BUTTON",[],{
+    type:"button","aria-label":"Disabled actions","aria-haspopup":"menu",
+    "aria-controls":"disabled-actions","aria-expanded":"false",
+  });
+  trigger.type="button";trigger.disabled=false;
+  const menu=new Element("DIV",[],{
+    id:"disabled-actions",role:"menu","aria-label":"Disabled actions","aria-disabled":"true",
+  });
+  const root=new Element("DIV",[trigger,menu]);
+  trigger.getRootNode=()=>({getElementById:id=>id==="disabled-actions"?menu:null});
+  trigger.click=()=>trigger.dispatchEvent({type:"click"});
+  const requestId="req_native_popup_menu_disabled";
+  const snapshot=interactionApi.snapshot({
+    requestId,submitStartedAt:Date.now(),lastCandidateNode:root,
+  });
+  assert.ok(snapshot);
+  const triggerNode=snapshot.root.children[0];
+  assert.equal(triggerNode.control.disabled,true);
+  assert.equal(dispatchNativeAction("set_pressed",triggerNode.interaction_id,true,
+    snapshot.revision,requestId).ok,false,
+    "a disabled popup group must not be opened by a forged native interaction");
+  assert.equal(trigger.dispatchedEvents.includes("click"),false);
+}
+
+{
+  const trigger=new Element("BUTTON",[],{
     type:"button","aria-label":"Open preview","aria-haspopup":"dialog",
     "aria-controls":"assistant-preview","aria-expanded":"false",
   });
