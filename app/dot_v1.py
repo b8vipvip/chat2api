@@ -2023,11 +2023,18 @@ class DotStore:
 
 
     def _device_job_authority(self,db,owner,device_id,token):
+        now=time.time()
         row=db.execute("SELECT * FROM dot_local_devices WHERE owner=? AND id=? AND expires>?",
-                       (owner,device_id,time.time())).fetchone()
+                       (owner,device_id,now)).fetchone()
         if (not local_device_enabled() or not row or not self._policy(db,owner)["enabled"]
                 or not secrets.compare_digest(row["token_hash"],hashlib.sha256(token.encode()).hexdigest())):
             raise ValueError("Device authorization unavailable")
+        # Long-running previews and uploads are live device activity too.
+        # Refresh the online indicator without requiring a second heartbeat
+        # connection while the local client is occupied streaming frames.
+        if now-row["last_seen"]>=10:
+            db.execute("UPDATE dot_local_devices SET last_seen=? WHERE owner=? AND id=? AND last_seen<=?",
+                       (now,owner,device_id,now-10))
         return row
 
     def create_device_job(self,owner,device_id,body):
