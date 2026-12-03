@@ -386,7 +386,7 @@ function handleVoiceSessionResumeAck(message,sourceSocket) {
 function awaitVoiceSessionResume(requestId,sessionId,connection=socket) {
   if(!connection || connection!==socket || connection.readyState!==WebSocket.OPEN)
     return Promise.resolve({ok:false,error:"socket-disconnected"});
-  if(!/^[A-Za-z0-9_-]{6,120}$/.test(String(requestId||"")) ||
+  if(!/^[A-Za-z0-9_-]{6,129}$/.test(String(requestId||"")) ||
       !/^gptlive_[a-f0-9]{32}$/.test(String(sessionId||"")))
     return Promise.resolve({ok:false,error:"invalid-voice-session-resume-envelope"});
   const key=voiceResumeKey(requestId,sessionId);
@@ -688,44 +688,47 @@ async function connectSocket() {
   // Every handler belongs to the exact socket it was created for. A delayed
   // close/error from a replaced socket must never mark the new socket offline.
   connection.onopen = async () => {
-    if (socket !== connection) return;
-    reconnectAttempt = 0;
-    await updateState("connected");
-    if (socket !== connection) return;
-    const nativeTool=await (globalThis.__CHAT2API_WINDOWS_NATIVE_PAGE_DIAG_V1__?.getToolStatus?.()
-      || Promise.resolve({})).catch(()=>({}));
-    if (socket !== connection) return;
-    await sendSocket({
-      type: "extension.hello",
-      metadata: {
-        extension_version: chrome.runtime.getManifest().version,
-        runtime_id: chrome.runtime.id,
-        transport_runtime_epoch: WORKER_RUNTIME_EPOCH,
-        windows_native_page_diagnostic_version:globalThis.__CHAT2API_WINDOWS_NATIVE_PAGE_DIAG_V1__?.version || "",
-        ...nativeCapacityControlMetadata(),
-      },
-    });
-    if (socket !== connection) return;
-    await maybeAutoBind();
-    if (socket !== connection) return;
-    await sendExtensionStatus(false);
     let voiceRecovery={requestId:"",resumed:false,ambiguous:true};
-    try{
+    try {
+      if (socket !== connection) return;
+      reconnectAttempt = 0;
+      await updateState("connected");
+      if (socket !== connection) return;
+      const nativeTool=await (globalThis.__CHAT2API_WINDOWS_NATIVE_PAGE_DIAG_V1__?.getToolStatus?.()
+        || Promise.resolve({})).catch(()=>({}));
+      if (socket !== connection) return;
+      await sendSocket({
+        type: "extension.hello",
+        metadata: {
+          extension_version: chrome.runtime.getManifest().version,
+          runtime_id: chrome.runtime.id,
+          transport_runtime_epoch: WORKER_RUNTIME_EPOCH,
+          windows_native_page_diagnostic_version:globalThis.__CHAT2API_WINDOWS_NATIVE_PAGE_DIAG_V1__?.version || "",
+          ...nativeCapacityControlMetadata(),
+        },
+      });
+      if (socket !== connection) return;
+      await maybeAutoBind();
+      if (socket !== connection) return;
+      await sendExtensionStatus(false);
+      if (socket !== connection) return;
+      // The ChatGPT page owns the upstream Voice WebRTC session and survives
+      // MV3 background-worker suspension. Reattach only after that page proves
+      // the exact request/session pair is still active.
+      voiceRecovery=await recoverPageOwnedVoiceSession(connection);
+      if (socket !== connection) return;
+      keepAliveTimer = setInterval(() => {
+        if (socket === connection) trySendSocket({ type: "heartbeat", ts: Date.now() });
+      }, 20000);
+    } catch(error) {
+      console.error("chat2api extension socket initialization failed",error);
       if(socket===connection){
-        // The ChatGPT page owns the upstream Voice WebRTC session and survives
-        // MV3 background-worker suspension. Reattach only after that page proves
-        // the exact request/session pair is still active.
-        voiceRecovery=await recoverPageOwnedVoiceSession(connection);
+        await updateState("error",String(error?.message||error));
+        try{connection.close();}catch(_){}
       }
-    }catch(error){
-      console.warn("chat2api Voice session recovery probe failed",String(error?.message||error));
-    }finally{
+    } finally {
       finishVoiceResumeGate(connection,voiceRecovery);
     }
-    if (socket !== connection) return;
-    keepAliveTimer = setInterval(() => {
-      if (socket === connection) trySendSocket({ type: "heartbeat", ts: Date.now() });
-    }, 20000);
   };
   connection.onmessage = event => {
     if (socket !== connection) return;
