@@ -217,31 +217,53 @@ def test_web_chat_conversations_sync_between_two_browser_profiles(tmp_path: Path
                 assert inline_citations.nth(1).get_attribute("href") == "https://docs.python.org/3/library/"
                 assert inline_citations.nth(1).inner_text() == "[2]"
 
-                # Both browser profiles write against revision 1. Exactly one
-                # optimistic update may win; the other must receive a conflict.
+                # Leave the app views before issuing the two explicit PUTs.
+                # UI hydration can legitimately save normalized history while
+                # rendering the 500 messages. Keep each browser profile and
+                # its cached history, but isolate the compare-and-swap probes.
+                for page in (page_a, page_b):
+                    page.goto(base_url + "/healthz")
+                baseline = device_a.request.get(base_url + "/api/user/chat/conversations")
+                assert baseline.ok, baseline.text()
+                base_revision = next(
+                    item["revision"] for item in baseline.json()["data"]
+                    if item["id"] == conversation_id
+                )
+                assert base_revision >= 1
                 update_a = {**conversation_payload, "title": "Concurrent update from device A"}
                 update_b = {**conversation_payload, "title": "Concurrent update from device B"}
-                start_update = """({conversationId, conversation}) => {
+                start_update = """({conversationId, conversation, expectedRevision}) => {
                   window.__pendingConversationUpdate = fetch(
                     "/api/user/chat/conversations/" + conversationId,
                     {
                       method: "PUT",
                       credentials: "same-origin",
                       headers: {"content-type": "application/json"},
-                      body: JSON.stringify({expected_revision: 1, conversation})
+                      body: JSON.stringify({expected_revision: expectedRevision, conversation})
                     }
                   ).then(async response => ({status: response.status, body: await response.json()}));
                   return true;
                 }"""
-                page_a.evaluate(start_update, {"conversationId": conversation_id, "conversation": update_a})
-                page_b.evaluate(start_update, {"conversationId": conversation_id, "conversation": update_b})
+                for page, payload in ((page_a, update_a), (page_b, update_b)):
+                    page.evaluate(start_update, {
+                        "conversationId": conversation_id,
+                        "conversation": payload,
+                        "expectedRevision": base_revision,
+                    })
                 concurrent_a = page_a.evaluate("() => window.__pendingConversationUpdate")
                 concurrent_b = page_b.evaluate("() => window.__pendingConversationUpdate")
-                assert sorted([concurrent_a["status"], concurrent_b["status"]]) == [200, 409]
+                assert sorted([concurrent_a["status"], concurrent_b["status"]]) == [200, 409], (
+                    base_revision, concurrent_a["status"], concurrent_b["status"],
+                    [result["body"].get("conversation", {}).get("revision")
+                     for result in (concurrent_a, concurrent_b)],
+                )
                 conflict = concurrent_a if concurrent_a["status"] == 409 else concurrent_b
-                assert conflict["body"]["conversation"]["revision"] == 2
+                assert conflict["body"]["conversation"]["revision"] == base_revision + 1
                 saved_update = concurrent_a if concurrent_a["status"] == 200 else concurrent_b
-                assert saved_update["body"]["conversation"]["revision"] == 2
+                assert saved_update["body"]["conversation"]["revision"] == base_revision + 1
+                winner = update_a if concurrent_a["status"] == 200 else update_b
+                assert saved_update["body"]["conversation"]["title"] == winner["title"]
+                assert conflict["body"]["conversation"]["title"] == winner["title"]
 
                 latest_revision = page_a.evaluate(
                     """async (conversationId) => {
@@ -276,13 +298,12 @@ def test_web_chat_conversations_sync_between_two_browser_profiles(tmp_path: Path
 
                 # Device B still has the old row in its local cache. The
                 # server tombstone must win on refresh and prevent resurrection.
-                page_b.reload(wait_until="domcontentloaded")
-                page_b.wait_for_function(
-                    "() => !Array.from(document.querySelectorAll('.conversation-title'))"
-                    ".some(node => node.textContent === 'Created on device A')",
-                    timeout=15000,
+                page_b.goto(base_url + "/chat", wait_until="domcontentloaded")
+                page_b.locator("#conversationList .muted-empty").wait_for(
+                    state="visible", timeout=15000,
                 )
-                assert page_b.locator(".muted-empty").inner_text() == "还没有对话"
+                assert page_b.locator("#conversationList .muted-empty").inner_text() == "还没有对话"
+                assert page_b.locator(".conversation-title").count() == 0
             finally:
                 device_a.close()
                 device_b.close()
@@ -662,7 +683,7 @@ def test_web_chat_native_images_reflow_and_keep_authored_crop() -> None:
                   {tag:"img",media_index:5,intrinsic_width:1024,intrinsic_height:1024,
                     style:{display:"block",maxWidth:"280px",marginLeft:"auto",marginRight:"auto",
                       aspectRatio:"280 / 369",objectFit:"cover",objectPosition:"50% 50%"}}
-                }]}
+                ]}]}
               })""")
             for width in (390, 768, 1280):
                 page.set_viewport_size({"width": width, "height": 600})
@@ -770,8 +791,17 @@ def test_web_chat_logout_confirmation_and_theme_selection_persist_in_browser(tmp
 
                 page = context.new_page()
                 page.goto(base_url + "/chat", wait_until="domcontentloaded")
-                page.locator("#accountLogoutButton").wait_for(state="visible", timeout=15000)
-                assert page.locator("#accountName").inner_text() == "Theme Tester"
+                account_trigger = page.locator("#accountMenuTrigger")
+                logout = page.locator("#accountMenu #accountLogoutButton")
+                page.wait_for_function(
+                    "() => document.getElementById('accountName')?.textContent === 'Theme Tester'",
+                    timeout=15000,
+                )
+                assert account_trigger.get_attribute("aria-expanded") == "false"
+                assert logout.is_hidden()
+                account_trigger.click()
+                logout.wait_for(state="visible")
+                assert account_trigger.get_attribute("aria-expanded") == "true"
                 assert page.locator("#guestAccountActions").is_hidden()
                 assert page.locator("header.topbar #themeSelect").count() == 1
                 assert page.locator("aside.sidebar #themeSelect").count() == 0
@@ -783,10 +813,14 @@ def test_web_chat_logout_confirmation_and_theme_selection_persist_in_browser(tmp
                     timeout=5000,
                 )
                 page.reload(wait_until="domcontentloaded")
-                page.locator("#accountLogoutButton").wait_for(state="visible", timeout=15000)
+                page.wait_for_function(
+                    "() => document.getElementById('accountName')?.textContent === 'Theme Tester'",
+                    timeout=15000,
+                )
                 assert page.locator("#themeSelect").input_value() == "ocean"
 
-                page.locator("#accountLogoutButton").click()
+                account_trigger.click()
+                logout.click()
                 dialog = page.locator("#webChatLogoutDialog")
                 dialog.wait_for(state="visible", timeout=5000)
                 assert dialog.evaluate("(node) => node.open") is True
@@ -795,10 +829,10 @@ def test_web_chat_logout_confirmation_and_theme_selection_persist_in_browser(tmp
                     "() => !document.querySelector('#webChatLogoutDialog').open",
                     timeout=5000,
                 )
-                assert page.locator("#accountLogoutButton").is_visible()
                 assert context.request.get(base_url + "/api/user/me").status == 200
-
-                page.locator("#accountLogoutButton").click()
+                if account_trigger.get_attribute("aria-expanded") == "false":
+                    account_trigger.click()
+                logout.click()
                 page.locator("#webChatLogoutSubmit").click()
                 page.locator("#guestAccountActions").wait_for(state="visible", timeout=15000)
                 assert page.locator("#accountName").inner_text() == "游客"
