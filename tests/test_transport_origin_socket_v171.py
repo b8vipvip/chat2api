@@ -37,6 +37,9 @@ def test_ws_disconnect_fans_out_to_origin_socket_not_single_legacy_request():
     source = (ROOT/"app"/"main.py").read_text()
     assert "lost_requests = [" in source
     assert 'getattr(state, "dispatch_socket", None) is websocket' in source
-    assert "await asyncio.gather(*(broker.publish(request_id" in source
+    assert "for lost_request_id in lost_requests:" in source
+    assert "await broker.publish(lost_request_id" in source
+    assert 'lost_state.diagnostics.get("voice_session_id")' in source
+    assert "voice_worker_resume_deadline_mono" in source
     assert "active_request = broker.client_requests.get(client_id)" not in source
     assert "registry.request_broker = broker" in source
