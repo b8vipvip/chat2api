@@ -445,6 +445,14 @@ assert.equal(sourceChipLinks.style.bottom,"calc(100% + 8px)");
 assert.equal(sourceChipLinks.style.left,"auto");
 assert.equal(sourceChipLinks.style.right,"0");
 sourceChipTrigger.click();
+window.innerHeight=240;
+sourceChipWrapper.rect={left:10,top:110,width:100,height:20};
+sourceChipTrigger.click();
+assert.equal(sourceChipLinks.style.top,"calc(100% + 8px)",
+  "when neither side fits the estimated card height, the larger available side must be selected");
+assert.equal(sourceChipLinks.style.bottom,"auto");
+sourceChipTrigger.click();
+window.innerHeight=768;
 assert.match(stylesheet, /\.native-source-chip-links\s*\{display:none;/);
 assert.match(stylesheet, /\.native-source-chip-trigger\[aria-expanded="true"\]\+\.native-source-chip-links\s*\{display:grid\}/);
 assert.doesNotMatch(stylesheet,/native-source-chip-with-links:not\(\.native-source-chip-dismissed\):(hover|focus-within)/,
