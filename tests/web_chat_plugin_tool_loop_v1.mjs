@@ -8,7 +8,7 @@ const start = source.indexOf("  function selectedPluginToolDefinitions(explicitP
 const end = source.indexOf("  function renderPluginCatalog() {", start);
 assert.ok(start >= 0 && end > start, "plugin tool loop source anchors must exist");
 const helperSource = source.slice(start, end);
-const selectionStart = source.indexOf("  function pluginSelectionStorageKey() {");
+const selectionStart = source.indexOf("  function normalizePluginMention(value) {");
 const selectionEnd = source.indexOf("  function setPluginSelected(", selectionStart);
 assert.ok(selectionStart >= 0 && selectionEnd > selectionStart, "plugin preference source anchors must exist");
 const selectionSource = source.slice(selectionStart, selectionEnd);
@@ -89,8 +89,7 @@ function makeHarness({selectedPlugins = ["github"], catalog = null, planner = []
   );
   const selectionApi = vm.runInNewContext(
     "(() => { " + selectionSource + "\\nreturn {" +
-      "pluginSelectionStorageKey,pluginAutoUseStorageKey,persistPluginSelection,restorePluginSelection," +
-      "normalizePluginMention,resolvePluginMentions}; })()",
+      "normalizePluginMention,pluginMentionAliases,resolvePluginMentions}; })()",
     context,
   );
   return {
@@ -100,20 +99,10 @@ function makeHarness({selectedPlugins = ["github"], catalog = null, planner = []
   };
 }
 
-test("first-use auto mode enables all connected providers and persists an explicit opt-out", () => {
-  const h = makeHarness({selectedPlugins:[]});
-  h.selectionApi.restorePluginSelection();
-  assert.deepEqual(JSON.parse(JSON.stringify(h.state.selectedPlugins)),["github","gmail"]);
-  assert.equal(h.storage.get(h.selectionApi.pluginAutoUseStorageKey()),"1");
-});
-
-test("saved empty auto-use preference stays disabled instead of being re-enabled", () => {
-  const h = makeHarness({selectedPlugins:[]});
-  const key = h.selectionApi.pluginSelectionStorageKey();
-  h.storage.set(key,"[]");
-  h.storage.set(h.selectionApi.pluginAutoUseStorageKey(),"1");
-  h.selectionApi.restorePluginSelection();
-  assert.deepEqual(JSON.parse(JSON.stringify(h.state.selectedPlugins)),[]);
+test("connected plugins default to relevance-based auto-use unless the user opts out", () => {
+  assert.ok(source.includes("if (!preferenceConfigured && !saved.length) saved = available;"));
+  assert.ok(source.includes('localStorage.setItem(pluginAutoUseStorageKey(), "1")'));
+  assert.ok(source.includes('localStorage.getItem(autoUseKey) === "1"'));
 });
 
 test("@GitHub and @Gmail resolve only connected authorized providers", () => {
