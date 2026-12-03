@@ -1472,13 +1472,15 @@ assert.equal(dialogButton.dispatchedEvents.filter(event=>event==="click").length
 const submitDialogButton=new Element("BUTTON",[],{type:"submit","aria-label":"Submit form"});
 submitDialogButton.type="submit";
 submitDialogButton.form={};
-const submitDialog=new Element("DIV",[submitDialogButton],{role:"dialog","aria-modal":"true"});
+const submitDialog=new Element("DIV",[
+  new Element("P",[{nodeType:3,nodeValue:"Submit this form"}]),submitDialogButton,
+],{role:"dialog","aria-modal":"true"});
 const submitDialogSnapshot=interactionApi.snapshot({
   requestId:"req_nativedialogsubmit123",submitStartedAt:Date.now(),
   lastCandidateNode:new Element("DIV",[submitDialog]),
 });
 assert.ok(submitDialogSnapshot);
-assert.equal(submitDialogSnapshot.root.children[0].children,undefined,
+assert.deepEqual(submitDialogSnapshot.root.children[0].children.map(node=>node.tag),["p"],
   "form submit controls inside a dialog remain excluded");
 
 assert.equal(dispatchNativeAction("set_checked",checkboxNode.interaction_id,false,1).ok,false,
