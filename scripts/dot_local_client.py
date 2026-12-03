@@ -163,12 +163,18 @@ def load_device_config(path):
     try:
         opened=os.fstat(fd)
         current=path.lstat()
-        identity=lambda row:(row.st_dev,row.st_ino)
-        signature=lambda row:(row.st_dev,row.st_ino,row.st_size,row.st_mtime_ns,row.st_ctime_ns)
-        if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink!=1
-                or identity(before)!=identity(opened) or identity(opened)!=identity(current)
-                or signature(before)!=signature(opened) or signature(opened)!=signature(current)
-                or opened.st_size>8192 or (os.name!="nt" and opened.st_mode&0o077)):
+        rows=(before,opened,current)
+        if (any(not stat.S_ISREG(row.st_mode) or row.st_nlink!=1 for row in rows)
+                or not (before.st_size==opened.st_size==current.st_size<=8192)
+                or (os.name!="nt" and (
+                    (before.st_dev,before.st_ino)!=(opened.st_dev,opened.st_ino)
+                    or (opened.st_dev,opened.st_ino)!=(current.st_dev,current.st_ino)
+                    or (before.st_mtime_ns,before.st_ctime_ns)!=(opened.st_mtime_ns,opened.st_ctime_ns)
+                    or (opened.st_mtime_ns,opened.st_ctime_ns)!=(current.st_mtime_ns,current.st_ctime_ns)
+                ))
+                or (os.name=="nt" and before.st_ino and opened.st_ino and current.st_ino
+                    and not (before.st_ino==opened.st_ino==current.st_ino))
+                or (os.name!="nt" and opened.st_mode&0o077)):
             raise ValueError("Unsafe local device config changed while opening")
         with os.fdopen(os.dup(fd),"rb") as source:
             raw=source.read(8193)
