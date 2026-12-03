@@ -984,3 +984,82 @@ test("planner waits for durable checkpoint before advancing to another provider 
   assert.equal(h.calls.length,1);
   assert.equal(h.requests.length,1);
 });
+
+
+
+test("GitHub Actions job logs require a job ID returned by the exact workflow job list", async () => {
+  const h = makeHarness({
+    planner:[
+      JSON.stringify({tool_calls:[{name:"github.list_workflow_jobs",arguments:{repository:"acme/project",run_id:987654321}}]}),
+      JSON.stringify({tool_calls:[{name:"github.get_workflow_job_logs",arguments:{repository:"acme/project",run_id:987654321,job_id:444}}]}),
+      '{"tool_calls":[]}',
+    ],
+    toolHandler:async (provider,tool,args) => {
+      if (tool === "list_workflow_jobs") return {data:[{
+        repository:"acme/project",run_id:987654321,id:444,name:"Tests",
+        steps:[{name:"pytest",number:3,status:"completed",conclusion:"failure"}],
+      }]};
+      assert.equal(tool,"get_workflow_job_logs");
+      assert.equal(args.job_id,444);
+      return {data:[{
+        repository:"acme/project",run_id:987654321,job_id:444,
+        log_excerpt:"AssertionError: expected green build",
+        error_markers:["AssertionError: expected green build"],
+        line_count:80,url:"https://github.com/acme/project/actions/runs/987654321/job/444",
+      }]};
+    },
+  });
+  const result=await h.api.runAutonomousPluginToolLoop(
+    [{role:"user",content:"检查 acme/project Actions run 987654321 的失败日志"}],
+    h.assistant,"key",h.recoveryApi,"req",
+  );
+  assert.equal(result.toolCalls,2);
+  assert.deepEqual(h.calls.map(row=>row[1]),["list_workflow_jobs","get_workflow_job_logs"]);
+  assert.match(h.assistant.toolEvents[1].resultPreview,/AssertionError: expected green build/);
+  assert.ok(h.assistant.references.some(row=>row.url.includes("/actions/runs/987654321/job/444")));
+});
+
+test("GitHub Actions step logs require the exact step number from the listed job", async () => {
+  const h=makeHarness({
+    planner:[
+      JSON.stringify({tool_calls:[{name:"github.list_workflow_jobs",arguments:{repository:"acme/project",run_id:987654321}}]}),
+      JSON.stringify({tool_calls:[{name:"github.get_workflow_step_logs",arguments:{repository:"acme/project",run_id:987654321,job_id:444,step_number:3}}]}),
+      '{"tool_calls":[]}',
+    ],
+    toolHandler:async (provider,tool,args) => {
+      if(tool==="list_workflow_jobs") return {data:[{
+        repository:"acme/project",run_id:987654321,id:444,
+        steps:[{name:"pytest",number:3,status:"completed",conclusion:"failure"}],
+      }]};
+      assert.equal(tool,"get_workflow_step_logs");
+      assert.equal(args.step_number,3);
+      return {data:[{repository:"acme/project",run_id:987654321,job_id:444,step_number:3,
+        log_excerpt:"FAILED tests/test_api.py::test_login",url:"https://github.com/acme/project/actions/runs/987654321/job/444"}]};
+    },
+  });
+  const result=await h.api.runAutonomousPluginToolLoop(
+    [{role:"user",content:"检查 acme/project Actions run 987654321 中 pytest 步骤"}],
+    h.assistant,"key",h.recoveryApi,"req",
+  );
+  assert.equal(result.toolCalls,2);
+  assert.deepEqual(h.calls.map(row=>row[1]),["list_workflow_jobs","get_workflow_step_logs"]);
+  assert.match(h.assistant.toolEvents[1].resultPreview,/FAILED tests\/test_api.py/);
+});
+
+test("GitHub Actions logs reject guessed job IDs even when the run is known", async () => {
+  const h=makeHarness({
+    planner:[
+      JSON.stringify({tool_calls:[{name:"github.list_workflow_jobs",arguments:{repository:"acme/project",run_id:987654321}}]}),
+      JSON.stringify({tool_calls:[{name:"github.get_workflow_job_logs",arguments:{repository:"acme/project",run_id:987654321,job_id:445}}]}),
+      '{"tool_calls":[]}',
+    ],
+    toolHandler:async () => ({data:[{repository:"acme/project",run_id:987654321,id:444,steps:[]}]}),
+  });
+  const result=await h.api.runAutonomousPluginToolLoop(
+    [{role:"user",content:"检查 acme/project Actions run 987654321"}],
+    h.assistant,"key",h.recoveryApi,"req",
+  );
+  assert.equal(result.toolCalls,1);
+  assert.equal(h.calls.length,1);
+  assert.equal(h.assistant.toolEvents[1].status,"failed");
+});

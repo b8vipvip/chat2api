@@ -719,6 +719,9 @@ def test_github_plugin_ui_prompts_for_oauth_scope_reauthorization() -> None:
     assert 'body:JSON.stringify({require_provider_revocation:requireRevocation})' in source
     assert 'plugin.connected && !plugin.reauthorization_required' in source
     assert 'if (plugin.connected && plugin.enabled && plugin.configured && !needsReauthorization)' in source
+    assert 'name:"github.get_workflow_job_logs"' in source
+    assert 'name:"github.get_workflow_step_logs"' in source
+    assert '必须先调用 list_workflow_jobs' in source
 
 
 def test_web_chat_plugin_and_live_video_copy_matches_supported_capabilities() -> None:
