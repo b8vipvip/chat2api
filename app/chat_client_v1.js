@@ -2811,6 +2811,20 @@
           closed_at:String(row.closed_at || "").slice(0,80),
         }));
       }
+      if (toolName === "list_pull_request_linked_issues") {
+        return rows.slice(0,1).map(row => ({
+          repository:String(row.repository || "").slice(0,240),pull_number:row.pull_number,
+          linked_issues:Array.isArray(row.linked_issues) ? row.linked_issues.slice(0,30) : [],
+          linked_issue_refs:Array.isArray(row.linked_issue_refs) ? row.linked_issue_refs.slice(0,30).map(issue => ({
+            repository:String(issue.repository || "").slice(0,220),number:issue.number,
+            title:String(issue.title || "").slice(0,300),state:String(issue.state || "").slice(0,40),
+            url:String(issue.url || "").slice(0,2048),
+          })) : [],
+          linked_issues_has_more:row.linked_issues_has_more === true,
+          linked_issues_next_cursor:typeof row.linked_issues_next_cursor === "string" ? row.linked_issues_next_cursor.slice(0,1024) : null,
+          linked_issues_complete:row.linked_issues_complete === true,
+        }));
+      }
       if (toolName === "get_pull_request_files") {
         return rows.slice(0,50).map(row => ({
           repository:String(row.repository || "").slice(0,240),number:row.number,
@@ -2852,6 +2866,7 @@
           })) : [],
           linked_issues_complete:row.linked_issues_complete === true,
           linked_issues_has_more:row.linked_issues_has_more === true,
+          linked_issues_next_cursor:typeof row.linked_issues_next_cursor === "string" ? row.linked_issues_next_cursor.slice(0,1024) : null,
           changed_files:row.changed_files,additions:row.additions,deletions:row.deletions,
           commits:row.commits,updated_at:String(row.updated_at || "").slice(0,80),
         }));
@@ -2959,6 +2974,31 @@
             status:String(file.status || "").slice(0,40),additions:file.additions,deletions:file.deletions,changes:file.changes,
             patch:String(file.patch || "").slice(0,300),patch_available:file.patch_available === true,
             patch_truncated:file.patch_truncated === true,url:String(file.url || "").slice(0,2048),
+          })) : [],
+          files_returned_by_github:row.files_returned_by_github,files_included:row.files_included,
+          files_truncated:row.files_truncated === true,files_api_cap_reached:row.files_api_cap_reached === true,
+          files_only_on_first_page:row.files_only_on_first_page === true,
+          files_available_on_this_page:row.files_available_on_this_page === true,
+          url:String(row.url || "").slice(0,2048),
+        }));
+      }
+      if (toolName === "compare_commits") {
+        return rows.slice(0,1).map(row => ({
+          repository:String(row.repository || "").slice(0,240),base:String(row.base || "").slice(0,255),
+          head:String(row.head || "").slice(0,255),status:String(row.status || "").slice(0,40),
+          ahead_by:row.ahead_by,behind_by:row.behind_by,total_commits:row.total_commits,
+          merge_base_sha:String(row.merge_base_sha || "").slice(0,40),
+          commits:Array.isArray(row.commits) ? row.commits.slice(0,20).map(commit => ({
+            sha:String(commit.sha || "").slice(0,40),message:String(commit.message || "").slice(0,800),
+            url:String(commit.url || "").slice(0,2048),
+          })) : [],
+          files:Array.isArray(row.files) ? row.files.slice(0,100).map((file,index) => ({
+            filename:String(file.filename || "").slice(0,500),
+            previous_filename:String(file.previous_filename || "").slice(0,500),
+            status:String(file.status || "").slice(0,40),
+            additions:file.additions,deletions:file.deletions,changes:file.changes,
+            ...(index < 20 ? {patch:String(file.patch || "").slice(0,300)} : {}),
+            url:index < 20 ? String(file.url || "").slice(0,2048) : "",
           })) : [],
           files_returned_by_github:row.files_returned_by_github,files_included:row.files_included,
           files_truncated:row.files_truncated === true,files_api_cap_reached:row.files_api_cap_reached === true,
@@ -3843,11 +3883,11 @@
                     base:String(row.base || "").slice(0,255),head:String(row.head || "").slice(0,255),
                     status:String(row.status || "").slice(0,40),ahead_by:row.ahead_by,behind_by:row.behind_by,
                     total_commits:row.total_commits,merge_base_sha:String(row.merge_base_sha || "").slice(0,40),
-                    files:Array.isArray(row.files) ? row.files.slice(0,30).map(file => ({
-                      filename:String(file.filename || "").slice(0,500),status:String(file.status || "").slice(0,40),
+                    files:Array.isArray(row.files) ? row.files.slice(0,100).map((file,index) => ({
+                      filename:String(file.filename || "").slice(0,500),previous_filename:String(file.previous_filename || "").slice(0,500),
+                      status:String(file.status || "").slice(0,40),
                       additions:file.additions,deletions:file.deletions,changes:file.changes,
-                      patch:String(file.patch || "").slice(0,300),patch_available:file.patch_available === true,
-                      patch_truncated:file.patch_truncated === true,url:String(file.url || "").slice(0,2048),
+                      ...(index < 20 ? {patch:String(file.patch || "").slice(0,300),url:String(file.url || "").slice(0,2048)} : {}),
                     })) : [],
                     files_included:row.files_included,files_truncated:row.files_truncated === true,
                     files_api_cap_reached:row.files_api_cap_reached === true,
@@ -3860,11 +3900,11 @@
           ...(result.results_truncated ? {results_truncated:true,omitted_results_count:result.omitted_results_count} : {}),
           ...(result.single_result_truncated ? {single_result_truncated:true} : {}),
         };
-        const previewLimit = rawName === "github.get_pull_request_files" ? 30000 : [
+        const previewLimit = ["github.get_pull_request_files","github.compare_commits"].includes(rawName) ? 30000 : [
            "github.list_pull_review_threads","github.list_pull_review_thread_comments","github.get_pull_request_file_patch",
            "github.get_pull_request","github.list_pull_requests","github.list_pull_reviews",
            "github.list_pull_review_comments","github.list_pull_comments","github.list_workflow_runs",
-           "github.list_workflow_run_artifacts","github.get_commit","github.compare_commits",
+           "github.list_workflow_run_artifacts","github.get_commit",
            "github.list_pull_request_linked_issues",
          ].includes(rawName) ? 6000 : 2000;
         while (JSON.stringify(preview).length > previewLimit && preview.results.length > 1) {
@@ -4061,7 +4101,24 @@
         }
         if (tool === "github.list_commits" && args.repository && args.ref) knownGithubRefs.add(args.repository + ":" + args.ref);
         if (tool === "github.list_directory" && args.repository && args.ref) knownGithubRefs.add(args.repository + ":" + args.ref);
-        if (tool === "github.get_commit" && args.repository && args.sha) knownGithubRefs.add(args.repository + ":" + String(args.sha).toLowerCase());
+        if (tool === "github.get_commit" && args.repository && args.sha) {
+          knownGithubRefs.add(args.repository + ":" + String(args.sha).toLowerCase());
+          rows.forEach(row => (Array.isArray(row.files) ? row.files : []).forEach(file => {
+            const path = String(file.filename || file.path || "");
+            if (path) knownGithubFileRefs.add(JSON.stringify([args.repository,args.sha,path]));
+          }));
+        }
+        if (tool === "github.compare_commits") {
+          const repository = String(args.repository || "");
+          for (const ref of [args.base,args.head]) {
+            if (!ref) continue;
+            rows.forEach(row => (Array.isArray(row.files) ? row.files : []).forEach(file => {
+              for (const path of [file.filename,file.previous_filename]) {
+                if (path) knownGithubFileRefs.add(JSON.stringify([repository,String(ref),String(path)]));
+              }
+            }));
+          }
+        }
         if (tool === "github.list_workflow_runs") {
           rows.forEach(row => {
             const runId = Number(row.id);
@@ -4362,11 +4419,18 @@
         }
         if (outcome.result?.ok && outcome.tool === "github.compare_commits") {
           const repository = String(outcome.result.arguments.repository || "");
-          for (const ref of [outcome.result.arguments.base,outcome.result.arguments.head]) if (ref) knownGithubRefs.add(repository + ":" + String(ref));
+          const refs = [outcome.result.arguments.base,outcome.result.arguments.head].filter(Boolean).map(String);
+          for (const ref of refs) knownGithubRefs.add(repository + ":" + ref);
           (outcome.result.results || []).forEach(row => {
             for (const sha of [row.merge_base_sha,...(Array.isArray(row.commits) ? row.commits.map(commit => commit.sha) : [])]) {
               if (/^[0-9a-fA-F]{7,40}$/.test(String(sha || ""))) knownGithubCommitRefs.add(repository + ":" + String(sha).toLowerCase());
             }
+            (Array.isArray(row.files) ? row.files : []).forEach(file => {
+              for (const path of [file.filename,file.previous_filename]) {
+                if (!path) continue;
+                for (const ref of refs) knownGithubFileRefs.add(JSON.stringify([repository,ref,String(path)]));
+              }
+            });
           });
         }
         if (outcome.result?.ok && outcome.tool === "github.list_issues") {
@@ -4430,6 +4494,12 @@
           (outcome.result.results || []).forEach(row => {
             for (const sha of [row.sha,...(Array.isArray(row.parents) ? row.parents : [])]) {
               if (/^[0-9a-fA-F]{7,40}$/.test(String(sha || ""))) knownGithubCommitRefs.add(repo + ":" + String(sha).toLowerCase());
+            }
+            if (outcome.tool === "github.get_commit") {
+              (Array.isArray(row.files) ? row.files : []).forEach(file => {
+                const path = String(file.filename || file.path || "");
+                if (path) knownGithubFileRefs.add(JSON.stringify([repo,String(outcome.result.arguments.sha || row.sha || ""),path]));
+              });
             }
           });
         }
