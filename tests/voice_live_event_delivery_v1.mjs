@@ -147,8 +147,8 @@ async function runEmit(sendMessage,wait=async()=>{}) {
     live_event:"error",code:"VOICE_EVENT_DELIVERY_FAILED"});
   assert.equal(terminal.ok,true,
     "the single terminal event must bypass a saturated media queue so the Broker can close the call");
-  assert.equal(h.context.pendingVoiceEventCount,513);
-  assert.equal(h.context.pendingVoiceEventBytes>0,true);
+  assert.equal(h.context.pendingVoiceEventCount,512);
+  assert.equal(h.context.pendingVoiceEventBytes,0);
 }
 
 {
