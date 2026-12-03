@@ -1152,7 +1152,7 @@ def test_desktop_checkpoint_delete_removes_both_corrupt_generations(tmp_path,mon
         damaged[-1]^=0x01
         path.write_bytes(damaged)
         path.chmod(0o600)
-    with pytest.raises(runner.CheckpointCorrupt,match="No valid desktop checkpoint generation"):
+    with pytest.raises(runner.CheckpointCorrupt,match="no valid recovery generation"):
         runner.desktop_checkpoint(owner,task)
     monkeypatch.setattr(runner,"reap_sessions",lambda:None)
     monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{})
@@ -1171,14 +1171,16 @@ def test_deleted_desktop_task_state_can_be_removed_after_key_loss(tmp_path,monke
     monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
     owner,task="c"*64,"d"*36
     target=directory/("desktop-"+owner+"-"+task+".bin")
+    backup=directory/(target.name+".prev")
     runner.desktop_checkpoint(owner,task,files=[])
-    assert target.exists()
-    # The task-scoped encrypted blob can be safely unlinked without decrypting
-    # it; deletion must not depend on a key that has already been lost.
+    runner.desktop_checkpoint(owner,task,files=[{"name":"latest.txt","data":"bmV4dA=="}])
+    assert target.exists() and backup.exists()
+    # Both task-scoped encrypted generations can be safely unlinked without
+    # decrypting them; deletion must not depend on a key that has already been lost.
     key.unlink()
     monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","0")
     assert runner.desktop_checkpoint(owner,task,clear=True,retire=True,allow_missing=True)==[]
-    assert not target.exists()
+    assert not target.exists() and not backup.exists()
     assert runner.desktop_task_retired(owner,task)
 
 

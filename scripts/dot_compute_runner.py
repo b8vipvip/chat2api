@@ -1311,7 +1311,9 @@ def _desktop_checkpoint_unlocked(owner, task, *, files=None, clear=False, retire
         raise Rejected("Desktop checkpoint exceeds storage budget")
 
     records=[]
-    for entry in directory.glob("desktop-*.bin*"):
+    checkpoint_paths=list(directory.glob("desktop-*.bin"))
+    checkpoint_paths.extend(directory.glob("desktop-*.bin.prev"))
+    for entry in {path.name:path for path in checkpoint_paths}.values():
         info=entry.lstat()
         if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
                 or info.st_mode&0o077 or info.st_nlink!=1):
