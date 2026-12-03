@@ -158,7 +158,7 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False):
                 for linked in item.get("linked_issues",[]) if isinstance(item.get("linked_issues",[]),list) else []:
                     if number(linked):
                         issues.add((repo,linked))
-            for key in ("default_branch","ref","branch","head_sha"):
+            for key in ("default_branch","ref","branch","head","base","head_sha","base_sha"):
                 if clean(item.get(key),255):
                     refs.add((repo,item[key]))
             if source in {"github.list_branches","github.list_tags"} and clean(item.get("name"),255):

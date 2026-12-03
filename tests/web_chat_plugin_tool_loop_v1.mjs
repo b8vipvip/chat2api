@@ -138,9 +138,9 @@ test("only selected and connected plugins are exposed to the model", () => {
   assert.deepEqual(names,[
     "github.search_repositories","github.get_repository","github.list_issues",
     "github.get_issue","github.list_pull_requests","github.get_pull_request",
-    "github.get_pull_request_files","github.list_commits","github.search_code","github.get_file_contents",
+    "github.get_pull_request_files","github.get_pull_request_file_patch","github.list_commits","github.compare_commits","github.search_code","github.get_file_contents",
     "github.list_issue_comments","github.list_pull_reviews","github.list_pull_review_comments","github.list_pull_comments","github.list_branches","github.get_commit","github.list_directory",
-    "github.search_issues","github.list_releases","github.list_tags","github.list_workflow_runs","github.list_workflow_jobs",
+    "github.search_issues","github.list_releases","github.list_tags","github.list_workflow_runs","github.list_workflow_jobs","github.list_workflow_run_artifacts",
     "github.get_workflow_job_logs","github.get_workflow_step_logs",
     "github.list_pull_review_threads","github.list_pull_review_thread_comments",
   ]);
@@ -1065,4 +1065,58 @@ test("GitHub Actions logs reject guessed job IDs even when the run is known", as
   assert.equal(h.calls.length,1,
     "the ungrounded job ID must be rejected before provider dispatch");
   assert.equal(h.assistant.toolEvents[1].status,"failed");
+});
+
+
+
+test("GitHub PR patch chunks require an exact changed file and the previous next_offset", async () => {
+  const h=makeHarness({
+    planner:[
+      JSON.stringify({tool_calls:[{name:"github.get_pull_request_files",arguments:{repository:"acme/project",pull_number:12,page:1}}]}),
+      JSON.stringify({tool_calls:[{name:"github.get_pull_request_file_patch",arguments:{repository:"acme/project",pull_number:12,path:"src/feature.py",offset:0}}]}),
+      JSON.stringify({tool_calls:[{name:"github.get_pull_request_file_patch",arguments:{repository:"acme/project",pull_number:12,path:"src/feature.py",offset:4500}}]}),
+      '{"tool_calls":[]}',
+    ],
+    toolHandler:async (provider,tool,args) => {
+      if(tool==="get_pull_request_files") return {data:[{repository:"acme/project",number:12,filename:"src/feature.py"}]};
+      assert.equal(tool,"get_pull_request_file_patch");
+      if(args.offset===0) return {data:[{repository:"acme/project",pull_number:12,filename:args.path,patch:"first chunk",has_more:true,next_offset:4500}]};
+      assert.equal(args.offset,4500);
+      return {data:[{repository:"acme/project",pull_number:12,filename:args.path,patch:"second chunk",has_more:false}]};
+    },
+  });
+  const result=await h.api.runAutonomousPluginToolLoop(
+    [{role:"user",content:"检查 acme/project PR #12 的完整文件差异"}],
+    h.assistant,"key",h.recoveryApi,"req",
+  );
+  assert.equal(result.toolCalls,3);
+  assert.deepEqual(h.calls.map(row=>row[1]),["get_pull_request_files","get_pull_request_file_patch","get_pull_request_file_patch"]);
+  assert.equal(h.calls[2][2].offset,4500);
+});
+
+test("GitHub Artifacts require a known Actions run and Commit compare requires known refs", async () => {
+  const h=makeHarness({
+    planner:[
+      JSON.stringify({tool_calls:[{name:"github.list_workflow_runs",arguments:{repository:"acme/project",branch:"main"}}]}),
+      JSON.stringify({tool_calls:[{name:"github.list_workflow_run_artifacts",arguments:{repository:"acme/project",run_id:987654321}}]}),
+      JSON.stringify({tool_calls:[{name:"github.list_branches",arguments:{repository:"acme/project"}}]}),
+      JSON.stringify({tool_calls:[{name:"github.compare_commits",arguments:{repository:"acme/project",base:"main",head:"feature/patch"}}]}),
+      '{"tool_calls":[]}',
+    ],
+    toolHandler:async (provider,tool,args) => {
+      if(tool==="list_workflow_runs") return {data:[{id:987654321,branch:"main"}]};
+      if(tool==="list_workflow_run_artifacts") return {data:[{repository:"acme/project",run_id:987654321,artifact_id:765,name:"build.zip",size_in_bytes:100,expires_at:"2027-01-01T00:00:00Z"}]};
+      if(tool==="list_branches") return {data:[{name:"feature/patch"}]};
+      assert.equal(tool,"compare_commits");
+      assert.equal(args.base,"main");
+      assert.equal(args.head,"feature/patch");
+      return {data:[{repository:"acme/project",base:args.base,head:args.head,ahead_by:1,behind_by:0,files:[]}]};
+    },
+  });
+  const result=await h.api.runAutonomousPluginToolLoop(
+    [{role:"user",content:"查看 acme/project main 和 feature/patch 的 Actions 产物并对比分支"}],
+    h.assistant,"key",h.recoveryApi,"req",
+  );
+  assert.equal(result.toolCalls,4);
+  assert.deepEqual(h.calls.map(row=>row[1]),["list_workflow_runs","list_workflow_run_artifacts","list_branches","compare_commits"]);
 });

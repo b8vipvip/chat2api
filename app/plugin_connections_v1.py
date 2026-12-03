@@ -1495,7 +1495,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                     patch_chars += len(line)
                                 patch_text = "".join(chunks)
                         patch_length = len(patch_text)
-                        chunk_size = 12000
+                        chunk_size = 4500
                         if offset > patch_length:
                             raise HTTPException(416, "patch offset exceeds available diff length", headers=_PRIVATE_HEADERS)
                         patch_chunk = patch_text[offset:offset + chunk_size]

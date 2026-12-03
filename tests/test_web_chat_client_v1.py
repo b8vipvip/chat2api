@@ -721,6 +721,10 @@ def test_github_plugin_ui_prompts_for_oauth_scope_reauthorization() -> None:
     assert 'if (plugin.connected && plugin.enabled && plugin.configured && !needsReauthorization)' in source
     assert 'name:"github.get_workflow_job_logs"' in source
     assert 'name:"github.get_workflow_step_logs"' in source
+    assert 'name:"github.list_workflow_run_artifacts"' in source
+    assert 'name:"github.get_pull_request_file_patch"' in source
+    assert 'name:"github.compare_commits"' in source
+    assert "PR 深度审查时" in source and "Actions Artifacts" in source
     assert '必须先调用 list_workflow_jobs' in source
 
 
