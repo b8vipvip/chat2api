@@ -326,6 +326,18 @@ def test_artifact_pr_patch_compare_and_prior_turn_provenance():
     assert len(prior)==1 and prior[0]["prior_context"] is True
     assert recovery._allowed("github.get_issue",repo|{"issue_number":44},prompt,prior,bindings)
     assert recovery._allowed("github.get_issue",{"repository":"owner/shared","issue_number":45},prompt,prior,bindings)
+    file_rows=[{"repository":"owner/repo","number":12,"filename":f"src/module-{index}.py"} for index in range(50)]
+    file_conversation={"messages":[
+        {"id":"file-list","role":"assistant","toolEvents":[{
+            "status":"completed","arguments":json.dumps({"repository":"owner/repo","pull_number":12,"page":1}),
+            "resultPreview":json.dumps({"tool":"github.get_pull_request_files","results":file_rows}),
+        }]},
+        {"id":"new","role":"assistant","pending":True,"recoveryStatus":"tool_planning"},
+    ]}
+    file_prior=recovery._prior_context_rows(file_conversation,"new",bindings)
+    assert recovery._allowed("github.get_pull_request_file_patch",{
+        "repository":"owner/repo","pull_number":12,"path":"src/module-49.py","offset":0,
+    },prompt,file_prior,bindings)
     tool_messages=recovery._tool_messages(prior)
     assert "stale_prior_turn_locator_only" in tool_messages[0]["content"]
 
