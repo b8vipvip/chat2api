@@ -18,7 +18,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, unquote, urlencode, urlsplit
+from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
@@ -155,6 +155,44 @@ def _github_ref(value: Any) -> str | None:
     ):
         raise HTTPException(422, "ref must be a valid branch, tag or commit reference", headers=_PRIVATE_HEADERS)
     return value.strip()
+
+
+def _github_download_url(value: Any, base_url: str) -> str:
+    if not isinstance(value, str) or not value or len(value) > 8192:
+        raise HTTPException(502, "GitHub 日志下载地址无效", headers=_PRIVATE_HEADERS)
+    absolute = urljoin(base_url, value)
+    try:
+        parsed = urlsplit(absolute)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        port = parsed.port
+    except ValueError as exc:
+        raise HTTPException(502, "GitHub 日志下载地址无效", headers=_PRIVATE_HEADERS) from exc
+    trusted_host = (
+        host in {"github.com", "githubusercontent.com", "actions.githubusercontent.com"}
+        or host.endswith((".githubusercontent.com", ".actions.githubusercontent.com",
+                          ".amazonaws.com", ".blob.core.windows.net"))
+    )
+    if (parsed.scheme != "https" or not trusted_host or parsed.username or parsed.password
+            or port not in (None, 443) or not parsed.path or parsed.fragment):
+        raise HTTPException(502, "GitHub 返回了不安全的日志下载地址", headers=_PRIVATE_HEADERS)
+    return absolute
+
+
+def _github_log_excerpt(value: str, limit: int = 24000) -> tuple[str, list[str], int, bool]:
+    lines = value.splitlines()
+    markers = [
+        index for index, line in enumerate(lines)
+        if re.search(r"(?i)(\b(?:error|failed|failure|traceback|exception|assertionerror|fatal)\b|exit code|process completed with exit code)", line)
+    ]
+    selected: set[int] = set()
+    for index in markers[-6:]:
+        selected.update(range(max(0, index - 2), min(len(lines), index + 5)))
+    selected.update(range(max(0, len(lines) - 60), len(lines)))
+    excerpt = "\n".join(f"[{index + 1}] {lines[index]}" for index in sorted(selected))
+    truncated = len(excerpt) > limit or len(lines) > len(selected)
+    if len(excerpt) > limit:
+        excerpt = excerpt[-limit:]
+    return excerpt, [lines[index][:300] for index in markers[-12:]], len(lines), truncated
 
 
 def _github_page(value: Any) -> int:
@@ -1610,6 +1648,53 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             } for step in (row.get("steps") or [])[:30] if isinstance(step, dict)],
                         } for row in raw["jobs"][:20] if isinstance(row, dict)]
                         pagination = {"page": page, "per_page": 20, "has_more": _github_has_more(response)}
+                    elif tool_name in {"get_workflow_job_logs", "get_workflow_step_logs"}:
+                        repository = _github_repo_name(payload.get("repository"))
+                        run_id = _github_run_id(payload.get("run_id"))
+                        job_id = _github_run_id(payload.get("job_id"))
+                        step_number = None
+                        if tool_name == "get_workflow_step_logs":
+                            step_number = payload.get("step_number")
+                            if type(step_number) is not int or not 1 <= step_number <= 1000:
+                                raise HTTPException(422, "step_number must be an integer between 1 and 1000", headers=_PRIVATE_HEADERS)
+                            suffix = f"/actions/jobs/{job_id}/steps/{step_number}/logs"
+                        else:
+                            suffix = f"/actions/jobs/{job_id}/logs"
+                        api_url = "https://api.github.com/repos/" + repository + suffix
+                        response = await client.get(api_url, headers=github_headers)
+                        if response.status_code != 302:
+                            response.raise_for_status()
+                            raise HTTPException(502, "GitHub 未返回可用的 Actions 日志下载链接", headers=_PRIVATE_HEADERS)
+                        download_url = _github_download_url(response.headers.get("Location"), api_url)
+                        downloaded = bytearray()
+                        download_truncated = False
+                        async with client.stream(
+                            "GET", download_url, headers={"Accept": "text/plain"},
+                        ) as log_response:
+                            log_response.raise_for_status()
+                            async for chunk in log_response.aiter_bytes():
+                                remaining = 512 * 1024 - len(downloaded)
+                                if remaining <= 0:
+                                    download_truncated = True
+                                    break
+                                if len(chunk) > remaining:
+                                    downloaded.extend(chunk[:remaining])
+                                    download_truncated = True
+                                    break
+                                downloaded.extend(chunk)
+                        log_text = bytes(downloaded).decode("utf-8", errors="replace")
+                        excerpt, error_markers, line_count, excerpt_truncated = _github_log_excerpt(log_text)
+                        data = [{
+                            "repository": repository, "run_id": run_id, "job_id": job_id,
+                            "step_number": step_number,
+                            "log_excerpt": excerpt,
+                            "error_markers": error_markers,
+                            "line_count": line_count,
+                            "downloaded_bytes": len(downloaded),
+                            "download_truncated": download_truncated,
+                            "excerpt_truncated": excerpt_truncated,
+                            "url": f"https://github.com/{repository}/actions/runs/{run_id}/job/{job_id}",
+                        }]
                     elif tool_name == "list_pull_review_threads":
                         repository = _github_repo_name(payload.get("repository"))
                         pull_number = _github_resource_number(payload.get("pull_number"))

@@ -186,7 +186,7 @@ def test_full_catalog_enforces_pagination_path_ref_run_and_review_cursor_provena
     ]
     def allowed(name,params):
         return recovery._allowed(name,params,prompt,history,bindings)
-    assert len(recovery._TOOLS)==26
+    assert len(recovery._TOOLS)==28
     assert allowed("github.get_file_contents",{**repo,"ref":"main","path":"README.md"})
     assert not allowed("github.get_file_contents",{**repo,"ref":"other","path":"README.md"})
     assert allowed("github.list_directory",{**repo,"ref":"main","path":"src"})
@@ -195,6 +195,13 @@ def test_full_catalog_enforces_pagination_path_ref_run_and_review_cursor_provena
     assert not allowed("github.list_directory",{**repo,"ref":"main","path":"","page":3})
     assert allowed("github.list_workflow_jobs",{**repo,"run_id":123456})
     assert not allowed("github.list_workflow_jobs",{**repo,"run_id":888888})
+    jobs_history = history + [row("github.list_workflow_jobs",{**repo,"run_id":123456},[
+        {"repository":"owner/repo","run_id":123456,"id":987654,"steps":[{"number":3,"name":"pytest"}]}
+    ])]
+    assert recovery._allowed("github.get_workflow_job_logs",{**repo,"run_id":123456,"job_id":987654},prompt,jobs_history,bindings)
+    assert recovery._allowed("github.get_workflow_step_logs",{**repo,"run_id":123456,"job_id":987654,"step_number":3},prompt,jobs_history,bindings)
+    assert not recovery._allowed("github.get_workflow_job_logs",{**repo,"run_id":123456,"job_id":987655},prompt,jobs_history,bindings)
+    assert not recovery._allowed("github.get_workflow_step_logs",{**repo,"run_id":123456,"job_id":987654,"step_number":4},prompt,jobs_history,bindings)
     assert allowed("github.list_pull_review_threads",{**repo,"pull_number":12,"cursor":"thread-cursor"})
     assert not allowed("github.list_pull_review_threads",{**repo,"pull_number":12,"cursor":"invented"})
     assert allowed("github.list_pull_review_thread_comments",{**repo,"pull_number":12,"thread_id":"thread123","cursor":"comment-cursor"})

@@ -1480,3 +1480,96 @@ def test_slack_thread_scope_gate_is_conversation_specific():
     assert _slack_missing_scopes("get_thread", ["im:history"], "D12345678") == []
     assert _slack_missing_scopes("get_thread", ["groups:history"], "G12345678") == []
     assert _slack_missing_scopes("get_thread", ["channels:history"], "D12345678") == ["im:history"]
+
+
+
+
+def test_github_actions_job_and_step_logs_follow_only_trusted_redirects_and_bound_output(tmp_path: Path, monkeypatch):
+    from app.plugin_connections_v1 import _github_download_url, _github_log_excerpt
+
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider(
+        "github", enabled=True, client_id="gh-client",
+        client_secret="gh-secret", private_repos=False,
+    )
+    with TestClient(app) as client:
+        user = register(client, "github-actions-logs@example.com")
+        store.save_connection(
+            user["user_id"], "github", "42", "octocat",
+            "github-actions-token", "", ["read:user"], None,
+        )
+        login = client.post(
+            "/api/user/login",
+            json={"email": "github-actions-logs@example.com", "password": PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+
+        log_text = "\n".join(
+            [f"line {index}: normal output" for index in range(120)]
+            + ["Traceback (most recent call last):", "AssertionError: expected green build"]
+            + [f"tail {index}" for index in range(10)]
+        )
+        calls = []
+        class ApiResponse:
+            status_code = 302
+            headers = {"Location": "https://pipelines.actions.githubusercontent.com/signed/job-log"}
+            def raise_for_status(self):
+                return None
+
+        class DownloadResponse:
+            status_code = 200
+            def raise_for_status(self):
+                return None
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+            async def aiter_bytes(self):
+                yield log_text.encode("utf-8")
+
+        class FakeAsyncClient:
+            def __init__(self, *args, **kwargs):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+            async def get(self, url, **kwargs):
+                calls.append(("get",url,kwargs))
+                assert url.endswith("/actions/jobs/987654/logs") or url.endswith("/actions/jobs/987654/steps/3/logs")
+                assert kwargs["headers"]["Authorization"] == "Bearer github-actions-token"
+                return ApiResponse()
+            def stream(self, method, url, **kwargs):
+                calls.append(("stream",method,url,kwargs))
+                assert method == "GET"
+                assert "Authorization" not in kwargs.get("headers",{})
+                return DownloadResponse()
+
+        monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+        job = client.post(
+            "/api/user/plugins/github/tools/get_workflow_job_logs",
+            headers=ORIGIN,
+            json={"repository":"owner/repo","run_id":123456,"job_id":987654},
+        )
+        assert job.status_code == 200, job.text
+        row = job.json()["data"][0]
+        assert "AssertionError: expected green build" in row["log_excerpt"]
+        assert row["line_count"] == 132
+        assert row["url"].endswith("/actions/runs/123456/job/987654")
+        assert calls[0][1].endswith("/actions/jobs/987654/logs")
+        assert calls[1][2] == "https://pipelines.actions.githubusercontent.com/signed/job-log"
+
+        step = client.post(
+            "/api/user/plugins/github/tools/get_workflow_step_logs",
+            headers=ORIGIN,
+            json={"repository":"owner/repo","run_id":123456,"job_id":987654,"step_number":3},
+        )
+        assert step.status_code == 200, step.text
+        assert calls[2][1].endswith("/actions/jobs/987654/steps/3/logs")
+
+        with pytest.raises(Exception):
+            _github_download_url("https://evil.example/logs", "https://api.github.com/repos/owner/repo")
+        excerpt, markers, line_count, truncated = _github_log_excerpt("x" * 30000, limit=1000)
+        assert len(excerpt) <= 1000 and truncated and line_count == 1
