@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import subprocess
+import time
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -1102,8 +1103,13 @@ def test_voice_worker_event_ack_is_a_server_broker_ack_not_local_socket_send(tmp
                 }
 
 
-def test_live_voice_idle_public_socket_terminates_when_worker_disconnects(tmp_path: Path) -> None:
-    """An idle browser call must not hang after its assigned Worker socket disappears."""
+def test_live_voice_idle_public_socket_terminates_when_worker_disconnects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An idle call must close when its assigned Worker fails to resume in time."""
+    # Exercise real grace expiry without exceeding the CI test timeout.
+    grace_seconds = 0.25
+    monkeypatch.setattr("app.main.VOICE_WORKER_RESUME_GRACE_SECONDS", grace_seconds)
     app = app_live(tmp_path)
     # This regression asserts durable admission holds, which app_live does
     # not normally install for tests that only exercise the Voice relay.
@@ -1126,19 +1132,21 @@ def test_live_voice_idle_public_socket_terminates_when_worker_disconnects(tmp_pa
                 assert started["type"] == "voice.live.start"
                 request_id = started["request_id"]
 
-                # No microphone/audio frames or user controls are sent. Closing
-                # the assigned Worker must itself terminate the server relay.
+                # No microphone/audio frames, user controls or resume are sent.
+                # The relay must close itself after the recovery window expires.
+                disconnect_started = time.monotonic()
                 extension.close()
                 error = live.receive_json()
                 assert error["type"] == "error"
-                assert error["code"] == "GPT_LIVE_WORKER_DISCONNECTED"
+                assert error["code"] == "GPT_LIVE_WORKER_RESUME_TIMEOUT"
+                assert time.monotonic() - disconnect_started >= grace_seconds
                 closed = live.receive_json()
                 assert closed["type"] == "session.closed"
                 assert closed["status"] == "error"
 
         row = app.state.telemetry.get(request_id)
         assert row["status"] == "error"
-        assert "disconnected" in row["error"].lower()
+        assert "did not resume" in row["error"].lower()
         first_reservation=app.state.quota_reservations.get(request_id)
         assert first_reservation and first_reservation["state"]=="released", (
             "a Worker restart before any completed response must release the old admission hold"
