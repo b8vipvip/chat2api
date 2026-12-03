@@ -112,10 +112,71 @@ def _dpapi_transform(data, protect):
             kernel32.LocalFree(description)
 
 
+def _device_config_path(value):
+    path=Path(value).expanduser()
+    if not path.is_absolute():
+        path=Path(os.path.abspath(path))
+    if path.name in {"",".",".."}:
+        raise ValueError("Invalid local device config path")
+    return path
+
+
+def _open_device_config_parent(path,*,create):
+    """Open the credential directory without traversing a POSIX symlink."""
+    parent=path.parent
+    if os.name=="nt":
+        if create:
+            parent.mkdir(parents=True,exist_ok=True)
+        for candidate in reversed((parent,*parent.parents)):
+            info=candidate.lstat()
+            is_junction=getattr(candidate,"is_junction",None)
+            if (not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode)
+                    or (callable(is_junction) and is_junction())):
+                raise ValueError("Local device config directory cannot be a link")
+        return None
+    flags=os.O_RDONLY|os.O_DIRECTORY|getattr(os,"O_NOFOLLOW",0)
+    fd=os.open(path.anchor or "/",flags)
+    try:
+        for component in parent.parts[1:]:
+            if create:
+                try:
+                    os.mkdir(component,0o700,dir_fd=fd)
+                except FileExistsError:
+                    pass
+            child=os.open(component,flags,dir_fd=fd)
+            os.close(fd)
+            fd=child
+        info=os.fstat(fd)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid():
+            raise ValueError("Unsafe local device config directory owner")
+        if create:
+            os.fchmod(fd,0o700)
+        elif info.st_mode&0o077:
+            raise ValueError("Unsafe local device config directory permissions")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _device_config_stat(path,parent_fd):
+    if parent_fd is not None:
+        return os.stat(path.name,dir_fd=parent_fd,follow_symlinks=False)
+    return path.lstat()
+
+
+def _device_config_unlink_temp(path,parent_fd,temp_name):
+    if parent_fd is not None:
+        try:
+            os.unlink(temp_name,dir_fd=parent_fd)
+        except FileNotFoundError:
+            pass
+    else:
+        (path.parent/temp_name).unlink(missing_ok=True)
+
+
 def save_device_config(path, config):
-    path=Path(path).expanduser()
-    if path.exists() and path.is_symlink():
-        raise ValueError("Local device config cannot be a symlink")
+    path=_device_config_path(path)
     server=server_origin(str(config.get("server") or ""))
     device_id=str(config.get("id") or "")
     token=str(config.get("token") or "")
@@ -131,46 +192,57 @@ def save_device_config(path, config):
         stored=b"CHAT2API-DOT-LOCAL-1\ndpapi\n"+base64.b64encode(_dpapi_transform(payload,True))
     else:
         stored=b"CHAT2API-DOT-LOCAL-1\nplain\n"+payload
-    parent=path.parent
-    parent.mkdir(parents=True,exist_ok=True)
-    if os.name!="nt":
-        os.chmod(parent,0o700)
-    if parent.is_symlink():
-        raise ValueError("Local device config directory cannot be a symlink")
-    temp=parent/(path.name+"."+uuid.uuid4().hex+".tmp")
-    flags=os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,"O_NOFOLLOW",0)
-    fd=os.open(temp,flags,0o600)
+    parent_fd=_open_device_config_parent(path,create=True)
+    temp_name=path.name+"."+uuid.uuid4().hex+".tmp"
     try:
+        try:
+            existing=_device_config_stat(path,parent_fd)
+        except FileNotFoundError:
+            existing=None
+        if existing is not None and (not stat.S_ISREG(existing.st_mode) or existing.st_nlink!=1):
+            raise ValueError("Refusing to replace an unsafe local device config")
+        flags=os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,"O_NOFOLLOW",0)
+        if os.name=="nt":
+            fd=os.open(path.parent/temp_name,flags,0o600)
+        else:
+            fd=os.open(temp_name,flags,0o600,dir_fd=parent_fd)
         with os.fdopen(fd,"wb") as target:
             target.write(stored)
             target.flush()
             os.fsync(target.fileno())
-        os.replace(temp,path)
-        if os.name!="nt":
-            os.chmod(path,0o600)
+        if os.name=="nt":
+            os.replace(path.parent/temp_name,path)
+        else:
+            os.replace(temp_name,path.name,src_dir_fd=parent_fd,dst_dir_fd=parent_fd)
+            os.fsync(parent_fd)
     finally:
-        temp.unlink(missing_ok=True)
+        _device_config_unlink_temp(path,parent_fd,temp_name)
+        if parent_fd is not None:
+            os.close(parent_fd)
 
 
 def load_device_config(path):
-    path=Path(path).expanduser()
-    before=path.lstat()
-    if (not stat.S_ISREG(before.st_mode) or before.st_nlink!=1 or before.st_size>8192
-            or (os.name!="nt" and before.st_mode&0o077)):
-        raise ValueError("Unsafe local device config permissions")
-    flags=os.O_RDONLY|getattr(os,"O_BINARY",0)|getattr(os,"O_NOFOLLOW",0)
-    fd=os.open(os.fspath(path),flags)
+    path=_device_config_path(path)
+    parent_fd=_open_device_config_parent(path,create=False)
+    fd=None
     try:
+        before=_device_config_stat(path,parent_fd)
+        if (not stat.S_ISREG(before.st_mode) or before.st_nlink!=1 or before.st_size>8192
+                or (os.name!="nt" and before.st_mode&0o077)):
+            raise ValueError("Unsafe local device config permissions")
+        flags=os.O_RDONLY|getattr(os,"O_BINARY",0)|getattr(os,"O_NOFOLLOW",0)
+        fd=os.open(path.name if parent_fd is not None else os.fspath(path),flags,
+                   **({"dir_fd":parent_fd} if parent_fd is not None else {}))
         opened=os.fstat(fd)
-        current=path.lstat()
-        rows=(before,opened,current)
-        if (any(not stat.S_ISREG(row.st_mode) or row.st_nlink!=1 for row in rows)
-                or not (before.st_size==opened.st_size==current.st_size<=8192)
+        current=_device_config_stat(path,parent_fd)
+        identity=lambda row:(row.st_dev,row.st_ino)
+        signature=lambda row:(row.st_size,row.st_mtime_ns,row.st_ctime_ns)
+        if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink!=1
+                or not stat.S_ISREG(current.st_mode) or current.st_nlink!=1
+                or before.st_size!=opened.st_size or opened.st_size!=current.st_size
                 or (os.name!="nt" and (
-                    (before.st_dev,before.st_ino)!=(opened.st_dev,opened.st_ino)
-                    or (opened.st_dev,opened.st_ino)!=(current.st_dev,current.st_ino)
-                    or (before.st_mtime_ns,before.st_ctime_ns)!=(opened.st_mtime_ns,opened.st_ctime_ns)
-                    or (opened.st_mtime_ns,opened.st_ctime_ns)!=(current.st_mtime_ns,current.st_ctime_ns)
+                    identity(before)!=identity(opened) or identity(opened)!=identity(current)
+                    or signature(before)!=signature(opened) or signature(opened)!=signature(current)
                 ))
                 or (os.name=="nt" and before.st_ino and opened.st_ino and current.st_ino
                     and not (before.st_ino==opened.st_ino==current.st_ino))
@@ -178,10 +250,14 @@ def load_device_config(path):
             raise ValueError("Unsafe local device config changed while opening")
         with os.fdopen(os.dup(fd),"rb") as source:
             raw=source.read(8193)
-        if len(raw)!=opened.st_size or len(raw)>8192:
+        after=os.fstat(fd)
+        if len(raw)!=opened.st_size or len(raw)>8192 or signature(opened)!=signature(after):
             raise ValueError("Local device config changed while reading")
     finally:
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
+        if parent_fd is not None:
+            os.close(parent_fd)
     parts=raw.split(b"\n",2)
     if len(parts)!=3 or parts[0]!=b"CHAT2API-DOT-LOCAL-1":
         raise ValueError("Unsupported local device config format")
@@ -201,15 +277,29 @@ def load_device_config(path):
         raise ValueError("Invalid saved local device authorization")
     return value
 
+
 def forget_device_config(path):
-    path=Path(path).expanduser()
-    if not path.exists() and not path.is_symlink():
+    path=_device_config_path(path)
+    try:
+        parent_fd=_open_device_config_parent(path,create=False)
+    except FileNotFoundError:
         return False
-    info=path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:
-        raise ValueError("Refusing to remove an unsafe local device config")
-    path.unlink()
-    return True
+    try:
+        try:
+            info=_device_config_stat(path,parent_fd)
+        except FileNotFoundError:
+            return False
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:
+            raise ValueError("Refusing to remove an unsafe local device config")
+        if parent_fd is not None:
+            os.unlink(path.name,dir_fd=parent_fd)
+            os.fsync(parent_fd)
+        else:
+            path.unlink()
+        return True
+    finally:
+        if parent_fd is not None:
+            os.close(parent_fd)
 
 
 def capture_frame():
@@ -260,19 +350,24 @@ def read_selected_text(path, check, confirm):
         opened=os.fstat(fd)
         current=selected.lstat()
         identity=lambda row:(row.st_dev,row.st_ino)
+        signature=lambda row:(row.st_size,row.st_mtime_ns,row.st_ctime_ns)
         if (not stat.S_ISREG(opened.st_mode) or not stat.S_ISREG(current.st_mode)
                 or identity(before)!=identity(opened) or identity(opened)!=identity(current)):
             raise ValueError("Selected file changed while opening")
-        # Require a real file identity on every platform. O_NOFOLLOW blocks
-        # final-component symlinks where available; the inode comparison also
-        # catches a regular-file replacement between lstat and open.
         if not before.st_ino or not opened.st_ino or not current.st_ino:
             raise ValueError("Filesystem cannot verify selected file identity")
         if before.st_nlink!=1 or opened.st_nlink!=1 or current.st_nlink!=1:
             raise ValueError("Hard-linked files cannot be shared")
+        if signature(before)!=signature(opened):
+            raise ValueError("Selected file changed while opening")
         check()
-        with os.fdopen(fd,"rb",closefd=False) as source:
+        with os.fdopen(os.dup(fd),"rb") as source:
             raw=source.read(8193)
+        after=os.fstat(fd)
+        current_after=selected.lstat()
+        if (signature(opened)!=signature(after) or identity(after)!=identity(current_after)
+                or signature(after)!=signature(current_after)):
+            raise ValueError("Selected file changed while reading")
     finally:
         os.close(fd)
     if len(raw)>8192 or b"\x00" in raw:
@@ -281,7 +376,6 @@ def read_selected_text(path, check, confirm):
     if not confirm():
         return "denied","",""
     return "completed",text,""
-
 
 def execute_local_job(job, check, upload, *, allow_input=False):
     action=job.get("action")
