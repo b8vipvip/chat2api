@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - scripts/dot_local_client.py
+      - scripts/build_dot_local_client.ps1
       - tests/test_dot_local_client.py
       - .github/workflows/p01-windows-lock.yml
   pull_request:
@@ -32,6 +33,17 @@ jobs:
         run: python -m pip install -e ".[dev]" pillow
       - name: Verify DPAPI-protected Dot local device credentials
         run: python -m pytest -q tests/test_dot_local_client.py
+      - name: Build portable Windows x64 Dot local device client
+        run: |
+          python -m pip install pyinstaller pyautogui
+          .\scripts\build_dot_local_client.ps1
+      - name: Upload portable Dot local device client
+        uses: actions/upload-artifact@v7
+        with:
+          name: Chat2API-Dot-LocalClient-windows-x64
+          path: dist/Chat2API-Dot-LocalClient.exe
+          if-no-files-found: error
+          retention-days: 30
       - name: Verify Windows byte-range locking and lifespan behavior
         run: >-
           python -m pytest -q tests/test_runtime_single_process_guard.py
