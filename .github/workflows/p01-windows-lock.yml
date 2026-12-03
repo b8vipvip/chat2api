@@ -13,6 +13,7 @@ on:
       - app/runtime_single_process_guard.py
       - tests/test_runtime_single_process_guard.py
       - scripts/dot_local_client.py
+      - scripts/build_dot_local_client.ps1
       - tests/test_dot_local_client.py
       - .github/workflows/p01-windows-lock.yml
   workflow_dispatch:
@@ -23,7 +24,7 @@ permissions:
 jobs:
   windows-lock:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
