@@ -17,10 +17,14 @@
           continue;
         }
         if (wrapper.contains(target)) continue;
-        wrapper.classList.add("native-source-chip-dismissed");
         close(false);
       }
     }, true);
+  }
+  function pruneSourceChipPopovers() {
+    for (const [wrapper] of activeSourceChipPopovers) {
+      if (wrapper.isConnected === false) activeSourceChipPopovers.delete(wrapper);
+    }
   }
   const HTML_TAGS = new Set(["div","p","span","strong","em","h1","h2","h3","h4","ul","ol","li","blockquote","pre","code","table","thead","tbody","tr","td","th","figure","figcaption","img","hr","br","a","details","summary","input","select","option","button"]);
   const MATH_TAGS = new Set(["math","semantics","mrow","mi","mo","mn","msub","mfrac","mtext","annotation","mover","munder","munderover","msup","msubsup","msqrt","mroot","mspace","mstyle","mtable","mtr","mtd","mmultiscripts","mphantom","menclose","mpadded","merror","ms","mfenced","mprescripts","none","mstack","mlongdiv","msgroup","msrow","mscarries","mscarry","msline"]);
@@ -2151,6 +2155,7 @@
   }
   function renderNativeSnapshot(host,snapshot,sourceReferences=[],onInteraction=null,options=null) {
     if (!host || !validateSnapshot(snapshot)) return false;
+    pruneSourceChipPopovers();
     try {
       const state = document.createElement("div");
       state.className = "native-delivery-state";
