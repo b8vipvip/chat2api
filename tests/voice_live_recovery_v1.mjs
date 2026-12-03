@@ -60,9 +60,9 @@ function harness(rows) {
 
 {
   const h=harness([
-    {status:{ok:true,active:true,requestId:"live_1234567890abcdef1234567890abcdef",
+    {status:{ok:true,present:true,active:true,requestId:"live_1234567890abcdef1234567890abcdef",
       sessionId:"gptlive_"+"b".repeat(32)}},
-    {status:{ok:true,active:true,requestId:"live_abcdef1234567890abcdef1234567890",
+    {status:{ok:true,present:true,active:true,requestId:"live_abcdef1234567890abcdef1234567890",
       sessionId:"gptlive_"+"c".repeat(32)}},
   ]);
   assert.equal(await h.api.recoverPageOwnedVoiceSession(h.connection),false,
@@ -71,15 +71,24 @@ function harness(rows) {
 }
 
 {
-  const h=harness([{status:{ok:true,active:true,requestId:"bad id",sessionId:"gptlive_"+"d".repeat(32)}}]);
+  const h=harness([{status:{ok:true,present:true,active:true,requestId:"bad id",sessionId:"gptlive_"+"d".repeat(32)}}]);
   assert.equal(await h.api.recoverPageOwnedVoiceSession(h.connection),false,
     "malformed page state must not be sent to the authenticated Worker socket");
   assert.equal(h.sent.length,0);
 }
 
 {
+  const h=harness([{status:{ok:true,present:true,active:false,requestId:"",sessionId:""}}]);
+  assert.deepEqual(await h.api.recoverPageOwnedVoiceSession(h.connection),
+    {requestId:"",resumed:false,ambiguous:false},
+    "an injected but idle ChatGPT tab must not block a brand-new Voice session");
+  assert.equal(h.sent.length,0);
+}
+
+{
   const h=harness([{throw:true}]);
-  assert.equal(await h.api.recoverPageOwnedVoiceSession(h.connection),false,
+  assert.deepEqual(await h.api.recoverPageOwnedVoiceSession(h.connection),
+    {requestId:"",resumed:false,ambiguous:false},
     "a page without the original Content Script cannot resume a Voice call");
   assert.equal(h.sent.length,0);
 }
