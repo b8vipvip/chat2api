@@ -358,7 +358,10 @@ def read_selected_text(path, check, confirm):
             raise ValueError("Filesystem cannot verify selected file identity")
         if before.st_nlink!=1 or opened.st_nlink!=1 or current.st_nlink!=1:
             raise ValueError("Hard-linked files cannot be shared")
-        if signature(before)!=signature(opened):
+        # Windows lstat/fstat timestamp representations can differ even
+        # for the same stable file handle. Identity is checked across the
+        # path/open boundary; same-handle metadata is compared after reading.
+        if os.name!="nt" and signature(before)!=signature(opened):
             raise ValueError("Selected file changed while opening")
         check()
         with os.fdopen(os.dup(fd),"rb") as source:
