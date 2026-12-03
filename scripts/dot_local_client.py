@@ -24,6 +24,15 @@ LOCAL_PREVIEW_FPS=10
 LOCAL_PREVIEW_DURATION_SECONDS=30*60
 LOCAL_PREVIEW_MAX_FRAMES=LOCAL_PREVIEW_FPS*LOCAL_PREVIEW_DURATION_SECONDS
 LOCAL_JOB_COMPLETION_GRACE_SECONDS=115
+LOCAL_DEVICE_POLL_INTERVAL_SECONDS=5
+LOCAL_DEVICE_MAX_BACKOFF_SECONDS=60
+
+
+def local_device_poll_delay(previous,failed):
+    if not failed:
+        return LOCAL_DEVICE_POLL_INTERVAL_SECONDS
+    return min(LOCAL_DEVICE_MAX_BACKOFF_SECONDS,
+               max(LOCAL_DEVICE_POLL_INTERVAL_SECONDS,int(previous)*2))
 
 
 def completion_window_seconds(action):
@@ -571,8 +580,10 @@ def main():
         paired.clear()
     opener=urllib.request.build_opener(NoRedirect(),urllib.request.HTTPSHandler(context=ssl.create_default_context()))
     print("Connected. Each request needs local confirmation. Ctrl+C to stop.")
+    poll_delay=LOCAL_DEVICE_POLL_INTERVAL_SECONDS
     try:
         while True:
+            failed=False
             try:
                 response=post(opener,origin,"/api/dot-local/v1/devices/"+device_id+"/heartbeat",token=token)
                 if response.get("ok") is not True or response.get("expires_in",0)<=0:
@@ -603,9 +614,12 @@ def main():
                     print("Authorization revoked, expired or disabled. Check Dot settings; use --forget before re-pairing.")
                     break
                 print("Heartbeat unavailable; retrying.")
+                failed=True
             except (urllib.error.URLError,TimeoutError,ValueError):
                 print("Heartbeat unavailable; retrying.")
-            time.sleep(30)
+                failed=True
+            poll_delay=local_device_poll_delay(poll_delay,failed)
+            time.sleep(poll_delay)
     except KeyboardInterrupt:
         print("Disconnected.")
     finally:
