@@ -120,11 +120,32 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                               {tag: "mi", text: "b"}
                             ]},
                             {tag: "annotation", math_attrs: {encoding: "application/x-tex"}, text: "\\frac{a}{b}"}
-                          ]}]}
+                          ]}]},
+                          {tag:"button",interaction_id:"nc_1_1",
+                            control:{kind:"action",label:"Sources",disabled:false}}
                         ]}
                       };
-                      const rendered = window.Chat2APINativeRendererV1.renderNativeSnapshot(host, snapshot);
+                      const rendered = window.Chat2APINativeRendererV1.renderNativeSnapshot(
+                        host, snapshot, [{
+                          url:"https://docs.example.org/native-source",
+                          title:"Native source documentation",
+                          snippet:"Verified source link preview"
+                        }], () => true
+                      );
                       if (!rendered) throw new Error("native renderer rejected MathML snapshot");
+                      const sourceTrigger=host.querySelector(".native-source-chip-trigger");
+                      const sourceLinks=host.querySelector(".native-source-chip-links");
+                      if(!sourceTrigger || !sourceLinks)throw new Error("grouped source chip was not rendered");
+                      sourceTrigger.focus();
+                      const sourceExpandedOnFocus=sourceTrigger.getAttribute("aria-expanded")==="true";
+                      const sourceControlsMatch=sourceTrigger.getAttribute("aria-controls")===sourceLinks.id;
+                      const sourceVisibleOnFocus=getComputedStyle(sourceLinks).display==="grid";
+                      sourceTrigger.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
+                      const sourceCollapsedOnEscape=sourceTrigger.getAttribute("aria-expanded")==="false";
+                      const sourceHiddenOnEscape=getComputedStyle(sourceLinks).display==="none";
+                      sourceTrigger.focus();
+                      const sourceReopensOnFocus=sourceTrigger.getAttribute("aria-expanded")==="true"
+                        && getComputedStyle(sourceLinks).display==="grid";
                       await document.fonts.ready;
                       const katex = host.querySelector(".native-katex .katex");
                       const katexBox = katex?.getBoundingClientRect();
@@ -134,6 +155,12 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                       const nativeStyle = nativeMath ? getComputedStyle(nativeMath) : null;
                       return {
                         rendered,
+                        sourceExpandedOnFocus,
+                        sourceControlsMatch,
+                        sourceVisibleOnFocus,
+                        sourceCollapsedOnEscape,
+                        sourceHiddenOnEscape,
+                        sourceReopensOnFocus,
                         katexPresent: Boolean(katex),
                         katexWidth: katexBox?.width || 0,
                         katexHeight: katexBox?.height || 0,
@@ -153,6 +180,12 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                       };
                     }""")
                     assert result["rendered"] is True
+                    assert result["sourceExpandedOnFocus"] is True, f"{engine_name}: source popover did not expose expanded state"
+                    assert result["sourceControlsMatch"] is True, f"{engine_name}: source trigger is not linked to its popover"
+                    assert result["sourceVisibleOnFocus"] is True, f"{engine_name}: source links did not open on focus"
+                    assert result["sourceCollapsedOnEscape"] is True, f"{engine_name}: Escape did not close source links"
+                    assert result["sourceHiddenOnEscape"] is True, f"{engine_name}: Escape left source links visible"
+                    assert result["sourceReopensOnFocus"] is True, f"{engine_name}: source links did not reopen on focus"
                     assert result["katexPresent"] is True, f"{engine_name}: TeX annotation did not use KaTeX"
                     assert result["nativePresent"] is True, f"{engine_name}: styled MathML did not stay native"
                     assert float(result["katexWidth"]) > 0 and float(result["katexHeight"]) > 0
