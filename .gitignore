@@ -8,3 +8,8 @@ data/*.json
 data/*.log
 data/*.key
 data/runtime_logs/
+
+# PyInstaller output for the optional Dot local device client
+build/
+dist/
+*.spec
