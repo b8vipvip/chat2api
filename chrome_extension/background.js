@@ -347,15 +347,23 @@ const pendingVoiceSessionResumeAcks = new Map();
 let voiceResumeGate=Promise.resolve({requestId:"",resumed:false,ambiguous:false});
 let voiceResumeGateResolver=null;
 let voiceResumeGateSocket=null;
+let voiceResumeGateTimer=null;
 function beginVoiceResumeGate(connection) {
   if(voiceResumeGateResolver)
-    voiceResumeGateResolver({requestId:"",resumed:false,ambiguous:true});
+    finishVoiceResumeGate(voiceResumeGateSocket,{requestId:"",resumed:false,ambiguous:true});
   voiceResumeGateSocket=connection;
-  voiceResumeGate=new Promise(resolve=>{voiceResumeGateResolver=resolve;});
+  voiceResumeGate=new Promise(resolve=>{
+    voiceResumeGateResolver=resolve;
+    voiceResumeGateTimer=setTimeout(()=>{
+      finishVoiceResumeGate(connection,{requestId:"",resumed:false,ambiguous:true});
+    },12000);
+  });
 }
 function finishVoiceResumeGate(connection,result) {
   if(connection!==voiceResumeGateSocket || !voiceResumeGateResolver)return false;
   const resolve=voiceResumeGateResolver;
+  clearTimeout(voiceResumeGateTimer);
+  voiceResumeGateTimer=null;
   voiceResumeGateResolver=null;
   voiceResumeGateSocket=null;
   resolve(result && typeof result==="object"
@@ -774,6 +782,7 @@ async function connectSocket() {
   };
   connection.onerror = () => {
     if (socket !== connection) return;
+    finishVoiceResumeGate(connection,{requestId:"",resumed:false,ambiguous:true});
     updateState("error", `WebSocket connection error · server=${serverHost(settings.serverUrl)}`);
   };
   connection.onclose = event => {
