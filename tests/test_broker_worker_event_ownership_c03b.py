@@ -374,3 +374,86 @@ def test_mode1_tool_events_use_the_existing_worker_and_web_chat_stream_only() ->
     assert '"chat.tool.call", "chat.tool.result"' in event_handler
     assert 'request.scope.get("chat2api_mode1_web_chat") is True' in source
     assert '"chat2api_tool": tool_delta' in source
+
+def test_live_voice_resume_requires_same_device_session_and_active_grace_lease() -> None:
+    async def scenario() -> None:
+        broker = RequestBroker()
+        state = await broker.create("live_resume_request_123", "worker-a")
+        old_socket = object()
+        new_socket = object()
+        other_socket = object()
+        state.dispatch_socket = old_socket
+        state.diagnostics.update({
+            "voice_session_id": "gptlive_" + "a" * 32,
+            "voice_worker_disconnected": True,
+            "voice_worker_resume_deadline_mono": 200.0,
+        })
+        state.voice_worker_reconnected.clear()
+
+        assert not await broker.resume_voice_worker_request(
+            state.request_id, client_id="worker-b",
+            session_id="gptlive_" + "a" * 32,
+            websocket=new_socket, current_socket=new_socket, now=100.0,
+        )
+        assert not await broker.resume_voice_worker_request(
+            state.request_id, client_id="worker-a",
+            session_id="gptlive_" + "b" * 32,
+            websocket=new_socket, current_socket=new_socket, now=100.0,
+        )
+        assert not await broker.resume_voice_worker_request(
+            state.request_id, client_id="worker-a",
+            session_id="gptlive_" + "a" * 32,
+            websocket=other_socket, current_socket=new_socket, now=100.0,
+        )
+        assert not await broker.resume_voice_worker_request(
+            state.request_id, client_id="worker-a",
+            session_id="gptlive_" + "a" * 32,
+            websocket=new_socket, current_socket=new_socket, now=201.0,
+        )
+        assert state.dispatch_socket is old_socket
+        assert not state.voice_worker_reconnected.is_set()
+
+        assert await broker.resume_voice_worker_request(
+            state.request_id, client_id="worker-a",
+            session_id="gptlive_" + "a" * 32,
+            websocket=new_socket, current_socket=new_socket, now=150.0,
+        )
+        assert state.dispatch_socket is new_socket
+        assert state.voice_worker_reconnected.is_set()
+        assert state.diagnostics["voice_worker_disconnected"] is False
+        assert state.diagnostics["voice_worker_resume_count"] == 1
+        assert not await broker.resume_voice_worker_request(
+            state.request_id, client_id="worker-a",
+            session_id="gptlive_" + "a" * 32,
+            websocket=new_socket, current_socket=new_socket, now=151.0,
+        )
+
+        assert not await broker.publish_worker_event(
+            state.request_id,
+            {"type": "image.progress", "request_id": state.request_id, "kind": "voice-live"},
+            client_id="worker-a", websocket=old_socket, current_socket=new_socket,
+        )
+        assert await broker.publish_worker_event(
+            state.request_id,
+            {"type": "image.progress", "request_id": state.request_id, "kind": "voice-live"},
+            client_id="worker-a", websocket=new_socket, current_socket=new_socket,
+        )
+        await broker.release(state.request_id)
+
+        terminal = await broker.create("live_resume_terminal_123", "worker-a")
+        terminal.dispatch_socket = old_socket
+        terminal.diagnostics.update({
+            "voice_session_id": "gptlive_" + "c" * 32,
+            "voice_worker_disconnected": True,
+            "voice_worker_resume_deadline_mono": 200.0,
+        })
+        terminal.completed_mono = 120.0
+        assert not await broker.resume_voice_worker_request(
+            terminal.request_id, client_id="worker-a",
+            session_id="gptlive_" + "c" * 32,
+            websocket=new_socket, current_socket=new_socket, now=150.0,
+        )
+        await broker.release(terminal.request_id)
+
+    asyncio.run(scenario())
+
