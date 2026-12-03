@@ -426,15 +426,6 @@ const sourceChipWrapper=findAll(googlePlaySourceHost,node=>node.className==="nat
 const sourceChipTrigger=findAll(googlePlaySourceHost,node=>node.className==="native-source-chip-trigger")[0];
 assert.ok(sourceChipWrapper && sourceChipTrigger);
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false");
-sourceChipWrapper.events.mouseenter();
-assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
-  "hover should reveal a citation card without requiring a click");
-sourceChipTrigger.click();
-assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
-  "the first click must pin an already-hovered citation card instead of closing it");
-sourceChipWrapper.events.mouseleave();
-assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
-  "a pinned citation card must remain open after the pointer leaves");
 assert.match(stylesheet, /\.native-source-chip-links\s*\{display:none;/);
 assert.match(stylesheet, /\.native-source-chip-trigger\[aria-expanded="true"\]\+\.native-source-chip-links\s*\{display:grid\}/);
 assert.doesNotMatch(stylesheet,/native-source-chip-with-links:not\(\.native-source-chip-dismissed\):(hover|focus-within)/,
@@ -443,18 +434,32 @@ assert.match(stylesheet,/\.native-reference-overlay\{position:fixed;/,
   "inline citation previews must retain their positioned, themed overlay card");
 sourceChipTrigger.click();
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
-  "the source control must open its grouped citation cards on touch/click");
+  "the first click must open grouped citation cards on touch/click");
 sourceChipTrigger.click();
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false",
-  "the source control must toggle the citation cards closed");
+  "the second click must close an unpinned citation card");
+sourceChipWrapper.events.mouseenter();
+assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
+  "hover should reveal a citation card without requiring a click");
 sourceChipTrigger.click();
-assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true");
+assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
+  "the first click while hovered must pin the card instead of closing it");
+sourceChipWrapper.events.mouseleave();
+assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
+  "a pinned citation card must remain open after the pointer leaves");
+sourceChipTrigger.click();
+assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false",
+  "clicking a pinned citation card must close it");
+sourceChipTrigger.click();
+assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
+  "a citation card must reopen after being closed");
 assert.equal(documentListeners.has("pointerdown"),true,
   "outside-click dismissal must be installed once for all citation popovers");
 documentListeners.get("pointerdown")({target:googlePlaySourceHost});
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false",
   "clicking outside a citation popover must close it");
 sourceChipTrigger.click();
+assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true");
 sourceChipWrapper.events.keydown({key:"Escape",preventDefault(){}});
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false",
   "Escape must close a pinned citation card and clear its pinned state");
