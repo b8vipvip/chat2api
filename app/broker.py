@@ -11,6 +11,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
+VOICE_WORKER_RESUME_GRACE_SECONDS = 45
+
+
 @dataclass
 class RequestState:
     request_id: str
@@ -575,6 +578,55 @@ class RequestBroker:
                 else:
                     self.client_requests.pop(state.client_id, None)
 
+
+    async def resume_voice_worker_request(
+        self,
+        request_id: str,
+        *,
+        client_id: str,
+        session_id: str,
+        websocket: Any,
+        current_socket: Any,
+        now: float | None = None,
+    ) -> bool:
+        """Rebind one live Voice lease after the same authenticated device reconnects.
+
+        A request ID/session ID alone is never authority. The caller must be the
+        currently authenticated socket for the original client, and the live
+        session must be inside the short disconnect grace period.
+        """
+        if websocket is None or current_socket is not websocket:
+            return False
+        current_time = time.monotonic() if now is None else float(now)
+        async with self.lock:
+            state = self.requests.get(str(request_id or ""))
+            if (
+                state is None
+                or state.client_id != str(client_id or "")
+                or state.terminal_event_type is not None
+                or state.completed_mono is not None
+                or state.diagnostics.get("voice_session_id") != str(session_id or "")
+                or state.diagnostics.get("voice_worker_disconnected") is not True
+                or state.dispatch_socket is None
+                or state.dispatch_socket is websocket
+                or state.diagnostics.get("voice_worker_resume_deadline_mono") is None
+            ):
+                return False
+            try:
+                deadline = float(state.diagnostics["voice_worker_resume_deadline_mono"])
+            except (TypeError, ValueError):
+                return False
+            if not math.isfinite(deadline) or current_time > deadline:
+                return False
+            state.dispatch_socket = websocket
+            state.diagnostics["voice_worker_disconnected"] = False
+            state.diagnostics["voice_worker_resumed_at_mono"] = current_time
+            state.diagnostics["voice_worker_resume_count"] = (
+                int(state.diagnostics.get("voice_worker_resume_count") or 0) + 1
+            )
+            state.diagnostics.pop("voice_worker_resume_deadline_mono", None)
+            state.voice_worker_reconnected.set()
+            return True
 
     async def publish_worker_event(
         self,
