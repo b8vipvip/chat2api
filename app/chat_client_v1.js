@@ -3902,7 +3902,7 @@
             if (args.repository && Number.isSafeInteger(number) && number > 0) knownGithubIssueRefs.add(args.repository + "#" + number);
           });
         }
-        if (["github.list_pull_requests","github.get_pull_request","github.get_pull_request_files","github.get_pull_request_file_patch","github.list_pull_reviews","github.list_pull_review_comments","github.list_pull_comments","github.list_pull_review_threads","github.list_pull_review_thread_comments"].includes(tool)) {
+        if (["github.list_pull_requests","github.get_pull_request","github.list_pull_request_linked_issues","github.get_pull_request_files","github.get_pull_request_file_patch","github.list_pull_reviews","github.list_pull_review_comments","github.list_pull_comments","github.list_pull_review_threads","github.list_pull_review_thread_comments"].includes(tool)) {
           if (args.repository && Number.isSafeInteger(args.pull_number) && args.pull_number > 0) {
             knownGithubPrRefs.add(args.repository + "#" + args.pull_number);
           }
