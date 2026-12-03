@@ -130,7 +130,7 @@
     const maxPending = 2048;
     const maxPendingBytes = 16 * 1024 * 1024;
     let eventBytes=0;
-    try{eventBytes=JSON.stringify(event).length;}catch(_){}
+    try{eventBytes=JSON.stringify(event).length*2;}catch(_){}
     if ((!Number.isSafeInteger(eventBytes) || eventBytes<1 ||
          pendingVoiceEventCount >= maxPending ||
          pendingVoiceEventBytes + eventBytes > maxPendingBytes) && !terminal) {
