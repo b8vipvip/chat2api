@@ -1483,6 +1483,19 @@ assert.deepEqual(dispatchNativeAction("activate",alertButtonNode.interaction_id,
   alertSnapshot.revision,"req_nativealertdialog123"),{ok:true,revision:2});
 assert.ok(alertButton.dispatchedEvents.includes("click"));
 
+const customDialogButton=new Element("DIV",[],{role:"button","aria-label":"Open details"});
+customDialogButton.disabled=false;
+const customDialog=new Element("DIV",[customDialogButton],{role:"dialog","aria-modal":"true"});
+const customDialogSnapshot=interactionApi.snapshot({
+  requestId:"req_nativecustomdialog123",submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[customDialog]),
+});
+assert.ok(customDialogSnapshot);
+const customButtonNode=customDialogSnapshot.root.children[0].children[0];
+assert.deepEqual(dispatchNativeAction("activate",customButtonNode.interaction_id,null,
+  customDialogSnapshot.revision,"req_nativecustomdialog123"),{ok:true,revision:2});
+assert.ok(customDialogButton.dispatchedEvents.includes("click"));
+
 const submitDialogButton=new Element("BUTTON",[],{type:"submit","aria-label":"Submit form"});
 submitDialogButton.type="submit";
 submitDialogButton.form={};
