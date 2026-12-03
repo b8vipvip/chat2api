@@ -600,6 +600,8 @@ class RequestBroker:
         if websocket is None or current_socket is not websocket:
             return False
         current_time = time.monotonic() if now is None else float(now)
+        if not math.isfinite(current_time):
+            return False
         async with self.lock:
             state = self.requests.get(str(request_id or ""))
             if (
