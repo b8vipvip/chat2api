@@ -387,7 +387,12 @@
   window.addEventListener("message", event => {
     if (event.source !== window || event.data?.source !== "chat2api-isolated") return;
     const message = event.data;
-    if (message.type === "voice.live.prepare") {
+    if (message.type === "voice.live.recovery.probe") {
+      const current=base();
+      const active=Boolean(live.prepared && live.requestId===message.request_id &&
+        live.sessionId===message.session_id && current?.requestId===live.requestId);
+      post("voice.live.recovery.status",{active});
+    } else if (message.type === "voice.live.prepare") {
       reset();
       live.requestId = message.request_id || null;
       live.sessionId = message.session_id || null;
