@@ -30,8 +30,10 @@ def test_gvisor_acceptance_probe_checks_real_runtime_and_all_pinned_images():
     script = (ROOT / "scripts/dot_gvisor_acceptance.sh").read_text(encoding="utf-8")
     assert "docker info --format '{{json .Runtimes}}'" in script
     assert "DOT_CODE_IMAGE" in script
+    assert "DOT_BROWSER_IMAGE" in script
     assert "DOT_BROWSER_SESSION_IMAGE" in script
     assert "DOT_DESKTOP_SESSION_IMAGE" in script
+    assert 'for image in "$DOT_CODE_IMAGE" "$DOT_BROWSER_IMAGE" "$DOT_BROWSER_SESSION_IMAGE" "$DOT_DESKTOP_SESSION_IMAGE"' in script
     for flag in ("--runtime=runsc", "--network=none", "--read-only",
                  "--cap-drop=ALL", "--security-opt=no-new-privileges",
                  "--user=65532:65532", "--pids-limit=32", "--memory=64m",
