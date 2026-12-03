@@ -139,6 +139,26 @@ assert.equal(veryLongRows.length-veryLongEvictions.length,8);
 assert.equal(veryLongEvictions[0],"very-long-49999",
   "the oldest/farthest static snapshot is evicted first under sustained history pressure");
 
+// Enforce the byte ceiling even when the number of active snapshots is
+// already at its count limit. Evict the two farthest 4 MiB snapshots.
+const byteBudgetRows=Array.from({length:8},(_,index)=>({
+  requestId:"byte-budget-"+index,bytes:4*1024*1024,distance:3000+index,evictable:true,
+}));
+const byteBudgetEvictions=Array.from(selectEvictions(byteBudgetRows,8,24*1024*1024));
+assert.deepEqual(byteBudgetEvictions,["byte-budget-7","byte-budget-6"]);
+assert.equal(byteBudgetRows.length-byteBudgetEvictions.length,6);
+
+// One hundred thousand archived rich replies stress the ordering and
+// convergence path beyond the existing 50k fixture.
+const ultraLongRows=Array.from({length:100000},(_,index)=>({
+  requestId:"ultra-long-"+index,bytes:512,distance:2500+index,evictable:true,
+}));
+const ultraLongEvictions=Array.from(selectEvictions(ultraLongRows,8,24*1024*1024));
+assert.equal(ultraLongEvictions.length,99992);
+assert.equal(ultraLongEvictions[0],"ultra-long-99999");
+assert.equal(ultraLongRows.length-ultraLongEvictions.length,8);
+assert.equal(ultraLongEvictions.at(-1),"ultra-long-8");
+
 // Mix ten thousand image/interactive snapshots with live media. Static replies
 // are rehydratable; live streams remain mounted even when far offscreen.
 const dynamicRows=[
@@ -189,4 +209,11 @@ for(let index=0;index<1200;index++)markMissing("missing-"+index);
 assert.equal(notFoundState.nativeSnapshotNotFound.size,256);
 assert.equal(notFoundState.nativeSnapshotNotFound.has("missing-0"),false);
 assert.equal(notFoundState.nativeSnapshotNotFound.has("missing-1199"),true);
+const chatClient=readFileSync("app/chat_client_v1.js","utf8");
+const chatCss=readFileSync("app/chat_client_v1.css","utf8");
+assert.match(chatClient,/const MAX_MESSAGES = 500;/);
+assert.match(chatClient,/const MAX_ASSISTANT_MESSAGE_CHARS = 256000;/);
+assert.match(chatClient,/message\.content\.length>50000[\s\S]*?long-text-layout-deferred/);
+assert.match(chatCss,/\.message\.assistant\.long-text-layout-deferred\{content-visibility:auto;contain-intrinsic-block-size:auto 800px\}/,
+  "completed long assistant messages must defer offscreen layout without discarding their DOM");
 console.log("web-chat-native-snapshot-virtualization-passed");
