@@ -1162,6 +1162,47 @@ def test_desktop_checkpoint_delete_removes_both_corrupt_generations(tmp_path,mon
     assert runner.desktop_task_retired(owner,task)
 
 
+
+def test_desktop_checkpoint_update_at_global_task_limit_keeps_authenticated_backup(tmp_path,monkeypatch):
+    directory=tmp_path/"desktop-global-backup-limit"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"key"
+    key.write_bytes(b"g"*32)
+    key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+    owner,task="9"*64,"a"*36
+    target=directory/("desktop-"+owner+"-"+task+".bin")
+    backup=directory/(target.name+".prev")
+    runner.desktop_checkpoint(owner,task,files=[{"name":"state.txt","data":"b2xk"}])
+    runner.desktop_checkpoint(owner,task,files=[{"name":"state.txt","data":"c2Vjb25k"}])
+    assert target.exists() and backup.exists()
+
+    for index in range(255):
+        other_owner=f"{index+1:064x}"
+        other_task=f"{index+1:036x}"
+        other=directory/f"desktop-{other_owner}-{other_task}.bin"
+        other.write_bytes(b"x")
+        other.chmod(0o600)
+    assert len(list(directory.glob("desktop-*.bin"))) == 256
+    assert len(list(directory.glob("desktop-*.bin.prev"))) == 1
+
+    damaged=bytearray(target.read_bytes())
+    damaged[-1]^=0x01
+    target.write_bytes(damaged)
+    target.chmod(0o600)
+    replacement=[{"name":"state.txt","data":"dGhpcmQ="}]
+    runner.desktop_checkpoint(owner,task,files=replacement)
+    assert runner.desktop_checkpoint(owner,task)==replacement
+    # The previous authenticated generation remains available even though the
+    # global task limit is full and the current head had to be replaced.
+    damaged=bytearray(target.read_bytes())
+    damaged[-1]^=0x01
+    target.write_bytes(damaged)
+    target.chmod(0o600)
+    assert runner.desktop_checkpoint(owner,task)==[{"name":"state.txt","data":"b2xk"}]
+
 def test_desktop_checkpoint_backup_rejects_symlink_without_following_or_deleting_target(tmp_path,monkeypatch):
     directory=tmp_path/"desktop-backup-symlink"
     directory.mkdir(mode=0o700)

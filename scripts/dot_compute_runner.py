@@ -1350,7 +1350,8 @@ def _desktop_checkpoint_unlocked(owner, task, *, files=None, clear=False, retire
             if normalized.endswith(".bin"):
                 owned_tasks.add(normalized)
     task_has_checkpoint=(old is not None or backup_state is not None or corrupt_target or corrupt_backup)
-    if (len(retained_tasks)>=256 or sum(size for _,size in retained)+extra_size>MAX_DESKTOP_STORAGE
+    if (sum(size for _,size in retained)+extra_size>MAX_DESKTOP_STORAGE
+            or (not task_has_checkpoint and not legacy_matches and len(retained_tasks)>=256)
             or (not task_has_checkpoint and not legacy_matches and len(owned_tasks)>=MAX_DESKTOP_CHECKPOINTS_PER_OWNER)):
         raise Rejected("Desktop checkpoint storage capacity reached")
 
