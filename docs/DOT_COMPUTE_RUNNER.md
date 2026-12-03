@@ -149,6 +149,15 @@ allowlisted apps, and the active app; restoration reopens only those apps and
 reapplies bounded window geometry/focus. It does not replay arbitrary commands,
 shell history, unsaved documents, live process memory, or unapproved programs.
 
+Each task keeps the latest encrypted checkpoint and one previous
+authenticated generation. A new generation is written through an fsynced
+temporary file and atomic rename; the prior valid generation is atomically
+copied to a task-bound `.prev` file before replacing the current head. If the
+current head fails authentication or schema validation, restore falls back to
+the previous generation and reports that recovery occurred. Explicit task
+deletion removes both generations, including when the encryption key is lost,
+while preserving the existing owner/task path and permission checks.
+
 The base desktop image is immutable and pinned by digest; restore rejects a
 mismatched digest. Arbitrary root-filesystem changes, OS package installations,
 system services and host-level modifications are intentionally not persisted.
