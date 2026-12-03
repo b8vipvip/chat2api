@@ -302,3 +302,53 @@ def test_local_device_config_rejects_credentials_and_non_https_origins(tmp_path)
         client.save_device_config(path,{"server":"https://chat2api.example.test","name":"PC",
                                         "id":"bad","token":"b"*64})
 
+def test_save_device_config_rejects_symlink_parent_before_changing_target_permissions(tmp_path):
+    if client.os.name=="nt":
+        pytest.skip("POSIX directory-fd symlink protection is tested on Unix")
+    real=tmp_path/"real"
+    real.mkdir(mode=0o755)
+    real.chmod(0o755)
+    alias=tmp_path/"alias"
+    alias.symlink_to(real,target_is_directory=True)
+    before=real.stat().st_mode&0o777
+    with pytest.raises((OSError,ValueError)):
+        client.save_device_config(alias/"device.json",{
+            "server":"https://chat2api.example.test","name":"PC","id":"a"*32,"token":"b"*64})
+    assert real.stat().st_mode&0o777==before
+    assert not (real/"device.json").exists()
+
+
+def test_save_device_config_rejects_dangling_final_symlink(tmp_path):
+    if client.os.name=="nt":
+        pytest.skip("Unprivileged symlink creation is not guaranteed on Windows")
+    target=tmp_path/"missing-target"
+    alias=tmp_path/"device.json"
+    alias.symlink_to(target)
+    with pytest.raises(ValueError,match="unsafe local device config"):
+        client.save_device_config(alias,{
+            "server":"https://chat2api.example.test","name":"PC","id":"a"*32,"token":"b"*64})
+    assert alias.is_symlink()
+    assert not target.exists()
+
+
+def test_selected_text_rejects_mutation_during_read(monkeypatch,tmp_path):
+    path=tmp_path/"changing.txt"
+    path.write_text("stable",encoding="utf-8")
+    real_fdopen=client.os.fdopen
+
+    class MutatingReader:
+        def __init__(self,fd,*args,**kwargs):
+            self.stream=real_fdopen(fd,*args,**kwargs)
+        def __enter__(self):
+            return self
+        def read(self,limit):
+            value=self.stream.read(limit)
+            path.write_text("changed while reading",encoding="utf-8")
+            return value
+        def __exit__(self,*args):
+            self.stream.close()
+
+    monkeypatch.setattr(client.os,"fdopen",lambda fd,*args,**kwargs:MutatingReader(fd,*args,**kwargs))
+    with pytest.raises(ValueError,match="changed while reading"):
+        client.read_selected_text(path,lambda:None,lambda:True)
+
