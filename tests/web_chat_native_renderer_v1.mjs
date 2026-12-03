@@ -428,7 +428,7 @@ assert.ok(sourceChipWrapper && sourceChipTrigger);
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false");
 assert.match(stylesheet, /\.native-source-chip-links\s*\{display:none;/);
 assert.match(stylesheet, /\.native-source-chip-trigger\[aria-expanded="true"\]\+\.native-source-chip-links\s*\{display:grid\}/);
-assert.doesNotMatch(stylesheet,/native-source-chip-with-links:not\\(\\.native-source-chip-dismissed\\):hover/,
+assert.doesNotMatch(stylesheet,/native-source-chip-with-links:not\(\.native-source-chip-dismissed\):(hover|focus-within)/,
   "popover visibility must follow aria-expanded so outside-click dismissal wins over focus CSS");
 assert.match(stylesheet,/\.native-reference-overlay\{position:fixed;/,
   "inline citation previews must retain their positioned, themed overlay card");
