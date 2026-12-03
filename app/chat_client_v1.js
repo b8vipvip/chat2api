@@ -4,6 +4,7 @@
   const $ = (id) => document.getElementById(id);
   const state = {
     user: null,
+    registrationMode: "closed",
     webChatKeyId: "",
     webChatScopes: [],
     models: [],
@@ -68,6 +69,7 @@
     voiceAuthTimer: null,
     voiceConversationId: "",
   };
+  let loginDialogMode = "login";
   const MAX_CONVERSATIONS = 15;
   const MAX_MESSAGES = 100;
   const MAX_LOCAL_MESSAGES = 30;
@@ -6909,12 +6911,15 @@
     state.user = payload.user;
     state.selectedPlugins = [];
     recordClientDiagnostic("webchat.session.authenticated", {phase: "bootstrap", guest: Boolean(state.user?.is_guest)});
-    $("accountName").textContent = state.user.display_name || state.user.email || "Chat2API 用户";
-    $("accountEmail").textContent = state.user.email || (state.user.is_guest ? "游客账户" : "");
+    const isGuest = Boolean(state.user?.is_guest);
+    $("accountName").textContent = isGuest ? "游客" : (state.user.display_name || state.user.email || "Chat2API 用户");
+    $("accountEmail").textContent = isGuest ? "" : (state.user.email || "");
+    $("accountEmail").hidden = isGuest || !$("accountEmail").textContent;
     $("sidebarAccount").hidden = false;
     $("accountSettingsButton").hidden = false;
-    $("guestLoginButton")?.classList.toggle("hidden", !state.user.is_guest);
-    $("accountAvatar").textContent = String(state.user.display_name || state.user.email || "U").trim().slice(0,1).toUpperCase();
+    $("guestAccountActions").hidden = !isGuest;
+    $("guestAccountRegisterButton").hidden = !isGuest || state.registrationMode === "closed";
+    $("accountAvatar").textContent = String(isGuest ? "游" : (state.user.display_name || state.user.email || "U")).trim().slice(0,1).toUpperCase();
     const nextStorageKey=historyKey(state.user.user_id);
     if(state.storageKey!==nextStorageKey){
       state.nativeStreams.forEach(controller=>controller.abort());
@@ -7113,12 +7118,53 @@
     });
   });
 
-  function openLoginDialog(message = "") {
+  function setLoginDialogMode(mode) {
+    const registering = mode === "register" && state.registrationMode !== "closed";
+    loginDialogMode = registering ? "register" : "login";
+    $("webChatLoginTitle").textContent = registering ? "创建 Chat2API 账户" : "登录 Chat2API";
+    $("webChatLoginSubtitle").textContent = registering
+      ? (state.registrationMode === "invite_only" ? "填写账户信息和邀请码即可注册。" : "创建账户后即可同步并保留聊天记录。")
+      : "登录后即可继续当前聊天。";
+    $("webChatLoginNameField").hidden = !registering;
+    $("webChatLoginInviteField").hidden = !registering || state.registrationMode !== "invite_only";
+    $("webChatLoginInviteCode").required = registering && state.registrationMode === "invite_only";
+    $("webChatLoginPassword").minLength = registering ? 8 : 1;
+    $("webChatLoginPassword").autocomplete = registering ? "new-password" : "current-password";
+    $("webChatLoginSubmit").textContent = registering ? "注册" : "登录";
+    $("webChatLoginRegisterButton").hidden = registering || state.registrationMode === "closed";
+    $("webChatLoginBackButton").hidden = !registering;
+    $("webChatLoginError").textContent = "";
+  }
+
+  async function loadRegistrationPolicy() {
+    let mode = "closed";
+    try {
+      const response = await fetch("/api/client/config", {
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: {"Accept": "application/json"},
+      });
+      if (!response.ok) throw new Error("无法读取注册策略");
+      const policy = await response.json();
+      if (["open", "closed", "invite_only"].includes(policy.registration_mode)) {
+        mode = policy.registration_mode;
+      }
+    } catch (_) {
+      // Fail closed when public registration policy cannot be confirmed.
+    }
+    state.registrationMode = mode;
+    if (mode === "closed" && loginDialogMode === "register") setLoginDialogMode("login");
+    else setLoginDialogMode(loginDialogMode);
+    $("guestAccountRegisterButton").hidden = !(state.user?.is_guest && mode !== "closed");
+  }
+
+  function openLoginDialog(message = "", mode = "login") {
     const dialog = $("webChatLoginDialog");
     if (!dialog) return;
+    setLoginDialogMode(mode);
     $("webChatLoginError").textContent = message;
     if (!dialog.open) dialog.showModal();
-    window.setTimeout(() => $("webChatLoginEmail")?.focus(), 0);
+    window.setTimeout(() => $(loginDialogMode === "register" ? "webChatLoginDisplayName" : "webChatLoginEmail")?.focus(), 0);
   }
 
   function closeLoginDialog() {
@@ -7127,13 +7173,21 @@
   }
 
   $("webChatOpenLoginButton")?.addEventListener("click", () => openLoginDialog());
-  $("guestLoginButton")?.addEventListener("click", () => openLoginDialog());
+  $("guestAccountLoginButton")?.addEventListener("click", () => openLoginDialog());
+  $("guestAccountRegisterButton")?.addEventListener("click", () => openLoginDialog("", "register"));
+  $("webChatLoginRegisterButton")?.addEventListener("click", () => setLoginDialogMode("register"));
+  $("webChatLoginBackButton")?.addEventListener("click", () => setLoginDialogMode("login"));
   $("webChatLoginClose")?.addEventListener("click", closeLoginDialog);
-  $("webChatLoginCancel")?.addEventListener("click", closeLoginDialog);
   $("webChatLoginForm")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const submit = $("webChatLoginSubmit");
     const errorBox = $("webChatLoginError");
+    const registering = loginDialogMode === "register";
+    if (registering && state.registrationMode === "closed") {
+      setLoginDialogMode("login");
+      errorBox.textContent = "当前暂未开放新用户注册。";
+      return;
+    }
     if (state.user?.is_guest && (state.streaming || state.voiceActive ||
         state.pendingImages.length || state.pendingFiles.length)) {
       errorBox.textContent = "请先结束游客会话的生成或语音，并发送或移除附件后再登录。";
@@ -7141,26 +7195,36 @@
     }
     submit.disabled = true;
     errorBox.textContent = "";
+    const body = {
+      email: $("webChatLoginEmail").value.trim(),
+      password: $("webChatLoginPassword").value,
+    };
+    const endpoint = registering ? "/api/user/register" : "/api/user/login";
+    if (registering) {
+      body.display_name = $("webChatLoginDisplayName").value.trim();
+      if (state.registrationMode === "invite_only") {
+        body.invite_code = $("webChatLoginInviteCode").value.trim();
+      }
+    }
     try {
-      const response = await fetch("/api/user/login", {
+      const response = await fetch(endpoint, {
         method: "POST",
         credentials: "same-origin",
         headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({
-          email: $("webChatLoginEmail").value.trim(),
-          password: $("webChatLoginPassword").value,
-        }),
+        body: JSON.stringify(body),
       });
       let payload = {};
       try { payload = await response.json(); } catch {}
-      if (!response.ok) throw new Error(payload.detail || "登录失败，请检查邮箱和密码");
+      if (!response.ok) {
+        throw new Error(payload.detail || (registering ? "注册失败，请检查填写的信息" : "登录失败，请检查邮箱和密码"));
+      }
       $("webChatLoginPassword").value = "";
+      $("webChatLoginInviteCode").value = "";
+      $("webChatLoginDisplayName").value = "";
       closeLoginDialog();
       state.user = null;
       $("sidebarAccount").hidden = true;
-      // Stay on the current Web Chat URL, but rebuild the entire account
-      // runtime. Re-entering bootstrap in the old JS context retains timers,
-      // recovery callbacks, drafts, native snapshots and plugin credentials.
+      // Rebuild the full account runtime after either authentication path.
       window.location.reload();
     } catch (error) {
       errorBox.textContent = String(error?.message || error);
@@ -7256,6 +7320,7 @@
   renderPendingImages();
   renderPendingFiles();
   resizeComposer();
+  void loadRegistrationPolicy();
   bootstrap().then(() => {
     const params = new URLSearchParams(window.location.search);
     const provider = params.get("provider") || "";

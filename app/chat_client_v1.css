@@ -1,5 +1,5 @@
-:root{color-scheme:dark;--bg:#212121;--sidebar:#171717;--panel:#2f2f2f;--panel-hover:#3a3a3a;--line:#3b3b3b;--text:#ececec;--muted:#a3a3a3;--accent:#10a37f;--accent-hover:#0e8f70;--danger:#d75a5a;--bubble-user:#303030;--code:#171717;--panel2:#272727;--link:#75b8ff;--focus-line:#777;--disabled-bg:#676767;--disabled-text:#eee;--plugin-active-bg:#203b34;--plugin-active-text:#d8fff1;--plugin-active-line:#2d8a70;--bad:var(--danger);--shadow:0 8px 32px rgba(0,0,0,.22)}
-:root[data-theme="light"]{color-scheme:light;--bg:#fff;--sidebar:#f7f7f8;--panel:#f4f4f4;--panel-hover:#e9e9e9;--line:#dedede;--text:#252525;--muted:#6b6b6b;--accent:#0d8f70;--accent-hover:#08795e;--danger:#c74646;--bubble-user:#f4f4f4;--code:#f2f2f2;--panel2:#fafafa;--link:#185ca8;--focus-line:#888;--disabled-bg:#dedede;--disabled-text:#666;--plugin-active-bg:#e4f5ee;--plugin-active-text:#08654d;--plugin-active-line:#0d8f70;--bad:var(--danger);--shadow:0 8px 32px rgba(0,0,0,.08)}
+:root{color-scheme:light;--bg:#fff;--sidebar:#f7f7f8;--panel:#f4f4f4;--panel-hover:#e9e9e9;--line:#dedede;--text:#252525;--muted:#6b6b6b;--accent:#0d8f70;--accent-hover:#08795e;--danger:#c74646;--bubble-user:#f4f4f4;--code:#f2f2f2;--panel2:#fafafa;--link:#185ca8;--focus-line:#888;--disabled-bg:#dedede;--disabled-text:#666;--plugin-active-bg:#e4f5ee;--plugin-active-text:#08654d;--plugin-active-line:#0d8f70;--bad:var(--danger);--shadow:0 8px 32px rgba(0,0,0,.08)}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#212121;--sidebar:#171717;--panel:#2f2f2f;--panel-hover:#3a3a3a;--line:#3b3b3b;--text:#ececec;--muted:#a3a3a3;--accent:#10a37f;--accent-hover:#0e8f70;--danger:#d75a5a;--bubble-user:#303030;--code:#171717;--panel2:#272727;--link:#75b8ff;--focus-line:#777;--disabled-bg:#676767;--disabled-text:#eee;--plugin-active-bg:#203b34;--plugin-active-text:#d8fff1;--plugin-active-line:#2d8a70;--bad:var(--danger);--shadow:0 8px 32px rgba(0,0,0,.22)}
 *{box-sizing:border-box}
 html,body{height:100%;margin:0;background:var(--bg);color:var(--text);font:14px/1.55 Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 button,input,select,textarea{font:inherit}
@@ -366,18 +366,35 @@ body.sidebar-collapsed .sidebar{display:none}
 /* Hide Chat2API-only developer actions from the ChatGPT-style user surface. */
 .topbar-actions,.connection-state{display:none!important}
 
-.webchat-login-dialog{width:min(440px,calc(100vw - 32px));max-width:calc(100vw - 32px);border:1px solid var(--line);border-radius:18px;padding:0;background:var(--panel);color:var(--text);box-shadow:0 24px 80px rgba(0,0,0,.45)}
-.webchat-login-dialog::backdrop{background:rgba(0,0,0,.62);backdrop-filter:blur(3px)}
-.webchat-login-dialog form{display:grid;gap:14px;padding:22px}
-.webchat-login-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
-.webchat-login-head strong{font-size:18px}
-.webchat-login-head p{margin:4px 0 0;color:var(--muted);font-size:12px}
-.webchat-login-dialog label{display:grid;gap:6px;color:var(--muted);font-size:12px}
-.webchat-login-dialog input{width:100%;min-height:42px;padding:9px 11px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--text);outline:none}
-.webchat-login-dialog input:focus{border-color:var(--accent)}
-.webchat-login-error{min-height:18px;color:var(--bad);font-size:12px}
-.webchat-login-actions{display:flex;justify-content:flex-end;gap:9px}
-.webchat-login-actions .send-button{width:auto;padding:0 18px}
+.guest-account-actions{display:flex;align-items:center;gap:5px;flex:0 0 auto;margin-left:auto}
+.guest-account-actions button{min-height:29px;padding:0 9px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);color:var(--text);font-size:11px;font-weight:650;cursor:pointer}
+.guest-account-actions button:hover{background:var(--panel-hover)}
+.guest-account-actions .guest-register-button{border-color:var(--accent);background:var(--accent);color:#fff}
+.guest-account-actions .guest-register-button:hover{background:var(--accent-hover)}
+.webchat-login-dialog{width:min(460px,calc(100vw - 32px));max-width:calc(100vw - 32px);max-height:calc(100dvh - 32px);overflow:auto;border:1px solid var(--line);border-radius:24px;padding:0;background:var(--bg);color:var(--text);box-shadow:0 28px 90px rgba(15,23,42,.24)}
+.webchat-login-dialog::backdrop{background:rgba(15,23,42,.42);backdrop-filter:blur(7px)}
+.webchat-login-dialog form{display:grid;gap:18px;padding:28px}
+.webchat-login-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px}
+.webchat-login-brand{display:flex;align-items:center;gap:12px;min-width:0}
+.webchat-login-mark{width:42px;height:42px;flex:0 0 42px;display:grid;place-items:center;border-radius:14px;background:var(--accent);color:#fff;font-size:22px;font-weight:800}
+.webchat-login-head strong{display:block;font-size:20px;line-height:1.25;letter-spacing:-.3px}
+.webchat-login-head p{margin:5px 0 0;color:var(--muted);font-size:12px}
+.webchat-login-fields{display:grid;gap:14px}
+.webchat-login-dialog label{display:grid;gap:7px;color:var(--text);font-size:12px;font-weight:600}
+.webchat-login-dialog input{width:100%;min-height:47px;padding:11px 13px;border:1px solid var(--line);border-radius:12px;background:var(--panel2);color:var(--text);outline:none;transition:border-color .15s,box-shadow .15s}
+.webchat-login-dialog input:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 15%,transparent)}
+.webchat-login-error{min-height:0;color:var(--bad);font-size:12px;line-height:1.5}
+.webchat-login-error:empty{display:none}
+.webchat-login-actions{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:10px}
+.webchat-login-actions button{min-width:0;min-height:45px;padding:0 16px;border:1px solid var(--line);border-radius:12px;font-size:13px;font-weight:650;cursor:pointer;transition:background .15s,border-color .15s,transform .15s}
+.webchat-login-actions button:active{transform:translateY(1px)}
+.webchat-login-secondary{background:var(--panel);color:var(--text)}
+.webchat-login-secondary:hover{background:var(--panel-hover)}
+.webchat-login-submit{border-color:var(--accent)!important;background:var(--accent);color:#fff}
+.webchat-login-submit:hover{background:var(--accent-hover)}
+.webchat-login-actions button:disabled{opacity:.55;cursor:wait}
+.webchat-login-footnote{margin:-5px 0 0;color:var(--muted);font-size:11px;text-align:center}
+@media(max-width:420px){.webchat-login-dialog form{padding:22px}.webchat-login-dialog{border-radius:20px}}
 
 /* The account control remains pinned to the bottom of the left rail. */
 .account-subtitle{max-width:172px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:10px}

@@ -67,7 +67,12 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert "客户端诊断日志不会记录你的消息或模型回复内容" in page.text
         assert "ChatGPT" in page.text
         assert 'id="webChatLoginDialog"' in page.text
-        assert 'id="guestLoginButton"' in page.text
+        assert 'data-theme="light"' in page.text
+        assert 'id="guestAccountActions"' in page.text
+        assert 'id="guestAccountLoginButton"' in page.text
+        assert 'id="guestAccountRegisterButton"' in page.text
+        assert 'id="accountEmail" hidden' in page.text
+        assert 'id="guestLoginButton"' not in page.text
         assert 'id="webChatOpenLoginButton"' in page.text
         assert 'href="/console"' not in page.text
         assert 'id="pluginsButton"' in page.text
@@ -75,7 +80,16 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert 'id="sidebarAccount"' in page.text
         assert 'id="accountSettingsButton" href="/settings">设置</a>' in page.text
         topbar_html = page.text.split('<header class="topbar"', 1)[1].split("</header>", 1)[0]
+        login_dialog_html = page.text.split('<dialog id="webChatLoginDialog"', 1)[1].split("</dialog>", 1)[0]
         composer_html = page.text.split('<footer class="composer-area"', 1)[1].split("</footer>", 1)[0]
+        assert "登录账户" not in topbar_html
+        assert 'id="webChatLoginCancel"' not in login_dialog_html
+        assert "稍后" not in login_dialog_html
+        assert 'id="webChatLoginSubmit" type="submit">登录</button>' in login_dialog_html
+        assert 'id="webChatLoginRegisterButton"' in login_dialog_html
+        assert 'id="webChatLoginBackButton"' in login_dialog_html
+        assert 'id="webChatLoginDisplayName"' in login_dialog_html
+        assert 'id="webChatLoginInviteCode"' in login_dialog_html
         assert 'id="modelSelect"' not in page.text
         assert 'class="model-picker' not in page.text
         assert 'id="pluginPickerButton"' in composer_html
@@ -90,7 +104,19 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert 'id="importButton"' in page.text
         assert 'id="conversationImportInput"' in page.text
         assert "/assets/chat2api-chat-client-v1.js" in page.text
+        script = client.get("/assets/chat2api-chat-client-v1.js")
+        assert script.status_code == 200
+        assert 'fetch("/api/client/config"' in script.text
+        assert 'state.registrationMode === "invite_only"' in script.text
+        assert 'fetch(endpoint' in script.text
+        assert '"/api/user/register"' in script.text
         assert "/assets/chat2api-chat-client-v1.css" in page.text
+        style = client.get("/assets/chat2api-chat-client-v1.css")
+        assert style.status_code == 200
+        assert ":root{color-scheme:light;" in style.text
+        assert ':root[data-theme="dark"]' in style.text
+        assert ".guest-account-actions" in style.text
+        assert ".webchat-login-dialog" in style.text
         assert "/assets/katex/0.19.1/katex.min.js" in page.text
         assert "/assets/katex/0.19.1/katex.min.css" in page.text
         assert page.headers["content-security-policy"].startswith("default-src 'self'")

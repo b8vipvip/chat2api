@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark light">
+  <meta name="color-scheme" content="light dark">
   <title>ChatGPT</title>
   <link rel="stylesheet" href="/assets/chat2api-chat-client-v1.css">
   <link rel="stylesheet" href="/assets/katex/0.19.1/katex.min.css">
@@ -43,7 +43,11 @@
           <div class="avatar account-avatar" id="accountAvatar">U</div>
           <div class="account-meta">
             <div class="account-name" id="accountName">正在验证登录…</div>
-            <div class="account-subtitle" id="accountEmail"></div>
+            <div class="account-subtitle" id="accountEmail" hidden></div>
+          </div>
+          <div class="guest-account-actions" id="guestAccountActions" hidden>
+            <button id="guestAccountLoginButton" type="button">登录</button>
+            <button class="guest-register-button" id="guestAccountRegisterButton" type="button" hidden>注册</button>
           </div>
         </div>
         <div class="sidebar-actions">
@@ -59,7 +63,6 @@
           <button class="icon-button sidebar-collapse" id="sidebarCollapseButton" type="button" aria-label="折叠侧栏" title="折叠侧栏">☰</button>
           <button class="icon-button mobile-menu" id="openSidebar" type="button" aria-label="打开侧栏">☰</button>
           <div class="mobile-brand">ChatGPT</div>
-          <button class="text-button hidden" id="guestLoginButton" type="button">登录账户</button>
           <span class="connection-state" id="connectionState">连接中</span>
         </div>
         <div class="topbar-actions">
@@ -163,18 +166,38 @@
     </main>
   </div>
   <dialog id="webChatLoginDialog" class="webchat-login-dialog" aria-labelledby="webChatLoginTitle">
-    <form id="webChatLoginForm">
+    <form id="webChatLoginForm" autocomplete="on">
       <div class="webchat-login-head">
-        <div><strong id="webChatLoginTitle">登录 Chat2API</strong><p>登录成功后会留在当前聊天页面。</p></div>
+        <div class="webchat-login-brand">
+          <span class="webchat-login-mark" aria-hidden="true">c</span>
+          <div>
+            <strong id="webChatLoginTitle">登录 Chat2API</strong>
+            <p id="webChatLoginSubtitle">登录后即可继续当前聊天。</p>
+          </div>
+        </div>
         <button class="icon-button" id="webChatLoginClose" type="button" aria-label="关闭登录窗口">×</button>
       </div>
-      <label>邮箱<input id="webChatLoginEmail" type="email" autocomplete="username" required maxlength="254"></label>
-      <label>密码<input id="webChatLoginPassword" type="password" autocomplete="current-password" required maxlength="256"></label>
+      <div class="webchat-login-fields">
+        <label id="webChatLoginNameField" hidden>昵称
+          <input id="webChatLoginDisplayName" type="text" autocomplete="nickname" maxlength="80">
+        </label>
+        <label>邮箱
+          <input id="webChatLoginEmail" type="email" autocomplete="email" required maxlength="254">
+        </label>
+        <label>密码
+          <input id="webChatLoginPassword" type="password" autocomplete="current-password" required minlength="1" maxlength="256">
+        </label>
+        <label id="webChatLoginInviteField" hidden>邀请码
+          <input id="webChatLoginInviteCode" type="text" autocomplete="one-time-code" maxlength="128">
+        </label>
+      </div>
       <div id="webChatLoginError" class="webchat-login-error" role="status" aria-live="polite"></div>
       <div class="webchat-login-actions">
-        <button class="attach-button" id="webChatLoginCancel" type="button">稍后</button>
-        <button class="send-button" id="webChatLoginSubmit" type="submit">登录并继续</button>
+        <button class="webchat-login-secondary" id="webChatLoginRegisterButton" type="button" hidden>注册</button>
+        <button class="webchat-login-secondary" id="webChatLoginBackButton" type="button" hidden>返回登录</button>
+        <button class="webchat-login-submit" id="webChatLoginSubmit" type="submit">登录</button>
       </div>
+      <p class="webchat-login-footnote">账户信息仅用于登录和同步你的聊天记录。</p>
     </form>
   </dialog>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
