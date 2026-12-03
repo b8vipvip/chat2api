@@ -170,14 +170,15 @@
             </section>
             <input id="fileInput" class="sr-only" type="file" accept=".pdf,.txt,.md,.csv,.json,.rtf,.docx,.xlsx,.pptx" multiple>
             <input id="imageInput" class="sr-only" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple>
-            <textarea id="messageInput" rows="1" maxlength="8000" placeholder="向 ChatGPT 发送消息" aria-label="输入消息"></textarea>
-            <div class="composer-bottom">
-              <div class="composer-hint">Enter 发送 · Shift + Enter 换行</div>
-              <div class="composer-controls">
-                <button class="attach-button" id="pluginPickerButton" type="button" title="选择要在聊天中自动使用的插件" aria-pressed="false">插件</button>
-                <button class="attach-button" id="attachButton" type="button" title="添加图片（PNG、JPEG、WebP、GIF）" aria-label="添加图片">＋ 图片</button>
-                <button class="attach-button" id="fileButton" type="button" title="添加文档（PDF、Office、文本）" aria-label="添加文档">＋ 文件</button>
-                <button class="attach-button voice-start-button" id="voiceStartButton" type="button" title="开始实时语音通话">语音通话</button>
+            <div class="composer-top-row">
+              <button class="composer-plus-button" id="composerPlusButton" type="button"
+                      aria-label="更多工具" aria-haspopup="menu" aria-expanded="false" aria-controls="composerToolsMenu">＋</button>
+              <textarea id="messageInput" rows="1" maxlength="8000" placeholder="询问 ChatGPT" aria-label="询问 ChatGPT"></textarea>
+              <div class="composer-main-actions">
+                <button class="composer-voice-button voice-start-button" id="voiceStartButton" type="button"
+                        title="开始实时语音通话" aria-label="开始实时语音通话">
+                  <span class="composer-wave-icon" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+                </button>
                 <button class="attach-button hidden" id="voiceStopButton" type="button">结束语音</button>
                 <button class="attach-button hidden" id="voiceCameraButton" type="button" disabled>开启摄像头</button>
                 <button class="stop-button hidden" id="stopButton" type="button">停止生成</button>
@@ -185,6 +186,38 @@
                   <span>↑</span>
                 </button>
               </div>
+            </div>
+            <div class="composer-bottom">
+              <div class="composer-hint">Enter 发送 · Shift + Enter 换行</div>
+            </div>
+            <div class="composer-tools-menu hidden" id="composerToolsMenu" role="menu" aria-label="添加内容和工具">
+              <button class="composer-menu-item" id="composerAddImageMenuItem" type="button" role="menuitem">
+                <span class="composer-menu-icon" aria-hidden="true">▧</span>
+                <span class="composer-menu-copy">
+                  <strong>添加照片</strong>
+                  <small>从计算机上传图片</small>
+                </span>
+              </button>
+              <button class="composer-menu-item" id="composerAddFileMenuItem" type="button" role="menuitem">
+                <span class="composer-menu-icon" aria-hidden="true">▤</span>
+                <span class="composer-menu-copy">
+                  <strong>添加文件</strong>
+                  <small>上传 PDF、Office、文本等文档</small>
+                </span>
+              </button>
+              <button class="composer-menu-item" id="composerPluginsMenuItem" type="button" role="menuitem">
+                <span class="composer-menu-icon" aria-hidden="true">◉</span>
+                <span class="composer-menu-copy">
+                  <strong>插件</strong>
+                  <small id="composerPluginStatus">连接并选择 GitHub、Gmail 等工具</small>
+                </span>
+                <span class="composer-menu-chevron" aria-hidden="true">›</span>
+              </button>
+            </div>
+            <div class="composer-legacy-actions" aria-hidden="true">
+              <button class="attach-button" id="pluginPickerButton" type="button" title="选择要在聊天中自动使用的插件" aria-pressed="false" tabindex="-1">插件</button>
+              <button class="attach-button" id="attachButton" type="button" title="添加图片（PNG、JPEG、WebP、GIF）" aria-label="添加图片" tabindex="-1">＋ 图片</button>
+              <button class="attach-button" id="fileButton" type="button" title="添加文档（PDF、Office、文本）" aria-label="添加文档" tabindex="-1">＋ 文件</button>
             </div>
           </div>
           <div class="composer-disclaimer" id="composerDisclaimer">ChatGPT 也可能会犯错。请核实重要信息。会话同步保存在当前账户；客户端诊断日志不会记录你的消息或模型回复内容。</div>

@@ -124,6 +124,14 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert 'id="modelSelect"' not in page.text
         assert 'class="model-picker' not in page.text
         assert 'id="pluginPickerButton"' in composer_html
+        assert 'id="composerPlusButton"' in composer_html
+        assert 'aria-controls="composerToolsMenu"' in composer_html
+        assert 'id="composerToolsMenu"' in composer_html
+        assert 'id="composerAddImageMenuItem"' in composer_html
+        assert 'id="composerAddFileMenuItem"' in composer_html
+        assert 'id="composerPluginsMenuItem"' in composer_html
+        assert 'id="voiceStartButton"' in composer_html
+        assert 'placeholder="询问 ChatGPT"' in composer_html
         assert 'id="pluginsBackToChat"' in page.text
         sidebar_html = page.text.split('<aside class="sidebar"', 1)[1].split("</aside>", 1)[0]
         assert 'id="themeSelect"' not in sidebar_html
@@ -138,6 +146,11 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert "/assets/chat2api-chat-client-v1.js" in page.text
         script = client.get("/assets/chat2api-chat-client-v1.js")
         assert script.status_code == 200
+        assert "function setComposerToolsMenuOpen(open, returnFocus = false)" in script.text
+        assert '$("composerAddImageMenuItem").addEventListener("click"' in script.text
+        assert '$("composerAddFileMenuItem").addEventListener("click"' in script.text
+        assert '$("composerPluginsMenuItem").addEventListener("click"' in script.text
+        assert 'classList.toggle("has-draft"' in script.text
         assert 'fetch("/api/client/config"' in script.text
         assert 'state.registrationMode === "invite_only"' in script.text
         assert 'fetch(endpoint' in script.text
@@ -323,6 +336,9 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert ".message.user .message-body" in stylesheet.text
         assert ".conversation-list{gap:2px;padding:0 2px}" in stylesheet.text
         assert ".topbar-actions,.connection-state{display:none!important}" in stylesheet.text
+        assert ".composer-top-row" in stylesheet.text
+        assert ".composer-tools-menu" in stylesheet.text
+        assert ".composer.has-draft" in stylesheet.text
 
         # CI and production images vendor the exact pinned distribution. A plain
         # source checkout may omit generated assets and then keeps text fallback.

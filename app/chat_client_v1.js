@@ -2581,6 +2581,10 @@
       ? "已启用 " + count + " 个插件；问题相关时自动查询并提供只读结果"
       : "选择要在聊天中自动使用的插件";
     button.disabled = state.streaming || state.voiceActive;
+    const menuButton = $("composerPluginsMenuItem");
+    if (menuButton) menuButton.disabled = button.disabled;
+    const menuStatus = $("composerPluginStatus");
+    if (menuStatus) menuStatus.textContent = count ? "已启用 " + count + " 个插件" : "连接并选择 GitHub、Gmail 等工具";
   }
 
   function restorePluginSelection() {
@@ -4397,11 +4401,17 @@
       (state.pendingFiles.length > 0 && state.pendingFilesConversationId === conversation?.id);
     const keyMatchesConversation = !conversation?.apiKeyId || conversation.apiKeyId === selectedKeyId();
     const unresolvedRequest = Boolean(conversation?.messages?.some((message) => message.role === "assistant" && message.pending === true));
+    const composer = $("composer");
+    const hasDraft = Boolean(input.value.trim() || pendingForConversation);
+    composer.classList.toggle("has-draft", hasDraft);
+    composer.classList.toggle("voice-active", Boolean(state.voiceActive));
     $("sendButton").disabled = state.streaming || state.voiceActive || unresolvedRequest || (!input.value.trim() && !pendingForConversation) ||
       !state.webChatKeyId || !state.selectedModel || !selectedKeyHasScope("chat") || !keyMatchesConversation;
     $("attachButton").disabled = state.streaming || state.voiceActive || !state.webChatKeyId || !selectedKeyHasScope("files");
     $("fileButton").disabled = state.streaming || state.voiceActive || !state.webChatKeyId || !selectedKeyHasScope("files");
     updateVoiceControls();
+    $("composerAddImageMenuItem").disabled = $("attachButton").disabled;
+    $("composerAddFileMenuItem").disabled = $("fileButton").disabled;
   }
 
   function renderPendingImages() {
@@ -7038,6 +7048,42 @@
     }
   });
   $("sendButton").addEventListener("click", () => sendMessage($("messageInput").value));
+  function setComposerToolsMenuOpen(open, returnFocus = false) {
+    const menu = $("composerToolsMenu");
+    const trigger = $("composerPlusButton");
+    if (!menu || !trigger) return;
+    menu.classList.toggle("hidden", !open);
+    trigger.setAttribute("aria-expanded", String(Boolean(open)));
+    if (returnFocus) trigger.focus();
+  }
+  $("composerPlusButton").addEventListener("click", (event) => {
+    event.stopPropagation();
+    setComposerToolsMenuOpen($("composerToolsMenu").classList.contains("hidden"));
+  });
+  document.addEventListener("click", (event) => {
+    const menu = $("composerToolsMenu");
+    const trigger = $("composerPlusButton");
+    if (!menu || menu.classList.contains("hidden")) return;
+    if (menu.contains(event.target) || trigger.contains(event.target)) return;
+    setComposerToolsMenuOpen(false);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !$("composerToolsMenu").classList.contains("hidden")) {
+      setComposerToolsMenuOpen(false, true);
+    }
+  });
+  $("composerAddImageMenuItem").addEventListener("click", () => {
+    setComposerToolsMenuOpen(false);
+    $("attachButton").click();
+  });
+  $("composerAddFileMenuItem").addEventListener("click", () => {
+    setComposerToolsMenuOpen(false);
+    $("fileButton").click();
+  });
+  $("composerPluginsMenuItem").addEventListener("click", () => {
+    setComposerToolsMenuOpen(false);
+    $("pluginPickerButton").click();
+  });
   $("attachButton").addEventListener("click", () => $("imageInput").click());
   $("fileButton").addEventListener("click", () => $("fileInput").click());
   $("fileInput").addEventListener("change", async (event) => {
