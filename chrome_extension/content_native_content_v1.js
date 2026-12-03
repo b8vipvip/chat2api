@@ -634,7 +634,7 @@
         const popup=element.getAttribute?.("aria-haspopup");
         const expanded=element.getAttribute?.("aria-expanded");
         const controls=element.getAttribute?.("aria-controls");
-        const label=controlLabel(element) || plainText(element).replace(/\\s+/g," ").trim();
+        const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
         const computed=getComputedStyle(element);
         const roots=scopedRoots?.length?scopedRoots:[reply];
         if(!["button","div","span"].includes(tag) || !menu || menu===element ||
