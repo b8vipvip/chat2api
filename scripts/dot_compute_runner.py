@@ -1317,10 +1317,10 @@ def _desktop_checkpoint_unlocked(owner, task, *, files=None, clear=False, retire
                                 and (not recovered_image or IMAGE.fullmatch(recovered_image))):
                             atomic_write(target,backup_raw)
                             state["_recovery_head_repaired"]=True
-            except (OSError,Rejected,CheckpointCorrupt,ValueError,TypeError):
+            except Exception:
                 # The in-memory backup generation was authenticated above and
                 # remains usable for this restore even if best-effort repair
-                # cannot safely complete.
+                # cannot safely complete (including a raced, invalid-tag copy).
                 pass
         return state if include_environment else state["files"]
 
