@@ -81,6 +81,9 @@ def _dpapi_transform(data, protect):
     crypt32=ctypes.WinDLL("crypt32",use_last_error=True)
     kernel32=ctypes.WinDLL("kernel32",use_last_error=True)
     flags=0x1  # CRYPTPROTECT_UI_FORBIDDEN
+    description=None
+    kernel32.LocalFree.argtypes=[wintypes.HLOCAL]
+    kernel32.LocalFree.restype=wintypes.HLOCAL
     if protect:
         crypt32.CryptProtectData.argtypes=[
             ctypes.POINTER(DATA_BLOB),wintypes.LPCWSTR,ctypes.POINTER(DATA_BLOB),
@@ -97,13 +100,16 @@ def _dpapi_transform(data, protect):
         ok=crypt32.CryptUnprotectData(ctypes.byref(source),ctypes.byref(description),
                                       None,None,None,flags,ctypes.byref(output))
     if not ok:
+        if description:
+            kernel32.LocalFree(description)
         raise OSError(ctypes.get_last_error(),"Windows could not protect the local device token")
     try:
         return ctypes.string_at(output.pbData,output.cbData)
     finally:
-        kernel32.LocalFree.argtypes=[wintypes.HLOCAL]
-        kernel32.LocalFree.restype=wintypes.HLOCAL
-        kernel32.LocalFree(output.pbData)
+        if output.pbData:
+            kernel32.LocalFree(output.pbData)
+        if description:
+            kernel32.LocalFree(description)
 
 
 def save_device_config(path, config):
@@ -441,8 +447,8 @@ def main():
             save_device_config(config_path,{"server":origin,"name":name,"id":device_id,"token":token})
             print("Pairing saved in the OS-protected local credential store.")
         except (OSError,ValueError,RuntimeError) as error:
-            print("WARNING: paired, but the local credential could not be saved: "+str(error),file=sys.stderr)
-            print("Keep this process running and save the credential before exiting.",file=sys.stderr)
+            print("WARNING: pairing succeeded but the local credential could not be saved: "+str(error),file=sys.stderr)
+            print("The token exists only in memory for this run. Revoke this device in Dot settings before re-pairing.",file=sys.stderr)
         paired.clear()
     opener=urllib.request.build_opener(NoRedirect(),urllib.request.HTTPSHandler(context=ssl.create_default_context()))
     print("Connected. Each request needs local confirmation. Ctrl+C to stop.")
