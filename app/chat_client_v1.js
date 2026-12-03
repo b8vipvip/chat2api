@@ -2773,6 +2773,7 @@
             url:String(item.url || "").slice(0,2048),
           })) : [],
           linked_issues_complete:row.linked_issues_complete === true,
+          linked_issues_has_more:row.linked_issues_has_more === true,
           changed_files:row.changed_files,additions:row.additions,deletions:row.deletions,
           commits:row.commits,updated_at:String(row.updated_at || "").slice(0,80),
         }));
@@ -2998,7 +2999,7 @@
         },
         {
           name:"github.get_pull_request",provider:"github",toolName:"get_pull_request",
-          description:"Read pull request details, merge status, change statistics and GitHub-linked closing Issues (including cross-repository references) for an exact repository and pull number. Use a number supplied in the conversation or returned by github.list_pull_requests; do not guess.",
+          description:"Read pull request details, merge status, change statistics and up to 30 GitHub-linked closing Issues (including cross-repository references) for an exact repository and pull number. Use a number supplied in the conversation or returned by github.list_pull_requests; do not guess.",
           parameters:{type:"object",additionalProperties:false,properties:{repository:repositorySchema,pull_number:{type:"integer",minimum:1,maximum:2147483647}},required:["repository","pull_number"]},
         },
         {
@@ -3702,6 +3703,7 @@
                     repository:String(issue.repository || "").slice(0,220),number:issue.number,
                   })) : [],
                   linked_issues_complete:row.linked_issues_complete === true,
+                  linked_issues_has_more:row.linked_issues_has_more === true,
                 }))
               : rawName === "github.compare_commits"
                 ? result.results.map(row => ({
@@ -5271,7 +5273,8 @@
         (row.linked_issue_refs || []).slice(0,20).forEach(issue => {
           link(card,issue.url,String(issue.repository || "") + " #" + String(issue.number || "") + " · " + String(issue.title || "关联 Issue"));
         });
-        if (row.linked_issues_complete === false) card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","关联 Issue 未能完整验证，已保留正文引用"));
+        if (row.linked_issues_has_more) card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","还有更多关联 Issue，当前展示前 30 条"));
+        else if (row.linked_issues_complete === false) card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","关联 Issue 未能完整验证，已保留正文引用"));
       });
     } else if (toolName === "github.get_pull_request_files") {
       rows.forEach(row => cardFor(String(row.filename || "变更文件"),

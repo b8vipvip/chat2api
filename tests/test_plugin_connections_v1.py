@@ -425,7 +425,7 @@ def test_github_repository_issue_pull_request_commit_and_file_read_tools(tmp_pat
                 return FakeResponse({"data":{"repository":{"pullRequest":{"closingIssuesReferences":{"nodes":[
                     {"number":7,"title":"Fix parser","state":"OPEN","url":"https://github.com/acme/project/issues/7","repository":{"nameWithOwner":"acme/project"}},
                     {"number":19,"title":"Shared dependency","state":"OPEN","url":"https://github.com/acme/shared/issues/19","repository":{"nameWithOwner":"acme/shared"}},
-                ]}}}}})
+                ],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}})
             async def get(self, url, **kwargs):
                 self.calls.append((url, kwargs))
                 assert kwargs["headers"]["Authorization"] == "Bearer github-read-token"
@@ -559,6 +559,7 @@ def test_github_repository_issue_pull_request_commit_and_file_read_tools(tmp_pat
             "acme/project#7", "acme/shared#19",
         ]
         assert responses[3][0]["linked_issues_complete"] is True
+        assert responses[3][0]["linked_issues_has_more"] is False
         assert responses[4][0]["filename"] == "src/parser.py"
         assert responses[4][0]["page"] == 2
         assert responses[4][0]["has_more"] is True

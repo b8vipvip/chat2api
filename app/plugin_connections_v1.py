@@ -1407,6 +1407,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         linked_issue_refs = []
                         linked_issues = _github_linked_issue_numbers(row.get("body"))
                         linked_issues_complete = False
+                        linked_issues_has_more = False
                         owner, repo_name = repository.split("/", 1)
                         linked_query = """
                             query($owner: String!, $name: String!, $number: Int!) {
@@ -1414,6 +1415,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 pullRequest(number: $number) {
                                   closingIssuesReferences(first: 30) {
                                     nodes { number title state url repository { nameWithOwner } }
+                                    pageInfo { hasNextPage endCursor }
                                   }
                                 }
                               }
@@ -1437,7 +1439,9 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             if linked_response.status_code == 200:
                                 linked_raw = linked_response.json()
                                 linked_pull = (((linked_raw.get("data") or {}).get("repository") or {}).get("pullRequest") or {})
-                                linked_nodes = (((linked_pull.get("closingIssuesReferences") or {}).get("nodes")) or [])
+                                linked_connection = linked_pull.get("closingIssuesReferences") or {}
+                                linked_nodes = linked_connection.get("nodes") or []
+                                linked_page_info = linked_connection.get("pageInfo") or {}
                                 if isinstance(linked_raw, dict) and not linked_raw.get("errors") and isinstance(linked_nodes, list):
                                     linked_issue_refs = [{
                                         "repository": str(((item.get("repository") or {}).get("nameWithOwner")) or "")[:220],
@@ -1452,7 +1456,8 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                         *linked_issues,
                                         *(item["number"] for item in linked_issue_refs if item["repository"].lower() == repository.lower()),
                                     ]))[:30]
-                                    linked_issues_complete = True
+                                    linked_issues_has_more = linked_page_info.get("hasNextPage") is True
+                                    linked_issues_complete = not linked_issues_has_more
                         except (httpx.HTTPError, ValueError, TypeError, AttributeError):
                             linked_issues_complete = False
                         data = [{
@@ -1469,6 +1474,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             "linked_issues": linked_issues,
                             "linked_issue_refs": linked_issue_refs,
                             "linked_issues_complete": linked_issues_complete,
+                            "linked_issues_has_more": linked_issues_has_more,
                             "changed_files": row.get("changed_files"),
                             "additions": row.get("additions"), "deletions": row.get("deletions"),
                             "commits": row.get("commits"), "created_at": row.get("created_at"),
