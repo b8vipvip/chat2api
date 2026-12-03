@@ -15,6 +15,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import re
+import sys
+import uuid
+import platform
 
 
 LOCAL_PREVIEW_FPS=10
@@ -54,6 +57,131 @@ def post(opener, origin, path, payload=None, token=None):
         if len(raw)>8192:
             raise ValueError("Oversized response")
         return json.loads(raw)
+
+
+def default_config_path():
+    if os.name=="nt":
+        base=Path(os.environ.get("APPDATA") or (Path.home()/"AppData"/"Roaming"))
+        return base/"Chat2API"/"Dot"/"local-device.bin"
+    return Path.home()/".config"/"chat2api"/"dot-local-device.json"
+
+
+def _dpapi_transform(data, protect):
+    if os.name!="nt":
+        raise RuntimeError("Windows DPAPI is unavailable")
+    import ctypes
+    from ctypes import wintypes
+
+    class DATA_BLOB(ctypes.Structure):
+        _fields_=[("cbData",wintypes.DWORD),("pbData",ctypes.POINTER(ctypes.c_byte))]
+
+    buffer=ctypes.create_string_buffer(data,len(data))
+    source=DATA_BLOB(len(data),ctypes.cast(buffer,ctypes.POINTER(ctypes.c_byte)))
+    output=DATA_BLOB()
+    crypt32=ctypes.WinDLL("crypt32",use_last_error=True)
+    kernel32=ctypes.WinDLL("kernel32",use_last_error=True)
+    flags=0x1  # CRYPTPROTECT_UI_FORBIDDEN
+    if protect:
+        crypt32.CryptProtectData.argtypes=[
+            ctypes.POINTER(DATA_BLOB),wintypes.LPCWSTR,ctypes.POINTER(DATA_BLOB),
+            wintypes.LPVOID,wintypes.LPVOID,wintypes.DWORD,ctypes.POINTER(DATA_BLOB)]
+        crypt32.CryptProtectData.restype=wintypes.BOOL
+        ok=crypt32.CryptProtectData(ctypes.byref(source),"Chat2API Dot local device",
+                                    None,None,None,flags,ctypes.byref(output))
+    else:
+        description=wintypes.LPWSTR()
+        crypt32.CryptUnprotectData.argtypes=[
+            ctypes.POINTER(DATA_BLOB),ctypes.POINTER(wintypes.LPWSTR),ctypes.POINTER(DATA_BLOB),
+            wintypes.LPVOID,wintypes.LPVOID,wintypes.DWORD,ctypes.POINTER(DATA_BLOB)]
+        crypt32.CryptUnprotectData.restype=wintypes.BOOL
+        ok=crypt32.CryptUnprotectData(ctypes.byref(source),ctypes.byref(description),
+                                      None,None,None,flags,ctypes.byref(output))
+    if not ok:
+        raise OSError(ctypes.get_last_error(),"Windows could not protect the local device token")
+    try:
+        return ctypes.string_at(output.pbData,output.cbData)
+    finally:
+        kernel32.LocalFree.argtypes=[wintypes.HLOCAL]
+        kernel32.LocalFree.restype=wintypes.HLOCAL
+        kernel32.LocalFree(output.pbData)
+
+
+def save_device_config(path, config):
+    path=Path(path).expanduser()
+    if path.exists() and path.is_symlink():
+        raise ValueError("Local device config cannot be a symlink")
+    server=server_origin(str(config.get("server") or ""))
+    device_id=str(config.get("id") or "")
+    token=str(config.get("token") or "")
+    name=str(config.get("name") or "")
+    if (not re.fullmatch(r"[0-9a-f]{32}",device_id)
+            or not re.fullmatch(r"[0-9a-f]{64}",token)
+            or not 1<=len(name)<=80 or any(ord(ch)<32 or ord(ch)==127 for ch in name)):
+        raise ValueError("Invalid local device config")
+    payload=json.dumps({"version":1,"server":server,"id":device_id,
+                        "token":token,"name":name,"protocol":2},
+                       ensure_ascii=True,separators=(",",":")).encode("utf-8")
+    if os.name=="nt":
+        stored=b"CHAT2API-DOT-LOCAL-1\ndpapi\n"+base64.b64encode(_dpapi_transform(payload,True))
+    else:
+        stored=b"CHAT2API-DOT-LOCAL-1\nplain\n"+payload
+    parent=path.parent
+    parent.mkdir(parents=True,exist_ok=True)
+    if os.name!="nt":
+        os.chmod(parent,0o700)
+    if parent.is_symlink():
+        raise ValueError("Local device config directory cannot be a symlink")
+    temp=parent/(path.name+"."+uuid.uuid4().hex+".tmp")
+    flags=os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,"O_NOFOLLOW",0)
+    fd=os.open(temp,flags,0o600)
+    try:
+        with os.fdopen(fd,"wb") as target:
+            target.write(stored)
+            target.flush()
+            os.fsync(target.fileno())
+        os.replace(temp,path)
+        if os.name!="nt":
+            os.chmod(path,0o600)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def load_device_config(path):
+    path=Path(path).expanduser()
+    info=path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_size>8192
+            or (os.name!="nt" and info.st_mode&0o077)):
+        raise ValueError("Unsafe local device config permissions")
+    raw=path.read_bytes()
+    parts=raw.split(b"\n",2)
+    if len(parts)!=3 or parts[0]!=b"CHAT2API-DOT-LOCAL-1":
+        raise ValueError("Unsupported local device config format")
+    if parts[1]==b"dpapi" and os.name=="nt":
+        payload=_dpapi_transform(base64.b64decode(parts[2],validate=True),False)
+    elif parts[1]==b"plain" and os.name!="nt":
+        payload=parts[2]
+    else:
+        raise ValueError("Local device config protection does not match this operating system")
+    value=json.loads(payload.decode("utf-8"))
+    if not isinstance(value,dict) or value.get("version")!=1 or value.get("protocol")!=2:
+        raise ValueError("Unsupported local device config")
+    value["server"]=server_origin(str(value.get("server") or ""))
+    if (not re.fullmatch(r"[0-9a-f]{32}",str(value.get("id") or ""))
+            or not re.fullmatch(r"[0-9a-f]{64}",str(value.get("token") or ""))
+            or not isinstance(value.get("name"),str) or not 1<=len(value["name"])<=80):
+        raise ValueError("Invalid saved local device authorization")
+    return value
+
+
+def forget_device_config(path):
+    path=Path(path).expanduser()
+    if not path.exists() and not path.is_symlink():
+        return False
+    info=path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:
+        raise ValueError("Refusing to remove an unsafe local device config")
+    path.unlink()
+    return True
 
 
 def capture_frame():
@@ -258,27 +386,66 @@ def execute_local_job(job, check, upload, *, allow_input=False):
 
 def main():
     parser=argparse.ArgumentParser(description="Authorize a local Dot device; each request needs local confirmation")
-    parser.add_argument("--server",required=True)
-    parser.add_argument("--name",required=True)
+    parser.add_argument("--server",help="HTTPS Chat2API server origin; optional after the first pairing")
+    parser.add_argument("--name",help="Device display name; defaults to the computer name on first pairing")
+    parser.add_argument("--config",help="Path to the protected local device credential file")
     parser.add_argument("--allow-input",action="store_true",help="Allow individually confirmed local navigation/click requests")
+    parser.add_argument("--re-pair",action="store_true",help="Create a new pairing and replace the saved local credential")
+    parser.add_argument("--forget",action="store_true",help="Remove the local credential only; revoke the device in Dot settings separately")
     args=parser.parse_args()
-    origin=server_origin(args.server)
+    config_path=Path(args.config).expanduser() if args.config else default_config_path()
+    if args.forget:
+        removed=forget_device_config(config_path)
+        print("Local credential removed." if removed else "No local credential was present.")
+        print("This does not revoke the server-side device; revoke it in Dot settings.")
+        return
+    saved=None
+    if not args.re_pair:
+        try:
+            saved=load_device_config(config_path)
+        except FileNotFoundError:
+            saved=None
+        except (OSError,ValueError) as error:
+            raise SystemExit("Saved local device credential is unavailable; use --forget then pair again: "+str(error))
+    if saved:
+        origin=server_origin(args.server or saved["server"])
+        if origin!=saved["server"]:
+            raise SystemExit("The saved pairing belongs to another server; use --re-pair to replace it.")
+        if args.name and args.name!=saved["name"]:
+            raise SystemExit("The saved pairing uses another device name; omit --name or use --re-pair.")
+        device_id=saved["id"]
+        token=saved["token"]
+        print("Using the saved protected pairing for",saved["name"]+".")
+    else:
+        if not args.server:
+            parser.error("--server is required for the first pairing")
+        origin=server_origin(args.server)
+        name=(args.name or platform.node() or "Local device").strip()
+        if not 1<=len(name)<=80 or any(ord(ch)<32 or ord(ch)==127 for ch in name):
+            parser.error("--name must contain 1 to 80 printable characters")
+        opener=urllib.request.build_opener(NoRedirect(),urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+        code=getpass.getpass("One-time pairing code: ").strip()
+        if not re.fullmatch(r"[0-9a-f]{64}",code):
+            raise SystemExit("Invalid pairing code")
+        try:
+            paired=post(opener,origin,"/api/dot-local/v1/pair",{"code":code,"name":name,"protocol":2})
+        except (urllib.error.URLError,ValueError):
+            raise SystemExit("Pairing failed")
+        finally:
+            code=""
+        device_id=paired.get("id","")
+        token=paired.get("token","")
+        if not re.fullmatch(r"[0-9a-f]{32}",device_id) or not re.fullmatch(r"[0-9a-f]{64}",token):
+            raise SystemExit("Invalid pairing response")
+        try:
+            save_device_config(config_path,{"server":origin,"name":name,"id":device_id,"token":token})
+            print("Pairing saved in the OS-protected local credential store.")
+        except (OSError,ValueError,RuntimeError) as error:
+            print("WARNING: paired, but the local credential could not be saved: "+str(error),file=sys.stderr)
+            print("Keep this process running and save the credential before exiting.",file=sys.stderr)
+        paired.clear()
     opener=urllib.request.build_opener(NoRedirect(),urllib.request.HTTPSHandler(context=ssl.create_default_context()))
-    code=getpass.getpass("One-time pairing code: ").strip()
-    if not re.fullmatch(r"[0-9a-f]{64}",code):
-        raise SystemExit("Invalid pairing code")
-    try:
-        paired=post(opener,origin,"/api/dot-local/v1/pair",{"code":code,"name":args.name,"protocol":2})
-    except (urllib.error.URLError,ValueError):
-        raise SystemExit("Pairing failed")
-    finally:
-        code=""
-    device_id=paired.get("id","")
-    token=paired.get("token","")
-    if not re.fullmatch(r"[0-9a-f]{32}",device_id) or not re.fullmatch(r"[0-9a-f]{64}",token):
-        raise SystemExit("Invalid pairing response")
-    paired.clear()
-    print("Paired. Each request needs local confirmation. Ctrl+C to stop.")
+    print("Connected. Each request needs local confirmation. Ctrl+C to stop.")
     try:
         while True:
             try:
@@ -300,8 +467,6 @@ def main():
                         post(opener,origin,endpoint+"/preview",{"claim":claim,"sequence":sequence,"data":data},token)
                     status,data,frame_sha256=execute_local_job(job,check,upload,allow_input=args.allow_input)
                     if time.monotonic()-started<completion_window_seconds(job.get("action")):
-                        # A lost completion acknowledgement never triggers
-                        # another capture or a duplicate upload.
                         payload={"claim":claim,"status":status,"data":data}
                         if frame_sha256:
                             payload["frame_sha256"]=frame_sha256
@@ -310,7 +475,7 @@ def main():
                         print("Request expired; discarded result.")
             except urllib.error.HTTPError as error:
                 if error.code in (401,403,404):
-                    print("Authorization revoked or expired.")
+                    print("Authorization revoked, expired or disabled. Check Dot settings; use --forget before re-pairing.")
                     break
                 print("Heartbeat unavailable; retrying.")
             except (urllib.error.URLError,TimeoutError,ValueError):
