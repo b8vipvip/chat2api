@@ -6919,6 +6919,7 @@
     $("accountSettingsButton").hidden = false;
     $("guestAccountActions").hidden = !isGuest;
     $("guestAccountRegisterButton").hidden = !isGuest || state.registrationMode === "closed";
+    $("accountLogoutButton").hidden = isGuest;
     $("accountAvatar").textContent = String(isGuest ? "游" : (state.user.display_name || state.user.email || "U")).trim().slice(0,1).toUpperCase();
     const nextStorageKey=historyKey(state.user.user_id);
     if(state.storageKey!==nextStorageKey){
@@ -7099,11 +7100,57 @@
     }
   });
   $("exportButton").addEventListener("click", exportConversation);
-  $("themeToggle").addEventListener("click", () => {
-    const root = document.documentElement;
-    const next = root.dataset.theme === "dark" ? "light" : "dark";
-    root.dataset.theme = next;
-    try { localStorage.setItem("chat2api.webchat.theme", next); } catch {}
+  const AVAILABLE_THEMES = new Set(["light", "dark", "warm", "ocean", "forest", "lavender"]);
+  function applyTheme(theme, persist = false) {
+    const selected = AVAILABLE_THEMES.has(theme) ? theme : "light";
+    document.documentElement.dataset.theme = selected;
+    const picker = $("themeSelect");
+    if (picker) picker.value = selected;
+    if (persist) {
+      try { localStorage.setItem("chat2api.webchat.theme", selected); } catch {}
+    }
+  }
+  $("themeSelect")?.addEventListener("change", (event) => applyTheme(event.target.value, true));
+
+  function openLogoutDialog() {
+    if (!state.user || state.user.is_guest) return;
+    $("webChatLogoutError").textContent = "";
+    const dialog = $("webChatLogoutDialog");
+    if (dialog && !dialog.open) dialog.showModal();
+  }
+  function closeLogoutDialog() {
+    const dialog = $("webChatLogoutDialog");
+    if (dialog?.open) dialog.close();
+  }
+  $("accountLogoutButton")?.addEventListener("click", openLogoutDialog);
+  $("webChatLogoutCancel")?.addEventListener("click", closeLogoutDialog);
+  $("webChatLogoutForm")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const submit = $("webChatLogoutSubmit");
+    const errorBox = $("webChatLogoutError");
+    if (!state.user || state.user.is_guest) {
+      closeLogoutDialog();
+      return;
+    }
+    submit.disabled = true;
+    errorBox.textContent = "";
+    try {
+      const response = await fetch("/api/user/logout", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {"Accept": "application/json"},
+      });
+      let payload = {};
+      try { payload = await response.json(); } catch {}
+      if (!response.ok) throw new Error(payload.detail || "退出登录失败，请稍后重试");
+      state.user = null;
+      closeLogoutDialog();
+      window.location.reload();
+    } catch (error) {
+      errorBox.textContent = String(error?.message || error);
+    } finally {
+      submit.disabled = false;
+    }
   });
   $("openSidebar").addEventListener("click", () => document.body.classList.add("sidebar-open"));
   $("closeSidebar").addEventListener("click", () => document.body.classList.remove("sidebar-open"));
@@ -7233,10 +7280,12 @@
     }
   });
 
+  let preferredTheme = "light";
   try {
-    const theme = localStorage.getItem("chat2api.webchat.theme");
-    if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+    const savedTheme = localStorage.getItem("chat2api.webchat.theme");
+    if (AVAILABLE_THEMES.has(savedTheme)) preferredTheme = savedTheme;
   } catch {}
+  applyTheme(preferredTheme);
   window.addEventListener("error", (event) => {
     recordClientDiagnostic("browser.error", {phase: "window", error_name: event.error?.name || "Error"}, "error");
   });

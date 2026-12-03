@@ -1,5 +1,9 @@
 :root{color-scheme:light;--bg:#fff;--sidebar:#f7f7f8;--panel:#f4f4f4;--panel-hover:#e9e9e9;--line:#dedede;--text:#252525;--muted:#6b6b6b;--accent:#0d8f70;--accent-hover:#08795e;--danger:#c74646;--bubble-user:#f4f4f4;--code:#f2f2f2;--panel2:#fafafa;--link:#185ca8;--focus-line:#888;--disabled-bg:#dedede;--disabled-text:#666;--plugin-active-bg:#e4f5ee;--plugin-active-text:#08654d;--plugin-active-line:#0d8f70;--bad:var(--danger);--shadow:0 8px 32px rgba(0,0,0,.08)}
 :root[data-theme="dark"]{color-scheme:dark;--bg:#212121;--sidebar:#171717;--panel:#2f2f2f;--panel-hover:#3a3a3a;--line:#3b3b3b;--text:#ececec;--muted:#a3a3a3;--accent:#10a37f;--accent-hover:#0e8f70;--danger:#d75a5a;--bubble-user:#303030;--code:#171717;--panel2:#272727;--link:#75b8ff;--focus-line:#777;--disabled-bg:#676767;--disabled-text:#eee;--plugin-active-bg:#203b34;--plugin-active-text:#d8fff1;--plugin-active-line:#2d8a70;--bad:var(--danger);--shadow:0 8px 32px rgba(0,0,0,.22)}
+:root[data-theme="warm"]{color-scheme:light;--bg:#fbf7ef;--sidebar:#f4eee3;--panel:#f2ebdf;--panel-hover:#e8dfd1;--line:#e2d7c7;--text:#3b332b;--muted:#7b6e60;--accent:#a65f3b;--accent-hover:#8f4d2d;--danger:#b94c45;--bubble-user:#efe4d5;--code:#f0e8dd;--panel2:#fffaf2;--link:#8a4b2d;--focus-line:#b69b7b;--disabled-bg:#e8dfd3;--disabled-text:#817365;--plugin-active-bg:#e8f0e4;--plugin-active-text:#42613d;--plugin-active-line:#8da77f;--bad:var(--danger);--shadow:0 8px 32px rgba(74,52,31,.09)}
+:root[data-theme="ocean"]{color-scheme:light;--bg:#f3f8fc;--sidebar:#eaf2f8;--panel:#e8f1f8;--panel-hover:#dceaf5;--line:#d0dfeb;--text:#203746;--muted:#60798a;--accent:#247aa3;--accent-hover:#1b668b;--danger:#c34f58;--bubble-user:#e6f1f8;--code:#e7f0f7;--panel2:#f8fbfe;--link:#145e95;--focus-line:#7eabc6;--disabled-bg:#dbe5ec;--disabled-text:#71818c;--plugin-active-bg:#e1f3f0;--plugin-active-text:#17685c;--plugin-active-line:#6aafa2;--bad:var(--danger);--shadow:0 8px 32px rgba(26,70,96,.09)}
+:root[data-theme="forest"]{color-scheme:light;--bg:#f4f8f3;--sidebar:#eaf1e8;--panel:#e7efe5;--panel-hover:#dce8d8;--line:#d1ddce;--text:#293b2d;--muted:#657765;--accent:#397b55;--accent-hover:#2e6948;--danger:#b84f49;--bubble-user:#e4efe2;--code:#e8f0e5;--panel2:#f8fbf7;--link:#286445;--focus-line:#8ea98f;--disabled-bg:#dfe8dc;--disabled-text:#71806e;--plugin-active-bg:#dff0e3;--plugin-active-text:#286342;--plugin-active-line:#82ae8a;--bad:var(--danger);--shadow:0 8px 32px rgba(37,75,43,.09)}
+:root[data-theme="lavender"]{color-scheme:light;--bg:#f8f6fc;--sidebar:#f0edf8;--panel:#eeebf7;--panel-hover:#e5e0f2;--line:#ddd6ec;--text:#342f48;--muted:#756d8e;--accent:#7562b5;--accent-hover:#62509d;--danger:#c05268;--bubble-user:#eeebf8;--code:#efedf7;--panel2:#fbfaff;--link:#6250a2;--focus-line:#a59ac8;--disabled-bg:#e4e0ee;--disabled-text:#7b748d;--plugin-active-bg:#e8e4f6;--plugin-active-text:#5b4a98;--plugin-active-line:#a69ad4;--bad:var(--danger);--shadow:0 8px 32px rgba(64,49,105,.09)}
 *{box-sizing:border-box}
 html,body{height:100%;margin:0;background:var(--bg);color:var(--text);font:14px/1.55 Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 button,input,select,textarea{font:inherit}
@@ -495,3 +499,36 @@ body.sidebar-collapsed .sidebar{display:none}
 .native-treegrid-row{display:grid;gap:4px 8px;min-width:0;max-width:100%;align-items:stretch}
 .native-treegrid-cell{appearance:none;min-width:0;min-height:32px;width:100%;box-sizing:border-box;text-align:start;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:transparent;color:inherit;font:inherit;overflow-wrap:anywhere}
 .native-treegrid-cell:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+.account-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto;margin-left:auto}
+.account-logout-button{min-height:29px;padding:0 8px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);color:var(--danger);font-size:11px;font-weight:650;white-space:nowrap;cursor:pointer}
+.account-logout-button:hover{border-color:var(--danger);background:var(--panel-hover)}
+.account-actions [hidden],.account-logout-button[hidden]{display:none!important}
+.sidebar-actions{justify-content:flex-start}
+.topbar-theme-control{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+.topbar-theme-control label{color:var(--muted);font-size:12px}
+.topbar-theme-control select{height:34px;min-width:104px;padding:0 28px 0 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel2);color:var(--text);font-size:12px;outline:none;cursor:pointer}
+.topbar-theme-control select:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 14%,transparent)}
+.webchat-confirm-dialog{width:min(420px,calc(100vw - 32px));max-width:calc(100vw - 32px);border:1px solid var(--line);border-radius:22px;padding:0;background:var(--bg);color:var(--text);box-shadow:0 28px 90px rgba(15,23,42,.24)}
+.webchat-confirm-dialog::backdrop{background:rgba(15,23,42,.42);backdrop-filter:blur(7px)}
+.webchat-confirm-dialog form{display:grid;gap:18px;padding:26px}
+.webchat-confirm-head{display:flex;align-items:flex-start;gap:13px}
+.webchat-confirm-mark{width:40px;height:40px;flex:0 0 40px;display:grid;place-items:center;border-radius:13px;background:color-mix(in srgb,var(--danger) 12%,var(--panel));color:var(--danger);font-size:20px;font-weight:800}
+.webchat-confirm-head strong{display:block;font-size:18px;line-height:1.3}
+.webchat-confirm-head p{margin:6px 0 0;color:var(--muted);font-size:12px;line-height:1.65}
+.webchat-confirm-error{color:var(--danger);font-size:12px;line-height:1.5}
+.webchat-confirm-error:empty{display:none}
+.webchat-confirm-actions{display:flex;justify-content:flex-end;gap:10px}
+.webchat-confirm-actions button{min-width:104px;min-height:42px;padding:0 14px;border:1px solid var(--line);border-radius:11px;font-size:13px;font-weight:650;cursor:pointer}
+.webchat-confirm-secondary{background:var(--panel);color:var(--text)}
+.webchat-confirm-secondary:hover{background:var(--panel-hover)}
+.webchat-confirm-danger{border-color:var(--danger)!important;background:var(--danger);color:#fff}
+.webchat-confirm-danger:hover{filter:brightness(.94)}
+.webchat-confirm-actions button:disabled{opacity:.55;cursor:wait}
+@media(max-width:760px){
+  .topbar{padding:0 12px}
+  .topbar-theme-control{gap:5px}
+  .topbar-theme-control label{font-size:11px}
+  .topbar-theme-control select{min-width:92px;max-width:112px;padding-left:7px;padding-right:20px}
+  .account-logout-button{padding:0 7px;font-size:10px}
+}

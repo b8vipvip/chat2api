@@ -45,14 +45,16 @@
             <div class="account-name" id="accountName">正在验证登录…</div>
             <div class="account-subtitle" id="accountEmail" hidden></div>
           </div>
-          <div class="guest-account-actions" id="guestAccountActions" hidden>
-            <button id="guestAccountLoginButton" type="button">登录</button>
-            <button class="guest-register-button" id="guestAccountRegisterButton" type="button" hidden>注册</button>
+          <div class="account-actions" id="accountActions">
+            <div class="guest-account-actions" id="guestAccountActions" hidden>
+              <button id="guestAccountLoginButton" type="button">登录</button>
+              <button class="guest-register-button" id="guestAccountRegisterButton" type="button" hidden>注册</button>
+            </div>
+            <button class="account-logout-button" id="accountLogoutButton" type="button" hidden>退出登录</button>
           </div>
         </div>
         <div class="sidebar-actions">
           <a id="accountSettingsButton" href="/settings">设置</a>
-          <button class="text-button" id="themeToggle" type="button">切换主题</button>
         </div>
       </div>
     </aside>
@@ -64,6 +66,17 @@
           <button class="icon-button mobile-menu" id="openSidebar" type="button" aria-label="打开侧栏">☰</button>
           <div class="mobile-brand">ChatGPT</div>
           <span class="connection-state" id="connectionState">连接中</span>
+        </div>
+        <div class="topbar-theme-control">
+          <label for="themeSelect">主题</label>
+          <select id="themeSelect" aria-label="选择聊天主题">
+            <option value="light">明亮</option>
+            <option value="dark">深色</option>
+            <option value="warm">暖白</option>
+            <option value="ocean">海洋</option>
+            <option value="forest">森林</option>
+            <option value="lavender">紫雾</option>
+          </select>
         </div>
         <div class="topbar-actions">
           <button class="icon-button" id="exportButton" type="button" title="导出当前对话为 Markdown" aria-label="导出 Markdown">⇩</button>
@@ -198,6 +211,22 @@
         <button class="webchat-login-submit" id="webChatLoginSubmit" type="submit">登录</button>
       </div>
       <p class="webchat-login-footnote">账户信息仅用于登录和同步你的聊天记录。</p>
+    </form>
+  </dialog>
+  <dialog id="webChatLogoutDialog" class="webchat-confirm-dialog" aria-labelledby="webChatLogoutTitle">
+    <form id="webChatLogoutForm">
+      <div class="webchat-confirm-head">
+        <span class="webchat-confirm-mark" aria-hidden="true">↗</span>
+        <div>
+          <strong id="webChatLogoutTitle">退出登录</strong>
+          <p>确定退出当前账户吗？退出后将返回游客模式，当前账户的聊天记录仍会保留。</p>
+        </div>
+      </div>
+      <div class="webchat-confirm-error" id="webChatLogoutError" role="status" aria-live="polite"></div>
+      <div class="webchat-confirm-actions">
+        <button class="webchat-confirm-secondary" id="webChatLogoutCancel" type="button">取消</button>
+        <button class="webchat-confirm-danger" id="webChatLogoutSubmit" type="submit">退出登录</button>
+      </div>
     </form>
   </dialog>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>

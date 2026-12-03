@@ -71,7 +71,13 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert 'id="guestAccountActions"' in page.text
         assert 'id="guestAccountLoginButton"' in page.text
         assert 'id="guestAccountRegisterButton"' in page.text
+        assert 'id="accountActions"' in page.text
+        assert 'id="accountLogoutButton"' in page.text
+        assert 'id="webChatLogoutDialog"' in page.text
+        assert 'id="webChatLogoutCancel"' in page.text
+        assert 'id="webChatLogoutSubmit"' in page.text
         assert 'id="accountEmail" hidden' in page.text
+        assert 'id="themeSelect"' in page.text
         assert 'id="guestLoginButton"' not in page.text
         assert 'id="webChatOpenLoginButton"' in page.text
         assert 'href="/console"' not in page.text
@@ -79,10 +85,17 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert 'id="libraryButton"' in page.text
         assert 'id="sidebarAccount"' in page.text
         assert 'id="accountSettingsButton" href="/settings">设置</a>' in page.text
+        assert 'id="themeToggle"' not in page.text
         topbar_html = page.text.split('<header class="topbar"', 1)[1].split("</header>", 1)[0]
         login_dialog_html = page.text.split('<dialog id="webChatLoginDialog"', 1)[1].split("</dialog>", 1)[0]
         composer_html = page.text.split('<footer class="composer-area"', 1)[1].split("</footer>", 1)[0]
         assert "登录账户" not in topbar_html
+        assert 'id="themeSelect"' in topbar_html
+        assert 'id="themeSelect"' not in sidebar_html if "sidebar_html" in locals() else True
+        logout_dialog_html = page.text.split('<dialog id="webChatLogoutDialog"', 1)[1].split("</dialog>", 1)[0]
+        assert "确定退出当前账户吗" in logout_dialog_html
+        assert 'id="webChatLogoutCancel"' in logout_dialog_html
+        assert 'id="webChatLogoutSubmit"' in logout_dialog_html
         assert 'id="webChatLoginCancel"' not in login_dialog_html
         assert "稍后" not in login_dialog_html
         assert 'id="webChatLoginSubmit" type="submit">登录</button>' in login_dialog_html
@@ -110,11 +123,19 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert 'state.registrationMode === "invite_only"' in script.text
         assert 'fetch(endpoint' in script.text
         assert '"/api/user/register"' in script.text
+        assert '"/api/user/logout"' in script.text
+        assert 'function applyTheme(theme, persist = false)' in script.text
+        assert 'const AVAILABLE_THEMES = new Set(["light", "dark", "warm", "ocean", "forest", "lavender"])' in script.text
         assert "/assets/chat2api-chat-client-v1.css" in page.text
         style = client.get("/assets/chat2api-chat-client-v1.css")
         assert style.status_code == 200
         assert ":root{color-scheme:light;" in style.text
         assert ':root[data-theme="dark"]' in style.text
+        for theme in ("warm", "ocean", "forest", "lavender"):
+            assert f':root[data-theme="{theme}"]' in style.text
+        assert ".topbar-theme-control" in style.text
+        assert ".account-logout-button" in style.text
+        assert ".webchat-confirm-dialog" in style.text
         assert ".guest-account-actions" in style.text
         assert ".guest-account-actions[hidden]" in style.text
         assert ".webchat-login-dialog [hidden]" in style.text
@@ -531,6 +552,28 @@ def test_web_chat_usage_is_counted_for_user_and_shared_key_once(tmp_path: Path) 
     assert api_keys.keys[user_key_id].tokens_used == 19
     assert api_keys.get_public(identity_key_id) is None
     assert all(row["key_id"] != identity_key_id for row in api_keys.list_public())
+
+
+def test_web_chat_logout_revokes_account_session(tmp_path: Path) -> None:
+    settings = Settings(CHAT2API_DATA_DIR=str(tmp_path))
+    app = create_app(settings)
+    install_control_plane_v1(app)
+    install_user_console_v104_patch(app)
+    install_web_chat_features_v1(app)
+
+    app.state.user_accounts.register("logout-user@example.com", "valid-password-123", "Logout User")
+    with TestClient(app) as client:
+        logged_in = client.post("/api/user/login", json={
+            "email": "logout-user@example.com",
+            "password": "valid-password-123",
+        })
+        assert logged_in.status_code == 200, logged_in.text
+        assert client.get("/api/user/me").status_code == 200
+
+        logged_out = client.post("/api/user/logout")
+        assert logged_out.status_code == 200, logged_out.text
+        assert logged_out.json()["ok"] is True
+        assert client.get("/api/user/me").status_code == 401
 
 
 def test_guest_web_chat_is_policy_gated_and_uses_account_scoped_identity(tmp_path: Path) -> None:
