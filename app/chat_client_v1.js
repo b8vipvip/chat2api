@@ -3690,7 +3690,32 @@
                   in_reply_to_id:comment.in_reply_to_id,
                 })) : [],
               }))
-            : [...result.results];
+            : rawName === "github.get_pull_request"
+              ? result.results.map(row => ({
+                  repository:String(args.repository || "").slice(0,240),number:row.number,
+                  title:String(row.title || "").slice(0,160),head:String(row.head || "").slice(0,160),
+                  base:String(row.base || "").slice(0,160),head_sha:String(row.head_sha || "").slice(0,40),
+                  base_sha:String(row.base_sha || "").slice(0,40),
+                  linked_issues:Array.isArray(row.linked_issues) ? row.linked_issues.slice(0,30) : [],
+                  linked_issue_refs:Array.isArray(row.linked_issue_refs) ? row.linked_issue_refs.slice(0,30).map(issue => ({
+                    repository:String(issue.repository || "").slice(0,220),number:issue.number,
+                  })) : [],
+                  linked_issues_complete:row.linked_issues_complete === true,
+                }))
+              : rawName === "github.compare_commits"
+                ? result.results.map(row => ({
+                    repository:String(row.repository || args.repository || "").slice(0,240),
+                    base:String(row.base || "").slice(0,255),head:String(row.head || "").slice(0,255),
+                    status:String(row.status || "").slice(0,40),ahead_by:row.ahead_by,behind_by:row.behind_by,
+                    total_commits:row.total_commits,merge_base_sha:String(row.merge_base_sha || "").slice(0,40),
+                    files:Array.isArray(row.files) ? row.files.slice(0,30).map(file => ({
+                      filename:String(file.filename || "").slice(0,500),status:String(file.status || "").slice(0,40),
+                    })) : [],
+                    files_api_cap_reached:row.files_api_cap_reached === true,
+                    files_only_on_first_page:row.files_only_on_first_page === true,
+                    files_available_on_this_page:row.files_available_on_this_page === true,
+                  }))
+                : [...result.results];
         const preview = {
           tool:rawName,results:previewRows,pagination:result.pagination,preview_truncated:false,
           ...(result.results_truncated ? {results_truncated:true,omitted_results_count:result.omitted_results_count} : {}),
