@@ -54,6 +54,7 @@
     justifyItems:["normal","start","end","center","stretch","baseline","left","right","self-start","self-end"],
     gridAutoFlow:["row","column","dense","row dense","column dense"],
     flexBasis:["auto","content","min-content","max-content"],
+    marginLeft:["auto"],marginRight:["auto"],
     colorSource:["authored"]
   };
   const LENGTH_STYLES = new Set(["gap","rowGap","columnGap","padding","marginTop","marginBottom","marginLeft","marginRight","width","minWidth","maxWidth","height","minHeight","maxHeight","borderRadius","borderWidth","letterSpacing","fontSize","lineHeight","flexBasis"]);

@@ -627,7 +627,8 @@ def test_web_chat_native_images_reflow_and_keep_authored_crop() -> None:
                   "/api/media/media_234567/token_23456789",
                   "/api/media/media_345678/token_34567890",
                   "/api/media/media_456789/token_45678901",
-                  "/api/media/media_567890/token_56789012"
+                  "/api/media/media_567890/token_56789012",
+                  "/api/media/media_678901/token_67890123"
                 ],
                 files:[],
                 root:{tag:"div",children:[{
@@ -656,6 +657,11 @@ def test_web_chat_native_images_reflow_and_keep_authored_crop() -> None:
                   {tag:"img",media_index:4,intrinsic_width:1024,intrinsic_height:1024,
                     style:{display:"inline-block",maxWidth:"280px",aspectRatio:"280 / 369",
                       objectFit:"cover",objectPosition:"50% 50%"}}
+                ]},
+                {tag:"p",style:{textAlign:"left"},children:[
+                  {tag:"img",media_index:5,intrinsic_width:1024,intrinsic_height:1024,
+                    style:{display:"block",maxWidth:"280px",marginLeft:"auto",marginRight:"auto",
+                      aspectRatio:"280 / 369",objectFit:"cover",objectPosition:"50% 50%"}}
                 }]}
               })""")
             for width in (390, 768, 1280):
@@ -685,6 +691,8 @@ def test_web_chat_native_images_reflow_and_keep_authored_crop() -> None:
                     leftAligned:Math.abs(standalone[0].image.left-standalone[0].parent.left)<1,
                     centerAligned:Math.abs((standalone[1].image.left+standalone[1].image.right)/2-
                       (standalone[1].parent.left+standalone[1].parent.right)/2)<1,
+                    marginCentered:Math.abs((standalone[2].image.left+standalone[2].image.right)/2-
+                      (standalone[2].parent.left+standalone[2].parent.right)/2)<1,
                   };
                 }""")
                 assert result["count"] == 3
@@ -698,7 +706,7 @@ def test_web_chat_native_images_reflow_and_keep_authored_crop() -> None:
                 assert result["standaloneWidths"][1] <= 280.5, result
                 assert abs(result["standaloneWidths"][0] / result["standaloneHeights"][0] - 1.4) < 0.02, result
                 assert abs(result["standaloneWidths"][1] / result["standaloneHeights"][1] - (280/369)) < 0.02, result
-                assert result["leftAligned"] and result["centerAligned"], result
+                assert result["leftAligned"] and result["centerAligned"] and result["marginCentered"], result
         finally:
             browser.close()
 

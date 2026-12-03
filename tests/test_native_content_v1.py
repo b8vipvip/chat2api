@@ -31,6 +31,8 @@ def test_native_image_layout_styles_are_bounded_and_round_trip():
         "objectFit": "cover",
         "objectPosition": "50% 50%",
         "maxWidth": "250.65625px",
+        "marginLeft": "auto",
+        "marginRight": "auto",
         "aspectRatio": "250.65625 / 201",
         "gridAutoFlow": "row dense",
         "gridRowStart": "1",

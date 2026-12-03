@@ -216,6 +216,17 @@
       if(validBox) {
         obj.maxWidth=String(Number(width.toFixed(6)))+"px";
         obj.aspectRatio=String(Number(width.toFixed(6)))+" / "+String(Number(height.toFixed(6)));
+        // A centered block image may use auto margins; computed pixel margins
+        // are viewport-specific, so restore the alignment semantically.
+        let parentRect=null;
+        try{parentRect=element.parentElement?.getBoundingClientRect?.();}catch(_){}
+        const parentWidth=Number(parentRect?.width);
+        const leftGap=Number(rect?.left)-Number(parentRect?.left);
+        const rightGap=Number(parentRect?.right)-Number(rect?.right);
+        if(Number.isFinite(parentWidth)&&parentWidth>width+2&&leftGap>1&&rightGap>1&&Math.abs(leftGap-rightGap)<=2) {
+          obj.marginLeft="auto";
+          obj.marginRight="auto";
+        }
       }
     }
     return obj;

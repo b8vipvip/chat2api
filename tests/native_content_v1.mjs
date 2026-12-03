@@ -728,6 +728,14 @@ for(const key of ["width","minWidth","height","minHeight","maxHeight"])
   assert.equal(responsiveImageStyle[key],undefined,
     "Worker image pixel dimensions must not freeze the client layout");
 
+const centeredImage=new Element("IMG");
+centeredImage.getBoundingClientRect=()=>({left:244,right:524,width:280,height:369});
+centeredImage.parentElement={getBoundingClientRect:()=>({left:0,right:768,width:768})};
+const centeredImageSnapshot=responsiveImageCtx.__CHAT2API_NATIVE_CONTENT_V1__.snapshot(candidateFor([centeredImage]));
+assert.equal(centeredImageSnapshot.root.children[0].style.marginLeft,"auto");
+assert.equal(centeredImageSnapshot.root.children[0].style.marginRight,"auto",
+  "centered block images must not keep fixed Worker pixel margins");
+
 
 // A 30-month earnings chart may be a large SVG containing no HTML <img>.
 // Capture only inert vector geometry, preserve axis labels and clip IDs, and

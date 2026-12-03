@@ -328,6 +328,8 @@ SAFE_STYLES = {
     "justifyItems": {"normal", "start", "end", "center", "stretch", "baseline", "left", "right", "self-start", "self-end"},
     "gridAutoFlow": {"row", "column", "dense", "row dense", "column dense"},
     "flexBasis": {"auto", "content", "min-content", "max-content"},
+    "marginLeft": {"auto"},
+    "marginRight": {"auto"},
     "colorSource": {"authored"},
 }
 LENGTH_STYLES = {"gap", "rowGap", "columnGap", "padding", "marginTop", "marginBottom",
