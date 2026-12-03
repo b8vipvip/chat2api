@@ -1304,18 +1304,19 @@ def _desktop_checkpoint_unlocked(owner, task, *, files=None, clear=False, retire
                 if backup_raw is not None and len(backup_raw)>=33 and backup_raw[:5]==DESKTOP_MAGIC:
                     nonce=backup_raw[5:17]
                     recovered=json.loads(AESGCM(key).decrypt(nonce,backup_raw[17:],aad))
-                    recovered_files=workspace_files(recovered.get("files"))
-                    recovered_environment=desktop_environment(
-                        recovered.get("environment",{"apps":[],"config":[]})
-                    )
-                    recovered_image=recovered.get("image","")
-                    if (isinstance(recovered,dict) and recovered.get("task")==task
-                            and recovered_files==state["files"]
-                            and recovered_environment==state["environment"]
-                            and recovered_image==state["image"]
-                            and (not recovered_image or IMAGE.fullmatch(recovered_image))):
-                        atomic_write(target,backup_raw)
-                        state["_recovery_head_repaired"]=True
+                    if isinstance(recovered,dict):
+                        recovered_files=workspace_files(recovered.get("files"))
+                        recovered_environment=desktop_environment(
+                            recovered.get("environment",{"apps":[],"config":[]})
+                        )
+                        recovered_image=recovered.get("image","")
+                        if (recovered.get("task")==task
+                                and recovered_files==state["files"]
+                                and recovered_environment==state["environment"]
+                                and recovered_image==state["image"]
+                                and (not recovered_image or IMAGE.fullmatch(recovered_image))):
+                            atomic_write(target,backup_raw)
+                            state["_recovery_head_repaired"]=True
             except (OSError,Rejected,CheckpointCorrupt,ValueError,TypeError):
                 # The in-memory backup generation was authenticated above and
                 # remains usable for this restore even if best-effort repair
