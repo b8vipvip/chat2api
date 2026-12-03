@@ -2684,11 +2684,11 @@
     updatePluginPickerButton();
   }
 
-  async function callPluginTool(providerId, toolName, payload) {
+  async function callPluginTool(providerId, toolName, payload, options = {}) {
     const owner = String(state.user?.user_id || "");
     const path = "/api/user/plugins/" + encodeURIComponent(providerId) + "/tools/" + encodeURIComponent(toolName);
     const parentSignal = state.abortController?.signal;
-    const durableHeaders = state.pluginPlanningLease?.durableToolHeaders?.() || {};
+    const durableHeaders = options.durable === false ? {} : (state.pluginPlanningLease?.durableToolHeaders?.() || {});
     const maxAttempts = 3;
     let lastError = null;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -4621,7 +4621,7 @@
           results.textContent = "正在搜索…";
           try {
             const tool = plugin.id === "gmail" ? "search_messages" : "search_repositories";
-            const payload = await callPluginTool(plugin.id,tool,{query:value});
+            const payload = await callPluginTool(plugin.id,tool,{query:value},{durable:false});
             results.replaceChildren();
             const items = Array.isArray(payload.data) ? payload.data : [];
             if (!items.length) {
@@ -4647,7 +4647,7 @@
                   try {
                     let context = item;
                     if (plugin.id === "gmail") {
-                      const detail = await callPluginTool("gmail","get_message",{message_id:item.id});
+                      const detail = await callPluginTool("gmail","get_message",{message_id:item.id},{durable:false});
                       context = Array.isArray(detail.data) && detail.data[0] ? detail.data[0] : item;
                     }
                     const prompt = "请基于以下 " + String(plugin.name || plugin.id) +
