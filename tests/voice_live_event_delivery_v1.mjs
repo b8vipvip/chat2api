@@ -14,14 +14,15 @@ const end=liveSource.indexOf("  function waitForMainStop(",start);
 assert.ok(start>=0 && end>start,"production Voice event sender must remain extractable");
 const implementation=liveSource.slice(start,end);
 
-async function runEmit(sendMessage) {
+async function runEmit(sendMessage,wait=async()=>{}) {
   const pendingEmits=new Set();
   const chrome={runtime:{sendMessage}};
   const context={
-    chrome,pendingEmits,Promise,String,Error,delay:async()=>{},
+    chrome,pendingEmits,Promise,String,Error,delay:wait,
     voiceEventDeliveryTail:Promise.resolve(),
     voiceEventDeliveryFailure:null,
     pendingVoiceEventCount:0,
+    pendingVoiceEventBytes:0,
   };
   const emit=vm.runInNewContext(implementation + "\nemit",context);
   return {pendingEmits,emit,context};
@@ -126,13 +127,37 @@ async function runEmit(sendMessage) {
 }
 
 {
+  let attempts=0,delays=0;
+  const h=await runEmit(async()=>{
+    attempts+=1;
+    return attempts<9 ? {ok:false,error:"socket-disconnected"} : {ok:true};
+  },async()=>{delays+=1;});
+  assert.equal((await h.emit({type:"image.progress",kind:"voice-live",request_id:"long-restart",
+    live_event:"response.audio.delta",pcm_base64:"AAAA"})).ok,true);
+  assert.equal(attempts,9,
+    "a restarted background Worker may take longer than the former 4.85s retry window");
+  assert.equal(delays,8);
+  assert.equal(h.context.pendingVoiceEventBytes,0);
+}
+
+{
   const h=await runEmit(async()=>({ok:true}));
-  h.context.pendingVoiceEventCount=256;
+  h.context.pendingVoiceEventCount=512;
   const terminal=await h.emit({type:"image.progress",kind:"voice-live",request_id:"queue-full",
     live_event:"error",code:"VOICE_EVENT_DELIVERY_FAILED"});
   assert.equal(terminal.ok,true,
     "the single terminal event must bypass a saturated media queue so the Broker can close the call");
-  assert.equal(h.context.pendingVoiceEventCount,256);
+  assert.equal(h.context.pendingVoiceEventCount,513);
+  assert.equal(h.context.pendingVoiceEventBytes>0,true);
+}
+
+{
+  const h=await runEmit(async()=>({ok:true}));
+  h.context.pendingVoiceEventBytes=16*1024*1024;
+  await assert.rejects(h.emit({type:"image.progress",kind:"voice-live",request_id:"byte-cap",
+    live_event:"response.audio.delta",pcm_base64:"AAAA"}),/voice-event-recovery-queue-full/,
+    "queued media bytes must remain bounded even when individual events are unusually large");
+  assert.equal(h.context.pendingVoiceEventBytes,16*1024*1024);
 }
 
 {
