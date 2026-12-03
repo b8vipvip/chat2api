@@ -3,6 +3,13 @@ import {readFileSync} from "node:fs";
 import vm from "node:vm";
 
 const source=readFileSync("chrome_extension/background.js","utf8");
+const mainSource=readFileSync("chrome_extension/voice_live_main.js","utf8");
+const contentSource=readFileSync("chrome_extension/content_voice_live.js","utf8");
+assert.match(mainSource,/voice\.live\.recovery\.probe/);
+assert.match(mainSource,/voice\.live\.recovery\.status/);
+assert.match(mainSource,/probe_id/);
+assert.match(contentSource,/chat2api\.voice\.live\.recovery\.status/);
+assert.match(contentSource,/present:true/);
 const start=source.indexOf("const pendingVoiceSessionResumeAcks = new Map();");
 const end=source.indexOf("function socketReady()",start);
 assert.ok(start>=0 && end>start,"production Voice resume handshake must remain extractable");
