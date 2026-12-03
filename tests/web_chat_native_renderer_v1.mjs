@@ -432,6 +432,9 @@ assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
 sourceChipTrigger.click();
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
   "the first click must pin an already-hovered citation card instead of closing it");
+sourceChipWrapper.events.mouseleave();
+assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
+  "a pinned citation card must remain open after the pointer leaves");
 assert.match(stylesheet, /\.native-source-chip-links\s*\{display:none;/);
 assert.match(stylesheet, /\.native-source-chip-trigger\[aria-expanded="true"\]\+\.native-source-chip-links\s*\{display:grid\}/);
 assert.doesNotMatch(stylesheet,/native-source-chip-with-links:not\(\.native-source-chip-dismissed\):(hover|focus-within)/,
@@ -451,6 +454,13 @@ assert.equal(documentListeners.has("pointerdown"),true,
 documentListeners.get("pointerdown")({target:googlePlaySourceHost});
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false",
   "clicking outside a citation popover must close it");
+sourceChipTrigger.click();
+sourceChipWrapper.events.keydown({key:"Escape",preventDefault(){}});
+assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false",
+  "Escape must close a pinned citation card and clear its pinned state");
+sourceChipTrigger.click();
+assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
+  "a citation card must be reopenable after Escape");
 
 const renderedAudio = findTag(renderedHost,"audio");
 const renderedVideo = findTag(renderedHost,"video");
