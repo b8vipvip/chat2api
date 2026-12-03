@@ -857,6 +857,39 @@ assert.ok(safeWithoutCanvas);
 assert.equal(canvasActive.nativeCanvasOmitted,1);
 assert.equal(canvasActive.nativeGraphicsUnsupported,1);
 assert.ok(!JSON.stringify(safeWithoutCanvas).includes("canvas"));
+
+const iframeElement=new Element("IFRAME",[],{
+  title:"Embedded analytics",
+  src:"https://widgets.example.test/analytics",
+});
+iframeElement.ownerDocument={baseURI:"https://chatgpt.com/"};
+const iframeRoot=new Element("DIV",[iframeElement]);
+const iframeActive={requestId:"req_iframe_safe_123456",submitStartedAt:Date.now(),lastCandidateNode:iframeRoot};
+const iframeSnapshot=capture.snapshot(iframeActive);
+assert.ok(iframeSnapshot,"an iframe should produce a safe visible fallback instead of disappearing");
+const iframeFallback=iframeSnapshot.root.children[0].children[0];
+assert.equal(iframeFallback.tag,"div");
+assert.equal(iframeFallback.children[0].text,"Embedded analytics");
+assert.equal(iframeFallback.children[2].tag,"a");
+assert.equal(iframeFallback.children[2].href,"https://widgets.example.test/analytics");
+assert.equal(iframeActive.nativeGraphicsUnsupported,1,
+  "iframe fallback must remain explicitly marked as content not captured");
+
+const privateIframe=new Element("IFRAME",[],{
+  title:"Private report",
+  src:"https://widgets.example.test/report?access_token=do-not-persist#private",
+});
+privateIframe.ownerDocument={baseURI:"https://chatgpt.com/"};
+const privateFrameRoot=new Element("DIV",[privateIframe]);
+const privateFrameSnapshot=capture.snapshot({
+  requestId:"req_iframe_private_123456",submitStartedAt:Date.now(),lastCandidateNode:privateFrameRoot,
+});
+assert.ok(privateFrameSnapshot);
+assert.ok(!JSON.stringify(privateFrameSnapshot).includes("access_token"));
+assert.ok(!JSON.stringify(privateFrameSnapshot).includes("do-not-persist"),
+  "iframe query strings and fragments must never enter persisted native snapshots");
+assert.equal(privateFrameSnapshot.root.children[0].children[0].children.length,2,
+  "a credential-bearing iframe URL must not be rendered as a clickable link");
 const iconOnly=vector("svg",[vector("path",[],{d:"M0 0 L12 12"})],
   {width:"24",height:"24"},{width:24,height:24});
 const iconCapture=capture.snapshot({requestId:"req_vectoricon123",submitStartedAt:Date.now(),
