@@ -361,6 +361,8 @@ jobs:
         run: |
           node --check chrome_extension/background.js
           node --check chrome_extension/content_voice_live.js
+          node --check chrome_extension/voice_live_main.js
+          node --check chrome_extension/content_native_content_v1.js
           node tests/voice_live_recovery_v1.mjs
       - name: Live Voice audio context readiness
         run: node tests/voice_audio_context_readiness_v1.mjs
