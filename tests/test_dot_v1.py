@@ -102,6 +102,17 @@ def test_dot_api_auth_and_real_adapter_boundary(tmp_path, monkeypatch):
     assert 'class="dot-shell"' in page.text
     assert 'id="dotTasks"' in page.text
     assert 'id="dotGoalForm"' in page.text
+    import re
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    dashboard = (root / "app" / "dot_v1.html").read_text(encoding="utf-8")
+    dashboard_js = (root / "app" / "dot_v1.js").read_text(encoding="utf-8")
+    html_ids = re.findall(r'\\bid=["\\']([^"\\']+)["\\']', dashboard)
+    js_ids = set(re.findall(r'\\bbyId\\(["\\']([^"\\']+)["\\']\\)', dashboard_js))
+    assert len(html_ids) == len(set(html_ids)), "Dot dashboard IDs must be unique"
+    assert js_ids <= set(html_ids), f"Dot dashboard is missing JS-bound elements: {sorted(js_ids - set(html_ids))}"
+    anchor_targets = re.findall(r'href="#([^"]+)"', dashboard)
+    assert set(anchor_targets) <= set(html_ids), "Dot sidebar links must target existing sections"
     assert client.get(base, headers=a).headers["cache-control"] == "private, no-store"
     assert client.put(base + "/profile", headers={**a, "Origin": "https://evil.test"},
                       json={"name": "A"}).status_code == 403
