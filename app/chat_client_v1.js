@@ -2968,26 +2968,6 @@
           head:String(row.head || "").slice(0,255),status:String(row.status || "").slice(0,40),
           ahead_by:row.ahead_by,behind_by:row.behind_by,total_commits:row.total_commits,
           merge_base_sha:String(row.merge_base_sha || "").slice(0,40),
-          commits:Array.isArray(row.commits) ? row.commits.slice(0,20) : [],
-          files:Array.isArray(row.files) ? row.files.slice(0,20).map(file => ({
-            filename:String(file.filename || "").slice(0,500),previous_filename:String(file.previous_filename || "").slice(0,500),
-            status:String(file.status || "").slice(0,40),additions:file.additions,deletions:file.deletions,changes:file.changes,
-            patch:String(file.patch || "").slice(0,300),patch_available:file.patch_available === true,
-            patch_truncated:file.patch_truncated === true,url:String(file.url || "").slice(0,2048),
-          })) : [],
-          files_returned_by_github:row.files_returned_by_github,files_included:row.files_included,
-          files_truncated:row.files_truncated === true,files_api_cap_reached:row.files_api_cap_reached === true,
-          files_only_on_first_page:row.files_only_on_first_page === true,
-          files_available_on_this_page:row.files_available_on_this_page === true,
-          url:String(row.url || "").slice(0,2048),
-        }));
-      }
-      if (toolName === "compare_commits") {
-        return rows.slice(0,1).map(row => ({
-          repository:String(row.repository || "").slice(0,240),base:String(row.base || "").slice(0,255),
-          head:String(row.head || "").slice(0,255),status:String(row.status || "").slice(0,40),
-          ahead_by:row.ahead_by,behind_by:row.behind_by,total_commits:row.total_commits,
-          merge_base_sha:String(row.merge_base_sha || "").slice(0,40),
           commits:Array.isArray(row.commits) ? row.commits.slice(0,20).map(commit => ({
             sha:String(commit.sha || "").slice(0,40),message:String(commit.message || "").slice(0,800),
             url:String(commit.url || "").slice(0,2048),
