@@ -4,6 +4,7 @@
 set -euo pipefail
 
 : "${DOT_CODE_IMAGE:?Set DOT_CODE_IMAGE to a pinned image digest}"
+: "${DOT_BROWSER_IMAGE:?Set DOT_BROWSER_IMAGE to a pinned image digest}"
 : "${DOT_BROWSER_SESSION_IMAGE:?Set DOT_BROWSER_SESSION_IMAGE to a pinned image digest}"
 : "${DOT_DESKTOP_SESSION_IMAGE:?Set DOT_DESKTOP_SESSION_IMAGE to a pinned image digest}"
 
@@ -35,7 +36,7 @@ else:
 print("PASS: uid, capabilities, read-only root, writable bounded tmpfs and network isolation")
 '
 
-for image in "$DOT_CODE_IMAGE" "$DOT_BROWSER_SESSION_IMAGE" "$DOT_DESKTOP_SESSION_IMAGE"; do
+for image in "$DOT_CODE_IMAGE" "$DOT_BROWSER_IMAGE" "$DOT_BROWSER_SESSION_IMAGE" "$DOT_DESKTOP_SESSION_IMAGE"; do
   if [[ ! "$image" =~ ^[a-zA-Z0-9][a-zA-Z0-9./:_-]*@sha256:[0-9a-f]{64}$ ]]; then
     echo "FAIL: Dot image must be pinned by sha256 digest" >&2
     exit 2
