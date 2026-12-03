@@ -299,7 +299,7 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert 'message.recoveryStatus === "tool_planning"' in script.text
         assert "页面刷新导致工具调用中断" in script.text
         assert "maxRounds = 3" in script.text
-        assert "maxToolCalls = 6" in script.text
+        assert "maxToolCalls = 9" in script.text
         assert "knownGmailMessageIds" in script.text
         assert 'role:"tool"' in script.text
         assert "stream:false" in script.text
@@ -756,7 +756,7 @@ def test_web_chat_plugin_and_live_video_copy_matches_supported_capabilities() ->
     html = (
         Path(__file__).resolve().parents[1] / "app" / "chat_client_v1.html"
     ).read_text(encoding="utf-8")
-    assert "PR 详情及变更文件/差异分页读取" in html
+    assert "PR 全量文件差异、关联 Issue、Review/行内评论/未解决线程" in html
     assert "每秒最多 5 帧连续发送" in html
     assert "不支持或轨道中断时会明确降级为快照" in html
     assert "不保证音视频帧级同步" in html

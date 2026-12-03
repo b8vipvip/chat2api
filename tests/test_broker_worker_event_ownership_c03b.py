@@ -422,11 +422,17 @@ def test_live_voice_resume_requires_same_device_session_and_active_grace_lease()
         assert state.voice_worker_reconnected.is_set()
         assert state.diagnostics["voice_worker_disconnected"] is False
         assert state.diagnostics["voice_worker_resume_count"] == 1
-        assert not await broker.resume_voice_worker_request(
+        # A repeat probe from the current owner acknowledges the same lease
+        # without rebinding or opening another recovery window.
+        assert await broker.resume_voice_worker_request(
             state.request_id, client_id="worker-a",
             session_id="gptlive_" + "a" * 32,
             websocket=new_socket, current_socket=new_socket, now=151.0,
         )
+        assert state.dispatch_socket is new_socket
+        assert state.diagnostics["voice_worker_resume_count"] == 1
+        assert state.diagnostics["voice_worker_resumed_at_mono"] == 150.0
+        assert "voice_worker_resume_deadline_mono" not in state.diagnostics
 
         assert not await broker.publish_worker_event(
             state.request_id,

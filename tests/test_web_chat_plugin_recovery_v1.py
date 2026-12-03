@@ -186,7 +186,8 @@ def test_full_catalog_enforces_pagination_path_ref_run_and_review_cursor_provena
     ]
     def allowed(name,params):
         return recovery._allowed(name,params,prompt,history,bindings)
-    assert len(recovery._TOOLS)==31
+    assert len(recovery._TOOLS)==32
+    assert recovery._TOOLS["github.list_pull_request_linked_issues"] == {"repository","pull_number","cursor"}
     assert allowed("github.get_file_contents",{**repo,"ref":"main","path":"README.md"})
     assert not allowed("github.get_file_contents",{**repo,"ref":"other","path":"README.md"})
     assert allowed("github.list_directory",{**repo,"ref":"main","path":"src"})
