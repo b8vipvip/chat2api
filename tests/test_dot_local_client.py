@@ -352,3 +352,11 @@ def test_selected_text_rejects_mutation_during_read(monkeypatch,tmp_path):
     with pytest.raises(ValueError,match="changed while reading"):
         client.read_selected_text(path,lambda:None,lambda:True)
 
+def test_local_device_polling_is_responsive_and_uses_bounded_backoff():
+    assert client.local_device_poll_delay(5,False)==5
+    assert client.local_device_poll_delay(5,True)==10
+    assert client.local_device_poll_delay(10,True)==20
+    assert client.local_device_poll_delay(40,True)==60
+    assert client.local_device_poll_delay(60,True)==60
+    assert client.local_device_poll_delay(60,False)==5
+
