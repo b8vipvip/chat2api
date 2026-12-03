@@ -722,7 +722,9 @@ assert.equal(responsiveImageStyle.objectFit,"cover");
 assert.equal(responsiveImageStyle.objectPosition,"50% 50%");
 assert.equal(responsiveImageStyle.gridRowStart,"1");
 assert.equal(responsiveImageStyle.gridColumnStart,"2");
-for(const key of ["width","minWidth","maxWidth","height","minHeight","maxHeight"])
+assert.equal(responsiveImageStyle.maxWidth,"250.65625px",
+  "the source image slot width must survive as a responsive upper bound");
+for(const key of ["width","minWidth","height","minHeight","maxHeight"])
   assert.equal(responsiveImageStyle[key],undefined,
     "Worker image pixel dimensions must not freeze the client layout");
 

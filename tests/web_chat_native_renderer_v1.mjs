@@ -205,18 +205,18 @@ const imageGridSnapshot={
     children:[
       {tag:"div",style:{display:"grid",gridTemplateColumns:"250.65625px"},children:[
         {tag:"img",media_index:0,intrinsic_width:1024,intrinsic_height:1024,
-          style:{display:"block",width:"250.65625px",height:"201px",aspectRatio:"250.65625 / 201",
+          style:{display:"block",maxWidth:"250.65625px",aspectRatio:"250.65625 / 201",
             objectFit:"cover",objectPosition:"50% 50%",gridRowStart:"1",gridColumnStart:"1",
             flexBasis:"0px",flexGrow:"1",flexShrink:"1"}}
       ]},
       {tag:"div",style:{display:"grid",gridTemplateColumns:"250.671875px"},children:[
         {tag:"img",media_index:1,intrinsic_width:1147,intrinsic_height:860,
-          style:{display:"block",width:"250.671875px",height:"201px",aspectRatio:"250.671875 / 201",
+          style:{display:"block",maxWidth:"250.671875px",aspectRatio:"250.671875 / 201",
             objectFit:"cover",objectPosition:"50% 50%",gridRowStart:"1",gridColumnStart:"2"}}
       ]},
       {tag:"div",style:{display:"grid",gridTemplateColumns:"250.671875px"},children:[
         {tag:"img",media_index:2,intrinsic_width:1024,intrinsic_height:1024,
-          style:{display:"block",width:"250.671875px",height:"201px",aspectRatio:"250.671875 / 201",
+          style:{display:"block",maxWidth:"250.671875px",aspectRatio:"250.671875 / 201",
             objectFit:"cover",objectPosition:"50% 50%",gridRowStart:"1",gridColumnStart:"3"}}
       ]}
     ]
@@ -234,6 +234,9 @@ assert.deepEqual(restoredImages.map(node=>node.style.width),[undefined,undefined
   "responsive images must not retain Worker viewport pixel widths");
 assert.deepEqual(restoredImages.map(node=>node.style.height),[undefined,undefined,undefined],
   "responsive images must not retain Worker viewport pixel heights");
+assert.deepEqual(restoredImages.map(node=>node.style.maxWidth),[
+  "min(100%, 250.65625px)","min(100%, 250.671875px)","min(100%, 250.671875px)"
+],"each image must keep its original slot as a responsive maximum");
 assert.deepEqual(restoredImages.map(node=>node.style.aspectRatio),
   ["250.65625 / 201","250.671875 / 201","250.671875 / 201"]);
 assert.deepEqual(restoredImages.map(node=>node.style.objectFit),["cover","cover","cover"]);

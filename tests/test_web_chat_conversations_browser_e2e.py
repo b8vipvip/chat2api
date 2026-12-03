@@ -625,7 +625,9 @@ def test_web_chat_native_images_reflow_and_keep_authored_crop() -> None:
                 assets:[
                   "/api/media/media_123456/token_12345678",
                   "/api/media/media_234567/token_23456789",
-                  "/api/media/media_345678/token_34567890"
+                  "/api/media/media_345678/token_34567890",
+                  "/api/media/media_456789/token_45678901",
+                  "/api/media/media_567890/token_56789012"
                 ],
                 files:[],
                 root:{tag:"div",children:[{
@@ -635,15 +637,25 @@ def test_web_chat_native_images_reflow_and_keep_authored_crop() -> None:
                     gridAutoFlow:"row dense",justifyItems:"stretch",gap:"8px"},
                   children:[
                     {tag:"img",media_index:0,intrinsic_width:1024,intrinsic_height:1024,
-                      style:{display:"block",width:"250.65625px",height:"201px",
+                      style:{display:"block",maxWidth:"250.65625px",
                         aspectRatio:"250.65625 / 201",objectFit:"cover",objectPosition:"50% 50%"}},
                     {tag:"img",media_index:1,intrinsic_width:1147,intrinsic_height:860,
-                      style:{display:"block",width:"250.671875px",height:"201px",
+                      style:{display:"block",maxWidth:"250.671875px",
                         aspectRatio:"250.671875 / 201",objectFit:"cover",objectPosition:"50% 50%"}},
                     {tag:"img",media_index:2,intrinsic_width:1024,intrinsic_height:1024,
-                      style:{display:"block",width:"250.671875px",height:"201px",
+                      style:{display:"block",maxWidth:"250.671875px",
                         aspectRatio:"250.671875 / 201",objectFit:"cover",objectPosition:"50% 50%"}}
                   ]
+                },
+                {tag:"p",style:{textAlign:"left"},children:[
+                  {tag:"img",media_index:3,intrinsic_width:1024,intrinsic_height:1024,
+                    style:{display:"block",maxWidth:"420px",aspectRatio:"420 / 300",
+                      objectFit:"contain",objectPosition:"50% 50%"}}
+                ]},
+                {tag:"p",style:{textAlign:"center"},children:[
+                  {tag:"img",media_index:4,intrinsic_width:1024,intrinsic_height:1024,
+                    style:{display:"inline-block",maxWidth:"280px",aspectRatio:"280 / 369",
+                      objectFit:"cover",objectPosition:"50% 50%"}}
                 }]}
               })""")
             for width in (390, 768, 1280):
@@ -654,6 +666,10 @@ def test_web_chat_native_images_reflow_and_keep_authored_crop() -> None:
                   const images=[...grid.querySelectorAll("img")];
                   const rects=images.map(image=>image.getBoundingClientRect());
                   const gridRect=grid.getBoundingClientRect();
+                  const standalone=[...root.querySelectorAll("p")].map(parent=>({
+                    parent:parent.getBoundingClientRect(),
+                    image:parent.querySelector("img")?.getBoundingClientRect()
+                  }));
                   return {
                     count:images.length,
                     sameRow:Math.max(...rects.map(rect=>rect.top))-Math.min(...rects.map(rect=>rect.top))<1,
@@ -664,6 +680,11 @@ def test_web_chat_native_images_reflow_and_keep_authored_crop() -> None:
                     heights:rects.map(rect=>rect.height),
                     inlineDimensions:images.map(image=>[image.style.width,image.style.height]),
                     crop:images.map(image=>[getComputedStyle(image).objectFit,getComputedStyle(image).objectPosition]),
+                    standaloneWidths:standalone.map(item=>item.image?.width||0),
+                    standaloneHeights:standalone.map(item=>item.image?.height||0),
+                    leftAligned:Math.abs(standalone[0].image.left-standalone[0].parent.left)<1,
+                    centerAligned:Math.abs((standalone[1].image.left+standalone[1].image.right)/2-
+                      (standalone[1].parent.left+standalone[1].parent.right)/2)<1,
                   };
                 }""")
                 assert result["count"] == 3
@@ -673,6 +694,11 @@ def test_web_chat_native_images_reflow_and_keep_authored_crop() -> None:
                 assert all(value > 20 for value in result["heights"]), result
                 assert result["inlineDimensions"] == [["",""],["",""],["",""]], result
                 assert result["crop"] == [["cover","50% 50%"]]*3, result
+                assert result["standaloneWidths"][0] <= 420.5, result
+                assert result["standaloneWidths"][1] <= 280.5, result
+                assert abs(result["standaloneWidths"][0] / result["standaloneHeights"][0] - 1.4) < 0.02, result
+                assert abs(result["standaloneWidths"][1] / result["standaloneHeights"][1] - (280/369)) < 0.02, result
+                assert result["leftAligned"] and result["centerAligned"], result
         finally:
             browser.close()
 

@@ -1526,10 +1526,15 @@
       // Worker capture omits inherited text colors and transparent fills.
       // Preserve all remaining validated authored foreground, surface and border colors.
       if (shell && SHELL_GEOMETRY.has(key)) continue;
-      // Images keep their authored crop ratio/object-position but not the
-      // Worker viewport's fixed width/height. CSS max-width and aspect-ratio
-      // make the same media slot responsive in the client's grid/flex layout.
-      if (tag==="img" && ["width","minWidth","maxWidth","height","minHeight","maxHeight"].includes(key)) continue;
+      // Preserve the source image's rendered size as a responsive ceiling.
+      // The Worker pixel width is never replayed as a fixed width: min() lets
+      // the image shrink with its grid cell/message column without growing
+      // beyond the original slot in a wider client viewport.
+      if (tag==="img" && key==="maxWidth") {
+        element.style.maxWidth="min(100%, "+item+")";
+        continue;
+      }
+      if (tag==="img" && ["width","minWidth","height","minHeight","maxHeight"].includes(key)) continue;
       // Card contents must grow with wrapping and fonts. Retain the card's
       // real border and layout, never its frozen Worker viewport height.
       if (layoutContainer && ["height","minHeight","maxHeight","minWidth","maxWidth","marginLeft","marginRight","boxSizing"].includes(key)) continue;

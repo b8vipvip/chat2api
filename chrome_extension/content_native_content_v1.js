@@ -203,16 +203,20 @@
       }
     }
     if(element.tagName?.toLowerCase()==="img") {
-      // A captured IMG box is a crop/layout hint, not a fixed-size asset.
-      // Keep its rendered ratio and object positioning; let the client grid
-      // choose the width at its own viewport instead of replaying Worker px.
-      for(const key of ["width","minWidth","maxWidth","height","minHeight","maxHeight"])
-        delete obj[key];
+      // Keep the source's rendered image slot as a responsive upper bound.
+      // Dropping it entirely lets standalone images grow to their intrinsic
+      // asset size; replaying it as width would freeze Worker viewport pixels.
       let rect=null;
       try{rect=element.getBoundingClientRect?.();}catch(_){}
       const width=Number(rect?.width),height=Number(rect?.height);
-      if(Number.isFinite(width)&&Number.isFinite(height)&&width>=1&&height>=1&&width<=16384&&height<=16384)
+      const validBox=Number.isFinite(width)&&Number.isFinite(height)&&
+        width>=1&&height>=1&&width<=16384&&height<=16384;
+      for(const key of ["width","minWidth","maxWidth","height","minHeight","maxHeight"])
+        delete obj[key];
+      if(validBox) {
+        obj.maxWidth=String(Number(width.toFixed(6)))+"px";
         obj.aspectRatio=String(Number(width.toFixed(6)))+" / "+String(Number(height.toFixed(6)));
+      }
     }
     return obj;
   }
