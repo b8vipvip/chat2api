@@ -955,7 +955,7 @@
       };
       const references = normalizeToolReferences(item.references);
       if (references.length) normalized.references = references;
-      if (typeof item.resultPreview === "string" && item.resultPreview.length <= 6000) normalized.resultPreview = item.resultPreview;
+      if (typeof item.resultPreview === "string" && item.resultPreview.length <= 30000) normalized.resultPreview = item.resultPreview;
       return normalized;
     }).filter(Boolean);
   }
@@ -3628,7 +3628,7 @@
       // Keep one tool result bounded so a malicious or unusually large provider
       // response cannot inflate the next model-planning request indefinitely.
       let omittedResultsCount = 0;
-      const resultLimit = rawName === "github.get_pull_request_files" ? 20000 : 10000;
+      const resultLimit = rawName === "github.get_pull_request_files" ? 30000 : 10000;
       while (JSON.stringify(result).length > resultLimit && result.results.length > 1) {
         result.results.pop();
         omittedResultsCount += 1;
@@ -3692,8 +3692,15 @@
                   in_reply_to_id:comment.in_reply_to_id,
                 })) : [],
               }))
-            : rawName === "github.get_pull_request"
+            : rawName === "github.get_pull_request_files"
               ? result.results.map(row => ({
+                  repository:String(row.repository || args.repository || "").slice(0,240),number:row.number,
+                  page:row.page,filename:String(row.filename || "").slice(0,500),
+                  status:String(row.status || "").slice(0,40),additions:row.additions,deletions:row.deletions,
+                  changes:row.changes,
+                }))
+              : rawName === "github.get_pull_request"
+                ? result.results.map(row => ({
                   repository:String(args.repository || "").slice(0,240),number:row.number,
                   title:String(row.title || "").slice(0,160),head:String(row.head || "").slice(0,160),
                   base:String(row.base || "").slice(0,160),head_sha:String(row.head_sha || "").slice(0,40),
@@ -3724,11 +3731,11 @@
           ...(result.results_truncated ? {results_truncated:true,omitted_results_count:result.omitted_results_count} : {}),
           ...(result.single_result_truncated ? {single_result_truncated:true} : {}),
         };
-        const previewLimit = [
+        const previewLimit = rawName === "github.get_pull_request_files" ? 30000 : [
            "github.list_pull_review_threads","github.list_pull_review_thread_comments","github.get_pull_request_file_patch",
-           "github.get_pull_request","github.get_pull_request_files","github.list_pull_requests",
-           "github.list_pull_reviews","github.list_pull_review_comments","github.list_pull_comments",
-           "github.list_workflow_runs","github.list_workflow_run_artifacts","github.get_commit","github.compare_commits",
+           "github.get_pull_request","github.list_pull_requests","github.list_pull_reviews",
+           "github.list_pull_review_comments","github.list_pull_comments","github.list_workflow_runs",
+           "github.list_workflow_run_artifacts","github.get_commit","github.compare_commits",
          ].includes(rawName) ? 6000 : 2000;
         while (JSON.stringify(preview).length > previewLimit && preview.results.length > 1) {
           preview.results.pop();
