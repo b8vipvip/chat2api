@@ -3503,7 +3503,8 @@
     knownGithubReviewThreadRefs = new Set(), knownGithubReviewThreadCursorRefs = new Set(),
     knownGithubJobRefs = new Set(), knownGithubStepRefs = new Set(),
     knownGithubPrFileRefs = new Set(), knownGithubPatchOffsets = new Set(),
-    knownGithubLinkedIssueCursorRefs = new Set(),
+    knownGithubLinkedIssueCursorRefs = new Set(), knownGithubPageRefs = new Set(),
+    knownGithubReviewThreadPageCursorRefs = new Set(),
   ) {
     const rawName = String(call?.name || call?.function?.name || "").slice(0,120);
     const definition = definitions.find(item => item.name === rawName);
@@ -3564,6 +3565,14 @@
           throw new Error("必须使用上一段 PR patch 返回的 next_offset，不能猜测 diff 偏移量。");
         }
       }
+      if (Number.isInteger(args.page) && args.page > 1) {
+        const pageArgs = {...args};
+        delete pageArgs.page;
+        const pageKey = JSON.stringify([definition.name,pageArgs,args.page]);
+        if (!knownGithubPageRefs.has(pageKey)) {
+          throw new Error("必须使用上一页返回 pagination.has_more=true 后的下一页编号，不能猜测分页页码。");
+        }
+      }
       if (definition.name === "github.compare_commits") {
         for (const ref of [args.base,args.head]) {
           if (!knownGithubRefs.has(args.repository + ":" + ref) && !userPromptText.includes(ref)) {
@@ -3575,6 +3584,12 @@
         const key = args.repository + ":" + args.run_id;
         if (!knownGithubRunRefs.has(key) && !new RegExp("(?:^|\\D)" + args.run_id + "(?:$|\\D)").test(userPromptText)) {
           throw new Error("必须先从 GitHub Actions workflow run 结果取得 run_id，不能猜测。");
+        }
+      }
+      if (definition.name === "github.list_pull_review_threads" && args.cursor) {
+        const pageCursorKey = JSON.stringify([args.repository,args.pull_number,args.cursor]);
+        if (!knownGithubReviewThreadPageCursorRefs.has(pageCursorKey)) {
+          throw new Error("必须使用该 PR 上一页 Review Thread 结果返回的 pagination.next_cursor，不能猜测游标。");
         }
       }
       if (definition.name === "github.list_pull_review_thread_comments") {
@@ -3847,9 +3862,11 @@
     const knownGithubPrFileRefs = new Set();
     const knownGithubPatchOffsets = new Set();
     const knownGithubLinkedIssueCursorRefs = new Set();
+    const knownGithubPageRefs = new Set();
     const knownGithubRefs = new Set();
     const knownGithubReviewThreadRefs = new Set();
     const knownGithubReviewThreadCursorRefs = new Set();
+    const knownGithubReviewThreadPageCursorRefs = new Set();
     const activeConversation = (state.conversations || []).find(row => row?.id === state.activeConversationId);
     const priorPluginEvidence = [];
     let evidenceBudget = 8000;
@@ -3879,6 +3896,20 @@
         const preview = JSON.parse(evidence.resultPreview || "{}");
         const rows = Array.isArray(preview.results) ? preview.results : [];
         const tool = String(preview.tool || "");
+        if (preview.pagination?.has_more === true) {
+          const page = Number(preview.pagination.page || args.page || 1);
+          if (Number.isSafeInteger(page) && page >= 1 && page < 100) {
+            const pageArgs = {...args};
+            delete pageArgs.page;
+            knownGithubPageRefs.add(JSON.stringify([tool,pageArgs,page + 1]));
+          }
+        }
+        if (tool === "github.list_pull_review_threads" && preview.pagination?.has_more === true
+            && typeof preview.pagination.next_cursor === "string" && preview.pagination.next_cursor) {
+          knownGithubReviewThreadPageCursorRefs.add(JSON.stringify([
+            args.repository,args.pull_number,preview.pagination.next_cursor,
+          ]));
+        }
         if (args.repository) knownGithubRepos.add(args.repository);
         if (tool === "github.search_repositories") {
           rows.forEach(row => { if (row.full_name) knownGithubRepos.add(String(row.full_name)); });
@@ -4162,8 +4193,25 @@
           knownGithubDirectoryRefs,knownGithubCommitRefs,knownGithubRunRefs,knownGithubRefs,
           knownGithubReviewThreadRefs,knownGithubReviewThreadCursorRefs,
           knownGithubJobRefs,knownGithubStepRefs,knownGithubPrFileRefs,knownGithubPatchOffsets,
-          knownGithubLinkedIssueCursorRefs,
+          knownGithubLinkedIssueCursorRefs,knownGithubPageRefs,knownGithubReviewThreadPageCursorRefs,
         );
+        if (outcome.result?.ok && outcome.result.pagination?.has_more === true) {
+          const page = Number(outcome.result.pagination.page || outcome.result.arguments?.page || 1);
+          if (Number.isSafeInteger(page) && page >= 1 && page < 100) {
+            const pageArgs = {...(outcome.result.arguments || {})};
+            delete pageArgs.page;
+            knownGithubPageRefs.add(JSON.stringify([outcome.tool,pageArgs,page + 1]));
+          }
+        }
+        if (outcome.result?.ok && outcome.tool === "github.list_pull_review_threads"
+            && outcome.result.pagination?.has_more === true
+            && typeof outcome.result.pagination.next_cursor === "string"
+            && outcome.result.pagination.next_cursor) {
+          knownGithubReviewThreadPageCursorRefs.add(JSON.stringify([
+            outcome.result.arguments.repository,outcome.result.arguments.pull_number,
+            outcome.result.pagination.next_cursor,
+          ]));
+        }
         if (outcome.result?.ok && outcome.tool === "github.search_issues") {
           (outcome.result.results || []).forEach(row => {
             const repository = String(row?.repository || "");
