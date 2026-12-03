@@ -40,7 +40,7 @@ function harness(rows) {
 {
   const requestId="live_1234567890abcdef1234567890abcdef";
   const sessionId="gptlive_"+"a".repeat(32);
-  const h=harness([{status:{ok:true,active:true,requestId,sessionId}}]);
+  const h=harness([{status:{ok:true,present:true,active:true,requestId,sessionId}}]);
   const pending=h.api.recoverPageOwnedVoiceSession(h.connection);
   await Promise.resolve();
   await Promise.resolve();
@@ -54,7 +54,7 @@ function harness(rows) {
     type:"voice.session.resume.ack",request_id:requestId,session_id:sessionId,
     accepted:true,reason:"",
   },h.connection),true);
-  assert.equal(await pending,true);
+  assert.deepEqual(await pending,{requestId,resumed:true,ambiguous:false});
   assert.equal(h.api.pendingVoiceSessionResumeAcks.size,0);
 }
 
@@ -65,14 +65,16 @@ function harness(rows) {
     {status:{ok:true,present:true,active:true,requestId:"live_abcdef1234567890abcdef1234567890",
       sessionId:"gptlive_"+"c".repeat(32)}},
   ]);
-  assert.equal(await h.api.recoverPageOwnedVoiceSession(h.connection),false,
+  assert.deepEqual(await h.api.recoverPageOwnedVoiceSession(h.connection),
+    {requestId:"",resumed:false,ambiguous:true},
     "ambiguous multiple active ChatGPT tabs must never be guessed");
   assert.equal(h.sent.length,0);
 }
 
 {
   const h=harness([{status:{ok:true,present:true,active:true,requestId:"bad id",sessionId:"gptlive_"+"d".repeat(32)}}]);
-  assert.equal(await h.api.recoverPageOwnedVoiceSession(h.connection),false,
+  assert.deepEqual(await h.api.recoverPageOwnedVoiceSession(h.connection),
+    {requestId:"bad id",resumed:false,ambiguous:false},
     "malformed page state must not be sent to the authenticated Worker socket");
   assert.equal(h.sent.length,0);
 }
