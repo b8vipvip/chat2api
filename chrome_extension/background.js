@@ -252,7 +252,7 @@ function handleNativeVideoAck(message,sourceSocket){
 function awaitNativeVideoAck(event){
   if(!socketReady())return Promise.resolve({ok:false,error:"socket-disconnected"});
   if(event?.type!=="chat.native.video.chunk" ||
-      !/^[A-Za-z0-9_-]{6,120}$/.test(String(event.request_id||"")) ||
+      !/^[A-Za-z0-9_-]{6,129}$/.test(String(event.request_id||"")) ||
       !/^[a-f0-9]{32}$/.test(String(event.stream_id||"")) ||
       !/^[a-f0-9]{32}$/.test(String(event.batch_id||"")) ||
       !Array.isArray(event.frames) || event.frames.length<1 || event.frames.length>8)
