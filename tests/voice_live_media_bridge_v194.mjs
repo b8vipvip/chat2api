@@ -418,6 +418,7 @@ assert.equal(clientCancelledResponse?.text,"interrupted by user",
 // must abort startup instead of publishing a late image.started/session.ready.
 const startupListeners = [];
 const startupMessages = [];
+const startupPartialText = "partial answer captured at stop";
 const startupWindow = {
   addEventListener(type,listener){if(type==="message")startupListeners.push(listener);},
   postMessage(message) {
@@ -445,16 +446,22 @@ const startupWindow = {
           },
         }));
         sendMainEvent("voice.live.response.started",{response_id:"startup-partial"});
-        startupAssistantNode.innerText="partial answer captured at stop";
-        startupAssistantNode.textContent="partial answer captured at stop";
+        startupAssistantNode.innerText=startupPartialText;
+        startupAssistantNode.textContent=startupPartialText;
         sendMainEvent("voice.live.response.stopped",{response_id:"startup-partial",reason:"session_stop"});
         sendMainEvent("voice.live.stopped");
       });
     }
   },
 };
+let startupAssistantInnerText = "";
+let startupPartialWasRead = false;
 const startupAssistantNode = {
-  innerText:"",
+  get innerText(){
+    if (startupAssistantInnerText === startupPartialText) startupPartialWasRead = true;
+    return startupAssistantInnerText;
+  },
+  set innerText(value){startupAssistantInnerText = value;},
   textContent:"",
   getAttribute(name){return name==="data-message-id" ? "startup-assistant" : null;},
   getBoundingClientRect(){return {width:100,height:20};},
@@ -467,8 +474,8 @@ const startupEndButton = {
   getAttribute(name){return name==="aria-label" ? "End voice" : null;},
   getBoundingClientRect(){return {width:100,height:20};},
   click(){
-    endVoiceClickedAfterPartial = startupMessages.some(message=>
-      message.event?.live_event==="response.interrupted");
+    // Capture is synchronous, but delivery to the broker runs on an async queue.
+    endVoiceClickedAfterPartial = startupPartialWasRead;
     // Simulate ChatGPT tearing down its visible response DOM when End Voice is clicked.
     startupAssistantNode.innerText="";
     startupAssistantNode.textContent="";
@@ -533,6 +540,8 @@ const partialIndex = startupLiveEvents.indexOf("response.interrupted");
 const closedIndex = startupLiveEvents.indexOf("session.closed");
 assert.ok(partialIndex >= 0 && closedIndex > partialIndex,
   "session.closed must wait until the final interruption snapshot is forwarded");
+assert.equal(startupMessages[partialIndex].event.text,startupPartialText,
+  "the interrupted event must forward the actual text after teardown clears the DOM");
 assert.equal(endVoiceClickedAfterPartial,true,
   "ChatGPT's End Voice button must not clear the DOM before the final partial snapshot is captured");
 
