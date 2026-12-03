@@ -17,6 +17,7 @@
   let voiceEventDeliveryTail = Promise.resolve();
   let voiceEventDeliveryFailure = null;
   let pendingVoiceEventCount = 0;
+  let pendingVoiceEventBytes = 0;
   const state = {
     active: null,
     mainEvents: [],
@@ -126,16 +127,25 @@
       });
     }
     const terminal = event.live_event === "error" || event.live_event === "session.closed";
-    const maxPending = 256;
-    if (pendingVoiceEventCount >= maxPending && !terminal) {
+    const maxPending = 512;
+    const maxPendingBytes = 16 * 1024 * 1024;
+    let eventBytes=0;
+    try{eventBytes=JSON.stringify(event).length;}catch(_){}
+    if ((!Number.isSafeInteger(eventBytes) || eventBytes<1 ||
+         pendingVoiceEventCount >= maxPending ||
+         pendingVoiceEventBytes + eventBytes > maxPendingBytes) && !terminal) {
       const error = new Error("voice-event-recovery-queue-full");
       voiceEventDeliveryFailure = error;
       return Promise.reject(error);
     }
     pendingVoiceEventCount += 1;
+    pendingVoiceEventBytes += Number.isSafeInteger(eventBytes) && eventBytes>0 ? eventBytes : 0;
     const pending = voiceEventDeliveryTail.then(async()=>{
       if (voiceEventDeliveryFailure && !terminal) throw voiceEventDeliveryFailure;
-      const retryDelays = [100,250,500,1000,1500,1500];
+      // Keep the page-owned call alive through the server's 45s resume
+      // window after an MV3 background Worker restart. Only pre-send failures
+      // are retried; uncertain Broker ACK outcomes remain fail-closed.
+      const retryDelays = [100,250,500,1000,2000,3000,5000,5000,5000,5000,5000,5000,5000];
       for(let attempt=0;;attempt++){
         let response=null;
         let failure=null;
@@ -161,6 +171,7 @@
       throw error;
     }).finally(()=>{
       pendingVoiceEventCount=Math.max(0,pendingVoiceEventCount-1);
+      pendingVoiceEventBytes=Math.max(0,pendingVoiceEventBytes-eventBytes);
     });
     // Keep the queue usable for the one terminal error/closed event after a
     // failed media event. Subsequent non-terminal events observe the latched
@@ -438,6 +449,7 @@
     voiceEventDeliveryTail=Promise.resolve();
     voiceEventDeliveryFailure=null;
     pendingVoiceEventCount=0;
+    pendingVoiceEventBytes=0;
     const active = {
       requestId: message.requestId,
       sessionId: message.sessionId,
