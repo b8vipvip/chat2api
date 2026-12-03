@@ -708,14 +708,14 @@ async function connectSocket() {
         },
       });
       if (socket !== connection) return;
+      // Probe first: unrelated tab binding or status refresh failures must not
+      // leave an existing Voice event queue blocked during Worker recovery.
+      // The ChatGPT page owns the upstream WebRTC session.
+      voiceRecovery=await recoverPageOwnedVoiceSession(connection);
+      if (socket !== connection) return;
       await maybeAutoBind();
       if (socket !== connection) return;
       await sendExtensionStatus(false);
-      if (socket !== connection) return;
-      // The ChatGPT page owns the upstream Voice WebRTC session and survives
-      // MV3 background-worker suspension. Reattach only after that page proves
-      // the exact request/session pair is still active.
-      voiceRecovery=await recoverPageOwnedVoiceSession(connection);
       if (socket !== connection) return;
       keepAliveTimer = setInterval(() => {
         if (socket === connection) trySendSocket({ type: "heartbeat", ts: Date.now() });
