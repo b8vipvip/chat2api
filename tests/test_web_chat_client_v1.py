@@ -91,7 +91,6 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         composer_html = page.text.split('<footer class="composer-area"', 1)[1].split("</footer>", 1)[0]
         assert "登录账户" not in topbar_html
         assert 'id="themeSelect"' in topbar_html
-        assert 'id="themeSelect"' not in sidebar_html if "sidebar_html" in locals() else True
         logout_dialog_html = page.text.split('<dialog id="webChatLogoutDialog"', 1)[1].split("</dialog>", 1)[0]
         assert "确定退出当前账户吗" in logout_dialog_html
         assert 'id="webChatLogoutCancel"' in logout_dialog_html
@@ -108,6 +107,7 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert 'id="pluginPickerButton"' in composer_html
         assert 'id="pluginsBackToChat"' in page.text
         sidebar_html = page.text.split('<aside class="sidebar"', 1)[1].split("</aside>", 1)[0]
+        assert 'id="themeSelect"' not in sidebar_html
         assert 'id="newChatButton"' in sidebar_html
         assert 'id="newChatButton"' not in topbar_html
         assert page.text.count('id="newChatButton"') == 1
