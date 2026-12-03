@@ -338,6 +338,23 @@ def test_artifact_pr_patch_compare_and_prior_turn_provenance():
     assert recovery._allowed("github.get_pull_request_file_patch",{
         "repository":"owner/repo","pull_number":12,"path":"src/module-49.py","offset":0,
     },prompt,file_prior,bindings)
+    thread_conversation={"messages":[
+        {"id":"threads","role":"assistant","toolEvents":[{
+            "status":"completed","arguments":json.dumps({"repository":"owner/repo","pull_number":12}),
+            "resultPreview":json.dumps({"tool":"github.list_pull_review_threads","results":[{
+                "repository":"owner/repo","pull_number":12,"thread_id":"PRRT_1",
+                "comments_truncated":True,"comments_next_cursor":"comment-cursor",
+            }],"pagination":{"has_more":True,"next_cursor":"thread-cursor"}}),
+        }]},
+        {"id":"new","role":"assistant","pending":True,"recoveryStatus":"tool_planning"},
+    ]}
+    thread_prior=recovery._prior_context_rows(thread_conversation,"new",bindings)
+    assert recovery._allowed("github.list_pull_review_thread_comments",{
+        "repository":"owner/repo","pull_number":12,"thread_id":"PRRT_1","cursor":"comment-cursor",
+    },prompt,thread_prior,bindings)
+    assert recovery._allowed("github.list_pull_review_threads",{
+        "repository":"owner/repo","pull_number":12,"cursor":"thread-cursor",
+    },prompt,thread_prior,bindings)
     tool_messages=recovery._tool_messages(prior)
     assert "stale_prior_turn_locator_only" in tool_messages[0]["content"]
 

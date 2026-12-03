@@ -3669,6 +3669,7 @@
       if (definition.provider === "github") {
         const previewRows = rawName === "github.list_pull_review_threads"
           ? result.results.map(row => ({
+              repository:String(row.repository || "").slice(0,240),pull_number:row.pull_number,
               thread_id:String(row.thread_id || "").slice(0,200),
               resolved:row.resolved === true,outdated:row.outdated === true,
               path:String(row.path || "").slice(0,120),line:row.line,original_line:row.original_line,
@@ -3681,6 +3682,7 @@
             }))
           : rawName === "github.list_pull_review_thread_comments"
             ? result.results.map(row => ({
+                repository:String(row.repository || "").slice(0,240),pull_number:row.pull_number,
                 thread_id:String(row.thread_id || "").slice(0,200),
                 resolved:row.resolved === true,outdated:row.outdated === true,
                 path:String(row.path || "").slice(0,200),
