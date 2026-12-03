@@ -255,3 +255,45 @@ def test_selected_text_rejects_hard_link(tmp_path):
     linked.hardlink_to(target)
     with pytest.raises(ValueError,match="Hard-linked"):
         client.read_selected_text(linked,lambda:None,lambda:True)
+
+def test_local_device_credential_roundtrip_and_private_storage(tmp_path):
+    path=tmp_path/"private"/"device.bin"
+    config={"server":"https://chat2api.example.test","name":"Office PC",
+            "id":"a"*32,"token":"b"*64}
+    client.save_device_config(path,config)
+    loaded=client.load_device_config(path)
+    assert loaded=={"version":1,"server":config["server"],"name":config["name"],
+                    "id":config["id"],"token":config["token"],"protocol":2}
+    if client.os.name=="nt":
+        assert config["token"].encode() not in path.read_bytes()
+    else:
+        assert path.stat().st_mode&0o077==0
+    assert client.forget_device_config(path) is True
+    with pytest.raises(FileNotFoundError):
+        client.load_device_config(path)
+
+
+def test_local_device_credential_rejects_broad_permissions_and_symlinks(tmp_path):
+    path=tmp_path/"device.json"
+    client.save_device_config(path,{"server":"https://chat2api.example.test","name":"PC",
+                                    "id":"a"*32,"token":"b"*64})
+    if client.os.name!="nt":
+        path.chmod(0o644)
+        with pytest.raises(ValueError,match="Unsafe local device config"):
+            client.load_device_config(path)
+        path.chmod(0o600)
+    alias=tmp_path/"alias.json"
+    alias.symlink_to(path)
+    with pytest.raises(ValueError,match="Unsafe local device config"):
+        client.load_device_config(alias)
+
+
+def test_local_device_config_rejects_credentials_and_non_https_origins(tmp_path):
+    path=tmp_path/"device.json"
+    with pytest.raises(ValueError,match="HTTPS server origin"):
+        client.save_device_config(path,{"server":"http://chat2api.example.test","name":"PC",
+                                        "id":"a"*32,"token":"b"*64})
+    with pytest.raises(ValueError,match="Invalid local device config"):
+        client.save_device_config(path,{"server":"https://chat2api.example.test","name":"PC",
+                                        "id":"bad","token":"b"*64})
+
