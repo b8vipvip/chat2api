@@ -7171,7 +7171,7 @@
     $("webChatLoginTitle").textContent = registering ? "创建 Chat2API 账户" : "登录 Chat2API";
     $("webChatLoginSubtitle").textContent = registering
       ? (state.registrationMode === "invite_only" ? "填写账户信息和邀请码即可注册。" : "创建账户后即可同步并保留聊天记录。")
-      : "登录后即可继续当前聊天。";
+      : "登录成功后会留在当前聊天页面。";
     $("webChatLoginNameField").hidden = !registering;
     $("webChatLoginInviteField").hidden = !registering || state.registrationMode !== "invite_only";
     $("webChatLoginInviteCode").required = registering && state.registrationMode === "invite_only";
