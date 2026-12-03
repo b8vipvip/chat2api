@@ -4,10 +4,14 @@ import fs from "node:fs";
 import vm from "node:vm";
 
 const source = fs.readFileSync("app/chat_client_v1.js", "utf8");
-const start = source.indexOf("  function pluginSelectionStorageKey() {");
+const start = source.indexOf("  function selectedPluginToolDefinitions(explicitProviders = []) {");
 const end = source.indexOf("  function renderPluginCatalog() {", start);
 assert.ok(start >= 0 && end > start, "plugin tool loop source anchors must exist");
 const helperSource = source.slice(start, end);
+const selectionStart = source.indexOf("  function pluginSelectionStorageKey() {");
+const selectionEnd = source.indexOf("  function setPluginSelected(", selectionStart);
+assert.ok(selectionStart >= 0 && selectionEnd > selectionStart, "plugin preference source anchors must exist");
+const selectionSource = source.slice(selectionStart, selectionEnd);
 
 function makeHarness({selectedPlugins = ["github"], catalog = null, planner = [], toolHandler = null} = {}) {
   let nextId = 0;
@@ -78,14 +82,19 @@ function makeHarness({selectedPlugins = ["github"], catalog = null, planner = []
     },
   };
   const api = vm.runInNewContext(
-    "(() => { " + helperSource + "\nreturn {" +
+    "(() => { " + helperSource + "\\nreturn {" +
+      "selectedPluginToolDefinitions,parsePluginToolPlan,validatePluginToolArguments," +
+      "executePluginToolCall,runAutonomousPluginToolLoop,buildPluginPlannerPrompt}; })()",
+    context,
+  );
+  const selectionApi = vm.runInNewContext(
+    "(() => { " + selectionSource + "\\nreturn {" +
       "pluginSelectionStorageKey,pluginAutoUseStorageKey,persistPluginSelection,restorePluginSelection," +
-      "normalizePluginMention,resolvePluginMentions,selectedPluginToolDefinitions,parsePluginToolPlan," +
-      "validatePluginToolArguments,executePluginToolCall,runAutonomousPluginToolLoop,buildPluginPlannerPrompt}; })()",
+      "normalizePluginMention,resolvePluginMentions}; })()",
     context,
   );
   return {
-    api,state,calls,requests,storage,
+    api,selectionApi,state,calls,requests,storage,
     assistant:{id:"assistant-1",requestId:"req-visible",pending:true,toolEvents:[],lastEventId:0},
     recoveryApi:{createRequestId:() => "req-plan-" + (++nextRequest)},
   };
@@ -93,28 +102,28 @@ function makeHarness({selectedPlugins = ["github"], catalog = null, planner = []
 
 test("first-use auto mode enables all connected providers and persists an explicit opt-out", () => {
   const h = makeHarness({selectedPlugins:[]});
-  h.api.restorePluginSelection();
+  h.selectionApi.restorePluginSelection();
   assert.deepEqual(JSON.parse(JSON.stringify(h.state.selectedPlugins)),["github","gmail"]);
-  assert.equal(h.storage.get(h.api.pluginAutoUseStorageKey()),"1");
+  assert.equal(h.storage.get(h.selectionApi.pluginAutoUseStorageKey()),"1");
 });
 
 test("saved empty auto-use preference stays disabled instead of being re-enabled", () => {
   const h = makeHarness({selectedPlugins:[]});
-  const key = h.api.pluginSelectionStorageKey();
+  const key = h.selectionApi.pluginSelectionStorageKey();
   h.storage.set(key,"[]");
-  h.storage.set(h.api.pluginAutoUseStorageKey(),"1");
-  h.api.restorePluginSelection();
+  h.storage.set(h.selectionApi.pluginAutoUseStorageKey(),"1");
+  h.selectionApi.restorePluginSelection();
   assert.deepEqual(JSON.parse(JSON.stringify(h.state.selectedPlugins)),[]);
 });
 
 test("@GitHub and @Gmail resolve only connected authorized providers", () => {
   const h = makeHarness({selectedPlugins:[]});
   assert.deepEqual(JSON.parse(JSON.stringify(
-    h.api.resolvePluginMentions("请用 @GitHub 检查仓库，再用 @Gmail 查找邮件")
+    h.selectionApi.resolvePluginMentions("请用 @GitHub 检查仓库，再用 @Gmail 查找邮件")
   )),{providers:["github","gmail"],unavailable:[]});
   h.state.pluginCatalog[0].connected = false;
   assert.deepEqual(JSON.parse(JSON.stringify(
-    h.api.resolvePluginMentions("请用 @GitHub 检查仓库")
+    h.selectionApi.resolvePluginMentions("请用 @GitHub 检查仓库")
   )),{providers:[],unavailable:["GitHub"]});
 });
 
