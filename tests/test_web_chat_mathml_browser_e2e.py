@@ -140,6 +140,10 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                       const sourceExpandedOnFocus=sourceTrigger.getAttribute("aria-expanded")==="true";
                       const sourceControlsMatch=sourceTrigger.getAttribute("aria-controls")===sourceLinks.id;
                       const sourceVisibleOnFocus=getComputedStyle(sourceLinks).display==="grid";
+                      const sourceLink=sourceLinks.querySelector("a.native-inline-reference");
+                      const sourceLinkHref=sourceLink?.getAttribute("href") || "";
+                      const sourceLinkUnderlined=Boolean(sourceLink)
+                        && getComputedStyle(sourceLink).textDecorationLine.includes("underline");
                       sourceTrigger.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
                       const sourceCollapsedOnEscape=sourceTrigger.getAttribute("aria-expanded")==="false";
                       const sourceHiddenOnEscape=getComputedStyle(sourceLinks).display==="none";
@@ -158,6 +162,8 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                         sourceExpandedOnFocus,
                         sourceControlsMatch,
                         sourceVisibleOnFocus,
+                        sourceLinkHref,
+                        sourceLinkUnderlined,
                         sourceCollapsedOnEscape,
                         sourceHiddenOnEscape,
                         sourceReopensOnFocus,
@@ -183,6 +189,8 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                     assert result["sourceExpandedOnFocus"] is True, f"{engine_name}: source popover did not expose expanded state"
                     assert result["sourceControlsMatch"] is True, f"{engine_name}: source trigger is not linked to its popover"
                     assert result["sourceVisibleOnFocus"] is True, f"{engine_name}: source links did not open on focus"
+                    assert result["sourceLinkHref"] == "https://docs.example.org/native-source"
+                    assert result["sourceLinkUnderlined"] is True, f"{engine_name}: source hyperlink is not visibly underlined"
                     assert result["sourceCollapsedOnEscape"] is True, f"{engine_name}: Escape did not close source links"
                     assert result["sourceHiddenOnEscape"] is True, f"{engine_name}: Escape left source links visible"
                     assert result["sourceReopensOnFocus"] is True, f"{engine_name}: source links did not reopen on focus"
