@@ -495,6 +495,7 @@ test("model chains GitHub Pull Request listing into changed-file patch retrieval
     selectedPlugins:["github"],
     planner:[
       '{"tool_calls":[{"name":"github.list_pull_requests","arguments":{"repository":"acme/project","state":"open"}}]}',
+      '{"tool_calls":[{"name":"github.get_pull_request_files","arguments":{"repository":"acme/project","pull_number":15,"page":1}}]}',
       '{"tool_calls":[{"name":"github.get_pull_request_files","arguments":{"repository":"acme/project","pull_number":15,"page":2}}]}',
       '{"tool_calls":[]}',
     ],
@@ -504,22 +505,26 @@ test("model chains GitHub Pull Request listing into changed-file patch retrieval
         return {data:[{number:15,title:"Improve parser",state:"open",url:"https://github.com/acme/project/pull/15"}]};
       }
       assert.equal(tool,"get_pull_request_files");
+      if (args.page === 1) return {
+        data:[{number:15,page:1,has_more:true,filename:"src/old.py",status:"modified",additions:1,deletions:0,changes:1}],
+        pagination:{page:1,per_page:50,has_more:true},
+      };
       assert.deepEqual(JSON.parse(JSON.stringify(args)),{repository:"acme/project",pull_number:15,page:2});
       return {data:[{
-        number:15,page:2,has_more:true,filename:"src/parser.py",status:"modified",
+        number:15,page:2,has_more:false,filename:"src/parser.py",status:"modified",
         additions:3,deletions:1,changes:4,
         url:"https://github.com/acme/project/blob/main/src/parser.py",
         patch_available:true,
         patch:"@@ -1,2 +1,3 @@\n-old\n+new",
-      }]};
+      }],pagination:{page:2,per_page:50,has_more:false}};
     },
   });
   const messages = [{role:"user",content:"检查 acme/project 的开放 PR，并查看变更内容"}];
   const result = await h.api.runAutonomousPluginToolLoop(
     messages,h.assistant,"key-1",h.recoveryApi,"req-planner-1",
   );
-  assert.equal(result.toolCalls,2);
-  assert.deepEqual(h.calls.map(row => row[1]),["list_pull_requests","get_pull_request_files"]);
+  assert.equal(result.toolCalls,3);
+  assert.deepEqual(h.calls.map(row => row[1]),["list_pull_requests","get_pull_request_files","get_pull_request_files"]);
   assert.ok(messages.some(item => item.role === "tool" && item.content.includes("src/parser.py")));
   assert.ok(messages.some(item => item.role === "tool" && item.content.includes("@@ -1,2 +1,3 @@")));
 });
@@ -1158,4 +1163,38 @@ test("GitHub linked Issue pagination keeps cross-repository provenance across to
   );
   assert.equal(result.toolCalls,3);
   assert.deepEqual(h.calls.map(row=>row[1]),["get_pull_request","list_pull_request_linked_issues","get_issue"]);
+});
+
+
+
+test("a prior Review Thread page authorizes only its exact next cursor", async () => {
+  const h=makeHarness({
+    planner:[
+      JSON.stringify({tool_calls:[{name:"github.list_pull_review_threads",arguments:{
+        repository:"acme/project",pull_number:12,cursor:"thread-page-cursor",
+      }}]}),
+      '{"tool_calls":[]}',
+    ],
+    toolHandler:async (provider,tool,args) => {
+      assert.equal(tool,"list_pull_review_threads");
+      assert.equal(args.cursor,"thread-page-cursor");
+      return {data:[{repository:"acme/project",pull_number:12,thread_id:"PRRT_2",resolved:false}],pagination:{page:1,per_page:10,has_more:false,next_cursor:null}};
+    },
+  });
+  h.state.conversations=[{
+    id:"conversation-1",
+    messages:[{
+      id:"assistant-previous",role:"assistant",createdAt:"2026-12-03T10:00:00Z",
+      toolEvents:[{
+        toolName:"GitHub · list_pull_review_threads",callId:"plugin_threads",resultId:"plugin_threads_result",
+        status:"completed",arguments:'{"repository":"acme/project","pull_number":12}',output:"完成",
+        resultPreview:'{"tool":"github.list_pull_review_threads","results":[],"pagination":{"page":1,"has_more":true,"next_cursor":"thread-page-cursor"}}',
+      }],
+    }],
+  }];
+  const result=await h.api.runAutonomousPluginToolLoop(
+    [{role:"user",content:"继续读取 acme/project PR #12 的 Review Threads"}],h.assistant,"key",h.recoveryApi,"req",
+  );
+  assert.equal(result.toolCalls,1);
+  assert.equal(h.calls[0][1],"list_pull_review_threads");
 });
