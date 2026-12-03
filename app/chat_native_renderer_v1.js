@@ -291,6 +291,13 @@
       const alignRight=rect.left+estimatedWidth>viewportWidth-12;
       links.style.left=alignRight?"auto":"0";
       links.style.right=alignRight?"0":"auto";
+      const viewportHeight=Number(window.innerHeight);
+      if(Number.isFinite(viewportHeight) && viewportHeight>0){
+        const estimatedHeight=Math.min(360,Math.max(120,viewportHeight*0.55));
+        const placeBelow=rect.top<estimatedHeight+12;
+        links.style.top=placeBelow?"calc(100% + 8px)":"auto";
+        links.style.bottom=placeBelow?"auto":"calc(100% + 8px)";
+      }
     };
     let clickPinned=false;
     const setExpanded=expanded=>{
