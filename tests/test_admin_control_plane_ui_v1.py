@@ -33,6 +33,14 @@ def test_admin_console_exposes_c_views_and_one_control_plane_asset():
     assert 'id="view-subscriptions"' in html
     assert 'data-view="model-entitlements"' in html
     assert 'data-view="plugins"' in html
+    assert 'class="plugin-workspace"' in html
+    assert 'class="plugin-provider-grid"' in html
+    assert 'id="cPluginGithubRedirect"' in html
+    assert 'id="cPluginGmailRedirect"' in html
+    assert 'data-plugin-copy="github"' in html
+    assert 'data-plugin-copy="gmail"' in html
+    assert 'id="pluginGuideTitle"' in html
+    assert "OAuth 回调地址由" in html
     assert 'data-view="quota-ledger"' in html
     assert ".nav button[hidden]{display:none!important}" in html
     assert 'data-view="api-keys"' not in html
@@ -80,6 +88,8 @@ def test_control_plane_ui_asset_is_served_with_safe_cache_and_content_headers():
         assert "new_password" in response.text
         assert "adminSessionRotatePassword" in response.text
         assert "loadQuotaReservations" in response.text
+        assert "navigator.clipboard.writeText" in response.text
+        assert 'querySelectorAll("[data-plugin-copy]")' in response.text
         assert "loadInvitations" in response.text
         assert 'data.client_domain' in response.text
         assert 'client_domain: $("cClientDomain").value.trim()' in response.text

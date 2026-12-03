@@ -10,6 +10,82 @@ ADMIN_HTML = r'''<!doctype html>
 :root{color-scheme:dark;--bg:#09101d;--panel:#111a2b;--panel2:#0c1526;--line:#26344d;--text:#eef4ff;--muted:#8c9ab2;--accent:#72a7ff;--ok:#39d6a1;--warn:#ffd166;--bad:#ff727d}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}.shell{display:grid;grid-template-columns:220px 1fr;min-height:100vh}.side{border-right:1px solid var(--line);padding:20px 14px;background:#0b1322}.brand{font-size:22px;font-weight:850;padding:0 10px 18px}.brand small{display:block;color:var(--muted);font-size:11px}.nav button{display:block;width:100%;border:0;background:transparent;color:var(--muted);text-align:left;padding:10px 12px;border-radius:9px;cursor:pointer;margin:2px 0}.nav button[hidden]{display:none!important}.nav button.active,.nav button:hover{background:#17233a;color:var(--text)}.top{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:15px 22px;border-bottom:1px solid var(--line);position:sticky;top:0;background:rgba(9,16,29,.94);z-index:5}.auth{display:flex;gap:8px;align-items:center;min-width:0}input,select,button,textarea{font:inherit}.field,select,input,textarea,button.action{border:1px solid var(--line);background:var(--panel2);color:var(--text);border-radius:9px;padding:9px 11px}.auth input{flex:1}.action{cursor:pointer;background:#18345e!important}.action.good{background:#154634!important}.action.warn{background:#4b3d15!important}.action.danger{background:#4d2028!important}.main{min-width:0}.content{padding:22px;max-width:1600px;margin:auto}.view{display:none}.view.active{display:block}.muted{color:var(--muted)}.ok{color:var(--ok)}.warnText{color:var(--warn)}.bad{color:var(--bad)}.grid{display:grid;grid-template-columns:repeat(5,minmax(130px,1fr));gap:12px;margin-bottom:14px}.card,.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:15px}.card .n{font-size:25px;font-weight:850}.panels{display:grid;grid-template-columns:1fr 1fr;gap:14px}.wide{grid-column:1/-1}.scroll{overflow:auto;max-height:590px}table{width:100%;border-collapse:collapse;white-space:nowrap}th,td{text-align:left;border-bottom:1px solid var(--line);padding:8px 9px;vertical-align:top}th{color:var(--muted);font-weight:650;position:sticky;top:0;background:var(--panel)}code,pre{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}code{color:#c8d9ff}.pill{display:inline-block;padding:2px 7px;border-radius:999px;background:#1a2943}.pill.ok{background:#123b30}.pill.bad{background:#48242c}.pill.warn{background:#493b17}.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}.toolbar>*{min-width:120px}.secret{border:1px solid var(--ok);background:#07101e;padding:12px;border-radius:10px;word-break:break-all}.rowactions{display:flex;gap:6px}.rowactions button{padding:5px 7px}.split{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(330px,.75fr);gap:14px}.detail pre{white-space:pre-wrap;word-break:break-word;font-size:12px}.codebox{background:#07101e;border:1px solid var(--line);border-radius:10px;padding:12px;white-space:pre-wrap;overflow:auto}.doc h2{margin-top:26px}.doc p,.doc li{color:#cbd5e7}.labConfig{display:grid;grid-template-columns:180px 200px minmax(330px,1.2fr) minmax(260px,1fr) auto;gap:9px;align-items:end}.labConfig label{display:block;color:var(--muted);font-size:12px;margin-bottom:5px}.testKeyBox{display:grid;grid-template-columns:1fr 1.25fr;gap:7px}.testKeyHint{grid-column:1/-1;font-size:11px;color:var(--muted);margin-top:-2px}.testStatus{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:14px 0}.timeline{min-height:70px}.timelineRow{display:grid;grid-template-columns:130px 130px 1fr 100px 100px 100px;gap:8px;padding:8px;border-bottom:1px solid var(--line);align-items:center}.clickable{cursor:pointer}.clickable:hover{background:#172137}.hidden{display:none!important}.footer{margin-top:18px;color:var(--muted)}dialog{width:min(980px,92vw);max-height:86vh;border:1px solid var(--line);border-radius:14px;background:var(--panel);color:var(--text);padding:0;box-shadow:0 28px 90px rgba(0,0,0,.55)}dialog::backdrop{background:rgba(0,0,0,.66)}.dialogHead,.dialogFoot{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:14px 16px;border-bottom:1px solid var(--line)}.dialogFoot{border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end}.dialogBody{padding:16px;overflow:auto;max-height:65vh}.dialogBody pre{white-space:pre-wrap;word-break:break-word;margin:0;font-size:12px}.keyBadge{max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sessionAuth{display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap;min-width:0}.sessionAuth .sessionIdentity{white-space:nowrap}.sessionAuth button{white-space:nowrap}.authDialog{width:min(440px,92vw)}.authDialog .dialogBody{display:grid;gap:12px}.authDialog label{display:grid;gap:6px;color:var(--muted)}.authDialog input{width:100%}.nav-group{margin:4px 0}.nav-group>summary{display:flex;align-items:center;justify-content:space-between;gap:12px;list-style:none;cursor:pointer;user-select:none;color:var(--muted);padding:10px 12px;border-radius:9px}.nav-group>summary::-webkit-details-marker{display:none}.nav-group>summary::after{content:"▸";font-size:12px;opacity:.75}.nav-group[open]>summary::after{content:"▾"}.nav-group>summary:hover,.nav-group[open]>summary{background:#17233a;color:var(--text)}.nav-submenu{display:grid;gap:2px;margin:3px 0 6px 10px;padding-left:9px;border-left:1px solid var(--line)}.nav-submenu button{font-size:13px;padding:8px 10px}.nav-group[hidden]{display:none!important}.c-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.c-form{display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin:12px 0}.c-form label{display:flex;flex-direction:column;gap:4px;color:var(--muted);font-size:12px}.c-form input,.c-form select,.c-form textarea{min-width:150px}.c-form textarea{min-width:260px;min-height:76px}.c-note{border:1px solid var(--line);border-radius:10px;padding:10px;color:var(--muted);margin:10px 0}.c-table{width:100%;border-collapse:collapse}.c-table td,.c-table th{padding:8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}.c-table th{color:var(--muted)}@media(max-width:1050px){.sessionAuth{min-width:0;width:100%;justify-content:flex-end}.c-grid{grid-template-columns:1fr}.c-form input,.c-form select{width:100%}}
 @media(max-width:1250px){.labConfig{grid-template-columns:1fr 1fr}.labConfig>button{align-self:end}.testKeyBox{grid-template-columns:1fr}}
 @media(max-width:1050px){.shell{grid-template-columns:1fr}.side{border-right:0;border-bottom:1px solid var(--line)}.nav{display:flex;overflow:visible;flex-wrap:wrap}.nav button{width:auto;white-space:nowrap}.nav-group{position:relative;flex:0 0 auto}.nav-group>summary{white-space:nowrap}.nav-submenu{position:absolute;top:100%;left:0;min-width:210px;z-index:20;margin:4px 0 0;padding:8px;background:#0b1322;border:1px solid var(--line);border-radius:10px;box-shadow:0 16px 40px rgba(0,0,0,.4)}.top{position:static;flex-wrap:wrap}.grid{grid-template-columns:repeat(2,1fr)}.panels,.split{grid-template-columns:1fr}.wide{grid-column:auto}.labConfig{grid-template-columns:1fr}.timelineRow{grid-template-columns:1fr 1fr}.auth{min-width:0;margin-left:auto}.sessionAuth{width:100%;justify-content:flex-end}.testKeyBox{grid-template-columns:1fr}}
+
+/* Plugin OAuth workspace: scoped layout and responsive controls. */
+.plugin-workspace{display:grid;gap:18px;max-width:1320px;margin:0 auto}
+.plugin-hero{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:5px 2px 2px}
+.plugin-eyebrow{display:block;color:var(--accent);font-size:10px;font-weight:800;letter-spacing:.13em}
+.plugin-hero h2{margin:5px 0 3px;font-size:23px;line-height:1.25;letter-spacing:-.3px}
+.plugin-hero p,.plugin-guide-heading p{margin:0;color:var(--muted);font-size:12px;line-height:1.65}
+.plugin-refresh{flex:0 0 auto;min-height:38px}
+.plugin-callout{display:flex;align-items:flex-start;gap:12px;padding:14px 16px;border:1px solid color-mix(in srgb,var(--accent) 35%,var(--line));border-radius:12px;background:color-mix(in srgb,var(--accent) 8%,var(--panel))}
+.plugin-callout-icon{width:23px;height:23px;flex:0 0 23px;display:grid;place-items:center;border:1px solid color-mix(in srgb,var(--accent) 45%,var(--line));border-radius:50%;color:var(--accent);font-weight:800}
+.plugin-callout strong{display:block;margin-bottom:3px;color:var(--text);font-size:12px}
+.plugin-callout p{margin:0;color:var(--muted);font-size:11px;line-height:1.65}
+.plugin-callout a,.plugin-guide-step a{display:inline-block;margin-top:7px;color:var(--accent);font-size:11px;font-weight:650;text-decoration:none}
+.plugin-callout a:hover,.plugin-guide-step a:hover{text-decoration:underline}
+.plugin-provider-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:stretch}
+.plugin-provider-card{min-width:0;overflow:hidden;border:1px solid var(--line);border-radius:15px;background:var(--panel);box-shadow:0 8px 24px rgba(0,0,0,.12)}
+.plugin-provider-head{display:flex;align-items:center;gap:13px;padding:18px 19px;border-bottom:1px solid var(--line);background:linear-gradient(120deg,rgba(114,167,255,.075),transparent 72%)}
+.plugin-provider-mark{width:42px;height:42px;flex:0 0 42px;display:grid;place-items:center;border:1px solid var(--line);border-radius:12px;background:var(--panel2);font-size:15px;font-weight:850}
+.plugin-github-mark{color:#f0f4fa}.plugin-google-mark{color:#7bb4ff;font-size:21px}
+.plugin-provider-title{min-width:0;flex:1}
+.plugin-provider-title-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.plugin-provider-title h3{margin:0;color:var(--text);font-size:16px;font-weight:750}
+.plugin-provider-title p{margin:4px 0 0;color:var(--muted);font-size:11px;line-height:1.5}
+.plugin-provider-head .plugin-provider-status{display:inline-flex;align-items:center;min-height:22px;padding:2px 8px;border:1px solid var(--line);border-radius:20px;background:var(--panel2);font-size:10px;line-height:1.4}
+.plugin-provider-head .plugin-provider-status.muted{color:var(--muted)}
+.plugin-provider-head .plugin-provider-status.bad{border-color:rgba(255,114,125,.4);background:rgba(255,114,125,.1);color:var(--bad)}
+.plugin-provider-content{display:grid;gap:15px;padding:18px 19px}
+.plugin-field-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.plugin-field{min-width:0;display:grid;gap:7px;color:var(--text);font-size:11px;font-weight:700}
+.plugin-field>span{color:var(--text)}
+.plugin-field input{width:100%;min-width:0;min-height:40px;padding:9px 11px;border:1px solid var(--line);border-radius:9px;background:var(--panel2);color:var(--text);font-size:12px}
+.plugin-field input:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px rgba(114,167,255,.14)}
+.plugin-field input::placeholder{color:var(--muted);opacity:.8}
+.plugin-field small{color:var(--muted);font-size:10px;font-weight:400;line-height:1.5}
+.plugin-option-list{display:grid;gap:9px}
+.plugin-option{display:flex;align-items:flex-start;gap:10px;padding:11px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel2);cursor:pointer}
+.plugin-option input{width:16px;height:16px;flex:0 0 16px;margin:2px 0 0;accent-color:var(--accent)}
+.plugin-option>span{display:grid;gap:3px;min-width:0}
+.plugin-option strong{color:var(--text);font-size:11px;font-weight:700}
+.plugin-option small{color:var(--muted);font-size:10px;line-height:1.5}
+.plugin-option-warning{border-color:rgba(255,209,102,.28)}
+.plugin-option-warning strong{color:#f4d58b}
+.plugin-scope-note{display:grid;gap:3px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--panel2)}
+.plugin-scope-note strong{color:var(--text);font-size:11px}.plugin-scope-note span{color:var(--muted);font-size:10px;line-height:1.5}
+.plugin-callback-box{display:grid;gap:8px;padding:12px;border:1px solid var(--line);border-radius:10px;background:#08111f}
+.plugin-callback-label{color:var(--muted);font-size:10px;font-weight:750;letter-spacing:.04em}
+.plugin-callback-url{display:block;min-width:0;padding:9px 10px;border:1px solid rgba(114,167,255,.17);border-radius:7px;background:rgba(114,167,255,.055);color:#c7dcff;font-size:11px;line-height:1.55;overflow-wrap:anywhere;user-select:all}
+.plugin-callback-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.plugin-copy-button{min-height:30px;padding:5px 10px;font-size:10px}
+.plugin-copy-status{color:var(--ok);font-size:10px}
+.plugin-provider-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:2px}
+.plugin-save-button{min-height:36px;padding:7px 14px}
+.plugin-provider-footer>span{color:var(--muted);font-size:10px;line-height:1.5;text-align:right}
+.plugin-bottom-status{display:flex;align-items:center;gap:10px;min-height:38px;padding:0 2px;border-bottom:1px solid var(--line);font-size:11px}
+.plugin-bottom-status-label{color:var(--text);font-weight:700}
+.plugin-bottom-status #cPluginStatus{color:var(--muted)}
+.plugin-guide{display:grid;gap:15px;padding:19px;border:1px solid var(--line);border-radius:15px;background:var(--panel)}
+.plugin-guide-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.plugin-guide-heading h3{margin:4px 0;color:var(--text);font-size:16px}
+.plugin-guide-count{padding:4px 9px;border:1px solid var(--line);border-radius:20px;color:var(--muted);font-size:10px;white-space:nowrap}
+.plugin-guide-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.plugin-guide-step{position:relative;min-width:0;padding:15px;border:1px solid var(--line);border-radius:11px;background:var(--panel2)}
+.plugin-step-number{display:inline-grid;width:26px;height:26px;place-items:center;border-radius:8px;background:rgba(114,167,255,.13);color:var(--accent);font-size:11px;font-weight:800}
+.plugin-guide-step h4{margin:9px 0 7px;color:var(--text);font-size:12px}
+.plugin-guide-step p,.plugin-guide-step li{color:var(--muted);font-size:10px;line-height:1.65}
+.plugin-guide-step p{margin:0}
+.plugin-guide-step ol{display:grid;gap:4px;margin:0;padding-left:17px}
+.plugin-guide-step code,.plugin-scope-note code,.plugin-guide-footnote code{color:#c7dcff;font-size:10px;overflow-wrap:anywhere}
+.plugin-guide-tip{margin-top:9px!important;padding:8px 9px;border-left:2px solid var(--warn);background:rgba(255,209,102,.06)}
+.plugin-guide-footnote{display:flex;align-items:flex-start;gap:10px;padding:12px;border:1px solid rgba(255,209,102,.25);border-radius:10px;background:rgba(255,209,102,.055)}
+.plugin-guide-footnote strong{flex:0 0 auto;color:#f4d58b;font-size:10px}
+.plugin-guide-footnote span{color:var(--muted);font-size:10px;line-height:1.6}
+@media(max-width:1100px){.plugin-provider-grid{grid-template-columns:1fr}.plugin-provider-card{max-width:none}}
+@media(max-width:760px){.plugin-workspace{gap:13px}.plugin-hero{align-items:flex-start}.plugin-hero h2{font-size:20px}.plugin-hero p{font-size:11px}.plugin-provider-content{padding:14px}.plugin-provider-head{padding:14px}.plugin-field-grid,.plugin-guide-grid{grid-template-columns:1fr}.plugin-guide{padding:14px}.plugin-provider-footer{align-items:flex-start;flex-direction:column}.plugin-provider-footer>span{text-align:left}.plugin-guide-footnote{flex-direction:column;gap:4px}}
+@media(max-width:430px){.plugin-hero{flex-direction:column}.plugin-refresh{align-self:flex-start}.plugin-provider-title-row{align-items:flex-start;flex-direction:column;gap:5px}.plugin-bottom-status{align-items:flex-start;flex-direction:column;gap:3px;padding:7px 2px}}
+
 </style></head><body><div class="shell">
 <aside class="side"><div class="brand">chat2api<small>Server Console · v0.5</small></div><div class="nav"><button data-view="overview">概览</button><button data-view="keys">API Key</button><button data-view="requests">请求记录</button><button data-view="media-storage">转存管理</button><button data-view="docs">开发文档</button><button data-view="playground">测试场</button><button data-view="control-admins" data-cview>管理员 RBAC</button><button data-view="client-policy" data-cview>客户端配置</button><button data-view="client-logs" data-cview>客户端日志</button><button data-view="registration-invitations" data-cview>邀请注册</button><button data-view="subscriptions" data-cview>订阅套餐</button><button data-view="model-entitlements" data-cview>模型权限</button><button data-view="plugins" data-cview>插件管理</button><button data-view="quota-ledger" data-cview>额度预留</button></div></aside>
 <main class="main"><header class="top"><div><b id="pageTitle">概览</b><div id="status" class="muted">请登录管理员账号</div></div><div class="sessionAuth" id="sessionAuthControls"><span id="adminSessionState" class="sessionIdentity muted" aria-live="polite">正在检查登录状态</span><button class="action good" id="adminSessionOpenLogin" type="button">登录</button><button class="action danger" id="adminSessionLogout" type="button" hidden>退出登录</button><button class="action" id="adminSessionRotatePassword" type="button" hidden>修改密码</button></div></header><div class="content">
@@ -126,34 +202,182 @@ ADMIN_HTML = r'''<!doctype html>
   </div>
 </section>
 <section class="view" id="view-plugins">
-  <div class="panel"><h2>插件管理</h2><p class="c-note">配置 OAuth 应用后，Web Chat 用户可以连接自己的 GitHub / Gmail 账户。Client Secret 使用服务端数据密钥加密保存；页面不会回显密钥。用户授权凭据按用户隔离，仅开放下方列出的只读工具。</p>
-    <div class="c-grid">
-      <div class="panel">
-        <h3>GitHub</h3>
-        <div class="c-form">
-          <label>OAuth Client ID<input id="cPluginGithubClientId" maxlength="256" placeholder="GitHub OAuth App Client ID"></label>
-          <label>OAuth Client Secret<input id="cPluginGithubClientSecret" type="password" maxlength="2048" autocomplete="new-password" placeholder="留空则保留已保存的 Secret"></label>
-          <label><span>插件状态</span><span><input id="cPluginGithubEnabled" type="checkbox"> 启用 GitHub</span></label>
-          <label><span>仓库权限</span><span><input id="cPluginGithubPrivateRepos" type="checkbox"> 允许访问私有仓库（GitHub repo scope 授权范围较宽；本应用当前只调用读取接口）</span></label>
-          <button class="action good" id="cPluginGithubSave" type="button">保存 GitHub 配置</button>
-        </div>
-        <div id="cPluginGithubRedirect" class="c-note">回调地址：等待加载</div>
-        <div id="cPluginGithubStatus" class="muted" role="status"></div>
+  <div class="plugin-workspace">
+    <header class="plugin-hero">
+      <div>
+        <span class="plugin-eyebrow">WEB CHAT INTEGRATIONS · OAUTH</span>
+        <h2>插件管理</h2>
+        <p>为 Web Chat 配置第三方 OAuth 应用。用户使用自己的账户授权，凭据按用户隔离保存。</p>
       </div>
-      <div class="panel">
-        <h3>Gmail</h3>
-        <div class="c-form">
-          <label>Google OAuth Client ID<input id="cPluginGmailClientId" maxlength="256" placeholder="Google OAuth Client ID"></label>
-          <label>Google OAuth Client Secret<input id="cPluginGmailClientSecret" type="password" maxlength="2048" autocomplete="new-password" placeholder="留空则保留已保存的 Secret"></label>
-          <label><span>插件状态</span><span><input id="cPluginGmailEnabled" type="checkbox"> 启用 Gmail</span></label>
-          <button class="action good" id="cPluginGmailSave" type="button">保存 Gmail 配置</button>
-        </div>
-        <div id="cPluginGmailRedirect" class="c-note">回调地址：等待加载</div>
-        <div id="cPluginGmailStatus" class="muted" role="status"></div>
-        <p class="muted">默认申请 Gmail 只读权限（gmail.readonly）；当前不提供发送、删除或修改邮件操作。</p>
+      <button class="action plugin-refresh" id="cPluginReload" type="button">↻ 刷新配置</button>
+    </header>
+
+    <div class="plugin-callout" role="note">
+      <span class="plugin-callout-icon" aria-hidden="true">i</span>
+      <div>
+        <strong>配置前先确认 Web Chat 客户端域名</strong>
+        <p>OAuth 回调地址由「Web 用户端 → 客户端配置」中的客户端域名自动生成，必须与第三方平台登记的地址完全一致。请使用用户实际访问的 HTTPS 域名，不要填写管理后台的 API 域名。</p>
+        <a href="#client-policy">前往客户端配置 →</a>
       </div>
     </div>
-    <div class="c-form"><button class="action" id="cPluginReload" type="button">刷新插件配置</button><span id="cPluginStatus" class="muted"></span></div>
+
+    <div class="plugin-provider-grid">
+      <article class="plugin-provider-card" aria-labelledby="pluginGithubTitle">
+        <header class="plugin-provider-head">
+          <div class="plugin-provider-mark plugin-github-mark" aria-hidden="true">GH</div>
+          <div class="plugin-provider-title">
+            <div class="plugin-provider-title-row">
+              <h3 id="pluginGithubTitle">GitHub</h3>
+              <span id="cPluginGithubStatus" class="plugin-provider-status muted" role="status" aria-live="polite">正在读取配置…</span>
+            </div>
+            <p>连接 GitHub 账户，供 Web Chat / Dot 搜索仓库、Issues、PR、提交记录和 Actions。</p>
+          </div>
+        </header>
+        <div class="plugin-provider-content">
+          <div class="plugin-field-grid">
+            <label class="plugin-field">
+              <span>OAuth Client ID</span>
+              <input id="cPluginGithubClientId" maxlength="256" autocomplete="off" placeholder="粘贴 GitHub OAuth App Client ID">
+              <small>在 GitHub Developer settings 创建 OAuth App 后获得。</small>
+            </label>
+            <label class="plugin-field">
+              <span>OAuth Client Secret</span>
+              <input id="cPluginGithubClientSecret" type="password" maxlength="2048" autocomplete="new-password" placeholder="粘贴 Client Secret">
+              <small>保存后加密存储且不回显；不更换 Client ID 时可留空保留原 Secret。</small>
+            </label>
+          </div>
+          <div class="plugin-option-list">
+            <label class="plugin-option">
+              <input id="cPluginGithubEnabled" type="checkbox">
+              <span><strong>启用 GitHub 插件</strong><small>启用后，符合权限的 Web Chat 用户可以发起 GitHub OAuth 授权。</small></span>
+            </label>
+            <label class="plugin-option plugin-option-warning">
+              <input id="cPluginGithubPrivateRepos" type="checkbox">
+              <span><strong>允许访问私有仓库</strong><small>会额外申请 GitHub <code>repo</code> scope，权限范围较宽。仅在确实需要读取私有仓库时开启；应用当前仍只调用读取接口。</small></span>
+            </label>
+          </div>
+          <div class="plugin-callback-box">
+            <div class="plugin-callback-label">GitHub OAuth Callback URL</div>
+            <code id="cPluginGithubRedirect" class="plugin-callback-url">正在读取回调地址…</code>
+            <div class="plugin-callback-actions">
+              <button class="action plugin-copy-button" data-plugin-copy="github" type="button">复制回调地址</button>
+              <span id="cPluginGithubCopyStatus" class="plugin-copy-status" aria-live="polite"></span>
+            </div>
+          </div>
+          <footer class="plugin-provider-footer">
+            <button class="action good plugin-save-button" id="cPluginGithubSave" type="button">保存 GitHub 配置</button>
+            <span>修改 Client ID 时，必须同时填写新 Secret。</span>
+          </footer>
+        </div>
+      </article>
+
+      <article class="plugin-provider-card" aria-labelledby="pluginGmailTitle">
+        <header class="plugin-provider-head">
+          <div class="plugin-provider-mark plugin-google-mark" aria-hidden="true">G</div>
+          <div class="plugin-provider-title">
+            <div class="plugin-provider-title-row">
+              <h3 id="pluginGmailTitle">Gmail</h3>
+              <span id="cPluginGmailStatus" class="plugin-provider-status muted" role="status" aria-live="polite">正在读取配置…</span>
+            </div>
+            <p>连接 Google 账户，供 Web Chat / Dot 搜索邮件并读取邮件摘要。</p>
+          </div>
+        </header>
+        <div class="plugin-provider-content">
+          <div class="plugin-field-grid">
+            <label class="plugin-field">
+              <span>Google OAuth Client ID</span>
+              <input id="cPluginGmailClientId" maxlength="256" autocomplete="off" placeholder="粘贴 Google OAuth Client ID">
+              <small>在 Google Cloud → Google Auth Platform → Clients 创建 Web application。</small>
+            </label>
+            <label class="plugin-field">
+              <span>Google OAuth Client Secret</span>
+              <input id="cPluginGmailClientSecret" type="password" maxlength="2048" autocomplete="new-password" placeholder="粘贴 Client Secret">
+              <small>仅服务端用于交换授权码；保存后加密存储且不回显。</small>
+            </label>
+          </div>
+          <div class="plugin-option-list">
+            <label class="plugin-option">
+              <input id="cPluginGmailEnabled" type="checkbox">
+              <span><strong>启用 Gmail 插件</strong><small>启用后，符合权限的 Web Chat 用户可以连接自己的 Google 账户。</small></span>
+            </label>
+          </div>
+          <div class="plugin-scope-note">
+            <strong>固定授权范围：Gmail 只读</strong>
+            <span><code>gmail.readonly</code> · 可搜索和查看邮件，不提供发送、删除或修改邮件的能力。</span>
+          </div>
+          <div class="plugin-callback-box">
+            <div class="plugin-callback-label">Google OAuth Callback URL</div>
+            <code id="cPluginGmailRedirect" class="plugin-callback-url">正在读取回调地址…</code>
+            <div class="plugin-callback-actions">
+              <button class="action plugin-copy-button" data-plugin-copy="gmail" type="button">复制回调地址</button>
+              <span id="cPluginGmailCopyStatus" class="plugin-copy-status" aria-live="polite"></span>
+            </div>
+          </div>
+          <footer class="plugin-provider-footer">
+            <button class="action good plugin-save-button" id="cPluginGmailSave" type="button">保存 Gmail 配置</button>
+            <span>Google OAuth 同意屏幕需完成配置。</span>
+          </footer>
+        </div>
+      </article>
+    </div>
+
+    <div class="plugin-bottom-status">
+      <span class="plugin-bottom-status-label">配置状态</span>
+      <span id="cPluginStatus" class="muted" role="status" aria-live="polite">等待读取插件配置…</span>
+    </div>
+
+    <section class="plugin-guide" aria-labelledby="pluginGuideTitle">
+      <div class="plugin-guide-heading">
+        <div><span class="plugin-eyebrow">QUICK START</span><h3 id="pluginGuideTitle">配置指南</h3><p>按顺序完成一次配置，之后用户就可以在 Web Chat 中自行授权。</p></div>
+        <span class="plugin-guide-count">4 个步骤</span>
+      </div>
+      <div class="plugin-guide-grid">
+        <article class="plugin-guide-step">
+          <span class="plugin-step-number">01</span>
+          <h4>确认客户端域名</h4>
+          <p>进入「Web 用户端 → 客户端配置」，将客户端域名设置为用户实际打开 Web Chat 的 HTTPS 地址。你截图中的回调域名是 <code>https://chat.numbot.cn</code>；管理 API 的 <code>api.numbot.cn</code> 不应替代它。</p>
+          <a href="#client-policy">打开客户端配置 →</a>
+        </article>
+        <article class="plugin-guide-step">
+          <span class="plugin-step-number">02</span>
+          <h4>创建 GitHub OAuth App</h4>
+          <ol>
+            <li>GitHub → Settings → Developer settings → OAuth Apps → New OAuth App。</li>
+            <li>Homepage URL 填写 Web Chat 的 HTTPS 首页地址。</li>
+            <li>Authorization callback URL 填写上方 GitHub 卡片显示的完整地址。</li>
+            <li>创建后复制 Client ID，并生成 Client Secret。</li>
+          </ol>
+          <a href="https://docs.github.com/zh/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app" target="_blank" rel="noopener noreferrer">GitHub 官方创建指南 ↗</a>
+        </article>
+        <article class="plugin-guide-step">
+          <span class="plugin-step-number">03</span>
+          <h4>创建 Google OAuth 客户端</h4>
+          <ol>
+            <li>在 Google Cloud 项目中启用 Gmail API。</li>
+            <li>完成 Google Auth Platform 的 Branding / Audience / Data Access 同意屏幕设置。</li>
+            <li>进入 Clients → Create Client，类型选择 Web application。</li>
+            <li>Authorized redirect URIs 填写上方 Gmail 卡片显示的完整地址。</li>
+            <li>创建后复制 Client ID 和 Client Secret。</li>
+          </ol>
+          <a href="https://developers.google.com/workspace/gmail/api/auth/web-server" target="_blank" rel="noopener noreferrer">Google Gmail OAuth 官方指南 ↗</a>
+        </article>
+        <article class="plugin-guide-step">
+          <span class="plugin-step-number">04</span>
+          <h4>保存并完成用户授权</h4>
+          <ol>
+            <li>把对应 Client ID / Client Secret 填入上方卡片。</li>
+            <li>勾选「启用插件」，点击对应的保存按钮。</li>
+            <li>刷新配置，确认状态显示「已配置并启用」。</li>
+            <li>用户进入 Web Chat 的插件连接入口，选择 GitHub 或 Gmail 并登录授权。</li>
+          </ol>
+          <p class="plugin-guide-tip">Client Secret 不会显示在页面或返回浏览器。请妥善保管，不要发给用户或提交到 Git 仓库。</p>
+        </article>
+      </div>
+      <div class="plugin-guide-footnote">
+        <strong>重要提醒</strong>
+        <span>Google OAuth 测试阶段可先将用户类型设为 External / Testing，并把需要测试的 Google 账号加入 Test users。正式向所有用户开放时，Gmail 只读权限可能需要按 Google 的要求完成 OAuth 应用验证。GitHub 私有仓库选项会申请较宽的 <code>repo</code> scope，建议默认关闭。</span>
+      </div>
+    </section>
   </div>
 </section>
 <section class="view" id="view-api-keys">

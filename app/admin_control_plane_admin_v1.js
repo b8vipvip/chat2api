@@ -767,7 +767,9 @@
         $(id("ClientSecret")).value = "";
         $(id("Enabled")).checked = item.enabled === true;
         if (provider === "github") $(id("PrivateRepos")).checked = item.private_repos === true;
-        $(id("Redirect")).textContent = "OAuth 回调地址：" + (item.redirect_uri || "未配置");
+        const redirect = $(id("Redirect"));
+        redirect.textContent = item.redirect_uri || "请先在客户端配置中设置有效的 HTTPS 客户端域名";
+        redirect.dataset.redirectUri = item.redirect_uri || "";
         setStatus(id("Status"), item.configured
           ? (item.enabled ? "已配置并启用" : "已配置，当前停用") + (item.client_secret_configured ? " · Secret 已加密保存" : "")
           : "尚未配置 OAuth Client ID / Secret");
@@ -794,6 +796,43 @@
   $("cPluginGithubSave")?.addEventListener("click", () => savePluginProvider("github"));
   $("cPluginGmailSave")?.addEventListener("click", () => savePluginProvider("gmail"));
   $("cPluginReload")?.addEventListener("click", loadPlugins);
+
+  async function copyPluginRedirect(provider) {
+    const prefix = provider === "github" ? "Github" : "Gmail";
+    const id = (suffix) => "cPlugin" + prefix + suffix;
+    const url = $(id("Redirect"))?.dataset.redirectUri || "";
+    const feedback = $(id("CopyStatus"));
+    if (!url) {
+      feedback.textContent = "请先设置有效的客户端域名";
+      feedback.className = "plugin-copy-status bad";
+      return;
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(url);
+      } else {
+        const field = document.createElement("textarea");
+        field.value = url;
+        field.setAttribute("readonly", "");
+        field.style.position = "fixed";
+        field.style.opacity = "0";
+        document.body.appendChild(field);
+        field.select();
+        const copied = document.execCommand("copy");
+        field.remove();
+        if (!copied) throw new Error("clipboard unavailable");
+      }
+      feedback.textContent = "已复制回调地址";
+      feedback.className = "plugin-copy-status ok";
+    } catch (_) {
+      feedback.textContent = "复制失败，请手动选择上方地址";
+      feedback.className = "plugin-copy-status bad";
+    }
+  }
+  document.querySelectorAll("[data-plugin-copy]").forEach((button) => {
+    button.addEventListener("click", () => copyPluginRedirect(button.dataset.pluginCopy));
+  });
+
 
   async function loadManagedKeys() {
     try {
