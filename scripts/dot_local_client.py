@@ -176,7 +176,7 @@ def load_device_config(path):
             raise ValueError("Local device config changed while reading")
     finally:
         os.close(fd)
-    parts=raw.split(b"\\n",2)
+    parts=raw.split(b"\n",2)
     if len(parts)!=3 or parts[0]!=b"CHAT2API-DOT-LOCAL-1":
         raise ValueError("Unsupported local device config format")
     if parts[1]==b"dpapi" and os.name=="nt":
