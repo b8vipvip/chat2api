@@ -327,14 +327,14 @@
     });
     wrapper.addEventListener("mouseleave",()=>{
       wrapper.classList.remove("native-source-chip-dismissed");
-      if(!wrapper.contains(document.activeElement))setExpanded(false);
+      if(!clickPinned && !wrapper.contains(document.activeElement))setExpanded(false);
     });
     wrapper.addEventListener("focusin",()=>{
       wrapper.classList.remove("native-source-chip-dismissed");
       setExpanded(true);
     });
     wrapper.addEventListener("focusout",event=>{
-      if(!wrapper.contains(event.relatedTarget) && !wrapper.matches(":hover"))setExpanded(false);
+      if(!clickPinned && !wrapper.contains(event.relatedTarget) && !wrapper.matches(":hover"))setExpanded(false);
     });
     wrapper.addEventListener("keydown",event=>{
       if(event.key!=="Escape")return;
@@ -342,7 +342,7 @@
       wrapper.classList.add("native-source-chip-dismissed");
       const active=document.activeElement;
       if(active && wrapper.contains(active))active.blur();
-      setExpanded(false);
+      closePopover();
     });
     return wrapper;
   }
