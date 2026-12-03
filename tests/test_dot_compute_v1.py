@@ -1190,6 +1190,35 @@ def test_desktop_checkpoint_backup_rejects_symlink_without_following_or_deleting
     assert backup.is_symlink()
     assert sentinel.read_bytes()==b"outside file must never be read or deleted"
 
+
+def test_desktop_checkpoint_save_and_task_cleanup_ignore_corrupt_unscoped_legacy_blob(tmp_path,monkeypatch):
+    directory=tmp_path/"desktop-corrupt-legacy"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"key"
+    key.write_bytes(b"l"*32)
+    key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+    owner,task="7"*64,"8"*36
+    legacy=directory/("desktop-"+owner+".bin")
+    target=directory/("desktop-"+owner+"-"+task+".bin")
+    legacy.write_bytes(b"damaged legacy state")
+    legacy.chmod(0o600)
+    files=[{"name":"new-task.txt","data":"bmV3IHRhc2s="}]
+
+    runner.desktop_checkpoint(owner,task,files=files)
+    assert target.exists()
+    assert legacy.read_bytes()==b"damaged legacy state"
+    assert runner.desktop_checkpoint(owner,task)==files
+
+    # The task-scoped checkpoint can be deleted, but the unbound legacy file
+    # is retained because its task identity cannot be authenticated.
+    runner.desktop_checkpoint(owner,task,clear=True)
+    assert not target.exists()
+    assert legacy.exists()
+    assert legacy.read_bytes()==b"damaged legacy state"
+
 def test_deleted_desktop_task_state_can_be_removed_after_key_loss(tmp_path,monkeypatch):
     directory=tmp_path/"desktop"
     directory.mkdir(mode=0o700)

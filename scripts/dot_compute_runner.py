@@ -1250,7 +1250,12 @@ def _desktop_checkpoint_unlocked(owner, task, *, files=None, clear=False, retire
             removed=remove_owned_checkpoint(backup) or removed
         # A legacy owner-wide record is read only to prove that it belongs to
         # this task before deletion; never unlink it based on filename alone.
-        previous=read_checkpoint(legacy,legacy_aad) if old is None or clear else None
+        try:
+            previous=read_checkpoint(legacy,legacy_aad) if old is None or clear else None
+        except CheckpointCorrupt:
+            # Legacy owner-wide state cannot be safely attributed or removed
+            # after corruption. It must not block cleanup of task-scoped files.
+            previous=None
         legacy_matches=previous is not None and previous["task"]==task
         if old is None and backup_state is None and not legacy_matches:
             if allow_missing or corrupt_target or corrupt_backup:
@@ -1294,7 +1299,14 @@ def _desktop_checkpoint_unlocked(owner, task, *, files=None, clear=False, retire
     # Saving a new generation first preserves the current authenticated
     # generation as .prev. If the current file is damaged, keep the existing
     # authenticated backup instead of copying corrupt bytes over it.
-    previous=read_checkpoint(legacy,legacy_aad) if old is None else None
+    previous=None
+    if old is None and backup_state is None:
+        try:
+            previous=read_checkpoint(legacy,legacy_aad)
+        except CheckpointCorrupt:
+            # A new explicit task save may proceed without trusting or deleting
+            # an unrelated owner-wide legacy blob whose task binding is lost.
+            previous=None
     legacy_matches=previous is not None and previous["task"]==task
     backup_payload=read_checkpoint_bytes(target) if old is not None else None
 
