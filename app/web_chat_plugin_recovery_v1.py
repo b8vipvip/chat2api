@@ -133,6 +133,25 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False):
     for row in rows:
         body = row["result"].get("body",{})
         source,params = row["tool"],row["arguments"]
+        hinted_repo = params.get("repository")
+        if isinstance(hinted_repo,str) and _REPO_EXACT.fullmatch(hinted_repo):
+            if source in {"github.get_issue","github.list_issue_comments"} and number(params.get("issue_number")):
+                issues.add((hinted_repo,params["issue_number"]))
+            if source in {"github.list_pull_requests","github.get_pull_request","github.get_pull_request_files","github.get_pull_request_file_patch","github.list_pull_reviews","github.list_pull_review_comments","github.list_pull_comments","github.list_pull_review_threads","github.list_pull_review_thread_comments"} and number(params.get("pull_number")):
+                pulls.add((hinted_repo,params["pull_number"]))
+            if source=="github.get_pull_request_file_patch" and clean(params.get("path"),500):
+                pr_files.add((hinted_repo,params["pull_number"],params["path"]))
+            if source=="github.compare_commits":
+                for ref in (params.get("base"),params.get("head")):
+                    if clean(ref,255):
+                        refs.add((hinted_repo,ref))
+            if source=="github.list_commits" and clean(params.get("ref"),255):
+                refs.add((hinted_repo,params["ref"]))
+            if source=="github.get_commit" and isinstance(params.get("sha"),str) and re.fullmatch(r"[0-9a-fA-F]{7,40}",params["sha"]):
+                commits.add((hinted_repo,params["sha"].lower()))
+                refs.add((hinted_repo,params["sha"]))
+            if source in {"github.list_workflow_runs","github.list_workflow_jobs","github.list_workflow_run_artifacts","github.get_workflow_job_logs","github.get_workflow_step_logs"} and number(params.get("run_id"),9007199254740991):
+                runs.add((hinted_repo,params["run_id"]))
         for item in body.get("data",[]):
             if not isinstance(item,dict):
                 continue
@@ -264,7 +283,7 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False):
     if tool=="github.list_workflow_run_artifacts":
         run_id=args.get("run_id")
         return (number(run_id,9007199254740991) and ((repository,run_id) in runs
-                or bool(re.search(r"(?<!\\d)"+str(run_id)+r"(?!\\d)",user_text))))
+                or bool(re.search(r"(?<!\d)"+str(run_id)+r"(?!\d)",user_text))))
     if tool=="github.get_pull_request_file_patch":
         pull_number,path=args.get("pull_number"),args.get("path")
         offset=args.get("offset",0)
@@ -358,7 +377,7 @@ def _prior_context_rows(conversation, current_message_id, bindings):
                     or set(args) - _TOOLS[tool] or not isinstance(preview.get("results"), list)):
                 continue
             data = [item for item in preview["results"][:100] if isinstance(item, dict)]
-            if not data:
+            if not data and not args.get("repository"):
                 continue
             body = {"data": data}
             pagination = preview.get("pagination")

@@ -2745,8 +2745,6 @@
           previous_filename:String(row.previous_filename || "").slice(0,500),
           url:String(row.url || "").slice(0,2048),
           patch_available:row.patch_available === true,
-          patch:String(row.patch || "").slice(0,400),
-          patch_truncated:row.patch_truncated === true || String(row.patch || "").length > 400,
         }));
       }
       if (toolName === "get_pull_request_file_patch") {
@@ -3686,7 +3684,7 @@
           ...(result.results_truncated ? {results_truncated:true,omitted_results_count:result.omitted_results_count} : {}),
           ...(result.single_result_truncated ? {single_result_truncated:true} : {}),
         };
-        const previewLimit = ["github.list_pull_review_threads","github.get_pull_request_file_patch"].includes(rawName) ? 6000 : 2000;
+        const previewLimit = ["github.list_pull_review_threads","github.get_pull_request_file_patch","github.get_pull_request","github.get_pull_request_files","github.list_pull_requests","github.list_workflow_runs","github.get_commit"].includes(rawName) ? 6000 : 2000;
         while (JSON.stringify(preview).length > previewLimit && preview.results.length > 1) {
           preview.results.pop();
           preview.preview_truncated = true;
