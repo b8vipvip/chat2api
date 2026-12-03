@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import time
@@ -1770,7 +1771,7 @@ def test_github_artifacts_pr_file_patch_and_commit_compare_are_read_only_and_pag
         assert compared["pagination"]["has_more"] is True
         assert row["files_only_on_first_page"] is True
         assert row["files_available_on_this_page"] is True
-        assert calls[-1][1] == {"per_page":20,"page":1}
+        assert calls[-1][1] == {"per_page":100,"page":1}
         compared_next=call("compare_commits",{"repository":"acme/project","base":"main","head":"feature/patch","page":2})
         assert compared_next["data"][0]["files_available_on_this_page"] is False
         assert compared_next["data"][0]["files_returned_by_github"] is None
@@ -1997,4 +1998,135 @@ def test_github_invalid_grant_keeps_access_token_rotated_by_another_worker(tmp_p
         response=client.post("/api/user/plugins/github/tools/search_repositories",headers=ORIGIN,
                              json={"query":"acme/project"})
         assert response.status_code==200,response.text
+        assert store.connection(user["user_id"],"github")["access_token"]=="fresh-token"
+
+
+
+def test_github_linked_issue_pagination_preserves_cross_repository_references(tmp_path: Path, monkeypatch):
+    app = make_app(tmp_path)
+    store = app.state.plugin_oauth_store
+    store.save_provider("github", enabled=True, client_id="gh-client",
+                        client_secret="gh-secret", private_repos=False)
+    calls = []
+
+    class FakeResponse:
+        status_code = 200
+        headers = {}
+        def __init__(self, payload):
+            self.payload = payload
+        def raise_for_status(self):
+            return None
+        def json(self):
+            return self.payload
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def get(self, url, **kwargs):
+            assert url.endswith("/repos/acme/project/pulls/12")
+            return FakeResponse({
+                "number":12,"title":"Cross repository references","state":"open",
+                "html_url":"https://github.com/acme/project/pull/12",
+                "head":{"ref":"feature","sha":"b"*40},"base":{"ref":"main","sha":"a"*40},
+            })
+        async def post(self, url, **kwargs):
+            assert url == "https://api.github.com/graphql"
+            variables=kwargs["json"]["variables"]
+            calls.append(variables)
+            if variables.get("after") is None:
+                nodes=[{"number":44,"title":"First linked issue","state":"open","url":"https://github.com/acme/shared/issues/44",
+                        "repository":{"nameWithOwner":"acme/shared"}}]
+                page_info={"hasNextPage":True,"endCursor":"linked-cursor-1"}
+            else:
+                assert variables["after"] == "linked-cursor-1"
+                nodes=[{"number":45,"title":"Second linked issue","state":"closed","url":"https://github.com/acme/other/issues/45",
+                        "repository":{"nameWithOwner":"acme/other"}}]
+                page_info={"hasNextPage":False,"endCursor":"linked-cursor-2"}
+            return FakeResponse({"data":{"repository":{"pullRequest":{
+                "closingIssuesReferences":{"nodes":nodes,"pageInfo":page_info}
+            }}}})
+
+    with TestClient(app) as client:
+        user=register(client,"github-linked-issues@example.com")
+        store.save_connection(user["user_id"],"github","42","octocat","own-token","",["read:user"],None)
+        login=client.post("/api/user/login",json={"email":"github-linked-issues@example.com","password":PASSWORD},headers=ORIGIN)
+        assert login.status_code==200
+        monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient",FakeAsyncClient)
+
+        first=client.post("/api/user/plugins/github/tools/get_pull_request",headers=ORIGIN,
+                          json={"repository":"acme/project","pull_number":12})
+        assert first.status_code==200,first.text
+        pr=first.json()["data"][0]
+        assert pr["linked_issues_has_more"] is True
+        assert pr["linked_issues_next_cursor"] == "linked-cursor-1"
+        assert pr["linked_issue_refs"][0]["repository"] == "acme/shared"
+
+        second=client.post("/api/user/plugins/github/tools/list_pull_request_linked_issues",headers=ORIGIN,
+                           json={"repository":"acme/project","pull_number":12,"cursor":pr["linked_issues_next_cursor"]})
+        assert second.status_code==200,second.text
+        page=second.json()["data"][0]
+        assert page["linked_issue_refs"][0]["repository"] == "acme/other"
+        assert page["linked_issue_refs"][0]["number"] == 45
+        assert page["linked_issues_has_more"] is False
+        assert second.json()["pagination"]["has_more"] is False
+        assert calls == [
+            {"owner":"acme","name":"project","number":12,"after":None},
+            {"owner":"acme","name":"project","number":12,"after":"linked-cursor-1"},
+        ]
+
+
+def test_github_concurrent_401_refresh_rotates_token_only_once(tmp_path: Path, monkeypatch):
+    app=make_app(tmp_path)
+    store: PluginOAuthStore=app.state.plugin_oauth_store
+    store.save_provider("github",enabled=True,client_id="gh-client",
+                        client_secret="gh-secret",private_repos=False)
+    with TestClient(app) as client:
+        user=register(client,"github-concurrent-refresh@example.com")
+        store.save_connection(user["user_id"],"github","42","octocat",
+                              "stale-token","refresh-token",["read:user"],int(time.time())+3600)
+        login=client.post("/api/user/login",json={"email":"github-concurrent-refresh@example.com",
+            "password":PASSWORD},headers=ORIGIN)
+        assert login.status_code==200
+        class Response:
+            def __init__(self,status,payload=None):
+                self.status_code=status
+                self.payload=payload or {}
+                self.headers={}
+            def json(self):
+                return self.payload
+            def raise_for_status(self):
+                if self.status_code>=400:
+                    request=httpx.Request("GET","https://api.github.com/mock")
+                    raise httpx.HTTPStatusError("mock",request=request,
+                        response=httpx.Response(self.status_code,request=request))
+        class FakeAsyncClient:
+            refresh_calls=0
+            def __init__(self,*args,**kwargs):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self,*args):
+                return False
+            async def get(self,url,**kwargs):
+                token=kwargs["headers"]["Authorization"]
+                if token=="Bearer stale-token":
+                    return Response(401,{"message":"Bad credentials"})
+                assert token=="Bearer fresh-token"
+                return Response(200,{"total_count":1,"items":[{"full_name":"acme/project","html_url":"https://github.com/acme/project"}]})
+            async def post(self,url,**kwargs):
+                type(self).refresh_calls+=1
+                await asyncio.sleep(0.05)
+                return Response(200,{"access_token":"fresh-token","refresh_token":"fresh-refresh","expires_in":3600})
+        monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient",FakeAsyncClient)
+        payload={"query":"acme/project"}
+        def request():
+            return client.post("/api/user/plugins/github/tools/search_repositories",headers=ORIGIN,json=payload)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses=list(pool.map(lambda _index: request(),range(2)))
+        assert all(response.status_code==200 for response in responses),[response.text for response in responses]
+        assert FakeAsyncClient.refresh_calls==1
         assert store.connection(user["user_id"],"github")["access_token"]=="fresh-token"

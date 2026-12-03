@@ -1121,3 +1121,41 @@ test("GitHub Artifacts require a known Actions run and Commit compare requires k
   assert.equal(result.toolCalls,4);
   assert.deepEqual(h.calls.map(row=>row[1]),["list_workflow_runs","list_workflow_run_artifacts","list_branches","compare_commits"]);
 });
+
+
+
+test("GitHub linked Issue pagination keeps cross-repository provenance across tool calls", async () => {
+  const h=makeHarness({
+    planner:[
+      JSON.stringify({tool_calls:[{name:"github.get_pull_request",arguments:{repository:"acme/project",pull_number:12}}]}),
+      JSON.stringify({tool_calls:[{name:"github.list_pull_request_linked_issues",arguments:{repository:"acme/project",pull_number:12,cursor:"linked-cursor-1"}}]}),
+      JSON.stringify({tool_calls:[{name:"github.get_issue",arguments:{repository:"acme/other",issue_number:45}}]}),
+      '{"tool_calls":[]}',
+    ],
+    toolHandler:async (provider,tool,args) => {
+      if(tool==="get_pull_request") return {data:[{
+        repository:"acme/project",number:12,title:"PR with linked issues",
+        linked_issues:[44],linked_issue_refs:[{repository:"acme/shared",number:44,title:"First issue",url:"https://github.com/acme/shared/issues/44"}],
+        linked_issues_has_more:true,linked_issues_next_cursor:"linked-cursor-1",
+      }]};
+      if(tool==="list_pull_request_linked_issues") {
+        assert.equal(args.cursor,"linked-cursor-1");
+        return {data:[{
+          repository:"acme/project",pull_number:12,
+          linked_issue_refs:[{repository:"acme/other",number:45,title:"Second issue",url:"https://github.com/acme/other/issues/45"}],
+          linked_issues_has_more:false,linked_issues_next_cursor:null,
+        }]};
+      }
+      assert.equal(tool,"get_issue");
+      assert.equal(args.repository,"acme/other");
+      assert.equal(args.issue_number,45);
+      return {data:[{repository:"acme/other",number:45,title:"Second issue",body:"Issue detail"}]};
+    },
+  });
+  const result=await h.api.runAutonomousPluginToolLoop(
+    [{role:"user",content:"检查 acme/project PR #12 的关联 Issue"}],
+    h.assistant,"key",h.recoveryApi,"req",
+  );
+  assert.equal(result.toolCalls,3);
+  assert.deepEqual(h.calls.map(row=>row[1]),["get_pull_request","list_pull_request_linked_issues","get_issue"]);
+});
