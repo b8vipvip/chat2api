@@ -24,6 +24,22 @@ def test_sandbox_fixed_boundary():
         runner.sandbox_command("dot-"+"a"*32,"python:latest")
 
 
+def test_runner_startup_fails_closed_when_gvisor_runtime_is_missing(tmp_path,monkeypatch):
+    socket_path=tmp_path/"runner.sock"
+    monkeypatch.setenv("DOT_RUNNER_SOCKET",str(socket_path))
+    monkeypatch.delenv("DOT_BROWSER_SESSION_ENABLED",raising=False)
+    monkeypatch.delenv("DOT_DESKTOP_SESSION_ENABLED",raising=False)
+    calls=[]
+    def docker_info(argv,timeout):
+        calls.append((argv,timeout))
+        return b'{"runc":{}}'
+    monkeypatch.setattr(runner.subprocess,"check_output",docker_info)
+    with pytest.raises(RuntimeError,match="gVisor runsc runtime required"):
+        runner.main()
+    assert calls==[([ "docker","info","--format","{{json .Runtimes}}" ],15)]
+    assert not socket_path.exists(),"the runner must not publish its IPC socket without gVisor"
+
+
 @pytest.mark.parametrize("url",["http://example.com","https://localhost","https://example.com@evil.test",
                                "https://example.com:444","https://example.com/#fragment"])
 def test_browser_rejects_unapproved_urls(url):
