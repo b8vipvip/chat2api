@@ -44,6 +44,8 @@ function harness(rows) {
   const pending=h.api.recoverPageOwnedVoiceSession(h.connection);
   await Promise.resolve();
   await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
   assert.deepEqual(h.sent,[{
     type:"voice.session.resume",request_id:requestId,session_id:sessionId,
   }],"the replacement Worker must ask the server to reclaim the exact page-owned call");
