@@ -1480,7 +1480,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         page = _github_page(payload.get("page"))
                         response = await github_request("GET", 
                             "https://api.github.com/repos/" + repository + "/pulls/" + str(pull_number) + "/files",
-                            params={"per_page": 20, "page": page},
+                            params={"per_page": 50, "page": page},
                             headers=github_headers,
                         )
                         response.raise_for_status()
@@ -1489,7 +1489,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             raise HTTPException(502, "GitHub returned an invalid pull request file list", headers=_PRIVATE_HEADERS)
                         link_header = str(getattr(response, "headers", {}).get("Link") or "")
                         has_more = _github_has_more(response)
-                        pagination = {"page": page, "per_page": 20, "has_more": has_more}
+                        pagination = {"page": page, "per_page": 50, "has_more": has_more}
                         data = [{
                             "repository": repository,
                             "number": pull_number,
@@ -1506,7 +1506,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             "patch_available": isinstance(row.get("patch"), str),
                             "patch": str(row.get("patch") or "")[:2000],
                             "patch_truncated": len(str(row.get("patch") or "")) > 2000,
-                        } for row in payload_rows[:20] if isinstance(row, dict)]
+                        } for row in payload_rows[:50] if isinstance(row, dict)]
                     elif tool_name == "get_pull_request_file_patch":
                         repository = _github_repo_name(payload.get("repository"))
                         pull_number = _github_resource_number(payload.get("pull_number"))

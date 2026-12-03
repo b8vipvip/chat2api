@@ -547,7 +547,7 @@ def test_github_repository_issue_pull_request_commit_and_file_read_tools(tmp_pat
             responses.append(payload_json["data"])
 
         assert response_payloads[4]["pagination"] == {
-            "page": 2, "per_page": 5, "has_more": True,
+            "page": 2, "per_page": 50, "has_more": True,
         }
         assert responses[0][0]["default_branch"] == "main"
         assert responses[1][0]["number"] == 7
@@ -1749,7 +1749,7 @@ def test_github_artifacts_pr_file_patch_and_commit_compare_are_read_only_and_pag
 
         files=call("get_pull_request_files",{"repository":"acme/project","pull_number":12})
         assert files["data"][0]["filename"] == "src/feature.py"
-        assert files["pagination"]["per_page"] == 20
+        assert files["pagination"]["per_page"] == 50
         patch=call("get_pull_request_file_patch",{"repository":"acme/project","pull_number":12,"path":"src/feature.py"})
         assert "extra" in patch["data"][0]["patch"]
         assert patch["data"][0]["patch_source"] == "github"

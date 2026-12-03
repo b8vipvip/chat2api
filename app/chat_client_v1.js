@@ -2734,7 +2734,7 @@
         }));
       }
       if (toolName === "get_pull_request_files") {
-        return rows.slice(0,20).map(row => ({
+        return rows.slice(0,50).map(row => ({
           repository:String(row.repository || "").slice(0,240),number:row.number,
           page:row.page,
           has_more:row.has_more === true,
@@ -3003,7 +3003,7 @@
         },
         {
           name:"github.get_pull_request_files",provider:"github",toolName:"get_pull_request_files",
-          description:"Read up to 20 changed-file names, status and change counts for one pull request. Continue page+1 only when pagination.has_more is true. For a complete file diff, call github.get_pull_request_file_patch for each exact filename returned here; large patches are read in chunks using next_offset.",
+          description:"Read up to 50 changed-file names, status and change counts per page for one pull request (GitHub exposes at most 3,000 files). Continue page+1 only when pagination.has_more is true. For a complete file diff, call github.get_pull_request_file_patch for each exact filename returned here; large patches are read in chunks using next_offset.",
           parameters:{type:"object",additionalProperties:false,properties:{repository:repositorySchema,pull_number:{type:"integer",minimum:1,maximum:2147483647},page:{type:"integer",minimum:1,maximum:100}},required:["repository","pull_number"]},
         },
         {
@@ -3627,7 +3627,8 @@
       // Keep one tool result bounded so a malicious or unusually large provider
       // response cannot inflate the next model-planning request indefinitely.
       let omittedResultsCount = 0;
-      while (JSON.stringify(result).length > 10000 && result.results.length > 1) {
+      const resultLimit = rawName === "github.get_pull_request_files" ? 20000 : 10000;
+      while (JSON.stringify(result).length > resultLimit && result.results.length > 1) {
         result.results.pop();
         omittedResultsCount += 1;
       }
