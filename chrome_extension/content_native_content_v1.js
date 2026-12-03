@@ -639,7 +639,7 @@
         const roots=scopedRoots?.length?scopedRoots:[reply];
         if(!["button","div","span"].includes(tag) || !menu || menu===element ||
             (menuDisabledRaw!==null && !["true","false"].includes(menuDisabledRaw)) ||
-            (popup!==null && popup!=="false") || (controls!==null && controls!=="") ||
+            (popup!==null && popup!=="false") || controls!==null ||
             expanded!==null || !label || label.length>160 || element.form ||
             element.closest?.("form,nav,aside,footer,header,[role='dialog'],[contenteditable='true'],[data-message-author-role='user']") ||
             menu.closest?.("form,nav,aside,footer,header,[role='dialog'],[contenteditable='true'],[data-message-author-role='user']") ||
