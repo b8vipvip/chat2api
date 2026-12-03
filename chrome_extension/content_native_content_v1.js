@@ -843,8 +843,9 @@
         if(!frameRect || frameRect.width<=0 || frameRect.height<=0 ||
             frameStyle.display==="none" || frameStyle.visibility==="hidden" ||
             element.closest?.("form,nav,aside,header,footer,[data-message-author-role='user']"))return null;
-        const title=Array.from(String(element.getAttribute?.("title")||"")
-          .replace(/[\\u0000-\\u001f\\u007f]/g," ").trim()).slice(0,160).join("") || "嵌入式内容";
+        const title=Array.from(String(element.getAttribute?.("title")||"").trim())
+          .filter(character=>{const code=character.codePointAt(0);return code>=32&&code!==127;})
+          .slice(0,160).join("") || "嵌入式内容";
         let frameUrl="",frameHost="";
         const rawSrc=String(element.getAttribute?.("src")||"").trim();
         if(rawSrc){
