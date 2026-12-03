@@ -4195,7 +4195,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     )
                     await websocket.send_json({
                         "type": "voice.session.resume.ack",
-                        "request_id": request_id[:120],
+                        "request_id": request_id[:140],
                         "session_id": session_id[:80],
                         "accepted": bool(accepted),
                         "reason": "" if accepted else "voice-session-not-resumable",
