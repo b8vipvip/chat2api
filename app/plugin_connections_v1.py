@@ -2001,8 +2001,31 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                     raise HTTPException(409, "GitHub 授权已失效，请重新连接账户", headers=_PRIVATE_HEADERS) from exc
                 if status == 404:
                     raise HTTPException(404, "GitHub 未找到该资源，或当前账户无权访问", headers=_PRIVATE_HEADERS) from exc
-                if status == 403 and exc.response.headers.get("X-RateLimit-Remaining") == "0":
-                    raise HTTPException(429, "GitHub API 请求额度已用完，请稍后重试", headers=_PRIVATE_HEADERS) from exc
+                if status in {403, 429}:
+                    headers = exc.response.headers
+                    try:
+                        provider_message = str(exc.response.json().get("message") or "").lower()
+                    except (ValueError, AttributeError):
+                        provider_message = ""
+                    retry_after = headers.get("Retry-After")
+                    rate_limited = (
+                        status == 429 or headers.get("X-RateLimit-Remaining") == "0"
+                        or bool(retry_after)
+                        or "secondary rate limit" in provider_message
+                        or "abuse detection" in provider_message
+                    )
+                    if rate_limited:
+                        wait_seconds = None
+                        if isinstance(retry_after, str) and retry_after.isdigit():
+                            wait_seconds = min(3600, int(retry_after))
+                        else:
+                            reset = headers.get("X-RateLimit-Reset")
+                            if isinstance(reset, str) and reset.isdigit():
+                                wait_seconds = min(3600, max(1, int(reset) - int(time.time())))
+                        detail = "GitHub API 触发请求限流，请稍后重试"
+                        if wait_seconds is not None:
+                            detail += f"（建议等待 {wait_seconds} 秒）"
+                        raise HTTPException(429, detail, headers=_PRIVATE_HEADERS) from exc
                 if status == 403:
                     raise HTTPException(403, "GitHub 拒绝了此操作，请检查账户权限或 OAuth 授权范围", headers=_PRIVATE_HEADERS) from exc
             elif provider_id == "gmail" and exc.response.status_code == 401:

@@ -1573,3 +1573,60 @@ def test_github_actions_job_and_step_logs_follow_only_trusted_redirects_and_boun
             _github_download_url("https://evil.example/logs", "https://api.github.com/repos/owner/repo")
         excerpt, markers, line_count, truncated = _github_log_excerpt("x" * 30000, limit=1000)
         assert len(excerpt) <= 1000 and truncated and line_count == 1
+
+
+
+def test_github_secondary_rate_limit_returns_retryable_429_without_disconnecting(tmp_path: Path, monkeypatch):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider(
+        "github", enabled=True, client_id="gh-client",
+        client_secret="gh-secret", private_repos=False,
+    )
+    with TestClient(app) as client:
+        user = register(client, "github-secondary-rate@example.com")
+        store.save_connection(
+            user["user_id"], "github", "42", "octocat",
+            "github-rate-token", "", ["read:user"], None,
+        )
+        login = client.post(
+            "/api/user/login",
+            json={"email": "github-secondary-rate@example.com", "password": PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+
+        class RateLimitedResponse:
+            status_code = 403
+            headers = {"Retry-After": "17", "X-RateLimit-Remaining": "10"}
+            def __init__(self, url: str):
+                self.url = url
+            def raise_for_status(self):
+                request = httpx.Request("GET", self.url)
+                response = httpx.Response(
+                    403, headers=self.headers,
+                    json={"message":"You have exceeded a secondary rate limit."},
+                    request=request,
+                )
+                raise httpx.HTTPStatusError("secondary rate limit", request=request, response=response)
+            def json(self):
+                return {"message":"You have exceeded a secondary rate limit."}
+
+        class FakeAsyncClient:
+            def __init__(self, *args, **kwargs):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+            async def get(self, url, **kwargs):
+                return RateLimitedResponse(url)
+
+        monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+        response = client.post(
+            "/api/user/plugins/github/tools/search_repositories",
+            headers=ORIGIN, json={"query":"chat2api"},
+        )
+        assert response.status_code == 429
+        assert "17 秒" in response.json()["detail"]
+        assert store.connection(user["user_id"], "github") is not None
