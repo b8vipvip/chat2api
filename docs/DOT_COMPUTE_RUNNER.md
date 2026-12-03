@@ -174,7 +174,8 @@ The runner already fails startup unless Docker advertises the `runsc` runtime;
 it never falls back to `runc`. A successful CI build or image smoke test does
 not prove that the dedicated production Docker host can actually launch gVisor.
 
-After building and pulling all three digest-pinned images, source the same
+After building and pulling all four digest-pinned images (code, browser tool,
+browser session and desktop session), source the same
 operator-owned environment file used by the runner and execute this on the
 dedicated compute host:
 
@@ -185,7 +186,7 @@ set +a
 bash scripts/dot_gvisor_acceptance.sh
 ```
 
-The probe launches the code, browser-session and desktop images independently
+The probe launches the code, browser-tool, browser-session and desktop images independently
 with `--runtime=runsc`, `--network=none`, a read-only root filesystem,
 dropped capabilities, an unprivileged UID, bounded memory/PIDs/CPU and a
 private writable `/tmp` tmpfs. Each container must prove that its effective
