@@ -369,7 +369,7 @@ def read_selected_text(path, check, confirm):
         after=os.fstat(fd)
         current_after=selected.lstat()
         if (signature(opened)!=signature(after) or identity(after)!=identity(current_after)
-                or signature(after)!=signature(current_after)):
+                or (os.name!="nt" and signature(after)!=signature(current_after))):
             raise ValueError("Selected file changed while reading")
     finally:
         os.close(fd)
