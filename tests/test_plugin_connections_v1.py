@@ -400,6 +400,7 @@ def test_github_repository_issue_pull_request_commit_and_file_read_tools(tmp_pat
             def __init__(self, payload, headers=None):
                 self.payload = payload
                 self.headers = headers or {}
+                self.status_code = 200
 
             def raise_for_status(self):
                 return None
@@ -1719,12 +1720,13 @@ def test_github_artifacts_pr_file_patch_and_commit_compare_are_read_only_and_pag
                 value="old\n" if ref=="a"*40 else "new\n"
                 return FakeResponse({"size":len(value),"content":base64.b64encode(value.encode()).decode()})
             if "/compare/main...feature%2Fpatch" in url or "/compare/main...feature/patch" in url:
+                page=(kwargs.get("params") or {}).get("page",1)
                 return FakeResponse({
                     "status":"ahead","ahead_by":2,"behind_by":0,"total_commits":2,
                     "merge_base_commit":{"sha":"a"*40},
                     "commits":[{"sha":"b"*40,"commit":{"message":"Add feature"},"html_url":"https://github.com/acme/project/commit/"+"b"*40}],
-                    "files":[{"filename":"src/feature.py","status":"modified","additions":2,"deletions":1,"changes":3,"patch":"@@ -1 +1 @@\n-old\n+new\n"}],
-                }, {"Link": '<https://api.github.com/next>; rel="next"'})
+                    "files":[{"filename":"src/feature.py","status":"modified","additions":2,"deletions":1,"changes":3,"patch":"@@ -1 +1 @@\n-old\n+new\n"}] if page==1 else [],
+                }, {"Link": '<https://api.github.com/next>; rel="next"'} if page==1 else {})
             raise AssertionError(url)
 
     with TestClient(app) as client:
@@ -1860,3 +1862,30 @@ def test_github_401_forces_refresh_before_marking_connection_invalid(tmp_path: P
         assert response.status_code==200,response.text
         assert [kind for kind,_ in calls]==["get","post","get"]
         assert store.connection(user["user_id"],"github")["access_token"]=="fresh-token"
+
+
+
+def test_github_primary_rate_limit_retries_when_reset_is_imminent(monkeypatch):
+    async def no_sleep(_seconds):
+        return None
+    monkeypatch.setattr("app.plugin_connections_v1.asyncio.sleep", no_sleep)
+    class Response:
+        def __init__(self,status,headers=None,payload=None):
+            self.status_code=status
+            self.headers=headers or {}
+            self.payload=payload or {}
+        def json(self):
+            return self.payload
+    class FakeClient:
+        def __init__(self):
+            self.calls=0
+        async def get(self,url,**kwargs):
+            self.calls+=1
+            if self.calls==1:
+                return Response(403,{"X-RateLimit-Remaining":"0","X-RateLimit-Reset":str(int(time.time())+1)},
+                                {"message":"API rate limit exceeded"})
+            return Response(200)
+    fake=FakeClient()
+    response=asyncio.run(_github_request_with_retry(fake,"GET","https://api.github.com/repos/acme/project"))
+    assert response.status_code == 200
+    assert fake.calls == 2

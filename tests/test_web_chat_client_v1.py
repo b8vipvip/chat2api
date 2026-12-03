@@ -728,6 +728,7 @@ def test_github_plugin_ui_prompts_for_oauth_scope_reauthorization() -> None:
     assert "linked_issue_refs" in source
     assert "files_only_on_first_page" in source
     assert "function renderGithubToolPreview" in source
+    assert "message-tool-github-diff-add" in source
     assert "github.list_workflow_run_artifacts" in source
     assert '必须先调用 list_workflow_jobs' in source
 

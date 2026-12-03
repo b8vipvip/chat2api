@@ -292,7 +292,9 @@ def test_artifact_pr_patch_compare_and_prior_turn_provenance():
             "body":{"data":data,**({"pagination":pagination} if pagination is not None else {})}}}
     history=[
         row("github.get_pull_request",repo|{"pull_number":12},[{
-            "repository":"owner/repo","number":12,"linked_issues":[44],"head_sha":"b"*40,"base_sha":"a"*40,
+            "repository":"owner/repo","number":12,"linked_issues":[44],
+            "linked_issue_refs":[{"repository":"owner/shared","number":45,"title":"Shared linked issue"}],
+            "head_sha":"b"*40,"base_sha":"a"*40,
         }]),
         row("github.get_pull_request_files",repo|{"pull_number":12,"page":1},[{
             "repository":"owner/repo","number":12,"filename":"src/feature.py","previous_filename":"",
@@ -306,6 +308,7 @@ def test_artifact_pr_patch_compare_and_prior_turn_provenance():
         }]),
     ]
     assert recovery._allowed("github.get_issue",repo|{"issue_number":44},prompt,history,bindings)
+    assert recovery._allowed("github.get_issue",{"repository":"owner/shared","issue_number":45},prompt,history,bindings)
     assert recovery._allowed("github.get_pull_request_file_patch",repo|{"pull_number":12,"path":"src/feature.py","offset":12000},prompt,history,bindings)
     assert not recovery._allowed("github.get_pull_request_file_patch",repo|{"pull_number":12,"path":"src/other.py","offset":0},prompt,history,bindings)
     assert recovery._allowed("github.list_workflow_run_artifacts",repo|{"run_id":987654321,"page":1},prompt,history,bindings)
@@ -315,13 +318,14 @@ def test_artifact_pr_patch_compare_and_prior_turn_provenance():
     conversation={"messages":[
         {"id":"old","role":"assistant","toolEvents":[{
             "status":"completed","arguments":json.dumps({"repository":"owner/repo","pull_number":12}),
-            "resultPreview":json.dumps({"tool":"github.get_pull_request","results":[{"repository":"owner/repo","number":12,"linked_issues":[44]}]}),
+            "resultPreview":json.dumps({"tool":"github.get_pull_request","results":[{"repository":"owner/repo","number":12,"linked_issues":[44],"linked_issue_refs":[{"repository":"owner/shared","number":45}]}]}),
         }]},
         {"id":"new","role":"assistant","pending":True,"recoveryStatus":"tool_planning"},
     ]}
     prior=recovery._prior_context_rows(conversation,"new",bindings)
     assert len(prior)==1 and prior[0]["prior_context"] is True
     assert recovery._allowed("github.get_issue",repo|{"issue_number":44},prompt,prior,bindings)
+    assert recovery._allowed("github.get_issue",{"repository":"owner/shared","issue_number":45},prompt,prior,bindings)
     tool_messages=recovery._tool_messages(prior)
     assert "stale_prior_turn_locator_only" in tool_messages[0]["content"]
 
