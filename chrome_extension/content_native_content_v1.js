@@ -834,12 +834,55 @@
         nodes+=1;
         return {tag:"figure",children};
       }
-      if(tag==="canvas"||tag==="iframe"){
-        if(tag==="canvas"){
-          const raster=captureCanvas(element);
-          if (raster) { nodes++; return raster; }
-          active.nativeCanvasOmitted++;
+      if(tag==="iframe"){
+        // Never cross the browser's same-origin boundary or copy an embedded
+        // document into the parent reply. Keep a visible, safe fallback card
+        // so users can identify and explicitly open the embedded resource.
+        const frameRect=element.getBoundingClientRect?.();
+        const frameStyle=getComputedStyle(element);
+        if(!frameRect || frameRect.width<=0 || frameRect.height<=0 ||
+            frameStyle.display==="none" || frameStyle.visibility==="hidden" ||
+            element.closest?.("form,nav,aside,header,footer,[data-message-author-role='user']"))return null;
+        const title=Array.from(String(element.getAttribute?.("title")||"")
+          .replace(/[\\u0000-\\u001f\\u007f]/g," ").trim()).slice(0,160).join("") || "嵌入式内容";
+        let frameUrl="",frameHost="";
+        const rawSrc=String(element.getAttribute?.("src")||"").trim();
+        if(rawSrc){
+          try{
+            const base=element.ownerDocument?.baseURI || "";
+            const parsed=base?new URL(rawSrc,base):new URL(rawSrc);
+            if(parsed.protocol==="https:" && parsed.hostname && !parsed.username && !parsed.password){
+              frameHost=parsed.hostname.toLowerCase().slice(0,180);
+              // Query strings and fragments may contain short-lived access
+              // tokens. Do not persist or expose them in a native snapshot.
+              if(!parsed.search && !parsed.hash && parsed.href.length<=2048)frameUrl=parsed.href;
+            }
+          }catch(_){}
         }
+        const note=frameUrl
+          ? "嵌入文档保持隔离；此处不复制其内部 DOM。"+(frameHost?" 来源："+frameHost:"")
+          : "嵌入文档保持隔离；没有可安全公开的 HTTPS 打开地址。";
+        const openLabel="在新标签页打开嵌入内容";
+        const textCost=title.length+note.length+(frameUrl?openLabel.length:0);
+        if(chars+textCost>textBudget){
+          active.nativeStructuralFailure="iframe-fallback-text-budget";
+          truncated=true;
+          return null;
+        }
+        chars+=textCost;
+        nodes+=frameUrl?4:3;
+        active.nativeGraphicsUnsupported++;
+        const children=[
+          {tag:"p",text:title},
+          {tag:"p",text:note},
+        ];
+        if(frameUrl)children.push({tag:"a",href:frameUrl,text:openLabel});
+        return {tag:"div",style:safeStyle(element),children};
+      }
+      if(tag==="canvas"){
+        const raster=captureCanvas(element);
+        if (raster) { nodes++; return raster; }
+        active.nativeCanvasOmitted++;
         active.nativeGraphicsUnsupported++;
         return null;
       }
