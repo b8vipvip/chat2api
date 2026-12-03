@@ -24,7 +24,7 @@ from pydantic import ValidationError
 from .admin import admin_response
 from .admin_auth import same_origin_admin_request
 from .api_keys import ApiKeyStore, ApiPrincipal, UNSET
-from .broker import RequestBroker, RequestState
+from .broker import RequestBroker, RequestState, VOICE_WORKER_RESUME_GRACE_SECONDS
 from .chat_tool_references_v1 import (
     apply_inline_citation_markers, extract_tool_references, normalize_tool_references,
 )
@@ -4129,6 +4129,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return
         await websocket.accept()
         await registry.attach(client_id, websocket)
+        # A replacement socket does not inherit a Voice lease automatically.
+        # It only opens a short resume window; the page-owned Content Script
+        # must subsequently prove the exact still-live request/session pair.
+        for voice_state in list(broker.requests.values()):
+            if (
+                voice_state.client_id == client_id
+                and voice_state.diagnostics.get("voice_session_id")
+                and voice_state.terminal_event_type is None
+                and voice_state.completed_mono is None
+                and voice_state.dispatch_socket is not websocket
+            ):
+                if voice_state.diagnostics.get("voice_worker_disconnected") is not True:
+                    voice_state.diagnostics["voice_worker_disconnected"] = True
+                    voice_state.diagnostics["voice_worker_disconnected_at"] = time.time()
+                    voice_state.diagnostics["voice_worker_resume_deadline_mono"] = (
+                        time.monotonic() + VOICE_WORKER_RESUME_GRACE_SECONDS
+                    )
+                    voice_state.voice_worker_reconnected.clear()
         # Per-socket generation guard: Worker settings are server-authoritative and
         # are pushed exactly once after this connection advertises control readiness.
         # The browser persistent pool remains the sole physical-window authority.
@@ -4165,6 +4183,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         await websocket.send_json({"type": "heartbeat.ack", "ts": time.time()})
                     continue
                 request_id = str(message.get("request_id") or "")
+                if message_type == "voice.session.resume":
+                    session_id = str(message.get("session_id") or "")
+                    accepted = await broker.resume_voice_worker_request(
+                        request_id,
+                        client_id=client_id,
+                        session_id=session_id,
+                        websocket=websocket,
+                        current_socket=registry.sockets.get(client_id),
+                    )
+                    await websocket.send_json({
+                        "type": "voice.session.resume.ack",
+                        "request_id": request_id[:120],
+                        "accepted": bool(accepted),
+                        "reason": "" if accepted else "voice-session-not-resumable",
+                    })
+                    continue
                 if message_type in {"native.page.windows.chunk","native.page.windows.finished","native.page.windows.progress","native.page.windows.tool.updated"}:
                     # Only the authenticated extension's current WebSocket may
                     # deliver its administrator-triggered, read-only evidence.
@@ -4906,12 +4940,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if state.client_id == client_id and getattr(state, "dispatch_socket", None) is websocket
             ]
             if lost_requests:
-                await asyncio.gather(*(broker.publish(request_id, {
-                    "type": "chat.error", "request_id": request_id,
-                    "error": "Chrome extension disconnected",
-                    "_closed_socket": websocket,
-                    "transport_runtime_epoch": socket_runtime_epoch,
-                }) for request_id in lost_requests))
+                for lost_request_id in lost_requests:
+                    lost_state = broker.requests.get(lost_request_id)
+                    if (
+                        lost_state is not None
+                        and lost_state.diagnostics.get("voice_session_id")
+                        and lost_state.terminal_event_type is None
+                        and lost_state.completed_mono is None
+                    ):
+                        # Keep the public Live WebSocket and Broker queue alive
+                        # briefly. A new authenticated socket still needs the
+                        # page Content Script's request/session proof before
+                        # it can reclaim this exact lease.
+                        if lost_state.diagnostics.get("voice_worker_disconnected") is not True:
+                            lost_state.diagnostics["voice_worker_disconnected"] = True
+                            lost_state.diagnostics["voice_worker_disconnected_at"] = time.time()
+                            lost_state.diagnostics["voice_worker_resume_deadline_mono"] = (
+                                time.monotonic() + VOICE_WORKER_RESUME_GRACE_SECONDS
+                            )
+                            lost_state.voice_worker_reconnected.clear()
+                        logger.warning(
+                            "Live Voice Worker transport disconnected; resume grace opened request_id=%s client_id=%s",
+                            lost_request_id, client_id,
+                        )
+                        continue
+                    await broker.publish(lost_request_id, {
+                        "type": "chat.error", "request_id": lost_request_id,
+                        "error": "Chrome extension disconnected",
+                        "_closed_socket": websocket,
+                        "transport_runtime_epoch": socket_runtime_epoch,
+                    })
 
     return app
 
