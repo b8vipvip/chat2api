@@ -140,8 +140,9 @@ test("only selected and connected plugins are exposed to the model", () => {
     "github.get_issue","github.list_pull_requests","github.get_pull_request",
     "github.get_pull_request_files","github.list_commits","github.search_code","github.get_file_contents",
     "github.list_issue_comments","github.list_pull_reviews","github.list_pull_review_comments","github.list_pull_comments","github.list_branches","github.get_commit","github.list_directory",
-    "github.search_issues","github.list_releases","github.list_tags","github.list_workflow_runs","github.list_workflow_jobs","github.list_pull_review_threads",
-    "github.list_pull_review_thread_comments",
+    "github.search_issues","github.list_releases","github.list_tags","github.list_workflow_runs","github.list_workflow_jobs",
+    "github.get_workflow_job_logs","github.get_workflow_step_logs",
+    "github.list_pull_review_threads","github.list_pull_review_thread_comments",
   ]);
 });
 
@@ -1059,7 +1060,9 @@ test("GitHub Actions logs reject guessed job IDs even when the run is known", as
     [{role:"user",content:"检查 acme/project Actions run 987654321"}],
     h.assistant,"key",h.recoveryApi,"req",
   );
-  assert.equal(result.toolCalls,1);
-  assert.equal(h.calls.length,1);
+  assert.equal(result.toolCalls,2,
+    "the rejected follow-up is still counted as a model-requested tool call");
+  assert.equal(h.calls.length,1,
+    "the ungrounded job ID must be rejected before provider dispatch");
   assert.equal(h.assistant.toolEvents[1].status,"failed");
 });
