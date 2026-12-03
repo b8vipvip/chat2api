@@ -610,7 +610,15 @@ class RequestBroker:
                 or state.terminal_event_type is not None
                 or state.completed_mono is not None
                 or state.diagnostics.get("voice_session_id") != str(session_id or "")
-                or state.diagnostics.get("voice_worker_disconnected") is not True
+            ):
+                return False
+            # The background may finish its page probe just after a brand-new
+            # call was dispatched on this already-current socket. That is not
+            # a rebind, but the exact live lease is already owned here.
+            if state.dispatch_socket is websocket and current_socket is websocket:
+                return state.diagnostics.get("voice_worker_disconnected") is not True
+            if (
+                state.diagnostics.get("voice_worker_disconnected") is not True
                 or state.dispatch_socket is None
                 or state.dispatch_socket is websocket
                 or state.diagnostics.get("voice_worker_resume_deadline_mono") is None
