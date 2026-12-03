@@ -696,11 +696,13 @@
         sendResponse({ok:true,active:false,requestId:"",sessionId:""});
         return false;
       }
-      postMain("voice.live.recovery.probe",active);
+      const probeId=crypto.randomUUID();
+      postMain("voice.live.recovery.probe",active,{probe_id:probeId});
       waitFor(()=>state.mainEvents.find(item=>
         item.type==="voice.live.recovery.status" &&
         item.request_id===active.requestId &&
-        item.session_id===active.sessionId
+        item.session_id===active.sessionId &&
+        item.probe_id===probeId
       ),2000,50,active).then(result=>{
         const confirmed=result?.active===true;
         sendResponse({
