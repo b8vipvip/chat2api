@@ -225,18 +225,21 @@ def execute_local_job(job, check, upload, *, allow_input=False):
             return "completed",data,pixel_sha256
         if action=="preview":
             started=time.monotonic()
+            sent_frames=0
             try:
                 for sequence in range(1,LOCAL_PREVIEW_MAX_FRAMES+1):
                     if time.monotonic()-started>=LOCAL_PREVIEW_DURATION_SECONDS:
                         break
                     check()
                     upload(sequence,capture_jpeg())
+                    sent_frames=sequence
                     next_frame_at=started+sequence/LOCAL_PREVIEW_FPS
                     delay=next_frame_at-time.monotonic()
                     if delay>0:
                         time.sleep(delay)
             except KeyboardInterrupt:
                 print("Preview stopped by local user.")
+                return ("completed" if sent_frames else "failed"),"",""
             return "completed","",""
         path=input("Enter the local text file you explicitly choose to share: ").strip()
         return read_selected_text(
