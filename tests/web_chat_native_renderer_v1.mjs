@@ -457,6 +457,7 @@ assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
 sourceChipTrigger.click();
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false",
   "the second click must close an unpinned citation card");
+sourceChipWrapper.events.mouseleave();
 sourceChipWrapper.events.mouseenter();
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
   "hover should reveal a citation card without requiring a click");
