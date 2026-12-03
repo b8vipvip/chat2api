@@ -283,7 +283,12 @@ def test_local_device_credential_rejects_broad_permissions_and_symlinks(tmp_path
             client.load_device_config(path)
         path.chmod(0o600)
     alias=tmp_path/"alias.json"
-    alias.symlink_to(path)
+    try:
+        alias.symlink_to(path)
+    except (OSError,NotImplementedError):
+        if client.os.name=="nt":
+            pytest.skip("Windows runner does not allow unprivileged symlink creation")
+        raise
     with pytest.raises(ValueError,match="Unsafe local device config"):
         client.load_device_config(alias)
 
