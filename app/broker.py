@@ -53,6 +53,8 @@ class RequestState:
     # Stable Worker event IDs prevent a lost server ACK from applying the same
     # delta twice in Mode 2, where no persistent Web Chat journal is attached.
     worker_event_ids: set[str] = field(default_factory=set, repr=False)
+    # Gate live input while a same-device reconnect proves its page-owned call.
+    voice_worker_reconnected: asyncio.Event = field(default_factory=asyncio.Event, repr=False, compare=False)
 
     def owns_dispatch_socket(self, client_id: str, websocket: Any, current_socket: Any) -> bool:
         """Require the assigned Worker and exact original/current socket."""
