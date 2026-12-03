@@ -130,6 +130,8 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert 'id="composerAddImageMenuItem"' in composer_html
         assert 'id="composerAddFileMenuItem"' in composer_html
         assert 'id="composerPluginsMenuItem"' in composer_html
+        assert 'id="pluginMentionMenu"' in composer_html
+        assert 'aria-autocomplete="list"' in composer_html
         assert 'id="voiceStartButton"' in composer_html
         assert 'placeholder="询问 ChatGPT"' in composer_html
         assert 'id="pluginsBackToChat"' in page.text
@@ -147,6 +149,11 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         script = client.get("/assets/chat2api-chat-client-v1.js")
         assert script.status_code == 200
         assert "function setComposerToolsMenuOpen(open, returnFocus = false)" in script.text
+        assert "function updatePluginMentionMenu()" in script.text
+        assert "function resolvePluginMentions(text)" in script.text
+        assert "movePluginMentionSelection" in script.text
+        assert "turnPluginProviders.length > 0" in script.text
+        assert "enqueueServerPluginTurn(conversation,assistant,turnPluginProviders)" in script.text
         assert '$("composerAddImageMenuItem").addEventListener("click"' in script.text
         assert '$("composerAddFileMenuItem").addEventListener("click"' in script.text
         assert '$("composerPluginsMenuItem").addEventListener("click"' in script.text

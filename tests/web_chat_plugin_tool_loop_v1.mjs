@@ -4,7 +4,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 
 const source = fs.readFileSync("app/chat_client_v1.js", "utf8");
-const start = source.indexOf("  function selectedPluginToolDefinitions() {");
+const start = source.indexOf("  function pluginSelectionStorageKey() {");
 const end = source.indexOf("  function renderPluginCatalog() {", start);
 assert.ok(start >= 0 && end > start, "plugin tool loop source anchors must exist");
 const helperSource = source.slice(start, end);
@@ -17,8 +17,8 @@ function makeHarness({selectedPlugins = ["github"], catalog = null, planner = []
   const state = {
     selectedPlugins,
     pluginCatalog:catalog || [
-      {id:"github",enabled:true,configured:true,connected:true},
-      {id:"gmail",enabled:true,configured:true,connected:true},
+      {id:"github",name:"GitHub",enabled:true,configured:true,connected:true},
+      {id:"gmail",name:"Gmail",enabled:true,configured:true,connected:true},
     ],
     activeRequestRecord:null,
     abortController:null,
@@ -26,8 +26,13 @@ function makeHarness({selectedPlugins = ["github"], catalog = null, planner = []
     user:{user_id:"test-user-1"},
     conversations:[],activeConversationId:"conversation-1",
   };
+  const storage = new Map();
+  const ui = new Map();
   const context = {
     state,
+    localStorage:{getItem(key){return storage.has(key) ? storage.get(key) : null;},setItem(key,value){storage.set(key,String(value));}},
+    $(id){if(!ui.has(id)) ui.set(id,{textContent:"",title:"",disabled:false,setAttribute(){},classList:{toggle(){}}}); return ui.get(id);},
+    updatePluginMentionMenu(){},
     saveHistory(){},
     renderAll(){},
     renderMessages(){},
@@ -74,23 +79,59 @@ function makeHarness({selectedPlugins = ["github"], catalog = null, planner = []
   };
   const api = vm.runInNewContext(
     "(() => { " + helperSource + "\nreturn {" +
-      "selectedPluginToolDefinitions,parsePluginToolPlan,validatePluginToolArguments," +
-      "executePluginToolCall,runAutonomousPluginToolLoop,buildPluginPlannerPrompt}; })()",
+      "pluginSelectionStorageKey,pluginAutoUseStorageKey,persistPluginSelection,restorePluginSelection," +
+      "normalizePluginMention,resolvePluginMentions,selectedPluginToolDefinitions,parsePluginToolPlan," +
+      "validatePluginToolArguments,executePluginToolCall,runAutonomousPluginToolLoop,buildPluginPlannerPrompt}; })()",
     context,
   );
   return {
-    api,state,calls,requests,
+    api,state,calls,requests,storage,
     assistant:{id:"assistant-1",requestId:"req-visible",pending:true,toolEvents:[],lastEventId:0},
     recoveryApi:{createRequestId:() => "req-plan-" + (++nextRequest)},
   };
 }
 
+test("first-use auto mode enables all connected providers and persists an explicit opt-out", () => {
+  const h = makeHarness({selectedPlugins:[]});
+  h.api.restorePluginSelection();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.state.selectedPlugins)),["github","gmail"]);
+  assert.equal(h.storage.get(h.api.pluginAutoUseStorageKey()),"1");
+});
+
+test("saved empty auto-use preference stays disabled instead of being re-enabled", () => {
+  const h = makeHarness({selectedPlugins:[]});
+  const key = h.api.pluginSelectionStorageKey();
+  h.storage.set(key,"[]");
+  h.storage.set(h.api.pluginAutoUseStorageKey(),"1");
+  h.api.restorePluginSelection();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.state.selectedPlugins)),[]);
+});
+
+test("@GitHub and @Gmail resolve only connected authorized providers", () => {
+  const h = makeHarness({selectedPlugins:[]});
+  assert.deepEqual(JSON.parse(JSON.stringify(
+    h.api.resolvePluginMentions("请用 @GitHub 检查仓库，再用 @Gmail 查找邮件")
+  )),{providers:["github","gmail"],unavailable:[]});
+  h.state.pluginCatalog[0].connected = false;
+  assert.deepEqual(JSON.parse(JSON.stringify(
+    h.api.resolvePluginMentions("请用 @GitHub 检查仓库")
+  )),{providers:[],unavailable:["GitHub"]});
+});
+
+test("explicit @mention adds a provider to the current tool surface without enabling it permanently", () => {
+  const h = makeHarness({selectedPlugins:[]});
+  const names = h.api.selectedPluginToolDefinitions(["gmail"]).map(item => item.name);
+  assert.ok(names.includes("gmail.search_messages"));
+  assert.ok(!names.some(name => name.startsWith("github.")));
+  assert.deepEqual(JSON.parse(JSON.stringify(h.state.selectedPlugins)),[]);
+});
+
 test("only selected and connected plugins are exposed to the model", () => {
   const h = makeHarness({
     selectedPlugins:["github"],
     catalog:[
-      {id:"github",enabled:true,configured:true,connected:true},
-      {id:"gmail",enabled:true,configured:true,connected:true},
+      {id:"github",name:"GitHub",enabled:true,configured:true,connected:true},
+      {id:"gmail",name:"Gmail",enabled:true,configured:true,connected:true},
     ],
   });
   const names = JSON.parse(JSON.stringify(
@@ -114,6 +155,8 @@ test("plugin planner explicitly forbids Worker-native GitHub and connected apps"
   assert.ok(prompt.includes("Worker 当前 ChatGPT 页面显示原生 Apps、GitHub 或其他连接器"));
   assert.ok(prompt.includes("所有 GitHub/Gmail 访问必须且只能通过本轮明确列出的 chat2api 工具"));
   assert.ok(prompt.includes("可用工具定义"));
+  assert.ok(prompt.includes("@GitHub"));
+  assert.ok(prompt.includes("不能要求用户每次手动选择"));
 });
 
 test("model autonomously chooses GitHub search, receives tool results, then stops", async () => {

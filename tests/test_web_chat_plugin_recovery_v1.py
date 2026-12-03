@@ -47,6 +47,16 @@ def _fixture(tmp_path, monkeypatch, *, initial=False):
     return clock,key,store,binding
 
 
+def test_planner_prompt_supports_explicit_mentions_and_autonomous_relevance():
+    prompt = recovery._planner_prompt({"github": "binding", "gmail": "binding"})
+    assert "@GitHub" in prompt and "@Gmail" in prompt
+    assert "不能要求用户每次手动选择插件" in prompt
+    assert "GitHub 仓库" in prompt and "Gmail 邮件" in prompt
+    github_only = recovery._planner_prompt({"github": "binding"})
+    assert "github.search_repositories" in github_only
+    assert "gmail.search_messages" not in github_only
+
+
 def test_detached_scheduler_resumes_results_plans_and_finishes_conversation(tmp_path,monkeypatch):
     clock,key,store,binding=_fixture(tmp_path,monkeypatch)
     provider_calls,model_calls=[],[]
