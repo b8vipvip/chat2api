@@ -154,12 +154,29 @@ def save_device_config(path, config):
 
 def load_device_config(path):
     path=Path(path).expanduser()
-    info=path.lstat()
-    if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_size>8192
-            or (os.name!="nt" and info.st_mode&0o077)):
+    before=path.lstat()
+    if (not stat.S_ISREG(before.st_mode) or before.st_nlink!=1 or before.st_size>8192
+            or (os.name!="nt" and before.st_mode&0o077)):
         raise ValueError("Unsafe local device config permissions")
-    raw=path.read_bytes()
-    parts=raw.split(b"\n",2)
+    flags=os.O_RDONLY|getattr(os,"O_BINARY",0)|getattr(os,"O_NOFOLLOW",0)
+    fd=os.open(os.fspath(path),flags)
+    try:
+        opened=os.fstat(fd)
+        current=path.lstat()
+        identity=lambda row:(row.st_dev,row.st_ino)
+        signature=lambda row:(row.st_dev,row.st_ino,row.st_size,row.st_mtime_ns,row.st_ctime_ns)
+        if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink!=1
+                or identity(before)!=identity(opened) or identity(opened)!=identity(current)
+                or signature(before)!=signature(opened) or signature(opened)!=signature(current)
+                or opened.st_size>8192 or (os.name!="nt" and opened.st_mode&0o077)):
+            raise ValueError("Unsafe local device config changed while opening")
+        with os.fdopen(os.dup(fd),"rb") as source:
+            raw=source.read(8193)
+        if len(raw)!=opened.st_size or len(raw)>8192:
+            raise ValueError("Local device config changed while reading")
+    finally:
+        os.close(fd)
+    parts=raw.split(b"\\n",2)
     if len(parts)!=3 or parts[0]!=b"CHAT2API-DOT-LOCAL-1":
         raise ValueError("Unsupported local device config format")
     if parts[1]==b"dpapi" and os.name=="nt":
@@ -177,7 +194,6 @@ def load_device_config(path):
             or not isinstance(value.get("name"),str) or not 1<=len(value["name"])<=80):
         raise ValueError("Invalid saved local device authorization")
     return value
-
 
 def forget_device_config(path):
     path=Path(path).expanduser()
