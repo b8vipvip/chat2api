@@ -1951,3 +1951,50 @@ def test_github_concurrent_401s_share_one_rotating_refresh_token(tmp_path: Path,
         assert [response.status_code for response in responses]==[200,200]
         assert len(refresh_calls)==1
         assert store.connection(user["user_id"],"github")["refresh_token"]=="fresh-refresh"
+
+
+
+def test_github_invalid_grant_keeps_access_token_rotated_by_another_worker(tmp_path: Path, monkeypatch):
+    app=make_app(tmp_path)
+    store: PluginOAuthStore=app.state.plugin_oauth_store
+    store.save_provider("github",enabled=True,client_id="gh-client",
+                        client_secret="gh-secret",private_repos=False)
+    with TestClient(app) as client:
+        user=register(client,"github-cross-worker-refresh@example.com")
+        store.save_connection(user["user_id"],"github","42","octocat",
+                              "stale-token","old-refresh",["read:user"],int(time.time())+3600)
+        assert client.post("/api/user/login",json={"email":"github-cross-worker-refresh@example.com",
+            "password":PASSWORD},headers=ORIGIN).status_code==200
+        class Response:
+            def __init__(self,status,payload=None):
+                self.status_code=status
+                self.payload=payload or {}
+                self.headers={}
+            def json(self):
+                return self.payload
+            def raise_for_status(self):
+                if self.status_code>=400:
+                    request=httpx.Request("POST","https://github.com/login/oauth/access_token")
+                    raise httpx.HTTPStatusError("mock",request=request,
+                        response=httpx.Response(self.status_code,request=request))
+        class FakeAsyncClient:
+            def __init__(self,*args,**kwargs):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self,*args):
+                return False
+            async def post(self,url,**kwargs):
+                store.update_access_token(user["user_id"],"github","fresh-token","fresh-refresh",int(time.time())+3600)
+                return Response(400,{"error":"invalid_grant"})
+            async def get(self,url,**kwargs):
+                token=kwargs["headers"]["Authorization"]
+                if token=="Bearer stale-token":
+                    return Response(401,{"message":"Bad credentials"})
+                assert token=="Bearer fresh-token"
+                return Response(200,{"items":[{"full_name":"acme/project","html_url":"https://github.com/acme/project"}],"total_count":1})
+        monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient",FakeAsyncClient)
+        response=client.post("/api/user/plugins/github/tools/search_repositories",headers=ORIGIN,
+                             json={"query":"acme/project"})
+        assert response.status_code==200,response.text
+        assert store.connection(user["user_id"],"github")["access_token"]=="fresh-token"

@@ -1152,6 +1152,12 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                 except (ValueError, AttributeError):
                     refresh_error = None
                 if refresh_error in {"invalid_grant", "invalid_token"}:
+                    # Another worker may already have rotated the refresh token.
+                    latest = store.connection(user_id, provider_id)
+                    if latest and latest["access_token"] != connection["access_token"] and (
+                        not latest.get("expires_at") or int(latest["expires_at"]) > int(time.time()) + 60
+                    ):
+                        return str(latest["access_token"])
                     store.disconnect(user_id, provider_id)
                     raise HTTPException(
                         409, "插件授权已失效，请重新连接账户", headers=_PRIVATE_HEADERS,
@@ -1457,7 +1463,11 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                         *(item["number"] for item in linked_issue_refs if item["repository"].lower() == repository.lower()),
                                     ]))[:30]
                                     linked_issues_has_more = linked_page_info.get("hasNextPage") is True
-                                    linked_issues_complete = not linked_issues_has_more
+                                    linked_issues_complete = (
+                                        isinstance(linked_page_info, dict)
+                                        and type(linked_page_info.get("hasNextPage")) is bool
+                                        and not linked_issues_has_more
+                                    )
                         except (httpx.HTTPError, ValueError, TypeError, AttributeError):
                             linked_issues_complete = False
                         data = [{
