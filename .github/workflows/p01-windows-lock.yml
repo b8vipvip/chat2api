@@ -1,10 +1,18 @@
 name: P-01 Windows runtime lock regression
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - scripts/dot_local_client.py
+      - tests/test_dot_local_client.py
+      - .github/workflows/p01-windows-lock.yml
   pull_request:
     paths:
       - app/runtime_single_process_guard.py
       - tests/test_runtime_single_process_guard.py
+      - scripts/dot_local_client.py
+      - tests/test_dot_local_client.py
       - .github/workflows/p01-windows-lock.yml
   workflow_dispatch:
 
@@ -21,7 +29,9 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install project dependencies
-        run: python -m pip install -e ".[dev]"
+        run: python -m pip install -e ".[dev]" pillow
+      - name: Verify DPAPI-protected Dot local device credentials
+        run: python -m pytest -q tests/test_dot_local_client.py
       - name: Verify Windows byte-range locking and lifespan behavior
         run: >-
           python -m pytest -q tests/test_runtime_single_process_guard.py
