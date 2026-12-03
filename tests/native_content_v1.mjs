@@ -23,8 +23,17 @@ class Element {
   }
   getBoundingClientRect(){return {width:100,height:100};}
   matches(s){return false;}
+  contains(node){return this===node || this.childNodes.some(child=>child===node || child instanceof Element && child.contains(node));}
   closest(s){
     const selector=String(s);
+    if(selector.includes("[role='menu']")){
+      for(let node=this;node;node=node.parentElement)
+        if(node.getAttribute?.("role")==="menu")return node;
+    }
+    if(selector.includes("[role='dialog']")){
+      for(let node=this;node;node=node.parentElement)
+        if(node.getAttribute?.("role")==="dialog")return node;
+    }
     if(selector.includes("[role='radiogroup']")){
       for(let node=this;node;node=node.parentElement)
         if(node.getAttribute?.("role")==="radiogroup")return node;
@@ -1385,6 +1394,56 @@ assert.deepEqual(dispatchNativeAction("set_value",selectNode.interaction_id,"b",
 assert.equal(interactionSelect.value,"b");
 assert.deepEqual(dispatchNativeAction("set_open",detailsNode.interaction_id,true,4),{ok:true,revision:5});
 assert.equal(interactionDetails.open,true);
+
+// Safe ARIA menu actions are limited to visible menuitem nodes inside the
+// verified assistant reply. The menu must remain the same connected group.
+const menuItem=new Element("DIV",[],{role:"menuitem","aria-label":"Export CSV"});
+menuItem.disabled=false;
+const menuGroup=new Element("DIV",[menuItem],{role:"menu","aria-label":"Actions"});
+const menuRequestId="req_nativemenuitem123";
+const menuSnapshot=interactionApi.snapshot({
+  requestId:menuRequestId,submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[menuGroup]),
+});
+assert.ok(menuSnapshot);
+const menuNode=menuSnapshot.root.children[0];
+const capturedMenuItem=menuNode.children[0];
+assert.equal(capturedMenuItem.tag,"button");
+assert.deepEqual(JSON.parse(JSON.stringify(capturedMenuItem.control)),
+  {kind:"action",label:"Export CSV",disabled:false});
+assert.deepEqual(dispatchNativeAction("activate",capturedMenuItem.interaction_id,null,
+  menuSnapshot.revision,menuRequestId),{ok:true,revision:2});
+assert.ok(menuItem.dispatchedEvents.includes("click"),
+  "the exact captured role=menuitem receives one click");
+
+const disabledMenuItem=new Element("DIV",[],{role:"menuitem","aria-label":"Disabled export"});
+disabledMenuItem.disabled=false;
+const disabledMenuGroup=new Element("DIV",[disabledMenuItem],{role:"menu","aria-disabled":"true"});
+const disabledMenuRequestId="req_nativemenudisabled";
+const disabledMenuSnapshot=interactionApi.snapshot({
+  requestId:disabledMenuRequestId,submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[disabledMenuGroup]),
+});
+const disabledMenuNode=disabledMenuSnapshot.root.children[0].children[0];
+assert.equal(dispatchNativeAction("activate",disabledMenuNode.interaction_id,null,
+  disabledMenuSnapshot.revision,disabledMenuRequestId).ok,false);
+assert.equal(disabledMenuItem.dispatchedEvents.includes("click"),false,
+  "a disabled menu group must not dispatch an item click");
+
+const staleMenuItem=new Element("DIV",[],{role:"menuitem","aria-label":"Stale item"});
+const staleMenuGroup=new Element("DIV",[staleMenuItem],{role:"menu"});
+const staleMenuRequestId="req_nativemenustale";
+const staleMenuSnapshot=interactionApi.snapshot({
+  requestId:staleMenuRequestId,submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[staleMenuGroup]),
+});
+const staleMenuNode=staleMenuSnapshot.root.children[0].children[0];
+staleMenuGroup.setAttribute("role","dialog");
+assert.equal(dispatchNativeAction("activate",staleMenuNode.interaction_id,null,
+  staleMenuSnapshot.revision,staleMenuRequestId).ok,false);
+assert.equal(staleMenuItem.dispatchedEvents.includes("click"),false,
+  "a menu repurposed as a dialog must not receive a stale action");
+
 assert.equal(dispatchNativeAction("set_checked",checkboxNode.interaction_id,false,1).ok,false,
   "a consumed native revision must not be replayed");
 const duplicateActionId="f".repeat(32);
