@@ -2494,7 +2494,7 @@ def test_desktop_checkpoint_keeps_last_committed_generation_when_head_replace_cr
     target=directory/("desktop-"+owner+"-"+task+".bin")
     backup=directory/(target.name+".prev")
     first=[{"name":"workspace.txt","data":"Zmlyc3QgY29tbWl0"}]
-    second=[{"name":"workspace.txt","data":"c2Vjb25kIGNvbW1pd"}]
+    second=[{"name":"workspace.txt","data":"c2Vjb25kIGNvbW1pdA=="}]
     runner.desktop_checkpoint(owner,task,files=first)
     real_replace=runner.os.replace
     replace_calls=[]
