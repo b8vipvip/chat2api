@@ -391,7 +391,9 @@
       const current=base();
       const active=Boolean(live.prepared && live.requestId===message.request_id &&
         live.sessionId===message.session_id && current?.requestId===live.requestId);
-      post("voice.live.recovery.status",{active});
+      post("voice.live.recovery.status",{
+        active,probe_id:String(message.probe_id||"").slice(0,80),
+      });
     } else if (message.type === "voice.live.prepare") {
       reset();
       live.requestId = message.request_id || null;
