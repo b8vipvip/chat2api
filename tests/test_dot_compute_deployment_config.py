@@ -24,3 +24,20 @@ def test_dot_runner_template_pins_images_and_keeps_state_keys_operator_owned():
     assert "runsc" in deployment
     assert "/var/run/docker.sock" in deployment
     assert "read-only" in deployment
+
+
+def test_gvisor_acceptance_probe_checks_real_runtime_and_all_pinned_images():
+    script = (ROOT / "scripts/dot_gvisor_acceptance.sh").read_text(encoding="utf-8")
+    assert "docker info --format '{{json .Runtimes}}'" in script
+    assert "DOT_CODE_IMAGE" in script
+    assert "DOT_BROWSER_SESSION_IMAGE" in script
+    assert "DOT_DESKTOP_SESSION_IMAGE" in script
+    for flag in ("--runtime=runsc", "--network=none", "--read-only",
+                 "--cap-drop=ALL", "--security-opt=no-new-privileges",
+                 "--user=65532:65532", "--pids-limit=32", "--memory=64m",
+                 "--tmpfs /tmp"):
+        assert flag in script
+    assert "CapEff:" in script
+    assert "socket.create_connection" in script
+    assert "--volume" not in script and " -v " not in script
+    assert "/var/run/docker.sock" not in script
