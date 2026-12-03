@@ -1198,3 +1198,35 @@ test("a prior Review Thread page authorizes only its exact next cursor", async (
   assert.equal(result.toolCalls,1);
   assert.equal(h.calls[0][1],"list_pull_review_threads");
 });
+
+
+
+test("bounded GitHub plugin loop can complete all three planner rounds", async () => {
+  const h=makeHarness({
+    selectedPlugins:["github"],
+    planner:[
+      JSON.stringify({tool_calls:[
+        {name:"github.search_repositories",arguments:{query:"repo-one"}},
+        {name:"github.search_repositories",arguments:{query:"repo-two"}},
+        {name:"github.search_repositories",arguments:{query:"repo-three"}},
+      ]}),
+      JSON.stringify({tool_calls:[
+        {name:"github.search_repositories",arguments:{query:"repo-four"}},
+        {name:"github.search_repositories",arguments:{query:"repo-five"}},
+        {name:"github.search_repositories",arguments:{query:"repo-six"}},
+      ]}),
+      JSON.stringify({tool_calls:[
+        {name:"github.search_repositories",arguments:{query:"repo-seven"}},
+        {name:"github.search_repositories",arguments:{query:"repo-eight"}},
+        {name:"github.search_repositories",arguments:{query:"repo-nine"}},
+      ]}),
+    ],
+    toolHandler:async (_provider,_tool,args) => ({data:[{full_name:"acme/"+args.query.replace("repo-","project-") }]}),
+  });
+  const result=await h.api.runAutonomousPluginToolLoop(
+    [{role:"user",content:"依次搜索九个仓库"}],h.assistant,"key",h.recoveryApi,"req",
+  );
+  assert.equal(result.plannerRequests,3);
+  assert.equal(result.toolCalls,9);
+  assert.equal(h.calls.length,9);
+});

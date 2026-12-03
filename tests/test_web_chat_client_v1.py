@@ -726,6 +726,7 @@ def test_github_plugin_ui_prompts_for_oauth_scope_reauthorization() -> None:
     assert 'name:"github.list_pull_request_linked_issues"' in source
     assert "knownGithubLinkedIssueCursorRefs" in source
     assert "knownGithubPageRefs" in source
+    assert "const maxToolCalls = 9" in source
     assert "knownGithubReviewThreadPageCursorRefs" in source
     assert "必须使用上一页返回 pagination.has_more=true" in source
     assert "linked_issues_next_cursor" in source

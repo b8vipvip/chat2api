@@ -1811,6 +1811,39 @@ def test_github_read_retry_retries_transient_status_and_timeout(tmp_path: Path, 
     response=asyncio.run(_github_request_with_retry(fake,"GET","https://api.github.com/repos/acme/project"))
     assert response.status_code == 200
     assert fake.calls == 3
+
+    class RateLimitResponse:
+        def __init__(self,status,headers=None,payload=None):
+            self.status_code=status
+            self.headers=headers or {}
+            self.payload=payload or {}
+        def json(self):
+            return self.payload
+    class RateLimitClient:
+        def __init__(self):
+            self.calls=0
+        async def get(self,url,**kwargs):
+            self.calls+=1
+            if self.calls==1:
+                return RateLimitResponse(429,{"Retry-After":"0"},{"message":"secondary rate limit"})
+            if self.calls==2:
+                return RateLimitResponse(403,{"Retry-After":"0"},{"message":"API rate limit exceeded"})
+            return RateLimitResponse(200)
+    rate_limited=RateLimitClient()
+    recovered=asyncio.run(_github_request_with_retry(rate_limited,"GET","https://api.github.com/repos/acme/project"))
+    assert recovered.status_code==200
+    assert rate_limited.calls==3
+
+    class ForbiddenClient:
+        def __init__(self):
+            self.calls=0
+        async def get(self,url,**kwargs):
+            self.calls+=1
+            return RateLimitResponse(403,{},{"message":"Resource not accessible by integration"})
+    forbidden=ForbiddenClient()
+    forbidden_response=asyncio.run(_github_request_with_retry(forbidden,"GET","https://api.github.com/repos/acme/project"))
+    assert forbidden_response.status_code==403
+    assert forbidden.calls==1
     with pytest.raises(ValueError,match="read request"):
         asyncio.run(_github_request_with_retry(fake,"POST","https://api.github.com/repos/acme/project"))
 

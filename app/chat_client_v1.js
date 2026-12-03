@@ -4086,7 +4086,7 @@
     let toolCalls = 0;
     let limitReached = false;
     const maxRounds = 3;
-    const maxToolCalls = 6;
+    const maxToolCalls = 9;
 
     while (plannerRequests < maxRounds && toolCalls < maxToolCalls) {
       if (state.pluginPlanningLease) await state.pluginPlanningLease.renew();
