@@ -2,6 +2,26 @@
 (() => {
   "use strict";
   let sourceChipPopoverSequence = 0;
+  let sourceChipPopoverDismissalBound = false;
+  const activeSourceChipPopovers = new Map();
+
+  function ensureSourceChipPopoverDismissal() {
+    if (sourceChipPopoverDismissalBound || typeof document.addEventListener !== "function") return;
+    sourceChipPopoverDismissalBound = true;
+    document.addEventListener("pointerdown", event => {
+      const target = event?.target || null;
+      if (!target) return;
+      for (const [wrapper, close] of [...activeSourceChipPopovers]) {
+        if (wrapper.isConnected === false) {
+          activeSourceChipPopovers.delete(wrapper);
+          continue;
+        }
+        if (wrapper.contains(target)) continue;
+        wrapper.classList.add("native-source-chip-dismissed");
+        close(false);
+      }
+    }, true);
+  }
   const HTML_TAGS = new Set(["div","p","span","strong","em","h1","h2","h3","h4","ul","ol","li","blockquote","pre","code","table","thead","tbody","tr","td","th","figure","figcaption","img","hr","br","a","details","summary","input","select","option","button"]);
   const MATH_TAGS = new Set(["math","semantics","mrow","mi","mo","mn","msub","mfrac","mtext","annotation","mover","munder","munderover","msup","msubsup","msqrt","mroot","mspace","mstyle","mtable","mtr","mtd","mmultiscripts","mphantom","menclose","mpadded","merror","ms","mfenced","mprescripts","none","mstack","mlongdiv","msgroup","msrow","mscarries","mscarry","msline"]);
   const MATH_GLOBAL_ATTRS = new Set(["mathvariant","mathsize","mathcolor","mathbackground","displaystyle","scriptlevel","dir"]);
@@ -259,7 +279,39 @@
       context.inlineReferenceUrls?.add(reference.url);
     }
     if(links.childNodes.length)wrapper.appendChild(links);
-    const setExpanded=expanded=>trigger.setAttribute("aria-expanded",expanded?"true":"false");
+    const placePopover=()=>{
+      const rect=wrapper.getBoundingClientRect?.();
+      const viewportWidth=Number(window.innerWidth);
+      if(!rect || !Number.isFinite(viewportWidth) || viewportWidth<=0)return;
+      const estimatedWidth=Math.min(360,Math.max(240,viewportWidth-24));
+      const alignRight=rect.left+estimatedWidth>viewportWidth-12;
+      links.style.left=alignRight?"auto":"0";
+      links.style.right=alignRight?"0":"auto";
+    };
+    const setExpanded=expanded=>{
+      const open=expanded===true && links.childNodes.length>0;
+      trigger.setAttribute("aria-expanded",open?"true":"false");
+      if(open) {
+        wrapper.classList.remove("native-source-chip-dismissed");
+        ensureSourceChipPopoverDismissal();
+        activeSourceChipPopovers.set(wrapper,setExpanded);
+        placePopover();
+      } else {
+        activeSourceChipPopovers.delete(wrapper);
+      }
+    };
+    trigger.addEventListener("click",event=>{
+      event.preventDefault();
+      event.stopPropagation();
+      const open=trigger.getAttribute("aria-expanded")==="true";
+      if(open) {
+        wrapper.classList.add("native-source-chip-dismissed");
+        setExpanded(false);
+      } else {
+        wrapper.classList.remove("native-source-chip-dismissed");
+        setExpanded(true);
+      }
+    });
     wrapper.addEventListener("mouseenter",()=>{
       if(!wrapper.classList.contains("native-source-chip-dismissed"))setExpanded(true);
     });
