@@ -205,7 +205,9 @@
     const references=Array.isArray(info.indices)
       ? info.indices.map(index=>context.references[index]).filter(Boolean)
       : (context.references||[]).slice(info.index,info.index+info.count);
-    const fresh=references.filter(reference=>!context.inlineReferenceUrls?.has(reference.url));
+    // A source pill is the canonical grouped view; keep every reference here
+    // even when one of its URLs is also linked elsewhere in the message.
+    const fresh=references;
     if(!fresh.length)return element;
     const wrapper=document.createElement("span");
     wrapper.className="native-source-chip-with-links";
