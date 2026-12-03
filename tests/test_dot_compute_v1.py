@@ -2471,3 +2471,40 @@ def test_browser_and_desktop_session_deadlines_share_a_bounded_long_lived_timeou
     assert runner.SESSION_LIFETIME == 4 * 60 * 60
     assert runner.session_timeout_arg() == "14400s"
     assert runner.MAX_SESSIONS == 2
+
+def test_desktop_checkpoint_keeps_last_committed_generation_when_head_replace_crashes(tmp_path,monkeypatch):
+    directory=tmp_path/"desktop-crash-window"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"key"
+    key.write_bytes(b"c"*32)
+    key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+    monkeypatch.setenv("DOT_DESKTOP_SESSION_ENABLED","0")
+    owner,task="5"*64,"6"*36
+    target=directory/("desktop-"+owner+"-"+task+".bin")
+    backup=directory/(target.name+".prev")
+    first=[{"name":"workspace.txt","data":"Zmlyc3QgY29tbWl0"}]
+    second=[{"name":"workspace.txt","data":"c2Vjb25kIGNvbW1pd"}]
+    runner.desktop_checkpoint(owner,task,files=first)
+    real_replace=runner.os.replace
+    replace_calls=[]
+
+    def crash_before_new_head(source,destination):
+        replace_calls.append((str(source),str(destination)))
+        if len(replace_calls)==2:
+            raise OSError("simulated process crash before new head rename")
+        return real_replace(source,destination)
+
+    monkeypatch.setattr(runner.os,"replace",crash_before_new_head)
+    with pytest.raises(OSError,match="simulated process crash"):
+        runner.desktop_checkpoint(owner,task,files=second)
+    monkeypatch.setattr(runner.os,"replace",real_replace)
+
+    assert len(replace_calls)==2
+    assert target.exists() and backup.exists()
+    assert runner.desktop_checkpoint(owner,task)==first
+    assert runner.desktop_checkpoint(owner,task,include_environment=True)["files"]==first
+    assert not list(directory.glob("*.tmp"))
+
