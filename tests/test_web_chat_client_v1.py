@@ -99,11 +99,10 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
             'href="/settings#models">模型库</a>',
             'href="/settings#playground">测试场</a>',
             'href="/settings#docs">开发文档</a>',
-            'href="/chat">聊天客户端</a>',
         ]
         for navigation_item in expected_account_navigation:
             assert navigation_item in account_menu_html
-        assert account_menu_html.index('href="/chat">聊天客户端</a>') < account_menu_html.index('id="accountLogoutButton"')
+        assert 'href="/chat">聊天客户端</a>' not in account_menu_html
         assert 'id="accountLogoutButton"' not in page.text.split('<div class="account-actions" id="accountActions"', 1)[1].split('</div>', 1)[0]
         assert 'id="themeToggle"' not in page.text
         topbar_html = page.text.split('<header class="topbar"', 1)[1].split("</header>", 1)[0]
