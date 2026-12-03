@@ -116,6 +116,8 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert ":root{color-scheme:light;" in style.text
         assert ':root[data-theme="dark"]' in style.text
         assert ".guest-account-actions" in style.text
+        assert ".guest-account-actions[hidden]" in style.text
+        assert ".webchat-login-dialog [hidden]" in style.text
         assert ".webchat-login-dialog" in style.text
         assert "/assets/katex/0.19.1/katex.min.js" in page.text
         assert "/assets/katex/0.19.1/katex.min.css" in page.text

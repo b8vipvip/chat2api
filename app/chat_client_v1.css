@@ -367,6 +367,7 @@ body.sidebar-collapsed .sidebar{display:none}
 .topbar-actions,.connection-state{display:none!important}
 
 .guest-account-actions{display:flex;align-items:center;gap:5px;flex:0 0 auto;margin-left:auto}
+.guest-account-actions[hidden],.guest-account-actions button[hidden],.webchat-login-dialog [hidden]{display:none!important}
 .guest-account-actions button{min-height:29px;padding:0 9px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);color:var(--text);font-size:11px;font-weight:650;cursor:pointer}
 .guest-account-actions button:hover{background:var(--panel-hover)}
 .guest-account-actions .guest-register-button{border-color:var(--accent);background:var(--accent);color:#fff}
@@ -385,7 +386,8 @@ body.sidebar-collapsed .sidebar{display:none}
 .webchat-login-dialog input:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 15%,transparent)}
 .webchat-login-error{min-height:0;color:var(--bad);font-size:12px;line-height:1.5}
 .webchat-login-error:empty{display:none}
-.webchat-login-actions{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:10px}
+.webchat-login-actions{display:flex;justify-content:flex-end;gap:10px}
+.webchat-login-actions button{flex:1 1 0}
 .webchat-login-actions button{min-width:0;min-height:45px;padding:0 16px;border:1px solid var(--line);border-radius:12px;font-size:13px;font-weight:650;cursor:pointer;transition:background .15s,border-color .15s,transform .15s}
 .webchat-login-actions button:active{transform:translateY(1px)}
 .webchat-login-secondary{background:var(--panel);color:var(--text)}

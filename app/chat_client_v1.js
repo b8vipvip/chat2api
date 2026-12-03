@@ -7118,7 +7118,7 @@
     });
   });
 
-  function setLoginDialogMode(mode) {
+  function setLoginDialogMode(mode, clearError = true) {
     const registering = mode === "register" && state.registrationMode !== "closed";
     loginDialogMode = registering ? "register" : "login";
     $("webChatLoginTitle").textContent = registering ? "创建 Chat2API 账户" : "登录 Chat2API";
@@ -7133,7 +7133,7 @@
     $("webChatLoginSubmit").textContent = registering ? "注册" : "登录";
     $("webChatLoginRegisterButton").hidden = registering || state.registrationMode === "closed";
     $("webChatLoginBackButton").hidden = !registering;
-    $("webChatLoginError").textContent = "";
+    if (clearError) $("webChatLoginError").textContent = "";
   }
 
   async function loadRegistrationPolicy() {
@@ -7153,8 +7153,8 @@
       // Fail closed when public registration policy cannot be confirmed.
     }
     state.registrationMode = mode;
-    if (mode === "closed" && loginDialogMode === "register") setLoginDialogMode("login");
-    else setLoginDialogMode(loginDialogMode);
+    if (mode === "closed" && loginDialogMode === "register") setLoginDialogMode("login", false);
+    else setLoginDialogMode(loginDialogMode, false);
     $("guestAccountRegisterButton").hidden = !(state.user?.is_guest && mode !== "closed");
   }
 
