@@ -435,17 +435,28 @@ async function recoverPageOwnedVoiceSession(connection=socket) {
       const response=await chrome.tabs.sendMessage(tab.id,{
         type:"chat2api.voice.live.recovery.status",
       });
-      return response?.ok===true && response.active===true
-        ? {tab,requestId:String(response.requestId||""),sessionId:String(response.sessionId||"")}
+      return response?.ok===true && response.present===true
+        ? {
+            tab,active:response.active===true,
+            requestId:String(response.requestId||""),
+            sessionId:String(response.sessionId||""),
+          }
         : null;
     }catch(_){return null;}
   }));
-  const active=candidates.filter(Boolean);
-  if(active.length===0)return {requestId:"",resumed:false,ambiguous:false};
-  // More than one live page is ambiguous. Never let a reconnect choose a
-  // different tab's Voice session merely because it shares the same device.
-  if(active.length!==1)return {requestId:"",resumed:false,ambiguous:true};
-  const session=active[0];
+  const pageStates=candidates.filter(Boolean);
+  const active=pageStates.filter(row=>row.active);
+  if(active.length>1 || pageStates.length>1)
+    return {requestId:"",resumed:false,ambiguous:true};
+  if(pageStates.length===0)return {requestId:"",resumed:false,ambiguous:false};
+  const session=pageStates[0];
+  if(!session.requestId || !session.sessionId)
+    return {requestId:"",resumed:false,ambiguous:true};
+  // The isolated controller may still own a request while the MAIN-world
+  // bridge is being re-established. Do not send its queued events until the
+  // matching MAIN-world probe succeeds; block only that request ID.
+  if(active.length!==1)
+    return {requestId:session.requestId,resumed:false,ambiguous:false};
   const result=await awaitVoiceSessionResume(session.requestId,session.sessionId,connection);
   if(!result.ok)console.warn("chat2api Voice session resume rejected",result.error);
   return {requestId:session.requestId,resumed:result.ok===true,ambiguous:false};
