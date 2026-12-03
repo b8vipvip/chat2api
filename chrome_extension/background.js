@@ -338,6 +338,86 @@ function awaitVoiceEventAck(event) {
     }
   });
 }
+const pendingVoiceSessionResumeAcks = new Map();
+const voiceResumeKey = (requestId,sessionId) => String(requestId||"")+":"+String(sessionId||"");
+function rejectPendingVoiceSessionResumeAcks(reason,targetSocket=null) {
+  for(const [key,row] of pendingVoiceSessionResumeAcks){
+    if(targetSocket && row.socket!==targetSocket)continue;
+    clearTimeout(row.timer);
+    pendingVoiceSessionResumeAcks.delete(key);
+    row.resolve({ok:false,error:String(reason||"voice-session-resume-unavailable")});
+  }
+}
+function handleVoiceSessionResumeAck(message,sourceSocket) {
+  const key=voiceResumeKey(message?.request_id,message?.session_id);
+  const pending=pendingVoiceSessionResumeAcks.get(key);
+  if(!pending || pending.socket!==sourceSocket)return false;
+  clearTimeout(pending.timer);
+  pendingVoiceSessionResumeAcks.delete(key);
+  pending.resolve({
+    ok:message.accepted===true,
+    error:message.accepted===true?"":String(message.reason||"voice-session-not-resumable").slice(0,120),
+  });
+  return true;
+}
+function awaitVoiceSessionResume(requestId,sessionId,connection=socket) {
+  if(!connection || connection!==socket || connection.readyState!==WebSocket.OPEN)
+    return Promise.resolve({ok:false,error:"socket-disconnected"});
+  if(!/^[A-Za-z0-9_-]{6,120}$/.test(String(requestId||"")) ||
+      !/^gptlive_[a-f0-9]{32}$/.test(String(sessionId||"")))
+    return Promise.resolve({ok:false,error:"invalid-voice-session-resume-envelope"});
+  const key=voiceResumeKey(requestId,sessionId);
+  if(pendingVoiceSessionResumeAcks.has(key))
+    return Promise.resolve({ok:false,error:"voice-session-resume-pending"});
+  return new Promise(resolve=>{
+    const timer=setTimeout(()=>{
+      pendingVoiceSessionResumeAcks.delete(key);
+      resolve({ok:false,error:"voice-session-resume-ack-timeout"});
+    },5000);
+    pendingVoiceSessionResumeAcks.set(key,{resolve,timer,socket:connection});
+    if(connection!==socket || connection.readyState!==WebSocket.OPEN){
+      clearTimeout(timer);
+      pendingVoiceSessionResumeAcks.delete(key);
+      resolve({ok:false,error:"socket-replaced-before-voice-session-resume"});
+      return;
+    }
+    try{
+      connection.send(JSON.stringify({
+        type:"voice.session.resume",
+        request_id:String(requestId),
+        session_id:String(sessionId),
+      }));
+    }catch(_){
+      clearTimeout(timer);
+      pendingVoiceSessionResumeAcks.delete(key);
+      resolve({ok:false,error:"voice-session-resume-send-failed"});
+    }
+  });
+}
+async function recoverPageOwnedVoiceSession(connection=socket) {
+  if(connection!==socket || !connection || connection.readyState!==WebSocket.OPEN)return false;
+  let tabs=[];
+  try{tabs=await chatTabs();}catch(_){return false;}
+  const candidates=await Promise.all(tabs.map(async tab=>{
+    try{
+      const response=await chrome.tabs.sendMessage(tab.id,{
+        type:"chat2api.voice.live.recovery.status",
+      });
+      return response?.ok===true && response.active===true
+        ? {tab,requestId:String(response.requestId||""),sessionId:String(response.sessionId||"")}
+        : null;
+    }catch(_){return null;}
+  }));
+  const active=candidates.filter(Boolean);
+  // More than one live page is ambiguous. Never let a reconnect choose a
+  // different tab's Voice session merely because it shares the same device.
+  if(active.length!==1)return false;
+  const session=active[0];
+  const result=await awaitVoiceSessionResume(session.requestId,session.sessionId,connection);
+  if(!result.ok)console.warn("chat2api Voice session resume rejected",result.error);
+  return result.ok===true;
+}
+
 function socketReady() { return Boolean(socket && socket.readyState === WebSocket.OPEN); }
 async function sendSocket(payload) {
   if (!socketReady()) throw new Error("Server WebSocket is not connected");
@@ -603,6 +683,13 @@ async function connectSocket() {
     await maybeAutoBind();
     if (socket !== connection) return;
     await sendExtensionStatus(false);
+    if (socket === connection) {
+      // The ChatGPT page owns the upstream Voice WebRTC session and survives
+      // MV3 background-worker suspension. Reattach only after that page proves
+      // the exact request/session pair is still active.
+      await recoverPageOwnedVoiceSession(connection);
+    }
+    if (socket !== connection) return;
     keepAliveTimer = setInterval(() => {
       if (socket === connection) trySendSocket({ type: "heartbeat", ts: Date.now() });
     }, 20000);
@@ -621,6 +708,10 @@ async function connectSocket() {
       }
       if (message?.type === "voice.event.ack") {
         handleVoiceEventAck(message,event.target);
+        return;
+      }
+      if (message?.type === "voice.session.resume.ack") {
+        handleVoiceSessionResumeAck(message,event.target);
         return;
       }
       if (message?.type === "chat.native.ack") {
@@ -652,6 +743,7 @@ async function connectSocket() {
   connection.onclose = event => {
     rejectPendingNativeVideoAcks("socket-closed-before-video-ack",connection);
     rejectPendingVoiceEventAcks("socket-closed-before-broker-ack",connection);
+    rejectPendingVoiceSessionResumeAcks("socket-closed-before-voice-session-resume",connection);
     const isCurrentConnection = socket === connection;
     const cutoffWallMs = isCurrentConnection ? Date.now() : Number(socket?.chat2apiCreatedAt || Date.now());
     void stopNativeVideoStreamsOnDisconnect(cutoffWallMs);
