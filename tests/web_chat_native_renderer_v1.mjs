@@ -3,8 +3,17 @@ import {readFile} from "node:fs/promises";
 import vm from "node:vm";
 
 const source = await readFile(new URL("../app/chat_native_renderer_v1.js", import.meta.url), "utf8");
+const stylesheet = await readFile(new URL("../app/chat_client_v1.css", import.meta.url), "utf8");
 class FakeElement {
-  constructor(tagName) { this.tagName=tagName; this.childNodes=[]; this.style={}; this.attributes={}; this.parentElement=null; this.className=""; this.disabled=false; }
+  constructor(tagName) {
+    this.tagName=tagName; this.childNodes=[]; this.style={}; this.attributes={};
+    this.parentElement=null; this.className=""; this.disabled=false;
+    this.classList={
+      contains:name=>String(this.className||"").split(/\\s+/).includes(name),
+      add:name=>{if(!this.classList.contains(name))this.className=[this.className,name].filter(Boolean).join(" ");},
+      remove:name=>{this.className=String(this.className||"").split(/\\s+/).filter(item=>item&&item!==name).join(" ");},
+    };
+  }
   appendChild(node) { if(node && typeof node==="object")node.parentElement=this; this.childNodes.push(node); return node; }
   append(...nodes) { for(const node of nodes)this.appendChild(node); }
   replaceChildren(...nodes) { this.childNodes=[]; this.append(...nodes); }
@@ -413,6 +422,25 @@ assert.ok(googlePlayPopover);
 assert.equal(googlePlayPopover.childNodes.length,3);
 assert.ok(findAll(googlePlaySourceHost,node=>node.className==="native-source-chip-trigger").length===1);
 assert.ok(googlePlaySourceLinks[0].childNodes.some(node=>node.textContent==="Vietnamese lunar calendar app."));
+const sourceChipWrapper=findAll(googlePlaySourceHost,node=>node.className==="native-source-chip-with-links")[0];
+const sourceChipTrigger=findAll(googlePlaySourceHost,node=>node.className==="native-source-chip-trigger")[0];
+assert.ok(sourceChipWrapper && sourceChipTrigger);
+assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false");
+assert.match(stylesheet,/\\.native-source-chip-links\\s*\\{display:none;/);
+assert.match(stylesheet,/\\.native-source-chip-trigger\\[aria-expanded="true"\\]\\+\\.native-source-chip-links\\s*\\{display:grid\\}/);
+sourceChipTrigger.click();
+assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
+  "the source control must open its grouped citation cards on touch/click");
+sourceChipTrigger.click();
+assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false",
+  "the source control must toggle the citation cards closed");
+sourceChipTrigger.click();
+assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true");
+assert.equal(documentListeners.has("pointerdown"),true,
+  "outside-click dismissal must be installed once for all citation popovers");
+documentListeners.get("pointerdown")({target:googlePlaySourceHost});
+assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false",
+  "clicking outside a citation popover must close it");
 
 const renderedAudio = findTag(renderedHost,"audio");
 const renderedVideo = findTag(renderedHost,"video");
