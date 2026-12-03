@@ -1098,10 +1098,11 @@ test("GitHub Artifacts require a known Actions run and Commit compare requires k
   const h=makeHarness({
     planner:[
       JSON.stringify({tool_calls:[{name:"github.list_workflow_runs",arguments:{repository:"acme/project",branch:"main"}}]}),
-      JSON.stringify({tool_calls:[{name:"github.list_workflow_run_artifacts",arguments:{repository:"acme/project",run_id:987654321}}]}),
-      JSON.stringify({tool_calls:[{name:"github.list_branches",arguments:{repository:"acme/project"}}]}),
+      JSON.stringify({tool_calls:[
+        {name:"github.list_workflow_run_artifacts",arguments:{repository:"acme/project",run_id:987654321}},
+        {name:"github.list_branches",arguments:{repository:"acme/project"}},
+      ]}),
       JSON.stringify({tool_calls:[{name:"github.compare_commits",arguments:{repository:"acme/project",base:"main",head:"feature/patch"}}]}),
-      '{"tool_calls":[]}',
     ],
     toolHandler:async (provider,tool,args) => {
       if(tool==="list_workflow_runs") return {data:[{id:987654321,branch:"main"}]};
