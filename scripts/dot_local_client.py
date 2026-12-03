@@ -20,6 +20,14 @@ import re
 LOCAL_PREVIEW_FPS=10
 LOCAL_PREVIEW_DURATION_SECONDS=30*60
 LOCAL_PREVIEW_MAX_FRAMES=LOCAL_PREVIEW_FPS*LOCAL_PREVIEW_DURATION_SECONDS
+LOCAL_JOB_COMPLETION_GRACE_SECONDS=115
+
+
+def completion_window_seconds(action):
+    # Preview uploads renew the server-side claim for every accepted frame;
+    # unlike one-shot requests, a valid preview may run for the full 30 minutes.
+    return (LOCAL_PREVIEW_DURATION_SECONDS+LOCAL_JOB_COMPLETION_GRACE_SECONDS
+            if action=="preview" else LOCAL_JOB_COMPLETION_GRACE_SECONDS)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -217,15 +225,18 @@ def execute_local_job(job, check, upload, *, allow_input=False):
             return "completed",data,pixel_sha256
         if action=="preview":
             started=time.monotonic()
-            for sequence in range(1,LOCAL_PREVIEW_MAX_FRAMES+1):
-                if time.monotonic()-started>=LOCAL_PREVIEW_DURATION_SECONDS:
-                    break
-                check()
-                upload(sequence,capture_jpeg())
-                next_frame_at=started+sequence/LOCAL_PREVIEW_FPS
-                delay=next_frame_at-time.monotonic()
-                if delay>0:
-                    time.sleep(delay)
+            try:
+                for sequence in range(1,LOCAL_PREVIEW_MAX_FRAMES+1):
+                    if time.monotonic()-started>=LOCAL_PREVIEW_DURATION_SECONDS:
+                        break
+                    check()
+                    upload(sequence,capture_jpeg())
+                    next_frame_at=started+sequence/LOCAL_PREVIEW_FPS
+                    delay=next_frame_at-time.monotonic()
+                    if delay>0:
+                        time.sleep(delay)
+            except KeyboardInterrupt:
+                print("Preview stopped by local user.")
             return "completed","",""
         path=input("Enter the local text file you explicitly choose to share: ").strip()
         return read_selected_text(
@@ -285,7 +296,7 @@ def main():
                     def upload(sequence,data):
                         post(opener,origin,endpoint+"/preview",{"claim":claim,"sequence":sequence,"data":data},token)
                     status,data,frame_sha256=execute_local_job(job,check,upload,allow_input=args.allow_input)
-                    if time.monotonic()-started<115:
+                    if time.monotonic()-started<completion_window_seconds(job.get("action")):
                         # A lost completion acknowledgement never triggers
                         # another capture or a duplicate upload.
                         payload={"claim":claim,"status":status,"data":data}
