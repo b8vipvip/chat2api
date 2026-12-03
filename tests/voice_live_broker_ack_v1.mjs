@@ -11,10 +11,16 @@ const implementation=source.slice(start,end);
 function harness() {
   const timers=new Map();
   let nextTimer=1;
+  let markFirstSend;
+  const firstSend=new Promise(resolve=>{markFirstSend=resolve;});
   const socket={
     readyState:1,
     sent:[],
-    send(raw){this.sent.push(JSON.parse(raw));},
+    send(raw){
+      const message=JSON.parse(raw);
+      this.sent.push(message);
+      markFirstSend(message);
+    },
   };
   const context={
     socket,
@@ -25,18 +31,22 @@ function harness() {
     Promise,Map,String,Number,Boolean,JSON,
   };
   const api=vm.runInNewContext(
-    implementation + "\n({awaitVoiceEventAck,handleVoiceEventAck,rejectPendingVoiceEventAcks,pendingVoiceEventAcks})",
+    implementation + "\n({awaitVoiceEventAck,handleVoiceEventAck,rejectPendingVoiceEventAcks,pendingVoiceEventAcks,beginVoiceResumeGate,finishVoiceResumeGate})",
     context,
   );
-  return {socket,timers,api};
+  return {socket,timers,api,firstSend};
 }
 
 {
   const h=harness();
   const event={type:"image.progress",kind:"voice-live",request_id:"voicereq_12345678",live_event:"session.ready"};
+  h.api.beginVoiceResumeGate(h.socket);
   const pending=h.api.awaitVoiceEventAck(event);
+  await Promise.resolve();
+  assert.equal(h.socket.sent.length,0,"an event must wait for the Worker to reclaim its session");
+  assert.equal(h.api.finishVoiceResumeGate(h.socket,{requestId:event.request_id,resumed:true}),true);
+  const sent=await h.firstSend;
   assert.equal(h.socket.sent.length,1);
-  const sent=h.socket.sent[0];
   assert.equal(sent.worker_event_ack_id,"11111111-2222-4333-8444-555555555555");
   assert.equal(sent.live_event,"session.ready");
   assert.equal(h.api.pendingVoiceEventAcks.size,1);
@@ -67,7 +77,7 @@ function harness() {
   const h=harness();
   const event={type:"image.progress",kind:"voice-live",request_id:"voicereq_87654321",live_event:"response.done"};
   const pending=h.api.awaitVoiceEventAck(event);
-  const sent=h.socket.sent[0];
+  const sent=await h.firstSend;
   assert.equal(h.api.handleVoiceEventAck({
     type:"voice.event.ack",event_id:sent.worker_event_ack_id,
     request_id:event.request_id,accepted:false,reason:"request-not-owned-or-active",
@@ -83,6 +93,7 @@ function harness() {
   const pending=h.api.awaitVoiceEventAck({
     type:"image.progress",kind:"voice-live",request_id:"voicereq_timeout",live_event:"response.audio.delta",
   });
+  await h.firstSend;
   const [timerId,timer]=[...h.timers.entries()][0];
   assert.equal(timer.ms,8000);
   timer.fn();
@@ -98,6 +109,7 @@ function harness() {
   const pending=h.api.awaitVoiceEventAck({
     type:"image.progress",kind:"voice-live",request_id:"voicereq_disconnect",live_event:"session.closed",
   });
+  await h.firstSend;
   h.api.rejectPendingVoiceEventAcks("socket-closed-before-broker-ack",h.socket);
   const disconnected=await pending;
   assert.equal(disconnected.ok,false);
@@ -113,6 +125,20 @@ function harness() {
   assert.equal(result.ok,false);
   assert.equal(result.error,"invalid-voice-event-envelope");
   assert.equal(h.socket.sent.length,0);
+}
+
+{
+  const h=harness();
+  const event={type:"image.progress",kind:"voice-live",request_id:"voicereq_denied",live_event:"session.ready"};
+  h.api.beginVoiceResumeGate(h.socket);
+  const pending=h.api.awaitVoiceEventAck(event);
+  assert.equal(h.api.finishVoiceResumeGate(h.socket,{requestId:event.request_id,resumed:false}),true);
+  const denied=await pending;
+  assert.equal(denied.ok,false);
+  assert.equal(denied.error,"voice-session-not-resumable");
+  assert.equal(h.socket.sent.length,0);
+  assert.equal(h.api.pendingVoiceEventAcks.size,0);
+  assert.equal(h.timers.size,0);
 }
 
 console.log("voice-live-broker-ack-v1-passed");
