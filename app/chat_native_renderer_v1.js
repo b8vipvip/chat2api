@@ -287,14 +287,20 @@
       const rect=wrapper.getBoundingClientRect?.();
       const viewportWidth=Number(window.innerWidth);
       if(!rect || !Number.isFinite(viewportWidth) || viewportWidth<=0)return;
-      const estimatedWidth=Math.min(360,Math.max(240,viewportWidth-24));
+      const estimatedWidth=Math.min(360,Math.max(0,viewportWidth-24));
       const alignRight=rect.left+estimatedWidth>viewportWidth-12;
       links.style.left=alignRight?"auto":"0";
       links.style.right=alignRight?"0":"auto";
       const viewportHeight=Number(window.innerHeight);
       if(Number.isFinite(viewportHeight) && viewportHeight>0){
-        const estimatedHeight=Math.min(360,Math.max(120,viewportHeight*0.55));
-        const placeBelow=rect.top<estimatedHeight+12;
+        const top=Number(rect.top);
+        const height=Number(rect.height)||0;
+        const bottom=Number.isFinite(Number(rect.bottom))?Number(rect.bottom):top+height;
+        const estimatedHeight=Math.min(360,Math.max(0,viewportHeight*0.55));
+        const spaceAbove=Math.max(0,top-8);
+        const spaceBelow=Math.max(0,viewportHeight-bottom-8);
+        const placeBelow=spaceBelow>=estimatedHeight ||
+          (spaceAbove<estimatedHeight && spaceBelow>=spaceAbove);
         links.style.top=placeBelow?"calc(100% + 8px)":"auto";
         links.style.bottom=placeBelow?"auto":"calc(100% + 8px)";
       }
