@@ -1990,7 +1990,81 @@ const popupButtonSnapshot=interactionApi.snapshot({
   requestId:"req_native_popupbutton1",submitStartedAt:Date.now(),
   lastCandidateNode:new Element("DIV",[popupButton]),
 });
-assert.equal(Boolean(popupButtonSnapshot?.root?.children?.some(node=>node.control?.kind==="action")),false);
+assert.equal(Boolean(popupButtonSnapshot?.root?.children?.some(node=>node.control?.kind==="action")),false,
+  "a popup trigger without an exact controlled menu must remain inert");
+
+{
+  const trigger=new Element("BUTTON",[],{
+    type:"button","aria-label":"More actions","aria-haspopup":"menu",
+    "aria-controls":"assistant-actions","aria-expanded":"false",
+  });
+  trigger.type="button";trigger.disabled=false;
+  const menuItem=new Element("DIV",[],{role:"menuitem","aria-label":"Copy link"});
+  menuItem.disabled=false;
+  const menu=new Element("DIV",[menuItem],{
+    id:"assistant-actions",role:"menu","aria-label":"Assistant actions",
+  });
+  const root=new Element("DIV",[trigger,menu]);
+  trigger.getRootNode=()=>({getElementById:id=>id==="assistant-actions"?menu:null});
+  trigger.click=()=>{
+    trigger.attributes["aria-expanded"]=trigger.getAttribute("aria-expanded")==="true"?"false":"true";
+    trigger.dispatchEvent({type:"click"});
+  };
+  const requestId="req_native_popup_menu_123";
+  const snapshot=interactionApi.snapshot({
+    requestId,submitStartedAt:Date.now(),lastCandidateNode:root,
+  });
+  assert.ok(snapshot,"a same-reply menu with an explicit trigger association must be captured");
+  const [triggerNode,menuNode]=snapshot.root.children;
+  assert.deepEqual(JSON.parse(JSON.stringify(triggerNode.control)),{
+    kind:"toggle",label:"More actions",disabled:false,pressed:false,role:"disclosure",
+  });
+  assert.equal(menuNode.children[0].control.label,"Copy link");
+  assert.deepEqual(dispatchNativeAction("set_pressed",triggerNode.interaction_id,true,
+    snapshot.revision,requestId),{ok:true,revision:snapshot.revision+1});
+  assert.equal(trigger.getAttribute("aria-expanded"),"true",
+    "opening a captured menu must click only its original explicit trigger");
+  const clickCount=trigger.dispatchedEvents.filter(type=>type==="click").length;
+  menu.setAttribute("role","dialog");
+  assert.equal(dispatchNativeAction("set_pressed",triggerNode.interaction_id,false,
+    snapshot.revision+1,requestId).ok,false,
+    "a menu trigger must not control a popup whose semantic role changed after capture");
+  assert.equal(trigger.dispatchedEvents.filter(type=>type==="click").length,clickCount);
+}
+
+{
+  const trigger=new Element("BUTTON",[],{
+    type:"button","aria-label":"Open preview","aria-haspopup":"dialog",
+    "aria-controls":"assistant-preview","aria-expanded":"false",
+  });
+  trigger.type="button";trigger.disabled=false;
+  const dialog=new Element("DIALOG",[],{id:"assistant-preview","aria-modal":"true"});
+  dialog.open=false;
+  const root=new Element("DIV",[trigger,dialog]);
+  trigger.getRootNode=()=>({getElementById:id=>id==="assistant-preview"?dialog:null});
+  trigger.click=()=>{
+    dialog.open=!dialog.open;
+    trigger.attributes["aria-expanded"]=dialog.open?"true":"false";
+    trigger.dispatchEvent({type:"click"});
+  };
+  const requestId="req_native_popup_dialog_123";
+  const snapshot=interactionApi.snapshot({
+    requestId,submitStartedAt:Date.now(),lastCandidateNode:root,
+  });
+  assert.ok(snapshot,"a closed same-reply native dialog may expose its safe trigger");
+  const triggerNode=snapshot.root.children[0];
+  assert.equal(triggerNode.control.pressed,false);
+  assert.deepEqual(dispatchNativeAction("set_pressed",triggerNode.interaction_id,true,
+    snapshot.revision,requestId),{ok:true,revision:snapshot.revision+1});
+  assert.equal(dialog.open,true);
+  assert.equal(trigger.getAttribute("aria-expanded"),"true");
+  dialog.setAttribute("role","menu");
+  assert.equal(dispatchNativeAction("set_pressed",triggerNode.interaction_id,false,
+    snapshot.revision+1,requestId).ok,false,
+    "a dialog trigger must not activate after its controlled target changes type");
+  assert.equal(dialog.open,true);
+}
+
 console.log("native-custom-aria-actions-and-switches-passed");
 
 
