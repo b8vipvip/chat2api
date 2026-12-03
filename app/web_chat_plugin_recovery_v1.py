@@ -178,6 +178,15 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False):
                 for linked in item.get("linked_issues",[]) if isinstance(item.get("linked_issues",[]),list) else []:
                     if number(linked):
                         issues.add((repo,linked))
+                linked_refs = item.get("linked_issue_refs",[])
+                if isinstance(linked_refs,list):
+                    for linked in linked_refs[:30]:
+                        if not isinstance(linked,dict):
+                            continue
+                        linked_repo = linked.get("repository")
+                        linked_number = linked.get("number")
+                        if isinstance(linked_repo,str) and _REPO_EXACT.fullmatch(linked_repo) and number(linked_number):
+                            issues.add((linked_repo,linked_number))
             for key in ("default_branch","ref","branch","head","base","head_sha","base_sha"):
                 if clean(item.get(key),255):
                     refs.add((repo,item[key]))
