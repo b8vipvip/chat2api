@@ -692,13 +692,24 @@
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message.type === "chat2api.voice.live.recovery.status") {
       const active=state.active;
-      sendResponse({
-        ok:true,
-        active:Boolean(active && !active.stopped && active.requestId && active.sessionId),
-        requestId:active && !active.stopped ? String(active.requestId||"") : "",
-        sessionId:active && !active.stopped ? String(active.sessionId||"") : "",
-      });
-      return false;
+      if(!active || active.stopped || !active.requestId || !active.sessionId){
+        sendResponse({ok:true,active:false,requestId:"",sessionId:""});
+        return false;
+      }
+      postMain("voice.live.recovery.probe",active);
+      waitFor(()=>state.mainEvents.find(item=>
+        item.type==="voice.live.recovery.status" &&
+        item.request_id===active.requestId &&
+        item.session_id===active.sessionId
+      ),2000,50,active).then(result=>{
+        const confirmed=result?.active===true;
+        sendResponse({
+          ok:true,active:confirmed,
+          requestId:confirmed?String(active.requestId):"",
+          sessionId:confirmed?String(active.sessionId):"",
+        });
+      }).catch(()=>sendResponse({ok:true,active:false,requestId:"",sessionId:""}));
+      return true;
     }
     if (message.type === "chat2api.voice.live.start") {
       startLive(message)
