@@ -457,3 +457,92 @@ def test_live_voice_resume_requires_same_device_session_and_active_grace_lease()
 
     asyncio.run(scenario())
 
+
+
+def test_live_voice_resume_requires_exact_session_current_socket_and_grace_deadline() -> None:
+    async def scenario() -> None:
+        broker = RequestBroker()
+        state = await broker.create("voicereq_resume_binding_12345678", "worker-a")
+        original_socket = object()
+        replacement_socket = object()
+        unrelated_current_socket = object()
+        state.dispatch_socket = original_socket
+        state.diagnostics.update({
+            "voice_session_id": "gptlive_" + "a" * 32,
+            "voice_worker_disconnected": True,
+            "voice_worker_resume_deadline_mono": 100.0,
+        })
+
+        assert not await broker.resume_voice_worker_request(
+            state.request_id, client_id="worker-b",
+            session_id=state.diagnostics["voice_session_id"],
+            websocket=replacement_socket, current_socket=replacement_socket, now=99.0,
+        )
+        assert not await broker.resume_voice_worker_request(
+            state.request_id, client_id="worker-a", session_id="gptlive_" + "b" * 32,
+            websocket=replacement_socket, current_socket=replacement_socket, now=99.0,
+        )
+        assert not await broker.resume_voice_worker_request(
+            state.request_id, client_id="worker-a",
+            session_id=state.diagnostics["voice_session_id"],
+            websocket=replacement_socket, current_socket=unrelated_current_socket, now=99.0,
+        )
+        assert not await broker.resume_voice_worker_request(
+            state.request_id, client_id="worker-a",
+            session_id=state.diagnostics["voice_session_id"],
+            websocket=replacement_socket, current_socket=replacement_socket, now=101.0,
+        )
+        assert state.dispatch_socket is original_socket
+        assert state.diagnostics["voice_worker_disconnected"] is True
+        assert not state.voice_worker_reconnected.is_set()
+
+        assert await broker.resume_voice_worker_request(
+            state.request_id, client_id="worker-a",
+            session_id=state.diagnostics["voice_session_id"],
+            websocket=replacement_socket, current_socket=replacement_socket, now=99.0,
+        )
+        assert state.dispatch_socket is replacement_socket
+        assert state.diagnostics["voice_worker_disconnected"] is False
+        assert state.diagnostics["voice_worker_resume_count"] == 1
+        assert "voice_worker_resume_deadline_mono" not in state.diagnostics
+        assert state.voice_worker_reconnected.is_set()
+
+        # A retry of the same authenticated resume is idempotent; it does not
+        # rotate the lease or inflate the recovery count.
+        assert await broker.resume_voice_worker_request(
+            state.request_id, client_id="worker-a",
+            session_id=state.diagnostics["voice_session_id"],
+            websocket=replacement_socket, current_socket=replacement_socket, now=99.5,
+        )
+        assert state.diagnostics["voice_worker_resume_count"] == 1
+
+        stale_event = {
+            "type": "image.progress", "request_id": state.request_id,
+            "kind": "voice-live", "live_event": "response.done",
+        }
+        assert not await broker.publish_worker_event(
+            state.request_id, stale_event, client_id="worker-a",
+            websocket=original_socket, current_socket=replacement_socket,
+        )
+        assert await broker.publish_worker_event(
+            state.request_id, stale_event, client_id="worker-a",
+            websocket=replacement_socket, current_socket=replacement_socket,
+        )
+        await broker.release(state.request_id)
+
+        terminal = await broker.create("voicereq_resume_terminal_12345678", "worker-a")
+        terminal.dispatch_socket = original_socket
+        terminal.diagnostics.update({
+            "voice_session_id": "gptlive_" + "c" * 32,
+            "voice_worker_disconnected": True,
+            "voice_worker_resume_deadline_mono": 100.0,
+        })
+        terminal.terminal_event_type = "image.error"
+        assert not await broker.resume_voice_worker_request(
+            terminal.request_id, client_id="worker-a",
+            session_id=terminal.diagnostics["voice_session_id"],
+            websocket=replacement_socket, current_socket=replacement_socket, now=99.0,
+        )
+        await broker.release(terminal.request_id)
+
+    asyncio.run(scenario())
