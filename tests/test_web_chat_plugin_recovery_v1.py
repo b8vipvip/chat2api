@@ -186,7 +186,7 @@ def test_full_catalog_enforces_pagination_path_ref_run_and_review_cursor_provena
     ]
     def allowed(name,params):
         return recovery._allowed(name,params,prompt,history,bindings)
-    assert len(recovery._TOOLS)==28
+    assert len(recovery._TOOLS)==31
     assert allowed("github.get_file_contents",{**repo,"ref":"main","path":"README.md"})
     assert not allowed("github.get_file_contents",{**repo,"ref":"other","path":"README.md"})
     assert allowed("github.list_directory",{**repo,"ref":"main","path":"src"})
@@ -280,3 +280,47 @@ def test_cancel_interrupts_provider_io_and_does_not_start_another_read(tmp_path,
         with pytest.raises(PermissionError):
             await recovery.run_cancellable_provider(store,key,holder,prohibited)
     asyncio.run(scenario())
+
+
+
+def test_artifact_pr_patch_compare_and_prior_turn_provenance():
+    repo={"repository":"owner/repo"}
+    prompt="请继续审查之前的 PR 和 Actions 构建产物"
+    bindings={"github":"a"*64}
+    def row(tool,args,data,pagination=None):
+        return {"tool":tool,"arguments":args,"result":{"status":200,"connection_binding":"a"*64,
+            "body":{"data":data,**({"pagination":pagination} if pagination is not None else {})}}}
+    history=[
+        row("github.get_pull_request",repo|{"pull_number":12},[{
+            "repository":"owner/repo","number":12,"linked_issues":[44],"head_sha":"b"*40,"base_sha":"a"*40,
+        }]),
+        row("github.get_pull_request_files",repo|{"pull_number":12,"page":1},[{
+            "repository":"owner/repo","number":12,"filename":"src/feature.py","previous_filename":"",
+        }],{"page":1,"has_more":False}),
+        row("github.list_workflow_runs",repo,[{"id":987654321,"head_sha":"b"*40}]),
+        row("github.list_workflow_run_artifacts",repo|{"run_id":987654321,"page":1},[{
+            "repository":"owner/repo","run_id":987654321,"artifact_id":765,
+        }],{"page":1,"has_more":False}),
+        row("github.get_pull_request_file_patch",repo|{"pull_number":12,"path":"src/feature.py","offset":0},[{
+            "repository":"owner/repo","pull_number":12,"filename":"src/feature.py","has_more":True,"next_offset":12000,
+        }]),
+    ]
+    assert recovery._allowed("github.get_issue",repo|{"issue_number":44},prompt,history,bindings)
+    assert recovery._allowed("github.get_pull_request_file_patch",repo|{"pull_number":12,"path":"src/feature.py","offset":12000},prompt,history,bindings)
+    assert not recovery._allowed("github.get_pull_request_file_patch",repo|{"pull_number":12,"path":"src/other.py","offset":0},prompt,history,bindings)
+    assert recovery._allowed("github.list_workflow_run_artifacts",repo|{"run_id":987654321,"page":1},prompt,history,bindings)
+    assert recovery._allowed("github.compare_commits",repo|{"base":"main","head":"b"*40,"page":1},prompt,history,bindings)
+    assert not recovery._allowed("github.compare_commits",repo|{"base":"unknown","head":"another"},prompt,history,bindings)
+
+    conversation={"messages":[
+        {"id":"old","role":"assistant","toolEvents":[{
+            "status":"completed","arguments":json.dumps({"repository":"owner/repo","pull_number":12}),
+            "resultPreview":json.dumps({"tool":"github.get_pull_request","results":[{"repository":"owner/repo","number":12,"linked_issues":[44]}]}),
+        }]},
+        {"id":"new","role":"assistant","pending":True,"recoveryStatus":"tool_planning"},
+    ]}
+    prior=recovery._prior_context_rows(conversation,"new",bindings)
+    assert len(prior)==1 and prior[0]["prior_context"] is True
+    assert recovery._allowed("github.get_issue",repo|{"issue_number":44},prompt,prior,bindings)
+    tool_messages=recovery._tool_messages(prior)
+    assert "stale_prior_turn_locator_only" in tool_messages[0]["content"]

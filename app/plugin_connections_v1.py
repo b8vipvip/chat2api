@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import difflib
 import hashlib
 import html
 import json
@@ -195,12 +196,70 @@ def _github_log_excerpt(value: str, limit: int = 24000) -> tuple[str, list[str],
     return excerpt, [lines[index][:300] for index in markers[-12:]], len(lines), truncated
 
 
+def _github_offset(value: Any) -> int:
+    if value is None:
+        return 0
+    if type(value) is not int or not 0 <= value <= 300_000:
+        raise HTTPException(422, "offset must be an integer between 0 and 300000", headers=_PRIVATE_HEADERS)
+    return value
+
+
 def _github_page(value: Any) -> int:
     if value is None:
         return 1
     if type(value) is not int or not 1 <= value <= 100:
         raise HTTPException(422, "page must be an integer between 1 and 100", headers=_PRIVATE_HEADERS)
     return value
+
+
+async def _github_request_with_retry(client: Any, method: str, url: str, **kwargs: Any) -> Any:
+    """Retry idempotent GitHub reads on transient transport and rate-limit responses."""
+    request = getattr(client, method.lower(), None)
+    if not callable(request) or method.upper() not in {"GET", "POST"}:
+        raise ValueError("unsupported GitHub request method")
+    for attempt in range(3):
+        try:
+            response = await request(url, **kwargs)
+        except (httpx.TimeoutException, httpx.TransportError):
+            if attempt >= 2:
+                raise
+            await asyncio.sleep(0.2 * (attempt + 1))
+            continue
+        status = getattr(response, "status_code", 0)
+        headers = getattr(response, "headers", {}) or {}
+        retryable = status in {429, 500, 502, 503, 504}
+        if status == 403:
+            try:
+                message = str(response.json().get("message") or "").lower()
+            except (ValueError, AttributeError):
+                message = ""
+            retryable = bool(headers.get("Retry-After")) or "secondary rate limit" in message or "abuse detection" in message
+        if not retryable or attempt >= 2:
+            return response
+        retry_after = headers.get("Retry-After")
+        delay = 0.2 * (attempt + 1)
+        if isinstance(retry_after, str) and retry_after.isdigit():
+            requested_delay = int(retry_after)
+            if requested_delay > 2:
+                return response
+            delay = max(delay, float(requested_delay))
+        await asyncio.sleep(delay)
+    return response
+
+
+def _github_linked_issue_numbers(value: Any) -> list[int]:
+    if not isinstance(value, str):
+        return []
+    numbers: list[int] = []
+    seen: set[int] = set()
+    for match in re.finditer(r"(?<![A-Za-z0-9_/])#([1-9][0-9]{0,9})\b", value):
+        number = int(match.group(1))
+        if number not in seen and number <= 2_147_483_647:
+            seen.add(number)
+            numbers.append(number)
+        if len(numbers) >= 30:
+            break
+    return numbers
 
 
 def _github_has_more(response: Any) -> bool:
@@ -1027,12 +1086,12 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
             "provider_revocation": revocation_status,
         }, headers=_PRIVATE_HEADERS)
 
-    async def access_token_for(user_id: str, provider_id: str) -> str:
+    async def access_token_for(user_id: str, provider_id: str, *, force_refresh: bool = False) -> str:
         connection = store.connection(user_id, provider_id)
         if not connection:
             raise HTTPException(409, "请先连接此插件账户", headers=_PRIVATE_HEADERS)
         expires_at = connection.get("expires_at")
-        if not expires_at or int(expires_at) > int(time.time()) + 60:
+        if not force_refresh and (not expires_at or int(expires_at) > int(time.time()) + 60):
             return str(connection["access_token"])
         if not connection.get("refresh_token"):
             store.disconnect(user_id, provider_id)
@@ -1180,13 +1239,26 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         "Accept": "application/vnd.github+json",
                         "X-GitHub-Api-Version": "2022-11-28",
                     }
+
+                    async def github_request(method: str, url: str, **kwargs: Any) -> Any:
+                        nonlocal token
+                        response = await _github_request_with_retry(client, method, url, **kwargs)
+                        if response.status_code == 401:
+                            # A provider-side 401 may be an expired access token even
+                            # when its cached expires_at is still in the future.
+                            token = await access_token_for(user_id, provider_id, force_refresh=True)
+                            request_headers = kwargs.get("headers")
+                            if isinstance(request_headers, dict):
+                                request_headers["Authorization"] = "Bearer " + token
+                            response = await _github_request_with_retry(client, method, url, **kwargs)
+                        return response
                     if tool_name == "search_repositories":
                         query = payload.get("query")
                         query = query.strip() if isinstance(query, str) else ""
                         if not query or len(query) > 200:
                             raise HTTPException(422, "query must contain 1-200 characters", headers=_PRIVATE_HEADERS)
                         page = _github_page(payload.get("page"))
-                        response = await client.get(
+                        response = await github_request("GET", 
                             "https://api.github.com/search/repositories",
                             params={"q": query, "per_page": 10, "page": page, "sort": "updated", "order": "desc"},
                             headers=github_headers,
@@ -1206,7 +1278,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         }
                     elif tool_name == "get_repository":
                         repository = _github_repo_name(payload.get("repository"))
-                        response = await client.get(
+                        response = await github_request("GET", 
                             "https://api.github.com/repos/" + repository,
                             headers=github_headers,
                         )
@@ -1230,7 +1302,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         if not isinstance(state, str) or state not in {"open", "closed", "all"}:
                             raise HTTPException(422, "state must be open, closed or all", headers=_PRIVATE_HEADERS)
                         page = _github_page(payload.get("page"))
-                        response = await client.get(
+                        response = await github_request("GET", 
                             "https://api.github.com/repos/" + repository + "/issues",
                             params={"state": state, "per_page": 20, "page": page},
                             headers=github_headers,
@@ -1247,7 +1319,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                     elif tool_name == "get_issue":
                         repository = _github_repo_name(payload.get("repository"))
                         issue_number = _github_resource_number(payload.get("issue_number"))
-                        response = await client.get(
+                        response = await github_request("GET", 
                             "https://api.github.com/repos/" + repository + "/issues/" + str(issue_number),
                             headers=github_headers,
                         )
@@ -1269,7 +1341,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         if not isinstance(state, str) or state not in {"open", "closed", "all"}:
                             raise HTTPException(422, "state must be open, closed or all", headers=_PRIVATE_HEADERS)
                         page = _github_page(payload.get("page"))
-                        response = await client.get(
+                        response = await github_request("GET", 
                             "https://api.github.com/repos/" + repository + "/pulls",
                             params={"state": state, "per_page": 20, "page": page, "sort": "updated", "direction": "desc"},
                             headers=github_headers,
@@ -1288,7 +1360,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                     elif tool_name == "get_pull_request":
                         repository = _github_repo_name(payload.get("repository"))
                         issue_number = _github_resource_number(payload.get("pull_number"))
-                        response = await client.get(
+                        response = await github_request("GET", 
                             "https://api.github.com/repos/" + repository + "/pulls/" + str(issue_number),
                             headers=github_headers,
                         )
@@ -1303,6 +1375,9 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             "mergeable": row.get("mergeable"),
                             "head": str((row.get("head") or {}).get("ref") or "")[:200],
                             "base": str((row.get("base") or {}).get("ref") or "")[:200],
+                            "head_sha": str((row.get("head") or {}).get("sha") or "")[:40],
+                            "base_sha": str((row.get("base") or {}).get("sha") or "")[:40],
+                            "linked_issues": _github_linked_issue_numbers(row.get("body")),
                             "changed_files": row.get("changed_files"),
                             "additions": row.get("additions"), "deletions": row.get("deletions"),
                             "commits": row.get("commits"), "created_at": row.get("created_at"),
@@ -1312,9 +1387,9 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         repository = _github_repo_name(payload.get("repository"))
                         pull_number = _github_resource_number(payload.get("pull_number"))
                         page = _github_page(payload.get("page"))
-                        response = await client.get(
+                        response = await github_request("GET", 
                             "https://api.github.com/repos/" + repository + "/pulls/" + str(pull_number) + "/files",
-                            params={"per_page": 5, "page": page},
+                            params={"per_page": 20, "page": page},
                             headers=github_headers,
                         )
                         response.raise_for_status()
@@ -1323,8 +1398,9 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             raise HTTPException(502, "GitHub returned an invalid pull request file list", headers=_PRIVATE_HEADERS)
                         link_header = str(getattr(response, "headers", {}).get("Link") or "")
                         has_more = _github_has_more(response)
-                        pagination = {"page": page, "per_page": 5, "has_more": has_more}
+                        pagination = {"page": page, "per_page": 20, "has_more": has_more}
                         data = [{
+                            "repository": repository,
                             "number": pull_number,
                             "page": page,
                             "has_more": has_more,
@@ -1337,9 +1413,109 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             "previous_filename": str(row.get("previous_filename") or "")[:500],
                             "url": row.get("blob_url") or row.get("html_url"),
                             "patch_available": isinstance(row.get("patch"), str),
-                            "patch": str(row.get("patch") or "")[:6000],
-                            "patch_truncated": len(str(row.get("patch") or "")) > 6000,
-                        } for row in payload_rows[:5] if isinstance(row, dict)]
+                            "patch": str(row.get("patch") or "")[:2000],
+                            "patch_truncated": len(str(row.get("patch") or "")) > 2000,
+                        } for row in payload_rows[:20] if isinstance(row, dict)]
+                    elif tool_name == "get_pull_request_file_patch":
+                        repository = _github_repo_name(payload.get("repository"))
+                        pull_number = _github_resource_number(payload.get("pull_number"))
+                        path, encoded_path = _github_file_path(payload.get("path"))
+                        offset = _github_offset(payload.get("offset"))
+                        pr_response = await github_request(
+                            "GET", "https://api.github.com/repos/" + repository + "/pulls/" + str(pull_number),
+                            headers=github_headers,
+                        )
+                        pr_response.raise_for_status()
+                        pr_row = pr_response.json()
+                        base_sha = str(((pr_row.get("base") or {}).get("sha")) or "")
+                        head_sha = str(((pr_row.get("head") or {}).get("sha")) or "")
+                        if not re.fullmatch(r"[0-9a-fA-F]{40}", base_sha) or not re.fullmatch(r"[0-9a-fA-F]{40}", head_sha):
+                            raise HTTPException(502, "GitHub Pull Request 缺少有效的 base/head SHA", headers=_PRIVATE_HEADERS)
+                        file_row = None
+                        for file_page in range(1, 4):
+                            files_response = await github_request(
+                                "GET", "https://api.github.com/repos/" + repository + "/pulls/" + str(pull_number) + "/files",
+                                params={"per_page": 100, "page": file_page}, headers=github_headers,
+                            )
+                            files_response.raise_for_status()
+                            file_rows = files_response.json()
+                            if not isinstance(file_rows, list):
+                                raise HTTPException(502, "GitHub returned an invalid pull request file list", headers=_PRIVATE_HEADERS)
+                            file_row = next((row for row in file_rows if isinstance(row, dict) and row.get("filename") == path), None)
+                            if file_row or not _github_has_more(files_response):
+                                break
+                        if not file_row:
+                            raise HTTPException(404, "文件不属于该 Pull Request，或超出 GitHub 文件列表上限", headers=_PRIVATE_HEADERS)
+                        patch_value = file_row.get("patch")
+                        patch_source = "github"
+                        source_truncated = False
+                        if isinstance(patch_value, str):
+                            patch_text = patch_value
+                        else:
+                            patch_source = "reconstructed"
+                            old_path = str(file_row.get("previous_filename") or path)
+                            async def read_text_at_ref(file_path: str, commit_ref: str) -> str | None:
+                                _, safe_path = _github_file_path(file_path)
+                                content_response = await github_request(
+                                    "GET", "https://api.github.com/repos/" + repository + "/contents/" + safe_path,
+                                    params={"ref": commit_ref}, headers=github_headers,
+                                )
+                                if content_response.status_code == 404:
+                                    return ""
+                                content_response.raise_for_status()
+                                content_row = content_response.json()
+                                encoded = content_row.get("content") if isinstance(content_row, dict) else None
+                                size = content_row.get("size") if isinstance(content_row, dict) else None
+                                if type(size) is not int or size > 1_000_000 or not isinstance(encoded, str):
+                                    return None
+                                try:
+                                    decoded = base64.b64decode("".join(encoded.split()), validate=False)
+                                    text_value = decoded.decode("utf-8")
+                                except (ValueError, UnicodeDecodeError):
+                                    return None
+                                return None if "\x00" in text_value else text_value
+                            old_text, new_text = await asyncio.gather(
+                                read_text_at_ref(old_path, base_sha),
+                                read_text_at_ref(path, head_sha),
+                            )
+                            if old_text is None or new_text is None:
+                                patch_text = ""
+                                patch_source = "unavailable"
+                            else:
+                                chunks = []
+                                patch_chars = 0
+                                for line in difflib.unified_diff(
+                                    old_text.splitlines(keepends=True), new_text.splitlines(keepends=True),
+                                    fromfile="a/" + old_path, tofile="b/" + path,
+                                ):
+                                    if patch_chars + len(line) > 300_000:
+                                        source_truncated = True
+                                        break
+                                    chunks.append(line)
+                                    patch_chars += len(line)
+                                patch_text = "".join(chunks)
+                        patch_length = len(patch_text)
+                        chunk_size = 12000
+                        if offset > patch_length:
+                            raise HTTPException(416, "patch offset exceeds available diff length", headers=_PRIVATE_HEADERS)
+                        patch_chunk = patch_text[offset:offset + chunk_size]
+                        next_offset = offset + len(patch_chunk)
+                        has_more = next_offset < patch_length
+                        patch_available = patch_source != "unavailable"
+                        data = [{
+                            "repository": repository, "pull_number": pull_number,
+                            "filename": path, "previous_filename": str(file_row.get("previous_filename") or "")[:500],
+                            "status": str(file_row.get("status") or "")[:40],
+                            "additions": file_row.get("additions"), "deletions": file_row.get("deletions"),
+                            "changes": file_row.get("changes"), "sha": str(file_row.get("sha") or "")[:40],
+                            "patch": patch_chunk, "patch_offset": offset, "patch_length": patch_length,
+                            "patch_available": patch_available, "patch_source": patch_source,
+                            "patch_truncated": has_more or source_truncated,
+                            "source_truncated": source_truncated,
+                            "has_more": has_more, "next_offset": next_offset if has_more else None,
+                            "url": file_row.get("html_url") or ("https://github.com/" + repository + "/pull/" + str(pull_number)),
+                        }]
+                        pagination = {"offset": offset, "has_more": has_more, "next_offset": next_offset if has_more else None}
                     elif tool_name == "list_commits":
                         repository = _github_repo_name(payload.get("repository"))
                         page = _github_page(payload.get("page"))
@@ -1347,7 +1523,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         ref = _github_ref(payload.get("ref"))
                         if ref:
                             params["sha"] = ref
-                        response = await client.get(
+                        response = await github_request("GET", 
                             "https://api.github.com/repos/" + repository + "/commits",
                             params=params,
                             headers=github_headers,
@@ -1367,7 +1543,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         if not query or len(query) > 256:
                             raise HTTPException(422, "query must contain 1-256 characters", headers=_PRIVATE_HEADERS)
                         page = _github_page(payload.get("page"))
-                        response = await client.get(
+                        response = await github_request("GET", 
                             "https://api.github.com/search/code",
                             params={"q": query, "per_page": 10, "page": page},
                             headers=github_headers,
@@ -1417,7 +1593,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 suffix = f"/issues/{number}/comments"
                             else:
                                 suffix = f"/pulls/{number}/" + ("reviews" if tool_name == "list_pull_reviews" else "comments")
-                        response = await client.get(
+                        response = await github_request("GET", 
                             "https://api.github.com/repos/" + repository + suffix,
                             params={"per_page": 20, "page": page}, headers=github_headers,
                         )
@@ -1456,7 +1632,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             raise HTTPException(422, "sha must be a 7-40 character hexadecimal commit SHA", headers=_PRIVATE_HEADERS)
                         # GitHub's commit-detail endpoint does not paginate its files array.
                         # It returns at most 300 changed files; never pretend page=N is supported.
-                        response = await client.get(
+                        response = await github_request("GET", 
                             "https://api.github.com/repos/" + repository + "/commits/" + sha,
                             headers=github_headers,
                         )
@@ -1487,6 +1663,52 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             "github_api_file_cap_reached": len(raw.get("files") or []) >= 300,
                         }]
                         pagination = {"page": 1, "per_page": 20, "has_more": False}
+                    elif tool_name == "compare_commits":
+                        repository = _github_repo_name(payload.get("repository"))
+                        base_ref = _github_ref(payload.get("base"))
+                        head_ref = _github_ref(payload.get("head"))
+                        if not base_ref or not head_ref or base_ref == head_ref:
+                            raise HTTPException(422, "base and head must be two distinct GitHub refs", headers=_PRIVATE_HEADERS)
+                        page = _github_page(payload.get("page"))
+                        compare_path = quote(base_ref, safe="/") + "..." + quote(head_ref, safe="/")
+                        response = await github_request(
+                            "GET", "https://api.github.com/repos/" + repository + "/compare/" + compare_path,
+                            params={"per_page": 100, "page": page}, headers=github_headers,
+                        )
+                        response.raise_for_status()
+                        raw = response.json()
+                        if not isinstance(raw, dict):
+                            raise HTTPException(502, "Invalid GitHub compare response", headers=_PRIVATE_HEADERS)
+                        raw_files = raw.get("files") if isinstance(raw.get("files"), list) else []
+                        data = [{
+                            "repository": repository, "base": base_ref, "head": head_ref,
+                            "status": str(raw.get("status") or "")[:40],
+                            "ahead_by": raw.get("ahead_by"), "behind_by": raw.get("behind_by"),
+                            "total_commits": raw.get("total_commits"),
+                            "merge_base_sha": str(((raw.get("merge_base_commit") or {}).get("sha")) or "")[:40],
+                            "commits": [{
+                                "sha": str(row.get("sha") or "")[:40],
+                                "message": str(((row.get("commit") or {}).get("message")) or "")[:1000],
+                                "url": row.get("html_url"),
+                            } for row in (raw.get("commits") or [])[:20] if isinstance(row, dict)],
+                            "files": [{
+                                "filename": str(row.get("filename") or "")[:500],
+                                "previous_filename": str(row.get("previous_filename") or "")[:500],
+                                "status": str(row.get("status") or "")[:40],
+                                "additions": row.get("additions"), "deletions": row.get("deletions"),
+                                "changes": row.get("changes"),
+                                "patch": str(row.get("patch") or "")[:3000],
+                                "patch_available": isinstance(row.get("patch"), str),
+                                "patch_truncated": len(str(row.get("patch") or "")) > 3000,
+                                "url": row.get("blob_url") or row.get("html_url"),
+                            } for row in raw_files[:50] if isinstance(row, dict)],
+                            "files_returned_by_github": len(raw_files),
+                            "files_included": min(len(raw_files), 50),
+                            "files_truncated": len(raw_files) > 50,
+                            "files_api_cap_reached": len(raw_files) >= 300,
+                            "url": "https://github.com/" + repository + "/compare/" + compare_path,
+                        }]
+                        pagination = {"page": page, "per_page": 100, "has_more": _github_has_more(response)}
                     elif tool_name == "list_directory":
                         repository = _github_repo_name(payload.get("repository"))
                         path_value = payload.get("path", "")
@@ -1496,7 +1718,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             directory, encoded_path = _github_file_path(path_value)
                         ref = _github_ref(payload.get("ref"))
                         page = _github_page(payload.get("page"))
-                        response = await client.get(
+                        response = await github_request("GET", 
                             "https://api.github.com/repos/" + repository + "/contents" + ("/" + encoded_path if encoded_path else ""),
                             params={"ref": ref} if ref else None, headers=github_headers,
                         )
@@ -1528,7 +1750,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 raise HTTPException(422, "Do not combine repository with a repo: search qualifier", headers=_PRIVATE_HEADERS)
                             query = "repo:" + repository + " " + query
                         page = _github_page(payload.get("page"))
-                        response = await client.get(
+                        response = await github_request("GET", 
                             "https://api.github.com/search/issues",
                             params={"q": query, "per_page": 10, "page": page, "sort": "updated", "order": "desc"},
                             headers=github_headers,
@@ -1572,7 +1794,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 if not isinstance(status_value, str) or status_value not in {"queued", "in_progress", "completed", "waiting", "requested", "pending"}:
                                     raise HTTPException(422, "workflow status is invalid", headers=_PRIVATE_HEADERS)
                                 params["status"] = status_value
-                        response = await client.get(
+                        response = await github_request("GET", 
                             "https://api.github.com/repos/" + repository + suffix,
                             params=params, headers=github_headers,
                         )
@@ -1623,11 +1845,35 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         pagination = {"page": page, "per_page": 20, "has_more": _github_has_more(response)}
                         if tool_name == "list_workflow_runs" and type(raw.get("total_count")) is int:
                             pagination["total_count"] = raw["total_count"]
+                    elif tool_name == "list_workflow_run_artifacts":
+                        repository = _github_repo_name(payload.get("repository"))
+                        run_id = _github_run_id(payload.get("run_id"))
+                        page = _github_page(payload.get("page"))
+                        response = await github_request(
+                            "GET", "https://api.github.com/repos/" + repository + "/actions/runs/" + str(run_id) + "/artifacts",
+                            params={"per_page": 100, "page": page}, headers=github_headers,
+                        )
+                        response.raise_for_status()
+                        raw = response.json()
+                        if not isinstance(raw, dict) or not isinstance(raw.get("artifacts"), list):
+                            raise HTTPException(502, "Invalid GitHub workflow artifacts response", headers=_PRIVATE_HEADERS)
+                        data = [{
+                            "repository": repository, "run_id": run_id,
+                            "artifact_id": row.get("id"),
+                            "name": str(row.get("name") or "")[:255],
+                            "size_in_bytes": row.get("size_in_bytes"),
+                            "expired": row.get("expired") is True,
+                            "created_at": row.get("created_at"),
+                            "expires_at": row.get("expires_at"),
+                            "url": "https://github.com/" + repository + "/actions/runs/" + str(run_id),
+                        } for row in raw["artifacts"][:100] if isinstance(row, dict)]
+                        pagination = {"page": page, "per_page": 100, "has_more": _github_has_more(response),
+                                      "total_count": raw.get("total_count") if type(raw.get("total_count")) is int else None}
                     elif tool_name == "list_workflow_jobs":
                         repository = _github_repo_name(payload.get("repository"))
                         run_id = _github_run_id(payload.get("run_id"))
                         page = _github_page(payload.get("page"))
-                        response = await client.get(
+                        response = await github_request("GET", 
                             "https://api.github.com/repos/" + repository + "/actions/runs/" + str(run_id) + "/jobs",
                             params={"per_page": 20, "page": page}, headers=github_headers,
                         )
@@ -1661,7 +1907,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         else:
                             suffix = f"/actions/jobs/{job_id}/logs"
                         api_url = "https://api.github.com/repos/" + repository + suffix
-                        response = await client.get(api_url, headers=github_headers)
+                        response = await github_request("GET", api_url, headers=github_headers)
                         if response.status_code != 302:
                             response.raise_for_status()
                             raise HTTPException(502, "GitHub 未返回可用的 Actions 日志下载链接", headers=_PRIVATE_HEADERS)
@@ -1721,7 +1967,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                               }
                             }
                         """
-                        response = await client.post(
+                        response = await github_request("POST", 
                             "https://api.github.com/graphql",
                             json={"query": graphql_query, "variables": {
                                 "owner": owner, "name": repo_name, "number": pull_number, "after": cursor,
@@ -1784,7 +2030,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                               }
                             }
                         """
-                        response = await client.post(
+                        response = await github_request("POST", 
                             "https://api.github.com/graphql",
                             json={"query": graphql_query, "variables": {
                                 "threadId": thread_id, "after": cursor,
@@ -1837,7 +2083,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         path, encoded_path = _github_file_path(payload.get("path"))
                         ref = _github_ref(payload.get("ref"))
                         params = {"ref": ref} if ref else None
-                        response = await client.get(
+                        response = await github_request("GET", 
                             "https://api.github.com/repos/" + repository + "/contents/" + encoded_path,
                             params=params,
                             headers=github_headers,

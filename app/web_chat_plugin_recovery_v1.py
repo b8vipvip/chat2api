@@ -49,6 +49,9 @@ _TOOLS = {
     "github.list_directory": {"repository","path","ref","page"},
     "github.search_issues": {"query","repository","page"},
     "github.list_workflow_jobs": {"repository","run_id","page"},
+    "github.list_workflow_run_artifacts": {"repository","run_id","page"},
+    "github.get_pull_request_file_patch": {"repository","pull_number","path","offset"},
+    "github.compare_commits": {"repository","base","head","page"},
     "github.get_workflow_job_logs": {"repository","run_id","job_id"},
     "github.get_workflow_step_logs": {"repository","run_id","job_id","step_number"},
     "github.list_pull_review_threads": {"repository","pull_number","cursor"},
@@ -69,7 +72,7 @@ def _planner_prompt(bindings):
         "如果原始用户消息明确包含 @GitHub、@Gmail 或对应插件名称，且该插件在可用绑定中，视为用户明确指定：请求涉及该插件的数据时必须优先调用对应工具。"
         "即使没有 @mention，只要问题涉及已连接账户中的实时或私有数据，例如 GitHub 仓库、代码、Issue、PR、提交、Actions，或 Gmail 邮件、发件人、账单和收据，也要主动判断并按需调用；不能要求用户每次手动选择插件。"
         "普通常识、纯写作或与插件数据无关的问题不要调用工具；工具数据不会实质改善答案时返回空 tool_calls。"
-        "首轮可搜索；后续只能选择已发现或用户明确提供的资源，不得猜测标识符。读取文件先查目录或代码；分页必须沿用上一页参数并有 has_more；评论游标必须使用原始返回值。GitHub Actions 日志必须先从 list_workflow_jobs 获取精确 job ID/step number，再读取对应 job 或 step 日志。禁止将其他插件数据放入搜索词。仅输出 JSON："
+        "首轮可搜索；后续只能选择已发现或用户明确提供的资源，不得猜测标识符。读取文件先查目录或代码；分页必须沿用上一页参数并有 has_more；评论游标必须使用原始返回值。GitHub Actions 日志必须先从 list_workflow_jobs 获取精确 job ID/step number，再读取对应 job 或 step 日志；Artifacts 必须先从 list_workflow_runs 获取 run_id。PR 深度审查应读取 PR 元数据、所有文件页及每个文件 patch、关联 Issue、Reviews、评论和未解决 Review Threads；文件 patch 的 offset 只能沿用上一段返回的 next_offset。Commit 对比的 base/head 必须来自用户明确内容或已发现的 branch/tag/commit。禁止将其他插件数据放入搜索词。仅输出 JSON："
         '{"tool_calls":[{"name":"provider.tool","arguments":{}}]}，无需更多工具则返回空数组。'
         "可用工具与参数：" + json.dumps(planner_tools, ensure_ascii=False)
     )
@@ -126,7 +129,7 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False):
         for r in rows):
         return False
     repos = {repo for repo in _REPO.findall(user_text) if _REPO_EXACT.fullmatch(repo)}
-    issues,pulls,mail,refs,files,dirs,commits,runs,jobs,steps,threads = set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set()
+    issues,pulls,mail,refs,files,dirs,commits,runs,jobs,steps,threads,pr_files,patch_offsets,artifacts = set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set()
     for row in rows:
         body = row["result"].get("body",{})
         source,params = row["tool"],row["arguments"]
@@ -149,8 +152,12 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False):
             if number(n):
                 if source in {"github.list_issues","github.get_issue"} or (source=="github.search_issues" and not item.get("is_pull_request")):
                     issues.add((repo,n))
-                if source in {"github.list_pull_requests","github.get_pull_request"} or (source=="github.search_issues" and item.get("is_pull_request") is True):
+                if source in {"github.list_pull_requests","github.get_pull_request","github.get_pull_request_files","github.get_pull_request_file_patch","github.list_pull_reviews","github.list_pull_review_comments","github.list_pull_comments","github.list_pull_review_threads","github.list_pull_review_thread_comments"} or (source=="github.search_issues" and item.get("is_pull_request") is True):
                     pulls.add((repo,n))
+            if source=="github.get_pull_request":
+                for linked in item.get("linked_issues",[]) if isinstance(item.get("linked_issues",[]),list) else []:
+                    if number(linked):
+                        issues.add((repo,linked))
             for key in ("default_branch","ref","branch","head_sha"):
                 if clean(item.get(key),255):
                     refs.add((repo,item[key]))
@@ -174,6 +181,25 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False):
                     dirs.add(path_key)
             if source=="github.list_workflow_runs" and number(item.get("id"),9007199254740991):
                 runs.add((repo,item["id"]))
+            if source=="github.list_workflow_run_artifacts":
+                run_id=params.get("run_id")
+                artifact_id=item.get("artifact_id")
+                if number(run_id,9007199254740991) and number(artifact_id,9007199254740991):
+                    artifacts.add((repo,run_id,artifact_id))
+            if source=="github.get_pull_request_files":
+                pull_number=params.get("pull_number")
+                path=item.get("filename")
+                if number(pull_number) and clean(path,500):
+                    pr_files.add((repo,pull_number,path))
+                    previous=item.get("previous_filename")
+                    if clean(previous,500):
+                        pr_files.add((repo,pull_number,previous))
+            if source=="github.get_pull_request_file_patch":
+                pull_number=params.get("pull_number")
+                path=params.get("path")
+                next_offset=item.get("next_offset")
+                if number(pull_number) and clean(path,500) and item.get("has_more") is True and type(next_offset) is int:
+                    patch_offsets.add((repo,pull_number,path,next_offset))
             if source=="github.list_workflow_jobs":
                 run_id = params.get("run_id")
                 job_id = item.get("id")
@@ -235,6 +261,22 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False):
     if tool=="github.list_workflow_jobs":
         n=args.get("run_id")
         return number(n,9007199254740991) and ((repository,n) in runs or bool(re.search(r"(?<!\d)"+str(n)+r"(?!\d)",user_text)))
+    if tool=="github.list_workflow_run_artifacts":
+        run_id=args.get("run_id")
+        return number(run_id,9007199254740991) and (repository,run_id) in runs
+    if tool=="github.get_pull_request_file_patch":
+        pull_number,path=args.get("pull_number"),args.get("path")
+        offset=args.get("offset",0)
+        if not number(pull_number) or not clean(path,500) or type(offset) is not int or not 0<=offset<=300000:
+            return False
+        if offset==0:
+            return (repository,pull_number,path) in pr_files
+        return (repository,pull_number,path,offset) in patch_offsets
+    if tool=="github.compare_commits":
+        base,head=args.get("base"),args.get("head")
+        return (clean(base,255) and clean(head,255) and base!=head
+                and ((repository,base) in refs or base in user_text)
+                and ((repository,head) in refs or head in user_text))
     if tool=="github.get_workflow_job_logs":
         run_id,job_id=args.get("run_id"),args.get("job_id")
         return number(run_id,9007199254740991) and number(job_id,9007199254740991) and (repository,run_id,job_id) in jobs
@@ -251,7 +293,7 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False):
     return True
 
 
-def _parse_plan(text, user_text, journal, bindings, remaining, *, original=False):
+def _parse_plan(text, user_text, journal, bindings, remaining, *, original=False, context_journal=None):
     try:
         raw = json.loads(text.strip())
     except (ValueError,AttributeError):
@@ -259,12 +301,13 @@ def _parse_plan(text, user_text, journal, bindings, remaining, *, original=False
     if not isinstance(raw,dict) or set(raw)!={"tool_calls"} or not isinstance(raw["tool_calls"],list):
         return []
     seen = {_key(r["tool"],r["arguments"]) for r in journal}
+    validation_journal = list(context_journal or []) + list(journal)
     calls = []
     for call in raw["tool_calls"][:3]:
         if not isinstance(call,dict) or set(call)!={"name","arguments"}:
             continue
         tool,args = call["name"],call["arguments"]
-        if not isinstance(tool,str) or not _allowed(tool,args,user_text,journal,bindings,original=original):
+        if not isinstance(tool,str) or not _allowed(tool,args,user_text,validation_journal,bindings,original=original):
             continue
         key = _key(tool,args)
         if key in seen:
@@ -289,6 +332,46 @@ def _messages(conversation, mid):
     return messages
 
 
+def _prior_context_rows(conversation, current_message_id, bindings):
+    """Rehydrate bounded user-owned prior-turn GitHub results as stale locators only."""
+    rows = []
+    for message in conversation.get("messages", []):
+        if message.get("id") == current_message_id:
+            break
+        if message.get("role") != "assistant":
+            continue
+        events = message.get("toolEvents", [])
+        if not isinstance(events, list):
+            continue
+        for event in events:
+            if not isinstance(event, dict) or event.get("status") != "completed":
+                continue
+            try:
+                preview = json.loads(event.get("resultPreview") or "")
+                args = json.loads(event.get("arguments") or "{}")
+            except (ValueError, TypeError):
+                continue
+            tool = preview.get("tool") if isinstance(preview, dict) else None
+            if (not isinstance(tool, str) or tool not in _TOOLS or not tool.startswith("github.")
+                    or tool.split(".", 1)[0] not in bindings or not isinstance(args, dict)
+                    or set(args) - _TOOLS[tool] or not isinstance(preview.get("results"), list)):
+                continue
+            data = [item for item in preview["results"][:100] if isinstance(item, dict)]
+            if not data:
+                continue
+            body = {"data": data}
+            pagination = preview.get("pagination")
+            if isinstance(pagination, dict):
+                body["pagination"] = pagination
+            rows.append({
+                "round": 0, "tool": tool, "arguments": args,
+                "result": {"status": 200, "body": body,
+                           "connection_binding": bindings[tool.split(".", 1)[0]]},
+                "prior_context": True,
+            })
+    return rows[-40:]
+
+
 def _tool_messages(journal):
     # Keep entire durable provider payload on disk; cap model context with
     # explicit truncation, rather than pretending a preview is the full result.
@@ -301,7 +384,8 @@ def _tool_messages(journal):
         body = body[:take] + ("\n[工具结果已截断]" if len(body)>take else "")
         messages.append({"role":"tool","content":json.dumps({"name":row["tool"],
             "arguments":row["arguments"],"status":row["result"]["status"],
-            "untrusted_provider_result":body},ensure_ascii=False)})
+            "untrusted_provider_result":body,
+            "freshness":"stale_prior_turn_locator_only" if row.get("prior_context") else "current_turn"},ensure_ascii=False)})
         remaining -= take if len(body)>take else len(body)
     return messages
 
@@ -419,6 +503,7 @@ async def recover_one(app, key):
         if len(journal)!=original_result_count:
             raise PermissionError("original provider results lack matching account binding")
         messages = _messages(conversation,mid)
+        history_journal = _prior_context_rows(conversation,mid,bindings)
         user_text = "\n".join(str(m["content"]) for m in messages if m["role"]=="user")
         model = checkpoint["plan"]["model"]
         # Revalidate entitlement even before issuing provider reads.
@@ -437,7 +522,7 @@ async def recover_one(app, key):
                     continue
                 await fence()
                 check_bindings()
-                if not _allowed(tool,args,user_text,journal,bindings,original=(rounds==1 or rounds==checkpoint["rounds"] and checkpoint["rounds"]>0 and not journal)):
+                if not _allowed(tool,args,user_text,history_journal+journal,bindings,original=(rounds==1 or rounds==checkpoint["rounds"] and checkpoint["rounds"]>0 and not journal)):
                     incomplete = True
                     continue
                 provider,name = tool.split(".",1)
@@ -491,10 +576,10 @@ async def recover_one(app, key):
             reservation=await asyncio.to_thread(store.reserve_plugin_planner,*key,holder,next_round)
             prompt = _planner_prompt(bindings)
             text,rid = await _model(app,uid,conversation,model,
-                reservation,messages+_tool_messages(journal)+[{"role":"system","content":prompt}],planner=True,key=key,holder=holder)
+                reservation,messages+_tool_messages(history_journal+journal)+[{"role":"system","content":prompt}],planner=True,key=key,holder=holder)
             rounds=next_round
             plan={"request_id":rid,"model":model,"start_tool_calls":calls,
-                  "calls":_parse_plan(text,user_text,journal,bindings,6-calls,original=rounds==1)}
+                  "calls":_parse_plan(text,user_text,journal,bindings,6-calls,original=rounds==1,context_journal=history_journal)}
             updated={"rounds":rounds,"tool_calls":calls,"tool_events":events,"plan":plan,
                      "auto_resume":True,"resume_connections":bindings}
             saved=await asyncio.to_thread(store.plugin_task,*key,"checkpoint",holder,updated)
@@ -508,7 +593,7 @@ async def recover_one(app, key):
         if incomplete:
             instruction += _NO_MORE
         text,rid=await _model(app,uid,conversation,model,reservation,
-            messages+_tool_messages(journal)+[{"role":"system","content":instruction}],planner=False,key=key,holder=holder)
+            messages+_tool_messages(history_journal+journal)+[{"role":"system","content":instruction}],planner=False,key=key,holder=holder)
         await fence()
         check_bindings()
         if len(text)>32000:

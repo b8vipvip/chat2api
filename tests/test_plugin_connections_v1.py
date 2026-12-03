@@ -1630,3 +1630,98 @@ def test_github_secondary_rate_limit_returns_retryable_429_without_disconnecting
         assert response.status_code == 429
         assert "17 秒" in response.json()["detail"]
         assert store.connection(user["user_id"], "github") is not None
+
+
+
+def test_github_artifacts_pr_file_patch_and_commit_compare_are_read_only_and_paginated(tmp_path: Path, monkeypatch):
+    app = make_app(tmp_path)
+    store = app.state.plugin_oauth_store
+    store.save_provider("github", enabled=True, client_id="gh-client",
+                        client_secret="gh-secret", private_repos=False)
+    calls = []
+
+    class FakeResponse:
+        def __init__(self, payload, headers=None, status_code=200):
+            self.payload, self.headers, self.status_code = payload, headers or {}, status_code
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                request = httpx.Request("GET", "https://api.github.com/mock")
+                raise httpx.HTTPStatusError("mock", request=request,
+                    response=httpx.Response(self.status_code, request=request))
+        def json(self):
+            return self.payload
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def get(self, url, **kwargs):
+            assert kwargs["headers"]["Authorization"] == "Bearer own-token"
+            calls.append((url, kwargs.get("params")))
+            if url.endswith("/actions/runs/987654321/artifacts"):
+                return FakeResponse({"total_count":1,"artifacts":[{
+                    "id":765,"name":"windows-x64.zip","size_in_bytes":1048576,
+                    "expired":False,"created_at":"2026-12-03T10:00:00Z","expires_at":"2027-01-02T10:00:00Z",
+                }]})
+            if url.endswith("/pulls/12") and "/files" not in url:
+                return FakeResponse({"number":12,"base":{"sha":"a"*40},"head":{"sha":"b"*40}})
+            if url.endswith("/pulls/12/files"):
+                return FakeResponse([{
+                    "filename":"src/feature.py","previous_filename":None,"status":"modified",
+                    "additions":2,"deletions":1,"changes":3,"sha":"c"*40,
+                    "patch":"@@ -1 +1,2 @@\n-old\n+new\n+extra\n",
+                    "html_url":"https://github.com/acme/project/pull/12/files",
+                }])
+            if "/compare/main...feature%2Fpatch" in url or "/compare/main...feature/patch" in url:
+                return FakeResponse({
+                    "status":"ahead","ahead_by":2,"behind_by":0,"total_commits":2,
+                    "merge_base_commit":{"sha":"a"*40},
+                    "commits":[{"sha":"b"*40,"commit":{"message":"Add feature"},"html_url":"https://github.com/acme/project/commit/"+"b"*40}],
+                    "files":[{"filename":"src/feature.py","status":"modified","additions":2,"deletions":1,"changes":3,"patch":"@@ -1 +1 @@\n-old\n+new\n"}],
+                }, {"Link": '<https://api.github.com/next>; rel="next"'})
+            raise AssertionError(url)
+
+    with TestClient(app) as client:
+        user = register(client, "github-artifact-review@example.com")
+        store.save_connection(user["user_id"], "github", "42", "octocat",
+                              "own-token", "", ["read:user"], None)
+        assert client.post("/api/user/login", json={"email":"github-artifact-review@example.com","password":PASSWORD},headers=ORIGIN).status_code == 200
+        monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+
+        def call(tool, payload):
+            response = client.post("/api/user/plugins/github/tools/"+tool,headers=ORIGIN,json=payload)
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        artifacts=call("list_workflow_run_artifacts",{"repository":"acme/project","run_id":987654321})
+        artifact=artifacts["data"][0]
+        assert (artifact["artifact_id"],artifact["name"],artifact["size_in_bytes"]) == (765,"windows-x64.zip",1048576)
+        assert artifact["expires_at"] == "2027-01-02T10:00:00Z"
+        assert artifacts["pagination"]["per_page"] == 100
+
+        files=call("get_pull_request_files",{"repository":"acme/project","pull_number":12})
+        assert files["data"][0]["filename"] == "src/feature.py"
+        assert files["pagination"]["per_page"] == 20
+        patch=call("get_pull_request_file_patch",{"repository":"acme/project","pull_number":12,"path":"src/feature.py"})
+        assert "extra" in patch["data"][0]["patch"]
+        assert patch["data"][0]["patch_source"] == "github"
+        assert patch["data"][0]["patch_available"] is True
+
+        compared=call("compare_commits",{"repository":"acme/project","base":"main","head":"feature/patch"})
+        row=compared["data"][0]
+        assert (row["ahead_by"],row["behind_by"],row["total_commits"]) == (2,0,2)
+        assert row["files"][0]["filename"] == "src/feature.py"
+        assert compared["pagination"]["has_more"] is True
+        assert calls[-1][1] == {"per_page":100,"page":1}
+
+        for tool,payload in [
+            ("get_pull_request_file_patch",{"repository":"acme/project","pull_number":12,"path":"../secret"}),
+            ("get_pull_request_file_patch",{"repository":"acme/project","pull_number":12,"path":"src/feature.py","offset":-1}),
+            ("compare_commits",{"repository":"acme/project","base":"main","head":"main"}),
+            ("list_workflow_run_artifacts",{"repository":"acme/project","run_id":True}),
+        ]:
+            response=client.post("/api/user/plugins/github/tools/"+tool,headers=ORIGIN,json=payload)
+            assert response.status_code == 422, response.text
