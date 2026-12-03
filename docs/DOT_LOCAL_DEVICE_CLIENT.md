@@ -59,3 +59,20 @@ not supported.
 The client uses HTTPS only and refuses redirects so its bearer token is not
 forwarded to another origin. Do not share the credential file. If a computer
 is lost, revoke its device immediately from Dot settings.
+## Portable Windows x64 build
+
+The Windows Actions workflow builds and uploads a portable console executable
+after the DPAPI credential tests pass. From the successful
+“P-01 Windows runtime lock regression” run, download the
+`Chat2API-Dot-LocalClient-windows-x64` artifact. The executable is
+`Chat2API-Dot-LocalClient.exe`; it does not need a separate Python installation.
+
+To build it locally from a Windows checkout:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/build_dot_local_client.ps1
+```
+
+The executable runs in the foreground and does not install an auto-start
+service. First run it with `--server` and `--name` to pair; later runs can
+start it without those arguments. The saved token remains protected by DPAPI.
