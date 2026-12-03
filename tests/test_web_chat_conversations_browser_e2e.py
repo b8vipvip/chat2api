@@ -658,3 +658,108 @@ def test_web_chat_native_images_reflow_and_keep_authored_crop() -> None:
                 assert result["crop"] == [["cover","50% 50%"]]*3, result
         finally:
             browser.close()
+
+def test_web_chat_logout_confirmation_and_theme_selection_persist_in_browser(tmp_path: Path) -> None:
+    port = _free_port()
+    base_url = f"http://127.0.0.1:{port}"
+    app = create_app(Settings(
+        CHAT2API_DATA_DIR=tmp_path / "logout-theme-browser-e2e-data",
+        CHAT2API_API_KEY="logout-theme-browser-e2e-master-key",
+        CHAT2API_ADMIN_USERNAME="logout-theme-browser-e2e-admin",
+        CHAT2API_ADMIN_PASSWORD="logout-theme-browser-e2e-admin-password",
+        CHAT2API_PAIRING_CODE="logout-theme-browser-e2e-pairing-code",
+        CHAT2API_PUBLIC_URL=base_url,
+    ))
+    install_control_plane_v1(app)
+    shared_key, _shared_token = asyncio.run(app.state.api_keys.create("Web Chat logout/theme E2E shared"))
+    app.state.control_plane.update_client({
+        "api_key_id": shared_key["key_id"],
+        "guest_enabled": True,
+    })
+    install_user_console_v104_patch(app)
+    install_web_chat_features_v1(app)
+    app.state.user_accounts.register(
+        "logout-theme-browser-e2e@example.org",
+        "logout-theme-browser-e2e-password",
+        "Theme Tester",
+    )
+
+    server = uvicorn.Server(uvicorn.Config(
+        app, host="127.0.0.1", port=port, log_level="error", lifespan="on",
+    ))
+    server_thread = threading.Thread(target=server.run, daemon=True)
+    server_thread.start()
+    try:
+        ready = False
+        for _ in range(120):
+            if server.started:
+                try:
+                    with urlopen(base_url + "/chat", timeout=1) as response:
+                        if response.status == 200:
+                            ready = True
+                            break
+                except (OSError, URLError):
+                    pass
+            time.sleep(0.25)
+        assert ready, "Web Chat logout/theme E2E server did not become ready"
+
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True, args=["--no-sandbox"])
+            context = browser.new_context(viewport={"width": 1280, "height": 900})
+            try:
+                logged_in = context.request.post(
+                    base_url + "/api/user/login",
+                    headers={"Origin": base_url},
+                    data={
+                        "email": "logout-theme-browser-e2e@example.org",
+                        "password": "logout-theme-browser-e2e-password",
+                    },
+                )
+                assert logged_in.status == 200, logged_in.text()
+
+                page = context.new_page()
+                page.goto(base_url + "/chat", wait_until="domcontentloaded")
+                page.locator("#accountLogoutButton").wait_for(state="visible", timeout=15000)
+                assert page.locator("#accountName").inner_text() == "Theme Tester"
+                assert page.locator("#guestAccountActions").is_hidden()
+                assert page.locator("header.topbar #themeSelect").count() == 1
+                assert page.locator("aside.sidebar #themeSelect").count() == 0
+
+                page.locator("#themeSelect").select_option("ocean")
+                page.wait_for_function(
+                    "() => document.documentElement.dataset.theme === 'ocean' "
+                    "&& localStorage.getItem('chat2api.webchat.theme') === 'ocean'",
+                    timeout=5000,
+                )
+                page.reload(wait_until="domcontentloaded")
+                page.locator("#accountLogoutButton").wait_for(state="visible", timeout=15000)
+                assert page.locator("#themeSelect").input_value() == "ocean"
+
+                page.locator("#accountLogoutButton").click()
+                dialog = page.locator("#webChatLogoutDialog")
+                dialog.wait_for(state="visible", timeout=5000)
+                assert dialog.evaluate("(node) => node.open") is True
+                page.locator("#webChatLogoutCancel").click()
+                page.wait_for_function(
+                    "() => !document.querySelector('#webChatLogoutDialog').open",
+                    timeout=5000,
+                )
+                assert page.locator("#accountLogoutButton").is_visible()
+                assert context.request.get(base_url + "/api/user/me").status == 200
+
+                page.locator("#accountLogoutButton").click()
+                page.locator("#webChatLogoutSubmit").click()
+                page.locator("#guestAccountActions").wait_for(state="visible", timeout=15000)
+                assert page.locator("#accountName").inner_text() == "游客"
+                assert page.locator("#accountLogoutButton").is_hidden()
+                assert page.locator("#themeSelect").input_value() == "ocean"
+                assert page.evaluate(
+                    "() => localStorage.getItem('chat2api.webchat.theme')"
+                ) == "ocean"
+            finally:
+                context.close()
+                browser.close()
+    finally:
+        server.should_exit = True
+        server_thread.join(timeout=10)
+
