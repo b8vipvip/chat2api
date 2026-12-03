@@ -97,7 +97,11 @@ def test_dot_api_auth_and_real_adapter_boundary(tmp_path, monkeypatch):
     b = {"x-test-owner": "b", "X-Chat2API-User-ID": "b", "Origin": "http://testserver"}
     assert client.get(base).status_code == 401
     assert client.get(base, headers={"x-test-owner": "guest"}).status_code == 403
-    assert client.get("/chat/dot", headers=a).status_code == 200
+    page = client.get("/chat/dot", headers=a)
+    assert page.status_code == 200
+    assert 'class="dot-shell"' in page.text
+    assert 'id="dotTasks"' in page.text
+    assert 'id="dotGoalForm"' in page.text
     assert client.get(base, headers=a).headers["cache-control"] == "private, no-store"
     assert client.put(base + "/profile", headers={**a, "Origin": "https://evil.test"},
                       json={"name": "A"}).status_code == 403
