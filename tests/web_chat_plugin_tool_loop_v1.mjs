@@ -82,13 +82,13 @@ function makeHarness({selectedPlugins = ["github"], catalog = null, planner = []
     },
   };
   const api = vm.runInNewContext(
-    "(() => { " + helperSource + "\\nreturn {" +
+    "(() => { " + helperSource + "\nreturn {" +
       "selectedPluginToolDefinitions,parsePluginToolPlan,validatePluginToolArguments," +
       "executePluginToolCall,runAutonomousPluginToolLoop,buildPluginPlannerPrompt}; })()",
     context,
   );
   const selectionApi = vm.runInNewContext(
-    "(() => { " + selectionSource + "\\nreturn {" +
+    "(() => { " + selectionSource + "\nreturn {" +
       "normalizePluginMention,pluginMentionAliases,resolvePluginMentions}; })()",
     context,
   );
