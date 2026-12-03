@@ -1282,7 +1282,7 @@ def _desktop_checkpoint_unlocked(owner, task, *, files=None, clear=False, retire
                 state=previous
         if state is None:
             if corrupt_target or corrupt_backup:
-                raise CheckpointCorrupt("No valid desktop checkpoint generation")
+                raise CheckpointCorrupt("Desktop checkpoint authentication failed; no valid recovery generation")
             if allow_missing:
                 return None
             raise Rejected("No workspace checkpoint for this task")
