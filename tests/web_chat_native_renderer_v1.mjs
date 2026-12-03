@@ -426,6 +426,12 @@ const sourceChipWrapper=findAll(googlePlaySourceHost,node=>node.className==="nat
 const sourceChipTrigger=findAll(googlePlaySourceHost,node=>node.className==="native-source-chip-trigger")[0];
 assert.ok(sourceChipWrapper && sourceChipTrigger);
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false");
+sourceChipWrapper.events.mouseenter();
+assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
+  "hover should reveal a citation card without requiring a click");
+sourceChipTrigger.click();
+assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
+  "the first click must pin an already-hovered citation card instead of closing it");
 assert.match(stylesheet, /\.native-source-chip-links\s*\{display:none;/);
 assert.match(stylesheet, /\.native-source-chip-trigger\[aria-expanded="true"\]\+\.native-source-chip-links\s*\{display:grid\}/);
 assert.doesNotMatch(stylesheet,/native-source-chip-with-links:not\(\.native-source-chip-dismissed\):(hover|focus-within)/,
