@@ -835,25 +835,29 @@
         const dialogSafe=Boolean(dialog && nativeDialogIsOpen(dialog) &&
           roots.some(root=>root===dialog || root.contains?.(dialog)) &&
           !dialog.closest?.("form,nav,aside,header,footer,[data-message-author-role='user'],[contenteditable='true']"));
-        const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
-        const computed=getComputedStyle(element);
-        if(!dialogSafe || element.form ||
-            element.closest?.("nav,aside,footer,header,form,[role='menu']") ||
-            element.parentElement?.closest?.("a[href],button,[role='button'],[role='link']") ||
-            ![null,"false"].includes(element.getAttribute?.("aria-haspopup")) ||
+        const label=controlLabel(element) || plainText(element).replace(/\\s+/g," ").trim();
+        const computed=getComputedStyle(element),rect=element.getBoundingClientRect?.();
+        if(element.form || !label || label.length>160 ||
+            (element.getAttribute?.("aria-haspopup")!==null && element.getAttribute?.("aria-haspopup")!=="false") ||
             element.getAttribute?.("aria-controls")!==null ||
             element.getAttribute?.("aria-expanded")!==null ||
-            !label || label.length>160 || computed.display==="none" || computed.visibility==="hidden")
-          return null;
+            element.closest?.("form,nav,aside,footer,header,[role='menu'],[data-message-author-role='user'],[contenteditable='true']") ||
+            (!dialogSafe && element.closest?.("[role='dialog'],[role='alertdialog']")) ||
+            element.parentElement?.closest?.("a[href],button,[role='button'],[role='link']") ||
+            !rect || rect.width<=0 || rect.height<=0 ||
+            computed.display==="none" || computed.visibility==="hidden" ||
+            !roots.some(root=>root===element || root.contains?.(element))) return null;
         if(chars+label.length>textBudget){
-          active.nativeStructuralFailure="interactive-dialog-action-label-budget";
+          active.nativeStructuralFailure="interactive-custom-action-label-budget";
           truncated=true;
           return null;
         }
         chars+=label.length;
         nodes+=1;
-        const disabled=Boolean(element.disabled || element.getAttribute?.("aria-disabled")==="true");
-        const interactionId=bindControl(element,"dialog-action",dialog,[...roots]);
+        const disabled=Boolean(element.disabled || element.matches?.(":disabled") ||
+          element.getAttribute?.("aria-disabled")==="true");
+        const interactionId=bindControl(element,dialogSafe?"dialog-action":"action",
+          dialogSafe?dialog:null,dialogSafe?[...roots]:null);
         if(!interactionId)return null;
         return {tag:"button",interaction_id:interactionId,style:safeStyle(element),
           control:{kind:"action",label,disabled}};
