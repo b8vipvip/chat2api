@@ -135,6 +135,7 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False):
         source,params = row["tool"],row["arguments"]
         hinted_repo = params.get("repository")
         if isinstance(hinted_repo,str) and _REPO_EXACT.fullmatch(hinted_repo):
+            repos.add(hinted_repo)
             if source in {"github.get_issue","github.list_issue_comments"} and number(params.get("issue_number")):
                 issues.add((hinted_repo,params["issue_number"]))
             if source in {"github.list_pull_requests","github.get_pull_request","github.get_pull_request_files","github.get_pull_request_file_patch","github.list_pull_reviews","github.list_pull_review_comments","github.list_pull_comments","github.list_pull_review_threads","github.list_pull_review_thread_comments"} and number(params.get("pull_number")):

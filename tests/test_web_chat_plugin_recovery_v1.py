@@ -324,3 +324,14 @@ def test_artifact_pr_patch_compare_and_prior_turn_provenance():
     assert recovery._allowed("github.get_issue",repo|{"issue_number":44},prompt,prior,bindings)
     tool_messages=recovery._tool_messages(prior)
     assert "stale_prior_turn_locator_only" in tool_messages[0]["content"]
+
+    args_only_conversation={"messages":[
+        {"id":"old","role":"assistant","toolEvents":[{
+            "status":"completed","arguments":json.dumps({"repository":"owner/repo","issue_number":44}),
+            "resultPreview":json.dumps({"tool":"github.get_issue","results":[]}),
+        }]},
+        {"id":"new","role":"assistant","pending":True,"recoveryStatus":"tool_planning"},
+    ]}
+    args_only=recovery._prior_context_rows(args_only_conversation,"new",bindings)
+    assert len(args_only)==1 and args_only[0]["result"]["body"]["data"]==[]
+    assert recovery._allowed("github.get_issue",repo|{"issue_number":44},prompt,args_only,bindings)
