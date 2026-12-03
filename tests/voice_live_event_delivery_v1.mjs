@@ -126,6 +126,16 @@ async function runEmit(sendMessage) {
 }
 
 {
+  const h=await runEmit(async()=>({ok:true}));
+  h.context.pendingVoiceEventCount=256;
+  const terminal=await h.emit({type:"image.progress",kind:"voice-live",request_id:"queue-full",
+    live_event:"error",code:"VOICE_EVENT_DELIVERY_FAILED"});
+  assert.equal(terminal.ok,true,
+    "the single terminal event must bypass a saturated media queue so the Broker can close the call");
+  assert.equal(h.context.pendingVoiceEventCount,256);
+}
+
+{
   const start=liveSource.indexOf("  function emitLive(");
   const end=liveSource.indexOf("  function postMain(",start);
   assert.ok(start>=0 && end>start,"production emitLive failure policy must remain extractable");
