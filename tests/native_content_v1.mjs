@@ -30,9 +30,9 @@ class Element {
       for(let node=this;node;node=node.parentElement)
         if(node.getAttribute?.("role")==="menu")return node;
     }
-    if(selector.includes("[role='dialog']")){
+    if(selector.includes("[role='dialog']") || selector.includes("[role='alertdialog']")){
       for(let node=this;node;node=node.parentElement)
-        if(node.getAttribute?.("role")==="dialog")return node;
+        if(["dialog","alertdialog"].includes(node.getAttribute?.("role")))return node;
     }
     if(selector.includes("[role='radiogroup']")){
       for(let node=this;node;node=node.parentElement)
@@ -1468,6 +1468,20 @@ assert.equal(dispatchNativeAction("activate",dialogButtonNode.interaction_id,nul
   2,dialogRequestId).ok,false,
   "a dialog hidden after capture must not receive a stale click");
 assert.equal(dialogButton.dispatchedEvents.filter(event=>event==="click").length,1);
+
+const alertButton=new Element("BUTTON",[],{type:"button","aria-label":"Dismiss warning"});
+alertButton.type="button";
+alertButton.disabled=false;
+const alertDialog=new Element("DIV",[alertButton],{role:"alertdialog","aria-modal":"true"});
+const alertSnapshot=interactionApi.snapshot({
+  requestId:"req_nativealertdialog123",submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[alertDialog]),
+});
+assert.ok(alertSnapshot);
+const alertButtonNode=alertSnapshot.root.children[0].children[0];
+assert.deepEqual(dispatchNativeAction("activate",alertButtonNode.interaction_id,null,
+  alertSnapshot.revision,"req_nativealertdialog123"),{ok:true,revision:2});
+assert.ok(alertButton.dispatchedEvents.includes("click"));
 
 const submitDialogButton=new Element("BUTTON",[],{type:"submit","aria-label":"Submit form"});
 submitDialogButton.type="submit";
