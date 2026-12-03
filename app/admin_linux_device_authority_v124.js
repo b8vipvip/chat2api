@@ -1,7 +1,7 @@
 (() => {
   const KEY = "__CHAT2API_LINUX_DEVICE_AUTHORITY_V124__";
   if (globalThis[KEY]) return;
-  const state = {revision:124, devices:[], extensions:[], pairings:[], proxies:[], health:new Map(), login:{workerId:"",ticket:"",sourceWidth:1920,sourceHeight:1080,timer:0,closing:false}, selectedProxyWorker:"", selectedDevice:"", standbyTruth:new Map(), verifiedStandby:new Map()};
+  const state = {revision:124, devices:[], extensions:[], pairings:[], proxies:[], health:new Map(), login:{workerId:"",ticket:"",sourceWidth:1920,sourceHeight:1080,timer:0,closing:false,screenshot:null}, selectedProxyWorker:"", selectedDevice:"", standbyTruth:new Map(), verifiedStandby:new Map()};
   globalThis[KEY] = state;
 
   const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
@@ -72,7 +72,7 @@
     dialog("linuxProxyManagerV124","代理管理",`<div id="proxyListV124" style="margin-top:14px"></div><div style="margin-top:14px;padding-top:12px;border-top:1px solid #334155"><input id="proxyNameV124" placeholder="代理名称"><textarea id="proxyLinkV124" rows="3" placeholder="vless://、vmess://、trojan:// 或 ss://" style="margin-top:8px"></textarea><button class="action good" id="addProxyV124" style="margin-top:8px">添加代理</button></div>`);
     dialog("linuxWorkerManagerV124","设备 Worker 管理",`<div style="display:flex;justify-content:space-between;gap:12px;align-items:center;margin-top:14px"><div><b id="managerDeviceNameV124">-</b><div class="v124-muted">本窗口中的 Worker 共享设备配对与代理；每个 Worker 仅使用独立 Chrome Profile，初始化、远程和诊断操作已移至下方 Worker 列表。</div></div><div style="display:flex;gap:8px"><button class="action" id="refreshManagerV124">刷新</button><button class="action good" id="openAddWorkerV124">增加 Worker</button></div></div><div id="managerWorkersV124" style="margin-top:12px"></div>`);
     dialog("linuxProxyQuickV124","代理设置",`<select id="quickProxyV124" style="margin-top:14px"></select><div style="display:flex;gap:8px;margin-top:9px"><button class="action good" id="applyQuickProxyV124">应用</button><button class="action" id="testQuickProxyV124">测试</button></div><div id="quickProxyResultV124" class="v124-muted" style="margin-top:8px"></div>`);
-    const login=dialog("linuxWorkerLoginDialog","远程实时画面",`<div id="linuxLoginWorkerName" class="v124-muted" style="margin-top:4px"></div><div style="display:flex;align-items:center;margin:8px 0"><span id="linuxLoginStatus" class="v124-muted">准备中…</span></div><div id="linuxLoginViewport" style="position:relative;background:#000;border:1px solid #334155;border-radius:8px;overflow:hidden;min-height:360px;display:flex;align-items:center;justify-content:center"><img id="linuxLoginFrame" draggable="false" style="display:block;max-width:100%;max-height:calc(100vh - 230px);user-select:none"><textarea id="linuxLoginKeyboardSink" style="position:absolute;left:-10000px;top:0;width:1px;height:1px;opacity:0"></textarea><div id="linuxLoginPlaceholder" style="position:absolute;color:#94a3b8">正在连接 Worker 画面…</div></div>`); login.style.width="min(1320px,calc(100vw - 24px))";
+    const login=dialog("linuxWorkerLoginDialog","远程实时画面",`<div id="linuxLoginWorkerName" class="v124-muted" style="margin-top:4px"></div><div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:8px 0"><span id="linuxLoginStatus" class="v124-muted">准备中…</span><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><button class="action" id="linuxLoginScreenshotButton" type="button">截图</button><span id="linuxLoginScreenshotName" class="v124-muted">尚未截图</span><button class="action good" id="linuxLoginScreenshotDownload" type="button" hidden>下载截图</button></div></div><div id="linuxLoginViewport" style="position:relative;background:#000;border:1px solid #334155;border-radius:8px;overflow:hidden;min-height:360px;display:flex;align-items:center;justify-content:center"><img id="linuxLoginFrame" draggable="false" style="display:block;max-width:100%;max-height:calc(100vh - 230px);user-select:none"><textarea id="linuxLoginKeyboardSink" style="position:absolute;left:-10000px;top:0;width:1px;height:1px;opacity:0"></textarea><div id="linuxLoginPlaceholder" style="position:absolute;color:#94a3b8">正在连接 Worker 画面…</div></div>`); login.style.width="min(1320px,calc(100vw - 24px))";
   }
 
   async function loadOptions(){const o=await api("/api/admin/linux-devices/setup-options");state.pairings=Array.isArray(o.pairing_codes)?o.pairing_codes:[];state.proxies=Array.isArray(o.proxies)?o.proxies:[];}
@@ -246,13 +246,50 @@
   function loginHeaders(){return {"X-Chat2API-Login-Ticket":state.login.ticket};}
   function loginStatus(text){const n=document.getElementById("linuxLoginStatus");if(n)n.textContent=text;}
   function loginPoint(event){const image=document.getElementById("linuxLoginFrame"),r=image.getBoundingClientRect();if(!r.width||!r.height)return null;return {x:Math.round((event.clientX-r.left)/r.width*state.login.sourceWidth),y:Math.round((event.clientY-r.top)/r.height*state.login.sourceHeight)};}
+  async function captureRemoteScreenshot(){
+    const {workerId,ticket}=state.login;
+    const button=document.getElementById("linuxLoginScreenshotButton");
+    const name=document.getElementById("linuxLoginScreenshotName");
+    const download=document.getElementById("linuxLoginScreenshotDownload");
+    if(!workerId||!ticket||state.login.closing){loginStatus("远程窗口尚未连接，无法截图");return;}
+    if(button){button.disabled=true;button.textContent="截图中…";}
+    loginStatus("正在请求 Worker 截取当前桌面…");
+    try{
+      const result=await api("/api/admin/linux-workers/"+encodeURIComponent(workerId)+"/login-session/screenshot",{method:"POST",headers:loginHeaders()});
+      if(result?.ok!==true||!result.filename||!result.download_url)throw new Error("Worker 未返回有效截图文件");
+      state.login.screenshot={filename:String(result.filename),downloadUrl:String(result.download_url)};
+      if(name)name.textContent=state.login.screenshot.filename;
+      if(download){download.hidden=false;download.disabled=false;}
+      loginStatus("截图成功 · "+state.login.screenshot.filename);
+    }catch(error){
+      loginStatus("截图失败 · "+String(error?.message||error));
+    }finally{
+      if(button){button.disabled=false;button.textContent="重新截图";}
+    }
+  }
+  async function downloadRemoteScreenshot(){
+    const shot=state.login.screenshot;
+    if(!shot||!state.login.ticket)throw new Error("请先成功截取远程桌面");
+    const response=await fetch(shot.downloadUrl,{credentials:"same-origin",cache:"no-store",headers:loginHeaders()});
+    if(!response.ok)throw new Error((await response.text()).slice(0,240)||"截图下载失败");
+    const blob=await response.blob();
+    if(!blob.size)throw new Error("截图文件为空");
+    const objectUrl=URL.createObjectURL(blob);
+    const anchor=document.createElement("a");
+    anchor.href=objectUrl;anchor.download=shot.filename;anchor.style.display="none";
+    document.body.appendChild(anchor);anchor.click();anchor.remove();
+    setTimeout(()=>URL.revokeObjectURL(objectUrl),1500);
+    loginStatus("已触发本地下载 · "+shot.filename);
+  }
   async function fetchFrame(){if(!state.login.workerId||!state.login.ticket||state.login.closing||!document.getElementById("linuxWorkerLoginDialog").open)return;try{const r=await api(`/api/admin/linux-workers/${encodeURIComponent(state.login.workerId)}/login-session/frame`,{headers:loginHeaders()});if(r.complete){loginStatus("已登录 · 远程画面继续保持");state.login.timer=setTimeout(fetchFrame,850);return;}state.login.sourceWidth=Number(r.source_width||1920);state.login.sourceHeight=Number(r.source_height||1080);const img=document.getElementById("linuxLoginFrame");img.src=`data:${r.mime||"image/jpeg"};base64,${r.frame}`;document.getElementById("linuxLoginPlaceholder").style.display="none";loginStatus("当前桌面实时画面 · 可点击并输入");state.login.timer=setTimeout(fetchFrame,850);}catch(e){loginStatus(e.message);state.login.timer=setTimeout(fetchFrame,1800);}}
-  async function openLogin(workerId,name){if(document.getElementById("linuxWorkerLoginDialog").open)await closeLogin();const r=await api(`/api/admin/linux-workers/${encodeURIComponent(workerId)}/login-session`,{method:"POST",body:{mode:"remote"}});state.login={workerId,ticket:String(r.ticket||""),sourceWidth:Number(r.source_width||1920),sourceHeight:Number(r.source_height||1080),timer:0,closing:false};document.getElementById("linuxLoginWorkerName").textContent=name||"Worker";document.getElementById("linuxLoginPlaceholder").style.display="block";document.getElementById("linuxWorkerLoginDialog").showModal();loginStatus("正在连接当前桌面（不会打开登录页）");fetchFrame();}
-  async function closeLogin(){if(state.login.closing)return;state.login.closing=true;if(state.login.timer)clearTimeout(state.login.timer);const {workerId,ticket}=state.login;state.login.ticket="";if(workerId&&ticket){try{await api(`/api/admin/linux-workers/${encodeURIComponent(workerId)}/login-session`,{method:"DELETE",headers:{"X-Chat2API-Login-Ticket":ticket}});}catch(_){}}document.getElementById("linuxLoginFrame").removeAttribute("src");document.getElementById("linuxWorkerLoginDialog").close();state.login={workerId:"",ticket:"",sourceWidth:1920,sourceHeight:1080,timer:0,closing:false};}
+  async function openLogin(workerId,name){if(document.getElementById("linuxWorkerLoginDialog").open)await closeLogin();const r=await api(`/api/admin/linux-workers/${encodeURIComponent(workerId)}/login-session`,{method:"POST",body:{mode:"remote"}});state.login={workerId,ticket:String(r.ticket||""),sourceWidth:Number(r.source_width||1920),sourceHeight:Number(r.source_height||1080),timer:0,closing:false,screenshot:null};document.getElementById("linuxLoginWorkerName").textContent=name||"Worker";document.getElementById("linuxLoginPlaceholder").style.display="block";document.getElementById("linuxLoginScreenshotName").textContent="尚未截图";document.getElementById("linuxLoginScreenshotDownload").hidden=true;document.getElementById("linuxLoginScreenshotButton").disabled=false;document.getElementById("linuxLoginScreenshotButton").textContent="截图";document.getElementById("linuxWorkerLoginDialog").showModal();loginStatus("正在连接当前桌面（不会打开登录页）");fetchFrame();}
+  async function closeLogin(){if(state.login.closing)return;state.login.closing=true;if(state.login.timer)clearTimeout(state.login.timer);const {workerId,ticket}=state.login;state.login.ticket="";if(workerId&&ticket){try{await api(`/api/admin/linux-workers/${encodeURIComponent(workerId)}/login-session`,{method:"DELETE",headers:{"X-Chat2API-Login-Ticket":ticket}});}catch(_){}}document.getElementById("linuxLoginFrame").removeAttribute("src");document.getElementById("linuxWorkerLoginDialog").close();state.login={workerId:"",ticket:"",sourceWidth:1920,sourceHeight:1080,timer:0,screenshot:null,closing:false};}
 
   function installEvents(button,section){
     button.onclick=()=>{document.querySelectorAll(".view").forEach(n=>n.classList.remove("active"));document.querySelectorAll(".nav button").forEach(n=>n.classList.toggle("active",n===button));section.classList.add("active");const title=document.getElementById("pageTitle");if(title)title.textContent="Linux Worker";location.hash="linux-workers";refreshAll(true);};
     document.addEventListener("click",async event=>{const t=event.target?.closest?.("button");if(!t)return;try{
+      if(t.id==="linuxLoginScreenshotButton"){await captureRemoteScreenshot();return;}
+      if(t.id==="linuxLoginScreenshotDownload"){await downloadRemoteScreenshot();return;}
       if(t.dataset.closeDialog){if(t.dataset.closeDialog==="linuxWorkerLoginDialog"){await closeLogin();return;}document.getElementById(t.dataset.closeDialog)?.close();return;}
       if(t.id==="createLinuxDeviceV124"){await openCreate();return;} if(t.id==="proxyManagerV124"){await openProxyManager();return;} if(t.dataset.manageDevice){state.selectedDevice=String(t.dataset.manageDevice||"");renderManager();document.getElementById("linuxWorkerManagerV124").showModal();return;} if(t.id==="refreshLinuxDevicesV124"||t.id==="refreshManagerV124"){await refreshAll(true);return;}
       if(t.id==="generateDeviceV124"){

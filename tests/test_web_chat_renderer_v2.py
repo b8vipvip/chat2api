@@ -131,6 +131,34 @@ assert.ok(deepQuote);
 assert(deepQuote.children.some(child => child.tag === "p" && child.textContent === "deeply nested quote"));
 assert(outerQuote.children.some(child => child.tag === "p" && child.textContent === "outer after nested quote"));
 assert(nodes.some(x => x.tag === "a" && x.href === "https://example.org/x"));
+const imageHost = new Element("root");
+renderer.renderMarkdown(imageHost,
+  "![Open Vietnamese Lunar New Year Desk Calendar Traditional Tet Illustration Set](https://api.numbot.cn/api/media/med_123456/token_12345678)");
+const imageNodes = all(imageHost).filter(x => x.tag === "img");
+assert.equal(imageNodes.length,1);
+assert.equal(imageNodes[0].alt,"","image descriptions must not become visible fallback text");
+assert.match(imageNodes[0]["aria-label"],/Open Vietnamese Lunar New Year/);
+assert(!imageHost.textContent.includes("Open Vietnamese Lunar New Year"));
+const googlePlayHost = new Element("root");
+renderer.renderMarkdown(googlePlayHost,
+  "数据来自 Google Play 产品页面。 ![图片](https://www.google.com/s2/favicons?domain=https://play.google.com&sz=32)Apps on Google Play+2",
+  [
+    {url:"https://play.google.com/store/apps/details?id=vn.calendar.one",title:"Lịch Vạn Niên 2026",snippet:"Vietnamese lunar calendar app."},
+    {url:"https://play.google.com/store/apps/details?id=vn.calendar.two",title:"Lịch Âm Dương 2026",snippet:"Lunar and solar calendar."},
+    {url:"https://play.google.com/store/apps/details?id=vn.calendar.three",title:"Lịch Âm Việt",snippet:"Vietnamese calendar."},
+  ]);
+const googlePlayNodes = all(googlePlayHost);
+const googlePlayGroups = googlePlayNodes.filter(x => x.className === "native-source-chip-with-links");
+assert.equal(googlePlayGroups.length,1);
+const googlePlayLinks = googlePlayNodes.filter(x => x.tag === "a" && x.className === "native-inline-reference");
+assert.equal(googlePlayLinks.length,3);
+assert.deepEqual(googlePlayLinks.map(x => x.href),[
+  "https://play.google.com/store/apps/details?id=vn.calendar.one",
+  "https://play.google.com/store/apps/details?id=vn.calendar.two",
+  "https://play.google.com/store/apps/details?id=vn.calendar.three",
+]);
+assert(googlePlayNodes.some(x => x.className === "native-source-chip-trigger"));
+assert(googlePlayNodes.some(x => x.tag === "span" && x.textContent === "Vietnamese lunar calendar app."));
 assert(nodes.some(x => x.tag === "table"));
 assert(nodes.some(x => x.tag === "span" && x.className === "math-inline"));
 assert(nodes.some(x => x.tag === "div" && x.className === "math-block"));

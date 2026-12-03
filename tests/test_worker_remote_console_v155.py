@@ -1,6 +1,7 @@
 """Cross-platform Worker console and non-navigating remote desktop contracts."""
 from __future__ import annotations
 
+import base64
 import importlib.util
 from pathlib import Path
 import subprocess
@@ -17,6 +18,9 @@ from app.admin_auth import SESSION_COOKIE
 ROOT = Path(__file__).resolve().parents[1]
 OPEN_PATH = "/api/admin/linux-workers/{worker_id}/login-session"
 FRAME_PATH = "/api/admin/linux-workers/{worker_id}/login-session/frame"
+SCREENSHOT_PATH = "/api/admin/linux-workers/{worker_id}/login-session/screenshot"
+JPEG_BYTES = b"\xff\xd8\xff\xe0chat2api-test-frame\xff\xd9"
+JPEG_FRAME = base64.b64encode(JPEG_BYTES).decode("ascii")
 
 
 def load_remote_helper():
@@ -77,7 +81,7 @@ def test_remote_frame_stays_open_even_when_chatgpt_is_already_ready():
     async def fake_command(worker_id, command, args, **kwargs):
         calls.append((worker_id, command))
         assert command == "login_session_frame"
-        return {"result": {"ok": True, "frame": "aGVsbG8=", "mime": "image/jpeg",
+        return {"result": {"ok": True, "frame": JPEG_FRAME, "mime": "image/jpeg",
                            "source_width": 1920, "source_height": 1080}}
 
     app.state.send_linux_worker_command = fake_command
@@ -91,9 +95,69 @@ def test_remote_frame_stays_open_even_when_chatgpt_is_already_ready():
         frame = client.get("/api/admin/linux-workers/wrk_remote/login-session/frame", headers=headers)
         assert frame.status_code == 200
         assert frame.json()["complete"] is False
-        assert frame.json()["frame"] == "aGVsbG8="
+        assert frame.json()["frame"] == JPEG_FRAME
         assert store.has_worker_session("wrk_remote")
     assert calls == [("wrk_remote", "login_session_frame")] * 2
+
+
+def test_remote_screenshot_is_worker_captured_and_download_is_ticket_bound():
+    app = FastAPI()
+    store = LoginSessionStore()
+    calls = []
+
+    @app.post(OPEN_PATH)
+    async def old_open(worker_id: str, request: Request):
+        data = await request.json()
+        assert data == {"mode": "remote"}
+        ticket = store.issue(worker_id)
+        store.require(worker_id, ticket, touch=False).mode = "remote"
+        return {"ticket": ticket, "mode": "remote"}
+
+    @app.get(FRAME_PATH)
+    async def old_frame(worker_id: str):
+        return {"worker_id": worker_id}
+
+    app.state.linux_worker_control_plane_installed = True
+    app.state.worker_login_sessions = store
+    app.state.admin_sessions = SimpleNamespace(authenticate=lambda _cookie: True)
+    app.state.linux_workers = SimpleNamespace(data={"workers": {"wrk_remote": {
+        "chatgpt_status": "ready",
+        "metadata": {"bridge": {"login_checked_at_ms": 3000, "login_state": "ready", "composer_ready": True}},
+    }}})
+
+    async def fake_command(worker_id, command, args, **kwargs):
+        calls.append((worker_id, command))
+        assert command == "login_session_frame"
+        return {"result": {"ok": True, "frame": JPEG_FRAME, "mime": "image/jpeg",
+                           "source_width": 1920, "source_height": 1080,
+                           "frame_width": 1280, "frame_height": 720}}
+
+    app.state.send_worker_command = fake_command
+    app.state.send_linux_worker_command = fake_command
+    install_linux_worker_login_freshness_patch(app)
+    client = TestClient(app)
+    opened = client.post("/api/admin/linux-workers/wrk_remote/login-session", json={"mode": "remote"})
+    assert opened.status_code == 200
+    headers = {"X-Chat2API-Login-Ticket": opened.json()["ticket"]}
+
+    captured = client.post(SCREENSHOT_PATH.format(worker_id="wrk_remote"), headers=headers)
+    assert captured.status_code == 200, captured.text
+    payload = captured.json()
+    assert payload["ok"] is True
+    assert payload["filename"].startswith("chat2api-worker-wrk_remote-")
+    assert payload["filename"].endswith(".jpg")
+    assert payload["size_bytes"] == len(JPEG_BYTES)
+    assert payload["download_url"].endswith("/screenshot/" + payload["screenshot_id"])
+
+    denied = client.get(payload["download_url"])
+    assert denied.status_code == 403
+    downloaded = client.get(payload["download_url"], headers=headers)
+    assert downloaded.status_code == 200
+    assert downloaded.content == JPEG_BYTES
+    assert "attachment;" in downloaded.headers["content-disposition"]
+    assert payload["filename"] in downloaded.headers["content-disposition"]
+    assert downloaded.headers["cache-control"] == "no-store"
+    assert calls == [("wrk_remote", "login_session_frame")]
 
 
 def test_remote_mode_is_allowlisted_and_preserves_login_flow():
@@ -113,6 +177,8 @@ def test_remote_mode_is_allowlisted_and_preserves_login_flow():
     assert 'remote.open_remote_session()' in controller
     assert 'return open_remote_session()' in agent
     assert 'body:{mode:"remote"}' in ui
+    assert 'linuxLoginScreenshotButton' in ui
+    assert 'linuxLoginScreenshotDownload' in ui
     assert '远程</button>' in ui
     assert 'data-login-worker' not in ui.split('function renderManager()',1)[1].split('function renamePairingHeader',1)[0]
 

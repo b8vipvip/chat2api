@@ -116,19 +116,134 @@
     const seen = new Set();
     for (const item of value.slice(0, 32)) {
       if (!item || typeof item !== "object") continue;
-      const id = String(item.id || "").trim().slice(0, 128);
-      if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(id) || seen.has(id)) continue;
       const url = safeCitationUrl(item.url);
       if (!url) continue;
-      seen.add(id);
+      const rawId = String(item.id || "").trim().slice(0, 128);
+      const hasId = /^[A-Za-z0-9_.:-]{1,128}$/.test(rawId);
+      const identity = hasId ? "id:" + rawId : "url:" + url;
+      if (seen.has(identity)) continue;
+      seen.add(identity);
       result.push({
-        id,
+        id: hasId ? rawId : "source-" + (result.length + 1),
         url,
         title: safeCitationText(item.title, 180),
         snippet: safeCitationText(item.snippet, 420),
       });
     }
     return result;
+  }
+
+  function safeMarkdownImageUrl(value) {
+    const normalized = safeUrl(value);
+    if (!normalized) return "";
+    try {
+      const url = new URL(normalized);
+      const host = url.hostname.toLowerCase().replace(/\.$/, "");
+      if (url.protocol !== "https:" || url.username || url.password
+          || (url.port && url.port !== "443") || !host || host.includes(":")
+          || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return "";
+      if (url.pathname.startsWith("/api/media/") && !url.pathname.includes("/../")) {
+        return url.href;
+      }
+      if (host === "www.google.com" && url.pathname === "/s2/favicons") {
+        const rawDomain = url.searchParams.get("domain") || "";
+        let domain;
+        try {
+          domain = new URL(rawDomain.includes("://") ? rawDomain : "https://" + rawDomain);
+        } catch { return ""; }
+        if (domain.protocol === "https:" && !domain.username && !domain.password
+            && domain.hostname.toLowerCase() === "play.google.com") return url.href;
+      }
+      return "";
+    } catch { return ""; }
+  }
+
+  function sourceGroupForLabel(label, references) {
+    const compact = safeCitationText(label, 180).toLowerCase().replace(/[\s._-]/g, "");
+    const suffix = compact.match(/\+(\d{1,2})$/);
+    const base = compact.replace(/\+\d{1,2}$/, "");
+    const requested = suffix ? Number(suffix[1]) + 1 : 1;
+    let indices = [];
+    if (["appsongoogleplay", "googleplay", "googleplaystore", "googleplayapps"].includes(base)) {
+      indices = references.map((item, index) => {
+        try {
+          return new URL(item.url).hostname.toLowerCase() === "play.google.com" ? index : -1;
+        } catch { return -1; }
+      }).filter(index => index >= 0);
+    } else if (/^(?:(\d{1,2}))?(sources?|citations?|references?)$/.test(base)) {
+      indices = references.map((_item, index) => index);
+    } else {
+      indices = references.map((item, index) => {
+        let host = "";
+        try { host = new URL(item.url).hostname.toLowerCase().replace(/^www\./, ""); } catch {}
+        const hostText = host.replace(/[\s._-]/g, "");
+        const titleText = safeCitationText(item.title, 180).toLowerCase().replace(/[\s._-]/g, "");
+        return (hostText && base.includes(hostText)) || (titleText && base === titleText) ? index : -1;
+      }).filter(index => index >= 0);
+    }
+    return indices.slice(0, Math.min(8, requested));
+  }
+
+  function appendSourceGroup(parent, label, references, iconSource) {
+    const selected = sourceGroupForLabel(label, references);
+    if (!selected.length) return false;
+    const wrapper = node("span", "native-source-chip-with-links");
+    wrapper.setAttribute("role", "group");
+    wrapper.setAttribute("aria-label", safeCitationText(label, 180));
+    const iconUrl = safeMarkdownImageUrl(iconSource);
+    if (iconUrl) {
+      const icon = node("img", "native-source-chip-icon");
+      icon.src = iconUrl;
+      icon.alt = "";
+      icon.loading = "lazy";
+      icon.decoding = "async";
+      icon.referrerPolicy = "no-referrer";
+      wrapper.appendChild(icon);
+    }
+    wrapper.appendChild(node("span", "native-source-chip-label",
+      safeCitationText(label, 180).replace(/\s*\+(\d{1,2})$/, " +$1")));
+    const trigger = node("button", "native-source-chip-trigger", "↗");
+    trigger.type = "button";
+    trigger.setAttribute("aria-haspopup", "true");
+    trigger.setAttribute("aria-label", "查看 " + selected.length + " 个来源");
+    wrapper.appendChild(trigger);
+    const popover = node("span", "native-source-chip-links");
+    popover.setAttribute("role", "group");
+    popover.setAttribute("aria-label", "来源列表");
+    selected.forEach(referenceIndex => {
+      const reference = references[referenceIndex];
+      const link = node("a", "native-inline-reference");
+      link.href = reference.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer nofollow";
+      link.referrerPolicy = "no-referrer";
+      const host = new URL(reference.url).hostname;
+      link.setAttribute("aria-label", (reference.title || host) + " · " + host
+        + (reference.snippet ? " · " + reference.snippet : ""));
+      link.appendChild(node("strong", "", reference.title || host));
+      link.appendChild(node("small", "", host));
+      if (reference.snippet) link.appendChild(node("span", "", reference.snippet));
+      popover.appendChild(link);
+    });
+    wrapper.appendChild(popover);
+    parent.appendChild(wrapper);
+    return true;
+  }
+
+  function appendMarkdownImage(parent, alt, rawUrl) {
+    const src = safeMarkdownImageUrl(rawUrl);
+    if (!src) {
+      parent.appendChild(node("span", "markdown-image-unavailable", "[图片不可用]"));
+      return;
+    }
+    const image = node("img", "markdown-inline-image");
+    image.src = src;
+    image.alt = "";
+    image.setAttribute("aria-label", safeCitationText(alt, 200) || "图片");
+    image.loading = "lazy";
+    image.decoding = "async";
+    image.referrerPolicy = "no-referrer";
+    parent.appendChild(image);
   }
 
   function appendCitationMarker(parent, token, references) {
@@ -169,17 +284,30 @@
       "|" + CITE_OPEN + "[^" + CITE_CLOSE + "]{1,512}" + CITE_CLOSE +
       "|\\\\\\([^\\n]+?\\\\\\)" +
       "|\\$(?!\\$)[^$\\n]+\\$(?!\\$)" +
+      "|!\\[[^\\]\\n]{0,200}\\]\\([^\\s)]+\\)|" +
       "|\\[[^\\]\\n]{1,160}\\]\\([^\\s)]+\\)" +
       "|~~[^~\\n]+~~|\\*\\*[^*\\n]+\\*\\*|\\*[^*\\n]+\\*" +
       "|https?:\\/\\/[^\\s<>]+)", "g"
     );
     let last = 0;
     for (const match of text.matchAll(pattern)) {
+      if (match.index < last) continue;
       const token = match[0];
       if (match.index > last) {
         parent.appendChild(document.createTextNode(text.slice(last, match.index)));
       }
-      if (token.startsWith(TICK)) {
+      if (token.startsWith("![")) {
+        const split = token.indexOf("](");
+        const alt = token.slice(2, split);
+        const rawUrl = token.slice(split + 2, -1);
+        const badge = text.slice(match.index + token.length)
+          .match(/^\s*(Apps on Google Play(?:\s*\+\d{1,2})?)/i);
+        if (badge && appendSourceGroup(parent, badge[1], references, rawUrl)) {
+          last = match.index + token.length + badge[0].length;
+          continue;
+        }
+        appendMarkdownImage(parent, alt, rawUrl);
+      } else if (token.startsWith(TICK)) {
         parent.appendChild(node("code", "", token.slice(1, -1)));
       } else if (token.startsWith(CITE_OPEN)) {
         appendCitationMarker(parent, token, references);

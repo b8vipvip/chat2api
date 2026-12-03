@@ -160,6 +160,15 @@
     const raw=actionButton?value.control.label:snapshotPlainText(value);
     const text=String(raw||"").replace(/\s+/g,"").toLowerCase();
     if(!text || text.length>220)return null;
+    const googlePlay=text.match(/^(?:appsongoogleplay|googleplay|googleplaystore|googleplayapps)(?:\+(\d{1,2}))?$/);
+    if(googlePlay) {
+      const indices=references.map((reference,index)=>
+        new URL(reference.url).hostname.toLowerCase()==="play.google.com" ? index : -1
+      ).filter(index=>index>=0);
+      const count=googlePlay[1] ? Number(googlePlay[1])+1 : 1;
+      const selected=indices.slice(0,Math.min(8,count));
+      return selected.length ? {index:selected[0],count:selected.length,indices:selected} : null;
+    }
     for(let index=0;index<references.length;index++) {
       const host=new URL(references[index].url).hostname.toLowerCase();
       // ChatGPT's visible source pill often omits the conventional "www."
@@ -193,7 +202,9 @@
   }
 
   function appendSourceChipLinks(element,info,context) {
-    const references=(context.references||[]).slice(info.index,info.index+info.count);
+    const references=Array.isArray(info.indices)
+      ? info.indices.map(index=>context.references[index]).filter(Boolean)
+      : (context.references||[]).slice(info.index,info.index+info.count);
     const fresh=references.filter(reference=>!context.inlineReferenceUrls?.has(reference.url));
     if(!fresh.length)return element;
     const wrapper=document.createElement("span");
@@ -202,22 +213,41 @@
     wrapper.style.alignItems="center";
     wrapper.style.gap="4px";
     wrapper.appendChild(element);
+    const trigger=document.createElement("button");
+    trigger.className="native-source-chip-trigger";
+    trigger.type="button";
+    trigger.textContent="↗";
+    trigger.setAttribute("aria-haspopup","true");
+    trigger.setAttribute("aria-label","查看 "+fresh.length+" 个来源");
+    wrapper.appendChild(trigger);
     const links=document.createElement("span");
     links.className="native-source-chip-links";
-    links.style.display="inline-flex";
-    links.style.alignItems="center";
-    links.style.gap="3px";
+    links.setAttribute("role","group");
+    links.setAttribute("aria-label","来源列表");
     for(const reference of fresh) {
       const index=context.references.findIndex(item=>item.url===reference.url);
       if(index<0)continue;
+      const host=new URL(reference.url).hostname;
       const link=document.createElement("a");
       link.className="native-inline-reference";
       link.href=reference.url;
       link.target="_blank";
       link.rel="noopener noreferrer nofollow";
       link.referrerPolicy="no-referrer";
-      decorateReference(link,reference,index);
-      link.textContent="["+(index+1)+"]";
+      link.setAttribute("title",[reference.title,host,reference.snippet].filter(Boolean).join("\n"));
+      link.setAttribute("aria-label","["+(index+1)+"] "+reference.title+" · "+host
+        +(reference.snippet ? " · "+reference.snippet : ""));
+      const title=document.createElement("strong");
+      title.textContent=reference.title || host;
+      link.appendChild(title);
+      const hostLabel=document.createElement("small");
+      hostLabel.textContent=host;
+      link.appendChild(hostLabel);
+      if(reference.snippet) {
+        const snippet=document.createElement("span");
+        snippet.textContent=reference.snippet;
+        link.appendChild(snippet);
+      }
       links.appendChild(link);
       context.inlineReferenceUrls?.add(reference.url);
     }

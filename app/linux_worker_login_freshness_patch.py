@@ -1,8 +1,18 @@
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
+import hmac
+import re
+import secrets
+import threading
+import time
+from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import Response
 
 from .admin_auth import SESSION_COOKIE
 from .linux_worker_patch import LOGIN_TICKET_HEADER
@@ -104,6 +114,23 @@ def install_linux_worker_login_freshness_patch(app: FastAPI) -> FastAPI:
                 pass
         return payload
 
+    if not hasattr(app.state, "linux_worker_remote_screenshots"):
+        app.state.linux_worker_remote_screenshots = {}
+    if not hasattr(app.state, "linux_worker_remote_screenshots_lock"):
+        app.state.linux_worker_remote_screenshots_lock = threading.RLock()
+    screenshot_rows = app.state.linux_worker_remote_screenshots
+    screenshot_lock = app.state.linux_worker_remote_screenshots_lock
+
+    def prune_screenshots() -> None:
+        now = time.monotonic()
+        with screenshot_lock:
+            for key, row in list(screenshot_rows.items()):
+                if float(row.get("expires_at") or 0) <= now:
+                    screenshot_rows.pop(key, None)
+            while len(screenshot_rows) > 64:
+                oldest = min(screenshot_rows, key=lambda key: float(screenshot_rows[key].get("created_at") or 0))
+                screenshot_rows.pop(oldest, None)
+
     @app.get(frame_path)
     async def worker_login_frame_fresh(worker_id: str, request: Request) -> dict[str, Any]:
         admin(request)
@@ -143,6 +170,94 @@ def install_linux_worker_login_freshness_patch(app: FastAPI) -> FastAPI:
             "login_state": observation["state"],
             "login_checked_at_ms": observation["checked_at_ms"],
         }
+
+    @app.post(open_path + "/screenshot")
+    async def capture_worker_remote_screenshot(worker_id: str, request: Request) -> dict[str, Any]:
+        admin(request)
+        ticket, session = require_login_session(worker_id, request)
+        if session.mode != "remote":
+            raise HTTPException(409, "Screenshot capture requires an active remote desktop session")
+        worker_exists(worker_id)
+        command = await send_worker_command(worker_id, "login_session_frame", {}, wait=True, timeout=15)
+        result = command.get("result") if isinstance(command, dict) else None
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            raise HTTPException(422, "Worker screenshot capture failed")
+        encoded = str(result.get("frame") or "")
+        if not encoded or len(encoded) > 6_000_000:
+            raise HTTPException(502, "Worker returned an invalid screenshot payload")
+        try:
+            image_bytes = base64.b64decode(encoded, validate=True)
+        except (ValueError, binascii.Error) as exc:
+            raise HTTPException(502, "Worker returned an invalid screenshot encoding") from exc
+        if not image_bytes or len(image_bytes) > 4 * 1024 * 1024 or not image_bytes.startswith(b"\xff\xd8\xff"):
+            raise HTTPException(502, "Worker screenshot is not a valid JPEG image")
+        mime = str(result.get("mime") or "image/jpeg").lower()
+        if mime != "image/jpeg":
+            raise HTTPException(502, "Worker screenshot MIME type is not supported")
+        safe_worker = re.sub(r"[^A-Za-z0-9_-]", "", worker_id)[:32] or "worker"
+        captured_at = datetime.now(timezone.utc)
+        filename = "chat2api-worker-" + safe_worker + "-" + captured_at.strftime("%Y%m%d-%H%M%S-%f") + ".jpg"
+        screenshot_id = "shot_" + secrets.token_urlsafe(18)
+        ticket_digest = hashlib.sha256(ticket.encode("utf-8")).hexdigest()
+        prune_screenshots()
+        with screenshot_lock:
+            owned = sorted(
+                ((key, row) for key, row in screenshot_rows.items() if row.get("worker_id") == worker_id),
+                key=lambda item: float(item[1].get("created_at") or 0),
+            )
+            while len(owned) >= 4:
+                old_key, _old_row = owned.pop(0)
+                screenshot_rows.pop(old_key, None)
+            screenshot_rows[screenshot_id] = {
+                "worker_id": worker_id,
+                "ticket_digest": ticket_digest,
+                "filename": filename,
+                "mime": mime,
+                "data": image_bytes,
+                "created_at": time.monotonic(),
+                "expires_at": time.monotonic() + 15 * 60,
+            }
+        return {
+            "ok": True,
+            "screenshot_id": screenshot_id,
+            "filename": filename,
+            "mime": mime,
+            "size_bytes": len(image_bytes),
+            "captured_at": captured_at.isoformat().replace("+00:00", "Z"),
+            "download_url": "/api/admin/linux-workers/" + worker_id + "/login-session/screenshot/" + screenshot_id,
+        }
+
+    @app.get(open_path + "/screenshot/{screenshot_id}")
+    async def download_worker_remote_screenshot(
+        worker_id: str, screenshot_id: str, request: Request
+    ) -> Response:
+        admin(request)
+        ticket, session = require_login_session(worker_id, request)
+        if session.mode != "remote" or not re.fullmatch(r"shot_[A-Za-z0-9_-]{16,64}", screenshot_id):
+            raise HTTPException(404, "Screenshot not found")
+        worker_exists(worker_id)
+        prune_screenshots()
+        ticket_digest = hashlib.sha256(ticket.encode("utf-8")).hexdigest()
+        with screenshot_lock:
+            row = screenshot_rows.get(screenshot_id)
+            if (
+                not isinstance(row, dict)
+                or row.get("worker_id") != worker_id
+                or not hmac.compare_digest(str(row.get("ticket_digest") or ""), ticket_digest)
+            ):
+                raise HTTPException(404, "Screenshot not found")
+            image_bytes = row["data"]
+            filename = row["filename"]
+            mime = row["mime"]
+        return Response(
+            content=image_bytes,
+            media_type=mime,
+            headers={
+                "Content-Disposition": 'attachment; filename="' + filename + '"',
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     app.state.linux_worker_login_freshness_installed = True
     return app

@@ -390,6 +390,27 @@ const genericSourceLinks=findAll(genericSourceHost,node=>node.className==="nativ
 assert.equal(genericSourceLinks.length,3);
 assert.deepEqual(genericSourceLinks.map(node=>node.href),sourceChipReferences.slice(0,3).map(item=>item.url));
 
+const googlePlaySourceHost=new FakeElement("host");
+const googlePlaySourceSnapshot={version:1,revision:17,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:[{tag:"p",children:[{
+    tag:"span",style:{display:"inline-flex"},text:"Apps on Google Play+2"
+  }]}]}};
+const googlePlaySourceReferences=[
+  {url:"https://play.google.com/store/apps/details?id=vn.calendar.one",title:"Lịch Vạn Niên 2026",snippet:"Vietnamese lunar calendar app."},
+  {url:"https://play.google.com/store/apps/details?id=vn.calendar.two",title:"Lịch Âm Dương 2026",snippet:"Lunar and solar calendar."},
+  {url:"https://play.google.com/store/apps/details?id=vn.calendar.three",title:"Lịch Âm Việt",snippet:"Vietnamese calendar."},
+  {url:"https://docs.python.org/3/",title:"Python docs",snippet:"Not part of the Google Play source group."},
+];
+assert(renderer.renderNativeSnapshot(googlePlaySourceHost,googlePlaySourceSnapshot,googlePlaySourceReferences));
+const googlePlaySourceLinks=findAll(googlePlaySourceHost,node=>node.className==="native-inline-reference");
+assert.equal(googlePlaySourceLinks.length,3);
+assert.deepEqual(googlePlaySourceLinks.map(node=>node.href),googlePlaySourceReferences.slice(0,3).map(item=>item.url));
+const googlePlayPopover=findAll(googlePlaySourceHost,node=>node.className==="native-source-chip-links")[0];
+assert.ok(googlePlayPopover);
+assert.equal(googlePlayPopover.childNodes.length,3);
+assert.ok(findAll(googlePlaySourceHost,node=>node.className==="native-source-chip-trigger").length===1);
+assert.ok(googlePlaySourceLinks[0].childNodes.some(node=>node.textContent==="Vietnamese lunar calendar app."));
+
 const renderedAudio = findTag(renderedHost,"audio");
 const renderedVideo = findTag(renderedHost,"video");
 assert.ok(renderedAudio);
