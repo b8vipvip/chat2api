@@ -1133,8 +1133,16 @@ def test_desktop_checkpoint_recovers_previous_committed_generation_when_latest_i
     assert recovered["files"]==first_files
     assert recovered["environment"]==first_environment
     assert recovered["_recovered_from_backup"] is True
+    assert recovered["_recovery_head_repaired"] is True
+    assert target.read_bytes()==backup.read_bytes(), (
+        "the authenticated previous generation must atomically heal the corrupt head"
+    )
+    repaired=runner.desktop_checkpoint(owner,task,include_environment=True)
+    assert repaired["files"]==first_files
+    assert repaired.get("_recovered_from_backup") is not True
+    assert backup.exists(), "repair must retain the previous authenticated generation"
 
-    # A new explicit save replaces the corrupt head while preserving the last
+    # A new explicit save replaces the repaired head while preserving the last
     # authenticated generation. A later damaged head still falls back safely.
     third_files=[{"name":"notes.txt","data":base64.b64encode(b"third committed notes").decode()}]
     runner.desktop_checkpoint(owner,task,files=third_files,environment=second_environment,
