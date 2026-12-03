@@ -147,6 +147,20 @@ def test_web_chat_conversations_sync_between_two_browser_profiles(tmp_path: Path
                         },
                     ],
                 }
+                # Exercise the real browser/server path with a history at the
+                # new 500-message limit, not only a detached selector stress test.
+                conversation_payload["messages"].extend([
+                    {
+                        "id": f"message_history_e2e_{index:04d}",
+                        "role": "user" if index % 2 == 0 else "assistant",
+                        "content": f"History {'message' if index % 2 == 0 else 'reply'} {index:04d}",
+                        "createdAt": created_at,
+                        "requestId": "",
+                        "pending": False,
+                        "recoveryStatus": "completed" if index % 2 else "",
+                    }
+                    for index in range(498)
+                ])
                 saved = page_a.evaluate(
                     """async ({conversationId, conversation}) => {
                       const response = await fetch(
@@ -164,6 +178,7 @@ def test_web_chat_conversations_sync_between_two_browser_profiles(tmp_path: Path
                 )
                 assert saved["status"] == 200, saved
                 assert saved["body"]["conversation"]["revision"] == 1
+                assert len(saved["body"]["conversation"]["messages"]) == 500
 
                 page_b.reload(wait_until="domcontentloaded")
                 synced_title = page_b.locator(".conversation-title").filter(
@@ -174,6 +189,8 @@ def test_web_chat_conversations_sync_between_two_browser_profiles(tmp_path: Path
                 page_b.get_by_text("Cross-device sync message").wait_for(
                     state="visible", timeout=10000,
                 )
+                page_b.get_by_text("History reply 0497").wait_for(state="visible", timeout=15000)
+                assert page_b.locator(".message").count() == 500
                 tool_summary = page_b.get_by_text("browser.search · 已完成")
                 tool_summary.wait_for(state="visible", timeout=10000)
                 # Citation-bearing tool details are intentionally expanded on
