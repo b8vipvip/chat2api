@@ -410,7 +410,7 @@
     if (!(dialog instanceof Element) || !dialog.isConnected) return false;
     const tag=String(dialog.tagName || "").toLowerCase();
     const role=String(dialog.getAttribute?.("role") || "").toLowerCase();
-    if (tag!=="dialog" && role!=="dialog") return false;
+    if (tag!=="dialog" && role!=="dialog" && role!=="alertdialog") return false;
     if (tag==="dialog" && dialog.open!==true) return false;
     if (dialog.getAttribute?.("aria-hidden")==="true") return false;
     const modal=dialog.getAttribute?.("aria-modal");
@@ -740,7 +740,7 @@
         };
       }
       if (tag === "button") {
-        const dialog=element.closest?.("dialog,[role='dialog']");
+        const dialog=element.closest?.("dialog,[role='dialog'],[role='alertdialog']");
         const roots=scopedRoots?.length?scopedRoots:[reply];
         const dialogSafe=Boolean(dialog && nativeDialogIsOpen(dialog) &&
           roots.some(root=>root===dialog || root.contains?.(dialog)) &&
@@ -2145,7 +2145,7 @@
         ? element.closest?.("form,nav,aside,header,footer,[role='menu'],[data-message-author-role='user'],[contenteditable='true']")
         : element.closest?.("form,nav,aside,header,footer,[role='menu'],[role='dialog'],[data-message-author-role='user'],[contenteditable='true']");
     if (element.form || unsafeScope ||
-        (dialogAction && (element.closest?.("dialog,[role='dialog']")!==target.group ||
+        (dialogAction && (element.closest?.("dialog,[role='dialog'],[role='alertdialog']")!==target.group ||
           !nativeDialogIsOpen(target.group) ||
           !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group))) ||
           !target.roots?.some(root=>root.isConnected && (root===element || root.contains?.(element))))) ||
@@ -2175,7 +2175,7 @@
         || (target.kind==="dialog-action" && (tag!=="button" || liveType!=="button" ||
             element.getAttribute?.("type")!=="button" ||
             (element.getAttribute?.("role")!==null && element.getAttribute?.("role")!=="button") ||
-            element.closest?.("dialog,[role='dialog']")!==target.group ||
+            element.closest?.("dialog,[role='dialog'],[role='alertdialog']")!==target.group ||
             !nativeDialogIsOpen(target.group) ||
             !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group))) ||
             !target.roots?.some(root=>root.isConnected && (root===element || root.contains?.(element)))))
@@ -2314,7 +2314,7 @@
           action === "activate" && value === null) {
         if (target.kind==="dialog-action") {
           if (tag!=="button" || liveType!=="button" || element.getAttribute?.("type")!=="button" ||
-              element.closest?.("dialog,[role='dialog']")!==target.group ||
+              element.closest?.("dialog,[role='dialog'],[role='alertdialog']")!==target.group ||
               !nativeDialogIsOpen(target.group) ||
               !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group))) ||
               !target.roots?.some(root=>root.isConnected && (root===element || root.contains?.(element)))) {
