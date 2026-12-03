@@ -417,6 +417,14 @@ def test_github_repository_issue_pull_request_commit_and_file_read_tools(tmp_pat
             async def __aexit__(self, *args):
                 return False
 
+            async def post(self, url, **kwargs):
+                self.calls.append((url, kwargs))
+                assert url == "https://api.github.com/graphql"
+                assert kwargs["headers"]["Authorization"] == "Bearer github-read-token"
+                return FakeResponse({"data":{"repository":{"pullRequest":{"closingIssuesReferences":{"nodes":[
+                    {"number":7,"title":"Fix parser","state":"OPEN","url":"https://github.com/acme/project/issues/7","repository":{"nameWithOwner":"acme/project"}},
+                    {"number":19,"title":"Shared dependency","state":"OPEN","url":"https://github.com/acme/shared/issues/19","repository":{"nameWithOwner":"acme/shared"}},
+                ]}}}}})
             async def get(self, url, **kwargs):
                 self.calls.append((url, kwargs))
                 assert kwargs["headers"]["Authorization"] == "Bearer github-read-token"
@@ -545,6 +553,11 @@ def test_github_repository_issue_pull_request_commit_and_file_read_tools(tmp_pat
         assert responses[1][0]["labels"] == ["bug"]
         assert responses[2][0]["draft"] is True
         assert responses[3][0]["mergeable"] is True
+        assert responses[3][0]["linked_issues"] == [7]
+        assert [item["repository"] + "#" + str(item["number"]) for item in responses[3][0]["linked_issue_refs"]] == [
+            "acme/project#7", "acme/shared#19",
+        ]
+        assert responses[3][0]["linked_issues_complete"] is True
         assert responses[4][0]["filename"] == "src/parser.py"
         assert responses[4][0]["page"] == 2
         assert responses[4][0]["has_more"] is True
@@ -1671,6 +1684,26 @@ def test_github_artifacts_pr_file_patch_and_commit_compare_are_read_only_and_pag
             if url.endswith("/pulls/12") and "/files" not in url:
                 return FakeResponse({"number":12,"base":{"sha":"a"*40},"head":{"sha":"b"*40}})
             if url.endswith("/pulls/12/files"):
+                params=kwargs.get("params") or {}
+                if params.get("per_page")==100:
+                    page=params["page"]
+                    if page==1:
+                        return FakeResponse([{
+                            "filename":"src/feature.py","previous_filename":None,"status":"modified",
+                            "additions":2,"deletions":1,"changes":3,"sha":"c"*40,
+                            "patch":"@@ -1 +1,2 @@\n-old\n+new\n+extra\n",
+                        },{
+                            "filename":"src/no-patch.py","previous_filename":None,"status":"modified",
+                            "additions":1,"deletions":1,"changes":2,"sha":"d"*40,
+                        }], {"Link": '<https://api.github.com/repos/acme/project/pulls/12/files?page=2>; rel="next"'})
+                    if page in {2,3}:
+                        return FakeResponse([], {"Link": f'<https://api.github.com/repos/acme/project/pulls/12/files?page={page+1}>; rel="next"'})
+                    if page==4:
+                        return FakeResponse([{
+                            "filename":"src/deep.py","previous_filename":None,"status":"modified",
+                            "additions":1,"deletions":1,"changes":2,"sha":"e"*40,
+                            "patch":"@@ -1 +1 @@\n-old\n+deep\n",
+                        }])
                 return FakeResponse([{
                     "filename":"src/feature.py","previous_filename":None,"status":"modified",
                     "additions":2,"deletions":1,"changes":3,"sha":"c"*40,
@@ -1722,13 +1755,22 @@ def test_github_artifacts_pr_file_patch_and_commit_compare_are_read_only_and_pag
         reconstructed=call("get_pull_request_file_patch",{"repository":"acme/project","pull_number":12,"path":"src/no-patch.py"})
         assert reconstructed["data"][0]["patch_source"] == "reconstructed"
         assert "-old" in reconstructed["data"][0]["patch"] and "+new" in reconstructed["data"][0]["patch"]
+        deep=call("get_pull_request_file_patch",{"repository":"acme/project","pull_number":12,"path":"src/deep.py"})
+        assert deep["data"][0]["filename"] == "src/deep.py"
+        assert deep["data"][0]["patch_source"] == "github"
+        assert sum(1 for url,params in calls if url.endswith("/pulls/12/files") and params and params.get("per_page")==100) == 6
 
         compared=call("compare_commits",{"repository":"acme/project","base":"main","head":"feature/patch"})
         row=compared["data"][0]
         assert (row["ahead_by"],row["behind_by"],row["total_commits"]) == (2,0,2)
         assert row["files"][0]["filename"] == "src/feature.py"
         assert compared["pagination"]["has_more"] is True
+        assert row["files_only_on_first_page"] is True
+        assert row["files_available_on_this_page"] is True
         assert calls[-1][1] == {"per_page":20,"page":1}
+        compared_next=call("compare_commits",{"repository":"acme/project","base":"main","head":"feature/patch","page":2})
+        assert compared_next["data"][0]["files_available_on_this_page"] is False
+        assert compared_next["data"][0]["files_returned_by_github"] is None
 
         for tool,payload in [
             ("get_pull_request_file_patch",{"repository":"acme/project","pull_number":12,"path":"../secret"}),

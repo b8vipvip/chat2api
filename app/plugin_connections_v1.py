@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import difflib
+from email.utils import parsedate_to_datetime
 import hashlib
 import html
 import json
@@ -229,21 +230,41 @@ async def _github_request_with_retry(client: Any, method: str, url: str, **kwarg
         status = getattr(response, "status_code", 0)
         headers = getattr(response, "headers", {}) or {}
         retryable = status in {429, 500, 502, 503, 504}
+        primary_rate_limit = False
         if status == 403:
             try:
                 message = str(response.json().get("message") or "").lower()
             except (ValueError, AttributeError):
                 message = ""
-            retryable = bool(headers.get("Retry-After")) or "secondary rate limit" in message or "abuse detection" in message
+            primary_rate_limit = str(headers.get("X-RateLimit-Remaining") or "") == "0"
+            retryable = (primary_rate_limit or bool(headers.get("Retry-After"))
+                         or "rate limit" in message or "secondary rate limit" in message
+                         or "abuse detection" in message)
         if not retryable or attempt >= 2:
             return response
         retry_after = headers.get("Retry-After")
         delay = 0.2 * (attempt + 1)
-        if isinstance(retry_after, str) and retry_after.isdigit():
-            requested_delay = int(retry_after)
+        requested_delay = None
+        if isinstance(retry_after, str) and retry_after.strip():
+            value = retry_after.strip()
+            if value.isdigit():
+                requested_delay = float(value)
+            else:
+                try:
+                    retry_at = parsedate_to_datetime(value)
+                    if retry_at.tzinfo is None:
+                        retry_at = retry_at.replace(tzinfo=timezone.utc)
+                    requested_delay = max(0.0, (retry_at - datetime.now(timezone.utc)).total_seconds())
+                except (TypeError, ValueError, OverflowError):
+                    requested_delay = None
+        if requested_delay is None and primary_rate_limit:
+            reset = headers.get("X-RateLimit-Reset")
+            if isinstance(reset, str) and reset.isdigit():
+                requested_delay = max(0.0, float(reset) - time.time())
+        if requested_delay is not None:
             if requested_delay > 2:
                 return response
-            delay = max(delay, float(requested_delay))
+            delay = max(delay, requested_delay)
         await asyncio.sleep(delay)
     return response
 
@@ -1367,6 +1388,57 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         )
                         response.raise_for_status()
                         row = response.json()
+                        linked_issue_refs = []
+                        linked_issues = _github_linked_issue_numbers(row.get("body"))
+                        linked_issues_complete = False
+                        owner, repo_name = repository.split("/", 1)
+                        linked_query = """
+                            query($owner: String!, $name: String!, $number: Int!) {
+                              repository(owner: $owner, name: $name) {
+                                pullRequest(number: $number) {
+                                  closingIssuesReferences(first: 30) {
+                                    nodes { number title state url repository { nameWithOwner } }
+                                  }
+                                }
+                              }
+                            }
+                        """
+                        try:
+                            linked_response = await github_request(
+                                "POST", "https://api.github.com/graphql",
+                                json={"query": linked_query, "variables": {
+                                    "owner": owner, "name": repo_name, "number": issue_number,
+                                }},
+                                headers=github_headers,
+                            )
+                            if linked_response.status_code in {401, 429} or (
+                                linked_response.status_code == 403 and (
+                                    linked_response.headers.get("X-RateLimit-Remaining") == "0"
+                                    or linked_response.headers.get("Retry-After")
+                                )
+                            ):
+                                linked_response.raise_for_status()
+                            if linked_response.status_code == 200:
+                                linked_raw = linked_response.json()
+                                linked_pull = (((linked_raw.get("data") or {}).get("repository") or {}).get("pullRequest") or {})
+                                linked_nodes = (((linked_pull.get("closingIssuesReferences") or {}).get("nodes")) or [])
+                                if isinstance(linked_raw, dict) and not linked_raw.get("errors") and isinstance(linked_nodes, list):
+                                    linked_issue_refs = [{
+                                        "repository": str(((item.get("repository") or {}).get("nameWithOwner")) or "")[:220],
+                                        "number": item.get("number"),
+                                        "title": str(item.get("title") or "")[:300],
+                                        "state": str(item.get("state") or "")[:40],
+                                        "url": str(item.get("url") or "")[:2048],
+                                    } for item in linked_nodes[:30] if isinstance(item, dict)
+                                        and _GITHUB_REPO.fullmatch(str(((item.get("repository") or {}).get("nameWithOwner")) or ""))
+                                        and type(item.get("number")) is int and 1 <= item["number"] <= 2_147_483_647]
+                                    linked_issues = list(dict.fromkeys([
+                                        *linked_issues,
+                                        *(item["number"] for item in linked_issue_refs if item["repository"].lower() == repository.lower()),
+                                    ]))[:30]
+                                    linked_issues_complete = True
+                        except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+                            linked_issues_complete = False
                         data = [{
                             "number": row.get("number"), "title": row.get("title"),
                             "state": row.get("state"), "url": row.get("html_url"),
@@ -1378,7 +1450,9 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             "base": str((row.get("base") or {}).get("ref") or "")[:200],
                             "head_sha": str((row.get("head") or {}).get("sha") or "")[:40],
                             "base_sha": str((row.get("base") or {}).get("sha") or "")[:40],
-                            "linked_issues": _github_linked_issue_numbers(row.get("body")),
+                            "linked_issues": linked_issues,
+                            "linked_issue_refs": linked_issue_refs,
+                            "linked_issues_complete": linked_issues_complete,
                             "changed_files": row.get("changed_files"),
                             "additions": row.get("additions"), "deletions": row.get("deletions"),
                             "commits": row.get("commits"), "created_at": row.get("created_at"),
@@ -1433,7 +1507,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         if not re.fullmatch(r"[0-9a-fA-F]{40}", base_sha) or not re.fullmatch(r"[0-9a-fA-F]{40}", head_sha):
                             raise HTTPException(502, "GitHub Pull Request 缺少有效的 base/head SHA", headers=_PRIVATE_HEADERS)
                         file_row = None
-                        for file_page in range(1, 4):
+                        for file_page in range(1, 31):
                             files_response = await github_request(
                                 "GET", "https://api.github.com/repos/" + repository + "/pulls/" + str(pull_number) + "/files",
                                 params={"per_page": 100, "page": file_page}, headers=github_headers,
@@ -1705,10 +1779,12 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 "patch_truncated": len(str(row.get("patch") or "")) > 3000,
                                 "url": row.get("blob_url") or row.get("html_url"),
                             } for row in raw_files[:20] if isinstance(row, dict)],
-                            "files_returned_by_github": len(raw_files),
-                            "files_included": min(len(raw_files), 20),
-                            "files_truncated": len(raw_files) > 20,
-                            "files_api_cap_reached": len(raw_files) >= 300,
+                            "files_returned_by_github": len(raw_files) if page == 1 else None,
+                            "files_included": min(len(raw_files), 20) if page == 1 else 0,
+                            "files_truncated": page == 1 and len(raw_files) > 20,
+                            "files_api_cap_reached": page == 1 and len(raw_files) >= 300,
+                            "files_only_on_first_page": True,
+                            "files_available_on_this_page": page == 1,
                             "url": "https://github.com/" + repository + "/compare/" + compare_path,
                         }]
                         pagination = {"page": page, "per_page": 20, "has_more": _github_has_more(response)}
@@ -2265,16 +2341,26 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                     )
                     if rate_limited:
                         wait_seconds = None
-                        if isinstance(retry_after, str) and retry_after.isdigit():
-                            wait_seconds = min(3600, int(retry_after))
-                        else:
+                        if isinstance(retry_after, str) and retry_after.strip():
+                            value = retry_after.strip()
+                            if value.isdigit():
+                                wait_seconds = min(3600, int(value))
+                            else:
+                                try:
+                                    retry_at = parsedate_to_datetime(value)
+                                    if retry_at.tzinfo is None:
+                                        retry_at = retry_at.replace(tzinfo=timezone.utc)
+                                    wait_seconds = min(3600, max(1, int((retry_at - datetime.now(timezone.utc)).total_seconds())))
+                                except (TypeError, ValueError, OverflowError):
+                                    wait_seconds = None
+                        if wait_seconds is None:
                             reset = headers.get("X-RateLimit-Reset")
                             if isinstance(reset, str) and reset.isdigit():
                                 wait_seconds = min(3600, max(1, int(reset) - int(time.time())))
                         detail = "GitHub API 触发请求限流，请稍后重试"
                         if wait_seconds is not None:
                             detail += f"（建议等待 {wait_seconds} 秒）"
-                        raise HTTPException(429, detail, headers=_PRIVATE_HEADERS) from exc
+                        raise HTTPException(429, detail, headers={**_PRIVATE_HEADERS, **({"Retry-After": str(wait_seconds)} if wait_seconds is not None else {})}) from exc
                 if status == 403:
                     raise HTTPException(403, "GitHub 拒绝了此操作，请检查账户权限或 OAuth 授权范围", headers=_PRIVATE_HEADERS) from exc
             elif provider_id == "gmail" and exc.response.status_code == 401:
