@@ -4138,6 +4138,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 and voice_state.diagnostics.get("voice_session_id")
                 and voice_state.terminal_event_type is None
                 and voice_state.completed_mono is None
+                and voice_state.dispatch_socket is not None
                 and voice_state.dispatch_socket is not websocket
             ):
                 if voice_state.diagnostics.get("voice_worker_disconnected") is not True:
