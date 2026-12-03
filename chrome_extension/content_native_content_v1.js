@@ -2206,6 +2206,9 @@
                 (element.getAttribute?.("role")===null || element.getAttribute?.("role")==="button")) ||
               (["div","span"].includes(tag) && element.getAttribute?.("role")==="button")) ||
             element.closest?.("dialog,[role='dialog'],[role='alertdialog']")!==target.group ||
+            ![null,"false"].includes(element.getAttribute?.("aria-haspopup")) ||
+            element.getAttribute?.("aria-controls")!==null ||
+            element.getAttribute?.("aria-expanded")!==null ||
             !nativeDialogIsOpen(target.group) ||
             !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group))) ||
             !target.roots?.some(root=>root.isConnected && (root===element || root.contains?.(element)))))
@@ -2350,6 +2353,9 @@
             element.getAttribute?.("role")==="button";
           if ((!validNativeButton && !validCustomButton) ||
               element.closest?.("dialog,[role='dialog'],[role='alertdialog']")!==target.group ||
+              ![null,"false"].includes(element.getAttribute?.("aria-haspopup")) ||
+              element.getAttribute?.("aria-controls")!==null ||
+              element.getAttribute?.("aria-expanded")!==null ||
               !nativeDialogIsOpen(target.group) ||
               !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group))) ||
               !target.roots?.some(root=>root.isConnected && (root===element || root.contains?.(element)))) {
