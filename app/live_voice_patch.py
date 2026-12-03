@@ -536,6 +536,26 @@ def install_live_voice_patch(app: FastAPI) -> FastAPI:
                     return
                 await websocket.send_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
 
+        async def wait_for_voice_worker_resume() -> None:
+            assert state is not None
+            if state.diagnostics.get("voice_worker_disconnected") is not True:
+                return
+            try:
+                deadline = float(state.diagnostics.get("voice_worker_resume_deadline_mono") or 0)
+            except (TypeError, ValueError):
+                deadline = 0
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("Live Voice Worker reconnect grace expired")
+            try:
+                await asyncio.wait_for(state.voice_worker_reconnected.wait(), timeout=remaining)
+            except asyncio.TimeoutError as error:
+                raise RuntimeError("Live Voice Worker did not resume the original session") from error
+            if state.diagnostics.get("voice_worker_disconnected") is True or (
+                state.dispatch_socket is not registry.sockets.get(selected_client)
+            ):
+                raise RuntimeError("Live Voice Worker resume did not bind the current authenticated socket")
+
         async def relay_extension_events() -> None:
             nonlocal finished, observed_audio_bytes, observed_response_count, observed_media_count, input_confirmed, session_ready, setup_prompt_accounted, error_message, observed_media_ids, observed_speech_activity, observed_user_transcript, video_frame_count, video_frame_bytes
             assert state is not None
@@ -577,6 +597,22 @@ def install_live_voice_patch(app: FastAPI) -> FastAPI:
                     )
                 except asyncio.TimeoutError:
                     now = time.monotonic()
+                    if state.diagnostics.get("voice_worker_disconnected") is True:
+                        try:
+                            resume_deadline = float(state.diagnostics.get("voice_worker_resume_deadline_mono") or 0)
+                        except (TypeError, ValueError):
+                            resume_deadline = 0
+                        if resume_deadline <= now:
+                            error_message = "The authenticated ChatGPT Worker did not resume the original Voice session"
+                            if state.completed_mono is None:
+                                state.completed_mono = time.perf_counter()
+                            await send_json({
+                                "type": "error",
+                                "code": "GPT_LIVE_WORKER_RESUME_TIMEOUT",
+                                "message": error_message,
+                                "retryable": True,
+                            })
+                            return
                     expired_frames = [
                         (item_id, frame)
                         for item_id, frame in list(pending_video_frames.items())
@@ -959,6 +995,8 @@ def install_live_voice_patch(app: FastAPI) -> FastAPI:
             requested_client = str(start.get("client_id") or client_id or "").strip() or None
             selected_client = resolve_idle_client(requested_client, principal, requested_model)
             state = await broker.create(request_id, selected_client)
+            state.diagnostics["voice_session_id"] = session_id
+            state.diagnostics["voice_worker_disconnected"] = False
             requested_instructions = str(start.get("instructions") or "").strip()
             instructions = (requested_instructions or DEFAULT_LIVE_SESSION_INSTRUCTIONS)[:12000]
             context = str(start.get("context") or "").strip()
@@ -1095,20 +1133,28 @@ def install_live_voice_patch(app: FastAPI) -> FastAPI:
                         })
                         continue
                     observed_input_audio_bytes += len(payload)
-                    await registry.send(
-                        selected_client,
-                        {
-                            "type": "voice.live.audio",
-                            "request_id": request_id,
-                            "session_id": session_id,
-                            "pcm_base64": base64.b64encode(payload).decode("ascii"),
-                            "sample_rate": 16000,
-                            **({
-                                "sequence": audio_clock[0],
-                                "timestamp_ms": audio_clock[1],
-                            } if audio_clock else {}),
-                        },
-                    )
+                    audio_payload = {
+                        "type": "voice.live.audio",
+                        "request_id": request_id,
+                        "session_id": session_id,
+                        "pcm_base64": base64.b64encode(payload).decode("ascii"),
+                        "sample_rate": 16000,
+                        **({
+                            "sequence": audio_clock[0],
+                            "timestamp_ms": audio_clock[1],
+                        } if audio_clock else {}),
+                    }
+                    await wait_for_voice_worker_resume()
+                    try:
+                        await registry.send(selected_client, audio_payload)
+                    except RuntimeError:
+                        # PCM frames carry a monotonic sequence. The MAIN-world
+                        # bridge drops a replayed sequence, so retry is safe only
+                        # when the exact Worker socket changed during this send.
+                        if state.dispatch_socket is registry.sockets.get(selected_client):
+                            raise
+                        await wait_for_voice_worker_resume()
+                        await registry.send(selected_client, audio_payload)
                     continue
                 text = message.get("text")
                 if not text:
@@ -1183,6 +1229,7 @@ def install_live_voice_patch(app: FastAPI) -> FastAPI:
                     last_input_audio_sequence = sequence
                     last_input_audio_timestamp_ms = timestamp_ms
                 elif control_type == "response.cancel":
+                    await wait_for_voice_worker_resume()
                     await registry.send(selected_client, {
                         "type": "voice.live.cancel_response",
                         "request_id": request_id,
@@ -1361,6 +1408,7 @@ def install_live_voice_patch(app: FastAPI) -> FastAPI:
                         last_video_timestamp_ms = video_frame[1]
                         last_video_dispatch_mono = time.monotonic()
                     try:
+                        await wait_for_voice_worker_resume()
                         await registry.send(selected_client, {
                             "type": "voice.live.multimodal" if attachments else "voice.live.text",
                             "request_id": request_id,
@@ -1405,6 +1453,7 @@ def install_live_voice_patch(app: FastAPI) -> FastAPI:
                         })
                         break
                     requested_graceful_finish = True
+                    await wait_for_voice_worker_resume()
                     # Ask the extension to stop first, then keep the relay alive
                     # until it has flushed response.interrupted/partial DOM text
                     # and acknowledged session.closed. Closing immediately here
