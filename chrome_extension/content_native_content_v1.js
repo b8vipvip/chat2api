@@ -2533,7 +2533,7 @@
     },100);
   }
   function encodeNativeVideoSourceFrame(state,sourceFrame,now){
-    if(state.stopped || state.failed)return;
+    if(state.stopped || state.failed || state.contextLost)return;
     if(state.codec==="jpeg"){
       if(now-state.lastCapture<1000/state.currentFps)return;
       state.lastCapture=now;
@@ -2601,6 +2601,20 @@
     }
     state.lastTimestamp=timestamp;
     if(keyFrame){state.lastKeyframeAt=now;state.forceKeyframe=false;}
+  }
+
+  function removeNativeVideoContextListeners(state){
+    if(!state?.source)return;
+    try{
+      if(state.webglContextLostHandler)
+        state.source.removeEventListener("webglcontextlost",state.webglContextLostHandler,false);
+    }catch(_){}
+    try{
+      if(state.webglContextRestoredHandler)
+        state.source.removeEventListener("webglcontextrestored",state.webglContextRestoredHandler,false);
+    }catch(_){}
+    state.webglContextLostHandler=null;
+    state.webglContextRestoredHandler=null;
   }
 
   async function consumeNativeVideoTrack(state,stream){
@@ -2689,8 +2703,28 @@
           captureTimestampOrigin:null,captureMonotonicOrigin:null,
           forceKeyframe:true,waitingKeyframe:true,flushInFlight:false,flushTimer:null,
           captureStream:null,captureTrack:null,frameReader:null,frameReadTask:null,
+          contextLost:false,webglContextLostHandler:null,webglContextRestoredHandler:null,
           raf:0,stopping:false,stopped:false};
         stream.channels.push(state);
+        if(typeof source.addEventListener==="function"){
+          state.webglContextLostHandler=()=>{
+            state.contextLost=true;
+            state.pending.length=0;
+            state.waitingKeyframe=true;
+            state.forceKeyframe=true;
+            state.lastSampleHash=null;
+          };
+          state.webglContextRestoredHandler=()=>{
+            state.contextLost=false;
+            state.lastCapture=0;
+            state.lastSampleHash=null;
+            state.waitingKeyframe=true;
+            state.forceKeyframe=true;
+            state.lastKeyframeAt=-Infinity;
+          };
+          source.addEventListener("webglcontextlost",state.webglContextLostHandler,false);
+          source.addEventListener("webglcontextrestored",state.webglContextRestoredHandler,false);
+        }
         state.outputContext=output.getContext("2d",{alpha:false,desynchronized:true});
         if(!state.outputContext)throw new Error("native-video-frame-surface-unavailable");
         const probe=document.createElement("canvas");
@@ -2761,6 +2795,7 @@
       nativeVideoStartingStreams.delete(streamId);
       nativeVideoCancelledStarts.delete(streamId);
       for(const channel of stream.channels){
+        removeNativeVideoContextListeners(channel);
         try{await channel.frameReader?.cancel();}catch(_){}
         for(const track of channel.captureStream?.getTracks?.()||[])try{track.stop();}catch(_){}
         try{if(channel.video){channel.video.pause();channel.video.srcObject=null;}}catch(_){}
@@ -2775,6 +2810,7 @@
     if(nativeVideoCancelledStarts.delete(streamId) || !nativeVideoStartingStreams.has(streamId)){
       nativeVideoStartingStreams.delete(streamId);
       for(const channel of stream.channels){
+        removeNativeVideoContextListeners(channel);
         try{await channel.frameReader?.cancel();}catch(_){}
         for(const track of channel.captureStream?.getTracks?.()||[])try{track.stop();}catch(_){}
         try{if(channel.video){channel.video.pause();channel.video.srcObject=null;}}catch(_){}
@@ -2830,6 +2866,7 @@
     if(stream.heartbeatTimer!==null){clearInterval(stream.heartbeatTimer);stream.heartbeatTimer=null;}
     for(const state of stream.channels){
       state.stopping=true;
+      removeNativeVideoContextListeners(state);
       if(state.raf)cancelAnimationFrame(state.raf);
       if(state.flushTimer!==null){clearTimeout(state.flushTimer);state.flushTimer=null;}
       try{await state.frameReader?.cancel();}catch(_){}
