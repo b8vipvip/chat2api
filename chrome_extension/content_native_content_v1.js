@@ -739,6 +739,35 @@
           control:{kind:"tab",label,disabled,selected:selectedRaw==="true",group},
         };
       }
+      if (["div","span"].includes(tag) && semanticRole==="button") {
+        const dialog=element.closest?.("dialog,[role='dialog'],[role='alertdialog']");
+        const roots=scopedRoots?.length?scopedRoots:[reply];
+        const dialogSafe=Boolean(dialog && nativeDialogIsOpen(dialog) &&
+          roots.some(root=>root===dialog || root.contains?.(dialog)) &&
+          !dialog.closest?.("form,nav,aside,header,footer,[data-message-author-role='user'],[contenteditable='true']"));
+        const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
+        const computed=getComputedStyle(element);
+        if(!dialogSafe || element.form ||
+            element.closest?.("nav,aside,footer,header,form,[role='menu']") ||
+            element.parentElement?.closest?.("a[href],button,[role='button'],[role='link']") ||
+            ![null,"false"].includes(element.getAttribute?.("aria-haspopup")) ||
+            element.getAttribute?.("aria-controls")!==null ||
+            element.getAttribute?.("aria-expanded")!==null ||
+            !label || label.length>160 || computed.display==="none" || computed.visibility==="hidden")
+          return null;
+        if(chars+label.length>textBudget){
+          active.nativeStructuralFailure="interactive-dialog-action-label-budget";
+          truncated=true;
+          return null;
+        }
+        chars+=label.length;
+        nodes+=1;
+        const disabled=Boolean(element.disabled || element.getAttribute?.("aria-disabled")==="true");
+        const interactionId=bindControl(element,"dialog-action",dialog,[...roots]);
+        if(!interactionId)return null;
+        return {tag:"button",interaction_id:interactionId,style:safeStyle(element),
+          control:{kind:"action",label,disabled}};
+      }
       if (tag === "button") {
         const dialog=element.closest?.("dialog,[role='dialog'],[role='alertdialog']");
         const roots=scopedRoots?.length?scopedRoots:[reply];
@@ -2172,9 +2201,10 @@
               && !element.getAttribute?.("aria-controls")
               && (!element.getAttribute?.("role") || element.getAttribute?.("role")==="button"))
             || (["div","span"].includes(tag) && element.getAttribute?.("role")==="button")))
-        || (target.kind==="dialog-action" && (tag!=="button" || liveType!=="button" ||
-            element.getAttribute?.("type")!=="button" ||
-            (element.getAttribute?.("role")!==null && element.getAttribute?.("role")!=="button") ||
+        || (target.kind==="dialog-action" && (
+            !((tag==="button" && liveType==="button" && element.getAttribute?.("type")==="button" &&
+                (element.getAttribute?.("role")===null || element.getAttribute?.("role")==="button")) ||
+              (["div","span"].includes(tag) && element.getAttribute?.("role")==="button")) ||
             element.closest?.("dialog,[role='dialog'],[role='alertdialog']")!==target.group ||
             !nativeDialogIsOpen(target.group) ||
             !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group))) ||
@@ -2313,7 +2343,12 @@
       } else if ((target.kind === "action" || target.kind === "menu-action" || target.kind === "dialog-action") &&
           action === "activate" && value === null) {
         if (target.kind==="dialog-action") {
-          if (tag!=="button" || liveType!=="button" || element.getAttribute?.("type")!=="button" ||
+          const validNativeButton=tag==="button" && liveType==="button" &&
+            element.getAttribute?.("type")==="button" &&
+            (element.getAttribute?.("role")===null || element.getAttribute?.("role")==="button");
+          const validCustomButton=["div","span"].includes(tag) &&
+            element.getAttribute?.("role")==="button";
+          if ((!validNativeButton && !validCustomButton) ||
               element.closest?.("dialog,[role='dialog'],[role='alertdialog']")!==target.group ||
               !nativeDialogIsOpen(target.group) ||
               !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group))) ||
