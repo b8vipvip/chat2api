@@ -1673,7 +1673,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         compare_path = quote(base_ref, safe="/") + "..." + quote(head_ref, safe="/")
                         response = await github_request(
                             "GET", "https://api.github.com/repos/" + repository + "/compare/" + compare_path,
-                            params={"per_page": 100, "page": page}, headers=github_headers,
+                            params={"per_page": 20, "page": page}, headers=github_headers,
                         )
                         response.raise_for_status()
                         raw = response.json()
@@ -1701,14 +1701,14 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 "patch_available": isinstance(row.get("patch"), str),
                                 "patch_truncated": len(str(row.get("patch") or "")) > 3000,
                                 "url": row.get("blob_url") or row.get("html_url"),
-                            } for row in raw_files[:50] if isinstance(row, dict)],
+                            } for row in raw_files[:20] if isinstance(row, dict)],
                             "files_returned_by_github": len(raw_files),
-                            "files_included": min(len(raw_files), 50),
-                            "files_truncated": len(raw_files) > 50,
+                            "files_included": min(len(raw_files), 20),
+                            "files_truncated": len(raw_files) > 20,
                             "files_api_cap_reached": len(raw_files) >= 300,
                             "url": "https://github.com/" + repository + "/compare/" + compare_path,
                         }]
-                        pagination = {"page": page, "per_page": 100, "has_more": _github_has_more(response)}
+                        pagination = {"page": page, "per_page": 20, "has_more": _github_has_more(response)}
                     elif tool_name == "list_directory":
                         repository = _github_repo_name(payload.get("repository"))
                         path_value = payload.get("path", "")
@@ -1851,7 +1851,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         page = _github_page(payload.get("page"))
                         response = await github_request(
                             "GET", "https://api.github.com/repos/" + repository + "/actions/runs/" + str(run_id) + "/artifacts",
-                            params={"per_page": 100, "page": page}, headers=github_headers,
+                            params={"per_page": 20, "page": page}, headers=github_headers,
                         )
                         response.raise_for_status()
                         raw = response.json()
@@ -1866,8 +1866,8 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             "created_at": row.get("created_at"),
                             "expires_at": row.get("expires_at"),
                             "url": "https://github.com/" + repository + "/actions/runs/" + str(run_id),
-                        } for row in raw["artifacts"][:100] if isinstance(row, dict)]
-                        pagination = {"page": page, "per_page": 100, "has_more": _github_has_more(response),
+                        } for row in raw["artifacts"][:20] if isinstance(row, dict)]
+                        pagination = {"page": page, "per_page": 20, "has_more": _github_has_more(response),
                                       "total_count": raw.get("total_count") if type(raw.get("total_count")) is int else None}
                     elif tool_name == "list_workflow_jobs":
                         repository = _github_repo_name(payload.get("repository"))

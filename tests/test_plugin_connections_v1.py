@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 
 import httpx
@@ -13,7 +14,7 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.control_plane_v1_patch import install_control_plane_v1
 from app.main import create_app
-from app.plugin_connections_v1 import PluginOAuthStore, _gmail_body_text, install_plugin_connections_v1
+from app.plugin_connections_v1 import PluginOAuthStore, _github_request_with_retry, _gmail_body_text, install_plugin_connections_v1
 from app.plugin_registry_v1_patch import install_plugin_registry
 from app.user_console_v104_patch import install_user_console_v104_patch
 from app.v17_patch import install_v17_patch
@@ -1700,7 +1701,7 @@ def test_github_artifacts_pr_file_patch_and_commit_compare_are_read_only_and_pag
         artifact=artifacts["data"][0]
         assert (artifact["artifact_id"],artifact["name"],artifact["size_in_bytes"]) == (765,"windows-x64.zip",1048576)
         assert artifact["expires_at"] == "2027-01-02T10:00:00Z"
-        assert artifacts["pagination"]["per_page"] == 100
+        assert artifacts["pagination"]["per_page"] == 20
 
         files=call("get_pull_request_files",{"repository":"acme/project","pull_number":12})
         assert files["data"][0]["filename"] == "src/feature.py"
@@ -1715,7 +1716,7 @@ def test_github_artifacts_pr_file_patch_and_commit_compare_are_read_only_and_pag
         assert (row["ahead_by"],row["behind_by"],row["total_commits"]) == (2,0,2)
         assert row["files"][0]["filename"] == "src/feature.py"
         assert compared["pagination"]["has_more"] is True
-        assert calls[-1][1] == {"per_page":100,"page":1}
+        assert calls[-1][1] == {"per_page":20,"page":1}
 
         for tool,payload in [
             ("get_pull_request_file_patch",{"repository":"acme/project","pull_number":12,"path":"../secret"}),
@@ -1725,3 +1726,81 @@ def test_github_artifacts_pr_file_patch_and_commit_compare_are_read_only_and_pag
         ]:
             response=client.post("/api/user/plugins/github/tools/"+tool,headers=ORIGIN,json=payload)
             assert response.status_code == 422, response.text
+
+
+
+def test_github_read_retry_retries_transient_status_and_timeout(tmp_path: Path, monkeypatch):
+    async def no_sleep(_seconds):
+        return None
+    monkeypatch.setattr("app.plugin_connections_v1.asyncio.sleep", no_sleep)
+    class Response:
+        def __init__(self, status):
+            self.status_code=status
+            self.headers={}
+        def json(self):
+            return {}
+    class FakeClient:
+        def __init__(self):
+            self.calls=0
+        async def get(self, url, **kwargs):
+            self.calls+=1
+            if self.calls==1:
+                raise httpx.ReadTimeout("transient timeout")
+            if self.calls==2:
+                return Response(503)
+            return Response(200)
+    fake=FakeClient()
+    response=asyncio.run(_github_request_with_retry(fake,"GET","https://api.github.com/repos/acme/project"))
+    assert response.status_code == 200
+    assert fake.calls == 3
+
+
+def test_github_401_forces_refresh_before_marking_connection_invalid(tmp_path: Path, monkeypatch):
+    app=make_app(tmp_path)
+    store: PluginOAuthStore=app.state.plugin_oauth_store
+    store.save_provider("github",enabled=True,client_id="gh-client",
+                        client_secret="gh-secret",private_repos=False)
+    with TestClient(app) as client:
+        user=register(client,"github-refresh-after-401@example.com")
+        store.save_connection(user["user_id"],"github","42","octocat",
+                              "stale-token","refresh-token",["read:user"],int(time.time())+3600)
+        login=client.post("/api/user/login",json={"email":"github-refresh-after-401@example.com",
+            "password":PASSWORD},headers=ORIGIN)
+        assert login.status_code==200
+        calls=[]
+        class Response:
+            def __init__(self,status,payload=None):
+                self.status_code=status
+                self.payload=payload or {}
+                self.headers={}
+            def json(self):
+                return self.payload
+            def raise_for_status(self):
+                if self.status_code>=400:
+                    request=httpx.Request("GET","https://api.github.com/mock")
+                    raise httpx.HTTPStatusError("mock",request=request,
+                        response=httpx.Response(self.status_code,request=request))
+        class FakeAsyncClient:
+            def __init__(self,*args,**kwargs):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self,*args):
+                return False
+            async def post(self,url,**kwargs):
+                calls.append(("post",url))
+                assert kwargs["data"]["grant_type"]=="refresh_token"
+                return Response(200,{"access_token":"fresh-token","refresh_token":"fresh-refresh","expires_in":3600})
+            async def get(self,url,**kwargs):
+                token=kwargs["headers"]["Authorization"]
+                calls.append(("get",token))
+                if token=="Bearer stale-token":
+                    return Response(401,{"message":"Bad credentials"})
+                assert token=="Bearer fresh-token"
+                return Response(200,{"items":[{"full_name":"acme/project","html_url":"https://github.com/acme/project"}],"total_count":1})
+        monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient",FakeAsyncClient)
+        response=client.post("/api/user/plugins/github/tools/search_repositories",headers=ORIGIN,
+                             json={"query":"acme/project"})
+        assert response.status_code==200,response.text
+        assert [kind for kind,_ in calls]==["get","post","get"]
+        assert store.connection(user["user_id"],"github")["access_token"]=="fresh-token"
