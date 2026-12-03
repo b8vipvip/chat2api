@@ -19,6 +19,7 @@ class FakeElement {
   replaceChildren(...nodes) { this.childNodes=[]; this.append(...nodes); }
   setAttribute(name,value) { this.attributes[name]=value; }
   getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attributes,name)?this.attributes[name]:null; }
+  getBoundingClientRect() { return this.rect||{left:0,top:0,width:100,height:20}; }
   removeAttribute(name) { delete this.attributes[name]; }
   addEventListener(name,callback) { this.events??={}; this.events[name]=callback; }
   contains(node) { return this===node || this.childNodes.some(child=>child===node || child?.contains?.(node)); }
@@ -64,6 +65,8 @@ const document = {
 };
 const window = {
   location:{origin:"https://chat.example"},
+  innerWidth:1024,
+  innerHeight:768,
   addEventListener:(name,callback)=>windowListeners.set(name,callback),
 };
 vm.runInNewContext(source, {window, URL, document});
@@ -426,6 +429,22 @@ const sourceChipWrapper=findAll(googlePlaySourceHost,node=>node.className==="nat
 const sourceChipTrigger=findAll(googlePlaySourceHost,node=>node.className==="native-source-chip-trigger")[0];
 assert.ok(sourceChipWrapper && sourceChipTrigger);
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false");
+const sourceChipLinks=findAll(sourceChipWrapper,node=>node.className==="native-source-chip-links")[0];
+assert.ok(sourceChipLinks);
+sourceChipWrapper.rect={left:10,top:8,width:100,height:20};
+sourceChipTrigger.click();
+assert.equal(sourceChipLinks.style.top,"calc(100% + 8px)",
+  "citation cards near the top of the viewport must open below the source chip");
+assert.equal(sourceChipLinks.style.bottom,"auto");
+sourceChipTrigger.click();
+sourceChipWrapper.rect={left:900,top:700,width:100,height:20};
+sourceChipTrigger.click();
+assert.equal(sourceChipLinks.style.top,"auto",
+  "citation cards near the bottom of the viewport must open above the source chip");
+assert.equal(sourceChipLinks.style.bottom,"calc(100% + 8px)");
+assert.equal(sourceChipLinks.style.left,"auto");
+assert.equal(sourceChipLinks.style.right,"0");
+sourceChipTrigger.click();
 assert.match(stylesheet, /\.native-source-chip-links\s*\{display:none;/);
 assert.match(stylesheet, /\.native-source-chip-trigger\[aria-expanded="true"\]\+\.native-source-chip-links\s*\{display:grid\}/);
 assert.doesNotMatch(stylesheet,/native-source-chip-with-links:not\(\.native-source-chip-dismissed\):(hover|focus-within)/,
