@@ -725,6 +725,9 @@ def test_github_plugin_ui_prompts_for_oauth_scope_reauthorization() -> None:
     assert 'name:"github.get_pull_request_file_patch"' in source
     assert 'name:"github.list_pull_request_linked_issues"' in source
     assert "knownGithubLinkedIssueCursorRefs" in source
+    assert "evidenceBudget = 50000" in source
+    assert "resultPreview:event.resultPreview.slice(0,30000)" in source
+    assert "previous_filename" in source
     assert "knownGithubPageRefs" in source
     assert "const maxToolCalls = 9" in source
     assert "async function callPluginTool" in source

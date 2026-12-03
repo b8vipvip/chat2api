@@ -3817,7 +3817,7 @@
                   repository:String(row.repository || args.repository || "").slice(0,240),number:row.number,
                   page:row.page,filename:String(row.filename || "").slice(0,500),
                   status:String(row.status || "").slice(0,40),additions:row.additions,deletions:row.deletions,
-                  changes:row.changes,
+                  changes:row.changes,previous_filename:String(row.previous_filename || "").slice(0,500),
                 }))
               : rawName === "github.get_pull_request"
                 ? result.results.map(row => ({
@@ -3947,7 +3947,7 @@
     const knownGithubReviewThreadPageCursorRefs = new Set();
     const activeConversation = (state.conversations || []).find(row => row?.id === state.activeConversationId);
     const priorPluginEvidence = [];
-    let evidenceBudget = 8000;
+    let evidenceBudget = 50000;
     for (const message of [...(activeConversation?.messages || [])].reverse()) {
       if (message?.id === assistant.id || message?.role !== "assistant") continue;
       for (const event of [...(Array.isArray(message.toolEvents) ? message.toolEvents : [])].reverse()) {
@@ -3956,7 +3956,7 @@
           message_created_at:String(message.createdAt || ""),
           toolName:String(event.toolName || "GitHub plugin").slice(0,100),
           arguments:String(event.arguments || "").slice(0,600),
-          resultPreview:event.resultPreview.slice(0,6000),
+          resultPreview:event.resultPreview.slice(0,30000),
           references:normalizeToolReferences(event.references).slice(0,4),
         };
         const weight = JSON.stringify(evidence).length;
@@ -4043,7 +4043,11 @@
           });
         }
         if (tool === "github.get_pull_request_files") {
-          rows.forEach(row => { if (args.repository && row.filename) knownGithubPrFileRefs.add(JSON.stringify([args.repository,args.pull_number,String(row.filename)])); });
+          rows.forEach(row => {
+            if (!args.repository) return;
+            if (row.filename) knownGithubPrFileRefs.add(JSON.stringify([args.repository,args.pull_number,String(row.filename)]));
+            if (row.previous_filename) knownGithubPrFileRefs.add(JSON.stringify([args.repository,args.pull_number,String(row.previous_filename)]));
+          });
         }
         if (tool === "github.get_pull_request_file_patch") {
           rows.forEach(row => {
@@ -4408,6 +4412,7 @@
         if (outcome.result?.ok && outcome.tool === "github.get_pull_request_files") {
           (outcome.result.results || []).forEach(row => {
             if (row?.filename) knownGithubPrFileRefs.add(JSON.stringify([outcome.result.arguments.repository,outcome.result.arguments.pull_number,String(row.filename)]));
+            if (row?.previous_filename) knownGithubPrFileRefs.add(JSON.stringify([outcome.result.arguments.repository,outcome.result.arguments.pull_number,String(row.previous_filename)]));
           });
         }
         if (outcome.result?.ok && outcome.tool === "github.get_pull_request_file_patch") {
