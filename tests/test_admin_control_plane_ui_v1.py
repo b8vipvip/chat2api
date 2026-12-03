@@ -89,6 +89,7 @@ def test_control_plane_ui_asset_is_served_with_safe_cache_and_content_headers():
         assert "adminSessionRotatePassword" in response.text
         assert "loadQuotaReservations" in response.text
         assert "navigator.clipboard.writeText" in response.text
+        assert 'classList.contains("plugin-provider-status")' in response.text
         assert 'querySelectorAll("[data-plugin-copy]")' in response.text
         assert "loadInvitations" in response.text
         assert 'data.client_domain' in response.text

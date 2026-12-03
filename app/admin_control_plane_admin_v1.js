@@ -108,7 +108,8 @@
     const node = $(id);
     if (node) {
       node.textContent = value;
-      node.className = bad ? "bad" : "muted";
+      const preservedClass = node.classList.contains("plugin-provider-status") ? "plugin-provider-status " : "";
+      node.className = preservedClass + (bad ? "bad" : "muted");
     }
   }
 
