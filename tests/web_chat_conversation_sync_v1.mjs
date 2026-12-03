@@ -567,10 +567,17 @@ test("model directory cache and in-flight responses are isolated by account and 
 
 test("plugin catalog ignores old account responses and clears stale grants on failure", async () => {
   const requests=[];
+  const mentionMenuSnapshots=[];
   const state={user:{user_id:"a"},pluginCatalog:[],selectedPlugins:[]};
   const ctx=vm.createContext({
     state,apiJson:()=>new Promise((resolve,reject)=>requests.push({resolve,reject})),
     updatePluginPickerButton(){},renderPluginCatalog(){},restorePluginSelection(){},recordClientDiagnostic(){},
+    updatePluginMentionMenu(){
+      mentionMenuSnapshots.push({
+        catalog:Array.from(state.pluginCatalog,plugin=>plugin.id),
+        selected:Array.from(state.selectedPlugins),
+      });
+    },
   });
   const start=source.indexOf("  async function loadPluginCatalog(");
   const end=source.indexOf("  function renderLibrary(",start);
@@ -583,11 +590,17 @@ test("plugin catalog ignores old account responses and clears stale grants on fa
   requests[0].resolve({data:[{id:"github",connected:true}]});
   await a;
   assert.equal(state.pluginCatalog[0].id,"gmail");
+  assert.deepEqual(mentionMenuSnapshots,[{catalog:["gmail"],selected:[]}],
+    "the stale response must not repopulate the mention menu");
+  state.selectedPlugins=["gmail"];
   const refresh=load(true);
   requests[2].reject(new Error("offline"));
   await refresh;
   assert.equal(state.pluginCatalog.length,0);
   assert.equal(state.pluginCatalogLoaded,false);
+  assert.equal(state.selectedPlugins.length,0);
+  assert.deepEqual(mentionMenuSnapshots,[{catalog:["gmail"],selected:[]},{catalog:[],selected:[]}],
+    "a failed refresh must remove stale grants from the mention menu");
 });
 
 
