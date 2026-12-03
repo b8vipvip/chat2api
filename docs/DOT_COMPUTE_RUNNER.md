@@ -168,3 +168,35 @@ This guide describes configuration only. It does not claim a live deployment
 or real Worker/browser acceptance; those must be verified on the operator's
 actual host after configuring its images, gVisor runtime, socket and durable
 storage.
+## 8. Live gVisor isolation acceptance
+
+The runner already fails startup unless Docker advertises the `runsc` runtime;
+it never falls back to `runc`. A successful CI build or image smoke test does
+not prove that the dedicated production Docker host can actually launch gVisor.
+
+After building and pulling all three digest-pinned images, source the same
+operator-owned environment file used by the runner and execute this on the
+dedicated compute host:
+
+```sh
+set -a
+. /etc/chat2api/dot-compute.env
+set +a
+bash scripts/dot_gvisor_acceptance.sh
+```
+
+The probe launches the code, browser-session and desktop images independently
+with `--runtime=runsc`, `--network=none`, a read-only root filesystem,
+dropped capabilities, an unprivileged UID, bounded memory/PIDs/CPU and a
+private writable `/tmp` tmpfs. Each container must prove that its effective
+capability mask is zero, the root mount is read-only, the temporary filesystem
+is writable, and a direct public-network connection fails. It uses no host
+bind mounts or Docker socket inside the test containers.
+
+A passing probe is evidence that the configured images execute under the
+configured gVisor runtime with these tested boundaries. It is not a general
+security certification and does not replace host patching, image provenance,
+network-policy review, production resource-leak tests or the real Worker/API
+restart acceptance. Do not mark production gVisor acceptance complete until
+this probe has passed on the actual runner host and its output is retained with
+the deployment record.
