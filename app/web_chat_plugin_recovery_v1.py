@@ -38,6 +38,7 @@ _TOOLS = {
     "github.list_workflow_runs": {"repository","branch","status","page"},
     "github.get_issue": {"repository","issue_number"},
     "github.get_pull_request": {"repository","pull_number"},
+    "github.list_pull_request_linked_issues": {"repository","pull_number","cursor"},
     "github.get_pull_request_files": {"repository","pull_number","page"},
     "github.list_commits": {"repository","ref","page"},
     "github.search_code": {"query","page"},
@@ -129,7 +130,7 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False):
         for r in rows):
         return False
     repos = {repo for repo in _REPO.findall(user_text) if _REPO_EXACT.fullmatch(repo)}
-    issues,pulls,mail,refs,files,dirs,commits,runs,jobs,steps,threads,pr_files,patch_offsets,artifacts = set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set()
+    issues,pulls,mail,refs,files,dirs,commits,runs,jobs,steps,threads,pr_files,patch_offsets,artifacts,linked_issue_cursors = set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set()
     for row in rows:
         body = row["result"].get("body",{})
         source,params = row["tool"],row["arguments"]
@@ -174,7 +175,7 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False):
                     issues.add((repo,n))
                 if source in {"github.list_pull_requests","github.get_pull_request","github.get_pull_request_files","github.get_pull_request_file_patch","github.list_pull_reviews","github.list_pull_review_comments","github.list_pull_comments","github.list_pull_review_threads","github.list_pull_review_thread_comments"} or (source=="github.search_issues" and item.get("is_pull_request") is True):
                     pulls.add((repo,n))
-            if source=="github.get_pull_request":
+            if source in {"github.get_pull_request","github.list_pull_request_linked_issues"}:
                 for linked in item.get("linked_issues",[]) if isinstance(item.get("linked_issues",[]),list) else []:
                     if number(linked):
                         issues.add((repo,linked))
@@ -187,6 +188,11 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False):
                         linked_number = linked.get("number")
                         if isinstance(linked_repo,str) and _REPO_EXACT.fullmatch(linked_repo) and number(linked_number):
                             issues.add((linked_repo,linked_number))
+                pull_number = params.get("pull_number") if source=="github.list_pull_request_linked_issues" else n
+                next_cursor = item.get("linked_issues_next_cursor")
+                if (number(pull_number) and item.get("linked_issues_has_more") is True
+                        and clean(next_cursor,1024)):
+                    linked_issue_cursors.add((repo,pull_number,next_cursor))
             for key in ("default_branch","ref","branch","head","base","head_sha","base_sha"):
                 if clean(item.get(key),255):
                     refs.add((repo,item[key]))
@@ -294,6 +300,9 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False):
         run_id=args.get("run_id")
         return (number(run_id,9007199254740991) and ((repository,run_id) in runs
                 or bool(re.search(r"(?<!\d)"+str(run_id)+r"(?!\d)",user_text))))
+    if tool=="github.list_pull_request_linked_issues":
+        pull_number,cursor=args.get("pull_number"),args.get("cursor")
+        return number(pull_number) and clean(cursor,1024) and (repository,pull_number,cursor) in linked_issue_cursors
     if tool=="github.get_pull_request_file_patch":
         pull_number,path=args.get("pull_number"),args.get("path")
         offset=args.get("offset",0)

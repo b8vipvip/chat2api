@@ -1116,6 +1116,9 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
         lock = token_refresh_locks.get((user_id, provider_id))
         if lock is None:
             lock = token_refresh_locks.setdefault((user_id, provider_id), asyncio.Lock())
+        # Keep the lock through the provider request and durable token update.
+        # GitHub refresh tokens may rotate on every successful refresh; releasing
+        # the lock before POST lets concurrent 401s consume the same old token.
         async with lock:
             connection = store.connection(user_id, provider_id)
             if not connection:
@@ -1125,54 +1128,64 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
             if rejected_access_token and current_access_token != rejected_access_token and (
                 not expires_at or int(expires_at) > int(time.time()) + 60
             ):
-                # Another in-flight request already rotated this credential.
                 return current_access_token
             if not force_refresh and (not expires_at or int(expires_at) > int(time.time()) + 60):
                 return current_access_token
             if not connection.get("refresh_token"):
                 store.disconnect(user_id, provider_id)
                 raise HTTPException(409, "插件授权已过期，请重新连接账户", headers=_PRIVATE_HEADERS)
-        config = store.provider(provider_id)
-        if not config or not config.get("enabled"):
-            raise HTTPException(403, "插件已由管理员停用", headers=_PRIVATE_HEADERS)
-        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=5.0), follow_redirects=False) as client:
-            response = await client.post(
-                PROVIDERS[provider_id]["token_url"],
-                data={
-                    "client_id": config["client_id"], "client_secret": config["client_secret"],
-                    "refresh_token": connection["refresh_token"], "grant_type": "refresh_token",
-                },
-                headers={"Accept": "application/json"},
-            )
-            try:
-                response.raise_for_status()
-            except httpx.HTTPStatusError as exc:
+            config = store.provider(provider_id)
+            if not config or not config.get("enabled"):
+                raise HTTPException(403, "插件已由管理员停用", headers=_PRIVATE_HEADERS)
+            async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=5.0), follow_redirects=False) as client:
+                response = await client.post(
+                    PROVIDERS[provider_id]["token_url"],
+                    data={
+                        "client_id": config["client_id"], "client_secret": config["client_secret"],
+                        "refresh_token": connection["refresh_token"], "grant_type": "refresh_token",
+                    },
+                    headers={"Accept": "application/json"},
+                )
                 try:
-                    refresh_error = response.json().get("error")
-                except (ValueError, AttributeError):
-                    refresh_error = None
-                if refresh_error in {"invalid_grant", "invalid_token"}:
-                    # Another worker may already have rotated the refresh token.
-                    latest = store.connection(user_id, provider_id)
-                    if latest and latest["access_token"] != connection["access_token"] and (
-                        not latest.get("expires_at") or int(latest["expires_at"]) > int(time.time()) + 60
-                    ):
-                        return str(latest["access_token"])
-                    store.disconnect(user_id, provider_id)
-                    raise HTTPException(
-                        409, "插件授权已失效，请重新连接账户", headers=_PRIVATE_HEADERS,
-                    ) from exc
-                raise
-            payload = response.json()
-        token = str(payload.get("access_token") or "")
-        if not token:
-            store.disconnect(user_id, provider_id)
-            raise HTTPException(409, "插件授权已失效，请重新连接账户", headers=_PRIVATE_HEADERS)
-        new_expiry = int(time.time()) + max(60, int(payload.get("expires_in") or 3600))
-        store.update_access_token(
-            user_id, provider_id, token, payload.get("refresh_token"), new_expiry,
-        )
-        return token
+                    response.raise_for_status()
+                except httpx.HTTPStatusError as exc:
+                    try:
+                        error_payload = response.json()
+                        refresh_error = error_payload.get("error") if isinstance(error_payload, dict) else None
+                    except (ValueError, AttributeError):
+                        refresh_error = None
+                    if refresh_error in {"invalid_grant", "invalid_token"}:
+                        # Another process may have rotated the token in shared SQLite.
+                        latest = store.connection(user_id, provider_id)
+                        if latest and latest["access_token"] != connection["access_token"] and (
+                            not latest.get("expires_at") or int(latest["expires_at"]) > int(time.time()) + 60
+                        ):
+                            return str(latest["access_token"])
+                        store.disconnect(user_id, provider_id)
+                        raise HTTPException(
+                            409, "插件授权已失效，请重新连接账户", headers=_PRIVATE_HEADERS,
+                        ) from exc
+                    raise
+                try:
+                    payload = response.json()
+                except (ValueError, AttributeError) as exc:
+                    raise HTTPException(502, "插件授权刷新返回了无效数据，请稍后重试", headers=_PRIVATE_HEADERS) from exc
+            if not isinstance(payload, dict):
+                raise HTTPException(502, "插件授权刷新返回了无效数据，请稍后重试", headers=_PRIVATE_HEADERS)
+            token = str(payload.get("access_token") or "")
+            if not token:
+                # A malformed/transient provider response is not proof of revocation.
+                # Preserve the old encrypted connection so a later retry can recover.
+                raise HTTPException(502, "插件授权刷新未返回 access_token，请稍后重试", headers=_PRIVATE_HEADERS)
+            try:
+                expires_seconds = int(payload.get("expires_in") or 3600)
+            except (TypeError, ValueError, OverflowError):
+                expires_seconds = 3600
+            new_expiry = int(time.time()) + max(120, min(expires_seconds, 31_536_000))
+            store.update_access_token(
+                user_id, provider_id, token, payload.get("refresh_token"), new_expiry,
+            )
+            return token
 
     @app.post("/api/user/plugins/{provider_id}/tools/{tool_name}")
     async def run_plugin_tool(
@@ -1414,12 +1427,13 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         linked_issues = _github_linked_issue_numbers(row.get("body"))
                         linked_issues_complete = False
                         linked_issues_has_more = False
+                        linked_issues_next_cursor = None
                         owner, repo_name = repository.split("/", 1)
                         linked_query = """
-                            query($owner: String!, $name: String!, $number: Int!) {
+                            query($owner: String!, $name: String!, $number: Int!, $after: String) {
                               repository(owner: $owner, name: $name) {
                                 pullRequest(number: $number) {
-                                  closingIssuesReferences(first: 30) {
+                                  closingIssuesReferences(first: 30, after: $after) {
                                     nodes { number title state url repository { nameWithOwner } }
                                     pageInfo { hasNextPage endCursor }
                                   }
@@ -1431,7 +1445,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             linked_response = await github_request(
                                 "POST", "https://api.github.com/graphql",
                                 json={"query": linked_query, "variables": {
-                                    "owner": owner, "name": repo_name, "number": issue_number,
+                                    "owner": owner, "name": repo_name, "number": issue_number, "after": None,
                                 }},
                                 headers=github_headers,
                             )
@@ -1463,6 +1477,9 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                         *(item["number"] for item in linked_issue_refs if item["repository"].lower() == repository.lower()),
                                     ]))[:30]
                                     linked_issues_has_more = linked_page_info.get("hasNextPage") is True
+                                    cursor_value = linked_page_info.get("endCursor")
+                                    if linked_issues_has_more and isinstance(cursor_value, str) and cursor_value:
+                                        linked_issues_next_cursor = _github_cursor(cursor_value)
                                     linked_issues_complete = (
                                         isinstance(linked_page_info, dict)
                                         and type(linked_page_info.get("hasNextPage")) is bool
@@ -1485,11 +1502,76 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             "linked_issue_refs": linked_issue_refs,
                             "linked_issues_complete": linked_issues_complete,
                             "linked_issues_has_more": linked_issues_has_more,
+                            "linked_issues_next_cursor": linked_issues_next_cursor,
                             "changed_files": row.get("changed_files"),
                             "additions": row.get("additions"), "deletions": row.get("deletions"),
                             "commits": row.get("commits"), "created_at": row.get("created_at"),
                             "updated_at": row.get("updated_at"),
                         }]
+                    elif tool_name == "list_pull_request_linked_issues":
+                        repository = _github_repo_name(payload.get("repository"))
+                        pull_number = _github_resource_number(payload.get("pull_number"))
+                        cursor = _github_cursor(payload.get("cursor"))
+                        if cursor is None:
+                            raise HTTPException(422, "cursor is required to continue linked Issues", headers=_PRIVATE_HEADERS)
+                        owner, repo_name = repository.split("/", 1)
+                        linked_query = """
+                            query($owner: String!, $name: String!, $number: Int!, $after: String) {
+                              repository(owner: $owner, name: $name) {
+                                pullRequest(number: $number) {
+                                  closingIssuesReferences(first: 30, after: $after) {
+                                    nodes { number title state url repository { nameWithOwner } }
+                                    pageInfo { hasNextPage endCursor }
+                                  }
+                                }
+                              }
+                            }
+                        """
+                        response = await github_request(
+                            "POST", "https://api.github.com/graphql",
+                            json={"query": linked_query, "variables": {
+                                "owner": owner, "name": repo_name, "number": pull_number, "after": cursor,
+                            }},
+                            headers=github_headers,
+                        )
+                        response.raise_for_status()
+                        raw = response.json()
+                        if not isinstance(raw, dict) or raw.get("errors"):
+                            raise HTTPException(502, "GitHub linked Issue pagination failed", headers=_PRIVATE_HEADERS)
+                        pull = (((raw.get("data") or {}).get("repository") or {}).get("pullRequest") or {})
+                        connection = pull.get("closingIssuesReferences") or {}
+                        nodes = connection.get("nodes") or []
+                        page_info = connection.get("pageInfo") or {}
+                        if not pull or not isinstance(nodes, list) or not isinstance(page_info, dict):
+                            raise HTTPException(404, "GitHub Pull Request linked Issues not found", headers=_PRIVATE_HEADERS)
+                        linked_issue_refs = [{
+                            "repository": str(((item.get("repository") or {}).get("nameWithOwner")) or "")[:220],
+                            "number": item.get("number"),
+                            "title": str(item.get("title") or "")[:300],
+                            "state": str(item.get("state") or "")[:40],
+                            "url": str(item.get("url") or "")[:2048],
+                        } for item in nodes[:30] if isinstance(item, dict)
+                            and _GITHUB_REPO.fullmatch(str(((item.get("repository") or {}).get("nameWithOwner")) or ""))
+                            and type(item.get("number")) is int and 1 <= item["number"] <= 2_147_483_647]
+                        has_more = page_info.get("hasNextPage") is True
+                        next_cursor = page_info.get("endCursor") if has_more else None
+                        if has_more and (not isinstance(next_cursor, str) or not next_cursor):
+                            raise HTTPException(502, "GitHub linked Issue page omitted its continuation cursor", headers=_PRIVATE_HEADERS)
+                        linked_issues = [
+                            item["number"] for item in linked_issue_refs
+                            if item["repository"].lower() == repository.lower()
+                        ]
+                        data = [{
+                            "repository": repository, "pull_number": pull_number,
+                            "linked_issue_refs": linked_issue_refs, "linked_issues": linked_issues,
+                            "linked_issues_has_more": has_more,
+                            "linked_issues_next_cursor": next_cursor,
+                            "linked_issues_complete": not has_more,
+                        }]
+                        pagination = {
+                            "page": 1, "per_page": 30, "has_more": has_more,
+                            "next_cursor": next_cursor,
+                        }
                     elif tool_name == "get_pull_request_files":
                         repository = _github_repo_name(payload.get("repository"))
                         pull_number = _github_resource_number(payload.get("pull_number"))
@@ -1782,7 +1864,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         compare_path = quote(base_ref, safe="/") + "..." + quote(head_ref, safe="/")
                         response = await github_request(
                             "GET", "https://api.github.com/repos/" + repository + "/compare/" + compare_path,
-                            params={"per_page": 20, "page": page}, headers=github_headers,
+                            params={"per_page": 100, "page": page}, headers=github_headers,
                         )
                         response.raise_for_status()
                         raw = response.json()
@@ -1810,16 +1892,16 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 "patch_available": isinstance(row.get("patch"), str),
                                 "patch_truncated": len(str(row.get("patch") or "")) > 3000,
                                 "url": row.get("blob_url") or row.get("html_url"),
-                            } for row in raw_files[:20] if isinstance(row, dict)],
+                            } for row in raw_files[:100] if isinstance(row, dict)],
                             "files_returned_by_github": len(raw_files) if page == 1 else None,
-                            "files_included": min(len(raw_files), 20) if page == 1 else 0,
-                            "files_truncated": page == 1 and len(raw_files) > 20,
+                            "files_included": min(len(raw_files), 100) if page == 1 else 0,
+                            "files_truncated": page == 1 and len(raw_files) > 100,
                             "files_api_cap_reached": page == 1 and len(raw_files) >= 300,
                             "files_only_on_first_page": True,
                             "files_available_on_this_page": page == 1,
                             "url": "https://github.com/" + repository + "/compare/" + compare_path,
                         }]
-                        pagination = {"page": page, "per_page": 20, "has_more": _github_has_more(response)}
+                        pagination = {"page": page, "per_page": 100, "has_more": _github_has_more(response)}
                     elif tool_name == "list_directory":
                         repository = _github_repo_name(payload.get("repository"))
                         path_value = payload.get("path", "")
