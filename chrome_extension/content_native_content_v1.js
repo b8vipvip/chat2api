@@ -406,6 +406,32 @@
     return panel;
   }
 
+  function nativeMenuDialogPopup(element, roots) {
+    const popup=element.getAttribute?.("aria-haspopup");
+    const id=element.getAttribute?.("aria-controls");
+    if (!["menu","dialog"].includes(popup) ||
+        typeof id!=="string" || !/^[A-Za-z0-9_:-]{1,128}$/.test(id)) return null;
+    const panel=element.getRootNode?.().getElementById?.(id);
+    if (!(panel instanceof Element) || panel===element || !panel.isConnected ||
+        panel.getAttribute?.("id")!==id || panel.contains?.(element) ||
+        !roots?.some(root=>root?.isConnected && (root===panel || root.contains?.(panel))) ||
+        panel.closest?.("form,nav,aside,header,footer,[data-message-author-role='user'],[contenteditable='true']"))
+      return null;
+    const tag=String(panel.tagName||"").toLowerCase();
+    const role=String(panel.getAttribute?.("role")||"").toLowerCase();
+    if (popup==="menu") {
+      if (role!=="menu" || panel.closest?.("dialog,[role='dialog'],[role='alertdialog']")) return null;
+      const disabled=panel.getAttribute?.("aria-disabled");
+      if (disabled!==null && !["true","false"].includes(disabled)) return null;
+    } else {
+      if (!(tag==="dialog" || role==="dialog" || role==="alertdialog") ||
+          panel.closest?.("[role='menu']")) return null;
+      const modal=panel.getAttribute?.("aria-modal");
+      if (modal!==null && !["true","false"].includes(modal)) return null;
+    }
+    return panel;
+  }
+
   function nativeDialogIsOpen(dialog) {
     if (!(dialog instanceof Element) || !dialog.isConnected) return false;
     const tag=String(dialog.tagName || "").toLowerCase();
@@ -618,6 +644,40 @@
       const semanticRole=String(element.getAttribute?.("role") || "").toLowerCase();
       const ariaDisabledRaw=element.getAttribute?.("aria-disabled");
       if(ariaDisabledRaw!==null && !["true","false"].includes(ariaDisabledRaw))return null;
+      const popupKind=element.getAttribute?.("aria-haspopup");
+      if ((popupKind==="menu" || popupKind==="dialog") &&
+          element.getAttribute?.("aria-expanded")!==null) {
+        const roots=scopedRoots?.length?scopedRoots:[reply];
+        const expanded=element.getAttribute?.("aria-expanded");
+        const panel=nativeMenuDialogPopup(element,roots);
+        const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
+        const computed=getComputedStyle(element),rect=element.getBoundingClientRect?.();
+        if (tag!=="button" || element.getAttribute?.("type")!=="button" ||
+            (semanticRole && semanticRole!=="button") ||
+            !["true","false"].includes(expanded) || !panel ||
+            !label || label.length>160 || element.form ||
+            element.closest?.("form,nav,aside,header,footer,[role='menu'],[role='dialog'],[role='alertdialog'],[contenteditable='true'],[data-message-author-role='user']") ||
+            element.parentElement?.closest?.("a[href],button,[role='button'],[role='link']") ||
+            !roots.some(root=>root?.isConnected && (root===element || root.contains?.(element))) ||
+            !rect || rect.width<=0 || rect.height<=0 ||
+            computed.display==="none" || computed.visibility==="hidden" ||
+            (popupKind==="dialog" && expanded==="true" && !nativeDialogIsOpen(panel))) return null;
+        if(chars+label.length>textBudget){
+          active.nativeStructuralFailure="interactive-popup-trigger-label-budget";
+          truncated=true;
+          return null;
+        }
+        chars+=label.length;
+        nodes+=1;
+        const disabled=Boolean(element.disabled || element.matches?.(":disabled") ||
+          element.getAttribute?.("aria-disabled")==="true" ||
+          panel.getAttribute?.("aria-disabled")==="true");
+        const interactionId=bindControl(element,"popup-trigger",panel,[...roots],false,
+          {popupKind,popupId:panel.getAttribute("id")});
+        if(!interactionId)return null;
+        return {tag:"button",interaction_id:interactionId,style:safeStyle(element),
+          control:{kind:"toggle",label,disabled,pressed:expanded==="true",role:"disclosure"}};
+      }
       if(element.getAttribute?.("aria-expanded")!==null && element.getAttribute?.("aria-expanded")!==undefined &&
           (tag==="button" && (!semanticRole || ["button","combobox"].includes(semanticRole)) ||
            ["div","span"].includes(tag) && ["button","combobox"].includes(semanticRole))){
@@ -2168,11 +2228,14 @@
     const liveType=String(element.type || element.getAttribute?.("type") || "").toLowerCase();
     const menuAction=target.kind==="menu-action";
     const dialogAction=target.kind==="dialog-action";
-    const unsafeScope=menuAction
-      ? element.closest?.("form,nav,aside,header,footer,[role='dialog'],[data-message-author-role='user'],[contenteditable='true']")
-      : dialogAction
-        ? element.closest?.("form,nav,aside,header,footer,[role='menu'],[data-message-author-role='user'],[contenteditable='true']")
-        : element.closest?.("form,nav,aside,header,footer,[role='menu'],[role='dialog'],[data-message-author-role='user'],[contenteditable='true']");
+    const popupTrigger=target.kind==="popup-trigger";
+    const unsafeScope=popupTrigger
+      ? element.closest?.("form,nav,aside,header,footer,[role='menu'],[role='dialog'],[role='alertdialog'],[data-message-author-role='user'],[contenteditable='true']")
+      : menuAction
+        ? element.closest?.("form,nav,aside,header,footer,[role='dialog'],[data-message-author-role='user'],[contenteditable='true']")
+        : dialogAction
+          ? element.closest?.("form,nav,aside,header,footer,[role='menu'],[data-message-author-role='user'],[contenteditable='true']")
+          : element.closest?.("form,nav,aside,header,footer,[role='menu'],[role='dialog'],[data-message-author-role='user'],[contenteditable='true']");
     if (element.form || unsafeScope ||
         (dialogAction && (element.closest?.("dialog,[role='dialog'],[role='alertdialog']")!==target.group ||
           !nativeDialogIsOpen(target.group) ||
@@ -2195,6 +2258,24 @@
             !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group))) ||
             !target.roots?.some(root=>root.isConnected && (root===element || root.contains?.(element)))))
         || (target.kind==="disclosure" && tag!=="details")
+        || (popupTrigger && (
+            tag!=="button" || liveType!=="button" || element.getAttribute?.("type")!=="button" ||
+            !["menu","dialog"].includes(target.identity?.popupKind) ||
+            element.getAttribute?.("aria-haspopup")!==target.identity.popupKind ||
+            element.getAttribute?.("aria-controls")!==target.identity.popupId ||
+            !["true","false"].includes(element.getAttribute?.("aria-expanded")) ||
+            !target.group?.isConnected || target.group.getAttribute?.("id")!==target.identity.popupId ||
+            !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group))) ||
+            !target.roots?.some(root=>root.isConnected && (root===element || root.contains?.(element))) ||
+            (target.identity.popupKind==="menu" && target.group.getAttribute?.("role")!=="menu") ||
+            (target.identity.popupKind==="dialog" &&
+              !(target.group.tagName?.toLowerCase()==="dialog" ||
+                ["dialog","alertdialog"].includes(target.group.getAttribute?.("role")))) ||
+            (target.identity.popupKind==="dialog" &&
+              target.group.getAttribute?.("aria-modal")!==null &&
+              !["true","false"].includes(target.group.getAttribute?.("aria-modal"))) ||
+            element.closest?.("form,nav,aside,header,footer,[role='menu'],[role='dialog'],[role='alertdialog'],[contenteditable='true'],[data-message-author-role='user']")
+          ))
         || (target.kind==="action" && !(
             (tag==="button" && liveType==="button" && element.getAttribute?.("type")==="button"
               && (!element.getAttribute?.("aria-haspopup") || element.getAttribute?.("aria-haspopup")==="false")
@@ -2327,6 +2408,8 @@
           return {ok:false,error:"native-toggle-no-longer-valid"};
         }
         if ((current==="true") !== value) element.click();
+      } else if (target.kind === "popup-trigger" && action === "set_pressed" && typeof value === "boolean") {
+        if((element.getAttribute("aria-expanded")==="true")!==value)element.click();
       } else if (target.kind === "aria-disclosure" && action === "set_pressed" && typeof value === "boolean") {
         if((element.getAttribute("aria-expanded")==="true")!==value)element.click();
       } else if (target.kind === "aria-toggle" && action === "set_pressed" && typeof value === "boolean") {
