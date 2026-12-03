@@ -6,49 +6,128 @@
 <link rel="stylesheet" href="/assets/chat2api-chat-client-v1.css">
 <script defer src="/assets/chat2api-dot-v1.js"></script>
 </head>
-<body>
-<main class="utility-page">
-<div class="utility-page-header"><h1>我的 Dot</h1><a href="/chat">返回聊天</a></div>
-<p>后台任务：配置职责、保存目标并提交执行，关闭网页不影响已提交任务。可定时执行、暂停待执行任务及请求停止。可选 GitHub、Gmail 或两者联合只读查询（每任务最多4次不同工具调用，临时故障有限重试），插件内容会交给 Worker 模型分析。云计算工具需管理员独立部署隔离运行器后启用；支持受控离线云桌面与可选实时视频预览。</p>
-<p id="dotStatus" role="status" aria-live="polite"></p>
-<section><h2>后台任务通知 <span id="dotNotificationCount"></span></h2>
-<button id="dotMarkAllRead" class="attach-button" type="button">全部标记为已读</button>
-<div id="dotNotifications" class="utility-list" aria-live="polite"></div></section>
-<section><h2>主动任务发现与触发</h2>
-<p>为已连接的只读数据源设定周期目标。默认只生成待执行任务；勾选自动执行后才会按周期调度，并受账户配额限制。</p>
-<form id="dotProactiveForm">
-<label>监测目标 <textarea id="dotProactiveGoal" maxlength="3000" rows="3" required></textarea></label>
-<label>只读数据源 <select id="dotProactiveProvider">
-<option value="">仅模型分析</option><option value="github">GitHub 只读</option><option value="gmail">Gmail 只读</option><option value="github,gmail">GitHub + Gmail</option><option value="slack">Slack 只读</option><option value="github,slack">GitHub + Slack</option><option value="gmail,slack">Gmail + Slack</option><option value="github,gmail,slack">GitHub + Gmail + Slack</option>
-</select></label>
-<label>检查间隔 <select id="dotProactiveInterval"><option value="3600">每小时</option><option value="21600">每6小时</option><option value="86400" selected>每天</option><option value="604800">每周</option></select></label>
-<label><input type="checkbox" id="dotProactiveAutoExecute"> 自动执行只读任务（会消耗模型和任务配额）</label>
-<label><input type="checkbox" id="dotProactiveUseMemory"> 允许任务使用长期记忆</label>
-<button class="attach-button" type="submit" disabled>添加主动监测规则</button></form>
-<div id="dotProactiveRules" class="utility-list"></div></section>
-<section><h2>助手配置</h2>
-<form id="dotProfile"><label>名称 <input id="dotName" maxlength="80" required></label>
-<label>长期职责 <textarea id="dotInstructions" maxlength="4000" rows="4"></textarea></label>
-<button class="attach-button" type="submit" disabled>保存配置</button></form><button id="dotClearBrowserProfile" class="attach-button" type="button">清除浏览器登录状态</button></section>
-<section><h2>本地电脑授权</h2><p>管理员启用后生成一次性配对码，在本地授权客户端输入。支持设备配对及本地逐次确认的截图、手动选择文本文件；不支持远程命令或任意路径读取。</p><button id="dotDevicePair" class="attach-button" type="button" disabled>生成配对码</button><div id="dotLocalDevices" class="utility-list"></div><h3>本地设备请求</h3><div id="dotDeviceJobs" class="utility-list"></div></section>
-<section><h2>长期记忆</h2><form id="dotMemoryForm"><label>参考笔记 <textarea id="dotMemory" maxlength="4000" rows="4"></textarea></label><button class="attach-button" type="submit" disabled>保存手动记忆（留空清除）</button></form>
-<label><input type="checkbox" id="dotAutoLearn"> 自动学习明确表达的非敏感偏好（默认关闭；只从用户自己输入的任务目标学习，不从网页或插件内容学习）</label>
-<h3>自动学习的记忆</h3><div id="dotLearnedMemory" aria-live="polite"></div>
-<h3>记忆冲突更新记录</h3><div id="dotMemoryHistory" aria-live="polite"></div></section>
-<section><h2>新建任务</h2>
-<form id="dotGoalForm"><label>目标 <textarea id="dotGoal" maxlength="8000" rows="4" required></textarea></label>
-<label>自主插件（可选，需先在插件页连接） <select id="dotProvider"><option value="">不使用</option><option value="github">GitHub 只读</option><option value="gmail">Gmail 只读</option><option value="github,gmail">GitHub + Gmail 联合只读（允许模型综合两者数据）</option><option value="slack">Slack 只读</option><option value="github,slack">GitHub + Slack 联合只读</option><option value="gmail,slack">Gmail + Slack 联合只读</option><option value="github,gmail,slack">GitHub + Gmail + Slack 联合只读</option><option value="browser">独立 Chromium 网页快照（管理员启用）</option><option value="browser_session">交互式 Chromium（允许站点内动态读取，写入受限）</option><option value="desktop_session">独立离线 Linux 云桌面（管理员启用）</option><option value="code">Python 隔离执行（管理员启用）</option></select></label>
-<label><input type="checkbox" id="dotUseMemory"> 允许任务使用当前长期记忆</label>
-<label><input type="checkbox" id="dotDesktopVision"> 授权此云桌面任务将截图发送给模型并自主操作（管理员须启用）</label>
-<label><input type="checkbox" id="dotMultiAgent"> 多 Agent 协作（最多6个 Agent；已选只读插件可独立取证，额外模型和工具调用）</label>
-<label><input type="checkbox" id="dotDynamicAgents"> 动态分配3–6个 Agent 及依赖关系（仅多 Agent 只读插件任务，额外一次模型规划）</label>
-<label>允许 Dot 自主申请本地设备操作 <select id="dotAgentDevice"><option value="">不使用本地电脑</option></select></label>
-<label><input type="checkbox" id="dotAgentDeviceInput" disabled> 允许模型根据最新截图建议一次鼠标单击或导航键（需要管理员启用、审批及本机逐次确认；不允许文字输入）</label>
-<label>本地请求上限 <select id="dotAgentBudget"><option value="1">1次</option><option value="2">2次</option><option value="3">3次</option></select></label>
-<label>本地设备结果（可选，仅一次性无插件模型分析） <select id="dotDeviceEvidence"><option value="">不使用本地设备结果</option></select></label>
-<label>模型 <select id="dotModel" required></select></label>
-<button class="attach-button" type="submit" disabled>保存任务</button></form></section>
-<section><h2>任务记录</h2><button id="dotRefresh" class="attach-button" type="button">刷新</button>
-<div id="dotTasks" class="utility-list"></div></section>
-</main>
-</body></html>
+<body class="dot-body">
+<div class="dot-shell">
+  <aside class="dot-sidebar" aria-label="Dot 控制台导航">
+    <a class="dot-brand" href="/chat"><span class="dot-brand-mark" aria-hidden="true">D</span><span class="dot-brand-copy"><strong>Chat2API</strong><small>DOT AGENT WORKSPACE</small></span></a>
+    <div class="dot-nav-label">工作空间</div>
+    <nav class="dot-nav" aria-label="工作空间">
+      <a class="dot-nav-link is-active" href="#tasks"><span class="dot-nav-icon">▤</span>任务中心</a>
+      <a class="dot-nav-link" href="#create-task"><span class="dot-nav-icon">＋</span>新建任务</a>
+      <a class="dot-nav-link" href="#notifications"><span class="dot-nav-icon">◷</span>后台通知<span id="dotNotificationCount" class="dot-nav-badge"></span></a>
+      <a class="dot-nav-link" href="#proactive"><span class="dot-nav-icon">◎</span>主动监测</a>
+    </nav>
+    <div class="dot-nav-divider"></div>
+    <div class="dot-nav-label">配置与资源</div>
+    <nav class="dot-nav" aria-label="配置与资源">
+      <a class="dot-nav-link" href="#profile"><span class="dot-nav-icon">◇</span>助手配置</a>
+      <a class="dot-nav-link" href="#devices"><span class="dot-nav-icon">▣</span>本地设备</a>
+      <a class="dot-nav-link" href="#memory"><span class="dot-nav-icon">▧</span>长期记忆</a>
+    </nav>
+    <div class="dot-sidebar-spacer"></div>
+    <a class="dot-back-link" href="/chat">← 返回 Web Chat</a>
+  </aside>
+  <main class="dot-main">
+    <header class="dot-topbar">
+      <div class="dot-topbar-title"><div class="dot-breadcrumb">CHAT2API <span>/</span> DOT</div><h1>我的 Dot</h1><p>管理后台任务、自动监测与执行环境</p></div>
+      <div class="dot-topbar-actions"><span id="dotStatus" class="dot-status" role="status" aria-live="polite">正在连接…</span><button id="dotRefresh" class="attach-button" type="button">刷新状态</button></div>
+    </header>
+    <div class="dot-content">
+      <div class="dot-intro-banner"><span class="dot-intro-icon">✦</span><div><strong>后台 Agent 工作台</strong><p>任务提交后由服务端持续执行，关闭此页面不会中断已提交任务。执行、暂停和恢复仍受账户权限、审批与配额约束。</p></div></div>
+
+      <section id="tasks" class="dot-panel dot-task-panel" aria-labelledby="dotTasksHeading">
+        <div class="dot-section-heading"><div><span class="dot-kicker">OVERVIEW</span><h2 id="dotTasksHeading">任务中心</h2><p>查看任务状态、执行检查点、工具调用和最终结果。</p></div><a class="dot-inline-primary" href="#create-task">＋ 新建任务</a></div>
+        <div id="dotTasks" class="utility-list dot-task-list" aria-live="polite"></div>
+      </section>
+
+      <section id="create-task" class="dot-panel" aria-labelledby="dotCreateHeading">
+        <div class="dot-section-heading"><div><span class="dot-kicker">NEW TASK</span><h2 id="dotCreateHeading">新建后台任务</h2><p>描述要完成的目标，选择工具和模型，再提交执行。</p></div></div>
+        <form id="dotGoalForm" class="dot-form">
+          <label class="dot-field dot-field-full" for="dotGoal"><span>任务目标</span><textarea id="dotGoal" maxlength="8000" rows="4" required placeholder="例如：检查指定仓库最近的失败工作流，分析原因并整理可执行的修复建议。"></textarea><small>尽量说明目标、范围、预期结果和不可执行的操作。</small></label>
+          <div class="dot-form-grid">
+            <label class="dot-field" for="dotProvider"><span>自主工具</span><select id="dotProvider">
+              <option value="">不使用</option><option value="github">GitHub 只读</option><option value="gmail">Gmail 只读</option><option value="github,gmail">GitHub + Gmail 联合只读（允许模型综合两者数据）</option>
+              <option value="slack">Slack 只读</option><option value="github,slack">GitHub + Slack 联合只读</option><option value="gmail,slack">Gmail + Slack 联合只读</option><option value="github,gmail,slack">GitHub + Gmail + Slack 联合只读</option>
+              <option value="browser">独立 Chromium 网页快照（管理员启用）</option><option value="browser_session">交互式 Chromium（允许站点内动态读取，写入受限）</option><option value="desktop_session">独立离线 Linux 云桌面（管理员启用）</option><option value="code">Python 隔离执行（管理员启用）</option>
+            </select></label>
+            <label class="dot-field" for="dotModel"><span>执行模型</span><select id="dotModel" required></select></label>
+          </div>
+          <details class="dot-advanced">
+            <summary><span>高级执行设置</span><small>长期记忆、多 Agent、云桌面与本地设备权限</small></summary>
+            <div class="dot-advanced-content">
+              <div class="dot-options-grid">
+                <label class="dot-check"><input type="checkbox" id="dotUseMemory"><span><strong>使用长期记忆</strong><small>允许本次任务读取当前账户的长期记忆。</small></span></label>
+                <label class="dot-check"><input type="checkbox" id="dotDesktopVision"><span><strong>授权桌面视觉操作</strong><small>将独立云桌面截图发送给模型，并允许模型在隔离桌面内操作。</small></span></label>
+                <label class="dot-check"><input type="checkbox" id="dotMultiAgent"><span><strong>多 Agent 协作</strong><small>最多 6 个 Agent；可独立取证并综合结果，会增加模型和工具调用。</small></span></label>
+                <label class="dot-check"><input type="checkbox" id="dotDynamicAgents"><span><strong>动态分配 Agent</strong><small>动态分配 3–6 个 Agent 及依赖关系，仅适用于多 Agent 只读插件任务。</small></span></label>
+              </div>
+              <div class="dot-form-grid dot-agent-fields">
+                <label class="dot-field" for="dotAgentDevice"><span>允许 Dot 申请本地设备操作</span><select id="dotAgentDevice"><option value="">不使用本地电脑</option></select></label>
+                <label class="dot-field" for="dotAgentBudget"><span>本地请求上限</span><select id="dotAgentBudget"><option value="1">1 次</option><option value="2">2 次</option><option value="3">3 次</option></select></label>
+                <label class="dot-field" for="dotDeviceEvidence"><span>本地设备结果</span><select id="dotDeviceEvidence"><option value="">不使用本地设备结果</option></select></label>
+              </div>
+              <label class="dot-check dot-check-inline"><input type="checkbox" id="dotAgentDeviceInput" disabled><span><strong>允许截图绑定的单次鼠标单击或导航键</strong><small>需要管理员启用、审批及本机逐次确认；不允许文字输入。</small></span></label>
+            </div>
+          </details>
+          <div class="dot-form-footer"><span>提交后可在任务中心查看进度、暂停或停止任务。</span><button class="attach-button dot-primary-button" type="submit" disabled>提交后台任务</button></div>
+        </form>
+      </section>
+
+      <div class="dot-columns">
+        <div class="dot-column">
+          <section id="notifications" class="dot-panel" aria-labelledby="dotNotificationsHeading">
+            <div class="dot-section-heading"><div><span class="dot-kicker">INBOX</span><h2 id="dotNotificationsHeading">后台任务通知</h2><p>任务审批、执行完成和异常状态会显示在这里。</p></div><button id="dotMarkAllRead" class="attach-button" type="button">全部标为已读</button></div>
+            <div id="dotNotifications" class="utility-list" aria-live="polite"></div>
+          </section>
+          <section id="proactive" class="dot-panel" aria-labelledby="dotProactiveHeading">
+            <div class="dot-section-heading"><div><span class="dot-kicker">AUTOMATION</span><h2 id="dotProactiveHeading">主动监测</h2><p>为已连接的数据源设置周期目标，按计划发现需要处理的事项。</p></div></div>
+            <form id="dotProactiveForm" class="dot-form">
+              <label class="dot-field dot-field-full" for="dotProactiveGoal"><span>监测目标</span><textarea id="dotProactiveGoal" maxlength="3000" rows="3" required placeholder="描述希望 Dot 定期检查和提醒的内容。"></textarea></label>
+              <div class="dot-form-grid">
+                <label class="dot-field" for="dotProactiveProvider"><span>只读数据源</span><select id="dotProactiveProvider">
+                  <option value="">仅模型分析</option><option value="github">GitHub 只读</option><option value="gmail">Gmail 只读</option><option value="github,gmail">GitHub + Gmail</option><option value="slack">Slack 只读</option><option value="github,slack">GitHub + Slack</option><option value="gmail,slack">Gmail + Slack</option><option value="github,gmail,slack">GitHub + Gmail + Slack</option>
+                </select></label>
+                <label class="dot-field" for="dotProactiveInterval"><span>检查间隔</span><select id="dotProactiveInterval"><option value="3600">每小时</option><option value="21600">每 6 小时</option><option value="86400" selected>每天</option><option value="604800">每周</option></select></label>
+              </div>
+              <div class="dot-check-stack">
+                <label class="dot-check"><input type="checkbox" id="dotProactiveAutoExecute"><span><strong>自动执行只读任务</strong><small>开启后会按周期自动调度，并消耗模型和任务配额。</small></span></label>
+                <label class="dot-check"><input type="checkbox" id="dotProactiveUseMemory"><span><strong>允许使用长期记忆</strong><small>监测任务可以读取当前账户的长期记忆。</small></span></label>
+              </div>
+              <button class="attach-button dot-primary-button" type="submit" disabled>添加监测规则</button>
+            </form>
+            <div id="dotProactiveRules" class="utility-list dot-generated-list"></div>
+          </section>
+        </div>
+        <div class="dot-column">
+          <section id="profile" class="dot-panel" aria-labelledby="dotProfileHeading">
+            <div class="dot-section-heading"><div><span class="dot-kicker">IDENTITY</span><h2 id="dotProfileHeading">助手配置</h2><p>设置 Dot 的名称和长期职责，作为后台任务的默认上下文。</p></div></div>
+            <form id="dotProfile" class="dot-form">
+              <label class="dot-field" for="dotName"><span>助手名称</span><input id="dotName" maxlength="80" required></label>
+              <label class="dot-field" for="dotInstructions"><span>长期职责</span><textarea id="dotInstructions" maxlength="4000" rows="5" placeholder="说明 Dot 的长期职责、工作边界和输出偏好。"></textarea></label>
+              <div class="dot-form-footer dot-form-footer-wrap"><button class="attach-button dot-primary-button" type="submit" disabled>保存助手配置</button><button id="dotClearBrowserProfile" class="attach-button dot-danger-button" type="button">清除浏览器登录状态</button></div>
+            </form>
+          </section>
+          <section id="memory" class="dot-panel" aria-labelledby="dotMemoryHeading">
+            <div class="dot-section-heading"><div><span class="dot-kicker">MEMORY</span><h2 id="dotMemoryHeading">长期记忆</h2><p>仅保存你希望 Dot 在后续任务中持续参考的信息。</p></div></div>
+            <form id="dotMemoryForm" class="dot-form">
+              <label class="dot-field" for="dotMemory"><span>手动参考笔记</span><textarea id="dotMemory" maxlength="4000" rows="5" placeholder="添加需要 Dot 长期参考的背景或工作偏好。"></textarea></label>
+              <button class="attach-button dot-primary-button" type="submit" disabled>保存记忆</button>
+            </form>
+            <label class="dot-check dot-memory-toggle"><input type="checkbox" id="dotAutoLearn"><span><strong>自动学习明确表达的非敏感偏好</strong><small>默认关闭；只从你自己输入的任务目标学习，不从网页或插件内容学习。</small></span></label>
+            <details class="dot-subdetails"><summary>自动学习的记忆</summary><div id="dotLearnedMemory" class="utility-list dot-generated-list" aria-live="polite"></div></details>
+            <details class="dot-subdetails"><summary>记忆冲突更新记录</summary><div id="dotMemoryHistory" class="utility-list dot-generated-list" aria-live="polite"></div></details>
+          </section>
+        </div>
+      </div>
+
+      <section id="devices" class="dot-panel" aria-labelledby="dotDevicesHeading">
+        <div class="dot-section-heading"><div><span class="dot-kicker">LOCAL DEVICE</span><h2 id="dotDevicesHeading">本地设备授权</h2><p>配对你自己的电脑，并对每次截图、文本读取或受控操作进行本机确认。</p></div><button id="dotDevicePair" class="attach-button dot-primary-button" type="button" disabled>生成配对码</button></div>
+        <div class="dot-device-notice">设备授权仅支持截图和手动选择的文本文件；不开放远程命令或任意路径读取。键鼠操作还需要管理员启用、审批及本机逐次确认。</div>
+        <div id="dotLocalDevices" class="utility-list dot-generated-list"></div>
+        <details class="dot-subdetails"><summary>本地设备请求与结果</summary><div id="dotDeviceJobs" class="utility-list dot-generated-list"></div></details>
+      </section>
+    </div>
+  </main>
+</div>
+</body>
+</html>
