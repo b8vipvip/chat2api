@@ -803,6 +803,32 @@
           control:{kind:"tab",label,disabled,selected:selectedRaw==="true",group},
         };
       }
+      if (["div","span"].includes(tag) && semanticRole==="button" &&
+          element.getAttribute?.("aria-pressed")!==null) {
+        const pressedRaw=element.getAttribute?.("aria-pressed");
+        const label=controlLabel(element) || plainText(element).replace(/\\s+/g," ").trim();
+        const computed=getComputedStyle(element),rect=element.getBoundingClientRect?.();
+        if (!["true","false"].includes(pressedRaw) || !label || label.length>160 ||
+            element.form || element.getAttribute?.("aria-haspopup")!==null && element.getAttribute?.("aria-haspopup")!=="false" ||
+            element.getAttribute?.("aria-controls")!==null || element.getAttribute?.("aria-expanded")!==null ||
+            element.closest?.("form,nav,aside,footer,header,[role='menu'],[role='dialog'],[role='alertdialog'],[contenteditable='true'],[data-message-author-role='user']") ||
+            element.parentElement?.closest?.("a[href],button,[role='button'],[role='link']") ||
+            !rect || rect.width<=0 || rect.height<=0 ||
+            computed.display==="none" || computed.visibility==="hidden") return null;
+        if(chars+label.length>textBudget){
+          active.nativeStructuralFailure="interactive-custom-toggle-label-budget";
+          truncated=true;
+          return null;
+        }
+        chars+=label.length;
+        nodes+=1;
+        const disabled=Boolean(element.disabled || element.matches?.(":disabled") ||
+          element.getAttribute?.("aria-disabled")==="true");
+        const interactionId=bindControl(element,"toggle");
+        if(!interactionId)return null;
+        return {tag:"button",interaction_id:interactionId,style:safeStyle(element),
+          control:{kind:"toggle",label,disabled,pressed:pressedRaw==="true"}};
+      }
       if (["div","span"].includes(tag) && semanticRole==="button") {
         const dialog=element.closest?.("dialog,[role='dialog'],[role='alertdialog']");
         const roots=scopedRoots?.length?scopedRoots:[reply];
