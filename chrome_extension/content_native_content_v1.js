@@ -406,6 +406,20 @@
     return panel;
   }
 
+  function nativeDialogIsOpen(dialog) {
+    if (!(dialog instanceof Element) || !dialog.isConnected) return false;
+    const tag=String(dialog.tagName || "").toLowerCase();
+    const role=String(dialog.getAttribute?.("role") || "").toLowerCase();
+    if (tag!=="dialog" && role!=="dialog") return false;
+    if (tag==="dialog" && dialog.open!==true) return false;
+    if (dialog.getAttribute?.("aria-hidden")==="true") return false;
+    const modal=dialog.getAttribute?.("aria-modal");
+    if (modal!==null && modal!=="true" && modal!=="false") return false;
+    const style=getComputedStyle(dialog),rect=dialog.getBoundingClientRect?.();
+    return Boolean(rect && rect.width>0 && rect.height>0 &&
+      style.display!=="none" && style.visibility!=="hidden");
+  }
+
   function controlLabel(element) {
     const labelled=[...(element.labels || [])]
       .map(label=>String(label.innerText || label.textContent || "").replace(/\s+/g," ").trim())
@@ -726,8 +740,14 @@
         };
       }
       if (tag === "button") {
-        if (element.closest?.("nav,aside,footer,header,form,[role='menu'],[role='dialog']")
-            || element.parentElement?.closest?.("a[href],button,[role='button'],[role='link']"))
+        const dialog=element.closest?.("dialog,[role='dialog']");
+        const roots=scopedRoots?.length?scopedRoots:[reply];
+        const dialogSafe=Boolean(dialog && nativeDialogIsOpen(dialog) &&
+          roots.some(root=>root===dialog || root.contains?.(dialog)) &&
+          !dialog.closest?.("form,nav,aside,header,footer,[data-message-author-role='user'],[contenteditable='true']"));
+        if (element.closest?.("nav,aside,footer,header,form,[role='menu']") ||
+            (dialog && !dialogSafe) ||
+            element.parentElement?.closest?.("a[href],button,[role='button'],[role='link']"))
           return null;
         if (["checkbox","switch"].includes(semanticRole)) {
           const checkedRaw=element.getAttribute?.("aria-checked");
@@ -851,7 +871,10 @@
           nodes+=1;
           const disabled=Boolean(element.disabled || element.matches?.(":disabled")
             || element.getAttribute?.("aria-disabled")==="true");
-          const interactionId=bindControl(element,"action");
+          const interactionId=bindControl(
+            element,dialogSafe?"dialog-action":"action",
+            dialogSafe?dialog:null,dialogSafe?[...roots]:null,
+          );
           if(!interactionId)return null;
           return {tag:"button",interaction_id:interactionId,style:safeStyle(element),
             control:{kind:"action",label,disabled}};
@@ -2115,10 +2138,17 @@
     const tag=element.tagName?.toLowerCase();
     const liveType=String(element.type || element.getAttribute?.("type") || "").toLowerCase();
     const menuAction=target.kind==="menu-action";
+    const dialogAction=target.kind==="dialog-action";
     const unsafeScope=menuAction
       ? element.closest?.("form,nav,aside,header,footer,[role='dialog'],[data-message-author-role='user'],[contenteditable='true']")
-      : element.closest?.("form,nav,aside,header,footer,[role='menu'],[role='dialog'],[data-message-author-role='user'],[contenteditable='true']");
+      : dialogAction
+        ? element.closest?.("form,nav,aside,header,footer,[role='menu'],[data-message-author-role='user'],[contenteditable='true']")
+        : element.closest?.("form,nav,aside,header,footer,[role='menu'],[role='dialog'],[data-message-author-role='user'],[contenteditable='true']");
     if (element.form || unsafeScope ||
+        (dialogAction && (element.closest?.("dialog,[role='dialog']")!==target.group ||
+          !nativeDialogIsOpen(target.group) ||
+          !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group))) ||
+          !target.roots?.some(root=>root.isConnected && (root===element || root.contains?.(element))))) ||
         (menuAction && (element.closest?.("[role='menu']")!==target.group ||
           !target.group?.isConnected || target.group.getAttribute?.("role")!=="menu" ||
           !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group))) ||
@@ -2142,6 +2172,13 @@
               && !element.getAttribute?.("aria-controls")
               && (!element.getAttribute?.("role") || element.getAttribute?.("role")==="button"))
             || (["div","span"].includes(tag) && element.getAttribute?.("role")==="button")))
+        || (target.kind==="dialog-action" && (tag!=="button" || liveType!=="button" ||
+            element.getAttribute?.("type")!=="button" ||
+            (element.getAttribute?.("role")!==null && element.getAttribute?.("role")!=="button") ||
+            element.closest?.("dialog,[role='dialog']")!==target.group ||
+            !nativeDialogIsOpen(target.group) ||
+            !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group))) ||
+            !target.roots?.some(root=>root.isConnected && (root===element || root.contains?.(element)))))
         || (target.kind==="menu-action" && (!["button","div","span"].includes(tag) ||
             element.getAttribute?.("role")!=="menuitem" ||
             element.closest?.("[role='menu']")!==target.group ||
@@ -2273,9 +2310,17 @@
         element.click();
       } else if (target.kind === "aria-treeitem" && action === "activate" && value === null) {
         element.click();
-      } else if ((target.kind === "action" || target.kind === "menu-action") &&
+      } else if ((target.kind === "action" || target.kind === "menu-action" || target.kind === "dialog-action") &&
           action === "activate" && value === null) {
-        if (target.kind==="menu-action") {
+        if (target.kind==="dialog-action") {
+          if (tag!=="button" || liveType!=="button" || element.getAttribute?.("type")!=="button" ||
+              element.closest?.("dialog,[role='dialog']")!==target.group ||
+              !nativeDialogIsOpen(target.group) ||
+              !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group))) ||
+              !target.roots?.some(root=>root.isConnected && (root===element || root.contains?.(element)))) {
+            return {ok:false,error:"native-dialog-action-no-longer-valid"};
+          }
+        } else if (target.kind==="menu-action") {
           if (element.getAttribute?.("role")!=="menuitem" ||
               element.closest?.("[role='menu']")!==target.group || !target.group?.isConnected ||
               ![null,"false"].includes(target.group.getAttribute?.("aria-disabled")) ||
