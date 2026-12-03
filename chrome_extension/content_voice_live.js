@@ -127,7 +127,7 @@
       });
     }
     const terminal = event.live_event === "error" || event.live_event === "session.closed";
-    const maxPending = 512;
+    const maxPending = 2048;
     const maxPendingBytes = 16 * 1024 * 1024;
     let eventBytes=0;
     try{eventBytes=JSON.stringify(event).length;}catch(_){}
