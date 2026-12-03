@@ -586,10 +586,10 @@
     if (typeof value !== "string" || !value || value.length > 240 ||
         /[;{}<>]|url\s*\(|expression\s*\(|var\s*\(/i.test(value)) return false;
     if (SAFE_STYLES[key] && SAFE_STYLES[key].includes(value)) return true;
-    // flex-basis accepts both intrinsic keywords and the same bounded
-    // lengths used by the Worker and server validators.
-    if (SAFE_STYLES[key] && key!=="flexBasis") return false;
+    // Horizontal margins and flex-basis accept both allowlisted keywords
+    // and the bounded lengths used by the Worker and server validators.
     if (LENGTH_STYLES.has(key) && LENGTH.test(value) && value.length <= 16) return true;
+    if (SAFE_STYLES[key]) return false;
     if (key === "padding") return value.length <= 64 && PADDING.test(value);
     if (key === "borderSpacing" && tag === "table") return value.length <= 36 && BORDER_SPACING.test(value);
     if (key === "gridTemplateColumns") return value.length <= 120 && GRID_COLUMNS.test(value);

@@ -826,6 +826,17 @@ const themeSnapshot = {
     {tag:"p",text:"Explicit same as reply default",style:{color:"rgb(13, 13, 13)",colorSource:"authored"}}
   ]}
 };
+for (const side of ["marginLeft","marginRight"]) {
+  const withMargin=value=>({ ...themeSnapshot,root:{tag:"div",children:[
+    {tag:"p",text:"Margin validation",style:{[side]:value}}
+  ]}});
+  for (const value of ["auto","360px","16.25%","0"]) {
+    assert.equal(renderer.validateSnapshot(withMargin(value)),true,side + ": " + value);
+  }
+  for (const value of ["normal","-1px","10000px","100em","calc(50% - 10px)"]) {
+    assert.equal(renderer.validateSnapshot(withMargin(value)),false,side + ": " + value);
+  }
+}
 const themeHost=new FakeElement("div");
 const beforeThemeRender=JSON.stringify(themeSnapshot);
 assert(renderer.renderNativeSnapshot(themeHost,themeSnapshot));
