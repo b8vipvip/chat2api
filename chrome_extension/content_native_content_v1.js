@@ -99,7 +99,7 @@
     if(key==="font-weight")return ["normal","bold","400","500","600","700"].includes(v)?v:"";
     return svgNumber.test(v)?v:"";
   }
-  const banned = "button,script,style,form,nav,header,footer,aside,textarea,iframe,canvas,[role='menu'],[contenteditable='true']";
+  const banned = "button,script,style,form,nav,header,footer,aside,textarea,iframe,canvas,[contenteditable='true']";
   const styleKeys = {
     display: ["block","inline","inline-block","flex","inline-flex","grid","block math","inline math"],
     flexDirection: ["row","row-reverse","column","column-reverse"],
@@ -627,6 +627,39 @@
           control:{kind:"toggle",role:"disclosure",label,
             disabled:Boolean(element.disabled || element.matches?.(":disabled") || element.getAttribute?.("aria-disabled")==="true"),
             pressed:element.getAttribute("aria-expanded")==="true"}};
+      }
+      if(semanticRole==="menuitem"){
+        const menu=element.closest?.("[role='menu']");
+        const menuDisabledRaw=menu?.getAttribute?.("aria-disabled");
+        const popup=element.getAttribute?.("aria-haspopup");
+        const expanded=element.getAttribute?.("aria-expanded");
+        const controls=element.getAttribute?.("aria-controls");
+        const label=controlLabel(element) || plainText(element).replace(/\\s+/g," ").trim();
+        const computed=getComputedStyle(element);
+        const roots=scopedRoots?.length?scopedRoots:[reply];
+        if(!["button","div","span"].includes(tag) || !menu || menu===element ||
+            (menuDisabledRaw!==null && !["true","false"].includes(menuDisabledRaw)) ||
+            (popup!==null && popup!=="false") || (controls!==null && controls!=="") ||
+            expanded!==null || !label || label.length>160 || element.form ||
+            element.closest?.("form,nav,aside,footer,header,[role='dialog'],[contenteditable='true'],[data-message-author-role='user']") ||
+            menu.closest?.("form,nav,aside,footer,header,[role='dialog'],[contenteditable='true'],[data-message-author-role='user']") ||
+            element.parentElement?.closest?.("a[href],button,[role='button'],[role='link']") ||
+            !roots.some(root=>root===menu || root.contains?.(menu)) ||
+            !roots.some(root=>root===element || root.contains?.(element)) ||
+            computed.display==="none" || computed.visibility==="hidden")return null;
+        if(chars+label.length>textBudget){
+          active.nativeStructuralFailure="interactive-menuitem-label-budget";
+          truncated=true;
+          return null;
+        }
+        chars+=label.length;
+        nodes+=1;
+        const disabled=Boolean(element.disabled || element.matches?.(":disabled") ||
+          element.getAttribute?.("aria-disabled")==="true" || menuDisabledRaw==="true");
+        const interactionId=bindControl(element,"menu-action",menu,[...roots]);
+        if(!interactionId)return null;
+        return {tag:"button",interaction_id:interactionId,style:safeStyle(element),
+          control:{kind:"action",label,disabled}};
       }
       if(semanticRole==="radio"){
         const group=element.closest?.("[role='radiogroup']");
@@ -2081,8 +2114,16 @@
     // button, or mutate a control that moved into an account/form surface.
     const tag=element.tagName?.toLowerCase();
     const liveType=String(element.type || element.getAttribute?.("type") || "").toLowerCase();
-    if (element.form || element.closest?.("form,nav,aside,header,footer,[role='menu'],[role='dialog'],[data-message-author-role='user'],[contenteditable='true']")
-        || element.parentElement?.closest?.("a[href],button,[role='button'],[role='link']"))
+    const menuAction=target.kind==="menu-action";
+    const unsafeScope=menuAction
+      ? element.closest?.("form,nav,aside,header,footer,[role='dialog'],[data-message-author-role='user'],[contenteditable='true']")
+      : element.closest?.("form,nav,aside,header,footer,[role='menu'],[role='dialog'],[data-message-author-role='user'],[contenteditable='true']");
+    if (element.form || unsafeScope ||
+        (menuAction && (element.closest?.("[role='menu']")!==target.group ||
+          !target.group?.isConnected || target.group.getAttribute?.("role")!=="menu" ||
+          !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group))) ||
+          !target.roots?.some(root=>root.isConnected && (root===element || root.contains?.(element))))) ||
+        element.parentElement?.closest?.("a[href],button,[role='button'],[role='link']"))
       return {ok:false,error:"native-control-no-longer-in-safe-scope"};
     if ((["checkbox","radio","range"].includes(target.kind) && (tag!=="input" || liveType!==target.kind))
         || (target.kind==="aria-radio" && (!["button","div","span"].includes(tag)
@@ -2101,6 +2142,16 @@
               && !element.getAttribute?.("aria-controls")
               && (!element.getAttribute?.("role") || element.getAttribute?.("role")==="button"))
             || (["div","span"].includes(tag) && element.getAttribute?.("role")==="button")))
+        || (target.kind==="menu-action" && (!["button","div","span"].includes(tag) ||
+            element.getAttribute?.("role")!=="menuitem" ||
+            element.closest?.("[role='menu']")!==target.group ||
+            !target.group?.isConnected || target.group.getAttribute?.("role")!=="menu" ||
+            ![null,"false"].includes(target.group.getAttribute?.("aria-disabled")) ||
+            ![null,"false"].includes(element.getAttribute?.("aria-disabled")) ||
+            (element.getAttribute?.("aria-haspopup")!==null && element.getAttribute?.("aria-haspopup")!=="false") ||
+            element.getAttribute?.("aria-controls")!==null || element.getAttribute?.("aria-expanded")!==null ||
+            !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group))) ||
+            !target.roots?.some(root=>root.isConnected && (root===element || root.contains?.(element)))))
         || (target.kind==="aria-toggle" && !(["button","div","span"].includes(tag) && ["checkbox","switch"].includes(element.getAttribute?.("role"))))
         || (target.kind==="aria-gridcell" && (!["button","div","span","td","th"].includes(tag) ||
             !["gridcell","rowheader","columnheader"].includes(element.getAttribute?.("role")) ||
@@ -2222,8 +2273,16 @@
         element.click();
       } else if (target.kind === "aria-treeitem" && action === "activate" && value === null) {
         element.click();
-      } else if (target.kind === "action" && action === "activate" && value === null) {
-        if (!(tag==="button" || (["div","span"].includes(tag) && element.getAttribute?.("role")==="button"))) {
+      } else if ((target.kind === "action" || target.kind === "menu-action") &&
+          action === "activate" && value === null) {
+        if (target.kind==="menu-action") {
+          if (element.getAttribute?.("role")!=="menuitem" ||
+              element.closest?.("[role='menu']")!==target.group || !target.group?.isConnected ||
+              ![null,"false"].includes(target.group.getAttribute?.("aria-disabled")) ||
+              !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group)))) {
+            return {ok:false,error:"native-menu-item-no-longer-valid"};
+          }
+        } else if (!(tag==="button" || (["div","span"].includes(tag) && element.getAttribute?.("role")==="button"))) {
           return {ok:false,error:"native-action-button-no-longer-valid"};
         }
         element.click();
