@@ -196,6 +196,15 @@ def test_preview_completion_window_covers_full_preview_lease():
     assert client.completion_window_seconds("screenshot")==115
 
 
+def test_preview_cancel_before_first_frame_reports_failed_job(monkeypatch):
+    monkeypatch.setattr("builtins.input",lambda _: "YES")
+    def stop_before_capture():
+        raise KeyboardInterrupt()
+    result=client.execute_local_job({"action":"preview","arguments":{}},
+        stop_before_capture,lambda *_:None)
+    assert result==("failed","","")
+
+
 def test_agent_input_failure_reports_uncertain_outcome(monkeypatch,capsys):
     digest="a"*64
     calls=[]
