@@ -661,7 +661,10 @@
             !roots.some(root=>root?.isConnected && (root===element || root.contains?.(element))) ||
             !rect || rect.width<=0 || rect.height<=0 ||
             computed.display==="none" || computed.visibility==="hidden" ||
-            (popupKind==="dialog" && expanded==="true" && !nativeDialogIsOpen(panel))) return null;
+            (popupKind==="dialog" && expanded==="true" && !nativeDialogIsOpen(panel)) ||
+            (popupKind==="menu" && expanded==="true" &&
+              (getComputedStyle(panel).display==="none" || getComputedStyle(panel).visibility==="hidden" ||
+                panel.getAttribute?.("aria-hidden")==="true"))) return null;
         if(chars+label.length>textBudget){
           active.nativeStructuralFailure="interactive-popup-trigger-label-budget";
           truncated=true;
@@ -2267,13 +2270,22 @@
             !target.group?.isConnected || target.group.getAttribute?.("id")!==target.identity.popupId ||
             !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group))) ||
             !target.roots?.some(root=>root.isConnected && (root===element || root.contains?.(element))) ||
-            (target.identity.popupKind==="menu" && target.group.getAttribute?.("role")!=="menu") ||
+            (target.identity.popupKind==="menu" &&
+              (target.group.getAttribute?.("role")!=="menu" ||
+                (target.group.getAttribute?.("aria-disabled")!==null &&
+                  !["true","false"].includes(target.group.getAttribute?.("aria-disabled"))) ||
+                (element.getAttribute?.("aria-expanded")==="true" &&
+                  (getComputedStyle(target.group).display==="none" ||
+                    getComputedStyle(target.group).visibility==="hidden" ||
+                    target.group.getAttribute?.("aria-hidden")==="true")))) ||
             (target.identity.popupKind==="dialog" &&
               !(target.group.tagName?.toLowerCase()==="dialog" ||
                 ["dialog","alertdialog"].includes(target.group.getAttribute?.("role")))) ||
             (target.identity.popupKind==="dialog" &&
               target.group.getAttribute?.("aria-modal")!==null &&
               !["true","false"].includes(target.group.getAttribute?.("aria-modal"))) ||
+            (target.identity.popupKind==="dialog" &&
+              element.getAttribute?.("aria-expanded")==="true" && !nativeDialogIsOpen(target.group)) ||
             element.closest?.("form,nav,aside,header,footer,[role='menu'],[role='dialog'],[role='alertdialog'],[contenteditable='true'],[data-message-author-role='user']")
           ))
         || (target.kind==="action" && !(
