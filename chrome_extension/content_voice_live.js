@@ -127,9 +127,9 @@
     }
     const terminal = event.live_event === "error" || event.live_event === "session.closed";
     const maxPending = 256;
-    if (pendingVoiceEventCount >= maxPending) {
+    if (pendingVoiceEventCount >= maxPending && !terminal) {
       const error = new Error("voice-event-recovery-queue-full");
-      if (!terminal) voiceEventDeliveryFailure = error;
+      voiceEventDeliveryFailure = error;
       return Promise.reject(error);
     }
     pendingVoiceEventCount += 1;
