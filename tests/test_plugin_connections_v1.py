@@ -1765,6 +1765,8 @@ def test_github_read_retry_retries_transient_status_and_timeout(tmp_path: Path, 
     response=asyncio.run(_github_request_with_retry(fake,"GET","https://api.github.com/repos/acme/project"))
     assert response.status_code == 200
     assert fake.calls == 3
+    with pytest.raises(ValueError,match="read request"):
+        asyncio.run(_github_request_with_retry(fake,"POST","https://api.github.com/repos/acme/project"))
 
 
 def test_github_401_forces_refresh_before_marking_connection_invalid(tmp_path: Path, monkeypatch):

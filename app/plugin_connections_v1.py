@@ -215,8 +215,9 @@ def _github_page(value: Any) -> int:
 async def _github_request_with_retry(client: Any, method: str, url: str, **kwargs: Any) -> Any:
     """Retry idempotent GitHub reads on transient transport and rate-limit responses."""
     request = getattr(client, method.lower(), None)
-    if not callable(request) or method.upper() not in {"GET", "POST"}:
-        raise ValueError("unsupported GitHub request method")
+    if (not callable(request) or method.upper() not in {"GET", "POST"}
+            or (method.upper() == "POST" and url != "https://api.github.com/graphql")):
+        raise ValueError("unsupported GitHub read request method")
     for attempt in range(3):
         try:
             response = await request(url, **kwargs)
@@ -1451,6 +1452,9 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         source_truncated = False
                         if isinstance(patch_value, str):
                             patch_text = patch_value
+                            if len(patch_text) > 300_000:
+                                patch_text = patch_text[:300_000]
+                                source_truncated = True
                         else:
                             patch_source = "reconstructed"
                             old_path = str(file_row.get("previous_filename") or path)
