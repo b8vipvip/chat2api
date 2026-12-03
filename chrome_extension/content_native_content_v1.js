@@ -2707,7 +2707,10 @@
           raf:0,stopping:false,stopped:false};
         stream.channels.push(state);
         if(typeof source.addEventListener==="function"){
-          state.webglContextLostHandler=()=>{
+          state.webglContextLostHandler=event=>{
+            // Prevent the default WebGL loss action so the browser is allowed
+            // to restore this context when the page recreates its resources.
+            try{event?.preventDefault?.();}catch(_){}
             state.contextLost=true;
             state.pending.length=0;
             state.waitingKeyframe=true;
