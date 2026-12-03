@@ -10,6 +10,13 @@
     return Array.from(String(value || "")).slice(start, end).join("");
   }
   const pendingEmits = new Set();
+  // The page-owned ChatGPT Voice session survives a Manifest V3 background
+  // service-worker restart. Keep its Broker event stream ordered and bounded
+  // while the background socket reconnects; never replay an event whose send
+  // outcome is uncertain.
+  let voiceEventDeliveryTail = Promise.resolve();
+  let voiceEventDeliveryFailure = null;
+  let pendingVoiceEventCount = 0;
   const state = {
     active: null,
     mainEvents: [],
@@ -111,29 +118,58 @@
   }
 
   function emit(event) {
-    let pending;
-    try {
-      pending = Promise.resolve(
-        chrome.runtime.sendMessage({ type: "chat2api.event", event }),
-      ).then(response => {
-        // sendMessage resolving only proves that the background listener ran.
-        // The response is positive only after the authenticated server Broker
-        // accepted this exact request event; a local socket.send is not enough.
-        // Treating a missing/negative ACK as success could falsely announce
-        // session.ready or drain a terminal transcript that never reached the Broker.
-        if (response?.ok !== true) {
-          throw new Error(String(response?.error || "Voice event was not accepted by the server Broker"));
-        }
+    const isVoiceEvent = event?.kind === "voice-live";
+    if (!isVoiceEvent) {
+      return Promise.resolve(chrome.runtime.sendMessage({type:"chat2api.event",event})).then(response=>{
+        if(response?.ok!==true)throw new Error(String(response?.error||"Voice event was not accepted by the server Broker"));
         return response;
       });
-    } catch (error) {
-      pending = Promise.reject(error);
     }
+    const terminal = event.live_event === "error" || event.live_event === "session.closed";
+    const maxPending = 256;
+    if (pendingVoiceEventCount >= maxPending) {
+      const error = new Error("voice-event-recovery-queue-full");
+      if (!terminal) voiceEventDeliveryFailure = error;
+      return Promise.reject(error);
+    }
+    pendingVoiceEventCount += 1;
+    const pending = voiceEventDeliveryTail.then(async()=>{
+      if (voiceEventDeliveryFailure && !terminal) throw voiceEventDeliveryFailure;
+      const retryDelays = [100,250,500,1000,1500,1500];
+      for(let attempt=0;;attempt++){
+        let response=null;
+        let failure=null;
+        try {
+          response=await chrome.runtime.sendMessage({type:"chat2api.event",event});
+          if(response?.ok===true)return response;
+          failure=new Error(String(response?.error||"Voice event was not accepted by the server Broker"));
+        } catch(error) {
+          failure=error instanceof Error?error:new Error(String(error||"Voice event delivery failed"));
+        }
+        const reason=String(failure?.message||failure);
+        // These errors prove the background did not send the event to the
+        // Broker. Retry only these pre-send failures. An ACK timeout, a socket
+        // closing after send, or a generic runtime failure has an uncertain
+        // outcome and must remain fail-closed to prevent duplicate PCM/text.
+        const safeToRetry = /^(socket-disconnected|socket-replaced-before-voice-event-send)$/.test(reason)
+          || /Could not establish connection\. Receiving end does not exist\./i.test(reason);
+        if(!safeToRetry || attempt>=retryDelays.length)throw failure;
+        await delay(retryDelays[attempt]);
+      }
+    }).catch(error=>{
+      if(!terminal && !voiceEventDeliveryFailure)voiceEventDeliveryFailure=error;
+      throw error;
+    }).finally(()=>{
+      pendingVoiceEventCount=Math.max(0,pendingVoiceEventCount-1);
+    });
+    // Keep the queue usable for the one terminal error/closed event after a
+    // failed media event. Subsequent non-terminal events observe the latched
+    // failure and are not sent out of order.
+    voiceEventDeliveryTail=pending.catch(()=>{});
     pendingEmits.add(pending);
-    pending.then(() => pendingEmits.delete(pending), () => pendingEmits.delete(pending));
+    pending.then(()=>pendingEmits.delete(pending),()=>pendingEmits.delete(pending));
     return pending;
   }
-
   function waitForMainStop(active, timeout = 1800) {
     return new Promise(resolve => {
       let settled = false;
@@ -399,6 +435,9 @@
   async function startLive(message) {
     if (state.active || globalThis.__CHAT2API_VOICE_CONTENT_V2__?.active)
       throw new Error("This ChatGPT tab already has an active Voice session");
+    voiceEventDeliveryTail=Promise.resolve();
+    voiceEventDeliveryFailure=null;
+    pendingVoiceEventCount=0;
     const active = {
       requestId: message.requestId,
       sessionId: message.sessionId,
