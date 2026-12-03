@@ -35,9 +35,7 @@ jobs:
       - name: Verify DPAPI-protected Dot local device credentials
         run: python -m pytest -q tests/test_dot_local_client.py
       - name: Build portable Windows x64 Dot local device client
-        run: |
-          python -m pip install pyinstaller pyautogui
-          .\scripts\build_dot_local_client.ps1
+        run: .\scripts\build_dot_local_client.ps1
       - name: Upload portable Dot local device client
         uses: actions/upload-artifact@v7
         with:
