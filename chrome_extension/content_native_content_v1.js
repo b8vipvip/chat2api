@@ -2269,6 +2269,7 @@
             element.getAttribute?.("aria-controls")!==target.identity.popupId ||
             !["true","false"].includes(element.getAttribute?.("aria-expanded")) ||
             !target.group?.isConnected || target.group.getAttribute?.("id")!==target.identity.popupId ||
+            ![null,"false"].includes(target.group.getAttribute?.("aria-disabled")) ||
             !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group))) ||
             !target.roots?.some(root=>root.isConnected && (root===element || root.contains?.(element))) ||
             (target.identity.popupKind==="menu" &&
