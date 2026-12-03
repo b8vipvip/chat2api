@@ -17,11 +17,14 @@ const implementation=liveSource.slice(start,end);
 async function runEmit(sendMessage) {
   const pendingEmits=new Set();
   const chrome={runtime:{sendMessage}};
-  const emit=vm.runInNewContext(
-    implementation + "\nemit",
-    {chrome,pendingEmits,Promise,String,Error},
-  );
-  return {pendingEmits,emit};
+  const context={
+    chrome,pendingEmits,Promise,String,Error,delay:async()=>{},
+    voiceEventDeliveryTail:Promise.resolve(),
+    voiceEventDeliveryFailure:null,
+    pendingVoiceEventCount:0,
+  };
+  const emit=vm.runInNewContext(implementation + "\nemit",context);
+  return {pendingEmits,emit,context};
 }
 
 {
@@ -61,10 +64,65 @@ async function runEmit(sendMessage) {
 }
 
 {
-  const h=await runEmit(()=>{throw new Error("runtime unavailable");});
-  await assert.rejects(h.emit({type:"image.progress",kind:"voice-live",live_event:"response.done"}),/runtime unavailable/);
+  let attempts=0;
+  const h=await runEmit(async()=>{
+    attempts+=1;
+    return attempts<3
+      ? {ok:false,error:"socket-disconnected"}
+      : {ok:true};
+  });
+  const result=await h.emit({type:"image.progress",kind:"voice-live",request_id:"restart-recovery",
+    live_event:"response.audio.delta",pcm_base64:"AAAA"});
+  assert.equal(result.ok,true);
+  assert.equal(attempts,3,
+    "a pre-send background socket disconnect must retry the original event until the same page-owned Voice session reconnects");
+  assert.equal(h.context.voiceEventDeliveryFailure,null);
+  assert.equal(h.context.pendingVoiceEventCount,0);
+}
+
+{
+  const sent=[];
+  let release;
+  const h=await runEmit(async message=>{
+    sent.push(message.event.live_event);
+    if(sent.length===1)return await new Promise(resolve=>{release=()=>resolve({ok:true});});
+    return {ok:true};
+  });
+  const first=h.emit({type:"image.progress",kind:"voice-live",request_id:"ordered",
+    live_event:"response.audio.delta",pcm_base64:"AAAA"});
+  const second=h.emit({type:"image.progress",kind:"voice-live",request_id:"ordered",
+    live_event:"response.text.snapshot",text:"hello"});
   await Promise.resolve();
-  assert.equal(h.pendingEmits.size,0);
+  assert.deepEqual(sent,["response.audio.delta"],
+    "Voice events must remain ordered while a background worker is reconnecting");
+  release();
+  await Promise.all([first,second]);
+  assert.deepEqual(sent,["response.audio.delta","response.text.snapshot"]);
+}
+
+{
+  let attempts=0;
+  const h=await runEmit(async()=>{
+    attempts+=1;
+    return {ok:false,error:"voice-event-broker-ack-timeout"};
+  });
+  await assert.rejects(h.emit({type:"image.progress",kind:"voice-live",request_id:"uncertain",
+    live_event:"response.audio.delta"}),/voice-event-broker-ack-timeout/);
+  assert.equal(attempts,1,
+    "an ACK timeout has an uncertain send outcome and must never be replayed");
+}
+
+{
+  const h=await runEmit(async message=>{
+    if(message.event.live_event==="response.audio.delta")return {ok:false,error:"voice-event-broker-ack-timeout"};
+    return {ok:true};
+  });
+  await assert.rejects(h.emit({type:"image.progress",kind:"voice-live",request_id:"terminal",
+    live_event:"response.audio.delta"}),/voice-event-broker-ack-timeout/);
+  const terminal=await h.emit({type:"image.progress",kind:"voice-live",request_id:"terminal",
+    live_event:"error",code:"VOICE_EVENT_DELIVERY_FAILED"});
+  assert.equal(terminal.ok,true,
+    "the terminal error event must still be deliverable after a non-terminal event failure");
 }
 
 {
