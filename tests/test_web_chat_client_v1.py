@@ -157,7 +157,7 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert "MAX_USER_MESSAGE_CHARS = 8000" in script.text
         assert "MAX_ASSISTANT_MESSAGE_CHARS = 256000" in script.text
         assert "MAX_LOCAL_MESSAGE_CHARS = 256000" in script.text
-        assert "MAX_MESSAGES = 100" in script.text
+        assert "MAX_MESSAGES = 500" in script.text
         assert "MAX_ACTIVE_NATIVE_SNAPSHOTS = 8" in script.text
         assert "MAX_ACTIVE_NATIVE_SNAPSHOT_BYTES = 24 * 1024 * 1024" in script.text
         assert "IntersectionObserver" in script.text

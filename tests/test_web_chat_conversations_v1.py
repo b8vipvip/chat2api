@@ -327,9 +327,9 @@ def test_web_chat_conversation_api_auth_ownership_sync_and_conflicts(tmp_path: P
         )
         assert rejected_user.status_code == 422
 
-        # Server history retains up to 100 ordered messages; the browser's
+        # Server history retains up to 500 ordered messages; the browser's
         # smaller offline cache must not impose the server-side conversation cap.
-        long_history_id = "c2a_history_100_0001"
+        long_history_id = "c2a_history_500_0001"
         long_history = _conversation(long_history_id)
         long_history["apiKeyId"] = key_id
         long_history["messages"] = [
@@ -343,17 +343,18 @@ def test_web_chat_conversation_api_auth_ownership_sync_and_conflicts(tmp_path: P
                 "recoveryStatus": "",
                 "lastEventId": 0,
             }
-            for index in range(100)
+            for index in range(500)
         ]
         long_history_saved = client.put(
             f"/api/user/chat/conversations/{long_history_id}",
             json={"expected_revision": 0, "conversation": long_history},
         )
         assert long_history_saved.status_code == 200, long_history_saved.text
-        assert len(long_history_saved.json()["conversation"]["messages"]) == 100
+        assert len(long_history_saved.json()["conversation"]["messages"]) == 500
         assert long_history_saved.json()["conversation"]["messages"][0]["id"] == "message_history_0000"
+        assert long_history_saved.json()["conversation"]["messages"][-1]["id"] == "message_history_0499"
 
-        too_many_history = _conversation("c2a_history_101_0001")
+        too_many_history = _conversation("c2a_history_501_0001")
         too_many_history["apiKeyId"] = key_id
         too_many_history["messages"] = [
             {
@@ -366,7 +367,7 @@ def test_web_chat_conversation_api_auth_ownership_sync_and_conflicts(tmp_path: P
                 "recoveryStatus": "",
                 "lastEventId": 0,
             }
-            for index in range(101)
+            for index in range(501)
         ]
         rejected_history = client.put(
             f"/api/user/chat/conversations/{too_many_history['id']}",

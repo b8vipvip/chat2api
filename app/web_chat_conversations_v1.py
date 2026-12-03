@@ -44,7 +44,7 @@ _ALLOWED_DOCUMENT_MIME_TYPES = frozenset({
     "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 })
 _MAX_CONVERSATIONS_RETURNED = 100
-_MAX_MESSAGES = 100
+_MAX_MESSAGES = 500
 _MAX_USER_MESSAGE_CHARS = 8000
 _MAX_ASSISTANT_MESSAGE_CHARS = 256000
 _ASSISTANT_TRUNCATION_NOTICE = "\n\n[回答超过 Web Chat 的 256,000 字符上限，后续内容未保存]"

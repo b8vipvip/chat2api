@@ -71,7 +71,7 @@
   };
   let loginDialogMode = "login";
   const MAX_CONVERSATIONS = 15;
-  const MAX_MESSAGES = 100;
+  const MAX_MESSAGES = 500;
   const MAX_LOCAL_MESSAGES = 30;
   const MAX_ACTIVE_NATIVE_SNAPSHOTS = 8;
   const MAX_ACTIVE_NATIVE_SNAPSHOT_BYTES = 24 * 1024 * 1024;
