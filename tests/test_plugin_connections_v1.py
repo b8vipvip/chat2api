@@ -206,6 +206,8 @@ def test_github_plugin_tool_is_read_only_and_scoped_to_the_connected_user(tmp_pa
         )
 
         class FakeResponse:
+            status_code = 200
+
             def __init__(self, payload, headers=None):
                 self.payload = payload
                 self.headers = headers or {}
@@ -426,7 +428,7 @@ def test_github_repository_issue_pull_request_commit_and_file_read_tools(tmp_pat
                 return FakeResponse({"data":{"repository":{"pullRequest":{"closingIssuesReferences":{"nodes":[
                     {"number":7,"title":"Fix parser","state":"OPEN","url":"https://github.com/acme/project/issues/7","repository":{"nameWithOwner":"acme/project"}},
                     {"number":19,"title":"Shared dependency","state":"OPEN","url":"https://github.com/acme/shared/issues/19","repository":{"nameWithOwner":"acme/shared"}},
-                ],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}})
+                ],"pageInfo":{"hasNextPage":False,"endCursor":None}}}}}})
             async def get(self, url, **kwargs):
                 self.calls.append((url, kwargs))
                 assert kwargs["headers"]["Authorization"] == "Bearer github-read-token"
@@ -734,7 +736,7 @@ def test_github_invalid_oauth_token_does_not_expire_web_chat_login(tmp_path: Pat
             headers=ORIGIN, json={"query": "chat2api"},
         )
         assert failed_tool.status_code == 409
-        assert "GitHub 授权已失效" in failed_tool.json()["detail"]
+        assert failed_tool.json()["detail"] == "插件授权已过期，请重新连接账户"
         assert store.connection(user["user_id"], "github") is None
         refreshed_catalog = client.get("/api/user/plugins")
         github = next(row for row in refreshed_catalog.json()["data"] if row["id"] == "github")
@@ -964,6 +966,8 @@ def test_github_read_tools_support_bounded_pagination_and_report_has_more(
     calls = []
 
     class FakeResponse:
+        status_code = 200
+
         def __init__(self, payload, headers=None):
             self.payload = payload
             self.headers = headers or {}
@@ -1085,6 +1089,8 @@ def test_github_extended_read_tools_are_bounded_and_use_connected_user(tmp_path:
     calls = []
 
     class FakeResponse:
+        status_code = 200
+
         def __init__(self, payload):
             self.payload = payload
             self.headers = {}
@@ -1166,6 +1172,8 @@ def test_github_actions_releases_tags_issue_search_and_review_threads(tmp_path: 
     calls = []
 
     class FakeResponse:
+        status_code = 200
+
         def __init__(self, payload, headers=None):
             self.payload = payload
             self.headers = headers or {}
@@ -1346,6 +1354,8 @@ def test_leased_plugin_tool_response_is_committed_before_http_ack(tmp_path: Path
                         client_secret="gh-secret", private_repos=False)
     calls = []
     class FakeResponse:
+        status_code = 200
+
         headers = {}
         def raise_for_status(self): pass
         def json(self):
