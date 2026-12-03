@@ -1366,3 +1366,80 @@ def test_live_voice_rejects_unapproved_attachment_mime(monkeypatch, tmp_path: Pa
                 events = acknowledge_live_stop(live, extension, request_id)
                 assert events[-1]["status"] == "cancelled"
 
+def test_live_voice_session_resumes_on_same_device_after_extension_worker_restart(tmp_path: Path) -> None:
+    app = app_live(tmp_path)
+    with TestClient(app) as client:
+        managed_key = create_managed_key(client, "voice-worker-restart")
+        client_id, extension_token = pair_extension(client)
+        with client.websocket_connect(f"/ws/extensions/{client_id}?token={extension_token}") as old_extension:
+            assert old_extension.receive_json()["type"] == "server.hello"
+            with client.websocket_connect(
+                f"/v1/audio/realtime?client_id={client_id}",
+                headers={"Authorization": f"Bearer {managed_key}"},
+            ) as live:
+                live.send_json({"type": "session.start", "model": "gpt-live"})
+                started = old_extension.receive_json()
+                assert started["type"] == "voice.live.start"
+                request_id = started["request_id"]
+                session_id = started["session_id"]
+                old_extension.send_json({
+                    "type": "image.progress", "kind": "voice-live",
+                    "request_id": request_id, "live_event": "session.ready",
+                })
+                assert live.receive_json()["type"] == "session.ready"
+
+                # A new authenticated socket replaces the MV3 background
+                # Worker socket while the ChatGPT page-owned Voice session
+                # remains alive in its original tab.
+                with client.websocket_connect(
+                    f"/ws/extensions/{client_id}?token={extension_token}"
+                ) as resumed_extension:
+                    assert resumed_extension.receive_json()["type"] == "server.hello"
+                    resumed_extension.send_json({
+                        "type": "voice.session.resume",
+                        "request_id": request_id,
+                        "session_id": session_id,
+                    })
+                    resume_ack = resumed_extension.receive_json()
+                    assert resume_ack == {
+                        "type": "voice.session.resume.ack",
+                        "request_id": request_id,
+                        "session_id": session_id,
+                        "accepted": True,
+                        "reason": "",
+                    }
+
+                    pcm = b"\\x01\\x02" * 320
+                    live.send_json({
+                        "type": "input_audio.timestamp",
+                        "sequence": 1,
+                        "timestamp_ms": 50,
+                    })
+                    live.send_bytes(pcm)
+                    forwarded = resumed_extension.receive_json()
+                    assert forwarded["type"] == "voice.live.audio"
+                    assert forwarded["request_id"] == request_id
+                    assert forwarded["session_id"] == session_id
+                    assert forwarded["sequence"] == 1
+                    assert base64.b64decode(forwarded["pcm_base64"]) == pcm
+
+                    resumed_extension.send_json({
+                        "type": "image.progress", "kind": "voice-live",
+                        "request_id": request_id, "live_event": "response.done",
+                        "response_id": "resume-response-1", "text": "恢复后的回答",
+                    })
+                    assert live.receive_json() == {
+                        "type": "response.done",
+                        "response_id": "resume-response-1",
+                        "text": "恢复后的回答",
+                    }
+                    live.send_json({"type": "session.finish"})
+                    acknowledge_live_stop(live, resumed_extension, request_id)
+
+        row = app.state.telemetry.get(request_id)
+        assert row["status"] == "completed"
+        assert row["response_text"] == "恢复后的回答"
+        assert row["diagnostics"]["session_id"] == session_id
+        state = app.state.broker.requests.get(request_id)
+        assert state is None
+
