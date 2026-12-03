@@ -1444,6 +1444,9 @@ def test_desktop_checkpoint_storage_quota_is_serialized_across_owners(tmp_path,m
         path=directory/f"desktop-{owner}-{task}.bin"
         path.write_bytes(b"x")
         path.chmod(0o600)
+        previous=directory/(path.name+".prev")
+        previous.write_bytes(b"p")
+        previous.chmod(0o600)
 
     original_glob=Path.glob
     guard=threading.Lock()
@@ -2085,6 +2088,8 @@ def test_desktop_checkpoint_global_quota_is_serialized_across_processes(tmp_path
         task=f"{index+1:036x}"
         path=directory/f"desktop-{owner}-{task}.bin"
         path.write_bytes(b"x");path.chmod(0o600)
+        previous=directory/(path.name+".prev")
+        previous.write_bytes(b"p");previous.chmod(0o600)
 
     context=multiprocessing.get_context("fork")
     start=context.Event()
