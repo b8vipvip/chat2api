@@ -2163,6 +2163,28 @@ def test_local_preview_supports_30fps_30min_stream_and_viewer_cleanup(tmp_path,m
     assert LOCAL_PREVIEW_DURATION_SECONDS==1800 and LOCAL_PREVIEW_MAX_FRAMES==54000
 
 
+def test_local_device_activity_keeps_long_preview_online(tmp_path,monkeypatch):
+    import app.dot_v1 as module
+    from app.dot_v1 import DotDeviceJobRequest
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    clock=[1000.0]
+    monkeypatch.setattr(module.time,"time",lambda:clock[0])
+    store=DotStore(tmp_path)
+    device=store.pair_local_device(store.create_device_pairing("a")["code"],"PC",protocol=2)
+    job_id=store.create_device_job("a",device["id"],
+        DotDeviceJobRequest(action="preview",idempotency_key=uuid.uuid4()))
+    claim=store.claim_device_job("a",device["id"],device["token"])["claim"]
+    store.check_device_claim("a",device["id"],device["token"],job_id,claim)
+    clock[0]+=100
+    store.check_device_claim("a",device["id"],device["token"],job_id,claim)
+    device_state=store.list_local_devices("a")[0]
+    assert device_state["online"] is True
+    with store.tx() as db:
+        row=db.execute("SELECT last_seen FROM dot_local_devices WHERE owner=? AND id=?",
+                       ("a",device["id"])).fetchone()
+        assert row["last_seen"]==clock[0]
+
+
 def test_local_input_needs_admin_approval_and_is_not_agent_accessible(tmp_path,monkeypatch):
     from app.dot_v1 import DotDeviceJobRequest,DotDeviceJobResult
     monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
