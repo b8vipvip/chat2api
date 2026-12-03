@@ -292,26 +292,32 @@
       links.style.left=alignRight?"auto":"0";
       links.style.right=alignRight?"0":"auto";
     };
+    let clickPinned=false;
     const setExpanded=expanded=>{
       const open=expanded===true && links.childNodes.length>0;
       trigger.setAttribute("aria-expanded",open?"true":"false");
       if(open) {
         wrapper.classList.remove("native-source-chip-dismissed");
         ensureSourceChipPopoverDismissal();
-        activeSourceChipPopovers.set(wrapper,setExpanded);
+        activeSourceChipPopovers.set(wrapper,closePopover);
         placePopover();
       } else {
         activeSourceChipPopovers.delete(wrapper);
       }
     };
+    const closePopover=()=>{
+      clickPinned=false;
+      setExpanded(false);
+    };
     trigger.addEventListener("click",event=>{
       event.preventDefault();
       event.stopPropagation();
-      const open=trigger.getAttribute("aria-expanded")==="true";
-      if(open) {
+      if(clickPinned) {
+        clickPinned=false;
         wrapper.classList.add("native-source-chip-dismissed");
         setExpanded(false);
       } else {
+        clickPinned=true;
         wrapper.classList.remove("native-source-chip-dismissed");
         setExpanded(true);
       }
