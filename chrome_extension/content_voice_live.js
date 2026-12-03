@@ -693,24 +693,25 @@
     if (message.type === "chat2api.voice.live.recovery.status") {
       const active=state.active;
       if(!active || active.stopped || !active.requestId || !active.sessionId){
-        sendResponse({ok:true,active:false,requestId:"",sessionId:""});
+        sendResponse({ok:true,present:true,active:false,requestId:"",sessionId:""});
         return false;
       }
+      const requestId=String(active.requestId),sessionId=String(active.sessionId);
       const probeId=crypto.randomUUID();
       postMain("voice.live.recovery.probe",active,{probe_id:probeId});
       waitFor(()=>state.mainEvents.find(item=>
         item.type==="voice.live.recovery.status" &&
-        item.request_id===active.requestId &&
-        item.session_id===active.sessionId &&
+        item.request_id===requestId &&
+        item.session_id===sessionId &&
         item.probe_id===probeId
-      ),2000,50,active).then(result=>{
-        const confirmed=result?.active===true;
+      ),3000,50,active).then(result=>{
         sendResponse({
-          ok:true,active:confirmed,
-          requestId:confirmed?String(active.requestId):"",
-          sessionId:confirmed?String(active.sessionId):"",
+          ok:true,present:true,active:result?.active===true,
+          requestId,sessionId,
         });
-      }).catch(()=>sendResponse({ok:true,active:false,requestId:"",sessionId:""}));
+      }).catch(()=>sendResponse({
+        ok:true,present:true,active:false,requestId,sessionId,
+      }));
       return true;
     }
     if (message.type === "chat2api.voice.live.start") {
