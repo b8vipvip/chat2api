@@ -1474,10 +1474,9 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 except (ValueError, UnicodeDecodeError):
                                     return None
                                 return None if "\x00" in text_value else text_value
-                            old_text, new_text = await asyncio.gather(
-                                read_text_at_ref(old_path, base_sha),
-                                read_text_at_ref(path, head_sha),
-                            )
+                            # Avoid racing a one-time rotating refresh token on simultaneous 401s.
+                            old_text = await read_text_at_ref(old_path, base_sha)
+                            new_text = await read_text_at_ref(path, head_sha)
                             if old_text is None or new_text is None:
                                 patch_text = ""
                                 patch_source = "unavailable"

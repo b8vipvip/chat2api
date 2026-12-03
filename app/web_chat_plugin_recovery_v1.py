@@ -263,7 +263,8 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False):
         return number(n,9007199254740991) and ((repository,n) in runs or bool(re.search(r"(?<!\d)"+str(n)+r"(?!\d)",user_text)))
     if tool=="github.list_workflow_run_artifacts":
         run_id=args.get("run_id")
-        return number(run_id,9007199254740991) and (repository,run_id) in runs
+        return (number(run_id,9007199254740991) and ((repository,run_id) in runs
+                or bool(re.search(r"(?<!\\d)"+str(run_id)+r"(?!\\d)",user_text))))
     if tool=="github.get_pull_request_file_patch":
         pull_number,path=args.get("pull_number"),args.get("path")
         offset=args.get("offset",0)

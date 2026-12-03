@@ -3686,7 +3686,7 @@
           ...(result.results_truncated ? {results_truncated:true,omitted_results_count:result.omitted_results_count} : {}),
           ...(result.single_result_truncated ? {single_result_truncated:true} : {}),
         };
-        const previewLimit = rawName === "github.list_pull_review_threads" ? 6000 : 2000;
+        const previewLimit = ["github.list_pull_review_threads","github.get_pull_request_file_patch"].includes(rawName) ? 6000 : 2000;
         while (JSON.stringify(preview).length > previewLimit && preview.results.length > 1) {
           preview.results.pop();
           preview.preview_truncated = true;
