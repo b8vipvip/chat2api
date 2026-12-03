@@ -867,7 +867,7 @@ const iframeRoot=new Element("DIV",[iframeElement]);
 const iframeActive={requestId:"req_iframe_safe_123456",submitStartedAt:Date.now(),lastCandidateNode:iframeRoot};
 const iframeSnapshot=capture.snapshot(iframeActive);
 assert.ok(iframeSnapshot,"an iframe should produce a safe visible fallback instead of disappearing");
-const iframeFallback=iframeSnapshot.root.children[0].children[0];
+const iframeFallback=iframeSnapshot.root.children[0];
 assert.equal(iframeFallback.tag,"div");
 assert.equal(iframeFallback.children[0].text,"Embedded analytics");
 assert.equal(iframeFallback.children[2].tag,"a");
@@ -888,7 +888,7 @@ assert.ok(privateFrameSnapshot);
 assert.ok(!JSON.stringify(privateFrameSnapshot).includes("access_token"));
 assert.ok(!JSON.stringify(privateFrameSnapshot).includes("do-not-persist"),
   "iframe query strings and fragments must never enter persisted native snapshots");
-assert.equal(privateFrameSnapshot.root.children[0].children[0].children.length,2,
+assert.equal(privateFrameSnapshot.root.children[0].children.length,2,
   "a credential-bearing iframe URL must not be rendered as a clickable link");
 const iconOnly=vector("svg",[vector("path",[],{d:"M0 0 L12 12"})],
   {width:"24",height:"24"},{width:24,height:24});
