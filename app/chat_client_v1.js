@@ -720,6 +720,8 @@
     if (!response.ok) {
       const error = new Error(payload.detail || payload?.error?.message || "HTTP " + response.status);
       error.status = response.status;
+      const retryAfter = response.headers?.get("Retry-After");
+      if (retryAfter) error.retryAfter = retryAfter;
       if (response.status === 401 && state.user) {
         state.user = null;
         $("sidebarAccount").hidden = true;
@@ -2683,17 +2685,93 @@
   }
 
   async function callPluginTool(providerId, toolName, payload) {
-    return apiJson(
-      "/api/user/plugins/" + encodeURIComponent(providerId) + "/tools/" + encodeURIComponent(toolName),
-      {
-        method: "POST",
-        headers: {"Content-Type":"application/json",
-          ...(state.pluginPlanningLease?.durableToolHeaders?.() || {})},
-        body: JSON.stringify(payload || {}),
-        signal: state.abortController?.signal,
+    const owner = String(state.user?.user_id || "");
+    const path = "/api/user/plugins/" + encodeURIComponent(providerId) + "/tools/" + encodeURIComponent(toolName);
+    const parentSignal = state.abortController?.signal;
+    const durableHeaders = state.pluginPlanningLease?.durableToolHeaders?.() || {};
+    const maxAttempts = 3;
+    let lastError = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (parentSignal?.aborted) {
+        const cancelled = new Error("插件调用已取消");
+        cancelled.name = "AbortError";
+        throw cancelled;
       }
-    );
+      const controller = new AbortController();
+      let timedOut = false;
+      const abortFromTurn = () => controller.abort();
+      parentSignal?.addEventListener("abort",abortFromTurn,{once:true});
+      const timeoutId = window.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      },35000);
+      try {
+        return await apiJson(path,{
+          method:"POST",
+          headers:{"Content-Type":"application/json",...durableHeaders},
+          body:JSON.stringify(payload || {}),
+          signal:controller.signal,
+        });
+      } catch (error) {
+        let failure = error;
+        if (timedOut && !parentSignal?.aborted) {
+          failure = new Error("插件请求超时，正在尝试恢复连接");
+          failure.status = 504;
+        }
+        lastError = failure;
+        const status = Number(failure?.status || 0);
+        const retryable = timedOut || !status || [408,425,429,500,502,503,504].includes(status);
+        if (!retryable || attempt + 1 >= maxAttempts || parentSignal?.aborted
+            || String(state.user?.user_id || "") !== owner) {
+          throw failure;
+        }
+        let delayMs = Math.min(1600,400 * (attempt + 1));
+        const retryAfter = String(failure?.retryAfter || "").trim();
+        if (retryAfter) {
+          let requestedMs = null;
+          if (/^\d+(?:\.\d+)?$/.test(retryAfter)) {
+            requestedMs = Number(retryAfter) * 1000;
+          } else {
+            const retryAt = Date.parse(retryAfter);
+            if (Number.isFinite(retryAt)) requestedMs = Math.max(0,retryAt - Date.now());
+          }
+          if (requestedMs !== null) {
+            if (requestedMs > 30000) throw failure;
+            delayMs = Math.max(100,requestedMs);
+          }
+        }
+        recordClientDiagnostic("plugin.tool.retry",{
+          provider:String(providerId).slice(0,40),tool:String(toolName).slice(0,80),
+          attempt:attempt + 1,http_status:status || 0,retry_delay_ms:delayMs,
+        });
+        await new Promise((resolve,reject) => {
+          let waitTimer = null;
+          const cleanup = () => parentSignal?.removeEventListener("abort",abortWait);
+          const abortWait = () => {
+            if (waitTimer !== null) window.clearTimeout(waitTimer);
+            cleanup();
+            const cancelled = new Error("插件调用已取消");
+            cancelled.name = "AbortError";
+            reject(cancelled);
+          };
+          if (parentSignal?.aborted) {
+            abortWait();
+            return;
+          }
+          parentSignal?.addEventListener("abort",abortWait,{once:true});
+          waitTimer = window.setTimeout(() => {
+            cleanup();
+            resolve();
+          },delayMs);
+        });
+      } finally {
+        window.clearTimeout(timeoutId);
+        parentSignal?.removeEventListener("abort",abortFromTurn);
+      }
+    }
+    throw lastError || new Error("插件调用失败");
   }
+
 
   function pluginContextRows(providerId, toolName, rows) {
     if (providerId === "gmail") {
@@ -4543,11 +4621,7 @@
           results.textContent = "正在搜索…";
           try {
             const tool = plugin.id === "gmail" ? "search_messages" : "search_repositories";
-            const payload = await apiJson("/api/user/plugins/" + encodeURIComponent(plugin.id) + "/tools/" + tool, {
-              method:"POST",
-              headers:{"Content-Type":"application/json"},
-              body:JSON.stringify({query:value})
-            });
+            const payload = await callPluginTool(plugin.id,tool,{query:value});
             results.replaceChildren();
             const items = Array.isArray(payload.data) ? payload.data : [];
             if (!items.length) {
@@ -4573,11 +4647,7 @@
                   try {
                     let context = item;
                     if (plugin.id === "gmail") {
-                      const detail = await apiJson("/api/user/plugins/gmail/tools/get_message", {
-                        method:"POST",
-                        headers:{"Content-Type":"application/json"},
-                        body:JSON.stringify({message_id:item.id})
-                      });
+                      const detail = await callPluginTool("gmail","get_message",{message_id:item.id});
                       context = Array.isArray(detail.data) && detail.data[0] ? detail.data[0] : item;
                     }
                     const prompt = "请基于以下 " + String(plugin.name || plugin.id) +

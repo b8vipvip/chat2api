@@ -727,6 +727,11 @@ def test_github_plugin_ui_prompts_for_oauth_scope_reauthorization() -> None:
     assert "knownGithubLinkedIssueCursorRefs" in source
     assert "knownGithubPageRefs" in source
     assert "const maxToolCalls = 9" in source
+    assert "async function callPluginTool" in source
+    assert "const maxAttempts = 3" in source
+    assert "[408,425,429,500,502,503,504]" in source
+    assert 'recordClientDiagnostic("plugin.tool.retry"' in source
+    assert 'response.headers?.get("Retry-After")' in source
     assert "knownGithubReviewThreadPageCursorRefs" in source
     assert "必须使用上一页返回 pagination.has_more=true" in source
     assert "linked_issues_next_cursor" in source
