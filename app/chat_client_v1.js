@@ -2959,13 +2959,23 @@
         },
         {
           name:"github.get_pull_request_files",provider:"github",toolName:"get_pull_request_files",
-          description:"Read up to five changed files and bounded unified diff patches for one pull request. Use a PR number supplied by the user or returned by github.list_pull_requests. Each result reports has_more; use the next page (1-100) only when true.",
+          description:"Read up to 20 changed-file names, status and change counts for one pull request. Continue page+1 only when pagination.has_more is true. For a complete file diff, call github.get_pull_request_file_patch for each exact filename returned here; large patches are read in chunks using next_offset.",
           parameters:{type:"object",additionalProperties:false,properties:{repository:repositorySchema,pull_number:{type:"integer",minimum:1,maximum:2147483647},page:{type:"integer",minimum:1,maximum:100}},required:["repository","pull_number"]},
+        },
+        {
+          name:"github.get_pull_request_file_patch",provider:"github",toolName:"get_pull_request_file_patch",
+          description:"Read the full unified diff for one exact file returned by github.get_pull_request_files. Use offset 0 first; if has_more=true, continue with the exact next_offset returned by the previous chunk. GitHub-omitted text patches are reconstructed from the PR base/head versions when both files are readable UTF-8 text.",
+          parameters:{type:"object",additionalProperties:false,properties:{repository:repositorySchema,pull_number:{type:"integer",minimum:1,maximum:2147483647},path:{type:"string",minLength:1,maxLength:500},offset:{type:"integer",minimum:0,maximum:300000}},required:["repository","pull_number","path"]},
         },
         {
           name:"github.list_commits",provider:"github",toolName:"list_commits",
           description:"Read commits for one exact owner/repository. An optional ref may be a branch, tag or commit SHA. Use page 1-100 to continue; results include pagination.has_more.",
           parameters:{type:"object",additionalProperties:false,properties:{repository:repositorySchema,ref:{type:"string",minLength:1,maxLength:255},page:{type:"integer",minimum:1,maximum:100}},required:["repository"]},
+        },
+        {
+          name:"github.compare_commits",provider:"github",toolName:"compare_commits",
+          description:"Compare two exact branches, tags or commit SHAs in one repository. Returns ahead/behind counts, commit summaries and per-file change statistics with bounded patches. Base and head must be explicitly mentioned or discovered from GitHub results. Continue page+1 only when pagination.has_more is true.",
+          parameters:{type:"object",additionalProperties:false,properties:{repository:repositorySchema,base:{type:"string",minLength:1,maxLength:255},head:{type:"string",minLength:1,maxLength:255},page:{type:"integer",minimum:1,maximum:100}},required:["repository","base","head"]},
         },
         {
           name:"github.search_code",provider:"github",toolName:"search_code",
@@ -3035,6 +3045,11 @@
         {
           name:"github.list_workflow_jobs",provider:"github",toolName:"list_workflow_jobs",
           description:"Read jobs and individual step status for one workflow run. run_id must come from github.list_workflow_runs or the user's explicit message. Use page 1-100.",
+          parameters:{type:"object",additionalProperties:false,properties:{repository:repositorySchema,run_id:{type:"integer",minimum:1,maximum:9007199254740991},page:{type:"integer",minimum:1,maximum:100}},required:["repository","run_id"]},
+        },
+        {
+          name:"github.list_workflow_run_artifacts",provider:"github",toolName:"list_workflow_run_artifacts",
+          description:"List all build artifacts for one exact GitHub Actions run, including artifact name, ID, size in bytes, expired state, creation time and expiry time. run_id must come from github.list_workflow_runs or the user's explicit message. Use page 1-100 and continue only when pagination.has_more is true.",
           parameters:{type:"object",additionalProperties:false,properties:{repository:repositorySchema,run_id:{type:"integer",minimum:1,maximum:9007199254740991},page:{type:"integer",minimum:1,maximum:100}},required:["repository","run_id"]},
         },
         {
@@ -3191,10 +3206,33 @@
       const page = pageValue() ?? 1;
       return {repository,pull_number,page};
     }
+    if (definition.name === "github.get_pull_request_file_patch") {
+      const repository = repositoryValue(), pull_number = positiveNumber(args.pull_number);
+      const path = typeof args.path === "string" ? args.path.trim() : "";
+      const parts = path.split("/");
+      if (!path || path.length > 500 || path.startsWith("/") || path.includes("\\")
+          || parts.some(part => !part || part === "." || part === "..") || /[\u0000-\u001f\u007f]/.test(path)) {
+        throw new Error("GitHub PR 文件路径必须是安全的相对路径");
+      }
+      const offset = args.offset === undefined ? 0 : args.offset;
+      if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0 || offset > 300000) {
+        throw new Error("GitHub PR patch offset 必须为 0-300000 的整数");
+      }
+      return {repository,pull_number,path,offset};
+    }
     if (definition.name === "github.list_commits") {
       const repository = repositoryValue();
       const ref = refValue(), page = pageValue();
       return {...(ref ? {repository,ref} : {repository}), ...(page === undefined ? {} : {page})};
+    }
+    if (definition.name === "github.compare_commits") {
+      const repository = repositoryValue();
+      const base = typeof args.base === "string" ? args.base.trim() : "";
+      const head = typeof args.head === "string" ? args.head.trim() : "";
+      if (!base || !head || base === head || base.length > 255 || head.length > 255
+          || /[\u0000-\u001f\u007f]/.test(base + head)) throw new Error("GitHub compare base/head 参数无效");
+      const page = pageValue();
+      return {repository,base,head,...(page === undefined ? {} : {page})};
     }
     if (definition.name === "github.search_code") {
       const query = typeof args.query === "string" ? args.query.trim() : "";
@@ -3247,7 +3285,7 @@
       }
       return result;
     }
-    if (definition.name === "github.list_workflow_jobs") {
+    if (definition.name === "github.list_workflow_jobs" || definition.name === "github.list_workflow_run_artifacts") {
       const repository = repositoryValue(), runId = args.run_id, page = pageValue();
       if (typeof runId !== "number" || !Number.isSafeInteger(runId) || runId < 1 || runId > Number.MAX_SAFE_INTEGER) throw new Error("GitHub workflow run ID 无效");
       return {repository,run_id:runId,...(page === undefined ? {} : {page})};
