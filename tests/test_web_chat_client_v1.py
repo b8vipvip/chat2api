@@ -157,6 +157,18 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert ".account-logout-button" in style.text
         assert ".account-menu-nav" in style.text
         assert ".account-menu[hidden]" in style.text
+        assert "background:var(--account-menu-bg)" in style.text
+        assert "border:1px solid var(--account-menu-border)" in style.text
+        assert "box-shadow:var(--account-menu-shadow)" in style.text
+        for theme_surface in (
+            "--account-menu-bg:#e9edf3",
+            "--account-menu-bg:#303945",
+            "--account-menu-bg:#ebe1d2",
+            "--account-menu-bg:#dceaf4",
+            "--account-menu-bg:#dce8da",
+            "--account-menu-bg:#e5def1",
+        ):
+            assert theme_surface in style.text
         assert ".webchat-confirm-dialog" in style.text
         assert ".guest-account-actions" in style.text
         assert ".guest-account-actions[hidden]" in style.text
