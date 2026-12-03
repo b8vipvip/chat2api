@@ -1480,7 +1480,7 @@ const submitDialogSnapshot=interactionApi.snapshot({
   lastCandidateNode:new Element("DIV",[submitDialog]),
 });
 assert.ok(submitDialogSnapshot);
-assert.deepEqual(submitDialogSnapshot.root.children[0].children.map(node=>node.tag),["p"],
+assert.deepEqual(Array.from(submitDialogSnapshot.root.children[0].children,node=>node.tag),["p"],
   "form submit controls inside a dialog remain excluded");
 
 assert.equal(dispatchNativeAction("set_checked",checkboxNode.interaction_id,false,1).ok,false,
