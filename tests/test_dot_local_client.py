@@ -172,6 +172,30 @@ def test_local_preview_stream_is_paced_and_bounded(monkeypatch):
 
 
 
+def test_local_preview_can_be_stopped_by_user_and_completed(monkeypatch):
+    now=[0.0]
+    uploads=[]
+    monkeypatch.setattr(client,"LOCAL_PREVIEW_FPS",2)
+    monkeypatch.setattr(client,"LOCAL_PREVIEW_DURATION_SECONDS",30)
+    monkeypatch.setattr(client,"LOCAL_PREVIEW_MAX_FRAMES",60)
+    monkeypatch.setattr(client.time,"monotonic",lambda:now[0])
+    monkeypatch.setattr(client.time,"sleep",lambda seconds:now.__setitem__(0,now[0]+seconds))
+    monkeypatch.setattr(client,"capture_jpeg",lambda:"jpeg")
+    monkeypatch.setattr("builtins.input",lambda _: "YES")
+    def upload(sequence,data):
+        uploads.append((sequence,data))
+        if sequence==2:
+            raise KeyboardInterrupt()
+    result=client.execute_local_job({"action":"preview","arguments":{}},lambda:None,upload)
+    assert result==("completed","","")
+    assert uploads==[(1,"jpeg"),(2,"jpeg")]
+
+
+def test_preview_completion_window_covers_full_preview_lease():
+    assert client.completion_window_seconds("preview")==client.LOCAL_PREVIEW_DURATION_SECONDS+115
+    assert client.completion_window_seconds("screenshot")==115
+
+
 def test_agent_input_failure_reports_uncertain_outcome(monkeypatch,capsys):
     digest="a"*64
     calls=[]
