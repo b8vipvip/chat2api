@@ -6908,6 +6908,7 @@
         return;
       }
     }
+    closeAccountMenu();
     state.user = payload.user;
     state.selectedPlugins = [];
     recordClientDiagnostic("webchat.session.authenticated", {phase: "bootstrap", guest: Boolean(state.user?.is_guest)});
@@ -6916,7 +6917,6 @@
     $("accountEmail").textContent = isGuest ? "" : (state.user.email || "");
     $("accountEmail").hidden = isGuest || !$("accountEmail").textContent;
     $("sidebarAccount").hidden = false;
-    $("accountSettingsButton").hidden = false;
     $("guestAccountActions").hidden = !isGuest;
     $("guestAccountRegisterButton").hidden = !isGuest || state.registrationMode === "closed";
     $("accountLogoutButton").hidden = isGuest;
@@ -7112,7 +7112,40 @@
   }
   $("themeSelect")?.addEventListener("change", (event) => applyTheme(event.target.value, true));
 
+  function setAccountMenuOpen(open) {
+    const menu = $("accountMenu");
+    const trigger = $("accountMenuTrigger");
+    const account = $("sidebarAccount");
+    if (!menu || !trigger) return false;
+    const visible = Boolean(open) && Boolean(account && !account.hidden);
+    menu.hidden = !visible;
+    trigger.setAttribute("aria-expanded", String(visible));
+    return visible;
+  }
+  function closeAccountMenu() {
+    setAccountMenuOpen(false);
+  }
+  $("accountMenuTrigger")?.addEventListener("click", () => {
+    const menu = $("accountMenu");
+    setAccountMenuOpen(Boolean(menu?.hidden));
+  });
+  $("accountMenu")?.addEventListener("click", (event) => {
+    if (event.target.closest("a")) closeAccountMenu();
+  });
+  document.addEventListener("pointerdown", (event) => {
+    const account = $("sidebarAccount");
+    if (!account || account.hidden || account.contains(event.target)) return;
+    closeAccountMenu();
+  }, true);
+  document.addEventListener("keydown", (event) => {
+    const menu = $("accountMenu");
+    if (event.key !== "Escape" || !menu || menu.hidden) return;
+    closeAccountMenu();
+    $("accountMenuTrigger")?.focus();
+  });
+
   function openLogoutDialog() {
+    closeAccountMenu();
     if (!state.user || state.user.is_guest) return;
     $("webChatLogoutError").textContent = "";
     const dialog = $("webChatLogoutDialog");
@@ -7220,8 +7253,8 @@
   }
 
   $("webChatOpenLoginButton")?.addEventListener("click", () => openLoginDialog());
-  $("guestAccountLoginButton")?.addEventListener("click", () => openLoginDialog());
-  $("guestAccountRegisterButton")?.addEventListener("click", () => openLoginDialog("", "register"));
+  $("guestAccountLoginButton")?.addEventListener("click", () => { closeAccountMenu(); openLoginDialog(); });
+  $("guestAccountRegisterButton")?.addEventListener("click", () => { closeAccountMenu(); openLoginDialog("", "register"); });
   $("webChatLoginRegisterButton")?.addEventListener("click", () => setLoginDialogMode("register"));
   $("webChatLoginBackButton")?.addEventListener("click", () => setLoginDialogMode("login"));
   $("webChatLoginClose")?.addEventListener("click", closeLoginDialog);

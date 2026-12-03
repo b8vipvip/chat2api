@@ -84,7 +84,27 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert 'id="pluginsButton"' in page.text
         assert 'id="libraryButton"' in page.text
         assert 'id="sidebarAccount"' in page.text
-        assert 'id="accountSettingsButton" href="/settings">设置</a>' in page.text
+        assert 'id="accountMenuTrigger"' in page.text
+        assert 'aria-controls="accountMenu"' in page.text
+        assert 'id="accountMenu"' in page.text
+        assert 'class="sidebar-actions"' not in page.text
+        assert 'id="accountSettingsButton"' not in page.text
+        account_menu_html = page.text.split('<div class="account-menu" id="accountMenu"', 1)[1].split('</div>\n      </div>', 1)[0]
+        expected_account_navigation = [
+            'href="/settings#dashboard">数据看板</a>',
+            'href="/settings#keys">API 密钥</a>',
+            'href="/settings#requests">请求记录</a>',
+            'href="/settings#profile">账户资料</a>',
+            'href="/settings#billing">费用中心</a>',
+            'href="/settings#models">模型库</a>',
+            'href="/settings#playground">测试场</a>',
+            'href="/settings#docs">开发文档</a>',
+            'href="/chat">聊天客户端</a>',
+        ]
+        for navigation_item in expected_account_navigation:
+            assert navigation_item in account_menu_html
+        assert account_menu_html.index('href="/chat">聊天客户端</a>') < account_menu_html.index('id="accountLogoutButton"')
+        assert 'id="accountLogoutButton"' not in page.text.split('<div class="account-actions" id="accountActions"', 1)[1].split('</div>', 1)[0]
         assert 'id="themeToggle"' not in page.text
         topbar_html = page.text.split('<header class="topbar"', 1)[1].split("</header>", 1)[0]
         login_dialog_html = page.text.split('<dialog id="webChatLoginDialog"', 1)[1].split("</dialog>", 1)[0]
@@ -135,6 +155,8 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
             assert f':root[data-theme="{theme}"]' in style.text
         assert ".topbar-theme-control" in style.text
         assert ".account-logout-button" in style.text
+        assert ".account-menu-nav" in style.text
+        assert ".account-menu[hidden]" in style.text
         assert ".webchat-confirm-dialog" in style.text
         assert ".guest-account-actions" in style.text
         assert ".guest-account-actions[hidden]" in style.text
@@ -257,7 +279,10 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert "list_issues" in script.text
         assert "不可信数据" in script.text
         assert '$("sidebarAccount").hidden = false;' in script.text
-        assert '$("accountSettingsButton").hidden = false;' in script.text
+        assert 'function setAccountMenuOpen(open)' in script.text
+        assert 'document.addEventListener("pointerdown"' in script.text
+        assert 'document.addEventListener("keydown"' in script.text
+        assert '$("accountSettingsButton").hidden = false;' not in script.text
         assert "mapped_model_id" in script.text
         assert 'apiJson("/api/user/models")' not in script.text
         assert "当前账户或服务端统一 API Key 没有可用模型" in script.text

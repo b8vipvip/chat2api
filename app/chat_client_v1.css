@@ -34,17 +34,27 @@ a{color:inherit}
 .conversation-item:hover .conversation-delete,.conversation-item:focus-within .conversation-delete{opacity:1}
 .conversation-delete:hover{background:var(--line);color:var(--text)}
 .sidebar-spacer{flex:1;min-height:10px}
-.sidebar-account{padding:10px 5px 2px;border-top:1px solid var(--line)}
-.account-row{display:flex;align-items:center;gap:10px;padding:3px 4px 11px}
+.sidebar-account{position:relative;z-index:30;overflow:visible;padding:10px 5px 2px;border-top:1px solid var(--line)}
+.account-row{display:flex;align-items:center;gap:8px;padding:3px 0}
+.account-menu-trigger{display:flex;align-items:center;gap:10px;flex:1;min-width:0;min-height:42px;padding:4px 6px;border:1px solid transparent;border-radius:10px;background:transparent;color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.account-menu-trigger:hover,.account-menu-trigger:focus-visible{border-color:var(--line);background:var(--panel-hover);outline:none}
+.account-menu-trigger:focus-visible{box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 38%,transparent)}
 .avatar{width:30px;height:30px;flex:0 0 30px;display:grid;place-items:center;border-radius:50%;background:#6b5dd3;color:#fff;font-weight:700}
 .account-meta{flex:1;min-width:0;display:flex;flex-direction:column}
 .account-name{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:600}
-.account-meta a{color:var(--muted);font-size:11px;text-decoration:none}
-.account-meta a:hover,.sidebar-actions a:hover,.topbar-link:hover{color:var(--text);text-decoration:underline}
+.account-subtitle{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:11px}
+.account-menu-caret{flex:0 0 auto;color:var(--muted);font-size:17px;line-height:1;transition:transform .16s ease}
+.account-menu-trigger[aria-expanded="true"] .account-menu-caret{transform:rotate(180deg)}
 .key-picker{display:grid;gap:4px;padding:0 4px 9px;color:var(--muted);font-size:11px}
 .key-picker select{max-width:100%;min-width:0;height:34px;padding:0 28px 0 9px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--text);outline:0}
-.sidebar-actions{display:flex;align-items:center;justify-content:space-between;padding:4px}
-.sidebar-actions a,.text-button{border:0;background:transparent;color:var(--muted);font-size:12px;text-decoration:none;cursor:pointer}
+.account-menu{position:absolute;left:0;right:0;bottom:calc(100% + 9px);z-index:60;max-height:min(70vh,560px);overflow:auto;padding:8px;border:1px solid var(--line);border-radius:13px;background:var(--panel);color:var(--text);box-shadow:var(--shadow)}
+.account-menu[hidden]{display:none!important}
+.account-menu-nav{display:grid;gap:3px}
+.account-menu-nav a{display:flex;align-items:center;min-height:36px;padding:0 10px;border-radius:8px;color:var(--text);font-size:13px;text-decoration:none}
+.account-menu-nav a:hover,.account-menu-nav a:focus-visible{background:var(--panel-hover);outline:none}
+.account-menu-nav a:focus-visible{box-shadow:inset 0 0 0 1px var(--accent)}
+.account-menu-divider{height:1px;margin:7px 3px;background:var(--line)}
+.text-button{border:0;background:transparent;color:var(--muted);font-size:12px;text-decoration:none;cursor:pointer}
 .main-panel{min-width:0;min-height:0;display:flex;flex-direction:column;position:relative}
 .topbar{height:58px;flex:0 0 58px;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 20px;border-bottom:1px solid var(--line);background:var(--bg);z-index:5}
 .topbar-left,.topbar-actions{display:flex;align-items:center;gap:12px;min-width:0}
@@ -370,7 +380,7 @@ body.sidebar-collapsed .sidebar{display:none}
 /* Hide Chat2API-only developer actions from the ChatGPT-style user surface. */
 .topbar-actions,.connection-state{display:none!important}
 
-.guest-account-actions{display:flex;align-items:center;gap:5px;flex:0 0 auto;margin-left:auto}
+.guest-account-actions{display:flex;align-items:center;gap:5px;flex:0 0 auto;margin-left:0}
 .guest-account-actions[hidden],.guest-account-actions button[hidden],.webchat-login-dialog [hidden]{display:none!important}
 .guest-account-actions button{min-height:29px;padding:0 9px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);color:var(--text);font-size:11px;font-weight:650;cursor:pointer}
 .guest-account-actions button:hover{background:var(--panel-hover)}
@@ -512,11 +522,11 @@ body.sidebar-collapsed .sidebar{display:none}
 .native-treegrid-cell{appearance:none;min-width:0;min-height:32px;width:100%;box-sizing:border-box;text-align:start;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:transparent;color:inherit;font:inherit;overflow-wrap:anywhere}
 .native-treegrid-cell:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 
-.account-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto;margin-left:auto}
-.account-logout-button{min-height:29px;padding:0 8px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);color:var(--danger);font-size:11px;font-weight:650;white-space:nowrap;cursor:pointer}
-.account-logout-button:hover{border-color:var(--danger);background:var(--panel-hover)}
+.account-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto;margin-left:0}
+.account-logout-button{display:block;width:100%;min-height:38px;padding:0 10px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--danger);font-size:13px;font-weight:650;text-align:left;white-space:nowrap;cursor:pointer}
+.account-logout-button:hover{border-color:color-mix(in srgb,var(--danger) 35%,var(--line));background:var(--panel-hover)}
 .account-actions [hidden],.account-logout-button[hidden]{display:none!important}
-.sidebar-actions{justify-content:flex-start}
+.account-menu-logout{margin:0}
 .topbar-theme-control{display:flex;align-items:center;gap:8px;flex:0 0 auto}
 .topbar-theme-control label{color:var(--muted);font-size:12px}
 .topbar-theme-control select{height:34px;min-width:104px;padding:0 28px 0 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel2);color:var(--text);font-size:12px;outline:none;cursor:pointer}
@@ -542,5 +552,6 @@ body.sidebar-collapsed .sidebar{display:none}
   .topbar-theme-control{gap:5px}
   .topbar-theme-control label{font-size:11px}
   .topbar-theme-control select{min-width:92px;max-width:112px;padding-left:7px;padding-right:20px}
-  .account-logout-button{padding:0 7px;font-size:10px}
+  .account-menu{left:-2px;right:-2px;width:calc(100% + 4px)}
+  .account-logout-button{padding:0 10px;font-size:13px}
 }

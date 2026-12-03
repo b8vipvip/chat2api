@@ -40,21 +40,36 @@
       <div class="sidebar-spacer"></div>
       <div class="sidebar-account" id="sidebarAccount" hidden>
         <div class="account-row">
-          <div class="avatar account-avatar" id="accountAvatar">U</div>
-          <div class="account-meta">
-            <div class="account-name" id="accountName">正在验证登录…</div>
-            <div class="account-subtitle" id="accountEmail" hidden></div>
-          </div>
+          <button class="account-menu-trigger" id="accountMenuTrigger" type="button"
+                  aria-haspopup="true" aria-expanded="false" aria-controls="accountMenu">
+            <span class="avatar account-avatar" id="accountAvatar">U</span>
+            <span class="account-meta">
+              <span class="account-name" id="accountName">正在验证登录…</span>
+              <span class="account-subtitle" id="accountEmail" hidden></span>
+            </span>
+            <span class="account-menu-caret" aria-hidden="true">⌄</span>
+          </button>
           <div class="account-actions" id="accountActions">
             <div class="guest-account-actions" id="guestAccountActions" hidden>
               <button id="guestAccountLoginButton" type="button">登录</button>
               <button class="guest-register-button" id="guestAccountRegisterButton" type="button" hidden>注册</button>
             </div>
-            <button class="account-logout-button" id="accountLogoutButton" type="button" hidden>退出登录</button>
           </div>
         </div>
-        <div class="sidebar-actions">
-          <a id="accountSettingsButton" href="/settings">设置</a>
+        <div class="account-menu" id="accountMenu" hidden>
+          <nav class="account-menu-nav" aria-label="账户设置导航">
+            <a href="/settings#dashboard">数据看板</a>
+            <a href="/settings#keys">API 密钥</a>
+            <a href="/settings#requests">请求记录</a>
+            <a href="/settings#profile">账户资料</a>
+            <a href="/settings#billing">费用中心</a>
+            <a href="/settings#models">模型库</a>
+            <a href="/settings#playground">测试场</a>
+            <a href="/settings#docs">开发文档</a>
+            <a href="/chat">聊天客户端</a>
+          </nav>
+          <div class="account-menu-divider" aria-hidden="true"></div>
+          <button class="account-logout-button account-menu-logout" id="accountLogoutButton" type="button" hidden>退出登录</button>
         </div>
       </div>
     </aside>
