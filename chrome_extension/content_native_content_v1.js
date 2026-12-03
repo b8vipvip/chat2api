@@ -425,6 +425,7 @@
       if (disabled!==null && !["true","false"].includes(disabled)) return null;
     } else {
       if (!(tag==="dialog" || role==="dialog" || role==="alertdialog") ||
+          (role && !["dialog","alertdialog"].includes(role)) ||
           panel.closest?.("[role='menu']")) return null;
       const modal=panel.getAttribute?.("aria-modal");
       if (modal!==null && !["true","false"].includes(modal)) return null;
@@ -2279,8 +2280,10 @@
                     getComputedStyle(target.group).visibility==="hidden" ||
                     target.group.getAttribute?.("aria-hidden")==="true")))) ||
             (target.identity.popupKind==="dialog" &&
-              !(target.group.tagName?.toLowerCase()==="dialog" ||
-                ["dialog","alertdialog"].includes(target.group.getAttribute?.("role")))) ||
+              (!(target.group.tagName?.toLowerCase()==="dialog" ||
+                 ["dialog","alertdialog"].includes(target.group.getAttribute?.("role"))) ||
+                (target.group.getAttribute?.("role")!==null &&
+                 !["dialog","alertdialog"].includes(target.group.getAttribute?.("role"))))) ||
             (target.identity.popupKind==="dialog" &&
               target.group.getAttribute?.("aria-modal")!==null &&
               !["true","false"].includes(target.group.getAttribute?.("aria-modal"))) ||
