@@ -496,6 +496,11 @@ def test_live_voice_resume_requires_exact_session_current_socket_and_grace_deadl
         assert not await broker.resume_voice_worker_request(
             state.request_id, client_id="worker-a",
             session_id=state.diagnostics["voice_session_id"],
+            websocket=replacement_socket, current_socket=replacement_socket, now=100.0,
+        ), "the lease expires at the exact monotonic deadline"
+        assert not await broker.resume_voice_worker_request(
+            state.request_id, client_id="worker-a",
+            session_id=state.diagnostics["voice_session_id"],
             websocket=replacement_socket, current_socket=replacement_socket, now=101.0,
         )
         assert state.dispatch_socket is original_socket
