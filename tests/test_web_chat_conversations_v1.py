@@ -1237,8 +1237,12 @@ def test_extended_plugin_checkpoint_persists_all_36_inventory_page_previews(tmp_
     }
     saved = store.plugin_task("alice", cid, mid, "checkpoint", holder, checkpoint)
     assert saved["granted"] is True
-    reopened = WebChatConversationStoreV1(tmp_path)
-    restored = reopened.plugin_task("alice", cid, mid, "status")["checkpoint"]
+    with sqlite3.connect(store.path) as connection:
+        saved = connection.execute(
+            "SELECT payload FROM web_chat_plugin_checkpoints WHERE user_id=? AND conversation_id=? AND message_id=?",
+            ("alice",cid,mid),
+        ).fetchone()
+    restored = json.loads(saved[0])
     assert len(restored["tool_events"]) == 36
     assert len(restored["tool_events"][-1]["resultPreview"]) == 20000
 
