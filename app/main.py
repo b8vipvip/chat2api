@@ -3702,6 +3702,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     break
                 except asyncio.TimeoutError:
                     continue
+                except Exception:
+                    await state.wait_until_resumed()
+                    raise
             # Non-streaming callers also honor the operator delivery gate if
             # the Worker completed while this request was paused.
             await state.wait_until_resumed()
