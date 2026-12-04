@@ -1966,6 +1966,7 @@ class DotStore:
             SELECT 1 FROM dot_local_devices d WHERE d.owner=dot_tasks.owner AND d.id=dot_tasks.local_device_id))"""
         revoked = "(" + orphan_evidence + " OR " + expired_evidence + " OR " + missing_device + ")"
         db.execute(f"""UPDATE dot_tasks SET stop_requested=1,
+            device_evidence_id=CASE WHEN status='running' THEN '' ELSE device_evidence_id END,
             error='Local device authorization expired',updated=?
             WHERE status IN ('running','manual') AND {revoked}""",(now,now-86400))
         db.execute(f"""UPDATE dot_tasks SET status='cancelled',stop_requested=1,device_evidence_id='',
@@ -2083,6 +2084,7 @@ class DotStore:
         # remove the evidence pointer from every historical task.
         evidence_filter = "device_evidence_id IN (SELECT id FROM dot_device_jobs WHERE owner=? AND device_id=?)"
         db.execute(f"""UPDATE dot_tasks SET stop_requested=1,
+            device_evidence_id=CASE WHEN status='running' THEN '' ELSE device_evidence_id END,
             error='Local device authorization revoked',updated=?
             WHERE owner=? AND {evidence_filter} AND status IN ('running','manual')""",
             (now,owner,owner,device_id))

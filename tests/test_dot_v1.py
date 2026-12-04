@@ -1850,7 +1850,7 @@ def test_expired_local_device_revokes_evidence_and_stops_bound_tasks(tmp_path,mo
     evidence_task=store.claim("a",evidence_task["id"])
 
     grant_b=store.create_device_pairing("b")
-    local_device=store.pair_local_device(grant_b["code"],"Bound device")
+    local_device=store.pair_local_device(grant_b["code"],"Bound device",protocol=2)
     local_task=store.create("b",DotGoal(goal="inspect authorized device",model="default",
         idempotency_key=uuid.uuid4(),local_device_id=local_device["id"]))
     local_task=store.claim("b",local_task["id"])
@@ -1885,7 +1885,9 @@ def test_expired_local_device_revokes_evidence_and_stops_bound_tasks(tmp_path,mo
     assert evidence_rows[evidence_task["id"]]["device_evidence_id"]==""
     local_rows={item["id"]:item for item in store.list("b")}
     assert local_rows[local_task["id"]]["stop_requested"]==1
-    assert local_rows[local_task["id"]]["local_device_id"]==""
+    # Keep the opaque device locator until the running request acknowledges
+    # revocation so the runtime can still target its active socket for stop.
+    assert local_rows[local_task["id"]]["local_device_id"]==local_device["id"]
     assert local_rows[queued_task["id"]]["status"]=="cancelled"
     assert local_rows[queued_task["id"]]["local_device_id"]==""
     with pytest.raises(ValueError):
@@ -1924,6 +1926,9 @@ def test_expired_device_retention_returns_manual_stop_candidates(tmp_path,monkey
     store=DotStore(tmp_path)
     owner="expired-manual-device-owner"
     device=store.pair_local_device(store.create_device_pairing(owner)["code"],"Manual PC",protocol=2)
+    policy=store._default_policy()
+    policy["max_active_tasks"]=2
+    store.admin_set_policy(store._owner_hash(owner),policy)
 
     local_task=store.create(owner,DotGoal(goal="manual local device task",model="default",
         idempotency_key=uuid.uuid4(),local_device_id=device["id"]))

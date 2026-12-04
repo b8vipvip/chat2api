@@ -29,6 +29,42 @@ def test_exact_sha_ci_terminal_failure_is_rejected_without_sleep(monkeypatch):
     assert sleeps == []
 
 
+def test_exact_sha_ci_api_errors_stop_after_three_short_retries(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(
+        runtime_hotfix, "github_ci_status",
+        lambda *_args: (_ for _ in ()).throw(OSError("GitHub API rate limit")),
+    )
+    monkeypatch.setattr(runtime_hotfix.time, "sleep", lambda seconds: sleeps.append(seconds))
+    status, detail, failed = runtime_hotfix.wait_for_github_ci_result(
+        "chat2api", "d" * 40, ("CI",), max_wait_seconds=420,
+    )
+    assert status == "unavailable"
+    assert "3/3" in detail and "rate limit" in detail
+    assert failed == ""
+    assert sleeps == [5, 5]
+
+
+def test_exact_sha_ci_latest_attempt_failure_overrides_older_success(monkeypatch):
+    import io
+
+    sha = "e" * 40
+    payload = {"workflow_runs": [
+        {"id":10,"name":"CI","head_sha":sha,"event":"push","status":"completed",
+         "conclusion":"success","created_at":"2026-12-04T10:00:00Z","run_attempt":1},
+        {"id":11,"name":"CI","head_sha":sha,"event":"push","status":"completed",
+         "conclusion":"failure","created_at":"2026-12-04T10:05:00Z","run_attempt":1},
+    ]}
+    monkeypatch.setattr(
+        runtime_hotfix.urllib.request, "urlopen",
+        lambda *_args, **_kwargs: io.BytesIO(json.dumps(payload).encode("utf-8")),
+    )
+    status, detail, failed = runtime_hotfix.github_ci_status("chat2api", sha, ("CI",))
+    assert status == "failure"
+    assert "run #11" in detail
+    assert failed == "CI=failure (run #11)"
+
+
 def test_exact_sha_ci_pending_then_success_uses_bounded_poll(monkeypatch):
     states = iter([
         ("pending", "Required exact-SHA GitHub Actions are still pending: CI", ""),

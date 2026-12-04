@@ -84,22 +84,39 @@ def github_ci_status(repo: str, sha: str,
             and item.get("head_sha") == sha
             and item.get("event") in {"push", "workflow_dispatch"}
         ]
-        if any(item.get("status") == "completed"
-               and item.get("conclusion") == "success" for item in matching):
+        if not matching:
+            pending_checks.append(check + " (no exact-SHA push run found yet)")
             continue
-        active = [
-            item for item in matching
-            if item.get("status") != "completed" or not item.get("conclusion")
-        ]
-        if active:
-            pending_checks.append(check)
-        elif matching:
-            conclusions = sorted({
-                str(item.get("conclusion") or "unknown") for item in matching
-            })
-            failed_checks.append(check + "=" + ",".join(conclusions))
-        else:
-            pending_checks.append(check)
+        latest = max(
+            matching,
+            key=lambda item: (
+                str(item.get("created_at") or ""),
+                int(item.get("run_attempt") or 0),
+                int(item.get("id") or 0),
+            ),
+        )
+        run_id = latest.get("id")
+        run_state = str(latest.get("status") or "unknown")
+        conclusion = str(latest.get("conclusion") or "")
+        if run_state == "completed":
+            if conclusion == "success":
+                continue
+            terminal = conclusion or "unknown"
+            suffix = " (run #" + str(run_id) + ")" if run_id is not None else ""
+            failed_checks.append(check + "=" + terminal + suffix)
+            continue
+        if run_state in {"queued", "in_progress", "waiting", "requested", "pending"}:
+            started = str(latest.get("run_started_at") or latest.get("created_at") or "")
+            attempt = latest.get("run_attempt")
+            run_label = "run #" + str(run_id) if run_id is not None else "run ID unavailable"
+            if attempt:
+                run_label += " attempt " + str(attempt)
+            if started:
+                run_label += " started " + started
+            pending_checks.append(check + " (" + run_label + ", " + run_state + ")")
+            continue
+        suffix = " (run #" + str(run_id) + ")" if run_id is not None else ""
+        failed_checks.append(check + "=" + run_state + "/" + (conclusion or "unknown") + suffix)
     if failed_checks:
         return ("failure",
                 "Required exact-SHA GitHub Actions failed or were cancelled: "
@@ -130,12 +147,19 @@ def wait_for_github_ci_result(repo: str, sha: str, checks: tuple[str, ...],
     if not 0 <= max_wait_seconds <= 900 or not 1 <= poll_seconds <= 60:
         raise ValueError("Invalid CI wait budget")
     deadline = time.monotonic() + max_wait_seconds
+    consecutive_api_errors = 0
     while True:
         try:
             status, detail, failed_check = github_ci_status(repo, sha, checks)
+            consecutive_api_errors = 0
         except (OSError, ValueError, TimeoutError) as error:
-            status, detail, failed_check = (
-                "pending", "GitHub Actions status unavailable: " + str(error)[:240], "")
+            consecutive_api_errors += 1
+            detail = "GitHub Actions API unavailable (" + str(consecutive_api_errors) + "/3): " + str(error)[:240]
+            if consecutive_api_errors >= 3:
+                print("GPTAuto exact-SHA CI unavailable: " + detail,
+                      file=sys.stderr, flush=True)
+                return "unavailable", detail, ""
+            status, failed_check = "pending", ""
         if status != "pending":
             print("GPTAuto exact-SHA CI " + status + ": " + detail,
                   file=sys.stderr, flush=True)
@@ -146,10 +170,15 @@ def wait_for_github_ci_result(repo: str, sha: str, checks: tuple[str, ...],
             print("GPTAuto exact-SHA CI timeout: " + detail,
                   file=sys.stderr, flush=True)
             return "timeout", detail, failed_check
-        delay = min(poll_seconds, remaining)
-        print("GPTAuto exact-SHA CI pending: " + detail
-              + "; retrying in " + str(int(delay)) + "s",
-              file=sys.stderr, flush=True)
+        delay = min(5 if consecutive_api_errors else poll_seconds, remaining)
+        if consecutive_api_errors:
+            print("GPTAuto exact-SHA CI API retry: " + detail
+                  + "; retrying in " + str(int(delay)) + "s",
+                  file=sys.stderr, flush=True)
+        else:
+            print("GPTAuto exact-SHA CI pending: " + detail
+                  + "; retrying in " + str(int(delay)) + "s",
+                  file=sys.stderr, flush=True)
         time.sleep(delay)
 
 
