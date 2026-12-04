@@ -102,6 +102,7 @@ from .rich_response_docs_patch import install_rich_response_docs_patch
 from .prompt_config_v72_patch import install_prompt_config_v72_patch
 from .attachment_download_v82_patch import install_attachment_download_v82_patch
 from .request_history_v94_patch import install_request_history_v94_patch
+from .request_window_observability_v117_patch import install_request_window_observability_v117_patch
 from .user_console_v104_patch import install_user_console_v104_patch
 from .user_console_privacy_v105_patch import install_user_console_privacy_v105_patch
 from .payment_channels_v106_patch import install_payment_channels_v106_patch
@@ -289,6 +290,9 @@ install_prompt_config_v72_patch(app)
 # feature modules may provide actions (for example the prompt modal) but never
 # own request-table structure or rendering.
 install_request_history_v94_patch(app)
+# Window identity is a separate additive projection over the canonical request
+# renderer. Install it only after v94 owns the final table and row contract.
+install_request_window_observability_v117_patch(app)
 # User commerce is deliberately request-history-passive. Install its isolated
 # routes and administrator pricing/payment surfaces, then add provider-separated
 # payment channels and enforce the user-facing privacy boundary before reasserting
