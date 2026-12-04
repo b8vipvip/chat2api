@@ -1053,6 +1053,93 @@ def test_github_deep_review_artifacts_and_compare_pagination_are_deterministic()
     }]
 
 
+
+def test_deep_review_automatically_continues_pr_linked_issues_and_review_thread_comments():
+    prompt="请对 owner/repo PR #12 进行深度审查"
+    pull_result=[{
+        "tool":"github.get_pull_request",
+        "arguments":{"repository":"owner/repo","pull_number":12},
+        "result":{"status":200,"body":{"data":[{
+            "number":12,"linked_issues_has_more":True,
+            "linked_issues_next_cursor":"linked-cursor-2",
+        }]}},
+    }]
+    assert recovery._next_github_pagination_calls(pull_result,prompt)==[{
+        "name":"github.list_pull_request_linked_issues",
+        "arguments":{"repository":"owner/repo","pull_number":12,"cursor":"linked-cursor-2"},
+    }]
+
+    thread_result=[{
+        "tool":"github.list_pull_review_threads",
+        "arguments":{"repository":"owner/repo","pull_number":12},
+        "result":{"status":200,"body":{
+            "data":[
+                {"thread_id":"thread-1","comments_truncated":True,"comments_next_cursor":"comment-cursor-1"},
+                {"thread_id":"thread-2","comments_truncated":True,"comments_next_cursor":"comment-cursor-2"},
+                {"thread_id":"thread-3","comments_truncated":True,"comments_next_cursor":"comment-cursor-3"},
+            ],
+            "pagination":{"page":1,"has_more":True,"next_cursor":"thread-page-2"},
+        }},
+    }]
+    calls=recovery._next_github_pagination_calls(thread_result,prompt)
+    assert calls==[
+        {"name":"github.list_pull_review_thread_comments","arguments":{
+            "repository":"owner/repo","pull_number":12,"thread_id":"thread-1","cursor":"comment-cursor-1"}},
+        {"name":"github.list_pull_review_thread_comments","arguments":{
+            "repository":"owner/repo","pull_number":12,"thread_id":"thread-2","cursor":"comment-cursor-2"}},
+        {"name":"github.list_pull_review_thread_comments","arguments":{
+            "repository":"owner/repo","pull_number":12,"thread_id":"thread-3","cursor":"comment-cursor-3"}},
+    ]
+    continued=thread_result+[
+        {"tool":"github.list_pull_review_thread_comments","arguments":{
+            "repository":"owner/repo","pull_number":12,"thread_id":f"thread-{index}",
+            "cursor":f"comment-cursor-{index}"},
+         "result":{"status":200,"body":{"data":[{"thread_id":f"thread-{index}",
+            "comments_truncated":False,"comments_next_cursor":None}]}}}
+        for index in range(1,4)
+    ]
+    assert recovery._next_github_pagination_calls(continued,prompt)==[{
+        "name":"github.list_pull_review_threads",
+        "arguments":{"repository":"owner/repo","pull_number":12,"cursor":"thread-page-2"},
+    }]
+
+
+def test_final_model_tool_context_marks_current_result_truncation_as_incomplete():
+    current=[{"role":"tool","content":json.dumps({
+        "name":"github.get_pull_request_file_patch","freshness":"current_turn","result_truncated":True,
+    })}]
+    stale=[{"role":"tool","content":json.dumps({
+        "name":"github.get_pull_request_file_patch","freshness":"stale_prior_turn_locator_only","result_truncated":True,
+    })}]
+    assert recovery._tool_context_is_incomplete(current) is True
+    assert recovery._tool_context_is_incomplete(stale) is False
+    assert recovery._tool_context_is_incomplete([{"role":"tool","content":"not-json"}]) is True
+
+
+def test_legacy_round_scoped_server_tool_events_are_upgraded_without_duplicate_cards():
+    result={"status":200,"body":{"data":[{"filename":"src/core.py"}]}}
+    event=recovery._server_tool_event(2,"github.get_pull_request_files",{
+        "repository":"owner/repo","pull_number":12,"page":1,
+    },result)
+    legacy={**event,"callId":"srv_legacy_round_scoped_id"}
+    merged,changed=recovery._merge_server_tool_event([legacy],event,36)
+    assert changed is True and len(merged)==1
+    assert merged[0]["callId"]==event["callId"]
+
+
+def test_compare_page_two_rejects_a_nonzero_file_offset_even_when_page_one_had_more_files():
+    prompt="比较 owner/repo 的 main 与 abcdef1234567 提交差异"
+    previous={
+        "tool":"github.compare_commits",
+        "arguments":{"repository":"owner/repo","base":"main","head":"abcdef1234567","file_offset":0},
+        "result":{"status":200,"body":{"data":[{
+            "repository":"owner/repo","files_has_more":False,
+        }],"pagination":{"page":1,"has_more":True}}},
+    }
+    assert not recovery._allowed("github.compare_commits",{
+        "repository":"owner/repo","base":"main","head":"abcdef1234567","page":2,"file_offset":20,
+    },prompt,[previous],{"github":"binding"})
+
 def test_compare_commit_page_two_accepts_zero_offset_default_only_after_file_segments_finish():
     prompt="比较 owner/repo 的 main 与 abcdef1234567 提交差异"
     previous={
