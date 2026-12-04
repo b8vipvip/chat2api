@@ -39,7 +39,11 @@ function makeHarness({selectedPlugins = ["github"], catalog = null, planner = []
   const context = {
     state,
     localStorage:{getItem(key){return storage.has(key) ? storage.get(key) : null;},setItem(key,value){storage.set(key,String(value));}},
-    $(id){if(!ui.has(id)) ui.set(id,{textContent:"",title:"",disabled:false,setAttribute(){},classList:{toggle(){}}}); return ui.get(id);},
+    $(id){
+      if (id==="pluginPickerButton" || id==="composerToolsMenu") return null;
+      if(!ui.has(id)) ui.set(id,{textContent:"",title:"",disabled:false,setAttribute(){},classList:{toggle(){},contains(){return true;}}});
+      return ui.get(id);
+    },
     updatePluginMentionMenu(){},
     saveHistory(){},
     renderAll(){},
