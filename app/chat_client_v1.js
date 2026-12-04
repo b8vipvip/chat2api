@@ -2936,7 +2936,7 @@
         return rows.slice(0,50).map(row => ({
           full_name:String(row.full_name || "").slice(0,240),
           description:String(row.description || "").slice(0,320),
-          url:String(row.url || "").slice(0,2048),
+          url:String(row.url || "").slice(0,500),
           private:row.private === true,
           default_branch:String(row.default_branch || "").slice(0,200),
           language:String(row.language || "").slice(0,100),
@@ -2947,7 +2947,7 @@
         }));
       }
       if (toolName === "analyze_user_repositories") {
-        return rows.slice(0,20).map(row => ({
+        return rows.slice(0,10).map(row => ({
           repository:String(row.repository || row.full_name || "").slice(0,240),
           full_name:String(row.full_name || "").slice(0,240),
           description:String(row.description || "").slice(0,320),
@@ -2955,21 +2955,21 @@
           private:row.private === true,
           default_branch:String(row.default_branch || "").slice(0,200),
           language:String(row.language || "").slice(0,100),
-          languages:Array.isArray(row.languages) ? row.languages.slice(0,6).map(value=>String(value).slice(0,80)) : [],
+          languages:Array.isArray(row.languages) ? row.languages.slice(0,5).map(value=>String(value).slice(0,60)) : [],
           package_name:String(row.package_name || "").slice(0,120),
           project_type:String(row.project_type || "").slice(0,120),
-          technology_stack:Array.isArray(row.technology_stack) ? row.technology_stack.slice(0,12).map(value=>String(value).slice(0,80)) : [],
-          frameworks:Array.isArray(row.frameworks) ? row.frameworks.slice(0,12).map(value=>String(value).slice(0,80)) : [],
+          technology_stack:Array.isArray(row.technology_stack) ? row.technology_stack.slice(0,8).map(value=>String(value).slice(0,60)) : [],
+          frameworks:Array.isArray(row.frameworks) ? row.frameworks.slice(0,8).map(value=>String(value).slice(0,60)) : [],
           manifest:String(row.manifest || "").slice(0,160),
-          dependencies:Array.isArray(row.dependencies) ? row.dependencies.slice(0,30).map(value=>String(value).slice(0,120)) : [],
-          internal_dependencies:Array.isArray(row.internal_dependencies) ? row.internal_dependencies.slice(0,12).map(value=>String(value).slice(0,240)) : [],
-          shared_dependencies:Array.isArray(row.shared_dependencies) ? row.shared_dependencies.slice(0,12).map(value=>String(value).slice(0,120)) : [],
-          repository_mentions:Array.isArray(row.repository_mentions) ? row.repository_mentions.slice(0,20).map(value=>String(value).slice(0,240)) : [],
-          related_repositories:Array.isArray(row.related_repositories) ? row.related_repositories.slice(0,12).map(value=>String(value).slice(0,240)) : [],
-          readme_summary:String(row.readme_summary || "").slice(0,420),
-          root_markers:Array.isArray(row.root_markers) ? row.root_markers.slice(0,24).map(value=>String(value).slice(0,160)) : [],
+          dependencies:Array.isArray(row.dependencies) ? row.dependencies.slice(0,15).map(value=>String(value).slice(0,80)) : [],
+          internal_dependencies:Array.isArray(row.internal_dependencies) ? row.internal_dependencies.slice(0,8).map(value=>String(value).slice(0,180)) : [],
+          shared_dependencies:Array.isArray(row.shared_dependencies) ? row.shared_dependencies.slice(0,8).map(value=>String(value).slice(0,80)) : [],
+          repository_mentions:Array.isArray(row.repository_mentions) ? row.repository_mentions.slice(0,8).map(value=>String(value).slice(0,180)) : [],
+          related_repositories:Array.isArray(row.related_repositories) ? row.related_repositories.slice(0,8).map(value=>String(value).slice(0,180)) : [],
+          readme_summary:String(row.readme_summary || "").slice(0,320),
+          root_markers:Array.isArray(row.root_markers) ? row.root_markers.slice(0,12).map(value=>String(value).slice(0,80)) : [],
           analysis_confidence:String(row.analysis_confidence || "low").slice(0,20),
-          analysis_notes:String(row.analysis_notes || "").slice(0,400),
+          analysis_notes:String(row.analysis_notes || "").slice(0,250),
         }));
       }
       if (toolName === "search_repositories" || toolName === "get_repository") {
@@ -3258,7 +3258,7 @@
         },
         {
           name:"github.analyze_user_repositories",provider:"github",toolName:"analyze_user_repositories",
-          description:"Analyze 20 repositories per page from the currently authenticated GitHub OAuth account. Reads root README, supported root dependency manifests and GitHub language statistics; returns project type, technology stack, direct dependencies, shared dependencies and evidence-backed repository relationships. Use for project asset inventories and continue page+1 until pagination.has_more=false.",
+          description:"Analyze 10 repositories per page from the currently authenticated GitHub OAuth account. Reads root README, supported root dependency manifests and GitHub language statistics; returns project type, technology stack, direct dependencies, shared dependencies and evidence-backed repository relationships. Use for project asset inventories and continue page+1 until pagination.has_more=false.",
           parameters:{type:"object",additionalProperties:false,properties:{page:{type:"integer",minimum:1,maximum:100}},required:[]},
         },
         {
