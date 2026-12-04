@@ -285,6 +285,64 @@ def test_github_plugin_tool_is_read_only_and_scoped_to_the_connected_user(tmp_pa
         )
         assert denied.status_code == 409
 
+@pytest.mark.parametrize("tool_name", ["list_user_repositories", "analyze_user_repositories"])
+def test_github_inventory_rejects_profile_identity_different_from_saved_oauth_subject(
+    tmp_path: Path, monkeypatch, tool_name: str,
+):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider(
+        "github", enabled=True, client_id="gh-client",
+        client_secret="gh-secret", private_repos=False,
+    )
+
+    with TestClient(app) as client:
+        user = register(client, "github-subject-mismatch@example.com")
+        store.save_connection(
+            user["user_id"], "github", "42", "wikia2",
+            "subject-mismatch-token", "", ["read:user"], None,
+        )
+
+        class FakeResponse:
+            status_code = 200
+            headers = {}
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {"id": 43, "login": "wikia2"}
+
+        class FakeAsyncClient:
+            def __init__(self, *, timeout, follow_redirects):
+                assert timeout is not None
+                assert follow_redirects is False
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def get(self, url, **kwargs):
+                assert url == "https://api.github.com/user"
+                return FakeResponse()
+
+        monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+        login = client.post(
+            "/api/user/login",
+            json={"email":"github-subject-mismatch@example.com","password":PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+        response = client.post(
+            "/api/user/plugins/github/tools/" + tool_name,
+            headers=ORIGIN, json={},
+        )
+        assert response.status_code == 409
+        assert "身份校验失败" in response.json()["detail"]
+
+
 def test_github_list_user_repositories_aggregates_public_and_private_counts(tmp_path: Path, monkeypatch):
     app = make_app(tmp_path)
     store: PluginOAuthStore = app.state.plugin_oauth_store
