@@ -398,9 +398,25 @@ def test_deep_review_recovery_honors_36_call_budget_and_tool_history(tmp_path,mo
         "callId":f"deep-prior-{index}",
         "resultId":f"deep-prior-result-{index}",
         "status":"completed",
-        "arguments":"{}",
+        "arguments":json.dumps({"query":f"repo:owner/repo file-{index}"}),
         "output":"prior result",
+        "resultPreview":json.dumps({
+            "tool":"github.search_code",
+            "results":[{"repository":"owner/repo","path":f"src/file-{index}.py"}],
+        }),
     } for index in range(33)]
+    events[-1].update({
+        "toolName":"github.list_pull_review_threads",
+        "arguments":json.dumps({"repository":"owner/repo","pull_number":12}),
+        "resultPreview":json.dumps({
+            "tool":"github.list_pull_review_threads",
+            "results":[{
+                "repository":"owner/repo","pull_number":12,"thread_id":"PRRT_OLD",
+                "comments_truncated":True,"comments_next_cursor":"comment-cursor-old",
+            }],
+            "pagination":{"page":1,"has_more":True,"next_cursor":"thread-cursor-old"},
+        }),
+    })
     planned=[{
         "name":"github.get_issue",
         "arguments":{"repository":"owner/repo","issue_number":100+index},
@@ -415,6 +431,8 @@ def test_deep_review_recovery_honors_36_call_budget_and_tool_history(tmp_path,mo
     }
     assert store.plugin_task(*key,"checkpoint","srv_deep",checkpoint)["granted"]
     clock[0]+=181
+    # Reopen the same SQLite database to model a full application/service restart.
+    store=conversations.WebChatConversationStoreV1(tmp_path)
 
     provider_calls=[]
     async def provider(user,provider_name,tool,args):
@@ -442,6 +460,19 @@ def test_deep_review_recovery_honors_36_call_budget_and_tool_history(tmp_path,mo
     assert answer["toolEventLimit"]==36
     assert len(answer["toolEvents"])==36
     assert store.plugin_task(*key,"status")["state"]=="completed"
+
+    # The completed 36-event review must remain available to a later turn,
+    # including exact PR thread and per-thread comment cursors.
+    prior=recovery._prior_context_rows(saved,"future-message",{"github":binding})
+    assert len(prior)==36
+    prompt="继续审查 owner/repo PR #12 的未解决 Review Threads"
+    assert recovery._allowed("github.list_pull_review_thread_comments",{
+        "repository":"owner/repo","pull_number":12,"thread_id":"PRRT_OLD",
+        "cursor":"comment-cursor-old",
+    },prompt,prior,{"github":binding})
+    assert recovery._allowed("github.list_pull_review_threads",{
+        "repository":"owner/repo","pull_number":12,"cursor":"thread-cursor-old",
+    },prompt,prior,{"github":binding})
 
 
 def test_server_github_event_preview_is_valid_bounded_and_keeps_pagination():
