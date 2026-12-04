@@ -2950,26 +2950,25 @@
         return rows.slice(0,10).map(row => ({
           repository:String(row.repository || row.full_name || "").slice(0,240),
           full_name:String(row.full_name || "").slice(0,240),
-          description:String(row.description || "").slice(0,320),
+          description:String(row.description || "").slice(0,200),
           url:String(row.url || "").slice(0,2048),
           private:row.private === true,
-          default_branch:String(row.default_branch || "").slice(0,200),
-          language:String(row.language || "").slice(0,100),
+          default_branch:String(row.default_branch || "").slice(0,80),
+          language:String(row.language || "").slice(0,60),
           languages:Array.isArray(row.languages) ? row.languages.slice(0,5).map(value=>String(value).slice(0,60)) : [],
           package_name:String(row.package_name || "").slice(0,120),
           project_type:String(row.project_type || "").slice(0,120),
-          technology_stack:Array.isArray(row.technology_stack) ? row.technology_stack.slice(0,8).map(value=>String(value).slice(0,60)) : [],
-          frameworks:Array.isArray(row.frameworks) ? row.frameworks.slice(0,8).map(value=>String(value).slice(0,60)) : [],
+          technology_stack:Array.isArray(row.technology_stack) ? row.technology_stack.slice(0,6).map(value=>String(value).slice(0,60)) : [],
+          frameworks:Array.isArray(row.frameworks) ? row.frameworks.slice(0,6).map(value=>String(value).slice(0,60)) : [],
           manifest:String(row.manifest || "").slice(0,160),
-          dependencies:Array.isArray(row.dependencies) ? row.dependencies.slice(0,15).map(value=>String(value).slice(0,80)) : [],
-          internal_dependencies:Array.isArray(row.internal_dependencies) ? row.internal_dependencies.slice(0,8).map(value=>String(value).slice(0,180)) : [],
-          shared_dependencies:Array.isArray(row.shared_dependencies) ? row.shared_dependencies.slice(0,8).map(value=>String(value).slice(0,80)) : [],
-          repository_mentions:Array.isArray(row.repository_mentions) ? row.repository_mentions.slice(0,8).map(value=>String(value).slice(0,180)) : [],
-          related_repositories:Array.isArray(row.related_repositories) ? row.related_repositories.slice(0,8).map(value=>String(value).slice(0,180)) : [],
-          readme_summary:String(row.readme_summary || "").slice(0,320),
-          root_markers:Array.isArray(row.root_markers) ? row.root_markers.slice(0,12).map(value=>String(value).slice(0,80)) : [],
+          dependencies:Array.isArray(row.dependencies) ? row.dependencies.slice(0,12).map(value=>String(value).slice(0,80)) : [],
+          internal_dependencies:Array.isArray(row.internal_dependencies) ? row.internal_dependencies.slice(0,6).map(value=>String(value).slice(0,180)) : [],
+          shared_dependencies:Array.isArray(row.shared_dependencies) ? row.shared_dependencies.slice(0,6).map(value=>String(value).slice(0,80)) : [],
+          repository_mentions:Array.isArray(row.repository_mentions) ? row.repository_mentions.slice(0,6).map(value=>String(value).slice(0,180)) : [],
+          related_repositories:Array.isArray(row.related_repositories) ? row.related_repositories.slice(0,6).map(value=>String(value).slice(0,180)) : [],
+          readme_summary:String(row.readme_summary || "").slice(0,240),
           analysis_confidence:String(row.analysis_confidence || "low").slice(0,20),
-          analysis_notes:String(row.analysis_notes || "").slice(0,250),
+          analysis_notes:String(row.analysis_notes || "").slice(0,200),
         }));
       }
       if (toolName === "search_repositories" || toolName === "get_repository") {
@@ -4022,8 +4021,8 @@
       // Keep one tool result bounded so a malicious or unusually large provider
       // response cannot inflate the next model-planning request indefinitely.
       let omittedResultsCount = 0;
-      const resultLimit = ["github.get_pull_request_files","github.compare_commits","github.list_user_repositories"].includes(rawName)
-        ? 30000 : rawName === "github.analyze_user_repositories" ? 24000 : 10000;
+      const resultLimit = ["github.get_pull_request_files","github.compare_commits","github.list_user_repositories","github.analyze_user_repositories"].includes(rawName)
+        ? 30000 : 10000;
       while (JSON.stringify(result).length > resultLimit && result.results.length > 1) {
         result.results.pop();
         omittedResultsCount += 1;
@@ -4139,8 +4138,8 @@
           ...(result.results_truncated ? {results_truncated:true,omitted_results_count:result.omitted_results_count} : {}),
           ...(result.single_result_truncated ? {single_result_truncated:true} : {}),
         };
-        const previewLimit = ["github.get_pull_request_files","github.compare_commits","github.list_user_repositories"].includes(rawName)
-          ? 30000 : rawName === "github.analyze_user_repositories" ? 24000 : [
+        const previewLimit = ["github.get_pull_request_files","github.compare_commits","github.list_user_repositories","github.analyze_user_repositories"].includes(rawName)
+          ? 30000 : [
            "github.list_pull_review_threads","github.list_pull_review_thread_comments","github.get_pull_request_file_patch",
            "github.get_pull_request","github.list_pull_requests","github.list_pull_reviews",
            "github.list_pull_review_comments","github.list_pull_comments","github.list_workflow_runs",
