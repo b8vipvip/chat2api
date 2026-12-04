@@ -286,6 +286,8 @@ jobs:
         run: |
           node --check chrome_extension/background_transport_recovery_v47.js
           node tests/background_transport_recovery_v47.mjs
+          node --check chrome_extension/background_tool_isolation_v49.js
+          node --test tests/background_tool_isolation_v49.mjs
 
       - name: Native tool citation metadata forwarding v64
         run: |
