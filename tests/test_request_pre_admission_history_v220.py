@@ -75,5 +75,6 @@ def test_api_queues_before_capacity_and_only_then_marks_running():
 def test_request_history_ui_can_show_and_filter_pre_admission_queue():
     source = (ROOT / "app/request_history_v94_patch.py").read_text(encoding="utf-8")
     assert "text==='queued'?'排队中':text" in source
-    assert "queuedOption.value='queued'" in source
+    assert "for(const [value,label] of [['queued','排队中'],['running','运行中']" in source
+    assert "option.value=value" in source
     assert "request_admission_stage||''" in source
