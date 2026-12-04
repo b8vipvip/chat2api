@@ -616,9 +616,12 @@ class DotStore:
 
     def device_manual_stop_candidates(self, owner, device_id):
         with self.tx() as db:
-            rows=db.execute("""SELECT id,request_id FROM dot_tasks
-                WHERE owner=? AND local_device_id=? AND status='manual' AND stop_requested=1""",
-                (owner,device_id)).fetchall()
+            rows=db.execute("""SELECT DISTINCT t.id,t.request_id FROM dot_tasks t
+                WHERE t.owner=? AND t.status IN ('manual','interrupted') AND t.stop_requested=1
+                AND (t.local_device_id=? OR
+                    t.local_device_job_id IN (SELECT id FROM dot_device_jobs WHERE owner=? AND device_id=?) OR
+                    t.device_evidence_id IN (SELECT id FROM dot_device_jobs WHERE owner=? AND device_id=?))""",
+                (owner,device_id,owner,device_id,owner,device_id)).fetchall()
             return [{"owner":owner,"id":row["id"],"request_id":row["request_id"]} for row in rows]
 
     def admin_set_policy(self, owner_hash, policy):
@@ -1184,9 +1187,13 @@ class DotStore:
             if status=="completed" and lease["stop_requested"]:
                 status="cancelled"
                 result=""
-            changed = db.execute("""UPDATE dot_tasks SET status=?,result=?,error=?,updated=?,lease_until=0
+            changed = db.execute("""UPDATE dot_tasks SET status=?,result=?,error=?,updated=?,lease_until=0,
+                device_evidence_id=CASE WHEN ?='cancelled' THEN '' ELSE device_evidence_id END,
+                local_device_id=CASE WHEN ?='cancelled' THEN '' ELSE local_device_id END,
+                local_device_job_id=CASE WHEN ?='cancelled' THEN '' ELSE local_device_job_id END
                 WHERE owner=? AND id=? AND request_id=? AND status='running'""",
-                (status, result[:65536], error[:500], time.time(), owner, task_id, request_id)).rowcount
+                (status, result[:65536], error[:500], time.time(), status, status, status,
+                 owner, task_id, request_id)).rowcount
             if not changed:
                 raise ValueError("task lease no longer owns the terminal transition")
             row = db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id)).fetchone()
@@ -1852,11 +1859,15 @@ class DotStore:
             status = ("cancelled" if stop_confirmed else "interrupted") if row["stop_requested"] else ("interrupted" if error else "paused")
             # Never resume a stale Agent plan after a human changed the page.
             now=time.time()
+            clear_device=int(bool(row["stop_requested"]) and status in {"cancelled","interrupted"})
             db.execute("""UPDATE dot_tasks SET status=?,phase='model',pending_call='',
                 lease_until=0,pause_requested=0,tool_attempt=0,updated=?,error=?,
-                manual_context=?,browser_frame=CASE WHEN ? THEN '' ELSE COALESCE(NULLIF(?,''),browser_frame) END WHERE owner=? AND id=?""",
+                manual_context=?,browser_frame=CASE WHEN ? THEN '' ELSE COALESCE(NULLIF(?,''),browser_frame) END,
+                device_evidence_id=CASE WHEN ? THEN '' ELSE device_evidence_id END,
+                local_device_id=CASE WHEN ? THEN '' ELSE local_device_id END,
+                local_device_job_id=CASE WHEN ? THEN '' ELSE local_device_job_id END WHERE owner=? AND id=?""",
                 (status,now,error[:500],json.dumps(evidence or {},ensure_ascii=False),
-                 int(clear_frame),frame,task["owner"],task["id"]))
+                 int(clear_frame),frame,clear_device,clear_device,clear_device,task["owner"],task["id"]))
             if autosave is not None or status!="paused":
                 enabled=int(autosave is True and status=="paused")
                 # If an enable request may have reached the Runner but the
@@ -1907,15 +1918,23 @@ class DotStore:
                 desktop_autosave=0 WHERE owner=? AND id=?""",(owner,task_id))
 
     def expire_manual(self):
+        now=time.time()
         with self.tx() as db:
             db.execute("""UPDATE dot_tasks SET status='interrupted',lease_until=0,
-                error='Manual operation outcome uncertain; not replayed',updated=?,
-                browser_frame='' WHERE status='manual' AND lease_until<=?""",
-                (time.time(),time.time()))
+                error=CASE WHEN stop_requested=1 AND error!='' THEN error
+                    ELSE 'Manual operation outcome uncertain; not replayed' END,
+                updated=?,browser_frame='' WHERE status='manual' AND lease_until<=?""",
+                (now,now))
 
     def prune_device_retention(self):
+        now=time.time()
         with self.tx() as db:
-            self._prune_devices(db,time.time())
+            self._prune_devices(db,now)
+            rows=db.execute("""SELECT DISTINCT owner,id,request_id FROM dot_tasks
+                WHERE status IN ('manual','interrupted') AND stop_requested=1
+                AND error='Local device authorization expired'
+                AND (local_device_id!='' OR local_device_job_id!='' OR device_evidence_id!='')""").fetchall()
+            return [{"owner":row["owner"],"id":row["id"],"request_id":row["request_id"]} for row in rows]
 
     def _prune_devices(self, db, now):
         db.execute("DELETE FROM dot_device_pairings WHERE expires<=?",(now,))
@@ -1943,15 +1962,15 @@ class DotStore:
         missing_device = """(local_device_id!='' AND NOT EXISTS(
             SELECT 1 FROM dot_local_devices d WHERE d.owner=dot_tasks.owner AND d.id=dot_tasks.local_device_id))"""
         revoked = "(" + orphan_evidence + " OR " + expired_evidence + " OR " + missing_device + ")"
-        db.execute(f"""UPDATE dot_tasks SET stop_requested=1,device_evidence_id='',
-            local_device_id='',local_device_job_id='',error='Local device authorization expired',updated=?
+        db.execute(f"""UPDATE dot_tasks SET stop_requested=1,
+            error='Local device authorization expired',updated=?
             WHERE status IN ('running','manual') AND {revoked}""",(now,now-86400))
         db.execute(f"""UPDATE dot_tasks SET status='cancelled',stop_requested=1,device_evidence_id='',
             local_device_id='',local_device_job_id='',error='Local device authorization expired',
             updated=?,lease_until=0 WHERE status IN ('queued','scheduled','paused','pending_approval')
             AND {revoked}""",(now,now-86400))
         db.execute(f"""UPDATE dot_tasks SET device_evidence_id='',local_device_id='',local_device_job_id=''
-            WHERE {revoked}""",(now-86400,))
+            WHERE {revoked} AND status NOT IN ('running','manual')""",(now-86400,))
         db.execute("""UPDATE dot_device_jobs SET status='interrupted',claim_hash='',result='',result_encrypted=0,updated=?
             WHERE action='preview' AND status='claimed' AND preview_started>0
             AND preview_started+?<=?""",(now,LOCAL_PREVIEW_DURATION_SECONDS,now))
@@ -2046,21 +2065,21 @@ class DotStore:
         # evidence, not merely jobs that have not yet been claimed.
         db.execute("""UPDATE dot_device_jobs SET status='cancelled',claim_hash='',result='',
             result_encrypted=0,arguments='{}',frame_sha256='',updated=? WHERE owner=? AND device_id=?""",(now,owner,device_id))
-        db.execute("""UPDATE dot_tasks SET stop_requested=1,device_evidence_id='',local_device_id='',
-            local_device_job_id='',error='Local device authorization revoked',updated=?
+        db.execute("""UPDATE dot_tasks SET stop_requested=1,
+            error='Local device authorization revoked',updated=?
             WHERE owner=? AND local_device_id=? AND status IN ('running','manual')""",(now,owner,device_id))
         db.execute("""UPDATE dot_tasks SET status='cancelled',stop_requested=1,device_evidence_id='',
             local_device_id='',local_device_job_id='',error='Local device authorization revoked',updated=?,lease_until=0
             WHERE owner=? AND local_device_id=? AND status IN ('queued','scheduled','paused','pending_approval')""",
             (now,owner,device_id))
-        db.execute("UPDATE dot_tasks SET local_device_id='',local_device_job_id='' WHERE owner=? AND local_device_id=?",
-            (owner,device_id))
+        db.execute("""UPDATE dot_tasks SET local_device_id='',local_device_job_id=''
+            WHERE owner=? AND local_device_id=? AND status NOT IN ('running','manual')""",(owner,device_id))
         # Tasks may use a completed device result as one-time evidence without
         # retaining local_device_id. Revocation must still fence those tasks:
         # stop active Worker requests, cancel work that has not started, and
         # remove the evidence pointer from every historical task.
         evidence_filter = "device_evidence_id IN (SELECT id FROM dot_device_jobs WHERE owner=? AND device_id=?)"
-        db.execute(f"""UPDATE dot_tasks SET stop_requested=1,device_evidence_id='',
+        db.execute(f"""UPDATE dot_tasks SET stop_requested=1,
             error='Local device authorization revoked',updated=?
             WHERE owner=? AND {evidence_filter} AND status IN ('running','manual')""",
             (now,owner,owner,device_id))
@@ -2070,7 +2089,8 @@ class DotStore:
             AND status IN ('queued','scheduled','paused','pending_approval')""",
             (now,owner,owner,device_id))
         db.execute(f"""UPDATE dot_tasks SET device_evidence_id=''
-            WHERE owner=? AND {evidence_filter}""",(owner,owner,device_id))
+            WHERE owner=? AND {evidence_filter} AND status NOT IN ('running','manual')""",
+            (owner,owner,device_id))
         default_reason=("Local device authorization revoked by administrator" if reviewer=="master-admin"
                         else "Local device authorization revoked by account owner")
         audit_reason=(reason.strip()[:500] if isinstance(reason,str) and reason.strip() else default_reason)
@@ -2662,10 +2682,15 @@ class DotStore:
                 raise ValueError("Live frame lease lost")
             status="cancelled" if row["stop_requested"] else ("interrupted" if error else "paused")
             now=time.time()
+            clear_device=int(status=="cancelled" and bool(row["stop_requested"]))
             db.execute("""UPDATE dot_tasks SET status=?,lease_until=0,updated=?,error=?,
-                browser_frame=?
+                browser_frame=?,
+                device_evidence_id=CASE WHEN ? THEN '' ELSE device_evidence_id END,
+                local_device_id=CASE WHEN ? THEN '' ELSE local_device_id END,
+                local_device_job_id=CASE WHEN ? THEN '' ELSE local_device_job_id END
                 WHERE owner=? AND id=? AND request_id=?""",
-                (status,now,error[:500],frame if not error and status=="paused" else "",task["owner"],task["id"],task["request_id"]))
+                (status,now,error[:500],frame if not error and status=="paused" else "",
+                 clear_device,clear_device,clear_device,task["owner"],task["id"],task["request_id"]))
             self._notify_terminal(db,task["owner"],task["id"],status,"",error,now)
             return dict(db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",
                                    (task["owner"],task["id"])).fetchone())
@@ -3530,7 +3555,9 @@ class DotRuntime:
         await asyncio.to_thread(self.store.expire_manual)
         if time.monotonic()>=self.next_device_retention:
             self.next_device_retention=time.monotonic()+60
-            await asyncio.to_thread(self.store.prune_device_retention)
+            expired_manual = await asyncio.to_thread(self.store.prune_device_retention)
+            for row in expired_manual:
+                self.cancel_manual(row["owner"],row["id"],row["request_id"])
         await self.revoke_desktop_autosave()
         await self.renew_desktop_autosave()
         await asyncio.to_thread(self.store.advance_device_waiters)
