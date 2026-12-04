@@ -2096,6 +2096,27 @@ assert.equal(Boolean(popupButtonSnapshot?.root?.children?.some(node=>node.contro
   assert.equal(dialog.open,true);
 }
 
+{
+  const button=new Element("BUTTON",[],{type:"button","aria-label":"Confirm"});
+  button.type="button";button.disabled=false;
+  const dialog=new Element("DIALOG",[button],{"aria-modal":"true"});
+  dialog.open=true;
+  const root=new Element("DIV",[dialog]);
+  const requestId="req_native_dialog_closed_after_capture";
+  const snapshot=interactionApi.snapshot({
+    requestId,submitStartedAt:Date.now(),lastCandidateNode:root,
+  });
+  assert.ok(snapshot,"an open native dialog should expose its original action buttons");
+  const buttonNode=snapshot.root.children[0].children[0];
+  assert.equal(buttonNode.control.kind,"action");
+  dialog.open=false;
+  const result=dispatchNativeAction("activate",buttonNode.interaction_id,null,
+    snapshot.revision,requestId);
+  assert.equal(result.ok,false,
+    "closing a native dialog must revoke every action captured from that dialog");
+  assert.equal(button.dispatchedEvents.includes("click"),false);
+}
+
 console.log("native-custom-aria-actions-and-switches-passed");
 
 
