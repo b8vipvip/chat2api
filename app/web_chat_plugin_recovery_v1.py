@@ -101,6 +101,32 @@ def _is_github_asset_analysis_request(user_text):
     return has_github and has_self_scope and has_repositories and has_analysis_intent
 
 
+def _next_account_repo_pages(journal, user_text):
+    """Return only provenance-backed next pages for an explicit account inventory task."""
+    asset_request = _is_github_asset_analysis_request(user_text)
+    inventory_request = _is_github_inventory_request(user_text)
+    if not asset_request and not inventory_request:
+        return []
+    required_tools = ["github.list_user_repositories"]
+    if asset_request:
+        required_tools.append("github.analyze_user_repositories")
+    calls = []
+    for tool in required_tools:
+        latest = next((row for row in reversed(journal)
+                       if row.get("tool") == tool and row.get("result", {}).get("status") == 200), None)
+        if not latest:
+            continue
+        body = latest.get("result", {}).get("body", {})
+        pagination = body.get("pagination", {}) if isinstance(body, dict) else {}
+        args = latest.get("arguments", {})
+        page = pagination.get("page") if isinstance(pagination, dict) else None
+        if type(page) is not int:
+            page = args.get("page", 1) if isinstance(args, dict) else 1
+        if isinstance(pagination, dict) and pagination.get("has_more") is True and type(page) is int and 1 <= page < 100:
+            calls.append({"name": tool, "arguments": {"page": page + 1}})
+    return calls
+
+
 def _planner_prompt(bindings):
     planner_tools = {name: sorted(fields) for name, fields in _TOOLS.items()
                      if name.split(".", 1)[0] in bindings}
