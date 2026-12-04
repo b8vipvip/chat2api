@@ -6350,6 +6350,10 @@
     const section = document.createElement("section");
     section.className = "message-tool-events";
     let hasVisibleContent = false;
+    const messageReferences = referencesForMessage(message);
+    const referenceNumbers = new Map(messageReferences.map((reference,index) => [
+      reference.id ? "id:" + reference.id : "url:" + reference.url, index + 1,
+    ]));
     const actionLabels = {
       "github.list_user_repositories":"账户仓库清单",
       "github.analyze_user_repositories":"项目资产分析",
@@ -6362,15 +6366,16 @@
     };
     events.forEach(item => {
       const githubToolName = githubToolNameFromEvent(item.toolName);
+      let cardRendered = false;
       if (githubToolName) {
         const before = section.childNodes.length;
         renderGithubToolPreview(section,githubToolName,item.resultPreview,item);
-        if (section.childNodes.length > before) hasVisibleContent = true;
+        cardRendered = section.childNodes.length > before;
+        if (cardRendered) hasVisibleContent = true;
       }
-      // Tool arguments, provider JSON and raw execution payloads are internal
-      // evidence. Only show a compact human-readable status; cards are rendered
-      // from the bounded presentation preview above.
-      if (item.status !== "completed" || !githubToolName) {
+      // Provider arguments and raw output are internal evidence. The UI only
+      // renders purpose-built cards, a compact status, and safe source links.
+      if (item.status !== "completed" || !githubToolName || !cardRendered) {
         const status = document.createElement("div");
         status.className = "message-tool-event-status";
         const provider = githubToolName ? "GitHub" : String(item.toolName || "插件").split(".")[0];
@@ -6381,6 +6386,37 @@
           : item.status === "completed" ? "已完成" : "状态未知";
         status.textContent = provider + " · " + action + " · " + stateLabel;
         section.appendChild(status);
+        hasVisibleContent = true;
+      }
+      const references = normalizeToolReferences(item.references);
+      if (references.length) {
+        const referenceBox = document.createElement("div");
+        referenceBox.className = "message-tool-references";
+        const referenceLabel = document.createElement("div");
+        referenceLabel.className = "message-tool-event-label";
+        referenceLabel.textContent = "参考来源";
+        referenceBox.appendChild(referenceLabel);
+        references.forEach(reference => {
+          const link = document.createElement("a");
+          link.className = "message-tool-reference";
+          link.href = reference.url;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer nofollow";
+          link.referrerPolicy = "no-referrer";
+          const title = document.createElement("strong");
+          const referenceNumber = referenceNumbers.get(
+            reference.id ? "id:" + reference.id : "url:" + reference.url
+          );
+          title.textContent = (referenceNumber ? "[" + referenceNumber + "] " : "") + reference.title;
+          link.appendChild(title);
+          if (reference.snippet) {
+            const snippet = document.createElement("span");
+            snippet.textContent = reference.snippet;
+            link.appendChild(snippet);
+          }
+          referenceBox.appendChild(link);
+        });
+        section.appendChild(referenceBox);
         hasVisibleContent = true;
       }
     });
