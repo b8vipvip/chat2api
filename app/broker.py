@@ -653,7 +653,7 @@ class RequestBroker:
                 deadline = float(state.diagnostics["voice_worker_resume_deadline_mono"])
             except (TypeError, ValueError):
                 return False
-            if not math.isfinite(deadline) or current_time > deadline:
+            if not math.isfinite(deadline) or current_time >= deadline:
                 return False
             state.dispatch_socket = websocket
             state.diagnostics["voice_worker_disconnected"] = False
