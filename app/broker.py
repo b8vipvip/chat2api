@@ -660,19 +660,21 @@ class RequestBroker:
         client_id: str,
         websocket: Any,
         current_socket: Any,
+        lock_held: bool = False,
     ) -> bool:
         """Publish only from the current socket that owns the request lease.
 
-        The per-request lock is shared with Voice resume. If an old socket is
-        already publishing when a replacement is accepted, that publish must
-        finish first; once resume returns, no old-socket event can be committed.
+        The per-request lock is shared with Voice resume. Callers that must
+        journal an event before publication may hold the same lock across both
+        operations and set lock_held=True to avoid reacquiring it.
         """
         if websocket is None or current_socket is not websocket:
             return False
         state = self.requests.get(request_id)
         if state is None:
             return False
-        async with state.worker_event_lock:
+
+        async def publish_locked() -> bool:
             if self.requests.get(request_id) is not state:
                 return False
             if not state.owns_dispatch_socket(client_id, websocket, current_socket):
@@ -686,6 +688,11 @@ class RequestBroker:
                 if len(state.worker_event_ids) > 8192:
                     state.worker_event_ids.pop()
             return accepted
+
+        if lock_held:
+            return await publish_locked()
+        async with state.worker_event_lock:
+            return await publish_locked()
 
     async def publish(self, request_id: str, event: dict[str, Any]) -> bool:
         state = self.requests.get(request_id)
