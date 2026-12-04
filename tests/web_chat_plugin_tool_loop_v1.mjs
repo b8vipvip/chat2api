@@ -7,7 +7,11 @@ const source = fs.readFileSync("app/chat_client_v1.js", "utf8");
 const start = source.indexOf("  function selectedPluginToolDefinitions(explicitProviders = []) {");
 const end = source.indexOf("  function renderPluginCatalog() {", start);
 assert.ok(start >= 0 && end > start, "plugin tool loop source anchors must exist");
-const helperSource = source.slice(start, end);
+const toolNameStart = source.indexOf("  function githubToolNameFromEvent(value) {");
+const toolNameEnd = source.indexOf("\\n  function githubPreviewNode(", toolNameStart);
+assert.ok(toolNameStart >= 0 && toolNameEnd > toolNameStart,
+  "GitHub tool event name normalization must be available to the isolated planner harness");
+const helperSource = source.slice(start, end) + "\\n" + source.slice(toolNameStart, toolNameEnd);
 const selectionStart = source.indexOf("  function normalizePluginMention(value) {");
 const selectionEnd = source.indexOf("  function setPluginSelected(", selectionStart);
 assert.ok(selectionStart >= 0 && selectionEnd > selectionStart, "plugin preference source anchors must exist");
