@@ -4569,8 +4569,8 @@
           knownGithubDirectoryRefs,knownGithubCommitRefs,knownGithubRunRefs,knownGithubRefs,
           knownGithubReviewThreadRefs,knownGithubReviewThreadCursorRefs,
           knownGithubJobRefs,knownGithubStepRefs,knownGithubPrFileRefs,knownGithubPatchOffsets,
-          knownGithubLinkedIssueCursorRefs,knownGithubPageRefs,knownGithubReviewThreadPageCursorRefs,
-          knownGithubCompareFileOffsets,
+          knownGithubCompareFileOffsets,knownGithubLinkedIssueCursorRefs,knownGithubPageRefs,
+          knownGithubReviewThreadPageCursorRefs,
         );
         if (outcome.result?.ok && outcome.result.pagination?.has_more === true) {
           const page = Number(outcome.result.pagination.page || outcome.result.arguments?.page || 1);
