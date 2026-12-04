@@ -1613,13 +1613,13 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         if private_access:
                             repository_url = "https://api.github.com/user/repos"
                             repository_params = {
-                                "affiliation": "owner", "visibility": "all", "per_page": 10,
+                                "affiliation": "owner", "visibility": "all", "per_page": 20,
                                 "sort": "updated", "direction": "desc", "page": page,
                             }
                         else:
                             repository_url = "https://api.github.com/users/" + login + "/repos"
                             repository_params = {
-                                "type": "owner", "per_page": 10,
+                                "type": "owner", "per_page": 20,
                                 "sort": "updated", "direction": "desc", "page": page,
                             }
                         response = await github_request(
@@ -1758,7 +1758,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             }
 
                         analyzed = await asyncio.gather(*[
-                            analyze_one(row) for row in repo_rows[:10] if isinstance(row, dict)
+                            analyze_one(row) for row in repo_rows[:20] if isinstance(row, dict)
                         ])
                         data = [row for row in analyzed if isinstance(row, dict)]
                         repo_index: dict[str, str] = {}
@@ -1793,12 +1793,12 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         summary = {
                             "account_login": login, "account_url": "https://github.com/" + login,
                             "visibility_scope": "public_and_private" if private_access else "public_only",
-                            "private_access_available": private_access, "page": page, "per_page": 10,
+                            "private_access_available": private_access, "page": page, "per_page": 20,
                             "repositories_analyzed": len(data),
                             "analysis_scope": "根目录 README、根目录依赖清单和 GitHub Languages；不递归扫描 monorepo 子目录。",
                             "note": "依赖关系仅按清单中的直接依赖、仓库包名及 README 明确仓库引用建立；共同依赖不等同于项目之间存在调用关系。",
                         }
-                        pagination = {"page": page, "per_page": 10, "has_more": _github_has_more(response)}
+                        pagination = {"page": page, "per_page": 20, "has_more": _github_has_more(response)}
                     elif tool_name == "search_repositories":
                         query = payload.get("query")
                         query = query.strip() if isinstance(query, str) else ""
