@@ -2900,6 +2900,32 @@
     if(keyFrame){state.lastKeyframeAt=now;state.forceKeyframe=false;}
   }
 
+  function bindNativeVideoContextListeners(state){
+    const source=state?.source;
+    if(typeof source?.addEventListener!=="function")return false;
+    state.webglContextLostHandler=event=>{
+      // Prevent the default WebGL loss action so the browser is allowed
+      // to restore this context when the page recreates its resources.
+      try{event?.preventDefault?.();}catch(_){}
+      state.contextLost=true;
+      state.pending.length=0;
+      state.waitingKeyframe=true;
+      state.forceKeyframe=true;
+      state.lastSampleHash=null;
+    };
+    state.webglContextRestoredHandler=()=>{
+      state.contextLost=false;
+      state.lastCapture=0;
+      state.lastSampleHash=null;
+      state.waitingKeyframe=true;
+      state.forceKeyframe=true;
+      state.lastKeyframeAt=-Infinity;
+    };
+    source.addEventListener("webglcontextlost",state.webglContextLostHandler,false);
+    source.addEventListener("webglcontextrestored",state.webglContextRestoredHandler,false);
+    return true;
+  }
+
   function removeNativeVideoContextListeners(state){
     if(!state?.source)return;
     try{
@@ -3003,28 +3029,7 @@
           contextLost:false,webglContextLostHandler:null,webglContextRestoredHandler:null,
           raf:0,stopping:false,stopped:false};
         stream.channels.push(state);
-        if(typeof source.addEventListener==="function"){
-          state.webglContextLostHandler=event=>{
-            // Prevent the default WebGL loss action so the browser is allowed
-            // to restore this context when the page recreates its resources.
-            try{event?.preventDefault?.();}catch(_){}
-            state.contextLost=true;
-            state.pending.length=0;
-            state.waitingKeyframe=true;
-            state.forceKeyframe=true;
-            state.lastSampleHash=null;
-          };
-          state.webglContextRestoredHandler=()=>{
-            state.contextLost=false;
-            state.lastCapture=0;
-            state.lastSampleHash=null;
-            state.waitingKeyframe=true;
-            state.forceKeyframe=true;
-            state.lastKeyframeAt=-Infinity;
-          };
-          source.addEventListener("webglcontextlost",state.webglContextLostHandler,false);
-          source.addEventListener("webglcontextrestored",state.webglContextRestoredHandler,false);
-        }
+        bindNativeVideoContextListeners(state);
         state.outputContext=output.getContext("2d",{alpha:false,desynchronized:true});
         if(!state.outputContext)throw new Error("native-video-frame-surface-unavailable");
         const probe=document.createElement("canvas");
