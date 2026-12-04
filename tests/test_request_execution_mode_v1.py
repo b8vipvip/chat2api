@@ -85,6 +85,15 @@ def test_mode1_web_chat_and_mode2_api_ingress_are_stamped_from_real_entrypoints(
         assert store.get("req_mode2_history_probe_123456")["execution_mode"] == "mode2"
 
 
+def test_legacy_mode_inference_uses_only_unambiguous_v1_request_types():
+    from app.telemetry import request_execution_mode_value
+
+    assert request_execution_mode_value({"request_type": "responses"}) == "mode2"
+    assert request_execution_mode_value({"request_type": "image_generation"}) == "mode2"
+    assert request_execution_mode_value({"request_type": "text"}) == "unknown"
+    assert request_execution_mode_value({"web_chat_mode": True, "request_type": "text"}) == "mode1"
+
+
 def test_mode_filter_matches_table_and_batch_log_export_and_keeps_legacy_unknown(tmp_path, monkeypatch):
     app = _app(tmp_path)
     monkeypatch.setattr(main_module, "same_origin_admin_request", lambda request: True)
