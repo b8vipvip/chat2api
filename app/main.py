@@ -1431,6 +1431,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         key_id: str | None = Query(default=None),
         q: str | None = Query(default=None),
         source: str | None = Query(default=None, pattern="^(playground|external)$"),
+        execution_mode: str | None = Query(default=None, pattern="^(mode1|mode2|unknown)$"),
         since: str | None = Query(default=None, max_length=64),
         current_version_only: bool = Query(default=False),
     ) -> dict[str, object]:
@@ -1449,6 +1450,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         result = telemetry.query(
             limit=limit, offset=offset, status=status_filter, model=model,
             key_id=key_id, q=q, since=cutoff, source=source,
+            execution_mode=execution_mode,
             playground_request_ids=test_ids,
             current_version_only=current_version_only,
             server_version=SERVER_RUNTIME_VERSION,
@@ -1469,7 +1471,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "since": cutoff.isoformat() if cutoff is not None else None,
                     "current_version_only": current_version_only,
                     "q": q, "status": status_filter, "model": model,
-                    "source": source,
+                    "source": source, "execution_mode": execution_mode,
                 }}
 
     @app.get("/api/admin/requests/{request_id}", dependencies=[Depends(require_admin_key)])
@@ -1480,6 +1482,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Terminal records snapshot file processing. A later admin view must
         # query the owner-token-bound status, not assume the old state is live.
         current = dict(row)
+        from .telemetry import request_execution_mode_value
+        current["execution_mode"] = request_execution_mode_value(current)
         files = row.get("response_generated_files")
         if isinstance(files, list):
             live = []
@@ -3722,7 +3726,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request.scope["chat2api_mode1_web_chat"] = True
         request.scope["chat2api_web_chat_user_id"] = str(user["user_id"])
         adapter = request.app.state.chat_completions_adapter
-        response = await adapter(body, request, None, x_chat2api_request_id, principal)
+        from .telemetry import request_execution_mode_context
+        mode_token = request_execution_mode_context.set("mode1")
+        try:
+            response = await adapter(body, request, None, x_chat2api_request_id, principal)
+        finally:
+            request_execution_mode_context.reset(mode_token)
         if isinstance(response, Response):
             response.headers["Cache-Control"] = "private, no-store"
             response.headers["Vary"] = "Cookie"
