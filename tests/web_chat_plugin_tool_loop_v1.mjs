@@ -1560,3 +1560,19 @@ test("production server data-shaped GitHub previews render as native cards", () 
   assert.ok(findGithubCardNode(parent,node=>node.className==="message-tool-github-action"));
   assert.ok(source.includes("Array.isArray(preview.data) ? preview.data"));
 });
+
+
+test("global GitHub search results expose pagination without a repository selector", async () => {
+  const h = githubCardHarness();
+  const parent = new GithubCardNode("section");
+  h.api.renderGithubToolPreview(parent,"github.search_repositories",JSON.stringify({
+    data:[{full_name:"acme/project",description:"Example repository",url:"https://github.com/acme/project"}],
+    pagination:{page:1,per_page:10,has_more:true,total_count:31},
+  }),{arguments:JSON.stringify({query:"chat2api",page:1})});
+  const button=findGithubCardNode(parent,node=>node.className==="message-tool-github-action");
+  assert.ok(button,"global search pagination must be actionable without repository metadata");
+  await button.listeners.click();
+  assert.match(h.sent[0],/github\.search_repositories/);
+  assert.match(h.sent[0],/chat2api/);
+  assert.match(h.sent[0],/第 2 页/);
+});
