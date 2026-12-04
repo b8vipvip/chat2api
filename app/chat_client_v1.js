@@ -4128,7 +4128,7 @@
       if (message?.id === assistant.id || message?.role !== "assistant") continue;
       const recentEvents = [...(Array.isArray(message.toolEvents) ? message.toolEvents : [])].reverse();
       const priorityEvents = recentEvents.filter(event =>
-        /^GitHub · (?:get_pull_request$|get_pull_request_files$|list_pull_request_linked_issues$|list_pull_reviews$|list_pull_review_comments$|list_pull_comments$|list_pull_review_threads$|list_workflow_runs$|list_workflow_run_artifacts$|list_branches$|list_tags$|list_commits$|get_commit$|compare_commits$)/.test(String(event?.toolName || ""))
+        /^GitHub · (?:get_pull_request$|get_pull_request_files$|get_pull_request_file_patch$|list_pull_request_linked_issues$|list_pull_reviews$|list_pull_review_comments$|list_pull_comments$|list_pull_review_threads$|list_pull_review_thread_comments$|list_workflow_runs$|list_workflow_run_artifacts$|list_branches$|list_tags$|list_commits$|get_commit$|compare_commits$)/.test(String(event?.toolName || ""))
       );
       const orderedEvents = [...priorityEvents,...recentEvents.filter(event => !priorityEvents.includes(event))];
       for (const event of orderedEvents) {
@@ -4153,8 +4153,8 @@
       try {
         const args = JSON.parse(evidence.arguments || "{}");
         const preview = JSON.parse(evidence.resultPreview || "{}");
-        const rows = Array.isArray(preview.results) ? preview.results : [];
-        const tool = String(preview.tool || "");
+        const rows = Array.isArray(preview.results) ? preview.results : Array.isArray(preview.data) ? preview.data : [];
+        const tool = String(preview.tool || githubToolNameFromEvent(evidence.toolName) || "");
         if (preview.pagination?.has_more === true) {
           const page = Number(preview.pagination.page || args.page || 1);
           if (Number.isSafeInteger(page) && page >= 1 && page < 100) {
@@ -5671,7 +5671,8 @@
     let preview;
     try { preview = JSON.parse(resultPreview); } catch { return; }
     if (!preview || typeof preview !== "object") return;
-    const rows = Array.isArray(preview.results) ? preview.results.slice(0,50) : [];
+    const previewRows = Array.isArray(preview.results) ? preview.results : Array.isArray(preview.data) ? preview.data : [];
+    const rows = previewRows.slice(0,50);
     const pagination = preview.pagination && typeof preview.pagination === "object" ? preview.pagination : {};
     if (!rows.length && pagination.has_more !== true) return;
 
