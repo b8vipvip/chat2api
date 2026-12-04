@@ -1920,11 +1920,14 @@ class DotStore:
     def expire_manual(self):
         now=time.time()
         with self.tx() as db:
+            rows=db.execute("""SELECT owner,id,request_id FROM dot_tasks
+                WHERE status='manual' AND lease_until<=?""",(now,)).fetchall()
             db.execute("""UPDATE dot_tasks SET status='interrupted',lease_until=0,
                 error=CASE WHEN stop_requested=1 AND error!='' THEN error
                     ELSE 'Manual operation outcome uncertain; not replayed' END,
                 updated=?,browser_frame='' WHERE status='manual' AND lease_until<=?""",
                 (now,now))
+            return [{"owner":row["owner"],"id":row["id"],"request_id":row["request_id"]} for row in rows]
 
     def prune_device_retention(self):
         now=time.time()
@@ -3553,10 +3556,17 @@ class DotRuntime:
                     self.cleanup_jobs[key]=asyncio.create_task(self.cleanup_desktop_checkpoint(row))
         # Run device/evidence revocation before expiring manual leases. A one-second
         # tick keeps an expired device from being hidden by an earlier lease transition.
-        expired_manual = await asyncio.to_thread(self.store.prune_device_retention)
-        for row in expired_manual:
-            self.cancel_manual(row["owner"],row["id"],row["request_id"])
-        await asyncio.to_thread(self.store.expire_manual)
+        expired_device_manual = await asyncio.to_thread(self.store.prune_device_retention)
+        cancelled_keys=set()
+        for row in expired_device_manual:
+            key=(row["owner"],row["id"],row["request_id"])
+            cancelled_keys.add(key)
+            self.cancel_manual(*key)
+        expired_lease_manual = await asyncio.to_thread(self.store.expire_manual)
+        for row in expired_lease_manual:
+            key=(row["owner"],row["id"],row["request_id"])
+            if key not in cancelled_keys:
+                self.cancel_manual(*key)
         await self.revoke_desktop_autosave()
         await self.renew_desktop_autosave()
         await asyncio.to_thread(self.store.advance_device_waiters)
