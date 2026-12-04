@@ -97,6 +97,10 @@ class RequestState:
             paused += max(0.0, now - self.delivery_pause_started_mono)
         return max(0.0, now - float(started_mono) - paused)
 
+    async def wait_until_resumed(self) -> None:
+        while self.delivery_paused:
+            await self.delivery_resumed.wait()
+
     async def next_event(self, timeout: float | None = None) -> dict[str, Any]:
         async def read_next() -> dict[str, Any]:
             while True:
