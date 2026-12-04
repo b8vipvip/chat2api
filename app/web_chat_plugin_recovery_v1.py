@@ -85,7 +85,7 @@ def _is_github_inventory_request(user_text):
 
 def _is_github_count_request(user_text):
     """A count-only question can be answered from the provider's verified summary."""
-    if not _is_github_inventory_request(user_text):
+    if not _is_github_inventory_request(user_text) or _is_github_asset_analysis_request(user_text):
         return False
     return re.search(
         r"(?i)(?:几个|多少|数量|总数|count|how\s+many|number\s+of)",
