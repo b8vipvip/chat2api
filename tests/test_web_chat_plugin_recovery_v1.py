@@ -442,3 +442,63 @@ def test_deep_review_recovery_honors_36_call_budget_and_tool_history(tmp_path,mo
     assert answer["toolEventLimit"]==36
     assert len(answer["toolEvents"])==36
     assert store.plugin_task(*key,"status")["state"]=="completed"
+
+
+def test_server_github_event_preview_is_valid_bounded_and_keeps_pagination():
+    artifacts = [
+        {
+            "repository": "owner/repo", "run_id": 987654321, "artifact_id": index + 1,
+            "name": "artifact-" + str(index) + ".zip", "size_in_bytes": 1024 * (index + 1),
+            "expired": False, "expires_at": "2027-01-01T00:00:00Z",
+        }
+        for index in range(20)
+    ]
+    encoded = recovery._github_event_preview(
+        "github.list_workflow_run_artifacts",
+        {"data": artifacts, "pagination": {"page": 1, "per_page": 20, "has_more": True, "total_count": 21}},
+    )
+    preview = json.loads(encoded)
+    assert len(encoded) <= 6000
+    assert preview["tool"] == "github.list_workflow_run_artifacts"
+    assert preview["results"][0]["name"] == "artifact-0.zip"
+    assert preview["pagination"]["has_more"] is True
+    assert preview["pagination"]["total_count"] == 21
+
+    patch = "diff line\n" * 400
+    patch_preview = json.loads(recovery._github_event_preview(
+        "github.get_pull_request_file_patch",
+        {"data": [{"repository": "owner/repo", "pull_number": 12, "filename": "src/a.py",
+                   "patch": patch, "has_more": True, "next_offset": 4500}],
+         "pagination": {"has_more": True, "next_offset": 4500}},
+    ))
+    assert patch_preview["results"][0]["patch"].startswith("diff line")
+    assert patch_preview["results"][0]["next_offset"] == 4500
+    assert patch_preview["pagination"]["next_offset"] == 4500
+
+
+def test_prior_context_accepts_server_data_shape_and_event_tool_name():
+    bindings = {"github": "a" * 64}
+    conversation = {"messages": [
+        {"id": "old", "role": "assistant", "toolEvents": [{
+            "toolName": "github.list_pull_review_threads",
+            "status": "completed",
+            "arguments": json.dumps({"repository": "owner/repo", "pull_number": 12}),
+            "resultPreview": json.dumps({
+                "data": [{
+                    "repository": "owner/repo", "pull_number": 12, "thread_id": "PRRT_1",
+                    "comments_truncated": True, "comments_next_cursor": "comment-cursor",
+                }],
+                "pagination": {"has_more": True, "next_cursor": "thread-cursor"},
+            }),
+        }]},
+        {"id": "new", "role": "assistant", "pending": True, "recoveryStatus": "tool_planning"},
+    ]}
+    prior = recovery._prior_context_rows(conversation, "new", bindings)
+    assert len(prior) == 1
+    assert prior[0]["tool"] == "github.list_pull_review_threads"
+    assert recovery._allowed("github.list_pull_review_thread_comments", {
+        "repository": "owner/repo", "pull_number": 12, "thread_id": "PRRT_1", "cursor": "comment-cursor",
+    }, "继续审查 owner/repo PR #12", prior, bindings)
+    assert recovery._allowed("github.list_pull_review_threads", {
+        "repository": "owner/repo", "pull_number": 12, "cursor": "thread-cursor",
+    }, "继续审查 owner/repo PR #12", prior, bindings)
