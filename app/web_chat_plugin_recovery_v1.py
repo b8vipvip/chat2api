@@ -913,13 +913,17 @@ async def recover_one(app, key):
                 # Pagination is provenance-backed and deterministic; do not
                 # spend another model-planning request just to choose page+1.
                 planned_calls = continuation_calls
-                rid = ""
+                rid = "req_plugin_direct_" + hashlib.sha256(
+                    json.dumps([*key,next_round],separators=(",",":")).encode()
+                ).hexdigest()[:32]
             elif direct_calls:
                 # Explicit account inventory/asset requests have a fixed,
                 # read-only server tool path. Dispatch it before any model
                 # planning so a planner refusal/outage cannot suppress OAuth reads.
                 planned_calls = direct_calls
-                rid = ""
+                rid = "req_plugin_direct_" + hashlib.sha256(
+                    json.dumps([*key,next_round],separators=(",",":")).encode()
+                ).hexdigest()[:32]
             else:
                 reservation=await asyncio.to_thread(store.reserve_plugin_planner,*key,holder,next_round)
                 prompt = _planner_prompt(bindings)
