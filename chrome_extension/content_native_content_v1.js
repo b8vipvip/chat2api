@@ -447,6 +447,14 @@
       style.display!=="none" && style.visibility!=="hidden");
   }
 
+  function nativeElementVisible(element) {
+    if (!(element instanceof Element) || !element.isConnected ||
+        element.getAttribute?.("aria-hidden")==="true") return false;
+    const style=getComputedStyle(element),rect=element.getBoundingClientRect?.();
+    return Boolean(rect && rect.width>0 && rect.height>0 &&
+      style.display!=="none" && style.visibility!=="hidden");
+  }
+
   function controlLabel(element) {
     const labelled=[...(element.labels || [])]
       .map(label=>String(label.innerText || label.textContent || "").replace(/\s+/g," ").trim())
@@ -724,7 +732,8 @@
             element.parentElement?.closest?.("a[href],button,[role='button'],[role='link']") ||
             !roots.some(root=>root===menu || root.contains?.(menu)) ||
             !roots.some(root=>root===element || root.contains?.(element)) ||
-            computed.display==="none" || computed.visibility==="hidden")return null;
+            computed.display==="none" || computed.visibility==="hidden" ||
+            !nativeElementVisible(menu))return null;
         if(chars+label.length>textBudget){
           active.nativeStructuralFailure="interactive-menuitem-label-budget";
           truncated=true;
@@ -846,6 +855,7 @@
             element.parentElement?.closest?.("a[href],button,[role='button'],[role='link']") ||
             !rect || rect.width<=0 || rect.height<=0 ||
             computed.display==="none" || computed.visibility==="hidden" ||
+            !nativeElementVisible(element) ||
             !roots.some(root=>root===element || root.contains?.(element))) return null;
         if(chars+label.length>textBudget){
           active.nativeStructuralFailure="interactive-custom-action-label-budget";
@@ -2263,6 +2273,8 @@
     const menuAction=target.kind==="menu-action";
     const dialogAction=target.kind==="dialog-action";
     const popupTrigger=target.kind==="popup-trigger";
+    if ((menuAction || dialogAction || popupTrigger) && !nativeElementVisible(element))
+      return {ok:false,error:"native-control-hidden"};
     const unsafeScope=popupTrigger
       ? element.closest?.("form,nav,aside,header,footer,[role='menu'],[role='dialog'],[role='alertdialog'],[data-message-author-role='user'],[contenteditable='true']")
       : menuAction
@@ -2277,6 +2289,7 @@
           !target.roots?.some(root=>root.isConnected && (root===element || root.contains?.(element))))) ||
         (menuAction && (element.closest?.("[role='menu']")!==target.group ||
           !target.group?.isConnected || target.group.getAttribute?.("role")!=="menu" ||
+          !nativeElementVisible(target.group) ||
           !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group))) ||
           !target.roots?.some(root=>root.isConnected && (root===element || root.contains?.(element))))) ||
         element.parentElement?.closest?.("a[href],button,[role='button'],[role='link']"))
