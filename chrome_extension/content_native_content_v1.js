@@ -2207,7 +2207,7 @@
   function nativeGridCellIdentityIsCurrent(element,target) {
     const group=target?.group,identity=target?.identity;
     if(!group?.isConnected || !identity || group.getAttribute?.("role")!=="grid" ||
-        element.closest?.("[role='grid']")!==group)return false;
+        element.closest?.("[role='grid']")!==group || !nativeElementVisible(element))return false;
     const rowElement=element.closest?.("[role='row']");
     if(identity.rowElement && rowElement!==identity.rowElement)return false;
     const rowRaw=element.getAttribute?.("aria-rowindex") ?? rowElement?.getAttribute?.("aria-rowindex") ?? null;
