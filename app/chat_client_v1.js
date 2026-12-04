@@ -1106,7 +1106,17 @@
   }
 
   function hasPersistableConversation(conversation) {
-    return Boolean(conversation && serverConversationPayload(conversation).messages.length > 0);
+    if (!conversation) return false;
+    const messages = serverConversationPayload(conversation).messages;
+    return messages.some(message => {
+      if (message.role === "user") return true;
+      if (message.role !== "assistant") return false;
+      const content = typeof message.content === "string"
+        ? Boolean(message.content.trim())
+        : Boolean(message.content && message.content.length);
+      return content || message.pending || (message.toolEvents || []).length > 0 ||
+        (message.references || []).length > 0;
+    });
   }
 
   function retainRecentConversations(rows, activeId = state.activeConversationId) {
