@@ -1776,3 +1776,68 @@ test("global GitHub search results expose pagination without a repository select
   assert.match(h.sent[0],/chat2api/);
   assert.match(h.sent[0],/第 2 页/);
 });
+
+
+test("GitHub account inventory cards show all rows in a page and an actionable next segment", async () => {
+  const h = githubCardHarness();
+  const parent = new GithubCardNode("section");
+  h.api.renderGithubToolPreview(parent,"github.list_user_repositories",JSON.stringify({
+    summary:{
+      account_login:"wikia2",account_url:"https://github.com/wikia2",
+      visible_count:65,total_count:65,public_count:65,private_count:0,
+      private_access_available:true,count_complete:true,public_count_complete:true,
+      private_count_complete:true,sample_truncated:false,
+    },
+    results:Array.from({length:50},(_,index)=>({
+      full_name:"wikia2/repo-" + (index+1),private:false,language:"TypeScript",
+      default_branch:"main",url:"https://github.com/wikia2/repo-" + (index+1),
+    })),
+    pagination:{page:1,per_page:50,has_more:true,total_count:65},
+  }),{arguments:"{}"});
+  assert.match(parent.textContent,/总计 65 个仓库/);
+  assert.match(parent.textContent,/wikia2\\/repo-50/);
+  const button=findGithubCardNode(parent,node=>node.className==="message-tool-github-action");
+  assert.ok(button,"the next inventory segment must be actionable");
+  await button.listeners.click();
+  assert.match(h.sent[0],/github\\.list_user_repositories/);
+  assert.match(h.sent[0],/第 2 页/);
+});
+
+
+test("GitHub project asset cards render stack, dependency evidence and relationship distinctions", async () => {
+  const h = githubCardHarness();
+  const parent = new GithubCardNode("section");
+  h.api.renderGithubToolPreview(parent,"github.analyze_user_repositories",JSON.stringify({
+    summary:{
+      account_login:"wikia2",account_url:"https://github.com/wikia2",
+      page:1,per_page:20,repositories_analyzed:1,
+      analysis_scope:"根目录 README、依赖清单和 Languages API",
+      note:"共同依赖不等同于项目之间存在调用关系。",
+    },
+    results:[{
+      repository:"wikia2/chat2api",full_name:"wikia2/chat2api",
+      url:"https://github.com/wikia2/chat2api",project_type:"Web 前端 / 全栈应用",
+      technology_stack:["TypeScript","Next.js"],frameworks:["Next.js","React"],
+      manifest:"package.json",dependencies:["next","react","qnbot"],
+      internal_dependencies:["wikia2/qnbot"],shared_dependencies:["react"],
+      related_repositories:["wikia2/qnbot"],readme_summary:"Project README evidence",
+      analysis_confidence:"high",
+    }],
+    pagination:{page:1,per_page:20,has_more:true},
+  }),{arguments:"{}"});
+  assert.match(parent.textContent,/GitHub 项目资产分析/);
+  assert.match(parent.textContent,/Web 前端/);
+  assert.match(parent.textContent,/TypeScript/);
+  assert.match(parent.textContent,/package\\.json/);
+  assert.match(parent.textContent,/next、react、qnbot/);
+  assert.match(parent.textContent,/可能的仓库间依赖/);
+  assert.match(parent.textContent,/共同依赖（不代表直接调用关系）/);
+  assert.match(parent.textContent,/README 明确引用/);
+  const button=findGithubCardNode(parent,node=>node.className==="message-tool-github-action");
+  assert.ok(button,"the next project-analysis page must be actionable");
+  await button.listeners.click();
+  assert.match(h.sent[0],/github\\.analyze_user_repositories/);
+  assert.match(h.sent[0],/第 2 页/);
+});
+
+
