@@ -494,16 +494,16 @@ def _new_call(event: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _collect(state: Any, timeout: int, include_sources: bool) -> tuple[str, list[dict[str, Any]]]:
-    deadline = asyncio.get_running_loop().time() + timeout
+    started_at = time.perf_counter()
     text = ""
     calls: list[dict[str, Any]] = []
     by_id: dict[str, dict[str, Any]] = {}
     while True:
-        remaining = deadline - asyncio.get_running_loop().time()
+        remaining = timeout - state.active_elapsed_seconds(started_at)
         if remaining <= 0:
             raise asyncio.TimeoutError
         try:
-            event = await asyncio.wait_for(state.queue.get(), timeout=min(1.0, remaining))
+            event = await state.next_event(timeout=min(1.0, remaining))
         except asyncio.TimeoutError:
             continue
         kind = str(event.get("type") or "")
@@ -545,7 +545,7 @@ async def _stream(app: FastAPI, request: Request, state: Any, *, principal: ApiP
     raw_seen = ""
     media_gate = StreamMediaMarkerGate()
     message_added = False
-    deadline = asyncio.get_running_loop().time() + timeout
+    started_at = time.perf_counter()
     created = _response(response_id, body, prompt, "", [], created_at, status="in_progress")
     created["usage"] = None
     yield _sse("response.created", seq, response=created)
@@ -557,12 +557,14 @@ async def _stream(app: FastAPI, request: Request, state: Any, *, principal: ApiP
                 except Exception:
                     pass
                 return
-            remaining = deadline - asyncio.get_running_loop().time()
+            remaining = timeout - state.active_elapsed_seconds(started_at)
             if remaining <= 0:
                 raise asyncio.TimeoutError
             try:
-                event = await asyncio.wait_for(state.queue.get(), timeout=min(1.0, remaining))
+                event = await state.next_event(timeout=min(1.0, remaining))
             except asyncio.TimeoutError:
+                if state.delivery_paused:
+                    yield ": chat2api-keepalive\\n\\n"
                 continue
             kind = str(event.get("type") or "")
             if kind == "chat.tool.call" and str(event.get("tool_name") or "") == "web.run":
