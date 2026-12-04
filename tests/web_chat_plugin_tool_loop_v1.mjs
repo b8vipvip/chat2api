@@ -1312,5 +1312,6 @@ test("deep PR review gets a larger bounded tool budget than ordinary chat", asyn
   );
   assert.equal(result.toolCalls,12);
   assert.equal(result.plannerRequests,5);
+  assert.equal(h.assistant.toolEvents.length,12,"deep review evidence must survive the normal six-event UI window");
   assert.equal(h.calls.length,12);
 });
