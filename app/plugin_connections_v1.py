@@ -1578,16 +1578,15 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         page = _github_page(payload.get("page"))
                         response = await github_request("GET", 
                             "https://api.github.com/repos/" + repository + "/pulls/" + str(pull_number) + "/files",
-                            params={"per_page": 50, "page": page},
+                            params={"per_page": 30, "page": page},
                             headers=github_headers,
                         )
                         response.raise_for_status()
                         payload_rows = response.json()
                         if not isinstance(payload_rows, list):
                             raise HTTPException(502, "GitHub returned an invalid pull request file list", headers=_PRIVATE_HEADERS)
-                        link_header = str(getattr(response, "headers", {}).get("Link") or "")
                         has_more = _github_has_more(response)
-                        pagination = {"page": page, "per_page": 50, "has_more": has_more}
+                        pagination = {"page": page, "per_page": 30, "has_more": has_more}
                         data = [{
                             "repository": repository,
                             "number": pull_number,
@@ -1604,7 +1603,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             "patch_available": isinstance(row.get("patch"), str),
                             "patch": str(row.get("patch") or "")[:2000],
                             "patch_truncated": len(str(row.get("patch") or "")) > 2000,
-                        } for row in payload_rows[:50] if isinstance(row, dict)]
+                        } for row in payload_rows[:30] if isinstance(row, dict)]
                     elif tool_name == "get_pull_request_file_patch":
                         repository = _github_repo_name(payload.get("repository"))
                         pull_number = _github_resource_number(payload.get("pull_number"))
@@ -1861,6 +1860,11 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         if not base_ref or not head_ref or base_ref == head_ref:
                             raise HTTPException(422, "base and head must be two distinct GitHub refs", headers=_PRIVATE_HEADERS)
                         page = _github_page(payload.get("page"))
+                        file_offset = payload.get("file_offset", 0)
+                        if type(file_offset) is not int or not 0 <= file_offset <= 280 or file_offset % 20:
+                            raise HTTPException(422, "file_offset must be a multiple of 20 between 0 and 280", headers=_PRIVATE_HEADERS)
+                        if page != 1 and file_offset:
+                            raise HTTPException(422, "file_offset is supported only on compare page 1", headers=_PRIVATE_HEADERS)
                         compare_path = quote(base_ref, safe="/") + "..." + quote(head_ref, safe="/")
                         response = await github_request(
                             "GET", "https://api.github.com/repos/" + repository + "/compare/" + compare_path,
@@ -1871,6 +1875,9 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         if not isinstance(raw, dict):
                             raise HTTPException(502, "Invalid GitHub compare response", headers=_PRIVATE_HEADERS)
                         raw_files = raw.get("files") if isinstance(raw.get("files"), list) else []
+                        files_on_page = raw_files[file_offset:file_offset + 20] if page == 1 else []
+                        files_has_more = page == 1 and file_offset + 20 < len(raw_files)
+                        next_file_offset = file_offset + 20 if files_has_more else None
                         data = [{
                             "repository": repository, "base": base_ref, "head": head_ref,
                             "status": str(raw.get("status") or "")[:40],
@@ -1888,20 +1895,26 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 "status": str(row.get("status") or "")[:40],
                                 "additions": row.get("additions"), "deletions": row.get("deletions"),
                                 "changes": row.get("changes"),
-                                "patch": str(row.get("patch") or "")[:3000],
+                                "patch": str(row.get("patch") or "")[:1000],
                                 "patch_available": isinstance(row.get("patch"), str),
-                                "patch_truncated": len(str(row.get("patch") or "")) > 3000,
-                                "url": row.get("blob_url") or row.get("html_url"),
-                            } for row in raw_files[:100] if isinstance(row, dict)],
+                                "patch_truncated": len(str(row.get("patch") or "")) > 1000,
+                            } for row in files_on_page[:20] if isinstance(row, dict)],
                             "files_returned_by_github": len(raw_files) if page == 1 else None,
-                            "files_included": min(len(raw_files), 100) if page == 1 else 0,
-                            "files_truncated": page == 1 and len(raw_files) > 100,
+                            "files_included": len(files_on_page) if page == 1 else 0,
+                            "files_truncated": files_has_more,
+                            "files_has_more": files_has_more,
+                            "next_file_offset": next_file_offset,
+                            "file_offset": file_offset if page == 1 else None,
                             "files_api_cap_reached": page == 1 and len(raw_files) >= 300,
                             "files_only_on_first_page": True,
                             "files_available_on_this_page": page == 1,
                             "url": "https://github.com/" + repository + "/compare/" + compare_path,
                         }]
-                        pagination = {"page": page, "per_page": 100, "has_more": _github_has_more(response)}
+                        pagination = {
+                            "page": page, "per_page": 100, "has_more": _github_has_more(response),
+                            "file_offset": file_offset if page == 1 else None,
+                            "files_has_more": files_has_more, "next_file_offset": next_file_offset,
+                        }
                     elif tool_name == "list_directory":
                         repository = _github_repo_name(payload.get("repository"))
                         path_value = payload.get("path", "")
