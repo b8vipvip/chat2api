@@ -940,7 +940,7 @@
 
   function normalizeToolEvents(value, role) {
     if (role !== "assistant" || !Array.isArray(value)) return [];
-    return value.slice(-6).map(item => {
+    return value.slice(-36).map(item => {
       if (!item || typeof item !== "object") return null;
       const toolName = safeToolName(item.toolName);
       const callIdRaw = String(item.callId || "").slice(0,128);
@@ -1179,7 +1179,7 @@
           ...(refs.length ? {references:refs} : {}),
         });
       }
-      const combinedToolEvents = [...mergedEvents.values()].slice(-6);
+      const combinedToolEvents = [...mergedEvents.values()].slice(-36);
       const mergedPlayback=existing.requestId && existing.requestId===message.requestId
         ? normalizeMediaPlayback([...normalizeMediaPlayback(existing.mediaPlayback),...normalizeMediaPlayback(message.mediaPlayback)]) : [];
       const withMergedReferences = row => ({
@@ -3588,7 +3588,9 @@
     };
     assistant.toolEvents = Array.isArray(assistant.toolEvents) ? assistant.toolEvents : [];
     assistant.toolEvents.push(event);
-    while (assistant.toolEvents.length > 6) assistant.toolEvents.shift();
+    const eventLimit = Number.isSafeInteger(assistant.toolEventLimit)
+      ? Math.max(6,Math.min(36,assistant.toolEventLimit)) : 6;
+    while (assistant.toolEvents.length > eventLimit) assistant.toolEvents.shift();
     saveHistory();
     renderAll();
     return event;
@@ -3976,10 +3978,15 @@
     const knownGithubReviewThreadPageCursorRefs = new Set();
     const activeConversation = (state.conversations || []).find(row => row?.id === state.activeConversationId);
     const priorPluginEvidence = [];
-    let evidenceBudget = 50000;
+    let evidenceBudget = 100000;
     for (const message of [...(activeConversation?.messages || [])].reverse()) {
       if (message?.id === assistant.id || message?.role !== "assistant") continue;
-      for (const event of [...(Array.isArray(message.toolEvents) ? message.toolEvents : [])].reverse()) {
+      const recentEvents = [...(Array.isArray(message.toolEvents) ? message.toolEvents : [])].reverse();
+      const priorityEvents = recentEvents.filter(event =>
+        /^GitHub · (?:get_pull_request$|get_pull_request_files$|list_pull_request_linked_issues$|list_pull_reviews$|list_pull_review_comments$|list_pull_comments$|list_pull_review_threads$|list_workflow_runs$|list_workflow_run_artifacts$|list_branches$|list_tags$|list_commits$|get_commit$|compare_commits$)/.test(String(event?.toolName || ""))
+      );
+      const orderedEvents = [...priorityEvents,...recentEvents.filter(event => !priorityEvents.includes(event))];
+      for (const event of orderedEvents) {
         if (event?.status !== "completed" || typeof event.resultPreview !== "string") continue;
         const evidence = {
           message_created_at:String(message.createdAt || ""),
@@ -3993,7 +4000,7 @@
         priorPluginEvidence.unshift(evidence);
         evidenceBudget -= weight;
       }
-      if (evidenceBudget <= 0 || priorPluginEvidence.length >= 8) break;
+      if (evidenceBudget <= 0 || priorPluginEvidence.length >= 16) break;
     }
     // Rehydrate provenance from the bounded, user-owned conversation evidence so
     // follow-up turns can safely refer to previously discovered GitHub resources.
@@ -4220,6 +4227,7 @@
     let limitReached = false;
     const deepReviewRequested = /(?:\bPR\b|pull request)/i.test(userPromptText)
       && /(?:深度审查|完整审查|审查|review|diff|差异)/i.test(userPromptText);
+    assistant.toolEventLimit = deepReviewRequested ? 36 : 6;
     const maxRounds = deepReviewRequested ? 12 : 3;
     const maxToolCalls = deepReviewRequested ? 36 : 9;
 
@@ -5371,7 +5379,7 @@
         }
       }
       if (enriched) {
-        while (rows.length > 6) rows.shift();
+        while (rows.length > 36) rows.shift();
         assistant.toolEvents = rows;
         saveHistory();
       }
@@ -5393,7 +5401,7 @@
         ...references,
       ]);
     }
-    while (rows.length > 6) rows.shift();
+    while (rows.length > 36) rows.shift();
     assistant.toolEvents = rows;
     saveHistory();
     return true;
@@ -7024,7 +7032,7 @@
               if (!merged.has(key) || ["completed","failed"].includes(event.status))
                 merged.set(key,event);
             }
-            message.toolEvents = [...merged.values()].slice(-6);
+            message.toolEvents = [...merged.values()].slice(-36);
             message.references = normalizeToolReferences([
               ...(message.references || []),
               ...message.toolEvents.flatMap(event=>event.references || []),
@@ -7065,8 +7073,8 @@
     if (!message || message.role !== "assistant" || message.pending ||
         !["error","cancelled"].includes(message.recoveryStatus)) return [];
     const evidence = [];
-    let remaining = 8000;
-    for (const event of (Array.isArray(message.toolEvents) ? message.toolEvents : []).slice(-6)) {
+    let remaining = 20000;
+    for (const event of (Array.isArray(message.toolEvents) ? message.toolEvents : []).slice(-12)) {
       if (event.status !== "completed" || typeof event.resultPreview !== "string" ||
           event.resultPreview.length > 6000) continue;
       try {
