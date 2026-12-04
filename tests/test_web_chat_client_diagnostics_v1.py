@@ -55,6 +55,17 @@ def _event(event_id: str = "event_test_0001") -> ClientDiagnosticEvent:
             "duration_ms": 1200,
             "prompt": "private prompt must not be stored",
             "api_key": "sk-secret-value-must-not-be-stored",
+            "operation": "status",
+            "task_state": "interrupted",
+            "recoverable": False,
+            "server_finalized": True,
+            "rounds": 1,
+            "tool_calls": 1,
+            "tool_event_count": 1,
+            "last_tool_name": "github.list_user_repositories",
+            "last_tool_status": "completed",
+            "providers": "github",
+            "message_id": "message_assistant_01",
         },
     )
 
@@ -66,6 +77,10 @@ def test_diagnostic_store_persists_deduplicates_and_redacts_across_instances(tmp
     assert "prompt" not in row["details"]
     assert "api_key" not in row["details"]
     assert row["details"]["model_id"] == "gpt-6"
+    assert row["details"]["task_state"] == "interrupted"
+    assert row["details"]["server_finalized"] is True
+    assert row["details"]["last_tool_name"] == "github.list_user_repositories"
+    assert row["details"]["message_id"] == "message_assistant_01"
 
     assert asyncio.run(store.append_many([row])) == 1
     reopened = WebChatClientDiagnosticStore(tmp_path)
