@@ -930,3 +930,30 @@ def test_github_inventory_http_failure_is_returned_without_fallback_planner_call
     assert "重新连接 GitHub" in answer["content"]
     assert answer["toolEvents"][0]["toolName"] == "github.list_user_repositories"
     assert answer["toolEvents"][0]["status"] == "failed"
+
+
+def test_github_inventory_count_answer_uses_only_verified_account_summary():
+    complete=[{
+        "tool":"github.list_user_repositories","arguments":{"page":1},
+        "result":{"status":200,"body":{"summary":{
+            "account_login":"wikia2","private_access_available":True,
+            "total_count":3,"public_count":2,"private_count":1,"count_complete":True,
+        }}},
+    }]
+    answer=recovery._github_inventory_count_answer(
+        complete,"@github 你能否看到我的github仓库有几个项目？",
+    )
+    assert answer == "GitHub 账户 @wikia2 共有 3 个仓库：Public 2 个，Private 1 个。"
+
+    public_only=[{
+        "tool":"github.list_user_repositories","arguments":{"page":1},
+        "result":{"status":200,"body":{"summary":{
+            "account_login":"wikia2","private_access_available":False,
+            "public_count":2,"private_count":None,"total_count":None,"count_complete":False,
+        }}},
+    }]
+    answer=recovery._github_inventory_count_answer(
+        public_only,"@github 你能否看到我的github仓库有几个项目？",
+    )
+    assert "Public 仓库" in answer
+    assert "无法确认私有仓库数量和账户总数" in answer
