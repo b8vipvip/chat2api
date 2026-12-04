@@ -1144,6 +1144,12 @@ def test_github_extended_read_tools_are_bounded_and_use_connected_user(tmp_path:
             assert response.status_code == 200, response.text
             assert response.json()["data"][0][field] == value
             assert response.json()["pagination"]["page"] == 1
+            if tool in {"list_issue_comments","list_pull_reviews","list_pull_review_comments","list_pull_comments"}:
+                assert response.json()["pagination"]["per_page"] == 5
+                assert calls[-1][1]["per_page"] == 5
+            elif tool == "list_branches":
+                assert response.json()["pagination"]["per_page"] == 20
+                assert calls[-1][1]["per_page"] == 20
             if tool == "get_commit":
                 commit_row = response.json()["data"][0]
                 assert commit_row["files_returned_by_github"] == 6
