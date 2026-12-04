@@ -1163,6 +1163,48 @@ def test_plugin_provider_result_journal_recovers_full_response_and_fences_old_ho
     assert reopened.plugin_result(*successor, second)["state"] == "denied"
 
 
+def test_extended_plugin_journal_supports_more_than_six_results_and_three_rounds(tmp_path: Path, monkeypatch):
+    import app.web_chat_conversations_v1 as module
+    now = [1000.0]
+    monkeypatch.setattr(module.time, "time", lambda: now[0])
+    store = WebChatConversationStoreV1(tmp_path)
+    cid, mid, holder = "c2a_extended_plugin_0001", "message_assistant_01", "holder_extended"
+    conversation = _conversation(cid)
+    conversation["messages"][1].update(pending=True, recoveryStatus="tool_planning")
+    assert store.upsert("alice", conversation, 0)[0]
+    assert store.plugin_task("alice", cid, mid, "claim", holder)["granted"]
+
+    for round_number in range(1, 8):
+        if round_number > 1:
+            reservation = store.reserve_plugin_planner("alice", cid, mid, holder, round_number)
+            assert reservation and reservation["new"] is True
+        args = {"page": round_number}
+        plan = {
+            "request_id": f"req_extended_plan_{round_number:02d}",
+            "model": "gpt-6",
+            "start_tool_calls": round_number - 1,
+            "calls": [{"name":"github.list_user_repositories","arguments":args}],
+        }
+        checkpoint = {
+            "rounds": round_number,
+            "tool_calls": round_number - 1,
+            "tool_events": [],
+            "tool_event_limit": 36,
+            "plan": plan,
+            "auto_resume": True,
+            "resume_connections": {"github":"a" * 64},
+        }
+        assert store.plugin_task("alice", cid, mid, "checkpoint", holder, checkpoint)["granted"]
+        result_key = ("alice", cid, mid, holder, round_number, "github.list_user_repositories")
+        assert store.plugin_result(*result_key, args)["state"] == "claimed"
+        result = {"status":200,"body":{"data":[{"full_name":f"owner/repo-{round_number}"}]}}
+        assert store.plugin_result(*result_key, args, result)["state"] == "completed"
+
+    assert store.plugin_result(*result_key, args)["result"] == result
+    with sqlite3.connect(store.path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM web_chat_plugin_results").fetchone()[0] == 7
+
+
 def test_completed_native_only_turn_is_preserved_and_owner_checked(tmp_path: Path):
     import pytest
     from types import SimpleNamespace
@@ -1382,12 +1424,12 @@ def test_deep_review_tool_event_limits_are_bounded_and_persisted():
         _normalize_tool_events(events[:7], "assistant")
 
     checkpoint = _normalize_plugin_checkpoint({
-        "rounds": 12,
+        "rounds": 36,
         "tool_calls": 36,
         "tool_events": events,
         "tool_event_limit": 36,
     })
-    assert checkpoint["rounds"] == 12
+    assert checkpoint["rounds"] == 36
     assert checkpoint["tool_calls"] == 36
     assert checkpoint["tool_event_limit"] == 36
     assert len(checkpoint["tool_events"]) == 36
@@ -1397,7 +1439,7 @@ def test_deep_review_tool_event_limits_are_bounded_and_persisted():
     assert "tool_event_limit" not in legacy_checkpoint
     with pytest.raises(ValueError, match="invalid plugin checkpoint counters"):
         _normalize_plugin_checkpoint({
-            "rounds": 13, "tool_calls": 36, "tool_events": events,
+            "rounds": 37, "tool_calls": 36, "tool_events": events,
             "tool_event_limit": 36,
         })
     with pytest.raises(ValueError, match="invalid plugin checkpoint counters"):
