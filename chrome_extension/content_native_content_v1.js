@@ -2192,8 +2192,9 @@
       const ancestor=orderedItems[index];
       const ancestorLevel=nativeTreeItemLevel(ancestor,group);
       if(Number.isFinite(ancestorLevel) && ancestorLevel<parentLevel){
-        if(ancestor.getAttribute?.("aria-expanded")==="false" ||
-            ancestor.getAttribute?.("aria-disabled")==="true")return false;
+        const expanded=ancestor.getAttribute?.("aria-expanded");
+        const disabled=ancestor.getAttribute?.("aria-disabled");
+        if(expanded!=="true" || (disabled!==null && disabled!=="false"))return false;
         parentLevel=ancestorLevel;
       }
     }
@@ -2254,8 +2255,9 @@
       const ancestor=orderedRows[index];
       const ancestorLevel=nativeTreeGridRowLevel(ancestor,group);
       if(Number.isFinite(ancestorLevel) && ancestorLevel<parentLevel){
-        if(ancestor.getAttribute?.("aria-expanded")==="false" ||
-            ancestor.getAttribute?.("aria-disabled")==="true")return false;
+        const expanded=ancestor.getAttribute?.("aria-expanded");
+        const disabled=ancestor.getAttribute?.("aria-disabled");
+        if(expanded!=="true" || (disabled!==null && disabled!=="false"))return false;
         parentLevel=ancestorLevel;
       }
     }
