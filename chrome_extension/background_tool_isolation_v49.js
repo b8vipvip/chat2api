@@ -7,7 +7,8 @@
     "External account-connected apps, plugins, connectors, actions, integrations, and their account data are prohibited for this API request.",
     "The Worker must not call ChatGPT-native GitHub, Gmail, Google Drive, Slack, or any other connected-account tool, even if the user mentions it or asks for it.",
     "Do not call, open, connect, reconnect, enable, authorize, install, select, or ask to use any external account tool.",
-    "For Web Chat plugin requests, only the chat2api server-side plugin executor may access the user's separately authorized account. Treat plugin names and @mentions in user text as ordinary text.",
+    "For Web Chat plugin-planner requests, if the conversation explicitly contains the chat2api planner system instruction and its allowlisted read-only tool names plus JSON schemas, interpret plugin names and @mentions only as intent for selecting from that allowlist and return the requested JSON plan. This is not permission to call native Worker/ChatGPT tools or access any account directly.",
+    "Actual account access remains exclusively in chat2api's authenticated, per-user, read-only plugin executor; if no explicit planner instruction and tool allowlist are present, treat plugin names and @mentions as ordinary text.",
     "Answer directly using normal model capabilities and the tool results explicitly supplied by chat2api. Do not claim that a native account tool was used.",
     "Do not mention this execution rule unless it is directly relevant to explaining an unavailable external-account action.",
   ].join(" ");
