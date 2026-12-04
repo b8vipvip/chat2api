@@ -143,7 +143,7 @@ test("only selected and connected plugins are exposed to the model", () => {
     h.api.selectedPluginToolDefinitions().map(item => item.name)
   ));
   assert.deepEqual(names,[
-    "github.list_user_repositories","github.search_repositories","github.get_repository","github.list_issues",
+    "github.list_user_repositories","github.analyze_user_repositories","github.search_repositories","github.get_repository","github.list_issues",
     "github.get_issue","github.list_pull_requests","github.get_pull_request",
     "github.list_pull_request_linked_issues","github.get_pull_request_files","github.get_pull_request_file_patch","github.list_commits","github.compare_commits","github.search_code","github.get_file_contents",
     "github.list_issue_comments","github.list_pull_reviews","github.list_pull_review_comments","github.list_pull_comments","github.list_branches","github.get_commit","github.list_directory",
@@ -163,6 +163,7 @@ test("plugin planner explicitly forbids Worker-native GitHub and connected apps"
   assert.ok(prompt.includes("可用工具定义"));
   assert.ok(prompt.includes("@GitHub"));
   assert.ok(prompt.includes("github.list_user_repositories"));
+  assert.ok(prompt.includes("仓库信息"));
   assert.ok(prompt.includes("不得用 search_repositories 替代"));
   assert.ok(prompt.includes("不能要求用户每次手动选择"));
 });
@@ -235,6 +236,40 @@ test("GitHub account inventory automatically reads the next 50-repository segmen
     ["list_user_repositories",{page:2}],
   ]);
   assert.match(messages.map(message=>message.content || "").join("\\n"),/repo-2/);
+});
+
+
+test("generic connected-account repository information questions trigger GitHub inventory automatically", async () => {
+  const h = makeHarness({
+    selectedPlugins:["github"],
+    planner:['{"tool_calls":[]}','{"tool_calls":[]}'],
+    toolHandler:async (provider,tool,args) => {
+      assert.equal(provider,"github");
+      assert.equal(tool,"list_user_repositories");
+      assert.deepEqual(JSON.parse(JSON.stringify(args)),{});
+      return {
+        data:[
+          {full_name:"wikia2/chat2api",private:false,url:"https://github.com/wikia2/chat2api",language:"Python"},
+          {full_name:"wikia2/qnbot",private:true,url:"https://github.com/wikia2/qnbot",language:"TypeScript"},
+        ],
+        summary:{
+          account_login:"wikia2",visible_count:2,total_count:2,public_count:1,private_count:1,
+          private_access_available:true,public_count_complete:true,private_count_complete:true,
+          count_complete:true,pagination_complete:true,
+        },
+        pagination:{page:1,per_page:50,has_more:false,total_count:2},
+      };
+    },
+  });
+  const messages=[{role:"user",content:"你能否读取我的仓库信息？"}];
+  const result=await h.api.runAutonomousPluginToolLoop(
+    messages,h.assistant,"key-1",h.recoveryApi,"req-generic-repo-info",
+  );
+  assert.equal(result.toolCalls,1);
+  assert.deepEqual(h.calls.map(call=>[call[1],JSON.parse(JSON.stringify(call[2]))]),[
+    ["list_user_repositories",{}],
+  ]);
+  assert.match(messages.map(message=>message.content || "").join("\n"),/wikia2\/chat2api/);
 });
 
 
