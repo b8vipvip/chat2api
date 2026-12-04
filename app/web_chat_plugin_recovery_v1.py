@@ -463,11 +463,13 @@ def _compact_github_preview_value(value, *, key="", tool="", depth=0):
             limit = 500
         elif key in {"body", "description", "message", "snippet", "log_excerpt"}:
             if tool == "github.list_user_repositories" and key == "description":
-                limit = 320
+                limit = 160
+            elif tool == "github.analyze_user_repositories" and key == "description":
+                limit = 200
             else:
                 limit = 700 if tool in {"github.list_pull_review_threads", "github.list_pull_review_thread_comments"} else 900
         elif key == "readme_summary":
-            limit = 420
+            limit = 240
         elif key == "content":
             limit = 1200
         else:
@@ -531,8 +533,8 @@ def _github_event_preview(tool, body, *, limit=None):
     if len(raw_data) > len(results):
         preview["results_truncated"] = True
     max_chars = limit or (
-        30000 if tool in {"github.get_pull_request_files", "github.compare_commits", "github.list_user_repositories"}
-        else 24000 if tool == "github.analyze_user_repositories" else 6000
+        30000 if tool in {"github.get_pull_request_files", "github.compare_commits", "github.list_user_repositories", "github.analyze_user_repositories"}
+        else 6000
     )
     encoded = json.dumps(preview, ensure_ascii=False, separators=(",", ":"))
     while len(encoded) > max_chars and preview["results"]:
