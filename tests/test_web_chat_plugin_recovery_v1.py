@@ -310,7 +310,10 @@ def test_artifact_pr_patch_compare_and_prior_turn_provenance():
         }]),
     ]
     assert recovery._allowed("github.get_issue",repo|{"issue_number":44},prompt,history,bindings)
+    # The cross-repository target is authorized only because it was returned
+    # as a structured linked_issue_refs repository by the PR provider result.
     assert recovery._allowed("github.get_issue",{"repository":"owner/shared","issue_number":45},prompt,history,bindings)
+    assert not recovery._allowed("github.get_issue",{"repository":"owner/unrelated","issue_number":45},prompt,history,bindings)
     assert recovery._allowed("github.list_pull_request_linked_issues",repo|{"pull_number":12,"cursor":"linked-cursor-1"},prompt,history,bindings)
     linked_page=row("github.list_pull_request_linked_issues",repo|{"pull_number":12,"cursor":"linked-cursor-1"},[{
         "repository":"owner/repo","pull_number":12,"linked_issue_refs":[{"repository":"owner/another","number":46}],

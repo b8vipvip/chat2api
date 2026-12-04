@@ -187,6 +187,10 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False):
                         linked_repo = linked.get("repository")
                         linked_number = linked.get("number")
                         if isinstance(linked_repo,str) and _REPO_EXACT.fullmatch(linked_repo) and number(linked_number):
+                            # A linked Issue may live in a different repository.
+                            # Admit only this structured GraphQL repository reference,
+                            # not arbitrary repository names found in issue text.
+                            repos.add(linked_repo)
                             issues.add((linked_repo,linked_number))
                 pull_number = params.get("pull_number") if source=="github.list_pull_request_linked_issues" else n
                 next_cursor = item.get("linked_issues_next_cursor")
