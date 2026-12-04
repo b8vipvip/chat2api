@@ -860,7 +860,7 @@ test("empty draft conversations stay out of local history and remote synchroniza
   assert.ok(helperStart>=0&&helperEnd>helperStart&&persistStart>=0&&persistEnd>persistStart&&saveStart>=0&&saveEnd>saveStart);
   const run=vm.runInContext(
     source.slice(helperStart,helperEnd)+source.slice(persistStart,persistEnd)+
-      source.slice(saveStart,saveEnd)+"\\nsaveHistory",context
+      source.slice(saveStart,saveEnd)+"\nsaveHistory",context
   );
   run();
   assert.deepEqual(Array.from(savedRows,row=>row.id),[real.id]);
@@ -884,7 +884,7 @@ test("an empty draft cannot issue a server conversation PUT",async()=>{
   const start=source.indexOf("  function scheduleConversationSync(");
   const end=source.indexOf("  async function deleteConversationFromServer(",start);
   assert.ok(start>=0&&end>start);
-  const sync=vm.runInContext(source.slice(start,end)+"\\nsyncConversationToServer",context);
+  const sync=vm.runInContext(source.slice(start,end)+"\nsyncConversationToServer",context);
   await sync(draft.id);
   assert.equal(fetches,0);
 });
