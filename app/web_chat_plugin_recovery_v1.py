@@ -541,7 +541,9 @@ async def recover_one(app, key):
         if not current or not any(m.get("id")==mid and m.get("pending") is True
                                   and m.get("recoveryStatus")=="tool_planning" for m in current["messages"]):
             raise PermissionError("plugin turn no longer pending")
-    events = checkpoint.get("tool_events",[])
+    tool_event_limit = 36 if checkpoint.get("tool_event_limit") == 36 else 6
+    max_rounds, max_tool_calls = (12, 36) if tool_event_limit == 36 else (3, 9)
+    events = checkpoint.get("tool_events",[])[-tool_event_limit:]
     try:
         if not checkpoint.get("auto_resume") or not conversation:
             raise PermissionError("turn not authorized for recovery")
@@ -620,9 +622,9 @@ async def recover_one(app, key):
                     "status":"completed" if result["status"]==200 else "failed",
                     "arguments":json.dumps(args,ensure_ascii=False)[:1200],"output":"服务端恢复执行",
                     **({"resultPreview":json.dumps(result["body"],ensure_ascii=False)[:6000]}
-                       if provider=="github" else {})}])[-6:]
+                       if provider=="github" else {})}])[-tool_event_limit:]
             calls = max(calls,plan["start_tool_calls"]+len(planned))
-            if rounds>=3 or calls>=6 or (rounds>0 and not planned) or not bindings:
+            if rounds>=max_rounds or calls>=max_tool_calls or (rounds>0 and not planned) or not bindings:
                 break
             await fence()
             check_bindings()
@@ -633,9 +635,11 @@ async def recover_one(app, key):
                 reservation,messages+_tool_messages(history_journal+journal)+[{"role":"system","content":prompt}],planner=True,key=key,holder=holder)
             rounds=next_round
             plan={"request_id":rid,"model":model,"start_tool_calls":calls,
-                  "calls":_parse_plan(text,user_text,journal,bindings,6-calls,original=rounds==1,context_journal=history_journal)}
+                  "calls":_parse_plan(text,user_text,journal,bindings,max_tool_calls-calls,original=rounds==1,context_journal=history_journal)}
             updated={"rounds":rounds,"tool_calls":calls,"tool_events":events,"plan":plan,
                      "auto_resume":True,"resume_connections":bindings}
+            if tool_event_limit == 36:
+                updated["tool_event_limit"] = 36
             saved=await asyncio.to_thread(store.plugin_task,*key,"checkpoint",holder,updated)
             if not saved.get("granted"):
                 raise PermissionError("planner checkpoint lost lease")
