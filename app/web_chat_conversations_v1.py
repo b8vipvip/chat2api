@@ -197,10 +197,9 @@ def _normalize_plugin_checkpoint(value: Any) -> dict[str, Any]:
     events = _normalize_tool_events(value.get("tool_events"), "assistant", tool_event_limit)
     if len(events) > calls or any(event["status"] not in {"completed", "failed"} for event in events):
         raise ValueError("invalid plugin checkpoint events")
-    normalized = {
-        "rounds": rounds, "tool_calls": calls, "tool_events": events,
-        "tool_event_limit": tool_event_limit,
-    }
+    normalized = {"rounds": rounds, "tool_calls": calls, "tool_events": events}
+    if tool_event_limit == 36:
+        normalized["tool_event_limit"] = 36
     plan = value.get("plan")
     if plan is not None:
         if not isinstance(plan, dict) or set(plan) != {"request_id", "model", "calls", "start_tool_calls"}:
@@ -1129,7 +1128,7 @@ class WebChatConversationStoreV1:
                         if (
                             checkpoint["tool_calls"] < prior_payload["tool_calls"]
                             or checkpoint["rounds"] < prior_payload["rounds"]
-                            or checkpoint["tool_event_limit"] < prior_payload.get("tool_event_limit", 6)
+                            or checkpoint.get("tool_event_limit", 6) < prior_payload.get("tool_event_limit", 6)
                         ):
                             return {"state":state,"granted":False}
                         if prior_payload.get("auto_resume") and (
