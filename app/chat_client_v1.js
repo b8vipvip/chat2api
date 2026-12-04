@@ -2622,8 +2622,30 @@
       return;
     }
     if (!state.pluginCatalogLoaded) {
-      appendMessage(state.pluginCatalogError ? "工具连接状态暂不可用" : "正在加载已连接工具…");
-      if (!state.pluginCatalogRequest) void loadPluginCatalog();
+      if (state.pluginCatalogRequest) {
+        appendMessage("正在加载已连接工具…");
+      } else if (state.pluginCatalogError) {
+        appendMessage("工具连接状态暂不可用");
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.className = "composer-menu-item composer-plugin-manage";
+        retry.setAttribute("role","menuitem");
+        const copy = document.createElement("span");
+        copy.className = "composer-menu-copy";
+        const title = document.createElement("strong");
+        title.textContent = "重试加载";
+        copy.appendChild(title);
+        retry.appendChild(copy);
+        retry.addEventListener("click",() => {
+          state.pluginCatalogError = "";
+          void loadPluginCatalog(true);
+          renderComposerConnectedPlugins();
+        });
+        root.appendChild(retry);
+      } else {
+        appendMessage("正在加载已连接工具…");
+        if (!state.pluginCatalogRequest) void loadPluginCatalog();
+      }
       return;
     }
     // Only expose providers whose tool schemas and call path are implemented
@@ -4890,8 +4912,11 @@
       updatePluginPickerButton();
       recordClientDiagnostic("webchat.plugins.catalog_failed", {phase: "plugin_catalog", error_name: error?.name || "PluginCatalogError"}, "warning");
     }
+    if (current()) state.pluginCatalogRequest = null;
     renderPluginCatalog();
     updatePluginMentionMenu();
+    const composerMenu = $("composerToolsMenu");
+    if (composerMenu && !composerMenu.classList.contains("hidden")) renderComposerConnectedPlugins();
   }
 
   async function loadLibraryPage(reset = false) {
@@ -8026,7 +8051,7 @@
     const start = Number.isInteger(input.selectionStart) ? input.selectionStart : input.value.length;
     const end = Number.isInteger(input.selectionEnd) ? input.selectionEnd : start;
     const before = input.value.slice(0,start);
-    const prefix = before && !/\\s$/.test(before) ? " " : "";
+    const prefix = before && !/\s$/.test(before) ? " " : "";
     input.setRangeText(prefix + "@" + provider + " ",start,end,"end");
     setComposerToolsMenuOpen(false);
     setPluginMentionMenuOpen(false);
