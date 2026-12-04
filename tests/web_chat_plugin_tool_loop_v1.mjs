@@ -1711,6 +1711,48 @@ test("cross-turn Commit compare resumes only the saved next file offset", async 
 });
 
 
+test("Commit comparison page two is unlocked after file-offset pagination completes", async () => {
+  const h=makeHarness({
+    planner:[
+      JSON.stringify({tool_calls:[{name:"github.compare_commits",arguments:{
+        repository:"acme/project",base:"main",head:"feature/patch",file_offset:0,
+      }}]}),
+      JSON.stringify({tool_calls:[{name:"github.compare_commits",arguments:{
+        repository:"acme/project",base:"main",head:"feature/patch",page:2,
+      }}]}),
+      '{"tool_calls":[]}',
+    ],
+    toolHandler:async (_provider,tool,args) => {
+      assert.equal(tool,"compare_commits");
+      if(args.page===2) return {
+        data:[{repository:"acme/project",base:"main",head:"feature/patch",
+          files:[],files_has_more:false,next_file_offset:null}],
+        pagination:{page:2,per_page:100,has_more:false},
+      };
+      return {
+        data:[{repository:"acme/project",base:"main",head:"feature/patch",
+          files:[{filename:"src/core.py"}],files_has_more:false,next_file_offset:null}],
+        pagination:{page:1,per_page:100,has_more:true},
+      };
+    },
+  });
+  const result=await h.api.runAutonomousPluginToolLoop(
+    [{role:"user",content:"比较 acme/project 的 main 与 feature/patch 提交差异并读取下一页"}],
+    h.assistant,"key",h.recoveryApi,"req-compare-page-two",
+  );
+  assert.equal(result.toolCalls,2);
+  assert.equal(h.calls[0][2].page || 1,1);
+  assert.equal(h.calls[1][2].page,2);
+});
+
+test("Web Chat assistant messages expose only safe, persisted thinking summaries", () => {
+  assert.ok(source.includes("function createThinkingSummaryNode(message)"));
+  assert.ok(source.includes('heading.textContent = "思考摘要"'));
+  assert.ok(source.includes("message.thinkingSteps"));
+  assert.ok(source.includes("progress.thinking_summary"));
+});
+
+
 // GitHub result cards are first-class message content, not hidden inside the
 // collapsed raw tool-event disclosure. Their pagination actions start a new
 // @GitHub turn so the existing provenance checks still authorize each cursor.

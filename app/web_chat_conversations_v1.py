@@ -86,6 +86,11 @@ def _bounded_string(value: Any, field: str, limit: int, *, default: str = "") ->
     return value
 
 
+def _normalize_progress_text(value: Any, field: str, limit: int) -> str:
+    text = _bounded_string(value, field, limit, default="")
+    return "".join(" " if ord(char) < 32 or ord(char) == 127 else char for char in text).strip()
+
+
 def _limit_assistant_text(value: Any) -> str:
     text = str(value or "")
     if len(text) <= _MAX_ASSISTANT_MESSAGE_CHARS:
@@ -194,13 +199,31 @@ def _normalize_plugin_checkpoint(value: Any) -> dict[str, Any]:
         raise ValueError("invalid plugin checkpoint tool event limit")
     max_rounds, max_calls = (36, 36) if tool_event_limit == 36 else (3, 9)
     rounds, calls = value.get("rounds"), value.get("tool_calls")
-    if (type(rounds) is not int or not 1 <= rounds <= max_rounds
-            or type(calls) is not int or not 0 <= calls <= max_calls):
+    if (type(rounds) is not int or not 0 <= rounds <= max_rounds
+            or type(calls) is not int or not 0 <= calls <= max_calls
+            or (rounds == 0 and calls != 0)):
         raise ValueError("invalid plugin checkpoint counters")
     events = _normalize_tool_events(value.get("tool_events"), "assistant", tool_event_limit)
     if len(events) > calls or any(event["status"] not in {"completed", "failed"} for event in events):
         raise ValueError("invalid plugin checkpoint events")
     normalized = {"rounds": rounds, "tool_calls": calls, "tool_events": events}
+    thinking_summary = _normalize_progress_text(value.get("thinking_summary", ""), "plugin thinking summary", 500)
+    raw_steps = value.get("thinking_steps", [])
+    if not isinstance(raw_steps, list) or len(raw_steps) > 24:
+        raise ValueError("invalid plugin thinking steps")
+    thinking_steps = [_normalize_progress_text(step, "plugin thinking step", 220) for step in raw_steps]
+    thinking_steps = [step for step in thinking_steps if step]
+    progress_revision = value.get("progress_revision", 0)
+    if type(progress_revision) is not int or not 0 <= progress_revision <= 1_000_000_000:
+        raise ValueError("invalid plugin progress revision")
+    if progress_revision:
+        normalized["progress_revision"] = progress_revision
+    if thinking_summary:
+        normalized["thinking_summary"] = thinking_summary
+    elif thinking_steps:
+        normalized["thinking_summary"] = thinking_steps[-1]
+    if thinking_steps:
+        normalized["thinking_steps"] = thinking_steps
     if tool_event_limit == 36:
         normalized["tool_event_limit"] = 36
     plan = value.get("plan")
@@ -340,13 +363,23 @@ def normalize_conversation(
                 if not owner_key_id or not accounts.owns_key(user_id, owner_key_id):
                     raise LookupError("message request does not belong to this user")
         recovery_status = _bounded_string(message.get("recoveryStatus", ""), "message recovery status", 40)
+        thinking_summary = _normalize_progress_text(message.get("thinkingSummary", ""), "message thinking summary", 500)
+        raw_thinking_steps = message.get("thinkingSteps", [])
+        if not isinstance(raw_thinking_steps, list) or len(raw_thinking_steps) > 24:
+            raise ValueError("message thinking steps are invalid")
+        thinking_steps = [
+            _normalize_progress_text(step, "message thinking step", 220)
+            for step in raw_thinking_steps
+        ]
+        thinking_steps = [step for step in thinking_steps if step]
         # A terminal reply may consist entirely of archived native media,
         # citations or a cancellation/error status. Keep request-bound turns
         # only if server telemetry already passed the ownership check above.
         native_only = role == "assistant" and bool(request_id) and bool(telemetry_row)
         has_body = bool(content) and (role != "assistant" or bool(content.strip()))
         if not has_body and not (
-            role == "assistant" and (pending or native_only or tool_events or message_references)
+            role == "assistant" and (pending or native_only or tool_events or message_references
+                                     or thinking_summary or thinking_steps)
         ):
             # A terminal assistant placeholder can outlive a request whose
             # telemetry was never committed (for example, a rejected dispatch).
@@ -368,6 +401,10 @@ def normalize_conversation(
             "recoveryStatus": recovery_status,
             "lastEventId": last_event_id,
         }
+        if thinking_summary:
+            normalized_message["thinkingSummary"] = thinking_summary
+        if thinking_steps:
+            normalized_message["thinkingSteps"] = thinking_steps[-24:]
         # Playback is small owner-scoped metadata, not an archive URL or
         # authorization token. It never grants access to a generated file.
         if role == "assistant" and request_id and telemetry_row:
@@ -923,11 +960,20 @@ class WebChatConversationStoreV1:
             row,payload,message = pending
             message.update(content=_limit_assistant_text(text), requestId=request_id,
                            pending=False,recoveryStatus="completed" if success else "error",lastEventId=0)
+            checkpoint_row = conn.execute(
+                "SELECT payload FROM web_chat_plugin_checkpoints WHERE user_id=? AND conversation_id=? AND message_id=?",
+                key,
+            ).fetchone()
+            if checkpoint_row:
+                try:
+                    saved_progress = json.loads(checkpoint_row["payload"])
+                    if saved_progress.get("thinking_summary"):
+                        message["thinkingSummary"] = saved_progress["thinking_summary"]
+                    if saved_progress.get("thinking_steps"):
+                        message["thinkingSteps"] = saved_progress["thinking_steps"][-24:]
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    pass
             if events is not None:
-                checkpoint_row = conn.execute(
-                    "SELECT payload FROM web_chat_plugin_checkpoints WHERE user_id=? AND conversation_id=? AND message_id=?",
-                    key,
-                ).fetchone()
                 checkpoint_limit = 6
                 if checkpoint_row:
                     try:
@@ -1215,7 +1261,23 @@ class WebChatConversationStoreV1:
                             == prior_payload.get("tool_events",[])
                         and len(checkpoint["tool_events"]) > len(prior_payload.get("tool_events",[]))
                     )
-                    if not prior or sequence > int(prior["sequence"]) or same_sequence_event_enrichment:
+                    prior_steps = prior_payload.get("thinking_steps", []) if prior_payload else []
+                    next_steps = checkpoint.get("thinking_steps", [])
+                    same_sequence_progress_enrichment = bool(
+                        prior_payload
+                        and sequence == int(prior["sequence"])
+                        and checkpoint["rounds"] == prior_payload.get("rounds")
+                        and checkpoint["tool_calls"] == prior_payload.get("tool_calls")
+                        and checkpoint.get("plan") == prior_payload.get("plan")
+                        and checkpoint.get("auto_resume") == prior_payload.get("auto_resume")
+                        and checkpoint.get("resume_connections",{}) == prior_payload.get("resume_connections",{})
+                        and checkpoint.get("tool_events",[]) == prior_payload.get("tool_events",[])
+                        and isinstance(prior_steps,list) and isinstance(next_steps,list)
+                        and checkpoint.get("progress_revision",0) > prior_payload.get("progress_revision",0)
+                        and (next_steps != prior_steps
+                             or checkpoint.get("thinking_summary") != prior_payload.get("thinking_summary"))
+                    )
+                    if not prior or sequence > int(prior["sequence"]) or same_sequence_event_enrichment or same_sequence_progress_enrichment:
                         connection.execute("""
                             INSERT INTO web_chat_plugin_checkpoints
                             VALUES (?,?,?,?,?,?)
@@ -1226,6 +1288,29 @@ class WebChatConversationStoreV1:
                         granted = True
                     elif sequence == int(prior["sequence"]) and payload == prior["payload"]:
                         granted = True
+                    if granted:
+                        pending = self._plugin_server_pending(connection, key, holder)
+                        if pending:
+                            conversation_row, conversation_payload, message = pending
+                            progress_changed = False
+                            summary = checkpoint.get("thinking_summary", "")
+                            steps = checkpoint.get("thinking_steps", [])
+                            if summary and message.get("thinkingSummary") != summary:
+                                message["thinkingSummary"] = summary
+                                progress_changed = True
+                            if steps and message.get("thinkingSteps") != steps:
+                                message["thinkingSteps"] = steps
+                                progress_changed = True
+                            if progress_changed:
+                                updated_at = _now()
+                                conversation_payload["updatedAt"] = updated_at
+                                connection.execute(
+                                    "UPDATE web_chat_conversations SET revision=?,updated_at=?,payload=? "
+                                    "WHERE user_id=? AND conversation_id=?",
+                                    (conversation_row["revision"] + 1, updated_at,
+                                     json.dumps(conversation_payload, ensure_ascii=False, separators=(",", ":")),
+                                     *key[:2]),
+                                )
                 elif operation in {"completed", "interrupted"}:
                     state, granted = operation, True
                     connection.execute(
@@ -1270,6 +1355,8 @@ class WebChatConversationStoreV1:
                             if isinstance(events, list) and events and isinstance(events[-1], dict) else "",
                         "last_tool_status": str(events[-1].get("status") or "")[:24]
                             if isinstance(events, list) and events and isinstance(events[-1], dict) else "",
+                        "thinking_summary": str(checkpoint_payload.get("thinking_summary") or "")[:500],
+                        "thinking_steps": checkpoint_payload.get("thinking_steps", [])[-24:],
                     }
                     # The full checkpoint contains previews and arguments. Return
                     # it only after the server lease has ended, when the browser

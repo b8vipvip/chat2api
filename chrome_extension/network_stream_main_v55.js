@@ -628,9 +628,13 @@
     observeConversation(response, streamId, signal).catch(error => {
       // Last-resort observer failure is diagnostic-only and cannot cancel
       // the underlying ChatGPT fetch or complete the API request.
+      // Page-controlled exception messages may contain response/DOM data.
+      const rawName = String(error?.name || "Error");
+      const errorName = /^(?:AbortError|TypeError|NetworkError|TimeoutError|Error)$/.test(rawName)
+        ? rawName : "Error";
       post({channel: CHANNEL, phase: "error", stream_id: streamId,
-        failure_stage: "observer", error_name: String(error?.name || "Error").slice(0, 50),
-        error: String(error?.message || error).slice(0, 240),
+        failure_stage: "observer", error_name: errorName,
+        error: "network-observer-observer-" + errorName,
         signal_aborted: signal?.aborted === true});
     });
     return response;

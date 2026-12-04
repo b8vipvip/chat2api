@@ -945,3 +945,214 @@ def test_planner_accepts_plain_and_json_fenced_plans_but_rejects_extra_prose():
     assert recovery._parse_plan(
         "Here is the plan:\n"+plain,user_text,[],bindings,3,original=True,
     ) == []
+
+
+def test_final_model_context_keeps_late_pr_results_within_the_shared_budget():
+    journal=[]
+    for index in range(36):
+        journal.append({
+            "round":index+1,
+            "tool":"github.get_pull_request_file_patch",
+            "arguments":{"repository":"owner/repo","pull_number":12,
+                         "path":f"src/file-{index:02d}.py","offset":0},
+            "result":{"status":200,"body":{"data":[{
+                "repository":"owner/repo","pull_number":12,
+                "filename":f"src/file-{index:02d}.py",
+                "patch":"@@ -1,10 +1,10 @@\n"+"+"*6000,
+                "has_more":False,
+            }]}}
+        })
+    messages=recovery._tool_messages(journal)
+    assert len(messages)==36
+    assert sum(len(message["content"]) for message in messages)<=60000
+    assert '"src/file-00.py"' in messages[0]["content"]
+    assert '"src/file-35.py"' in messages[-1]["content"]
+    assert all(message["role"]=="tool" for message in messages)
+    assert all('"name":"github.get_pull_request_file_patch"' in message["content"] for message in messages)
+    assert all('"result_truncated":true' in message["content"] for message in messages)
+
+
+def test_github_deep_review_artifacts_and_compare_pagination_are_deterministic():
+    pr_prompt="请对 owner/repo PR #12 进行深度审查"
+    pr_journal=[{
+        "tool":"github.get_pull_request_files",
+        "arguments":{"repository":"owner/repo","pull_number":12,"page":1},
+        "result":{"status":200,"body":{"data":[],"pagination":{"page":1,"has_more":True}}},
+    }]
+    assert recovery._next_github_pagination_calls(pr_journal,pr_prompt)==[{
+        "name":"github.get_pull_request_files",
+        "arguments":{"repository":"owner/repo","pull_number":12,"page":2},
+    }]
+    assert recovery._allowed("github.get_pull_request_files",{
+        "repository":"owner/repo","pull_number":12,"page":2,
+    },pr_prompt,pr_journal,{"github":"binding"})
+
+
+    artifact_prompt="列出 owner/repo 的 GitHub Actions Artifacts"
+    artifact_journal=[{
+        "tool":"github.list_workflow_run_artifacts",
+        "arguments":{"repository":"owner/repo","run_id":987654321,"page":1},
+        "result":{"status":200,"body":{"data":[],"pagination":{"page":1,"has_more":True}}},
+    }]
+    assert recovery._next_github_pagination_calls(artifact_journal,artifact_prompt)==[{
+        "name":"github.list_workflow_run_artifacts",
+        "arguments":{"repository":"owner/repo","run_id":987654321,"page":2},
+    }]
+
+    assert recovery._allowed("github.list_workflow_run_artifacts",{
+        "repository":"owner/repo","run_id":987654321,"page":2,
+    },artifact_prompt,artifact_journal,{"github":"binding"})
+
+
+    compare_prompt="比较 owner/repo 的 main 与 abcdef1234567 提交差异"
+    compare_first=[{
+        "tool":"github.compare_commits",
+        "arguments":{"repository":"owner/repo","base":"main","head":"abcdef1234567","file_offset":0},
+        "result":{"status":200,"body":{"data":[{
+            "repository":"owner/repo","files_has_more":True,"next_file_offset":20,
+        }],"pagination":{"page":1,"has_more":True}}},
+    }]
+    assert recovery._next_github_pagination_calls(compare_first,compare_prompt)==[{
+        "name":"github.compare_commits",
+        "arguments":{"repository":"owner/repo","base":"main","head":"abcdef1234567","file_offset":20},
+    }]
+    compare_last=[{
+        "tool":"github.compare_commits",
+        "arguments":{"repository":"owner/repo","base":"main","head":"abcdef1234567","file_offset":20},
+        "result":{"status":200,"body":{"data":[{
+            "repository":"owner/repo","files_has_more":False,"next_file_offset":None,
+        }],"pagination":{"page":1,"has_more":True}}},
+    }]
+    assert recovery._next_github_pagination_calls(compare_last,compare_prompt)==[{
+        "name":"github.compare_commits",
+        "arguments":{"repository":"owner/repo","base":"main","head":"abcdef1234567","file_offset":0,"page":2},
+    }]
+
+
+def test_compare_commit_page_two_accepts_zero_offset_default_only_after_file_segments_finish():
+    prompt="比较 owner/repo 的 main 与 abcdef1234567 提交差异"
+    previous={
+        "tool":"github.compare_commits",
+        "arguments":{"repository":"owner/repo","base":"main","head":"abcdef1234567","page":1,"file_offset":20},
+        "result":{"status":200,"body":{"data":[{
+            "repository":"owner/repo","files_has_more":False,
+        }],"pagination":{"page":1,"has_more":True}}},
+    }
+    assert recovery._allowed("github.compare_commits",{
+        "repository":"owner/repo","base":"main","head":"abcdef1234567","page":2,
+    },prompt,[previous],{"github":"binding"})
+    unfinished={**previous,"result":{"status":200,"body":{"data":[{
+        "repository":"owner/repo","files_has_more":True,"next_file_offset":40,
+    }],"pagination":{"page":1,"has_more":True}}}}
+    assert not recovery._allowed("github.compare_commits",{
+        "repository":"owner/repo","base":"main","head":"abcdef1234567","page":2,
+    },prompt,[unfinished],{"github":"binding"})
+
+
+def test_completed_artifacts_and_compare_results_resume_after_restart_without_duplicate_provider_calls(tmp_path,monkeypatch):
+    clock,key,store,binding=_fixture(
+        tmp_path,monkeypatch,initial=True,tool_event_limit=36,
+        user_text="比较 owner/repo 的 main 与 abcdef1234567，并列出 GitHub Actions Artifacts",
+    )
+    holder="srv_first_completed_results"
+    assert store.plugin_task(*key,"takeover",holder,tool_event_limit=36)["granted"]
+    artifact_args={"repository":"owner/repo","run_id":987654321,"page":1}
+    compare_args={"repository":"owner/repo","base":"main","head":"abcdef1234567","file_offset":0}
+    plan={
+        "request_id":"req_plugin_plan_saved_results_1234567890",
+        "model":"gpt-6","start_tool_calls":0,
+        "calls":[
+            {"name":"github.list_workflow_run_artifacts","arguments":artifact_args},
+            {"name":"github.compare_commits","arguments":compare_args},
+        ],
+    }
+    checkpoint={
+        "rounds":1,"tool_calls":2,"tool_events":[],"tool_event_limit":36,
+        "auto_resume":True,"resume_connections":{"github":binding},"plan":plan,
+    }
+    assert store.plugin_task(*key,"checkpoint",holder,checkpoint)["granted"]
+    saved_results=[
+        ("github.list_workflow_run_artifacts",artifact_args,{
+            "status":200,"body":{"data":[{
+                "repository":"owner/repo","run_id":987654321,"artifact_id":77,
+                "name":"release-linux.zip","size_in_bytes":1024,"expired":False,
+            }],"pagination":{"page":1,"has_more":False}},
+            "connection_binding":binding,
+        }),
+        ("github.compare_commits",compare_args,{
+            "status":200,"body":{"data":[{
+                "repository":"owner/repo","base":"main","head":"abcdef1234567",
+                "files_has_more":False,"files":[{"filename":"src/core.py","status":"modified","patch":"@@ core @@ -x +y"}],
+            }],"pagination":{"page":1,"has_more":False}},
+            "connection_binding":binding,
+        }),
+    ]
+    for tool,args,result in saved_results:
+        result_key=(*key,holder,1,tool,args)
+        assert store.plugin_result(*result_key)["state"]=="claimed"
+        assert store.plugin_result(*result_key,result)["state"]=="completed"
+
+    clock[0]+=181
+    reopened=conversations.WebChatConversationStoreV1(tmp_path)
+    provider_calls=[]
+    model_calls=[]
+    async def provider(user,provider_name,tool,args):
+        provider_calls.append((provider_name,tool,args))
+        raise AssertionError("completed read-only provider results must not be executed again")
+    async def adapter(body,request,client,rid,principal):
+        model_calls.append(rid)
+        serialized=json.dumps(body.model_dump(),ensure_ascii=False)
+        if "req_plugin_plan_" in rid:
+            assert "release-linux.zip" in serialized
+            assert "src/core.py" in serialized
+            return JSONResponse({"choices":[{"message":{"content":'{"tool_calls":[]}'} }]})
+        assert "release-linux.zip" in serialized
+        assert "src/core.py" in serialized
+        return JSONResponse({"choices":[{"message":{"content":"Artifacts 和 Commit 对比结果已恢复并完成整理。"}}]})
+    state=SimpleNamespace(
+        web_chat_conversations=reopened,plugin_oauth_store=object(),
+        execute_plugin_provider_tool=provider,chat_completions_adapter=adapter,
+        telemetry=SimpleNamespace(get=lambda rid:None,get_many_persisted=lambda ids:{}),
+    )
+    app=SimpleNamespace(state=state)
+    assert reopened.expired_plugin_candidates()==[key]
+    assert asyncio.run(recovery.recover_one(app,key))
+    assert provider_calls==[]
+    assert len(model_calls)==2
+    saved=reopened.get_for_user(*key[:2])
+    answer=saved["messages"][-1]
+    assert answer["recoveryStatus"]=="completed" and answer["pending"] is False
+    assert "thinkingSummary" in answer and answer["thinkingSteps"]
+    assert any("Artifacts" in step for step in answer["thinkingSteps"])
+    assert any("Commit" in step for step in answer["thinkingSteps"])
+    assert {event["toolName"] for event in answer["toolEvents"]}=={
+        "github.list_workflow_run_artifacts","github.compare_commits",
+    }
+
+
+def test_current_turn_pr_results_take_priority_over_stale_cross_turn_locators():
+    prior=[]
+    current=[]
+    for index in range(36):
+        prior.append({
+            "prior_context":True,"tool":"github.get_pull_request_file_patch",
+            "arguments":{"repository":"owner/repo","pull_number":12,"path":f"src/old-{index}.py","offset":0},
+            "result":{"status":200,"body":{"data":[{
+                "repository":"owner/repo","pull_number":12,"filename":f"src/old-{index}.py",
+                "patch":"OLD_PRIVATE_DIFF_"+"x"*5000,
+            }]}}
+        })
+        current.append({
+            "tool":"github.get_pull_request_file_patch",
+            "arguments":{"repository":"owner/repo","pull_number":12,"path":f"src/current-{index}.py","offset":0},
+            "result":{"status":200,"body":{"data":[{
+                "repository":"owner/repo","pull_number":12,"filename":f"src/current-{index}.py",
+                "patch":"CURRENT_DIFF_"+"y"*5000,
+            }]}}
+        })
+    messages=recovery._tool_messages(prior+current)
+    assert len(messages)==48  # 12 stale locators plus all 36 current results
+    assert sum(len(message["content"]) for message in messages)<=60000
+    assert "src/current-35.py" in messages[-1]["content"]
+    assert all("OLD_PRIVATE_DIFF_" not in message["content"] for message in messages[:12])
+    assert all('"freshness":"current_turn"' in message["content"] for message in messages[12:])

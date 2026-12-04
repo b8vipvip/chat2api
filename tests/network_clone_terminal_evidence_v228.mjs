@@ -126,13 +126,16 @@ async function mainWorldSession(kind){
   const signal={aborted:kind==="clone"};
   const reader={async read(){const err=new Error("signal is aborted without reason");
       err.name="AbortError";throw err;},releaseLock(){}};
-  const response={ok:true,status:200,body:{locked:false},bodyUsed:false,
-    headers:{get:()=> "text/event-stream"},
-    clone(){
-      if(kind==="clone") {const e=new Error("body already used");e.name="TypeError";throw e;}
-      if(kind==="get-reader")return {body:{getReader(){throw new Error("reader locked")}}};
-      return {body:{getReader:()=>reader}};
-    }};
+  const response=kind==="outer-observer"
+    ? {status:200,headers:{get:()=> "text/event-stream"},
+       get ok(){throw new Error("private page info in observer exception");}}
+    : {ok:true,status:200,body:{locked:false},bodyUsed:false,
+       headers:{get:()=> "text/event-stream"},
+       clone(){
+         if(kind==="clone") {const e=new Error("body already used");e.name="TypeError";throw e;}
+         if(kind==="get-reader")return {body:{getReader(){throw new Error("reader locked")}}};
+         return {body:{getReader:()=>reader}};
+       }};
   const ctx={TextDecoder,TextEncoder,structuredClone,URL,Date,Math,setTimeout,
     location:{href:"https://chatgpt.com/"},document:{documentElement:{setAttribute(){}}},
     postMessage:m=>posts.push(m),fetch:async()=>response};
@@ -142,14 +145,22 @@ async function mainWorldSession(kind){
   for(let i=0;i<8;i++)await tick();
   const error=posts.find(f=>f.phase==="error");
   assert.ok(error,kind+" must have an explicit diagnostic");
-  assert.equal(error.failure_stage,kind==="get-reader"?"get-reader":kind==="clone"?"clone":"read");
-  assert.equal(error.signal_aborted,kind==="clone");
-  assert.equal(error.error_name,kind==="clone"?"TypeError":kind==="get-reader"?"Error":"AbortError");
+  if(kind==="outer-observer"){
+    assert.equal(error.failure_stage,"observer");
+    assert.equal(error.error_name,"Error");
+    assert.equal(error.error,"network-observer-observer-Error");
+    assert.ok(!JSON.stringify(posts).includes("private page info"),
+      "page-controlled exception text must never enter observer diagnostics");
+  }else{
+    assert.equal(error.failure_stage,kind==="get-reader"?"get-reader":kind==="clone"?"clone":"read");
+    assert.equal(error.signal_aborted,kind==="clone");
+    assert.equal(error.error_name,kind==="clone"?"TypeError":kind==="get-reader"?"Error":"AbortError");
+  }
   assert.ok(!posts.some(f=>f.phase==="assistant-complete"));
   assert.ok(!posts.some(f=>f.phase==="done"));
   assert.equal(encoder.encode("ok").length,2);
 }
 
 await isolatedSession();
-for(const kind of ["clone","get-reader","read"])await mainWorldSession(kind);
+for(const kind of ["clone","get-reader","read","outer-observer"])await mainWorldSession(kind);
 console.log("v228 terminal-at-EOF ordering, stale stream isolation and clone error diagnostics passed");

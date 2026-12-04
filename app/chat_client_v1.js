@@ -966,9 +966,10 @@
     }).filter(Boolean);
   }
 
-  function hasPersistableMessageContent(role, content, pending, requestId, toolEvents, references) {
+  function hasPersistableMessageContent(role, content, pending, requestId, toolEvents, references, thinkingSummary = "", thinkingSteps = []) {
     if (content && (role !== "assistant" || String(content).trim())) return true;
     return role === "assistant" && (pending || toolEvents.length > 0 || references.length > 0
+      || Boolean(thinkingSummary) || thinkingSteps.length > 0
       || /^req_[A-Za-z0-9_-]{8,120}$/.test(requestId));
   }
 
@@ -985,7 +986,14 @@
         ...toolEvents.flatMap(item => Array.isArray(item.references) ? item.references : []),
       ]) : [];
       const requestId = typeof message.requestId === "string" ? message.requestId.slice(0,140) : "";
-      if (!hasPersistableMessageContent(message.role, content, pending, requestId, toolEvents, references)) return null;
+      const thinkingSummary = message.role === "assistant" && typeof message.thinkingSummary === "string"
+        ? message.thinkingSummary.replace(/[\u0000-\u001f\u007f]/g," ").trim().slice(0,500) : "";
+      const thinkingSteps = message.role === "assistant" && Array.isArray(message.thinkingSteps)
+        ? message.thinkingSteps.slice(-24).filter(step=>typeof step==="string")
+          .map(step=>step.replace(/[\u0000-\u001f\u007f]/g," ").trim().slice(0,220)).filter(Boolean)
+        : [];
+      if (!hasPersistableMessageContent(message.role, content, pending, requestId, toolEvents, references,
+        thinkingSummary, thinkingSteps)) return null;
       const normalized = {
         id: String(message.id || id()),
         role: message.role,
@@ -1000,6 +1008,8 @@
       if (toolEvents.length) normalized.toolEvents = toolEvents;
       if (toolEventLimit === 36) normalized.toolEventLimit = 36;
       if (references.length) normalized.references = references;
+      if (thinkingSummary) normalized.thinkingSummary = thinkingSummary;
+      if (thinkingSteps.length) normalized.thinkingSteps = thinkingSteps;
       const mediaPlayback=message.role==="assistant" && normalized.requestId ? normalizeMediaPlayback(message.mediaPlayback) : [];
       if(mediaPlayback.length) normalized.mediaPlayback=mediaPlayback;
       return normalized;
@@ -1228,6 +1238,13 @@
       const combinedToolEvents = [...mergedEvents.values()].slice(-toolEventLimit);
       const mergedPlayback=existing.requestId && existing.requestId===message.requestId
         ? normalizeMediaPlayback([...normalizeMediaPlayback(existing.mediaPlayback),...normalizeMediaPlayback(message.mediaPlayback)]) : [];
+      const mergedThinkingSteps = [...new Set([
+        ...(Array.isArray(existing.thinkingSteps) ? existing.thinkingSteps : []),
+        ...(Array.isArray(message.thinkingSteps) ? message.thinkingSteps : []),
+      ])].slice(-24);
+      const thinkingSource = (message.thinkingSteps?.length || 0) > (existing.thinkingSteps?.length || 0)
+        ? message : existing;
+      const mergedThinkingSummary = thinkingSource.thinkingSummary || message.thinkingSummary || existing.thinkingSummary || "";
       const withMergedReferences = row => ({
         ...row,
         lastEventId: mergedEventCursor,
@@ -1235,6 +1252,8 @@
         ...(toolEventLimit === 36 ? {toolEventLimit:36} : {}),
         ...(mergedReferences.length ? {references:mergedReferences} : {}),
         ...(mergedPlayback.length ? {mediaPlayback:mergedPlayback} : {}),
+        ...(mergedThinkingSummary ? {thinkingSummary:mergedThinkingSummary} : {}),
+        ...(mergedThinkingSteps.length ? {thinkingSteps:mergedThinkingSteps} : {}),
       });
 
       // Voice checkpoints are intentionally not marked pending (a crashed
@@ -2346,6 +2365,37 @@
     },{passive:true});
   }
 
+  function createThinkingSummaryNode(message) {
+    if (!message || message.role !== "assistant") return null;
+    const summary = typeof message.thinkingSummary === "string" ? message.thinkingSummary.trim().slice(0,500) : "";
+    const steps = Array.isArray(message.thinkingSteps)
+      ? message.thinkingSteps.filter(step=>typeof step==="string" && step.trim()).slice(-12) : [];
+    if (!summary && !steps.length) return null;
+    const details = document.createElement("details");
+    details.className = "message-thinking-summary";
+    details.open = message.pending === true;
+    const heading = document.createElement("summary");
+    heading.textContent = "思考摘要";
+    details.appendChild(heading);
+    if (summary) {
+      const current = document.createElement("p");
+      current.className = "message-thinking-summary-current";
+      current.textContent = summary;
+      details.appendChild(current);
+    }
+    if (steps.length) {
+      const list = document.createElement("ol");
+      list.className = "message-thinking-summary-steps";
+      steps.forEach(step => {
+        const item = document.createElement("li");
+        item.textContent = step;
+        list.appendChild(item);
+      });
+      details.appendChild(list);
+    }
+    return details;
+  }
+
   function renderMessages() {
     const screen = $("chatScreen");
     const previousScrollTop = screen.scrollTop;
@@ -2375,7 +2425,8 @@
       const cacheable=Boolean(snapshot?.finality==="verified-final" && !message.pending &&
         message.recoveryStatus==="completed" && message.id!==state.streamingMessageId);
       const fingerprint=cacheable?JSON.stringify([message.content,message.createdAt,message.references,
-        message.toolEvents,message.recoveryStatus,referencesForMessage(message)]):"";
+        message.toolEvents,message.recoveryStatus,message.thinkingSummary,message.thinkingSteps,
+        referencesForMessage(message)]):"";
       const existing=cacheable?reusable.get(message.id):null;
       const previous=existing?.chat2apiNativeIdentity;
       if(previous?.message===message && previous.snapshot===snapshot && previous.fingerprint===fingerprint){
@@ -2528,6 +2579,8 @@
         }
       }
       if (message.role === "assistant") {
+        const thinkingSummaryNode = createThinkingSummaryNode(message);
+        if (thinkingSummaryNode) body.insertBefore(thinkingSummaryNode, body.firstChild);
         renderToolActivity(body,message);
         if (!nativeRendered) renderStandaloneMessageReferences(body,message);
       }
@@ -3813,6 +3866,21 @@
     return event;
   }
 
+  function githubPageContinuationKey(tool, args, nextPage) {
+    const pageArgs = {...(args || {})};
+    delete pageArgs.page;
+    if (tool === "github.compare_commits") {
+      const offset = pageArgs.file_offset === undefined ? 0 : pageArgs.file_offset;
+      if (offset !== 0) return "";
+      delete pageArgs.file_offset;
+    }
+    return JSON.stringify([tool,pageArgs,nextPage]);
+  }
+
+  function githubCompareFilesHaveMore(rows) {
+    return Array.isArray(rows) && rows.some(row=>row && row.files_has_more === true);
+  }
+
   async function executePluginToolCall(
     call, definitions, assistant, knownGmailMessageIds = new Set(),
     knownGithubFileRefs = new Set(), knownGithubRepos = new Set(),
@@ -3885,10 +3953,8 @@
         }
       }
       if (Number.isInteger(args.page) && args.page > 1) {
-        const pageArgs = {...args};
-        delete pageArgs.page;
-        const pageKey = JSON.stringify([definition.name,pageArgs,args.page]);
-        if (!knownGithubPageRefs.has(pageKey)) {
+        const pageKey = githubPageContinuationKey(definition.name,args,args.page);
+        if (!pageKey || !knownGithubPageRefs.has(pageKey)) {
           throw new Error("必须使用上一页返回 pagination.has_more=true 后的下一页编号，不能猜测分页页码。");
         }
       }
@@ -4293,12 +4359,12 @@
         const preview = JSON.parse(evidence.resultPreview || "{}");
         const rows = Array.isArray(preview.results) ? preview.results : Array.isArray(preview.data) ? preview.data : [];
         const tool = String(preview.tool || githubToolNameFromEvent(evidence.toolName) || "");
-        if (preview.pagination?.has_more === true) {
+        if (preview.pagination?.has_more === true
+            && (tool !== "github.compare_commits" || !githubCompareFilesHaveMore(rows))) {
           const page = Number(preview.pagination.page || args.page || 1);
           if (Number.isSafeInteger(page) && page >= 1 && page < 100) {
-            const pageArgs = {...args};
-            delete pageArgs.page;
-            knownGithubPageRefs.add(JSON.stringify([tool,pageArgs,page + 1]));
+            const pageKey = githubPageContinuationKey(tool,args,page + 1);
+            if (pageKey) knownGithubPageRefs.add(pageKey);
           }
         }
         if (tool === "github.list_pull_review_threads" && preview.pagination?.has_more === true
@@ -4723,12 +4789,13 @@
           knownGithubCompareFileOffsets,knownGithubLinkedIssueCursorRefs,knownGithubPageRefs,
           knownGithubReviewThreadPageCursorRefs,
         );
-        if (outcome.result?.ok && outcome.result.pagination?.has_more === true) {
+        if (outcome.result?.ok && outcome.result.pagination?.has_more === true
+            && (outcome.tool !== "github.compare_commits"
+              || !githubCompareFilesHaveMore(outcome.result.results))) {
           const page = Number(outcome.result.pagination.page || outcome.result.arguments?.page || 1);
           if (Number.isSafeInteger(page) && page >= 1 && page < 100) {
-            const pageArgs = {...(outcome.result.arguments || {})};
-            delete pageArgs.page;
-            knownGithubPageRefs.add(JSON.stringify([outcome.tool,pageArgs,page + 1]));
+            const pageKey = githubPageContinuationKey(outcome.tool,outcome.result.arguments || {},page + 1);
+            if (pageKey) knownGithubPageRefs.add(pageKey);
           }
         }
         if (outcome.result?.ok && outcome.tool === "github.list_pull_review_threads"
@@ -7609,10 +7676,26 @@
     }
     if(operation==="status") {
       const progress=result.progress || {};
+      let progressChanged = false;
+      if (typeof progress.thinking_summary === "string" && progress.thinking_summary
+          && message.thinkingSummary !== progress.thinking_summary) {
+        message.thinkingSummary = progress.thinking_summary.slice(0,500);
+        progressChanged = true;
+      }
+      if (Array.isArray(progress.thinking_steps)) {
+        const nextSteps = progress.thinking_steps.filter(step=>typeof step==="string")
+          .slice(-24).map(step=>step.slice(0,220));
+        if (JSON.stringify(nextSteps) !== JSON.stringify(message.thinkingSteps || [])) {
+          message.thinkingSteps = nextSteps;
+          progressChanged = true;
+        }
+      }
+      if (progressChanged) renderMessages();
       const signature=JSON.stringify([
         result.state,result.recoverable===true,result.server_finalized===true,
         progress.rounds || 0,progress.tool_calls || 0,progress.tool_event_count || 0,
         progress.last_tool_name || "",progress.last_tool_status || "",
+        progress.thinking_summary || "",progress.thinking_steps || [],
       ]);
       const diagnostics=state.pluginTaskDiagnosticStates instanceof Map
         ? state.pluginTaskDiagnosticStates : (state.pluginTaskDiagnosticStates=new Map());
@@ -7846,6 +7929,14 @@
               ...message.toolEvents.flatMap(event=>event.references || []),
             ]);
           }
+          const progress = task.progress || task.checkpoint || {};
+          if (typeof progress.thinking_summary === "string" && progress.thinking_summary) {
+            message.thinkingSummary = progress.thinking_summary.slice(0,500);
+          }
+          if (Array.isArray(progress.thinking_steps)) {
+            message.thinkingSteps = progress.thinking_steps.filter(step=>typeof step==="string")
+              .slice(-24).map(step=>step.slice(0,220));
+          }
           // Only terminalize a task after the persisted lease is gone.
           message.pending = false;
           message.recoveryStatus = "error";
@@ -8024,6 +8115,7 @@
       autoTitle(conversation);
       const pluginPlanning = !resumeFrom && turnPluginProviders.length > 0;
       assistant = {id:id(),role:"assistant",content:"",createdAt:new Date().toISOString(),requestId:pluginPlanning ? "" : requestId,pending:true,recoveryStatus:pluginPlanning ? "tool_planning" : "streaming",toolEvents:[],lastEventId:0,
+        ...(pluginPlanning ? {thinkingSummary:"正在等待服务端接手插件任务。",thinkingSteps:["已将插件任务提交给服务端。"]} : {}),
         ...(extendedGithubToolBudget ? {toolEventLimit:36} : {})};
       conversation.messages.push(assistant);
       state.recoveryController = makeRecoveryController(conversation, assistant);

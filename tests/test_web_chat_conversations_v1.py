@@ -1523,3 +1523,50 @@ def test_deep_review_tool_event_limits_are_bounded_and_persisted():
     raw["messages"][0]["toolEvents"] = events[:7]
     with pytest.raises(ValueError, match="message tool activity is invalid"):
         normalize_conversation(raw["id"], raw, accounts=accounts, telemetry=telemetry, user_id="user")
+
+
+def test_server_plugin_thinking_summary_is_durable_and_streamed_to_conversation_deltas(tmp_path: Path):
+    store=WebChatConversationStoreV1(tmp_path)
+    cid,mid="c2a_progress_summary_01","message_assistant_01"
+    conversation=_conversation(cid)
+    assistant=conversation["messages"][-1]
+    assistant.update(content="",requestId="",pending=True,recoveryStatus="tool_planning",
+                     toolEventLimit=36)
+    binding="a"*64
+    assert store.upsert("alice",conversation,0,plugin_start=(mid,{"github":binding}))[0]
+    queued=store.plugin_task("alice",cid,mid,"status")
+    assert queued["checkpoint"]["rounds"]==0
+    holder="srv_progress_summary"
+    assert store.plugin_task("alice",cid,mid,"takeover",holder)["granted"]
+    before=store.get_for_user("alice",cid)
+    checkpoint={
+        **queued["checkpoint"],
+        "thinking_summary":"正在读取 owner/repo PR #12 的变更文件。",
+        "thinking_steps":[
+            "已将插件任务提交给服务端。",
+            "正在读取 owner/repo PR #12 的变更文件。",
+        ],
+        "progress_revision":1,
+    }
+    assert store.plugin_task("alice",cid,mid,"checkpoint",holder,checkpoint)["granted"]
+    running=store.plugin_task("alice",cid,mid,"status")
+    assert running["progress"]["thinking_summary"]==checkpoint["thinking_summary"]
+    assert running["progress"]["thinking_steps"]==checkpoint["thinking_steps"]
+    changed=store.delta_for_user("alice",{cid:before["revision"]})
+    assert len(changed)==1
+    delta_message=changed[0]["messages"][-1]
+    assert delta_message["thinkingSummary"]==checkpoint["thinking_summary"]
+    assert delta_message["thinkingSteps"]==checkpoint["thinking_steps"]
+
+    assert store.finish_plugin_recovery("alice",cid,mid,holder,"PR 审查完成。",success=True)
+    saved=store.get_for_user("alice",cid)
+    final_message=saved["messages"][-1]
+    assert final_message["pending"] is False
+    assert final_message["thinkingSummary"]==checkpoint["thinking_summary"]
+    assert final_message["thinkingSteps"]==checkpoint["thinking_steps"]
+    normalized=normalize_conversation(
+        cid,saved,accounts=SimpleNamespace(owns_key=lambda *_args:True),
+        telemetry=SimpleNamespace(get=lambda _request_id:None),user_id="alice",
+    )
+    assert normalized["messages"][-1]["thinkingSummary"]==checkpoint["thinking_summary"]
+    assert normalized["messages"][-1]["thinkingSteps"]==checkpoint["thinking_steps"]
