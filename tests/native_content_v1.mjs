@@ -2599,9 +2599,9 @@ console.log("native-aria-treegrid-capture-and-stale-target-regressions-passed");
     requestId,submitStartedAt:Date.now(),lastCandidateNode:treegrid,
   });
   assert.ok(snapshot,"deeply nested TreeGrid rows must be captured");
-  assert.deepEqual(snapshot.root.children.map(row=>[
+  assert.deepEqual(JSON.parse(JSON.stringify(snapshot.root.children.map(row=>[
     row.control.rowindex,row.control.level,row.control.colcount,
-  ]),[[1,1,2],[2,2,2],[3,3,2],[4,1,2]]);
+  ]))),[[1,1,2],[2,2,2],[3,3,2],[4,1,2]]);
   const grandchildCell=snapshot.root.children[2].children[0];
   assert.deepEqual(dispatchNativeAction("activate",grandchildCell.interaction_id,null,
     snapshot.revision,requestId),{ok:true,revision:snapshot.revision+1});
