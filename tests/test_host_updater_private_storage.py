@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import select
 import stat
 import subprocess
 import sys
@@ -99,6 +100,31 @@ def test_log_tee_appends_safely_and_mirrors_output(tmp_path):
     assert result.stdout == b"line one\nline two\n"
     assert log.read_bytes() == b"line one\nline two\n"
     assert stat.S_IMODE(log.stat().st_mode) == 0o640
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX pipe readiness assertions")
+def test_log_tee_flushes_small_progress_chunks_while_writer_remains_open(tmp_path):
+    log = tmp_path / "streaming-update.log"
+    process = subprocess.Popen(
+        [sys.executable, str(HELPER), "tee-log", str(log)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    payload = b"GPTAuto exact-SHA CI not yet verified\n"
+    try:
+        assert process.stdin is not None and process.stdout is not None
+        process.stdin.write(payload)
+        process.stdin.flush()
+        ready, _, _ = select.select([process.stdout], [], [], 2)
+        assert ready, "tee-log must not wait for a full 64KB pipe buffer"
+        assert process.stdout.readline() == payload
+        assert log.read_bytes() == payload
+    finally:
+        if process.stdin is not None and not process.stdin.closed:
+            process.stdin.close()
+        process.wait(timeout=10)
+    assert process.returncode == 0
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permission assertions")

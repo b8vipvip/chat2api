@@ -100,6 +100,10 @@ def _status_payload(app: FastAPI) -> dict[str, Any]:
         "deployed_commit": str(raw.get("deployed_commit") or ""),
         "rollback_commit": str(raw.get("rollback_commit") or ""),
         "rollback_succeeded": bool(raw.get("rollback_succeeded", False)),
+        "rollback_result": str(raw.get("rollback_result") or "not_required"),
+        "error_detail": str(raw.get("error_detail") or "")[:1200],
+        "failed_check": str(raw.get("failed_check") or "")[:240],
+        "ci_status": str(raw.get("ci_status") or ""),
         "updater_installed": bool(marker.get("installed")),
         "updater_mode": str(marker.get("mode") or ""),
         "logs": _tail_log(data_dir / UPDATE_LOG_NAME),
@@ -298,6 +302,11 @@ def install_server_update_patch(app: FastAPI) -> FastAPI:
                     "started_at": now,
                     "updated_at": now,
                     "completed_at": "",
+                    "error_detail": "",
+                    "failed_check": "",
+                    "ci_status": "pending",
+                    "rollback_result": "not_required",
+                    "rollback_succeeded": False,
                 },
             )
             _write_json_atomic(

@@ -35,7 +35,14 @@ PROVIDER = {"chat2api": "b8vipvip/chat2api", "qnbot": "b8vipvip/qnbot"}
 
 
 class HotfixError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, ci_status: str = "",
+                 failed_check: str = "", rollback_result: str = "not_required",
+                 rollback_succeeded: bool = False):
+        super().__init__(message)
+        self.ci_status = ci_status
+        self.failed_check = failed_check
+        self.rollback_result = rollback_result
+        self.rollback_succeeded = rollback_succeeded
 
 
 def run(*args: str, timeout: int = 30) -> str:
@@ -44,8 +51,16 @@ def run(*args: str, timeout: int = 30) -> str:
     return p.stdout.strip()
 
 
-def github_ci_succeeded(repo: str, sha: str, checks: tuple[str, ...]) -> bool:
-    """Exact SHA and successful enabled workflow only; no CI evidence = no overlay."""
+def github_ci_status(repo: str, sha: str,
+                    checks: tuple[str, ...]) -> tuple[str, str, str]:
+    """Classify required Actions for one exact SHA.
+
+    A completed failure/cancellation is terminal unless a retry of that same
+    named workflow is still running. A successful run for the exact SHA passes.
+    Missing runs remain pending only while GitHub is creating the push run.
+    """
+    if not SHA.fullmatch(sha) or repo not in PROVIDER or not checks:
+        return "failure", "Invalid repository, target SHA, or required-check list", ""
     url = ("https://api.github.com/repos/" + PROVIDER[repo] +
            "/actions/runs?head_sha=" + sha + "&per_page=100")
     token = os.getenv("GPTAUTO_GITHUB_TOKEN", "").strip()
@@ -56,46 +71,96 @@ def github_ci_succeeded(repo: str, sha: str, checks: tuple[str, ...]) -> bool:
     with urllib.request.urlopen(urllib.request.Request(url, headers=headers),
                                 timeout=18) as reply:
         payload = json.load(reply)
-    runs = payload.get("workflow_runs", [])
+    runs = payload.get("workflow_runs", []) if isinstance(payload, dict) else []
+    if not isinstance(runs, list):
+        return "pending", "GitHub Actions returned an invalid run list", ""
+    pending_checks = []
+    failed_checks = []
     for check in checks:
-        if not any(item.get("name") == check and item.get("head_sha") == sha
-                   and item.get("status") == "completed"
-                   and item.get("conclusion") == "success"
-                   and item.get("event") in {"push", "workflow_dispatch"}
-                   for item in runs):
-            return False
-    return True
+        matching = [
+            item for item in runs
+            if isinstance(item, dict)
+            and item.get("name") == check
+            and item.get("head_sha") == sha
+            and item.get("event") in {"push", "workflow_dispatch"}
+        ]
+        if any(item.get("status") == "completed"
+               and item.get("conclusion") == "success" for item in matching):
+            continue
+        active = [
+            item for item in matching
+            if item.get("status") != "completed" or not item.get("conclusion")
+        ]
+        if active:
+            pending_checks.append(check)
+        elif matching:
+            conclusions = sorted({
+                str(item.get("conclusion") or "unknown") for item in matching
+            })
+            failed_checks.append(check + "=" + ",".join(conclusions))
+        else:
+            pending_checks.append(check)
+    if failed_checks:
+        return ("failure",
+                "Required exact-SHA GitHub Actions failed or were cancelled: "
+                + "; ".join(failed_checks),
+                ", ".join(failed_checks))
+    if pending_checks:
+        return ("pending",
+                "Required exact-SHA GitHub Actions are still pending: "
+                + ", ".join(pending_checks),
+                "")
+    return "success", "All required exact-SHA GitHub Actions succeeded", ""
+
+
+def github_ci_succeeded(repo: str, sha: str, checks: tuple[str, ...]) -> bool:
+    """Compatibility wrapper; only exact-SHA completed successes pass."""
+    try:
+        return github_ci_status(repo, sha, checks)[0] == "success"
+    except (OSError, ValueError, TimeoutError):
+        return False
+
+
+def wait_for_github_ci_result(repo: str, sha: str, checks: tuple[str, ...],
+                              *, max_wait_seconds: int = 420,
+                              poll_seconds: int = 20) -> tuple[str, str, str]:
+    """Wait only while exact-SHA checks are pending; fail/cancel immediately."""
+    if not SHA.fullmatch(sha) or repo not in PROVIDER or not checks:
+        return "failure", "Invalid repository, target SHA, or required-check list", ""
+    if not 0 <= max_wait_seconds <= 900 or not 1 <= poll_seconds <= 60:
+        raise ValueError("Invalid CI wait budget")
+    deadline = time.monotonic() + max_wait_seconds
+    while True:
+        try:
+            status, detail, failed_check = github_ci_status(repo, sha, checks)
+        except (OSError, ValueError, TimeoutError) as error:
+            status, detail, failed_check = (
+                "pending", "GitHub Actions status unavailable: " + str(error)[:240], "")
+        if status != "pending":
+            print("GPTAuto exact-SHA CI " + status + ": " + detail,
+                  file=sys.stderr, flush=True)
+            return status, detail, failed_check
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            detail = "Timed out waiting for exact-SHA GitHub Actions: " + detail
+            print("GPTAuto exact-SHA CI timeout: " + detail,
+                  file=sys.stderr, flush=True)
+            return "timeout", detail, failed_check
+        delay = min(poll_seconds, remaining)
+        print("GPTAuto exact-SHA CI pending: " + detail
+              + "; retrying in " + str(int(delay)) + "s",
+              file=sys.stderr, flush=True)
+        time.sleep(delay)
 
 
 def wait_for_github_ci(repo: str, sha: str, checks: tuple[str, ...],
                        *, max_wait_seconds: int = 420,
                        poll_seconds: int = 20) -> bool:
-    """Wait for *the exact target SHA*, not a PR SHA or an older green build.
-
-    GitHub starts push CI asynchronously after a squash merge. The previous
-    one-shot check treated a still-running workflow as failed and rolled the
-    updater back before CI could finish. Polling is bounded and fail-closed:
-    missing, pending, failed, cancelled, or unreachable CI can NEVER deploy.
-    """
-    if not SHA.fullmatch(sha) or repo not in PROVIDER or not checks:
-        return False
-    if not 0 <= max_wait_seconds <= 900 or not 1 <= poll_seconds <= 60:
-        raise ValueError("Invalid CI wait budget")
-    deadline = time.monotonic() + max_wait_seconds
-    while True:
-        # github_ci_succeeded verifies every required workflow's completed
-        # success for the same 40-character head SHA with push/dispatch event.
-        if github_ci_succeeded(repo, sha, checks):
-            return True
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return False
-        # stderr is captured by the existing updater log, not its JSON result.
-        print("GPTAuto exact-SHA CI not yet verified: "
-              + sha[:12] + "; retrying in "
-              + str(min(poll_seconds, int(remaining))) + "s", file=sys.stderr,
-              flush=True)
-        time.sleep(min(poll_seconds, remaining))
+    """Backward-compatible boolean wrapper around the detailed CI waiter."""
+    return wait_for_github_ci_result(
+        repo, sha, checks, max_wait_seconds=max_wait_seconds,
+        poll_seconds=poll_seconds,
+    )[0] == "success"
 
 
 def file_sha(path: Path) -> str:
@@ -160,9 +225,11 @@ def apply_hotfix(repo: str, checkout: Path, from_sha: str, target_sha: str,
     plan = plan_for_git(checkout, repo, from_sha, target_sha)
     if plan.mode != "runtime-hotfix":
         raise HotfixError("Change requires a different deployment mode: " + plan.mode)
-    if not wait_for_github_ci(repo, target_sha, plan.required_checks):
-        raise HotfixError("Required GitHub CI not verified for exact target SHA "
-                          "within the bounded wait; no unverified deployment")
+    ci_status, ci_detail, failed_check = wait_for_github_ci_result(
+        repo, target_sha, plan.required_checks)
+    if ci_status != "success":
+        raise HotfixError(
+            ci_detail, ci_status=ci_status, failed_check=failed_check)
 
     info = json.loads(run("docker", "inspect", container_name))[0]
     cid = info["Id"]
@@ -260,23 +327,61 @@ def apply_hotfix(repo: str, checkout: Path, from_sha: str, target_sha: str,
                 failures.append("Health check failed after rollback")
         except Exception as rollback_error:
             failures.append(str(rollback_error))
-        message = "Hotfix failed and rollback was attempted: " + str(exc)
-        if failures:
-            message += "; ROLLBACK UNVERIFIED: " + " | ".join(failures)
-        raise HotfixError(message) from exc
+        rollback_succeeded = not failures
+        rollback_result = "succeeded" if rollback_succeeded else "failed"
+        message = "Hotfix failed: " + str(exc)
+        if rollback_succeeded:
+            message += "; rollback succeeded and previous service passed health check"
+        else:
+            message += "; ROLLBACK FAILED/UNVERIFIED: " + " | ".join(failures)
+        raise HotfixError(
+            message,
+            ci_status=getattr(exc, "ci_status", ""),
+            failed_check=getattr(exc, "failed_check", ""),
+            rollback_result=rollback_result,
+            rollback_succeeded=rollback_succeeded,
+        ) from exc
 
 
 def main() -> int:
     p = argparse.ArgumentParser(description="Transactional GPTAuto host-side Docker hotfix")
     p.add_argument("--repo", choices=sorted(MAP), required=True)
-    p.add_argument("--worktree", type=Path, required=True)
-    p.add_argument("--from-sha", required=True)
+    p.add_argument("--worktree", type=Path)
+    p.add_argument("--from-sha", default="")
     p.add_argument("--target-sha", required=True)
-    p.add_argument("--container", required=True)
-    p.add_argument("--state-file", type=Path, required=True)
-    p.add_argument("--health-url", required=True)
-    p.add_argument("--baseline-only", action="store_true", help="Check whether an existing container can be hotpatched; no mutation")
+    p.add_argument("--container")
+    p.add_argument("--state-file", type=Path)
+    p.add_argument("--health-url")
+    p.add_argument("--baseline-only", action="store_true",
+                   help="Check whether an existing container can be hotpatched; no mutation")
+    p.add_argument("--check-ci-only", action="store_true",
+                   help="Wait for exact-SHA required GitHub Actions without touching Docker")
+    p.add_argument("--required-check", action="append", default=[])
+    p.add_argument("--ci-max-wait-seconds", type=int, default=420)
+    p.add_argument("--ci-poll-seconds", type=int, default=20)
     args = p.parse_args()
+
+    if args.check_ci_only:
+        status, detail, failed_check = wait_for_github_ci_result(
+            args.repo, args.target_sha, tuple(args.required_check),
+            max_wait_seconds=args.ci_max_wait_seconds,
+            poll_seconds=args.ci_poll_seconds,
+        )
+        print(json.dumps({
+            "status": status,
+            "ci_status": status,
+            "detail": detail,
+            "error": "" if status == "success" else detail,
+            "failed_check": failed_check,
+            "rollback_result": "not_required",
+            "rollback_succeeded": False,
+        }, ensure_ascii=False))
+        return 0 if status == "success" else 3
+
+    if (args.worktree is None or not SHA.fullmatch(args.from_sha)
+            or not args.container or args.state_file is None or not args.health_url):
+        p.error("normal hotfix requires --worktree, --from-sha, --container, --state-file and --health-url")
+
     if args.baseline_only:
         try:
             info = json.loads(run("docker", "inspect", args.container))[0]
@@ -288,8 +393,6 @@ def main() -> int:
             print(json.dumps({"mode": "runtime-hotfix",
                               "reason": "Exact live source baseline verified"}))
         except (OSError, ValueError, HotfixError, subprocess.SubprocessError) as error:
-            # A mismatched baseline means the existing verified-image deployer
-            # is required. Never attempt a live overlay on an unproven image.
             print(json.dumps({"mode": "verified-image", "reason": str(error)}))
         return 0
     try:
@@ -298,7 +401,17 @@ def main() -> int:
                               args.state_file, args.health_url)
         print(json.dumps(result, ensure_ascii=False))
     except (HotfixError, OSError, ValueError, subprocess.SubprocessError) as error:
-        print(json.dumps({"error": str(error), "status": "failed"}, ensure_ascii=False))
+        payload = {
+            "error": str(error),
+            "status": "failed",
+            "ci_status": getattr(error, "ci_status", ""),
+            "failed_check": getattr(error, "failed_check", ""),
+            "rollback_result": getattr(error, "rollback_result", "not_required"),
+            "rollback_succeeded": bool(getattr(error, "rollback_succeeded", False)),
+        }
+        if payload["rollback_succeeded"]:
+            payload["rollback_commit"] = args.from_sha
+        print(json.dumps(payload, ensure_ascii=False))
         return 2
     return 0
 

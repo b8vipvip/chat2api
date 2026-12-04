@@ -133,6 +133,14 @@ def test_update_console_and_host_scripts_use_narrow_systemd_boundary():
         "use_build_cache",
         "terminalTransition",
         "previousState !== data.status",
+        "updCiStatus",
+        "updFailedCheck",
+        "updErrorDetail",
+        "updRollbackResult",
+        "rollback_result",
+        "failed_check",
+        "error_detail",
+        "ci_status",
     ):
         assert token in ui
     assert "confirm(" not in ui
@@ -191,6 +199,13 @@ def test_update_console_and_host_scripts_use_narrow_systemd_boundary():
     assert "docker compose build --no-cache" in updater
     assert "rollback()" in updater
     assert "wait_health" in updater
+    assert 'reader = getattr(sys.stdin.buffer, "read1", sys.stdin.buffer.read)' in (
+        ROOT / "scripts" / "chat2api_update_storage.py"
+    ).read_text(encoding="utf-8")
+    assert "--check-ci-only" in updater
+    assert "DEPLOYMENT_STARTED" in updater
+    assert "failed_check" in updater
+    assert "rollback_result" in updater
     assert "/var/run/docker.sock" not in compose
     assert "install_server_update_patch(app)" in entry
     assert entry.rfind("install_server_update_patch(app)") > entry.rfind("install_linux_worker_diagnostics_patch(app)")
@@ -255,6 +270,26 @@ def test_update_state_and_log_helpers_reject_symlinked_files(tmp_path):
     log.symlink_to(log_target)
     assert update_patch._tail_log(log) == []
     assert log_target.read_text(encoding="utf-8") == "sensitive external log line\\n"
+
+
+def test_status_payload_exposes_ci_failure_and_rollback_evidence(tmp_path):
+    (tmp_path / update_patch.UPDATE_STATUS_NAME).write_text(json.dumps({
+        "status": "failed",
+        "stage": "verify",
+        "percent": 44,
+        "message": "GitHub Actions 精确提交校验未通过",
+        "ci_status": "failure",
+        "failed_check": "CI=cancelled",
+        "error_detail": "Required exact-SHA GitHub Actions failed or were cancelled: CI=cancelled",
+        "rollback_result": "not_required",
+        "rollback_succeeded": False,
+    }), encoding="utf-8")
+    payload = update_patch._status_payload(app_for(tmp_path))
+    assert payload["ci_status"] == "failure"
+    assert payload["failed_check"] == "CI=cancelled"
+    assert "cancelled" in payload["error_detail"]
+    assert payload["rollback_result"] == "not_required"
+    assert payload["rollback_succeeded"] is False
 
 
 def test_concurrent_api_workers_cannot_queue_two_server_updates(tmp_path, monkeypatch):

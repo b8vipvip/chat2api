@@ -65,6 +65,12 @@
         <div class="card"><div class="muted">目标提交</div><div><code id="updTargetCommit">-</code></div></div>
         <div class="card"><div class="muted">回滚</div><div id="updRollback">-</div></div>
       </div>
+      <div class="grid" style="grid-template-columns:repeat(4,minmax(150px,1fr));margin-top:10px">
+        <div class="card"><div class="muted">CI 校验</div><div id="updCiStatus">未开始</div></div>
+        <div class="card"><div class="muted">失败检查</div><div id="updFailedCheck" style="overflow-wrap:anywhere">-</div></div>
+        <div class="card" style="grid-column:span 2"><div class="muted">失败原因</div><div id="updErrorDetail" style="overflow-wrap:anywhere;white-space:pre-wrap">无</div></div>
+        <div class="card"><div class="muted">回滚结果</div><div id="updRollbackResult">无需回滚</div></div>
+      </div>
       <h4>最近执行日志</h4>
       <pre id="updLogs" style="max-height:380px;overflow:auto;white-space:pre-wrap;word-break:break-word;background:#07101e;border:1px solid var(--line);border-radius:10px;padding:12px;font-size:12px;line-height:1.5">暂无日志</pre>
       <div id="updReconnect" class="warnText" style="display:none;margin-top:10px">服务正在重建/重启，控制台暂时无法连接；页面会自动重试。</div>
@@ -143,7 +149,22 @@
     setText("updStage", stageText[data.stage] || data.stage || "-");
     setText("updRequestId", data.request_id || "-");
     setText("updTargetCommit", (data.target_commit || "-").slice(0, 12));
-    setText("updRollback", data.rollback_succeeded ? `已回滚 ${(data.rollback_commit || "").slice(0, 12)}` : data.rollback_commit ? "回滚失败/进行中" : "未触发");
+    const rollbackState = String(data.rollback_result || "not_required");
+    setText("updRollback",
+      rollbackState === "succeeded" || data.rollback_succeeded
+        ? `已回滚 ${(data.rollback_commit || "").slice(0, 12)}`
+        : rollbackState === "failed" ? "回滚失败"
+        : rollbackState === "not_required" ? "未触发" : "回滚进行中");
+    const ciLabels = {pending:"等待校验",success:"全部通过",failure:"失败",timeout:"超时",unavailable:"不可用"};
+    setText("updCiStatus", ciLabels[String(data.ci_status || "")] || (data.ci_status || "未开始"));
+    setText("updFailedCheck", data.failed_check || "-");
+    setText("updErrorDetail", data.error_detail || "无");
+    const rollbackLabels = {
+      succeeded: `已成功恢复到 ${(data.rollback_commit || "").slice(0, 12)}`,
+      failed: "回滚失败，请检查日志并人工确认服务状态",
+      not_required: "无需回滚（生产容器未变更）",
+    };
+    setText("updRollbackResult", rollbackLabels[rollbackState] || "状态未知");
     setText("updLogs", Array.isArray(data.logs) && data.logs.length ? data.logs.join("\n") : "暂无日志");
     const log = $("updLogs");
     if (log) log.scrollTop = log.scrollHeight;

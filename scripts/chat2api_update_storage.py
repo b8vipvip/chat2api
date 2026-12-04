@@ -187,7 +187,8 @@ def tee_log(path: Path) -> None:
     fd = open_private_file(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, mode=0o640)
     try:
         while True:
-            chunk = sys.stdin.buffer.read(65536)
+            reader = getattr(sys.stdin.buffer, "read1", sys.stdin.buffer.read)
+            chunk = reader(65536)
             if not chunk:
                 break
             view = memoryview(chunk)

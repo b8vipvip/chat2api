@@ -13,6 +13,57 @@ sys.path.insert(0, str(ROOT / ".github" / "gptauto"))
 import runtime_hotfix
 
 
+def test_exact_sha_ci_terminal_failure_is_rejected_without_sleep(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(
+        runtime_hotfix, "github_ci_status",
+        lambda *_args: ("failure", "Required exact-SHA GitHub Actions failed: CI=cancelled", "CI=cancelled"),
+    )
+    monkeypatch.setattr(runtime_hotfix.time, "sleep", lambda seconds: sleeps.append(seconds))
+    status, detail, failed = runtime_hotfix.wait_for_github_ci_result(
+        "chat2api", "a" * 40, ("CI",), max_wait_seconds=420,
+    )
+    assert status == "failure"
+    assert "cancelled" in detail
+    assert failed == "CI=cancelled"
+    assert sleeps == []
+
+
+def test_exact_sha_ci_pending_then_success_uses_bounded_poll(monkeypatch):
+    states = iter([
+        ("pending", "Required exact-SHA GitHub Actions are still pending: CI", ""),
+        ("success", "All required exact-SHA GitHub Actions succeeded", ""),
+    ])
+    sleeps = []
+    monkeypatch.setattr(runtime_hotfix, "github_ci_status", lambda *_args: next(states))
+    monkeypatch.setattr(runtime_hotfix.time, "sleep", lambda seconds: sleeps.append(seconds))
+    status, _detail, failed = runtime_hotfix.wait_for_github_ci_result(
+        "chat2api", "b" * 40, ("CI",), max_wait_seconds=60, poll_seconds=7,
+    )
+    assert status == "success"
+    assert failed == ""
+    assert sleeps == [7]
+
+
+def test_github_ci_status_reports_completed_cancelled_and_success(monkeypatch):
+    import io
+
+    sha = "c" * 40
+    payload = {"workflow_runs": [
+        {"name":"CI","head_sha":sha,"event":"push","status":"completed","conclusion":"cancelled"},
+        {"name":"Production image smoke","head_sha":sha,"event":"push","status":"completed","conclusion":"success"},
+    ]}
+    monkeypatch.setattr(
+        runtime_hotfix.urllib.request, "urlopen",
+        lambda *_args, **_kwargs: io.BytesIO(json.dumps(payload).encode("utf-8")),
+    )
+    status, detail, failed = runtime_hotfix.github_ci_status(
+        "chat2api", sha, ("CI", "Production image smoke"))
+    assert status == "failure"
+    assert "cancelled" in detail
+    assert failed == "CI=cancelled"
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink and hard-link assertions")
 @pytest.mark.parametrize("link_kind", ["symlink", "hardlink"])
 def test_runtime_hotfix_does_not_accept_linked_state_as_deployment_proof(

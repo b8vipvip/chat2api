@@ -25,8 +25,16 @@ FROM_COMMIT=""
 TARGET_COMMIT=""
 ROLLBACK_COMMIT=""
 ROLLBACK_SUCCEEDED="false"
+ROLLBACK_RESULT="not_required"
+UPDATE_ERROR_DETAIL=""
+FAILED_CHECK=""
+CI_STATUS=""
 CODE_SWITCHED="false"
+DEPLOYMENT_STARTED="false"
 UPDATE_SUCCEEDED="false"
+CI_RESULT_FILE=""
+HOTFIX_RESULT_FILE=""
+SMART_PLAN_JSON=""
 LOCAL_COMPOSE_OVERRIDE="false"
 LOCAL_COMPOSE_BACKUP_CREATED="false"
 LOCAL_COMPOSE_BACKUP_RESTORED="false"
@@ -86,7 +94,7 @@ write_status() {
   CURRENT_STAGE="$stage"
   CURRENT_PERCENT="$percent"
   CURRENT_MESSAGE="$message"
-  python3 - "$STATUS_FILE" "$status" "$stage" "$percent" "$message" "$REQUEST_ID" "$FROM_COMMIT" "$TARGET_COMMIT" "$ROLLBACK_COMMIT" "$ROLLBACK_SUCCEEDED" "$FETCH_TRANSPORT" "$FETCH_ELAPSED_MS" "$FETCH_ATTEMPTS" <<'PY'
+  python3 - "$STATUS_FILE" "$status" "$stage" "$percent" "$message" "$REQUEST_ID" "$FROM_COMMIT" "$TARGET_COMMIT" "$ROLLBACK_COMMIT" "$ROLLBACK_SUCCEEDED" "$FETCH_TRANSPORT" "$FETCH_ELAPSED_MS" "$FETCH_ATTEMPTS" "$UPDATE_ERROR_DETAIL" "$FAILED_CHECK" "$CI_STATUS" "$ROLLBACK_RESULT" <<'PY'
 from __future__ import annotations
 import json, os, sys
 from datetime import datetime, timezone
@@ -99,6 +107,7 @@ path = Path(sys.argv[1])
 status, stage, percent, message = sys.argv[2:6]
 request_id, from_commit, target_commit, rollback_commit, rollback_succeeded = sys.argv[6:11]
 fetch_transport, fetch_elapsed_ms, fetch_attempts = sys.argv[11:14]
+error_detail, failed_check, ci_status, rollback_result = sys.argv[14:18]
 now = datetime.now(timezone.utc).isoformat()
 old = read_json(path)
 started = str(old.get("started_at") or now)
@@ -118,6 +127,10 @@ payload = {
     "deployed_commit": target_commit if status == "succeeded" else "",
     "rollback_commit": rollback_commit,
     "rollback_succeeded": rollback_succeeded.lower() == "true",
+    "rollback_result": rollback_result or "not_required",
+    "error_detail": error_detail[:1200],
+    "failed_check": failed_check[:240],
+    "ci_status": ci_status[:40],
     "fetch_transport": fetch_transport or str(old.get("fetch_transport") or ""),
     "fetch_elapsed_ms": int(fetch_elapsed_ms) if fetch_elapsed_ms.isdigit() else int(old.get("fetch_elapsed_ms") or 0),
     "fetch_attempts": int(fetch_attempts) if fetch_attempts.isdigit() else int(old.get("fetch_attempts") or 0),
@@ -331,17 +344,54 @@ replace_chat2api_container() {
 
 rollback() {
   [[ "$CODE_SWITCHED" == "true" ]] || return 0
-  if [[ "$SMART_HOTFIX_ATTEMPTED" == "true" ]]; then
-    # The shared hotfix helper already owns file restoration. Never rebuild
-    # a different image as a second rollback controller.
-    git -C "$APP_DIR" reset --hard "$FROM_COMMIT" || true
-    restore_env
-    restore_local_compose_backup || true
-    log "hotfix helper attempted container rollback; inspect its evidence before retry"
+  ROLLBACK_COMMIT="$FROM_COMMIT"
+
+  # If CI/build failed before any production container mutation, restore only
+  # the checked-out source/config. Rebuilding the untouched old container is
+  # unnecessary and can itself create a second outage.
+  if [[ "$DEPLOYMENT_STARTED" != "true" ]]; then
+    set +e
+    git -C "$APP_DIR" reset --hard "$FROM_COMMIT"
+    local git_rc=$?
+    local env_rc=0 compose_rc=0
+    restore_env || env_rc=$?
+    restore_local_compose_backup || compose_rc=$?
+    if (( git_rc == 0 && env_rc == 0 && compose_rc == 0 )); then
+      ROLLBACK_RESULT="not_required"
+      log "production deployment never started; restored source/config and left the running container untouched"
+    else
+      ROLLBACK_RESULT="failed"
+      log "pre-deployment source/config restoration failed (git=${git_rc}, env=${env_rc}, compose=${compose_rc})"
+    fi
+    set -e
     return 0
   fi
-  [[ -n "$FROM_COMMIT" ]] || return 0
-  ROLLBACK_COMMIT="$FROM_COMMIT"
+
+  if [[ "$SMART_HOTFIX_ATTEMPTED" == "true" ]]; then
+    # The hotfix helper owns container file restoration and its health check.
+    set +e
+    git -C "$APP_DIR" reset --hard "$FROM_COMMIT"
+    local git_rc=$?
+    local env_rc=0 compose_rc=0
+    restore_env || env_rc=$?
+    restore_local_compose_backup || compose_rc=$?
+    set -e
+    if (( git_rc != 0 || env_rc != 0 || compose_rc != 0 )); then
+      ROLLBACK_RESULT="failed"
+      ROLLBACK_SUCCEEDED="false"
+      log "hotfix rollback source/config restoration failed (git=${git_rc}, env=${env_rc}, compose=${compose_rc})"
+    elif [[ "$ROLLBACK_RESULT" == "succeeded" && "$ROLLBACK_SUCCEEDED" == "true" ]]; then
+      log "hotfix helper confirmed container rollback and old-version health"
+    elif [[ "$ROLLBACK_RESULT" == "not_required" ]]; then
+      log "hotfix helper rejected the update before mutating the production container"
+    else
+      ROLLBACK_RESULT="failed"
+      log "hotfix helper could not verify container rollback; manual recovery evidence is required"
+    fi
+    return 0
+  fi
+
+  ROLLBACK_RESULT="failed"
   write_status "running" "rollback" "92" "新版本未通过验证，正在自动回滚到 ${FROM_COMMIT:0:12}"
   log "rolling back source to $FROM_COMMIT"
   set +e
@@ -351,7 +401,6 @@ rollback() {
   restore_env || env_rc=$?
   restore_local_compose_backup || compose_rc=$?
   if (( git_rc == 0 && env_rc == 0 && compose_rc == 0 )); then
-    # Recovery prioritizes speed/availability; always reuse safe local cache.
     (cd "$APP_DIR" && DOCKER_BUILDKIT=1 docker compose build --build-arg "CHAT2API_BUILD_COMMIT=$FROM_COMMIT")
     local build_rc=$?
     if (( build_rc == 0 )); then
@@ -359,7 +408,8 @@ rollback() {
       local up_rc=$?
       if (( up_rc == 0 )) && wait_health "$(health_port)" 45; then
         ROLLBACK_SUCCEEDED="true"
-        log "automatic rollback succeeded"
+        ROLLBACK_RESULT="succeeded"
+        log "automatic rollback succeeded and previous service passed health check"
       fi
     fi
   else
@@ -449,6 +499,8 @@ cleanup() {
   [[ -n "$LOCAL_COMPOSE_MERGED_FILE" ]] && rm -f -- "$LOCAL_COMPOSE_MERGED_FILE" || true
   [[ -n "$LOCAL_COMPOSE_BASE_FILE" ]] && rm -f -- "$LOCAL_COMPOSE_BASE_FILE" || true
   [[ -n "$LOCAL_COMPOSE_REMOTE_FILE" ]] && rm -f -- "$LOCAL_COMPOSE_REMOTE_FILE" || true
+  [[ -n "$CI_RESULT_FILE" ]] && rm -f -- "$CI_RESULT_FILE" || true
+  [[ -n "$HOTFIX_RESULT_FILE" ]] && rm -f -- "$HOTFIX_RESULT_FILE" || true
   if [[ "$LOCAL_COMPOSE_BACKUP_CREATED" == "true" ]]; then
     if [[ "$CODE_SWITCHED" != "true" || "$LOCAL_COMPOSE_BACKUP_RESTORED" == "true" || "$UPDATE_SUCCEEDED" == "true" ]]; then
       rm -f -- "$LOCAL_COMPOSE_BACKUP_FILE" || true
@@ -462,10 +514,15 @@ on_exit() {
   local rc=$?
   trap - EXIT
   if (( rc != 0 )); then
+    if [[ -z "$UPDATE_ERROR_DETAIL" ]]; then
+      UPDATE_ERROR_DETAIL="${CURRENT_MESSAGE}失败（退出码 ${rc}）"
+    fi
     rollback || true
     write_status "failed" "$CURRENT_STAGE" "$CURRENT_PERCENT" "${CURRENT_MESSAGE}失败（退出码 ${rc}）"
     if [[ "$ROLLBACK_SUCCEEDED" == "true" ]]; then
       write_status "failed" "rollback" "100" "更新失败，但已自动回滚并恢复旧版本服务"
+    elif [[ "$ROLLBACK_RESULT" == "not_required" ]]; then
+      log "rollback not required: production runtime was not changed"
     fi
   fi
   cleanup
@@ -586,6 +643,7 @@ SMART_PLAN_TOOL="$APP_DIR/.github/gptauto/smart_update.py"
 SMART_APPLY_TOOL="$APP_DIR/.github/gptauto/runtime_hotfix.py"
 if [[ -f "$SMART_PLAN_TOOL" ]]; then
   if smart_plan="$(python3 "$SMART_PLAN_TOOL" --repo chat2api       --worktree "$APP_DIR" --from-sha "$FROM_COMMIT" --target-sha "$TARGET_COMMIT")"; then
+    SMART_PLAN_JSON="$smart_plan"
     SMART_UPDATE_MODE="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["mode"])' <<<"$smart_plan")"
     log "GPTAuto exact-SHA smart update: $SMART_UPDATE_MODE; $smart_plan"
   else
@@ -594,23 +652,6 @@ if [[ -f "$SMART_PLAN_TOOL" ]]; then
   fi
 fi
 
-if [[ "$SMART_UPDATE_MODE" == "checks-only" ]]; then
-  write_status "running" "verify" "85" "智能判断：只修改文档/测试，跳过 Docker 构建和容器重启"
-  python3 - "$DEPLOYMENT_FILE" "$TARGET_COMMIT" "$FROM_COMMIT" <<'PY'
-import os, sys
-from pathlib import Path
-sys.path.insert(0, str(Path(os.environ.get("APP_DIR", "/opt/chat2api")) / "scripts"))
-from chat2api_update_storage import write_json_atomic
-p=Path(sys.argv[1]); record={"commit":sys.argv[2],"previous_commit":sys.argv[3],
-"repository":"b8vipvip/chat2api","update_mode":"checks-only"}
-write_json_atomic(p, record)
-PY
-  write_status "succeeded" "completed" "100" "GPTAuto 智能更新：无运行时代码变更，跳过构建"
-  UPDATE_SUCCEEDED="true"
-  trap - EXIT
-  cleanup
-  exit 0
-fi
 
 # A live container can be hotpatched only when its *effective* source revision
 # is proven. Unknown legacy images upgrade automatically via the existing
@@ -632,16 +673,164 @@ if [[ "$SMART_UPDATE_MODE" == "runtime-hotfix" && -f "$SMART_APPLY_TOOL" ]]; the
   fi
 fi
 
+
+# Every deployment mode is gated on the exact target SHA. Completed failures
+# and cancellations fail immediately; only missing/in-progress runs are polled.
+CI_REQUIRED_CHECKS=()
+mapfile -t CI_REQUIRED_CHECKS < <(python3 - "$SMART_PLAN_JSON" "$SMART_UPDATE_MODE" <<'PY'
+import json, sys
+try:
+    plan = json.loads(sys.argv[1]) if sys.argv[1] else {}
+except (TypeError, ValueError):
+    plan = {}
+checks = plan.get("required_checks", [])
+if not isinstance(checks, list):
+    checks = []
+checks = [item for item in checks if isinstance(item, str) and item]
+mode = sys.argv[2]
+if mode == "verified-image" and "Production image smoke" not in checks:
+    checks.append("Production image smoke")
+if not checks:
+    checks = ["CI", "Production image smoke"] if mode == "verified-image" else ["CI"]
+for check in dict.fromkeys(checks):
+    print(check)
+PY
+)
+if [[ ! -f "$SMART_APPLY_TOOL" ]]; then
+  UPDATE_ERROR_DETAIL="GPTAuto exact-SHA CI verifier is missing; refusing unverified deployment"
+  CI_STATUS="unavailable"
+  CURRENT_STAGE="verify"
+  CURRENT_PERCENT="44"
+  CURRENT_MESSAGE="缺少精确 SHA CI 校验器"
+  log "$UPDATE_ERROR_DETAIL"
+  exit 8
+fi
+CI_CHECK_ARGS=()
+for check in "${CI_REQUIRED_CHECKS[@]}"; do
+  CI_CHECK_ARGS+=(--required-check "$check")
+done
+CI_RESULT_FILE="$(mktemp "${DATA_DIR}/.admin-update-ci-result.XXXXXX")"
+write_status "running" "verify" "44" "正在校验目标提交 ${TARGET_COMMIT:0:12} 的必需 GitHub Actions：${CI_REQUIRED_CHECKS[*]}"
+if python3 "$SMART_APPLY_TOOL" --check-ci-only --repo chat2api \
+  --target-sha "$TARGET_COMMIT" "${CI_CHECK_ARGS[@]}" >"$CI_RESULT_FILE"; then
+  :
+else
+  ci_rc=$?
+  CI_STATUS="failure"
+  UPDATE_ERROR_DETAIL="Exact-SHA GitHub Actions verification failed (exit ${ci_rc})"
+fi
+if [[ -f "$CI_RESULT_FILE" ]]; then
+  ci_fields="$(python3 - "$CI_RESULT_FILE" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        payload = json.load(handle)
+except Exception:
+    payload = {}
+values = [
+    payload.get("ci_status") or payload.get("status") or "",
+    payload.get("error") or payload.get("detail") or "",
+    payload.get("failed_check") or "",
+    payload.get("rollback_result") or "not_required",
+    "true" if payload.get("rollback_succeeded") is True else "false",
+]
+print("\t".join(str(value).replace("\t", " ").replace("\r", " ").replace("\n", " ") for value in values))
+PY
+)"
+  IFS=$'\t' read -r RESULT_STATUS RESULT_DETAIL RESULT_FAILED_CHECK RESULT_ROLLBACK_RESULT RESULT_ROLLBACK_SUCCEEDED <<<"$ci_fields"
+  [[ -n "$RESULT_STATUS" ]] && CI_STATUS="$RESULT_STATUS"
+  [[ -n "$RESULT_DETAIL" ]] && UPDATE_ERROR_DETAIL="$RESULT_DETAIL"
+  FAILED_CHECK="$RESULT_FAILED_CHECK"
+  ROLLBACK_RESULT="$RESULT_ROLLBACK_RESULT"
+  ROLLBACK_SUCCEEDED="$RESULT_ROLLBACK_SUCCEEDED"
+fi
+rm -f -- "$CI_RESULT_FILE"
+CI_RESULT_FILE=""
+if [[ "$CI_STATUS" != "success" ]]; then
+  [[ -n "$UPDATE_ERROR_DETAIL" ]] || UPDATE_ERROR_DETAIL="Exact-SHA GitHub Actions did not pass"
+  CURRENT_STAGE="verify"
+  CURRENT_PERCENT="44"
+  CURRENT_MESSAGE="GitHub Actions 精确提交校验未通过"
+  log "deployment blocked by exact-SHA CI: ${UPDATE_ERROR_DETAIL}; failed_check=${FAILED_CHECK:-none}"
+  exit 8
+fi
+UPDATE_ERROR_DETAIL=""
+FAILED_CHECK=""
+ROLLBACK_RESULT="not_required"
+write_status "running" "verify" "48" "目标提交 ${TARGET_COMMIT:0:12} 的必需 GitHub Actions 全部通过：${CI_REQUIRED_CHECKS[*]}"
+
+if [[ "$SMART_UPDATE_MODE" == "checks-only" ]]; then
+  write_status "running" "verify" "85" "智能判断：只修改文档/测试，跳过 Docker 构建和容器重启"
+  python3 - "$DEPLOYMENT_FILE" "$TARGET_COMMIT" "$FROM_COMMIT" <<'PY'
+import os, sys
+from pathlib import Path
+sys.path.insert(0, str(Path(os.environ.get("APP_DIR", "/opt/chat2api")) / "scripts"))
+from chat2api_update_storage import write_json_atomic
+p=Path(sys.argv[1]); record={"commit":sys.argv[2],"previous_commit":sys.argv[3],
+"repository":"b8vipvip/chat2api","update_mode":"checks-only"}
+write_json_atomic(p, record)
+PY
+  write_status "succeeded" "completed" "100" "GPTAuto 智能更新：无运行时代码变更，跳过构建"
+  UPDATE_SUCCEEDED="true"
+  trap - EXIT
+  cleanup
+  exit 0
+fi
+
+
 if [[ "$SMART_UPDATE_MODE" == "runtime-hotfix" && -f "$SMART_APPLY_TOOL" ]]; then
   SMART_HOTFIX_ATTEMPTED="true"
+  DEPLOYMENT_STARTED="true"
+  HOTFIX_RESULT_FILE="$(mktemp "${DATA_DIR}/.admin-update-hotfix-result.XXXXXX")"
   port="$(health_port)"
   write_status "running" "hotfix" "60" "GPTAuto 智能热更新：校验精确 CI、运行镜像和文件 SHA256"
   cid="$(docker compose -f "$APP_DIR/docker-compose.yml" ps -q chat2api)"
   [[ -n "$cid" ]] || { log "No running chat2api service for hotfix"; exit 9; }
-  if ! python3 "$SMART_APPLY_TOOL"       --repo chat2api --worktree "$APP_DIR"       --from-sha "$FROM_COMMIT" --target-sha "$TARGET_COMMIT"       --container "$cid"       --state-file "$DATA_DIR/smart-update-runtime.json"       --health-url "http://127.0.0.1:${port}/version"; then
-    log "GPTAuto guarded runtime update failed; no unverified image will be deployed"
-    exit 9
+  if python3 "$SMART_APPLY_TOOL" \
+    --repo chat2api --worktree "$APP_DIR" \
+    --from-sha "$FROM_COMMIT" --target-sha "$TARGET_COMMIT" \
+    --container "$cid" \
+    --state-file "$DATA_DIR/smart-update-runtime.json" \
+    --health-url "http://127.0.0.1:${port}/version" \
+    >"$HOTFIX_RESULT_FILE"; then
+    log "GPTAuto guarded runtime hotfix completed: $(python3 - "$HOTFIX_RESULT_FILE" <<'PY'
+import json,sys
+try:
+    value=json.load(open(sys.argv[1],encoding="utf-8"))
+    print(str(len(value.get("changed_files",[])))+" files; health verified")
+except Exception:
+    print("result recorded")
+PY
+)"
+  else
+    hotfix_rc=$?
+    hotfix_fields="$(python3 - "$HOTFIX_RESULT_FILE" <<'PY'
+import json,sys
+try:
+    with open(sys.argv[1],encoding="utf-8") as handle:
+        value=json.load(handle)
+except Exception:
+    value={}
+values=[
+    value.get("error") or "GPTAuto guarded runtime update failed",
+    value.get("ci_status") or "",
+    value.get("failed_check") or "",
+    value.get("rollback_result") or "not_required",
+    "true" if value.get("rollback_succeeded") is True else "false",
+]
+print("\t".join(str(item).replace("\t"," ").replace("\r"," ").replace("\n"," ") for item in values))
+PY
+)"
+    IFS=$'\t' read -r UPDATE_ERROR_DETAIL CI_STATUS FAILED_CHECK ROLLBACK_RESULT ROLLBACK_SUCCEEDED <<<"$hotfix_fields"
+    if [[ "$ROLLBACK_SUCCEEDED" == "true" ]]; then ROLLBACK_COMMIT="$FROM_COMMIT"; fi
+    CURRENT_STAGE="hotfix"
+    CURRENT_PERCENT="60"
+    CURRENT_MESSAGE="GPTAuto 运行时热修复失败"
+    log "GPTAuto guarded runtime update failed: ${UPDATE_ERROR_DETAIL}; ci_status=${CI_STATUS:-n/a}; failed_check=${FAILED_CHECK:-none}; rollback=${ROLLBACK_RESULT}"
+    exit "$hotfix_rc"
   fi
+  rm -f -- "$HOTFIX_RESULT_FILE"
+  HOTFIX_RESULT_FILE=""
   python3 - "$DEPLOYMENT_FILE" "$TARGET_COMMIT" "$FROM_COMMIT" <<'PY'
 import os, sys
 from pathlib import Path
@@ -667,6 +856,7 @@ fi
 build_new_image
 
 write_status "running" "deploy" "76" "新镜像构建成功，正在有界停止旧容器并启动新 chat2api 容器"
+DEPLOYMENT_STARTED="true"
 if ! replace_chat2api_container "deploy"; then
   CURRENT_STAGE="deploy"
   CURRENT_PERCENT="76"
