@@ -1139,6 +1139,13 @@ async def recover_one(app, key):
                 break
             if (_is_github_inventory_request(current_user_text)
                     and not _is_github_asset_analysis_request(current_user_text)
+                    and any(
+                        isinstance(row, dict)
+                        and row.get("tool") == "github.list_user_repositories"
+                        and isinstance(row.get("result"), dict)
+                        and row["result"].get("status") == 200
+                        for row in journal
+                    )
                     and not _next_account_repo_pages(history_journal + journal, current_user_text)):
                 break
             if rounds>=max_rounds or calls>=max_tool_calls or (rounds>0 and not planned) or not bindings:
