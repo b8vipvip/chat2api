@@ -1024,7 +1024,10 @@ class WebChatConversationStoreV1:
 
     def plugin_task(self, user_id: str, conversation_id: str, message_id: str,
                     operation: str, holder: str = "",
-                    checkpoint: dict[str, Any] | None = None) -> dict[str, Any]:
+                    checkpoint: dict[str, Any] | None = None,
+                    tool_event_limit: int = 6) -> dict[str, Any]:
+        if type(tool_event_limit) is not int or tool_event_limit not in {6, 36}:
+            return {"state":"invalid","granted":False}
         if operation == "checkpoint":
             checkpoint = _normalize_plugin_checkpoint(checkpoint)
         # Lease authority is persisted in SQLite, never in browser localStorage.
@@ -1033,6 +1036,26 @@ class WebChatConversationStoreV1:
             connection.execute("BEGIN IMMEDIATE")
             now = time.time()
             key = (user_id, conversation_id, message_id)
+
+            def persist_tool_event_limit():
+                saved_checkpoint = connection.execute(
+                    "SELECT payload FROM web_chat_plugin_checkpoints WHERE user_id=? AND conversation_id=? AND message_id=?",
+                    key,
+                ).fetchone()
+                if not saved_checkpoint:
+                    return None
+                payload = json.loads(saved_checkpoint["payload"])
+                current_limit = payload.get("tool_event_limit", 6)
+                if current_limit == 36 or tool_event_limit == 36:
+                    if current_limit != 36:
+                        payload["tool_event_limit"] = 36
+                        connection.execute(
+                            "UPDATE web_chat_plugin_checkpoints SET payload=?,updated_at=? "
+                            "WHERE user_id=? AND conversation_id=? AND message_id=?",
+                            (json.dumps(payload,ensure_ascii=False,separators=(",",":")),now,*key),
+                        )
+                return payload
+
             deleted = connection.execute(
                 "SELECT deleted FROM web_chat_conversations WHERE user_id=? AND conversation_id=?",
                 key[:2],
@@ -1079,7 +1102,7 @@ class WebChatConversationStoreV1:
                     "SELECT 1 FROM web_chat_plugin_used_holders WHERE user_id=? AND conversation_id=? AND message_id=? AND holder=?",
                     (*key, holder)).fetchone()
                 if saved and pending and not used and active < 20 and (not attempts or int(attempts["attempts"]) < 3):
-                    resumed_checkpoint = json.loads(saved["payload"])
+                    resumed_checkpoint = persist_tool_event_limit() or json.loads(saved["payload"])
                     # Persist both generations so even an older holder cannot
                     # return after a second expiry and revive stale operations.
                     connection.executemany(
@@ -1129,6 +1152,7 @@ class WebChatConversationStoreV1:
                         "INSERT INTO web_chat_plugin_tasks VALUES (?,?,?,?,'running',?)",
                         (*key, holder, now + 180),
                     )
+                    persist_tool_event_limit()
                     state, granted = "running", True
             elif row and state == "running" and holder and row["holder"] == holder:
                 if operation in {"claim", "renew"}:
@@ -1136,6 +1160,7 @@ class WebChatConversationStoreV1:
                         "UPDATE web_chat_plugin_tasks SET expires_at=? "
                         "WHERE user_id=? AND conversation_id=? AND message_id=?", (now + 180, *key),
                     )
+                    persist_tool_event_limit()
                     granted = True
                 elif operation == "checkpoint":
                     sequence = checkpoint["rounds"] * 10 + checkpoint["tool_calls"]
