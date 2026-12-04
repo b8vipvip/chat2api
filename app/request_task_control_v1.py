@@ -47,13 +47,20 @@ async def expire_stale_running_requests(
 
         diagnostics = row.get("diagnostics")
         diagnostics = dict(diagnostics) if isinstance(diagnostics, dict) else {}
-        paused_seconds = max(0.0, float(diagnostics.get("admin_paused_total_seconds") or 0))
+        try:
+            paused_seconds = max(0.0, float(diagnostics.get("admin_paused_total_seconds") or 0))
+        except (TypeError, ValueError, OverflowError):
+            paused_seconds = 0.0
         if state is not None:
-            paused_seconds = max(paused_seconds, float(state.delivery_paused_total_seconds or 0))
+            paused_seconds = max(paused_seconds, max(0.0, float(state.delivery_paused_total_seconds or 0)))
         cutoff = current - timedelta(seconds=timeout + paused_seconds)
         if not request_record_created_before(row, cutoff):
             continue
 
+        request_type = str(row.get("request_type") or row.get("type") or "").strip().lower()
+        image_request = request_type == "image_generation"
+        cancel_type = "image.cancel" if image_request else "chat.cancel"
+        terminal_type = "image.error" if image_request else "chat.error"
         cancel_sent = False
         cancel_error = ""
         if state is not None:
@@ -63,7 +70,7 @@ async def expire_stale_running_requests(
             try:
                 await registry.send(
                     state.client_id,
-                    {"type": "chat.cancel", "request_id": request_id},
+                    {"type": cancel_type, "request_id": request_id},
                 )
                 cancel_sent = True
             except Exception as error:
@@ -73,7 +80,7 @@ async def expire_stale_running_requests(
             accepted = await broker.publish(
                 request_id,
                 {
-                    "type": "chat.error",
+                    "type": terminal_type,
                     "request_id": request_id,
                     "error": f"Request exceeded the {timeout}-second running limit",
                     "diagnostics": {
