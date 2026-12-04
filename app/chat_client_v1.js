@@ -4906,6 +4906,21 @@
       if (plannerRequests >= maxRounds && calls.length > 0) limitReached = true;
     }
 
+    if (deepGithubInventoryRequested) {
+      const accountToolsToCheck = ["github.list_user_repositories"];
+      if (githubAssetAnalysisRequested || analysisContinuationPage > 1) accountToolsToCheck.push("github.analyze_user_repositories");
+      for (const toolName of accountToolsToCheck) {
+        const latest = [...(Array.isArray(assistant.toolEvents) ? assistant.toolEvents : [])].reverse().find(event =>
+          githubToolNameFromEvent(event?.toolName) === toolName
+          && event?.status === "completed" && typeof event?.resultPreview === "string"
+        );
+        if (!latest) continue;
+        try {
+          const preview = JSON.parse(latest.resultPreview);
+          if (preview?.pagination?.has_more === true) limitReached = true;
+        } catch {}
+      }
+    }
     if (toolCalls > 0) {
       messages.push({
         role:"system",
