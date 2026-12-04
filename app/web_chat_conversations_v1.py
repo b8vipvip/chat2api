@@ -345,6 +345,12 @@ def normalize_conversation(
         if not has_body and not (
             role == "assistant" and (pending or native_only or tool_events or message_references)
         ):
+            # A terminal assistant placeholder can outlive a request whose
+            # telemetry was never committed (for example, a rejected dispatch).
+            # Drop only that empty assistant row instead of rejecting the whole
+            # conversation; user-authored messages remain durable.
+            if role == "assistant":
+                continue
             raise ValueError("conversation message content is empty")
         last_event_id = message.get("lastEventId", 0)
         if type(last_event_id) is not int or last_event_id < 0 or last_event_id > 9_007_199_254_740_991:
@@ -385,6 +391,8 @@ def normalize_conversation(
         if message_references:
             normalized_message["references"] = message_references
         messages.append(normalized_message)
+    if not messages:
+        raise ValueError("conversation has no persistable messages")
     if has_attachments and not api_key_id:
         raise ValueError("conversations with attachments must retain their owning API Key")
     created_at = _bounded_string(raw.get("createdAt", ""), "conversation createdAt", 80, default="") or _now()
@@ -1243,6 +1251,7 @@ class WebChatConversationStoreV1:
                 SELECT revision, deleted, payload
                 FROM web_chat_conversations
                 WHERE user_id=?
+                  AND (deleted=1 OR COALESCE(json_array_length(json_extract(payload,'$.messages')),0)>0)
                 ORDER BY updated_at DESC, conversation_id ASC
                 LIMIT ?
                 """,
@@ -1261,6 +1270,7 @@ class WebChatConversationStoreV1:
             candidates = connection.execute(
                 """SELECT conversation_id, revision, deleted, payload
                    FROM web_chat_conversations WHERE user_id=? AND deleted=0
+                     AND COALESCE(json_array_length(json_extract(payload,'$.messages')),0)>0
                    ORDER BY updated_at DESC, conversation_id ASC LIMIT 15""",
                 (user_id,),
             ).fetchall()
@@ -1269,7 +1279,8 @@ class WebChatConversationStoreV1:
                 candidates += connection.execute(
                     f"""SELECT conversation_id, revision, deleted, payload
                         FROM web_chat_conversations WHERE user_id=?
-                          AND conversation_id IN ({placeholders})""",
+                          AND conversation_id IN ({placeholders})
+                           AND (deleted=1 OR COALESCE(json_array_length(json_extract(payload,'$.messages')),0)>0)""",
                     (user_id, *known),
                 ).fetchall()
             unique = {row["conversation_id"]: row for row in candidates}
@@ -1370,7 +1381,7 @@ class WebChatConversationStoreV1:
                 (user_id, conversation_id),
             ).fetchone()
             decoded = self._decode(row)
-            if decoded is None or decoded.get("deleted"):
+            if decoded is None or decoded.get("deleted") or not decoded.get("messages"):
                 return None
             return decoded
 
@@ -1389,7 +1400,8 @@ class WebChatConversationStoreV1:
                 """SELECT revision, deleted, payload
                    FROM web_chat_conversations
                    WHERE user_id=? AND deleted=0
-                     AND instr(lower(payload), lower(?)) > 0
+                     AND COALESCE(json_array_length(json_extract(payload,'$.messages')),0)>0
+                      AND instr(lower(payload), lower(?)) > 0
                    ORDER BY updated_at DESC, conversation_id ASC
                    LIMIT ?""",
                 (user_id, normalized, limit),
