@@ -126,6 +126,8 @@ test("@GitHub and @Gmail resolve only connected authorized providers", () => {
 test("GitHub account repository information requests are recognized for automatic and explicit plugin use", () => {
   const h = makeHarness({selectedPlugins:["github"]});
   assert.equal(h.selectionApi.isGithubAccountRepositoryRequest("你能否读取我的仓库信息？"),true);
+  assert.equal(h.selectionApi.isGithubAccountRepositoryRequest("读取用户已连接的仓库信息"),true);
+  assert.equal(h.selectionApi.isGithubAccountRepositoryRequest("@github 列出仓库"),true);
   assert.equal(h.selectionApi.isGithubAccountRepositoryRequest("@GitHub 列出我账户所有仓库"),true);
   assert.equal(h.selectionApi.isGithubAccountRepositoryRequest("分析我名下仓库的技术栈和依赖"),true);
   assert.equal(h.selectionApi.isGithubAccountRepositoryRequest("列出 openai/repo 的仓库信息"),false);
