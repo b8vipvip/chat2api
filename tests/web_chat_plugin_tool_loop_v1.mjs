@@ -671,7 +671,7 @@ test("GitHub issue pagination continues only when the previous page reports has_
       if (args.page === 1) {
         return {
           data:[{number:12,title:"Issue 12",state:"open",url:"https://github.com/acme/project/issues/12"}],
-          pagination:{page:1,per_page:20,has_more:true},
+          pagination:{page:1,per_page:10,has_more:true},
         };
       }
       assert.equal(args.page,2);
@@ -1795,11 +1795,11 @@ test("GitHub account inventory cards show all rows in a page and an actionable n
     pagination:{page:1,per_page:50,has_more:true,total_count:65},
   }),{arguments:"{}"});
   assert.match(parent.textContent,/总计 65 个仓库/);
-  assert.match(parent.textContent,/wikia2\\/repo-50/);
+  assert.match(parent.textContent,/wikia2\/repo-50/);
   const button=findGithubCardNode(parent,node=>node.className==="message-tool-github-action");
   assert.ok(button,"the next inventory segment must be actionable");
   await button.listeners.click();
-  assert.match(h.sent[0],/github\\.list_user_repositories/);
+  assert.match(h.sent[0],/github\.list_user_repositories/);
   assert.match(h.sent[0],/第 2 页/);
 });
 
@@ -1810,7 +1810,7 @@ test("GitHub project asset cards render stack, dependency evidence and relations
   h.api.renderGithubToolPreview(parent,"github.analyze_user_repositories",JSON.stringify({
     summary:{
       account_login:"wikia2",account_url:"https://github.com/wikia2",
-      page:1,per_page:20,repositories_analyzed:1,
+      page:1,per_page:10,repositories_analyzed:1,
       analysis_scope:"根目录 README、依赖清单和 Languages API",
       note:"共同依赖不等同于项目之间存在调用关系。",
     },
@@ -1828,7 +1828,7 @@ test("GitHub project asset cards render stack, dependency evidence and relations
   assert.match(parent.textContent,/GitHub 项目资产分析/);
   assert.match(parent.textContent,/Web 前端/);
   assert.match(parent.textContent,/TypeScript/);
-  assert.match(parent.textContent,/package\\.json/);
+  assert.match(parent.textContent,/package\.json/);
   assert.match(parent.textContent,/next、react、qnbot/);
   assert.match(parent.textContent,/可能的仓库间依赖/);
   assert.match(parent.textContent,/共同依赖（不代表直接调用关系）/);
@@ -1836,7 +1836,7 @@ test("GitHub project asset cards render stack, dependency evidence and relations
   const button=findGithubCardNode(parent,node=>node.className==="message-tool-github-action");
   assert.ok(button,"the next project-analysis page must be actionable");
   await button.listeners.click();
-  assert.match(h.sent[0],/github\\.analyze_user_repositories/);
+  assert.match(h.sent[0],/github\.analyze_user_repositories/);
   assert.match(h.sent[0],/第 2 页/);
 });
 
