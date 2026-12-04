@@ -389,10 +389,10 @@ def test_artifact_pr_patch_compare_and_prior_turn_provenance():
     assert recovery._allowed("github.get_issue",repo|{"issue_number":44},prompt,args_only,bindings)
 
 def test_deep_review_recovery_honors_36_call_budget_and_tool_history(tmp_path,monkeypatch):
-    clock,key,store,binding=_fixture(
-        tmp_path,monkeypatch,initial=True,tool_event_limit=36,
-    )
-    assert store.plugin_task(*key,"takeover","srv_deep")["granted"]
+    clock,key,store,binding=_fixture(tmp_path,monkeypatch,initial=True)
+    claim = store.plugin_task(*key,"takeover","srv_deep",tool_event_limit=36)
+    assert claim["granted"]
+    assert claim["checkpoint"]["tool_event_limit"] == 36
     events=[{
         "toolName":"github.search_code",
         "callId":f"deep-prior-{index}",
