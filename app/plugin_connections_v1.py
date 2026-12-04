@@ -1783,9 +1783,10 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 suffix = f"/issues/{number}/comments"
                             else:
                                 suffix = f"/pulls/{number}/" + ("reviews" if tool_name == "list_pull_reviews" else "comments")
-                        response = await github_request("GET", 
+                        per_page = 20 if tool_name == "list_branches" else 5
+                        response = await github_request("GET",
                             "https://api.github.com/repos/" + repository + suffix,
-                            params={"per_page": 20, "page": page}, headers=github_headers,
+                            params={"per_page": per_page, "page": page}, headers=github_headers,
                         )
                         response.raise_for_status()
                         raw = response.json()
@@ -1813,8 +1814,8 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 "commit_id": str(row.get("commit_id") or "")[:40],
                                 "diff_hunk": str(row.get("diff_hunk") or "")[:2000],
                                 "diff_hunk_truncated": len(str(row.get("diff_hunk") or "")) > 2000,
-                            } for row in raw[:20] if isinstance(row, dict)]
-                        pagination = {"page": page, "per_page": 20, "has_more": _github_has_more(response)}
+                            } for row in raw[:per_page] if isinstance(row, dict)]
+                        pagination = {"page": page, "per_page": per_page, "has_more": _github_has_more(response)}
                     elif tool_name == "get_commit":
                         repository = _github_repo_name(payload.get("repository"))
                         sha = payload.get("sha")
@@ -2197,9 +2198,9 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             "comments": [{
                                 "id": comment.get("databaseId"),
                                 "author": str((comment.get("author") or {}).get("login") or "")[:100],
-                                "body": str(comment.get("body") or "")[:1800],
+                                "body": str(comment.get("body") or "")[:2000],
                                 "created_at": comment.get("createdAt"), "url": comment.get("url"),
-                                "diff_hunk": str(comment.get("diffHunk") or "")[:800],
+                                "diff_hunk": str(comment.get("diffHunk") or "")[:1000],
                                 "in_reply_to_id": (comment.get("replyTo") or {}).get("databaseId"),
                             } for comment in ((row.get("comments") or {}).get("nodes") or [])[:1] if isinstance(comment, dict)],
                             "comments_truncated": ((row.get("comments") or {}).get("pageInfo") or {}).get("hasNextPage") is True,
@@ -2268,9 +2269,9 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             "comments": [{
                                 "id": comment.get("databaseId"),
                                 "author": str((comment.get("author") or {}).get("login") or "")[:100],
-                                "body": str(comment.get("body") or "")[:1800],
+                                "body": str(comment.get("body") or "")[:4000],
                                 "created_at": comment.get("createdAt"), "url": comment.get("url"),
-                                "diff_hunk": str(comment.get("diffHunk") or "")[:800],
+                                "diff_hunk": str(comment.get("diffHunk") or "")[:1200],
                                 "in_reply_to_id": (comment.get("replyTo") or {}).get("databaseId"),
                             } for comment in comments[:8] if isinstance(comment, dict)],
                             "comments_truncated": (comments_page.get("pageInfo") or {}).get("hasNextPage") is True,
