@@ -2521,3 +2521,109 @@ console.log("native-aria-grid-capture-and-stale-target-regressions-passed");
 
 console.log("native-aria-treegrid-capture-and-stale-target-regressions-passed");
 
+
+// Menu and dialog actions are leases on the exact visible DOM nodes captured
+// inside the original assistant reply. Replaced, disabled, hidden, or moved
+// targets must never receive a delayed click.
+function captureMenuAction(requestId) {
+  const item=new Element("DIV",[],{role:"menuitem","aria-label":"Export"});
+  item.disabled=false;
+  const menu=new Element("DIV",[item],{id:"menu-"+requestId,role:"menu"});
+  const root=new Element("DIV",[menu]);
+  const snapshot=interactionApi.snapshot({
+    requestId,submitStartedAt:Date.now(),lastCandidateNode:root,
+  });
+  assert.ok(snapshot);
+  const node=snapshot.root.children[0].children[0];
+  assert.equal(node.control.kind,"action");
+  return {item,menu,root,node,snapshot};
+}
+function captureDialogAction(requestId) {
+  const button=new Element("BUTTON",[],{type:"button","aria-label":"Confirm"});
+  button.type="button";button.disabled=false;
+  const dialog=new Element("DIV",[button],{role:"dialog","aria-modal":"true"});
+  const root=new Element("DIV",[dialog]);
+  const snapshot=interactionApi.snapshot({
+    requestId,submitStartedAt:Date.now(),lastCandidateNode:root,
+  });
+  assert.ok(snapshot);
+  const node=snapshot.root.children[0].children[0];
+  assert.equal(node.control.kind,"action");
+  return {button,dialog,root,node,snapshot};
+}
+
+{
+  const f=captureMenuAction("req_menu_disabled_after_capture");
+  f.item.disabled=true;
+  assert.equal(dispatchNativeAction("activate",f.node.interaction_id,null,
+    f.snapshot.revision,"req_menu_disabled_after_capture").error,"native-control-disabled");
+  assert.equal(f.item.dispatchedEvents.includes("click"),false);
+}
+{
+  const f=captureMenuAction("req_menu_hidden_after_capture");
+  f.item.setAttribute("aria-hidden","true");
+  assert.equal(dispatchNativeAction("activate",f.node.interaction_id,null,
+    f.snapshot.revision,"req_menu_hidden_after_capture").error,"native-control-hidden");
+  assert.equal(f.item.dispatchedEvents.includes("click"),false);
+}
+{
+  const f=captureMenuAction("req_menu_group_hidden_after_capture");
+  f.menu.setAttribute("aria-hidden","true");
+  assert.equal(dispatchNativeAction("activate",f.node.interaction_id,null,
+    f.snapshot.revision,"req_menu_group_hidden_after_capture").ok,false);
+  assert.equal(f.item.dispatchedEvents.includes("click"),false);
+}
+{
+  const f=captureMenuAction("req_menu_item_moved_outside_reply");
+  const outside=new Element("DIV",[f.item]);
+  f.menu.childNodes=[];
+  f.item.parentElement=outside;
+  assert.equal(dispatchNativeAction("activate",f.node.interaction_id,null,
+    f.snapshot.revision,"req_menu_item_moved_outside_reply").ok,false);
+  assert.equal(f.item.dispatchedEvents.includes("click"),false);
+}
+{
+  const f=captureMenuAction("req_menu_item_replaced");
+  const replacement=new Element("DIV",[],{role:"menuitem","aria-label":"Export"});
+  replacement.parentElement=f.menu;
+  f.menu.childNodes[0]=replacement;
+  f.item.parentElement=null;
+  f.item.isConnected=false;
+  assert.equal(dispatchNativeAction("activate",f.node.interaction_id,null,
+    f.snapshot.revision,"req_menu_item_replaced").error,"native-control-no-longer-connected");
+  assert.equal(replacement.dispatchedEvents.includes("click"),false);
+}
+{
+  const f=captureDialogAction("req_dialog_button_disabled_after_capture");
+  f.button.disabled=true;
+  assert.equal(dispatchNativeAction("activate",f.node.interaction_id,null,
+    f.snapshot.revision,"req_dialog_button_disabled_after_capture").error,"native-control-disabled");
+  assert.equal(f.button.dispatchedEvents.includes("click"),false);
+}
+{
+  const f=captureDialogAction("req_dialog_button_hidden_after_capture");
+  f.button.getBoundingClientRect=()=>({width:0,height:0});
+  assert.equal(dispatchNativeAction("activate",f.node.interaction_id,null,
+    f.snapshot.revision,"req_dialog_button_hidden_after_capture").error,"native-control-hidden");
+  assert.equal(f.button.dispatchedEvents.includes("click"),false);
+}
+{
+  const f=captureDialogAction("req_dialog_button_moved_outside_reply");
+  const outside=new Element("DIV",[f.button]);
+  f.dialog.childNodes=[];
+  f.button.parentElement=outside;
+  assert.equal(dispatchNativeAction("activate",f.node.interaction_id,null,
+    f.snapshot.revision,"req_dialog_button_moved_outside_reply").ok,false);
+  assert.equal(f.button.dispatchedEvents.includes("click"),false);
+}
+{
+  const f=captureDialogAction("req_dialog_button_replaced");
+  const replacement=new Element("BUTTON",[],{type:"button","aria-label":"Confirm"});
+  replacement.type="button";replacement.disabled=false;replacement.parentElement=f.dialog;
+  f.dialog.childNodes[0]=replacement;
+  f.button.parentElement=null;
+  f.button.isConnected=false;
+  assert.equal(dispatchNativeAction("activate",f.node.interaction_id,null,
+    f.snapshot.revision,"req_dialog_button_replaced").error,"native-control-no-longer-connected");
+  assert.equal(replacement.dispatchedEvents.includes("click"),false);
+}
