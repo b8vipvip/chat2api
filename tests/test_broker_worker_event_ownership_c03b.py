@@ -552,3 +552,63 @@ def test_live_voice_resume_requires_exact_session_current_socket_and_grace_deadl
         await broker.release(terminal.request_id)
 
     asyncio.run(scenario())
+
+
+def test_live_voice_resume_serializes_with_inflight_old_socket_publish() -> None:
+    async def scenario() -> None:
+        broker = RequestBroker()
+        state = await broker.create("live_resume_publish_race_123", "worker-a")
+        old_socket = object()
+        new_socket = object()
+        state.dispatch_socket = old_socket
+        state.diagnostics.update({
+            "voice_session_id": "gptlive_" + "e" * 32,
+            "voice_worker_disconnected": True,
+            "voice_worker_resume_deadline_mono": 200.0,
+        })
+
+        publish_entered = asyncio.Event()
+        release_publish = asyncio.Event()
+        original_publish = broker.publish
+
+        async def delayed_publish(request_id, event):
+            publish_entered.set()
+            await release_publish.wait()
+            return await original_publish(request_id, event)
+
+        broker.publish = delayed_publish
+        event_task = asyncio.create_task(broker.publish_worker_event(
+            state.request_id,
+            {"type": "image.progress", "request_id": state.request_id, "kind": "voice-live"},
+            client_id="worker-a", websocket=old_socket, current_socket=old_socket,
+        ))
+        await asyncio.wait_for(publish_entered.wait(), 1)
+
+        resume_task = asyncio.create_task(broker.resume_voice_worker_request(
+            state.request_id, client_id="worker-a",
+            session_id=state.diagnostics["voice_session_id"],
+            websocket=new_socket, current_socket=new_socket, now=150.0,
+        ))
+        await asyncio.sleep(0)
+        assert not resume_task.done(), "resume must wait for the old socket's in-flight publish"
+
+        release_publish.set()
+        assert await event_task is True
+        assert await resume_task is True
+        assert state.dispatch_socket is new_socket
+
+        # Even a stale caller that captured the old socket as current before
+        # the handoff cannot publish after the new lease has been accepted.
+        assert not await broker.publish_worker_event(
+            state.request_id,
+            {"type": "image.progress", "request_id": state.request_id, "kind": "voice-live"},
+            client_id="worker-a", websocket=old_socket, current_socket=old_socket,
+        )
+        assert await broker.publish_worker_event(
+            state.request_id,
+            {"type": "image.progress", "request_id": state.request_id, "kind": "voice-live"},
+            client_id="worker-a", websocket=new_socket, current_socket=new_socket,
+        )
+        await broker.release(state.request_id)
+
+    asyncio.run(scenario())
