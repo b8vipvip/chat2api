@@ -2530,6 +2530,12 @@ console.log("native-aria-grid-capture-and-stale-target-regressions-passed");
   assert.deepEqual(dispatchNativeAction("activate",firstCell.interaction_id,null,snapshot.revision,requestId),
     {ok:true,revision:snapshot.revision+1});
   assert.equal(rowOne.getAttribute("aria-expanded"),"false");
+  const flattenedDescendant=root.children[1].children[0];
+  const descendantBefore=cellC.dispatchedEvents.length;
+  assert.equal(dispatchNativeAction("activate",flattenedDescendant.interaction_id,null,
+    snapshot.revision+1,requestId).ok,false,
+    "a flattened aria-level descendant under a collapsed row must not remain actionable");
+  assert.equal(cellC.dispatchedEvents.length,descendantBefore);
   const before=cellA.dispatchedEvents.length;
   assert.equal(dispatchNativeAction("activate",firstCell.interaction_id,null,snapshot.revision+1,requestId).error,
     "native-control-kind-changed","a row whose expanded state changed must lose its old cell interaction authority");
