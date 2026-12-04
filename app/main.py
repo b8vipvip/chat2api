@@ -1498,8 +1498,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return []
             terminal = state.terminal_event_type is not None or state.completed_mono is not None
             if state.delivery_paused:
-                return ["start"] if terminal else ["start", "stop"]
-            return [] if terminal else ["pause", "stop"]
+                return ["start"] if terminal else ["stop", "start"]
+            return [] if terminal else ["stop", "pause"]
 
         result["data"] = [
             {
