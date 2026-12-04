@@ -228,6 +228,48 @@ def _github_inventory_count_answer(journal, user_text):
     return None
 
 
+
+def _github_inventory_failure_answer(journal, user_text):
+    """Stop an account-inventory turn on provider failure instead of masking it with another model call."""
+    if not _is_github_inventory_request(user_text):
+        return None
+    relevant = [
+        row for row in journal
+        if row.get("tool") in {"github.list_user_repositories", "github.analyze_user_repositories"}
+        and isinstance(row.get("result"), dict)
+    ]
+    failed = next((row for row in reversed(relevant) if row["result"].get("status") != 200), None)
+    if not failed:
+        return None
+    tool = failed["tool"]
+    status = failed["result"].get("status")
+    page = failed.get("arguments", {}).get("page", 1)
+    if tool == "github.list_user_repositories":
+        if status in {401, 403}:
+            return "GitHub 授权已失效或读取仓库的权限不足，请重新连接 GitHub 并授予仓库读取权限后重试。"
+        if status == 409:
+            return "GitHub 当前授权账户身份校验失败，请断开并重新连接正确的 GitHub 账户后重试。"
+        if status == 429:
+            return "GitHub API 暂时触发访问频率限制，请稍后重试。"
+        if isinstance(status, int) and status >= 500:
+            return "GitHub 仓库服务暂时不可用，请稍后重试。"
+        if type(page) is int and page > 1:
+            completed_pages = {
+                row.get("arguments", {}).get("page", 1)
+                for row in relevant
+                if row.get("tool") == tool and row["result"].get("status") == 200
+            }
+            completed = len([value for value in completed_pages if type(value) is int])
+            return f"GitHub 仓库清单只读取了前 {completed} 页，第 {page} 页读取失败（HTTP {status}），当前结果不完整，请稍后重试。"
+        return f"读取 GitHub 仓库失败（HTTP {status}），请检查 GitHub 插件连接后重试。"
+    if status in {401, 403}:
+        return "GitHub 授权或项目读取权限不足，仓库清单可能已读取，但技术栈和依赖分析未能完成。请重新连接 GitHub 后重试。"
+    if status == 429:
+        return "GitHub API 暂时触发访问频率限制，项目分析未能完成，请稍后重试。"
+    if isinstance(status, int) and status >= 500:
+        return "仓库清单可能已读取，但 GitHub 项目分析服务暂时不可用，请稍后重试。"
+    return f"仓库清单可能已读取，但 GitHub 项目分析失败（HTTP {status}），请稍后重试。"
+
 def _planner_prompt(bindings):
     planner_tools = {name: sorted(fields) for name, fields in _TOOLS.items()
                      if name.split(".", 1)[0] in bindings}
@@ -1055,6 +1097,13 @@ async def recover_one(app, key):
         check_bindings()
         if _next_account_repo_pages(history_journal + journal, current_user_text):
             incomplete = True
+        inventory_failure = _github_inventory_failure_answer(journal,current_user_text)
+        if inventory_failure is not None:
+            stage = "conversation_finalization"
+            return await asyncio.to_thread(
+                store.finish_plugin_recovery,*key,holder,inventory_failure,
+                success=False,events=events,
+            )
         stage = "count_answer"
         count_answer = _github_inventory_count_answer(journal, current_user_text)
         if count_answer is not None:
