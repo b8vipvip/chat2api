@@ -28,7 +28,7 @@ _MESSAGE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
 _REQUEST_ID_RE = re.compile(r"^req_[A-Za-z0-9_-]{8,120}$")
 _TOOL_EVENT_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 _TOOL_EVENT_STATUSES = frozenset({"running", "completed", "failed", "cancelled", "unknown"})
-_MAX_TOOL_EVENTS_PER_MESSAGE = 6
+_MAX_TOOL_EVENTS_PER_MESSAGE = 36
 _MAX_TOOL_EVENT_TEXT = 1200
 _FILE_ID_RE = re.compile(r"^file_[A-Za-z0-9]{8,64}$")
 _GENERATED_FILE_ID_RE = re.compile(r"^gen_[A-Za-z0-9]{8,64}$")
@@ -147,10 +147,12 @@ def _normalize_content(value: Any, role: str) -> tuple[str | list[dict[str, Any]
     return parts, attachments > 0
 
 
-def _normalize_tool_events(value: Any, role: str) -> list[dict[str, Any]]:
+def _normalize_tool_events(value: Any, role: str, limit: int = 6) -> list[dict[str, Any]]:
+    if type(limit) is not int or limit not in {6, 36}:
+        raise ValueError("message tool activity limit is invalid")
     if value is None:
         return []
-    if role != "assistant" or not isinstance(value, list) or len(value) > _MAX_TOOL_EVENTS_PER_MESSAGE:
+    if role != "assistant" or not isinstance(value, list) or len(value) > min(limit, _MAX_TOOL_EVENTS_PER_MESSAGE):
         raise ValueError("message tool activity is invalid")
     rows: list[dict[str, str]] = []
     for item in value:
@@ -184,14 +186,21 @@ def _normalize_tool_events(value: Any, role: str) -> list[dict[str, Any]]:
 def _normalize_plugin_checkpoint(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError("invalid plugin checkpoint")
+    tool_event_limit = value.get("tool_event_limit", 6)
+    if type(tool_event_limit) is not int or tool_event_limit not in {6, 36}:
+        raise ValueError("invalid plugin checkpoint tool event limit")
+    max_rounds, max_calls = (12, 36) if tool_event_limit == 36 else (3, 6)
     rounds, calls = value.get("rounds"), value.get("tool_calls")
-    if (type(rounds) is not int or not 1 <= rounds <= 3
-            or type(calls) is not int or not 0 <= calls <= 6):
+    if (type(rounds) is not int or not 1 <= rounds <= max_rounds
+            or type(calls) is not int or not 0 <= calls <= max_calls):
         raise ValueError("invalid plugin checkpoint counters")
-    events = _normalize_tool_events(value.get("tool_events"), "assistant")
+    events = _normalize_tool_events(value.get("tool_events"), "assistant", tool_event_limit)
     if len(events) > calls or any(event["status"] not in {"completed", "failed"} for event in events):
         raise ValueError("invalid plugin checkpoint events")
-    normalized = {"rounds": rounds, "tool_calls": calls, "tool_events": events}
+    normalized = {
+        "rounds": rounds, "tool_calls": calls, "tool_events": events,
+        "tool_event_limit": tool_event_limit,
+    }
     plan = value.get("plan")
     if plan is not None:
         if not isinstance(plan, dict) or set(plan) != {"request_id", "model", "calls", "start_tool_calls"}:
@@ -202,7 +211,7 @@ def _normalize_plugin_checkpoint(value: Any) -> dict[str, Any]:
                 or not isinstance(model, str) or not 1 <= len(model) <= 120
                 or type(start) is not int or not 0 <= start <= calls
                 or not isinstance(planned, list) or len(planned) > 3
-                or start + len(planned) > 6):
+                or start + len(planned) > max_calls):
             raise ValueError("invalid plugin plan")
         normalized_calls = []
         for call in planned:
@@ -300,7 +309,10 @@ def normalize_conversation(
                     part["filename"] = str(item.filename or "document")[:180]
                     part["mime_type"] = str(item.mime_type or "").lower()
                     part["size"] = int(item.size)
-        tool_events = _normalize_tool_events(message.get("toolEvents"), role)
+        tool_event_limit = message.get("toolEventLimit", 6) if role == "assistant" else 6
+        if type(tool_event_limit) is not int or tool_event_limit not in {6, 36}:
+            raise ValueError("message tool activity limit is invalid")
+        tool_events = _normalize_tool_events(message.get("toolEvents"), role, tool_event_limit)
         message_references = normalize_tool_references(
             [
                 *(message.get("references") if isinstance(message.get("references"), list) else []),
@@ -369,6 +381,8 @@ def normalize_conversation(
                     playback.values(), key=lambda item: (-item["updatedAt"], item["fileId"]))[:10]
         if tool_events:
             normalized_message["toolEvents"] = tool_events
+        if role == "assistant" and tool_event_limit == 36:
+            normalized_message["toolEventLimit"] = 36
         if message_references:
             normalized_message["references"] = message_references
         messages.append(normalized_message)
@@ -886,7 +900,8 @@ class WebChatConversationStoreV1:
             message.update(content=_limit_assistant_text(text), requestId=request_id,
                            pending=False,recoveryStatus="completed" if success else "error",lastEventId=0)
             if events is not None:
-                message["toolEvents"] = _normalize_tool_events(events,"assistant")
+                tool_event_limit = message.get("toolEventLimit", 6)
+                message["toolEvents"] = _normalize_tool_events(events,"assistant",tool_event_limit)
                 message["references"] = normalize_tool_references([
                     ref for event in message["toolEvents"] for ref in event.get("references",[])
                 ])
@@ -952,7 +967,13 @@ class WebChatConversationStoreV1:
             checkpoint = conn.execute("SELECT payload FROM web_chat_plugin_checkpoints "
                                       "WHERE user_id=? AND conversation_id=? AND message_id=?",key).fetchone()
             if checkpoint:
-                events = json.loads(checkpoint["payload"]).get("tool_events",[])
+                checkpoint_payload = json.loads(checkpoint["payload"])
+                tool_event_limit = checkpoint_payload.get("tool_event_limit", message.get("toolEventLimit", 6))
+                if tool_event_limit == 36:
+                    message["toolEventLimit"] = 36
+                events = _normalize_tool_events(
+                    checkpoint_payload.get("tool_events",[]), "assistant", tool_event_limit,
+                )
                 if events:
                     message["toolEvents"] = events
             owner_key_id=payload.get("apiKeyId")
@@ -1096,7 +1117,7 @@ class WebChatConversationStoreV1:
                 elif operation == "checkpoint":
                     sequence = checkpoint["rounds"] * 10 + checkpoint["tool_calls"]
                     payload = json.dumps(checkpoint, ensure_ascii=False, separators=(",", ":"))
-                    if len(payload.encode("utf-8")) > 196608:
+                    if len(payload.encode("utf-8")) > 393216:
                         raise ValueError("plugin checkpoint is too large")
                     # Older HTTP retries cannot roll back durable progress.
                     prior = connection.execute(
@@ -1105,7 +1126,11 @@ class WebChatConversationStoreV1:
                     ).fetchone()
                     if prior:
                         prior_payload = json.loads(prior["payload"])
-                        if checkpoint["tool_calls"] < prior_payload["tool_calls"]:
+                        if (
+                            checkpoint["tool_calls"] < prior_payload["tool_calls"]
+                            or checkpoint["rounds"] < prior_payload["rounds"]
+                            or checkpoint["tool_event_limit"] < prior_payload.get("tool_event_limit", 6)
+                        ):
                             return {"state":state,"granted":False}
                         if prior_payload.get("auto_resume") and (
                             not checkpoint.get("auto_resume") or
@@ -1547,7 +1572,9 @@ class WebChatConversationStoreV1:
                 """,(user_id,)).fetchone()[0]
                 if active>=20:
                     raise ValueError("too many pending plugin tasks")
-                initial_checkpoint = {"rounds":0,"tool_calls":0,"tool_events":[],
+                initial_checkpoint = {
+                    "rounds":0,"tool_calls":0,"tool_events":[],
+                    "tool_event_limit": conversation["messages"][-1].get("toolEventLimit", 6),
                     "auto_resume":True,"resume_connections":bindings,
                     "plan":{"request_id":"req_plugin_start_"+hashlib.sha256(
                         json.dumps([user_id,conversation_id,mid]).encode()).hexdigest()[:40],
@@ -1807,7 +1834,7 @@ def install_web_chat_conversations_v1(app: FastAPI) -> None:
                         selected = []
                     raw_checkpoint["resume_connections"] = {p:v for p,v in bindings.items() if p in selected}
             checkpoint = _normalize_plugin_checkpoint(raw_checkpoint) if operation == "checkpoint" else None
-            if checkpoint is not None and len(json.dumps(checkpoint, ensure_ascii=False).encode("utf-8")) > 196608:
+            if checkpoint is not None and len(json.dumps(checkpoint, ensure_ascii=False).encode("utf-8")) > 393216:
                 raise ValueError("plugin checkpoint is too large")
         except (ValueError, KeyError, TypeError, AttributeError, UnicodeDecodeError):
             raise HTTPException(status_code=422, detail="invalid plugin task", headers=_PRIVATE_HEADERS)
