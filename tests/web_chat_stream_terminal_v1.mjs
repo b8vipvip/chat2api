@@ -333,13 +333,15 @@ test("preserves request-scoped tool calls and results as safe presentation state
   const body = {children: [], appendChild(child) { this.children.push(child); }};
   api.renderToolActivity(body, assistant);
   assert.equal(body.children.length, 1);
-  const details = body.children[0].children[0];
-  assert.equal(details.tag, "details");
-  assert.equal(details.children[0].textContent, "browser.search · 已完成");
-  const output = details.children.find(node => node.tag === "pre"
-    && node.textContent === "<img src=x onerror=alert(1)>");
-  assert.equal(output.textContent, "<img src=x onerror=alert(1)>");
-  const referenceBox = details.children.find(node => node.className === "message-tool-references");
+  const status = body.children[0].children[0];
+  assert.equal(status.tag, "div");
+  assert.equal(status.className, "message-tool-event-status");
+  assert.equal(status.textContent, "browser · 插件调用 · 已完成");
+  assert.equal(body.children[0].children.some(node => node.tag === "pre"), false,
+    "raw provider output must never be rendered as chat content");
+  assert.equal(body.children[0].children.some(node =>
+    node.textContent === "<img src=x onerror=alert(1)>"), false);
+  const referenceBox = body.children[0].children.find(node => node.className === "message-tool-references");
   assert.ok(referenceBox);
   const referenceLink = referenceBox.children.find(node => node.tag === "a");
   assert.equal(referenceLink.href, "https://docs.python.org/3/library/");
