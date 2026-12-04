@@ -957,3 +957,21 @@ def test_github_inventory_count_answer_uses_only_verified_account_summary():
     )
     assert "Public 仓库" in answer
     assert "无法确认私有仓库数量和账户总数" in answer
+
+
+def test_planner_accepts_plain_and_json_fenced_plans_but_rejects_extra_prose():
+    user_text="@github 列出我的 GitHub 仓库"
+    bindings={"github":"connection-binding"}
+    call={"name":"github.list_user_repositories","arguments":{}}
+    plain=json.dumps({"tool_calls":[call]})
+    fence=chr(96)*3
+    fenced=fence+"json\n"+plain+"\n"+fence
+    assert recovery._parse_plan(
+        plain,user_text,[],bindings,3,original=True,
+    ) == [call]
+    assert recovery._parse_plan(
+        "\ufeff"+fenced,user_text,[],bindings,3,original=True,
+    ) == [call]
+    assert recovery._parse_plan(
+        "Here is the plan:\n"+plain,user_text,[],bindings,3,original=True,
+    ) == []
