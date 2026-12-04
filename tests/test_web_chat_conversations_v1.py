@@ -1338,7 +1338,7 @@ def test_deep_review_tool_event_limits_are_bounded_and_persisted():
     assert checkpoint["tool_event_limit"] == 36
     assert len(checkpoint["tool_events"]) == 36
     legacy_checkpoint = _normalize_plugin_checkpoint({
-        "rounds": 3, "tool_calls": 6, "tool_events": events[:6],
+        "rounds": 3, "tool_calls": 9, "tool_events": events[:6],
     })
     assert "tool_event_limit" not in legacy_checkpoint
     with pytest.raises(ValueError, match="invalid plugin checkpoint counters"):
@@ -1348,7 +1348,7 @@ def test_deep_review_tool_event_limits_are_bounded_and_persisted():
         })
     with pytest.raises(ValueError, match="invalid plugin checkpoint counters"):
         _normalize_plugin_checkpoint({
-            "rounds": 3, "tool_calls": 7, "tool_events": events[:6],
+            "rounds": 3, "tool_calls": 10, "tool_events": events[:6],
         })
 
     accounts = SimpleNamespace(owns_key=lambda *_args: True)
