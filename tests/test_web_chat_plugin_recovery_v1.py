@@ -629,6 +629,33 @@ def test_server_github_event_preview_is_valid_bounded_and_keeps_pagination():
     assert patch_preview["pagination"]["next_offset"] == 4500
 
 
+def test_github_inventory_event_preview_preserves_all_50_repository_rows():
+    repositories = [{
+        "full_name":f"wikia2/repository-{index:02d}",
+        "url":f"https://github.com/wikia2/repository-{index:02d}",
+        "private":index % 3 == 0,
+        "language":"TypeScript" if index % 2 else "Python",
+        "stars":index * 3,
+        "description":"A repository description that is not needed in the compact inventory card.",
+    } for index in range(50)]
+    encoded = recovery._github_event_preview(
+        "github.list_user_repositories",
+        {
+            "data":repositories,
+            "summary":{"account_login":"wikia2","visible_count":50,"total_count":50},
+            "pagination":{"page":1,"per_page":50,"has_more":False},
+        },
+    )
+    preview = json.loads(encoded)
+    assert len(encoded) <= 24000
+    assert len(preview["results"]) == 50
+    assert preview["results"][0]["full_name"] == "wikia2/repository-00"
+    assert preview["results"][-1]["full_name"] == "wikia2/repository-49"
+    assert preview["results"][-1]["url"] == "https://github.com/wikia2/repository-49"
+    assert preview["pagination"]["has_more"] is False
+    assert "preview_truncated" not in preview
+
+
 def test_review_thread_event_preview_preserves_both_cursor_layers():
     thread_preview = json.loads(recovery._github_event_preview(
         "github.list_pull_review_threads",
