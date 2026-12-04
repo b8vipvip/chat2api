@@ -826,12 +826,15 @@ async def recover_one(app, key):
                     # an empty/incorrect planner response silently skip the connected account.
                     planned_calls = [{"name":"github.list_user_repositories","arguments":{}}]
             continuation_calls = _next_account_repo_pages(history_journal + journal, current_user_text)
-            for continuation in continuation_calls:
-                fingerprint = _key(continuation["name"], continuation["arguments"])
-                if not any(_key(call.get("name"), call.get("arguments", {})) == fingerprint for call in planned_calls):
-                    if len(planned_calls) >= min(3, max_tool_calls - calls):
-                        break
-                    planned_calls.append(continuation)
+            if continuation_calls:
+                continuation_keys = {
+                    _key(call["name"], call["arguments"]) for call in continuation_calls
+                }
+                retained_calls = [
+                    call for call in planned_calls
+                    if _key(call.get("name"), call.get("arguments", {})) not in continuation_keys
+                ]
+                planned_calls = (continuation_calls + retained_calls)[:min(3, max_tool_calls - calls)]
             plan={"request_id":rid,"model":model,"start_tool_calls":calls,"calls":planned_calls}
             updated={"rounds":rounds,"tool_calls":calls,"tool_events":events,"plan":plan,
                      "auto_resume":True,"resume_connections":bindings}
