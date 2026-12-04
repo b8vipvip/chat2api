@@ -351,7 +351,7 @@ test("connected-account repository wording triggers a direct GitHub inventory lo
   const result=await h.api.runAutonomousPluginToolLoop(messages,h.assistant,"key-1",h.recoveryApi,"req-connected-repo-wording");
   assert.equal(result.toolCalls,1);
   assert.equal(h.calls[0][1],"list_user_repositories");
-  assert.match(messages.map(message=>message.content || "").join("\n"),/wikia2\\/chat2api/);
+  assert.match(messages.map(message=>message.content || "").join("\n"),/wikia2\/chat2api/);
 });
 
 test("authenticated GitHub account inventory is called directly and its Public/Private summary reaches the model", async () => {
