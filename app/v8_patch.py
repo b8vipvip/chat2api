@@ -18,7 +18,7 @@ from .api_keys import ApiPrincipal
 from .diagnostics import DiagnosticMiddleware, DiagnosticStore, configure_file_logging
 from .runtime_contract import SERVER_RUNTIME_VERSION
 from .runtime_code_identity import runtime_code_sha
-from .telemetry import parse_request_since
+from .telemetry import parse_request_since, request_execution_mode_value
 from .playground_request_evidence_v207 import request_test_index, playground_diagnostics
 from .native_snapshot_finality_v282 import native_code_coverage, native_finality_decision
 
@@ -129,6 +129,7 @@ def install_v8_patch(app: FastAPI) -> FastAPI:
         row = dict(row_override) if row_override is not None else telemetry.get(request_id)
         if not row:
             raise HTTPException(status_code=404, detail="Request record not found")
+        row["execution_mode"] = request_execution_mode_value(row)
         trace_id = str(row.get("trace_id") or "")
         if test_index is None:
             test_index = request_test_index(getattr(app.state, "test_runs", None))
@@ -212,6 +213,7 @@ def install_v8_patch(app: FastAPI) -> FastAPI:
         status: str | None = Query(default=None, max_length=40),
         model: str | None = Query(default=None, max_length=120),
         source: str | None = Query(default=None, pattern="^(playground|external)$"),
+        execution_mode: str | None = Query(default=None, pattern="^(mode1|mode2|unknown)$"),
     ) -> StreamingResponse:
         # Exactly the same retained-row predicate as /api/admin/requests.
         # No timestamp means no time restriction, including version-scoped export.
@@ -234,14 +236,22 @@ def install_v8_patch(app: FastAPI) -> FastAPI:
         filtered_rows = telemetry.query(
             limit=telemetry.items.maxlen or 500, offset=0,
             q=q, status=status, model=model, since=cutoff,
-            source=source, playground_request_ids=set(test_index),
+            source=source, execution_mode=execution_mode,
+            playground_request_ids=set(test_index),
             current_version_only=current_version_only,
             server_version=SERVER_RUNTIME_VERSION,
             server_commit=active_commit,
         )["data"]
         matching_ids = {str(row.get("request_id") or "") for row in filtered_rows}
+        execution_modes = {
+            str(row.get("request_id") or ""): request_execution_mode_value(row)
+            for row in filtered_rows if isinstance(row, dict)
+        }
         selected = [
-            row for row in telemetry.recent(telemetry.items.maxlen or 500)
+            {**row, "execution_mode": execution_modes.get(
+                str(row.get("request_id") or ""), request_execution_mode_value(row),
+            )}
+            for row in telemetry.recent(telemetry.items.maxlen or 500)
             if str(row.get("request_id") or "") in matching_ids
         ]
         if not selected:
@@ -280,6 +290,7 @@ def install_v8_patch(app: FastAPI) -> FastAPI:
                         "recorded_at": row.get("recorded_at"),
                         "status": row.get("status"),
                         "request_source": ("playground" if request_id in test_index else "external"),
+                        "execution_mode": request_execution_mode_value(row),
                         "request_server_version": row.get("request_server_version"),
                         "request_server_commit": row.get("request_server_commit"),
                         "filename": filename,
@@ -290,9 +301,9 @@ def install_v8_patch(app: FastAPI) -> FastAPI:
                 manifest = {
                     "report_type": "chat2api-recent-request-log-bundle",
                     "report_version": 3,
-                    "selection_mode": "current_version" if current_version_only else ("since" if cutoff and not any((q, status, model, source)) else "filtered"),
+                    "selection_mode": "current_version" if current_version_only else ("since" if cutoff and not any((q, status, model, source, execution_mode)) else "filtered"),
                     "filters": {"q": q or None, "status": status or None, "model": model or None,
-                                "source": source or None},
+                                "source": source or None, "execution_mode": execution_mode or None},
                     "current_version_only": current_version_only,
                     "request_version_field": "request_server_commit",
                     "request_commit_field": "request_server_commit",
@@ -316,7 +327,7 @@ def install_v8_patch(app: FastAPI) -> FastAPI:
                     ("chat2api — 请求日志合并包\n"
                      f"导出数量：{len(exported)} 条（仅限仍留存的请求记录）\n"
                      f"起始时间（含）：{cutoff.isoformat() if cutoff else '不限制时间'}\n"
-                     f"其它筛选：搜索={q or '不限'}，状态={status or '不限'}，模型={model or '不限'}，来源={source or '不限'}\n"
+                     f"其它筛选：搜索={q or '不限'}，状态={status or '不限'}，模型={model or '不限'}，来源={source or '不限'}，运行模式={execution_mode or '不限'}\n"
                      f"仅当前运行提交：{'是，'+active_commit if current_version_only else '否'}\n"
                      f"当前正式版本：{SERVER_RUNTIME_VERSION}\n"
                      "历史请求若缺少创建时的可靠 Git SHA 标记，不会被归入当前提交。\n"
