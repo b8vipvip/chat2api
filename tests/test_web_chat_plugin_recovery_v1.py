@@ -112,8 +112,8 @@ def test_current_account_repository_inventory_requires_an_original_empty_argumen
     )
 
 
-def test_detached_plugin_turn_reads_authenticated_repository_inventory_and_passes_summary_to_answer
-def test_reserved_original_model_request_is_never_blindly_replayed(tmp_path,monkeypatch):
+
+def test_detached_plugin_turn_reads_authenticated_repository_inventory_and_passes_summary_to_answer(tmp_path,monkeypatch):
     clock,key,store,binding=_fixture(
         tmp_path,monkeypatch,initial=True,user_text="@GitHub how many repositories are in my account?",
     )
@@ -161,7 +161,7 @@ def test_reserved_original_model_request_is_never_blindly_replayed(tmp_path,monk
     assert event["summary"]["private_count"]==1
 
 
-(tmp_path,monkeypatch):
+def test_reserved_original_model_request_is_never_blindly_replayed(tmp_path,monkeypatch):
     clock,key,store,binding=_fixture(tmp_path,monkeypatch)
     assert store.plugin_task(*key,"takeover","srv_first")["granted"]
     prior=store.reserve_plugin_planner(*key,"srv_first",2)
@@ -175,6 +175,7 @@ def test_reserved_original_model_request_is_never_blindly_replayed(tmp_path,monk
     assert not asyncio.run(recovery.recover_one(app,key))
     answer=store.get_for_user(*key[:2])["messages"][-1]
     assert not answer["pending"] and answer["recoveryStatus"]=="error"
+
 
 
 def test_recovery_planner_rejects_unproven_resources_and_writes():
