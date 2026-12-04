@@ -2418,7 +2418,7 @@
           const stop=document.createElement("button");
           stop.type="button";
           stop.className="message-action";
-          stop.textContent="停止插件任务";
+          stop.textContent="停止本轮任务";
           stop.addEventListener("click",async()=>{
             stop.disabled=true;
             try { await stopServerPluginTurn(conversation,message); }
@@ -2626,7 +2626,9 @@
 
   function pluginAutoUseStorageKey() {
     const key = pluginSelectionStorageKey();
-    return key ? key + ".auto-use-v1" : "";
+    // v2 is an explicit opt-in. The old v1 marker was also written by the
+    // first-use auto-enable path, so it cannot prove the user selected it.
+    return key ? key + ".auto-use-v2" : "";
   }
 
   function persistPluginSelection() {
@@ -2764,9 +2766,11 @@
       .filter(plugin => plugin && plugin.enabled && plugin.configured && plugin.connected && !plugin.reauthorization_required)
       .map(plugin => String(plugin.id || ""))
       .filter(provider => ["github","gmail"].includes(provider)))];
-    // First use opts connected providers into relevance-based auto invocation.
-    // An explicit saved empty list remains an opt-out on subsequent visits.
-    if (!preferenceConfigured && !saved.length) saved = available;
+    // Connected providers are available for explicit @mention, but must not
+    // silently become automatic tools. Older v1 preferences were created by
+    // both first-use auto-enable and manual opt-in, so migrate them to OFF;
+    // users can deliberately re-enable relevant-turn auto use in the plugin UI.
+    if (!preferenceConfigured) saved = [];
     state.selectedPlugins = [...new Set(saved.filter(value => available.includes(value)))].slice(0,2);
     persistPluginSelection();
     updatePluginPickerButton();
@@ -6594,7 +6598,7 @@
   function recoveryStatusLabel(status) {
     const labels = {
       streaming: "生成中", recovering: "恢复中", recovery_pending: "等待服务端确认",
-      queued: "排队中", running: "生成中", reconnecting: "重新连接中", tool_planning:"服务端插件处理中",
+      queued: "排队中", running: "生成中", reconnecting: "重新连接中", tool_planning:"正在判断是否需要插件",
       completed: "已完成", completed_without_text: "已完成，但无可恢复文本",
       cancellation_requested: "正在确认停止", cancelled: "已取消", error: "请求失败",
       stalled: "请求停滞", auth_required: "需要重新登录", not_found: "请求记录不存在",
@@ -7636,10 +7640,10 @@
         return false;
       }
       await pullConversationDelta();
-      toast("插件任务已停止或已进入终态。");
+      toast("本轮任务已停止或已进入终态。");
       return true;
     } catch (error) {
-      toast("无法确认插件任务停止状态：" + error.message);
+      toast("无法确认本轮任务停止状态：" + error.message);
       return false;
     }
   }
