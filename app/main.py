@@ -4719,76 +4719,90 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 "reason": "request-not-owned-or-active",
                             })
                         continue
-                    record_terminal_receipt = bool(
-                        terminal_message
-                        and active_state.terminal_event_type is None
-                        and active_state.completed_mono is None
-                    )
-                    if record_terminal_receipt:
-                        active_state.diagnostics["terminal_transport_server_seen"] = True
-                        active_state.diagnostics["terminal_transport_server_received_at"] = time.time()
-                        active_state.diagnostics["terminal_transport_payload_chars"] = len(str(message.get("text") or ""))
-                    # Persist Mode 1 Worker observations before Broker publication.
-                    # A Broker/HTTP disconnect must not erase deltas that the
-                    # server has already accepted from the assigned Worker.
                     journal_event_id: int | None = None
                     worker_event_ack_types = {
                         "chat.delta", "chat.snapshot", "chat.references",
                         "chat.tool.call", "chat.tool.result",
                     }
-                    if (
-                        active_state.mode1_web_chat
-                        and message_type in {
-                            *worker_event_ack_types,
-                            "chat.completed", "chat.error", "chat.cancelled",
-                            "image.completed", "image.error", "image.cancelled",
-                        }
-                        and (
-                            message_type not in worker_event_ack_types
-                            or (
-                                active_state.terminal_event_type is None
+                    accepted = False
+                    # Keep the owner-scoped Mode 1 journal write and Broker
+                    # publication under the same per-request lease lock used
+                    # by Voice resume. An old socket may not persist an event
+                    # after the replacement Worker has reclaimed this request.
+                    async with active_state.worker_event_lock:
+                        current_socket = registry.sockets.get(client_id)
+                        if (
+                            broker.requests.get(request_id) is active_state
+                            and active_state.owns_dispatch_socket(
+                                client_id, websocket, current_socket
+                            )
+                        ):
+                            record_terminal_receipt = bool(
+                                terminal_message
+                                and active_state.terminal_event_type is None
                                 and active_state.completed_mono is None
                             )
-                        )
-                    ):
-                        try:
-                            if not message.get("worker_event_id"):
-                                if message_type == "chat.tool.call":
-                                    call_id = str(message.get("call_id") or message.get("id") or "")
-                                    if call_id:
-                                        message["worker_event_id"] = f"{str(request_id)[:64]}:tool-call:{call_id[:48]}"
-                                elif message_type == "chat.tool.result":
-                                    result_id = str(message.get("result_id") or message.get("call_id") or "")
-                                    if result_id:
-                                        message["worker_event_id"] = f"{str(request_id)[:64]}:tool-result:{result_id[:48]}"
-                                elif message_type.startswith("image."):
-                                    message["worker_event_id"] = f"{str(request_id)[:96]}:{message_type}"
-                            journal_event_id = await event_journal.append_worker_event(
-                                request_id, active_state.mode1_owner_key_id, message,
-                            )
-                            if journal_event_id:
-                                message["event_id"] = int(journal_event_id)
-                                active_state.last_event_id = max(
-                                    active_state.last_event_id, int(journal_event_id),
+                            if record_terminal_receipt:
+                                active_state.diagnostics["terminal_transport_server_seen"] = True
+                                active_state.diagnostics["terminal_transport_server_received_at"] = time.time()
+                                active_state.diagnostics["terminal_transport_payload_chars"] = len(str(message.get("text") or ""))
+                            # Persist Mode 1 Worker observations before Broker publication.
+                            # A Broker/HTTP disconnect must not erase deltas that the
+                            # server has already accepted from the assigned Worker.
+                            if (
+                                active_state.mode1_web_chat
+                                and message_type in {
+                                    *worker_event_ack_types,
+                                    "chat.completed", "chat.error", "chat.cancelled",
+                                    "image.completed", "image.error", "image.cancelled",
+                                }
+                                and (
+                                    message_type not in worker_event_ack_types
+                                    or (
+                                        active_state.terminal_event_type is None
+                                        and active_state.completed_mono is None
+                                    )
                                 )
-                                if terminal_message:
-                                    active_state.diagnostics["web_chat_worker_terminal_journaled_type"] = message_type
-                                    active_state.diagnostics["web_chat_worker_terminal_journaled_event_id"] = int(journal_event_id)
-                        except Exception as journal_error:
-                            active_state.diagnostics["web_chat_worker_event_journal_error"] = type(journal_error).__name__
-                            logger.exception(
-                                "Mode 1 Worker event journal append failed request_id=%s type=%s",
-                                request_id, message_type,
+                            ):
+                                try:
+                                    if not message.get("worker_event_id"):
+                                        if message_type == "chat.tool.call":
+                                            call_id = str(message.get("call_id") or message.get("id") or "")
+                                            if call_id:
+                                                message["worker_event_id"] = f"{str(request_id)[:64]}:tool-call:{call_id[:48]}"
+                                        elif message_type == "chat.tool.result":
+                                            result_id = str(message.get("result_id") or message.get("call_id") or "")
+                                            if result_id:
+                                                message["worker_event_id"] = f"{str(request_id)[:64]}:tool-result:{result_id[:48]}"
+                                        elif message_type.startswith("image."):
+                                            message["worker_event_id"] = f"{str(request_id)[:96]}:{message_type}"
+                                    journal_event_id = await event_journal.append_worker_event(
+                                        request_id, active_state.mode1_owner_key_id, message,
+                                    )
+                                    if journal_event_id:
+                                        message["event_id"] = int(journal_event_id)
+                                        active_state.last_event_id = max(
+                                            active_state.last_event_id, int(journal_event_id),
+                                        )
+                                        if terminal_message:
+                                            active_state.diagnostics["web_chat_worker_terminal_journaled_type"] = message_type
+                                            active_state.diagnostics["web_chat_worker_terminal_journaled_event_id"] = int(journal_event_id)
+                                except Exception as journal_error:
+                                    active_state.diagnostics["web_chat_worker_event_journal_error"] = type(journal_error).__name__
+                                    logger.exception(
+                                        "Mode 1 Worker event journal append failed request_id=%s type=%s",
+                                        request_id, message_type,
+                                    )
+                            # The Broker repeats the socket/assignment check at
+                            # its publication boundary; the lock is already held.
+                            accepted = await broker.publish_worker_event(
+                                request_id,
+                                message,
+                                client_id=client_id,
+                                websocket=websocket,
+                                current_socket=current_socket,
+                                lock_held=True,
                             )
-                    # The Broker repeats the socket/assignment check at its
-                    # publication boundary and rejects any server-finalized state.
-                    accepted = await broker.publish_worker_event(
-                        request_id,
-                        message,
-                        client_id=client_id,
-                        websocket=websocket,
-                        current_socket=registry.sockets.get(client_id),
-                    )
                     worker_event_id = str(message.get("worker_event_id") or "").strip()
                     if message_type in worker_event_ack_types and worker_event_id:
                         # The Worker keeps each nonterminal event in its
