@@ -1230,3 +1230,87 @@ test("bounded GitHub plugin loop can complete all three planner rounds", async (
   assert.equal(result.toolCalls,9);
   assert.equal(h.calls.length,9);
 });
+
+
+test("GitHub PR file listing preserves all 30 filenames and can read the last file", async () => {
+  const files=Array.from({length:30},(_,index)=>({
+    repository:"acme/project",number:12,page:1,filename:"src/module-"+index+".py",
+    status:"modified",additions:1,deletions:0,changes:1,sha:"a".repeat(40),
+  }));
+  const h=makeHarness({
+    planner:[
+      JSON.stringify({tool_calls:[{name:"github.get_pull_request_files",arguments:{repository:"acme/project",pull_number:12,page:1}}]}),
+      JSON.stringify({tool_calls:[{name:"github.get_pull_request_file_patch",arguments:{repository:"acme/project",pull_number:12,path:"src/module-29.py",offset:0}}]}),
+      '{"tool_calls":[]}',
+    ],
+    toolHandler:async (_provider,tool,args) => {
+      if(tool==="get_pull_request_files") return {data:files,pagination:{page:1,per_page:30,has_more:false}};
+      assert.equal(tool,"get_pull_request_file_patch");
+      assert.equal(args.path,"src/module-29.py");
+      return {data:[{repository:"acme/project",pull_number:12,filename:args.path,patch:"full diff",has_more:false}]};
+    },
+  });
+  const result=await h.api.runAutonomousPluginToolLoop(
+    [{role:"user",content:"检查 acme/project PR #12 的完整文件差异"}],
+    h.assistant,"key",h.recoveryApi,"req",
+  );
+  assert.equal(result.toolCalls,2);
+  const listEvent=h.assistant.toolEvents.find(event=>event.resultPreview?.includes('"tool":"github.get_pull_request_files"'));
+  assert.ok(listEvent);
+  assert.ok(listEvent.resultPreview.includes("src/module-29.py"));
+  assert.equal(JSON.parse(listEvent.resultPreview).preview_truncated,false);
+  assert.equal(h.calls[1][2].path,"src/module-29.py");
+});
+
+test("GitHub Commit compare file offsets require the previous next_file_offset", async () => {
+  const h=makeHarness({
+    planner:[
+      JSON.stringify({tool_calls:[{name:"github.compare_commits",arguments:{
+        repository:"acme/project",base:"main",head:"feature/patch",file_offset:0,
+      }}]}),
+      JSON.stringify({tool_calls:[{name:"github.compare_commits",arguments:{
+        repository:"acme/project",base:"main",head:"feature/patch",file_offset:20,
+      }}]}),
+      '{"tool_calls":[]}',
+    ],
+    toolHandler:async (_provider,tool,args) => {
+      assert.equal(tool,"compare_commits");
+      if(args.file_offset===0) return {data:[{
+        repository:"acme/project",base:"main",head:"feature/patch",files:[{filename:"src/a.py"}],
+        files_has_more:true,next_file_offset:20,
+      }]};
+      assert.equal(args.file_offset,20);
+      return {data:[{
+        repository:"acme/project",base:"main",head:"feature/patch",files:[{filename:"src/u.py"}],
+        files_has_more:false,next_file_offset:null,
+      }]};
+    },
+  });
+  const result=await h.api.runAutonomousPluginToolLoop(
+    [{role:"user",content:"比较 acme/project 的 main 与 feature/patch 提交差异"}],
+    h.assistant,"key",h.recoveryApi,"req",
+  );
+  assert.equal(result.toolCalls,2);
+  assert.deepEqual(h.calls.map(row=>row[2].file_offset),[0,20]);
+});
+
+test("deep PR review gets a larger bounded tool budget than ordinary chat", async () => {
+  const plans=[];
+  for(let round=0;round<4;round++) plans.push(JSON.stringify({tool_calls:[
+    {name:"github.search_repositories",arguments:{query:"deep-review-"+round+"-a"}},
+    {name:"github.search_repositories",arguments:{query:"deep-review-"+round+"-b"}},
+    {name:"github.search_repositories",arguments:{query:"deep-review-"+round+"-c"}},
+  ]}));
+  plans.push('{"tool_calls":[]}');
+  const h=makeHarness({
+    planner:plans,
+    toolHandler:async (_provider,_tool,args)=>({data:[{full_name:"acme/"+args.query}]}),
+  });
+  const result=await h.api.runAutonomousPluginToolLoop(
+    [{role:"user",content:"请对 acme/project PR #12 进行深度审查，完整读取差异"}],
+    h.assistant,"key",h.recoveryApi,"req",
+  );
+  assert.equal(result.toolCalls,12);
+  assert.equal(result.plannerRequests,5);
+  assert.equal(h.calls.length,12);
+});
