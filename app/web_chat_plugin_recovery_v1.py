@@ -75,7 +75,7 @@ def _is_github_inventory_request(user_text):
         r"(?i)(?:我的|本人|我账户|我账号|我所有|我全部|我名下|我有|当前(?:连接|授权)?(?:账户|账号)|授权(?:账户|账号)|\bmy\b|my\s+repositories)",
         user_text,
     ) is not None
-    has_repositories = re.search(r"(?i)(?:仓库|repositories?|repository|repos?)", user_text) is not None
+    has_repositories = re.search(r"(?i)(?:仓库|repositories?|repository|repos?|项目|projects?)", user_text) is not None
     has_inventory_intent = re.search(
         r"(?i)(?:几个|多少|多少个|数量|总数|清单|列表|列出|列出来|全部|所有|信息|情况|查看|读取|访问|有哪些|list|count|how\s+many|inventory)",
         user_text,
