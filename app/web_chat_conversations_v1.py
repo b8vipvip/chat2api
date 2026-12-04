@@ -189,7 +189,7 @@ def _normalize_plugin_checkpoint(value: Any) -> dict[str, Any]:
     tool_event_limit = value.get("tool_event_limit", 6)
     if type(tool_event_limit) is not int or tool_event_limit not in {6, 36}:
         raise ValueError("invalid plugin checkpoint tool event limit")
-    max_rounds, max_calls = (12, 36) if tool_event_limit == 36 else (3, 6)
+    max_rounds, max_calls = (12, 36) if tool_event_limit == 36 else (3, 9)
     rounds, calls = value.get("rounds"), value.get("tool_calls")
     if (type(rounds) is not int or not 1 <= rounds <= max_rounds
             or type(calls) is not int or not 0 <= calls <= max_calls):
