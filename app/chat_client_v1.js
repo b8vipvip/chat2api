@@ -5652,6 +5652,13 @@
     return ({running:"执行中",completed:"已完成",failed:"失败",cancelled:"已取消"})[status] || "状态未知";
   }
 
+  function githubToolNameFromEvent(value) {
+    const raw = String(value || "").trim();
+    const match = raw.match(/^GitHub\s*·\s*(.+)$/i);
+    const candidate = (match ? match[1] : raw).trim().replace(/^github\./i, "");
+    return /^[a-z0-9_]{1,80}$/i.test(candidate) ? "github." + candidate.toLowerCase() : "";
+  }
+
   function githubPreviewNode(tag, className, value) {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -5659,20 +5666,88 @@
     return node;
   }
 
-  function renderGithubToolPreview(parent, toolName, resultPreview) {
-    if (typeof resultPreview !== "string" || !String(toolName || "").startsWith("github.")) return;
+  function renderGithubToolPreview(parent, toolName, resultPreview, toolEvent = {}) {
+    if (!parent || !/^github\./i.test(String(toolName || "")) || typeof resultPreview !== "string") return;
     let preview;
     try { preview = JSON.parse(resultPreview); } catch { return; }
-    if (!preview || !Array.isArray(preview.results) || !preview.results.length) return;
-    const panel = githubPreviewNode("div","message-tool-github-preview");
-    panel.appendChild(githubPreviewNode("div","message-tool-github-heading","GitHub 结果"));
+    if (!preview || typeof preview !== "object") return;
+    const rows = Array.isArray(preview.results) ? preview.results.slice(0,50) : [];
+    const pagination = preview.pagination && typeof preview.pagination === "object" ? preview.pagination : {};
+    if (!rows.length && pagination.has_more !== true) return;
+
+    let args = {};
+    try {
+      args = typeof toolEvent.arguments === "string"
+        ? JSON.parse(toolEvent.arguments || "{}")
+        : (toolEvent.arguments && typeof toolEvent.arguments === "object" ? toolEvent.arguments : {});
+    } catch {}
+    const repository = String(rows[0]?.repository || args.repository || "").slice(0,240);
+    const validRepository = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(repository);
+    const pullNumber = Number(rows[0]?.pull_number || rows[0]?.number || args.pull_number || 0);
+    const runId = Number(rows[0]?.run_id || args.run_id || 0);
+    const panel = githubPreviewNode("section","message-tool-github-preview");
+    panel.setAttribute("data-github-tool",String(toolName).slice(0,100));
+    const titleMap = {
+      "github.get_pull_request":"Pull Request 深度审查",
+      "github.get_pull_request_files":"PR 变更文件",
+      "github.get_pull_request_file_patch":"文件差异审查",
+      "github.list_pull_reviews":"PR Review 记录",
+      "github.list_pull_review_comments":"行内 Review 评论",
+      "github.list_pull_comments":"PR 讨论",
+      "github.list_pull_review_threads":"Review Threads",
+      "github.list_pull_review_thread_comments":"Review 线程讨论",
+      "github.list_pull_request_linked_issues":"关联 Issues",
+      "github.list_workflow_run_artifacts":"Actions 构建产物",
+      "github.list_workflow_runs":"GitHub Actions 运行记录",
+      "github.compare_commits":"Commit 对比",
+      "github.list_commits":"Commit 历史",
+      "github.get_commit":"Commit 详情",
+      "github.list_issues":"GitHub Issues",
+      "github.get_issue":"Issue 详情",
+      "github.search_issues":"Issue 搜索结果",
+      "github.search_repositories":"仓库搜索结果",
+      "github.get_repository":"仓库详情",
+      "github.search_code":"代码搜索结果",
+      "github.get_file_contents":"仓库文件",
+      "github.list_directory":"目录内容",
+      "github.list_branches":"分支列表",
+      "github.list_releases":"Release 列表",
+      "github.list_tags":"Tag 列表"
+    };
+    const heading = githubPreviewNode("div","message-tool-github-heading");
+    heading.appendChild(githubPreviewNode("strong","message-tool-github-heading-title","GitHub · " + (titleMap[toolName] || "查询结果")));
+    if (pagination.page) {
+      const pageText = "第 " + String(pagination.page) + " 页";
+      heading.appendChild(githubPreviewNode("span","message-tool-github-page",pageText));
+    }
+    panel.appendChild(heading);
+
+    const formatBytes = value => {
+      const bytes = Number(value);
+      if (!Number.isFinite(bytes) || bytes < 0) return "大小未知";
+      if (bytes < 1024) return bytes + " B";
+      if (bytes < 1048576) return (bytes / 1024).toFixed(1) + " KB";
+      if (bytes < 1073741824) return (bytes / 1048576).toFixed(1) + " MB";
+      return (bytes / 1073741824).toFixed(2) + " GB";
+    };
+    const formatDate = value => {
+      const raw = String(value || "");
+      if (!raw) return "未知";
+      const stamp = Date.parse(raw);
+      return Number.isFinite(stamp) ? new Date(stamp).toLocaleString() : raw.slice(0,80);
+    };
     const link = (card,url,label) => {
       try {
         const parsed = new URL(String(url || ""));
-        if (parsed.protocol !== "https:" || !["github.com","www.github.com"].includes(parsed.hostname)) return;
-        const a = githubPreviewNode("a","message-tool-github-link",label || "在 GitHub 中查看");
-        a.href = parsed.href; a.target = "_blank"; a.rel = "noopener noreferrer"; card.appendChild(a);
-      } catch {}
+        if (parsed.protocol !== "https:" || !["github.com","www.github.com"].includes(parsed.hostname)) return null;
+        const anchor = githubPreviewNode("a","message-tool-github-link",label || "在 GitHub 中查看");
+        anchor.href = parsed.href;
+        anchor.target = "_blank";
+        anchor.rel = "noopener noreferrer nofollow";
+        anchor.referrerPolicy = "no-referrer";
+        card.appendChild(anchor);
+        return anchor;
+      } catch { return null; }
     };
     const cardFor = (title,meta,url) => {
       const card = githubPreviewNode("article","message-tool-github-card");
@@ -5682,91 +5757,270 @@
       panel.appendChild(card);
       return card;
     };
+    const pill = (card,label,kind) => {
+      const item = githubPreviewNode("span","message-tool-github-status" + (kind ? " is-" + kind : ""),label);
+      card.appendChild(item);
+      return item;
+    };
     const comment = (card,row) => {
-      if (row.body) card.appendChild(githubPreviewNode("p","message-tool-github-comment",String(row.body).slice(0,900)));
+      if (!row || typeof row !== "object") return;
+      const author = String(row.author || "").slice(0,100);
+      const created = row.created_at ? " · " + formatDate(row.created_at) : "";
+      if (author || created) card.appendChild(githubPreviewNode("div","message-tool-github-comment-meta",(author ? "@" + author : "评论") + created));
+      if (row.body) card.appendChild(githubPreviewNode("p","message-tool-github-comment",String(row.body).slice(0,1200)));
       if (row.url) link(card,row.url,"打开评论");
     };
     const diff = (card,value) => {
       if (!value) return;
       const pre = githubPreviewNode("pre","message-tool-github-diff");
-      String(value).split("\n").slice(0,120).forEach(line => {
-        const cls = line.startsWith("+") ? "message-tool-github-diff-add" : line.startsWith("-") ? "message-tool-github-diff-del" : line.startsWith("@@") ? "message-tool-github-diff-hunk" : "";
+      String(value).slice(0,9000).split("\n").slice(0,100).forEach(line => {
+        const cls = line.startsWith("+") ? "message-tool-github-diff-add"
+          : line.startsWith("-") ? "message-tool-github-diff-del"
+          : line.startsWith("@@") ? "message-tool-github-diff-hunk" : "";
         pre.appendChild(githubPreviewNode("span",cls,line + "\n"));
       });
       card.appendChild(pre);
     };
-    const rows = preview.results.slice(0,20);
+    const action = (card,label,prompt) => {
+      if (!prompt || typeof sendMessage !== "function") return null;
+      const button = githubPreviewNode("button","message-tool-github-action",label);
+      button.type = "button";
+      button.disabled = Boolean(state && state.streaming);
+      button.setAttribute("aria-label",label);
+      button.addEventListener("click",() => {
+        if (state && state.streaming) return;
+        void sendMessage(prompt);
+      });
+      card.appendChild(button);
+      return button;
+    };
+    const followUp = instruction => "@GitHub " + instruction + "。请依据本对话已保存的 GitHub 查询结果继续，严格使用上次返回的分页页码、游标或偏移量，不要猜测。";
+    const prUrl = validRepository && Number.isSafeInteger(pullNumber) && pullNumber > 0
+      ? "https://github.com/" + repository + "/pull/" + pullNumber : "";
+    const pageNumber = Number.isSafeInteger(Number(pagination.page || args.page))
+      ? Number(pagination.page || args.page || 1) : 1;
+    const nextPage = pageNumber + 1;
+    const pageAction = (label,instruction) => {
+      if (pagination.has_more !== true || !validRepository) return;
+      action(panel,label,followUp(instruction));
+    };
+    const genericPageAction = () => {
+      if (pagination.has_more !== true || !validRepository) return;
+      let target = String(toolName).replace(/^github\./,"");
+      let context = "";
+      if (Number.isSafeInteger(pullNumber) && pullNumber > 0) context = " PR #" + pullNumber;
+      if (Number.isSafeInteger(runId) && runId > 0) context = " Actions run " + runId;
+      if (args.base && args.head) context = " " + String(args.base).slice(0,255) + "..." + String(args.head).slice(0,255);
+      action(panel,"加载第 " + nextPage + " 页",followUp(
+        "请调用 GitHub 工具 github." + target + " 继续读取仓库 " + repository + context +
+        " 的第 " + nextPage + " 页结果"
+      ));
+    };
+
     if (toolName === "github.list_workflow_run_artifacts") {
       rows.forEach(row => {
-        const bytes = Number(row.size_in_bytes);
-        const size = !Number.isFinite(bytes) ? "大小未知" : bytes < 1024 ? bytes + " B" : bytes < 1048576 ? (bytes/1024).toFixed(1) + " KB" : (bytes/1048576).toFixed(1) + " MB";
-        const card = cardFor(String(row.name || "构建产物"),size + " · " + (row.expired ? "已过期" : "可用") + " · 过期 " + String(row.expires_at || "未知"),row.url);
-        if (row.created_at) card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","创建 " + row.created_at));
+        const expired = row.expired === true;
+        const card = cardFor(String(row.name || "构建产物"),formatBytes(row.size_in_bytes) + " · " + (expired ? "已过期" : "未过期"),
+          row.url || (validRepository && runId > 0 ? "https://github.com/" + repository + "/actions/runs/" + runId : ""));
+        pill(card,expired ? "已过期" : "可用",expired ? "danger" : "success");
+        card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","创建时间 · " + formatDate(row.created_at)));
+        card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","过期时间 · " + formatDate(row.expires_at)));
+        if (Number.isSafeInteger(Number(row.artifact_id)) && Number(row.artifact_id) > 0) {
+          card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","Artifact ID · " + String(row.artifact_id)));
+        }
       });
+      if (pagination.has_more === true && validRepository && Number.isSafeInteger(runId) && runId > 0) {
+        pageAction("加载更多构建产物","请继续读取仓库 " + repository + " 的 GitHub Actions run " + runId + " 的 Artifacts 第 " + nextPage + " 页");
+      }
     } else if (toolName === "github.get_pull_request") {
       rows.slice(0,1).forEach(row => {
-        const card = cardFor("PR #" + row.number + " · " + String(row.title || ""),
-          String(row.state || "") + " · " + String(row.head || "") + " → " + String(row.base || "") +
-          " · +" + String(row.additions || 0) + " / -" + String(row.deletions || 0),row.url);
+        const merged = row.merged === true;
+        const card = cardFor("PR #" + String(row.number || pullNumber) + " · " + String(row.title || ""),
+          String(row.state || "") + (row.draft ? " · Draft" : "") + (merged ? " · 已合并" : "") +
+          " · " + String(row.head || "") + " → " + String(row.base || "") +
+          " · +" + String(row.additions || 0) + " / -" + String(row.deletions || 0) +
+          " · " + String(row.changed_files || 0) + " 个文件",row.url || prUrl);
+        pill(card,merged ? "已合并" : (row.state === "open" ? "开放中" : String(row.state || "未知")),merged ? "success" : "neutral");
         (row.linked_issue_refs || []).slice(0,20).forEach(issue => {
           link(card,issue.url,String(issue.repository || "") + " #" + String(issue.number || "") + " · " + String(issue.title || "关联 Issue"));
         });
-        if (row.linked_issues_has_more) card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","还有更多关联 Issue，当前展示前 30 条"));
-        else if (row.linked_issues_complete === false) card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","关联 Issue 未能完整验证，已保留正文引用"));
+        if (row.linked_issues_has_more && row.linked_issues_next_cursor && validRepository) {
+          action(card,"加载更多关联 Issue",followUp("继续读取仓库 " + repository + " PR #" + pullNumber + " 的关联 Issue，使用上一结果返回的 linked_issues_next_cursor"));
+        }
+        if (row.linked_issues_complete === false) card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","关联 Issue 尚未全部验证；请以已返回的引用为准"));
       });
     } else if (toolName === "github.list_pull_request_linked_issues") {
       rows.slice(0,1).forEach(row => {
-        const card = cardFor("PR #" + String(row.pull_number || "") + " · 后续关联 Issue",
-          (Array.isArray(row.linked_issue_refs) ? row.linked_issue_refs.length : 0) + " 条关联 Issue" +
-          (row.linked_issues_has_more ? " · 还有下一页" : " · 已读完"),row.url);
+        const card = cardFor("PR #" + String(row.pull_number || pullNumber) + " · 关联 Issues",
+          String((row.linked_issue_refs || []).length) + " 条已读取" + (row.linked_issues_has_more ? " · 还有后续结果" : " · 已读完"),
+          row.url || prUrl);
         (row.linked_issue_refs || []).slice(0,30).forEach(issue => {
           link(card,issue.url,String(issue.repository || "") + " #" + String(issue.number || "") + " · " + String(issue.title || "关联 Issue"));
         });
+        if (row.linked_issues_has_more && row.linked_issues_next_cursor && validRepository) {
+          action(card,"继续读取关联 Issues",followUp("继续读取仓库 " + repository + " PR #" + pullNumber + " 的关联 Issue，使用上一结果返回的 linked_issues_next_cursor"));
+        }
       });
     } else if (toolName === "github.get_pull_request_files") {
-      rows.forEach(row => cardFor(String(row.filename || "变更文件"),
-        String(row.status || "") + " · +" + String(row.additions || 0) + " / -" + String(row.deletions || 0) +
-        (row.patch_available ? "" : " · 需读取 Patch"),row.url));
+      rows.forEach(row => {
+        const title = String(row.filename || "变更文件");
+        const card = cardFor(title,String(row.status || "变更") + " · +" + String(row.additions || 0) + " / -" + String(row.deletions || 0) +
+          " · " + String(row.changes || 0) + " 行变更",prUrl);
+        pill(card,String(row.status || "modified"),row.status === "added" ? "success" : row.status === "removed" ? "danger" : "neutral");
+      });
+      pageAction("加载更多变更文件","请继续读取仓库 " + repository + " PR #" + pullNumber + " 的下一页变更文件清单（第 " + nextPage + " 页）");
     } else if (toolName === "github.get_pull_request_file_patch") {
       rows.slice(0,1).forEach(row => {
         const card = cardFor(String(row.filename || "文件差异"),
-          String(row.patch_source || "") + " · " + String(row.patch_offset || 0) + "/" + String(row.patch_length || 0) +
-          (row.has_more ? " · 还有后续分块" : " · 已读完"),row.url);
+          String(row.patch_source || "GitHub Patch") + " · " + String(row.patch_offset || 0) + "/" + String(row.patch_length || 0) +
+          (row.has_more ? " · 尚有后续分块" : " · 已读完"),row.url || prUrl);
         if (row.patch_available) diff(card,row.patch);
-        if (!row.patch_available) card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","当前无法重建文本 Patch"));
+        else card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","当前文件没有可用的文本 Patch"));
+        if (row.has_more && Number.isSafeInteger(Number(row.next_offset)) && validRepository) {
+          action(card,"继续读取差异",followUp("继续读取仓库 " + repository + " PR #" + pullNumber + " 文件 " + String(row.filename || args.path || "") +
+            " 的 Patch，使用上一段返回的 next_offset"));
+        }
       });
+    } else if (toolName === "github.list_pull_review_threads") {
+      const unresolved = rows.filter(row => row.resolved !== true).length;
+      const summary = cardFor("PR #" + String(pullNumber || rows[0]?.pull_number || "") + " · Review Threads",
+        rows.length + " 个线程 · " + unresolved + " 个未解决 · " + (pagination.has_more ? "还有下一页" : "当前页已完成"),prUrl);
+      pill(summary,unresolved ? (unresolved + " 个待处理") : "全部已解决",unresolved ? "warning" : "success");
+      rows.forEach(row => {
+        const thread = githubPreviewNode("article","message-tool-github-thread");
+        const line = Number.isInteger(row.line) ? ":" + row.line : "";
+        thread.appendChild(githubPreviewNode("strong","message-tool-github-thread-title",String(row.path || "Review thread") + line));
+        pill(thread,row.resolved ? "已解决" : "未解决",row.resolved ? "success" : "warning");
+        if (row.outdated) pill(thread,"已过时","neutral");
+        (row.comments || []).slice(0,2).forEach(item => comment(thread,item));
+        if (row.comments_truncated && row.comments_next_cursor && validRepository && Number.isSafeInteger(pullNumber) && pullNumber > 0) {
+          action(thread,"查看更多评论",followUp("继续读取仓库 " + repository + " PR #" + pullNumber + " 的 Review Thread " +
+            String(row.thread_id || "") + " 评论，使用该线程返回的 comments_next_cursor"));
+        }
+        if (row.url) link(thread,row.url,"打开 Review Thread");
+        panel.appendChild(thread);
+      });
+      if (pagination.has_more === true && pagination.next_cursor && validRepository && Number.isSafeInteger(pullNumber) && pullNumber > 0) {
+        pageAction("加载更多 Review Threads","继续读取仓库 " + repository + " PR #" + pullNumber + " 的下一页 Review Threads，使用上一页返回的 pagination.next_cursor");
+      }
+    } else if (toolName === "github.list_pull_review_thread_comments") {
+      rows.forEach(row => {
+        const card = cardFor(String(row.path || "Review Thread") + (Number.isInteger(row.line) ? ":" + row.line : ""),
+          (row.resolved ? "已解决" : "未解决") + (row.outdated ? " · 已过时" : ""),prUrl);
+        (row.comments || []).slice(0,8).forEach(item => comment(card,item));
+        if (row.comments_truncated && row.comments_next_cursor && validRepository && Number.isSafeInteger(pullNumber) && pullNumber > 0) {
+          action(card,"加载更多线程评论",followUp("继续读取仓库 " + repository + " PR #" + pullNumber + " 的 Review Thread " +
+            String(row.thread_id || "") + " 评论，使用上一结果返回的 comments_next_cursor"));
+        }
+      });
+    } else if (["github.list_pull_reviews","github.list_pull_review_comments","github.list_pull_comments"].includes(toolName)) {
+      rows.forEach(row => {
+        const isInline = Boolean(row.path);
+        const title = isInline ? String(row.path) + (Number.isInteger(row.line) ? ":" + row.line : "") : "@" + String(row.author || "Reviewer");
+        const stateLabel = String(row.state || (toolName === "github.list_pull_reviews" ? "Review" : "评论"));
+        const card = cardFor(title,stateLabel + (row.created_at ? " · " + formatDate(row.created_at) : ""),row.url || prUrl);
+        if (row.author) card.appendChild(githubPreviewNode("div","message-tool-github-comment-meta","@" + String(row.author)));
+        comment(card,row);
+        if (row.diff_hunk) diff(card,row.diff_hunk);
+      });
+      genericPageAction();
     } else if (toolName === "github.compare_commits") {
       rows.slice(0,1).forEach(row => {
-        const card = cardFor(String(row.base || "") + " → " + String(row.head || ""),
+        const card = cardFor(String(row.base || args.base || "") + " → " + String(row.head || args.head || ""),
           String(row.status || "") + " · " + String(row.ahead_by || 0) + " ahead / " +
-          String(row.behind_by || 0) + " behind · " + String(row.total_commits || 0) + " commits",row.url);
+          String(row.behind_by || 0) + " behind · " + String(row.total_commits || 0) + " commits",
+          row.url || (validRepository ? "https://github.com/" + repository + "/compare/" +
+            encodeURIComponent(String(row.base || args.base || "")) + "..." + encodeURIComponent(String(row.head || args.head || "")) : ""));
+        (row.commits || []).slice(0,20).forEach(commit => {
+          const commitCard = githubPreviewNode("div","message-tool-github-commit");
+          const sha = String(commit.sha || "").slice(0,12);
+          commitCard.appendChild(githubPreviewNode("strong","",sha));
+          commitCard.appendChild(githubPreviewNode("span","",String(commit.message || "").split("\n")[0].slice(0,240)));
+          if (commit.url) link(commitCard,commit.url,"查看 Commit");
+          card.appendChild(commitCard);
+        });
         (row.files || []).slice(0,20).forEach(file => {
           const item = githubPreviewNode("div","message-tool-github-file");
           item.appendChild(githubPreviewNode("strong","",String(file.filename || "")));
           item.appendChild(githubPreviewNode("span","",String(file.status || "") + " · +" + String(file.additions || 0) + " / -" + String(file.deletions || 0)));
-          diff(item,file.patch); card.appendChild(item);
+          diff(item,file.patch);
+          card.appendChild(item);
         });
-        if (row.files_truncated) card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","当前 API 页面文件摘要已截断；请按返回的文件清单继续读取具体差异"));
-        if (row.files_api_cap_reached) card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","变更文件列表达到 GitHub Compare API 的 300 文件上限"));
-        if (row.files_only_on_first_page && row.files_available_on_this_page === false) card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","后续页只继续列出 Commit；变更文件仅第一页提供"));
+        if (row.files_has_more && Number.isSafeInteger(Number(row.next_file_offset)) && validRepository) {
+          action(card,"加载更多变更文件",followUp("继续比较仓库 " + repository + " 的 " + String(row.base || args.base || "") + "..." +
+            String(row.head || args.head || "") + " 变更文件，使用上一结果返回的 next_file_offset"));
+        }
+        if (row.files_api_cap_reached) card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","变更文件达到 GitHub Compare API 的文件数量上限"));
+        if (row.files_only_on_first_page && row.files_available_on_this_page === false) {
+          card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","后续页继续列出 Commit；文件变更仅在第一页提供"));
+        }
       });
-    } else if (["github.list_pull_review_threads","github.list_pull_review_thread_comments","github.list_pull_reviews","github.list_pull_review_comments","github.list_pull_comments"].includes(toolName)) {
+      if (pagination.has_more === true && validRepository) {
+        pageAction("加载下一页 Commit","继续读取仓库 " + repository + " 的 " + String(args.base || rows[0]?.base || "") + "..." +
+          String(args.head || rows[0]?.head || "") + " 下一页 Commit（第 " + nextPage + " 页）");
+      }
+    } else if (toolName === "github.list_workflow_runs") {
       rows.forEach(row => {
-        const card = cardFor(String(row.path || row.author || "PR Review") + (Number.isInteger(row.line) ? ":" + row.line : ""),
-          (row.resolved ? "已解决" : "未解决") + (row.outdated ? " · 已过时" : "") + (row.created_at ? " · " + row.created_at : ""),row.url);
-        (row.comments || []).slice(0,8).forEach(item => comment(card,item));
-        if (!row.comments) comment(card,row);
-        if (row.diff_hunk) diff(card,row.diff_hunk);
-        if (row.comments_truncated) card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","评论线程还有后续内容"));
+        const status = String(row.conclusion || row.status || "未知");
+        const card = cardFor(String(row.display_title || row.name || "Workflow run"),
+          "#" + String(row.run_number || row.id || "") + " · " + String(row.branch || "") + " · " + status +
+          (row.created_at ? " · " + formatDate(row.created_at) : ""),row.url);
+        pill(card,status,status === "success" ? "success" : status === "failure" ? "danger" : "neutral");
       });
+      genericPageAction();
+    } else if (toolName === "github.list_commits") {
+      rows.forEach(row => {
+        const card = cardFor(String(row.sha || "").slice(0,12) + " · " + String(row.message || "").split("\n")[0].slice(0,220),
+          String(row.author || "") + (row.date ? " · " + formatDate(row.date) : ""),row.url);
+      });
+      genericPageAction();
+    } else if (toolName === "github.get_commit") {
+      rows.slice(0,1).forEach(row => {
+        const stats = row.stats || {};
+        const card = cardFor("Commit " + String(row.sha || "").slice(0,12),
+          String(row.message || "").split("\n")[0].slice(0,240) + " · +" + String(stats.additions || 0) +
+          " / -" + String(stats.deletions || 0),row.url);
+        (row.files || []).slice(0,20).forEach(file => {
+          const item = githubPreviewNode("div","message-tool-github-file");
+          item.appendChild(githubPreviewNode("strong","",String(file.filename || "")));
+          item.appendChild(githubPreviewNode("span","",String(file.status || "") + " · +" + String(file.additions || 0) + " / -" + String(file.deletions || 0)));
+          diff(item,file.patch);
+          card.appendChild(item);
+        });
+        if (row.files_truncated) card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","GitHub Commit API 对文件清单有数量上限；未展示部分无法通过该接口分页"));
+      });
+    } else if (["github.list_issues","github.get_issue","github.search_issues"].includes(toolName)) {
+      rows.forEach(row => {
+        const card = cardFor(String(row.repository || repository || "") + " #" + String(row.number || "") + " · " + String(row.title || "Issue"),
+          String(row.state || "") + (row.updated_at ? " · 更新于 " + formatDate(row.updated_at) : ""),row.url);
+        (row.labels || []).slice(0,8).forEach(label => pill(card,String(label),"neutral"));
+        if (row.body) card.appendChild(githubPreviewNode("p","message-tool-github-comment",String(row.body).slice(0,600)));
+      });
+      genericPageAction();
     } else {
-      return;
+      rows.forEach(row => {
+        const title = String(row.full_name || row.path || row.name || row.title || row.sha || "GitHub 结果").slice(0,300);
+        const meta = String(row.description || row.language || row.type || row.default_branch || row.state || "").slice(0,500);
+        const card = cardFor(title,meta,row.url);
+        if (row.message) card.appendChild(githubPreviewNode("div","message-tool-github-card-meta",String(row.message).slice(0,500)));
+      });
+      genericPageAction();
     }
-    if (panel.children.length > 1) parent.insertBefore(panel,parent.children[1] || null);
+
+    if (pagination.page && pagination.per_page) {
+      const count = rows.length;
+      let summary = "第 " + String(pagination.page) + " 页 · 本页 " + count + " 条";
+      if (Number.isSafeInteger(pagination.total_count)) summary += " · 共 " + pagination.total_count + " 条";
+      if (pagination.incomplete_results === true) summary += " · 搜索结果可能不完整";
+      if (preview.results_truncated || preview.preview_truncated) summary += " · 卡片预览已截断";
+      panel.appendChild(githubPreviewNode("div","message-tool-github-pagination-meta",summary));
+    }
+    parent.appendChild(panel);
   }
 
   function renderToolActivity(body, message, options = {}) {
-    const events = Array.isArray(message?.toolEvents) ? message.toolEvents.slice(-6) : [];
+    const eventLimit = message?.toolEventLimit === 36 ? 36 : 6;
+    const events = Array.isArray(message?.toolEvents) ? message.toolEvents.slice(-eventLimit) : [];
     if (!events.length) return;
     const includeReferences = options.includeReferences !== false;
     const messageReferences = includeReferences ? referencesForMessage(message) : [];
@@ -5776,6 +6030,8 @@
     const section = document.createElement("section");
     section.className = "message-tool-events";
     events.forEach(item => {
+      const githubToolName = githubToolNameFromEvent(item.toolName);
+      if (githubToolName) renderGithubToolPreview(section,githubToolName,item.resultPreview,item);
       const details = document.createElement("details");
       details.className = "message-tool-event";
       const itemReferences = normalizeToolReferences(item.references);
@@ -5783,7 +6039,6 @@
       const summary = document.createElement("summary");
       summary.textContent = String(item.toolName || "tool").slice(0,80) + " · " + toolStatusLabel(item.status);
       details.appendChild(summary);
-      renderGithubToolPreview(details,item.toolName,item.resultPreview);
       for (const [label,value] of [["调用参数",item.arguments],["执行结果",item.output],["GitHub 查询结果（有限预览）",item.resultPreview]]) {
         if (typeof value !== "string" || !value) continue;
         const heading = document.createElement("div");
