@@ -2528,7 +2528,7 @@
         }
       }
       if (message.role === "assistant") {
-        renderToolActivity(body,message,{includeReferences: !nativeRendered});
+        renderToolActivity(body,message);
         if (!nativeRendered) renderStandaloneMessageReferences(body,message);
       }
       if (state.streaming && message.id === state.streamingMessageId) {
@@ -5895,10 +5895,6 @@
     });
     section.appendChild(referenceBox);
     body.appendChild(section);
-  }
-
-  function toolStatusLabel(status) {
-    return ({running:"执行中",completed:"已完成",failed:"失败",cancelled:"已取消"})[status] || "状态未知";
   }
 
   function githubToolNameFromEvent(value) {
