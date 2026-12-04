@@ -332,6 +332,28 @@ test("GitHub project asset analysis automatically paginates inventory and analys
 });
 
 
+test("connected-account repository wording triggers a direct GitHub inventory lookup", async () => {
+  const h = makeHarness({
+    selectedPlugins:["github"],
+    planner:['{"tool_calls":[]}','{"tool_calls":[]}'],
+    toolHandler:async (provider,tool,args) => {
+      assert.equal(provider,"github");
+      assert.equal(tool,"list_user_repositories");
+      assert.deepEqual(JSON.parse(JSON.stringify(args)),{});
+      return {
+        data:[{full_name:"wikia2/chat2api",private:false,url:"https://github.com/wikia2/chat2api"}],
+        summary:{account_login:"wikia2",visible_count:1,total_count:1,public_count:1,private_count:0,private_access_available:true,count_complete:true},
+        pagination:{page:1,per_page:50,has_more:false,total_count:1},
+      };
+    },
+  });
+  const messages=[{role:"user",content:"读取用户已连接的仓库信息"}];
+  const result=await h.api.runAutonomousPluginToolLoop(messages,h.assistant,"key-1",h.recoveryApi,"req-connected-repo-wording");
+  assert.equal(result.toolCalls,1);
+  assert.equal(h.calls[0][1],"list_user_repositories");
+  assert.match(messages.map(message=>message.content || "").join("\n"),/wikia2\\/chat2api/);
+});
+
 test("authenticated GitHub account inventory is called directly and its Public/Private summary reaches the model", async () => {
   const h = makeHarness({
     selectedPlugins:["github"],
