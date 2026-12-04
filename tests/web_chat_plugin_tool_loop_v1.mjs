@@ -1423,7 +1423,10 @@ test("cross-turn GitHub context retains linked Issue provenance beyond six recen
   });
   h.state.conversations=[{
     id:"conversation-1",
-    messages:[{id:"assistant-pr-review",role:"assistant",createdAt:"2026-12-04T08:00:00Z",toolEvents:events}],
+    messages:[{
+      id:"assistant-pr-review",role:"assistant",createdAt:"2026-12-04T08:00:00Z",
+      toolEventLimit:36,toolEvents:events,
+    }],
   }];
   const result=await h.api.runAutonomousPluginToolLoop(
     [{role:"user",content:"继续查看之前 PR 发现的关联 Issue"}],
