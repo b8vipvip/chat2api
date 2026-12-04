@@ -394,15 +394,21 @@ def test_deep_review_recovery_honors_36_call_budget_and_tool_history(tmp_path,mo
     assert claim["granted"]
     assert claim["checkpoint"]["tool_event_limit"] == 36
     events=[{
-        "toolName":"github.search_code",
+        "toolName":"github.get_pull_request_file_patch",
         "callId":f"deep-prior-{index}",
         "resultId":f"deep-prior-result-{index}",
         "status":"completed",
-        "arguments":json.dumps({"query":f"repo:owner/repo file-{index}"}),
-        "output":"prior result",
+        "arguments":json.dumps({
+            "repository":"owner/repo","pull_number":12,
+            "path":f"src/file-{index}.py","offset":0,
+        }),
+        "output":"prior diff result",
         "resultPreview":json.dumps({
-            "tool":"github.search_code",
-            "results":[{"repository":"owner/repo","path":f"src/file-{index}.py"}],
+            "tool":"github.get_pull_request_file_patch",
+            "results":[{
+                "repository":"owner/repo","pull_number":12,
+                "filename":f"src/file-{index}.py","patch":"prior diff",
+            }],
         }),
     } for index in range(33)]
     events[-1].update({
@@ -418,8 +424,11 @@ def test_deep_review_recovery_honors_36_call_budget_and_tool_history(tmp_path,mo
         }),
     })
     planned=[{
-        "name":"github.get_issue",
-        "arguments":{"repository":"owner/repo","issue_number":100+index},
+        "name":"github.get_pull_request_file_patch",
+        "arguments":{
+            "repository":"owner/repo","pull_number":12,
+            "path":f"src/final-{index}.py","offset":0,
+        },
     } for index in range(3)]
     checkpoint={
         "rounds":11,"tool_calls":33,"tool_events":events,"tool_event_limit":36,
@@ -437,7 +446,10 @@ def test_deep_review_recovery_honors_36_call_budget_and_tool_history(tmp_path,mo
     provider_calls=[]
     async def provider(user,provider_name,tool,args):
         provider_calls.append((provider_name,tool,args))
-        return JSONResponse({"data":[{"number":args["issue_number"],"title":"Deep result"}]})
+        return JSONResponse({"data":[{
+            "repository":"owner/repo","pull_number":12,
+            "filename":args["path"],"patch":"recovered review diff",
+        }]})
     async def adapter(body,request,client,rid,principal):
         assert principal.key_id=="owner-key"
         return JSONResponse({"choices":[{"message":{"content":"Deep review completed"}}]})
