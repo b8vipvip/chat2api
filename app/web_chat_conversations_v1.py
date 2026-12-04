@@ -899,7 +899,23 @@ class WebChatConversationStoreV1:
             message.update(content=_limit_assistant_text(text), requestId=request_id,
                            pending=False,recoveryStatus="completed" if success else "error",lastEventId=0)
             if events is not None:
-                tool_event_limit = message.get("toolEventLimit", 6)
+                checkpoint_row = conn.execute(
+                    "SELECT payload FROM web_chat_plugin_checkpoints WHERE user_id=? AND conversation_id=? AND message_id=?",
+                    key,
+                ).fetchone()
+                checkpoint_limit = 6
+                if checkpoint_row:
+                    try:
+                        checkpoint_limit = json.loads(checkpoint_row["payload"]).get("tool_event_limit", 6)
+                    except Exception:
+                        checkpoint_limit = 6
+                tool_event_limit = 36 if (
+                    message.get("toolEventLimit") == 36
+                    or checkpoint_limit == 36
+                    or (isinstance(events, list) and len(events) > 6)
+                ) else 6
+                if tool_event_limit == 36:
+                    message["toolEventLimit"] = 36
                 message["toolEvents"] = _normalize_tool_events(events,"assistant",tool_event_limit)
                 message["references"] = normalize_tool_references([
                     ref for event in message["toolEvents"] for ref in event.get("references",[])
