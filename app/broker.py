@@ -55,6 +55,9 @@ class RequestState:
     worker_event_ids: set[str] = field(default_factory=set, repr=False)
     # Gate live input while a same-device reconnect proves its page-owned call.
     voice_worker_reconnected: asyncio.Event = field(default_factory=asyncio.Event, repr=False, compare=False)
+    # Serialize Worker event publication with Voice lease rebinding so an old
+    # socket cannot finish an in-flight publish after the replacement is accepted.
+    worker_event_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
 
     def owns_dispatch_socket(self, client_id: str, websocket: Any, current_socket: Any) -> bool:
         """Require the assigned Worker and exact original/current socket."""
@@ -595,18 +598,27 @@ class RequestBroker:
 
         A request ID/session ID alone is never authority. The caller must be the
         currently authenticated socket for the original client, and the live
-        session must be inside the short disconnect grace period.
+        session must be inside the short disconnect grace period. The per-request
+        event lock makes the socket swap atomic with Worker event publication.
         """
         if websocket is None or current_socket is not websocket:
             return False
-        current_time = time.monotonic() if now is None else float(now)
-        if not math.isfinite(current_time):
-            return False
+        request_key = str(request_id or "")
         async with self.lock:
-            state = self.requests.get(str(request_id or ""))
+            state = self.requests.get(request_key)
+        if state is None:
+            return False
+        async with state.worker_event_lock:
+            if self.requests.get(request_key) is not state:
+                return False
+            try:
+                current_time = time.monotonic() if now is None else float(now)
+            except (TypeError, ValueError):
+                return False
+            if not math.isfinite(current_time):
+                return False
             if (
-                state is None
-                or state.client_id != str(client_id or "")
+                state.client_id != str(client_id or "")
                 or state.terminal_event_type is not None
                 or state.completed_mono is not None
                 or state.diagnostics.get("voice_session_id") != str(session_id or "")
@@ -649,28 +661,31 @@ class RequestBroker:
         websocket: Any,
         current_socket: Any,
     ) -> bool:
-        """Publish a Worker event only from the current socket assigned the request.
+        """Publish only from the current socket that owns the request lease.
 
-        Request IDs are correlation identifiers, not Worker credentials. The
-        authenticated socket identity and the Broker's request assignment must
-        both match before any progress or terminal event can enter the queue.
+        The per-request lock is shared with Voice resume. If an old socket is
+        already publishing when a replacement is accepted, that publish must
+        finish first; once resume returns, no old-socket event can be committed.
         """
         if websocket is None or current_socket is not websocket:
             return False
         state = self.requests.get(request_id)
-        if state is None or not state.owns_dispatch_socket(
-            client_id, websocket, current_socket
-        ):
+        if state is None:
             return False
-        source_event_id = str(event.get("worker_event_id") or "").strip()[:180]
-        if source_event_id and source_event_id in state.worker_event_ids:
-            return True
-        accepted = await self.publish(request_id, event)
-        if accepted and source_event_id:
-            state.worker_event_ids.add(source_event_id)
-            if len(state.worker_event_ids) > 8192:
-                state.worker_event_ids.pop()
-        return accepted
+        async with state.worker_event_lock:
+            if self.requests.get(request_id) is not state:
+                return False
+            if not state.owns_dispatch_socket(client_id, websocket, current_socket):
+                return False
+            source_event_id = str(event.get("worker_event_id") or "").strip()[:180]
+            if source_event_id and source_event_id in state.worker_event_ids:
+                return True
+            accepted = await self.publish(request_id, event)
+            if accepted and source_event_id:
+                state.worker_event_ids.add(source_event_id)
+                if len(state.worker_event_ids) > 8192:
+                    state.worker_event_ids.pop()
+            return accepted
 
     async def publish(self, request_id: str, event: dict[str, Any]) -> bool:
         state = self.requests.get(request_id)
