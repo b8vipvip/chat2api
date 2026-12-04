@@ -1833,6 +1833,53 @@ def test_local_device_pairing_one_use_account_bound_and_revocable(tmp_path,monke
         store.heartbeat_local_device("a",device["id"],device["token"])
 
 
+def test_expired_local_device_revokes_evidence_and_stops_bound_tasks(tmp_path,monkeypatch):
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    store=DotStore(tmp_path)
+    grant=store.create_device_pairing("a")
+    evidence_device=store.pair_local_device(grant["code"],"Evidence device")
+    job=str(uuid.uuid4())
+    store.create_device_job("a",evidence_device["id"],DotDeviceJobRequest(
+        idempotency_key=uuid.UUID(job),action="read_text"))
+    claim=store.claim_device_job("a",evidence_device["id"],evidence_device["token"])
+    store.complete_device_job("a",evidence_device["id"],evidence_device["token"],job,
+        DotDeviceJobResult(claim=claim["claim"],status="completed",data="sensitive expired evidence"))
+    evidence_task=store.create("a",DotGoal(goal="analyze evidence",model="default",
+        idempotency_key=uuid.uuid4(),device_evidence_id=uuid.UUID(job)))
+    evidence_task=store.claim("a",evidence_task["id"])
+
+    grant_b=store.create_device_pairing("b")
+    local_device=store.pair_local_device(grant_b["code"],"Bound device")
+    local_task=store.create("b",DotGoal(goal="inspect authorized device",model="default",
+        idempotency_key=uuid.uuid4(),local_device_id=uuid.UUID(local_device["id"])))
+    local_task=store.claim("b",local_task["id"])
+    queued_task=store.create("b",DotGoal(goal="queued device work",model="default",
+        idempotency_key=uuid.uuid4(),local_device_id=uuid.UUID(local_device["id"])))
+
+    with store.tx() as db:
+        db.execute("UPDATE dot_local_devices SET expires=? WHERE id IN (?,?)",
+            (time.time()-1,evidence_device["id"],local_device["id"]))
+    store.prune_device_retention()
+
+    with store.tx() as db:
+        job_row=db.execute("SELECT status,result,result_encrypted FROM dot_device_jobs WHERE owner='a' AND id=?",
+            (job,)).fetchone()
+        assert tuple(job_row)==("cancelled","",0)
+    evidence_rows={item["id"]:item for item in store.list("a")}
+    assert evidence_rows[evidence_task["id"]]["stop_requested"]==1
+    assert evidence_rows[evidence_task["id"]]["device_evidence_id"]==""
+    local_rows={item["id"]:item for item in store.list("b")}
+    assert local_rows[local_task["id"]]["stop_requested"]==1
+    assert local_rows[local_task["id"]]["local_device_id"]==""
+    assert local_rows[queued_task["id"]]["status"]=="cancelled"
+    assert local_rows[queued_task["id"]]["local_device_id"]==""
+    with pytest.raises(ValueError):
+        store.task_device_evidence(evidence_task)
+    finished=store.finish("a",evidence_task["id"],evidence_task["request_id"],
+        "completed","late result after device expiry")
+    assert finished["status"]=="cancelled" and finished["result"]==""
+
+
 def test_device_revocation_exposes_manual_operations_for_immediate_cancel(tmp_path,monkeypatch):
     monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
     store=DotStore(tmp_path)
