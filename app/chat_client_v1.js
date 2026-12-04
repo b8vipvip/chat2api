@@ -3490,6 +3490,10 @@
       }
       return args.page;
     };
+    if (definition.name === "github.list_user_repositories") {
+      const page = pageValue();
+      return page === undefined ? {} : {page};
+    }
     if (definition.name === "github.search_repositories") {
       const query = typeof args.query === "string" ? args.query.trim() : "";
       if (!query || query.length > 200) throw new Error("GitHub 搜索词必须为 1-200 个字符");
@@ -4458,7 +4462,7 @@
     let toolCalls = 0;
     let limitReached = false;
     const deepReviewRequested = /(?:\bPR\b|pull request)/i.test(userPromptText)
-      && /(?:深度审查|完整审查|审查|review|diff|差异)/i.test(userPromptText);
+      && /(?:深度审查|完整审查|深入审查|审查全部|deep\s+review|full\s+review)/i.test(userPromptText);
     assistant.toolEventLimit = deepReviewRequested ? 36 : 6;
     saveHistory();
     const maxRounds = deepReviewRequested ? 12 : 3;
