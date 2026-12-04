@@ -2627,3 +2627,35 @@ function captureDialogAction(requestId) {
     f.snapshot.revision,"req_dialog_button_replaced").error,"native-control-no-longer-connected");
   assert.equal(replacement.dispatchedEvents.includes("click"),false);
 }
+
+{
+  const trigger=new Element("BUTTON",[],{
+    type:"button","aria-label":"More actions","aria-haspopup":"menu",
+    "aria-controls":"replaceable-actions","aria-expanded":"false",
+  });
+  trigger.type="button";trigger.disabled=false;
+  const originalMenu=new Element("DIV",[],{
+    id:"replaceable-actions",role:"menu","aria-label":"Actions",
+  });
+  const root=new Element("DIV",[trigger,originalMenu]);
+  trigger.getRootNode=()=>({getElementById:id=>
+    root.childNodes.find(node=>node instanceof Element && node.getAttribute("id")===id) || null});
+  trigger.click=()=>trigger.dispatchEvent({type:"click"});
+  const requestId="req_native_popup_target_replaced";
+  const snapshot=interactionApi.snapshot({
+    requestId,submitStartedAt:Date.now(),lastCandidateNode:root,
+  });
+  assert.ok(snapshot);
+  const triggerNode=snapshot.root.children[0];
+  const replacementMenu=new Element("DIV",[],{
+    id:"replaceable-actions",role:"menu","aria-label":"Actions",
+  });
+  replacementMenu.parentElement=root;
+  root.childNodes[1]=replacementMenu;
+  originalMenu.parentElement=null;
+  originalMenu.isConnected=false;
+  assert.equal(dispatchNativeAction("set_pressed",triggerNode.interaction_id,true,
+    snapshot.revision,requestId).ok,false,
+    "a replacement node with the same aria-controls ID must not inherit the captured popup lease");
+  assert.equal(trigger.dispatchedEvents.includes("click"),false);
+}
