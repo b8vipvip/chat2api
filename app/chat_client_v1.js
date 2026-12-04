@@ -122,6 +122,9 @@
     "model_count", "file_count", "image_count", "message_count",
     "duration_ms", "http_status", "retryable", "connection_state",
     "sync_revision", "client_version", "browser", "platform", "status",
+    "operation", "task_state", "recoverable", "server_finalized", "rounds",
+    "tool_calls", "tool_event_count", "last_tool_name", "last_tool_status",
+    "providers", "message_id",
   ]);
 
   function recordClientDiagnostic(event, details = {}, level = "info") {
@@ -7568,15 +7571,50 @@
     const owner = String(state.user?.user_id || "");
     if (!owner) throw new Error("账户已失效");
     const eventLimit = checkpoint?.tool_event_limit === 36 || toolEventLimit === 36 ? 36 : 6;
-    const {response,result} = await fetchConversationMutation("/api/user/chat/conversations/plugin-task", {
-      method:"POST",credentials:"same-origin",
-      headers:{"Content-Type":"application/json","Accept":"application/json","X-Chat2API-User-ID":owner},
-      body:JSON.stringify({conversation_id:conversation.id,message_id:message.id,operation,holder,
-        tool_event_limit:eventLimit,
-        ...(checkpoint ? {checkpoint} : {})}),
-    });
-    if (String(state.user?.user_id || "") !== owner || !response.ok || typeof result.state !== "string")
+    let response,result;
+    try {
+      ({response,result}=await fetchConversationMutation("/api/user/chat/conversations/plugin-task", {
+        method:"POST",credentials:"same-origin",
+        headers:{"Content-Type":"application/json","Accept":"application/json","X-Chat2API-User-ID":owner},
+        body:JSON.stringify({conversation_id:conversation.id,message_id:message.id,operation,holder,
+          tool_event_limit:eventLimit,
+          ...(checkpoint ? {checkpoint} : {})}),
+      }));
+    } catch(error) {
+      recordClientDiagnostic("webchat.plugins.task_operation_failed",{
+        phase:"plugin_task",operation,message_id:message.id,error_name:error?.name || "NetworkError",
+      },"error");
+      throw error;
+    }
+    if (String(state.user?.user_id || "") !== owner || !response.ok || typeof result.state !== "string") {
+      recordClientDiagnostic("webchat.plugins.task_operation_failed",{
+        phase:"plugin_task",operation,message_id:message.id,http_status:response?.status || 0,
+        error_name:"PluginTaskOperationError",
+      },"error");
       throw new Error(result.detail || "无法确认插件执行租约");
+    }
+    if(operation==="status") {
+      const progress=result.progress || {};
+      const signature=JSON.stringify([
+        result.state,result.recoverable===true,result.server_finalized===true,
+        progress.rounds || 0,progress.tool_calls || 0,progress.tool_event_count || 0,
+        progress.last_tool_name || "",progress.last_tool_status || "",
+      ]);
+      const diagnostics=state.pluginTaskDiagnosticStates instanceof Map
+        ? state.pluginTaskDiagnosticStates : (state.pluginTaskDiagnosticStates=new Map());
+      const key=String(conversation.id)+":"+String(message.id);
+      if(diagnostics.get(key)!==signature) {
+        diagnostics.set(key,signature);
+        while(diagnostics.size>1000) diagnostics.delete(diagnostics.keys().next().value);
+        recordClientDiagnostic("webchat.plugins.server_task_status",{
+          phase:"plugin_task",operation,message_id:message.id,task_state:result.state,
+          recoverable:result.recoverable===true,server_finalized:result.server_finalized===true,
+          rounds:progress.rounds,tool_calls:progress.tool_calls,
+          tool_event_count:progress.tool_event_count,last_tool_name:progress.last_tool_name,
+          last_tool_status:progress.last_tool_status,
+        },result.state==="interrupted" && result.recoverable!==true ? "warning":"info");
+      }
+    }
     return result;
   }
 
@@ -7630,16 +7668,28 @@
           }));
       } catch(error) {
         error.pluginSubmissionUncertain=true;
+        recordClientDiagnostic("webchat.plugins.server_task_enqueue_failed",{
+          phase:"plugin_task",operation:"enqueue",message_id:assistant.id,
+          providers:providers.join(","),error_name:error?.name || "NetworkError",
+        },"error");
         throw error;
       }
       if (!sameAccount()) {
         const error=new Error("账户已切换");error.pluginSubmissionUncertain=true;throw error;
       }
       if (!response.ok || result.plugin_queued!==true || result.conversation?.id!==conversation.id) {
+        recordClientDiagnostic("webchat.plugins.server_task_enqueue_rejected",{
+          phase:"plugin_task",operation:"enqueue",message_id:assistant.id,
+          providers:providers.join(","),http_status:response.status,
+        },"error");
         const error=new Error(result.detail || "服务端未确认插件任务");
         error.pluginSubmissionUncertain=response.status>=500 || response.ok;
         throw error;
       }
+      recordClientDiagnostic("webchat.plugins.server_task_queued",{
+        phase:"plugin_task",operation:"enqueue",message_id:assistant.id,
+        providers:providers.join(","),status:"queued",
+      });
       conversation.serverRevision=Number(result.conversation.revision||0);
       conversation.updatedAt=String(result.conversation.updatedAt||conversation.updatedAt);
       state.remoteSyncFingerprints.set(conversation.id,JSON.stringify({...payload,updatedAt:conversation.updatedAt}));
