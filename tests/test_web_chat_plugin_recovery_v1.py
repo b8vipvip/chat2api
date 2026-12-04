@@ -894,3 +894,6 @@ def test_recovery_failure_text_preserves_completed_data_and_redacts_credentials(
     assert "[REDACTED]" in recovery._safe_recovery_error_detail(
         RuntimeError("Bearer secret-value access_token=private-token"),
     )
+    assert "模型或账户权限" in recovery._plugin_recovery_failure_text(
+        "model_entitlement_validation",PermissionError("model no longer allowed"),[],
+    )
