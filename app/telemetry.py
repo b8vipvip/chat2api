@@ -42,6 +42,12 @@ def request_execution_mode_value(row: dict[str, Any] | None) -> str:
         return value
     if row.get("web_chat_mode") is True or str(row.get("auth_kind") or "").lower() == "web_chat":
         return "mode1"
+    # These records are created only by /v1 endpoints, which the API mode
+    # guard fixes to Mode 2. Legacy text-chat rows without a route marker stay
+    # unknown because both execution modes can produce the same request_type.
+    request_type = str(row.get("request_type") or row.get("type") or "").strip().lower()
+    if request_type in {"responses", "responses-repair", "image_generation"}:
+        return "mode2"
     return "unknown"
 
 
