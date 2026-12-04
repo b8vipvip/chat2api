@@ -1698,6 +1698,20 @@ def test_github_artifacts_pr_file_patch_and_commit_compare_are_read_only_and_pag
                 return FakeResponse({"number":12,"base":{"sha":"a"*40},"head":{"sha":"b"*40}})
             if url.endswith("/pulls/12/files"):
                 params=kwargs.get("params") or {}
+                if params.get("per_page")==30:
+                    if params["page"]==1:
+                        return FakeResponse([{
+                            "filename":"src/feature.py","previous_filename":None,"status":"modified",
+                            "additions":2,"deletions":1,"changes":3,"sha":"c"*40,
+                        },{
+                            "filename":"src/no-patch.py","previous_filename":None,"status":"modified",
+                            "additions":1,"deletions":1,"changes":2,"sha":"d"*40,
+                        }], {"Link": '<https://api.github.com/repos/acme/project/pulls/12/files?page=2>; rel="next"'})
+                    if params["page"]==2:
+                        return FakeResponse([{
+                            "filename":"src/deep.py","previous_filename":None,"status":"modified",
+                            "additions":1,"deletions":1,"changes":2,"sha":"e"*40,
+                        }])
                 if params.get("per_page")==100:
                     page=params["page"]
                     if page==1:
@@ -1737,7 +1751,7 @@ def test_github_artifacts_pr_file_patch_and_commit_compare_are_read_only_and_pag
                     "status":"ahead","ahead_by":2,"behind_by":0,"total_commits":2,
                     "merge_base_commit":{"sha":"a"*40},
                     "commits":[{"sha":"b"*40,"commit":{"message":"Add feature"},"html_url":"https://github.com/acme/project/commit/"+"b"*40}],
-                    "files":[{"filename":"src/feature.py","status":"modified","additions":2,"deletions":1,"changes":3,"patch":"@@ -1 +1 @@\n-old\n+new\n"}] if page==1 else [],
+                    "files":[{"filename":f"src/module-{index}.py","status":"modified","additions":2,"deletions":1,"changes":3,"patch":"@@ -1 +1 @@\n-old\n+new\n"} for index in range(25)] if page==1 else [],
                 }, {"Link": '<https://api.github.com/next>; rel="next"'} if page==1 else {})
             raise AssertionError(url)
 
@@ -1761,7 +1775,11 @@ def test_github_artifacts_pr_file_patch_and_commit_compare_are_read_only_and_pag
 
         files=call("get_pull_request_files",{"repository":"acme/project","pull_number":12})
         assert files["data"][0]["filename"] == "src/feature.py"
-        assert files["pagination"]["per_page"] == 50
+        assert files["pagination"]["per_page"] == 30
+        assert files["pagination"]["has_more"] is True
+        files_next=call("get_pull_request_files",{"repository":"acme/project","pull_number":12,"page":2})
+        assert files_next["data"][0]["filename"] == "src/deep.py"
+        assert files_next["pagination"]["has_more"] is False
         patch=call("get_pull_request_file_patch",{"repository":"acme/project","pull_number":12,"path":"src/feature.py"})
         assert "extra" in patch["data"][0]["patch"]
         assert patch["data"][0]["patch_source"] == "github"
@@ -1777,11 +1795,16 @@ def test_github_artifacts_pr_file_patch_and_commit_compare_are_read_only_and_pag
         compared=call("compare_commits",{"repository":"acme/project","base":"main","head":"feature/patch"})
         row=compared["data"][0]
         assert (row["ahead_by"],row["behind_by"],row["total_commits"]) == (2,0,2)
-        assert row["files"][0]["filename"] == "src/feature.py"
-        assert compared["pagination"]["has_more"] is True
+        assert row["files"][0]["filename"] == "src/module-0.py"
+        assert len(row["files"]) == 20
+        assert row["files_has_more"] is True and row["next_file_offset"] == 20
         assert row["files_only_on_first_page"] is True
         assert row["files_available_on_this_page"] is True
         assert calls[-1][1] == {"per_page":100,"page":1}
+        compared_tail=call("compare_commits",{"repository":"acme/project","base":"main","head":"feature/patch","file_offset":20})
+        assert len(compared_tail["data"][0]["files"]) == 5
+        assert compared_tail["data"][0]["files"][0]["filename"] == "src/module-20.py"
+        assert compared_tail["data"][0]["files_has_more"] is False
         compared_next=call("compare_commits",{"repository":"acme/project","base":"main","head":"feature/patch","page":2})
         assert compared_next["data"][0]["files_available_on_this_page"] is False
         assert compared_next["data"][0]["files_returned_by_github"] is None
@@ -1790,6 +1813,7 @@ def test_github_artifacts_pr_file_patch_and_commit_compare_are_read_only_and_pag
             ("get_pull_request_file_patch",{"repository":"acme/project","pull_number":12,"path":"../secret"}),
             ("get_pull_request_file_patch",{"repository":"acme/project","pull_number":12,"path":"src/feature.py","offset":-1}),
             ("compare_commits",{"repository":"acme/project","base":"main","head":"main"}),
+            ("compare_commits",{"repository":"acme/project","base":"main","head":"feature/patch","file_offset":1}),
             ("list_workflow_run_artifacts",{"repository":"acme/project","run_id":True}),
         ]:
             response=client.post("/api/user/plugins/github/tools/"+tool,headers=ORIGIN,json=payload)
