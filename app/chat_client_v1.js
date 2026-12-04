@@ -6068,6 +6068,7 @@
       if (!rows.length) inventoryCard.appendChild(githubPreviewNode("div","message-tool-github-card-meta","当前没有发现可读取的仓库记录"));
       if (inventory.sample_truncated) inventoryCard.appendChild(githubPreviewNode("div","message-tool-github-card-meta","当前页仅展示部分样本；请检查分页状态"));
       if (inventory.max_pages_reached) inventoryCard.appendChild(githubPreviewNode("div","message-tool-github-card-meta","仓库分页达到安全上限，当前统计不完整"));
+      if (pagination.has_more === true && pageNumber >= 100) inventoryCard.appendChild(githubPreviewNode("div","message-tool-github-card-meta","仓库清单达到 100 页安全上限，仍有仓库未读取"));
       if (pagination.has_more === true && pageNumber < 100) {
         action(panel,"加载第 " + nextPage + " 页仓库",followUp(
           "请调用 github.list_user_repositories 继续读取当前授权 GitHub 账户仓库清单的第 " + nextPage + " 页"
@@ -6107,6 +6108,7 @@
         if (row.analysis_notes) card.appendChild(githubPreviewNode("div","message-tool-github-card-meta",String(row.analysis_notes).slice(0,400)));
       });
       if (!rows.length) analysisCard.appendChild(githubPreviewNode("div","message-tool-github-card-meta","当前页没有可分析的仓库"));
+      if (pagination.has_more === true && pageNumber >= 100) analysisCard.appendChild(githubPreviewNode("div","message-tool-github-card-meta","项目分析达到 100 页安全上限，仍有仓库未分析"));
       if (pagination.has_more === true && pageNumber < 100) {
         action(panel,"分析第 " + nextPage + " 页项目",followUp(
           "请调用 github.analyze_user_repositories 继续分析当前授权 GitHub 账户的第 " + nextPage + " 页仓库，保持相同的根目录 README、依赖清单和语言分析范围"
