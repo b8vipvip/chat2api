@@ -2189,6 +2189,38 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         if not pull:
                             raise HTTPException(404, "GitHub Pull Request not found", headers=_PRIVATE_HEADERS)
                         threads = pull.get("reviewThreads") or {}
+                        if not isinstance(threads, dict):
+                            raise HTTPException(502, "Invalid GitHub review thread response", headers=_PRIVATE_HEADERS)
+                        thread_nodes = threads.get("nodes") or []
+                        page_info = threads.get("pageInfo") or {}
+                        if not isinstance(thread_nodes, list) or not isinstance(page_info, dict):
+                            raise HTTPException(502, "Invalid GitHub review thread pagination", headers=_PRIVATE_HEADERS)
+                        has_more = page_info.get("hasNextPage") is True
+                        next_cursor = page_info.get("endCursor") if has_more else None
+                        if has_more and (not isinstance(next_cursor, str) or not next_cursor
+                                or len(next_cursor) > 1024
+                                or any(ord(char) < 32 or ord(char) == 127 for char in next_cursor)):
+                            raise HTTPException(502, "GitHub review thread page omitted its continuation cursor", headers=_PRIVATE_HEADERS)
+                        for row in thread_nodes[:10]:
+                            if not isinstance(row, dict):
+                                raise HTTPException(502, "Invalid GitHub review thread item", headers=_PRIVATE_HEADERS)
+                            thread_id = row.get("id")
+                            if (not isinstance(thread_id, str) or not thread_id.strip() or len(thread_id) > 200
+                                    or any(ord(char) < 32 or ord(char) == 127 for char in thread_id)):
+                                raise HTTPException(502, "GitHub review thread omitted its thread ID", headers=_PRIVATE_HEADERS)
+                            comment_page = row.get("comments") or {}
+                            if not isinstance(comment_page, dict):
+                                raise HTTPException(502, "Invalid GitHub review thread comment page", headers=_PRIVATE_HEADERS)
+                            comment_nodes = comment_page.get("nodes") or []
+                            comment_page_info = comment_page.get("pageInfo") or {}
+                            if not isinstance(comment_nodes, list) or not isinstance(comment_page_info, dict):
+                                raise HTTPException(502, "Invalid GitHub review thread comment pagination", headers=_PRIVATE_HEADERS)
+                            if comment_page_info.get("hasNextPage") is True:
+                                comment_cursor = comment_page_info.get("endCursor")
+                                if (not isinstance(comment_cursor, str) or not comment_cursor
+                                        or len(comment_cursor) > 1024
+                                        or any(ord(char) < 32 or ord(char) == 127 for char in comment_cursor)):
+                                    raise HTTPException(502, "GitHub review thread omitted its comment continuation cursor", headers=_PRIVATE_HEADERS)
                         data = [{
                             "repository": repository, "pull_number": pull_number,
                             "thread_id": str(row.get("id") or "")[:200],
@@ -2207,11 +2239,10 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             "comments_next_cursor": (((row.get("comments") or {}).get("pageInfo") or {}).get("endCursor")
                                 if ((row.get("comments") or {}).get("pageInfo") or {}).get("hasNextPage") is True else None),
                             "url": next((comment.get("url") for comment in ((row.get("comments") or {}).get("nodes") or []) if isinstance(comment, dict) and comment.get("url")), "https://github.com/" + repository + "/pull/" + str(pull_number)),
-                        } for row in threads.get("nodes", [])[:50] if isinstance(row, dict)]
-                        page_info = threads.get("pageInfo") or {}
+                        } for row in thread_nodes[:10]]
                         pagination = {
-                            "page": 1, "per_page": 10, "has_more": page_info.get("hasNextPage") is True,
-                            "next_cursor": page_info.get("endCursor") if page_info.get("hasNextPage") is True else None,
+                            "page": 1, "per_page": 10, "has_more": has_more,
+                            "next_cursor": next_cursor,
                         }
                     elif tool_name == "list_pull_review_thread_comments":
                         repository = _github_repo_name(payload.get("repository"))
@@ -2256,9 +2287,18 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             or parent.get("number") != pull_number):
                             raise HTTPException(404, "GitHub review thread not found in this Pull Request", headers=_PRIVATE_HEADERS)
                         comments_page = thread.get("comments") or {}
-                        comments = comments_page.get("nodes") or []
-                        if not isinstance(comments, list):
+                        if not isinstance(comments_page, dict):
                             raise HTTPException(502, "Invalid GitHub review thread comments response", headers=_PRIVATE_HEADERS)
+                        comments = comments_page.get("nodes") or []
+                        page_info = comments_page.get("pageInfo") or {}
+                        if not isinstance(comments, list) or not isinstance(page_info, dict):
+                            raise HTTPException(502, "Invalid GitHub review thread comments pagination", headers=_PRIVATE_HEADERS)
+                        has_more = page_info.get("hasNextPage") is True
+                        next_cursor = page_info.get("endCursor") if has_more else None
+                        if has_more and (not isinstance(next_cursor, str) or not next_cursor
+                                or len(next_cursor) > 1024
+                                or any(ord(char) < 32 or ord(char) == 127 for char in next_cursor)):
+                            raise HTTPException(502, "GitHub review thread comments page omitted its continuation cursor", headers=_PRIVATE_HEADERS)
                         data = [{
                             "repository": repository, "pull_number": pull_number,
                             "thread_id": thread_id,
@@ -2274,16 +2314,14 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 "diff_hunk": str(comment.get("diffHunk") or "")[:1200],
                                 "in_reply_to_id": (comment.get("replyTo") or {}).get("databaseId"),
                             } for comment in comments[:8] if isinstance(comment, dict)],
-                            "comments_truncated": (comments_page.get("pageInfo") or {}).get("hasNextPage") is True,
-                            "comments_next_cursor": ((comments_page.get("pageInfo") or {}).get("endCursor")
-                                if (comments_page.get("pageInfo") or {}).get("hasNextPage") is True else None),
+                            "comments_truncated": has_more,
+                            "comments_next_cursor": next_cursor,
                             "url": next((comment.get("url") for comment in comments if isinstance(comment, dict) and comment.get("url")),
                                 "https://github.com/" + repository + "/pull/" + str(pull_number)),
                         }]
-                        page_info = comments_page.get("pageInfo") or {}
                         pagination = {
-                            "page": 1, "per_page": 8, "has_more": page_info.get("hasNextPage") is True,
-                            "next_cursor": page_info.get("endCursor") if page_info.get("hasNextPage") is True else None,
+                            "page": 1, "per_page": 8, "has_more": has_more,
+                            "next_cursor": next_cursor,
                         }
                     elif tool_name == "get_file_contents":
                         repository = _github_repo_name(payload.get("repository"))
