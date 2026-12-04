@@ -1977,12 +1977,19 @@ def test_device_evidence_is_explicit_owner_scoped_revocable_and_not_repeated(tmp
     with pytest.raises(ValueError):
         store.create("a",body.model_copy(update={"provider":"github"}),"binding")
     row=store.create("a",body)
+    queued=store.create("a",body.model_copy(update={"idempotency_key":uuid.uuid4()}))
     assert "local private evidence" not in str(row)
     with pytest.raises(ValueError):
         store.schedule("a",row["id"],repeat_seconds=86400)
     task=store.claim("a",row["id"])
     assert store.task_device_evidence(task)==("read_text","local private evidence")
     store.revoke_local_device("a",device["id"])
+    rows={item["id"]:item for item in store.list("a")}
+    assert rows[row["id"]]["status"]=="running"
+    assert rows[row["id"]]["stop_requested"]==1
+    assert rows[row["id"]]["device_evidence_id"]==""
+    assert rows[queued["id"]]["status"]=="cancelled"
+    assert rows[queued["id"]]["device_evidence_id"]==""
     with pytest.raises(ValueError):
         store.task_device_evidence(task)
 
@@ -2431,7 +2438,14 @@ def test_admin_disable_erases_completed_device_evidence_and_stops_tasks(tmp_path
     claim=store.claim_device_job("a",device["id"],device["token"])
     store.complete_device_job("a",device["id"],device["token"],job,
         DotDeviceJobResult(claim=claim["claim"],status="completed",data="sensitive"))
+    evidence_task=store.create("a",DotGoal(goal="analyze evidence",model="default",
+        idempotency_key=uuid.uuid4(),device_evidence_id=uuid.UUID(job)))
+    store.claim("a",evidence_task["id"])
     store.admin_set_policy(store._owner_hash("a"),{**store._default_policy(),"enabled":False})
+    disabled_task=next(item for item in store.list("a") if item["id"]==evidence_task["id"])
+    assert disabled_task["status"]=="running"
+    assert disabled_task["stop_requested"]==1
+    assert disabled_task["device_evidence_id"]==""
     with store.tx() as db:
         row=db.execute("SELECT status,result,result_encrypted FROM dot_device_jobs WHERE id=?",(job,)).fetchone()
         assert tuple(row)==("cancelled","",0)
