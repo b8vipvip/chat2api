@@ -240,7 +240,7 @@ def _github_manifest_dependencies(path: str, source: str) -> tuple[str, list[str
             if match and not line.lstrip().startswith(("#", "-")):
                 dependencies.add(match.group(1))
     elif name == "pyproject.toml":
-        match = re.search(r"(?im)^\s*name\s*=\s*['""]([^'""]+)['""]", source)
+        match = re.search(r"""(?im)^\s*name\s*=\s*['"]([^'"]+)['"]""", source)
         package_name = match.group(1)[:120] if match else ""
         for line in source.splitlines():
             match = re.match(r"""^\s*['"]?([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?['"]?\s*(?:[<>=!~;]|$)""", line)
@@ -251,7 +251,7 @@ def _github_manifest_dependencies(path: str, source: str) -> tuple[str, list[str
         package_name = match.group(1).rstrip("/").split("/")[-1][:120] if match else ""
         dependencies.update(re.findall(r"(?m)^\s*([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)\s+v[0-9]", source))
     elif name == "cargo.toml":
-        match = re.search(r"(?im)^\s*name\s*=\s*['""]([^'""]+)['""]", source)
+        match = re.search(r"""(?im)^\s*name\s*=\s*['"]([^'"]+)['"]""", source)
         package_name = match.group(1)[:120] if match else ""
         in_dependencies = False
         for line in source.splitlines():
@@ -270,7 +270,7 @@ def _github_manifest_dependencies(path: str, source: str) -> tuple[str, list[str
     elif name == "gemfile":
         dependencies.update(re.findall(r"""(?im)^\s*gem\s+['"]([^'"]+)['"]""", source))
     elif name == "pubspec.yaml":
-        match = re.search(r"(?im)^name:\s*['""]?([A-Za-z0-9_.-]+)", source)
+        match = re.search(r"""(?im)^name:\s*['"]?([A-Za-z0-9_.-]+)""", source)
         package_name = match.group(1)[:120] if match else ""
         in_dependencies = False
         for line in source.splitlines():
