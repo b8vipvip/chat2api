@@ -2826,16 +2826,14 @@
         }));
       }
       if (toolName === "get_pull_request_files") {
-        return rows.slice(0,50).map(row => ({
-          repository:String(row.repository || "").slice(0,240),number:row.number,
-          page:row.page,
-          has_more:row.has_more === true,
+        return rows.slice(0,30).map(row => ({
+          repository:String(row.repository || "").slice(0,120),number:row.number,
+          page:row.page,has_more:row.has_more === true,
           filename:String(row.filename || "").slice(0,500),
           status:String(row.status || "").slice(0,40),
           additions:row.additions,deletions:row.deletions,changes:row.changes,
           sha:String(row.sha || "").slice(0,40),
-          previous_filename:String(row.previous_filename || "").slice(0,500),
-          url:String(row.url || "").slice(0,2048),
+          ...(row.previous_filename ? {previous_filename:String(row.previous_filename).slice(0,500)} : {}),
           patch_available:row.patch_available === true,
         }));
       }
@@ -2964,7 +2962,7 @@
       }
       if (toolName === "compare_commits") {
         return rows.slice(0,1).map(row => ({
-          repository:String(row.repository || "").slice(0,240),base:String(row.base || "").slice(0,255),
+          repository:String(row.repository || "").slice(0,120),base:String(row.base || "").slice(0,255),
           head:String(row.head || "").slice(0,255),status:String(row.status || "").slice(0,40),
           ahead_by:row.ahead_by,behind_by:row.behind_by,total_commits:row.total_commits,
           merge_base_sha:String(row.merge_base_sha || "").slice(0,40),
@@ -2972,16 +2970,19 @@
             sha:String(commit.sha || "").slice(0,40),message:String(commit.message || "").slice(0,800),
             url:String(commit.url || "").slice(0,2048),
           })) : [],
-          files:Array.isArray(row.files) ? row.files.slice(0,100).map((file,index) => ({
+          files:Array.isArray(row.files) ? row.files.slice(0,20).map(file => ({
             filename:String(file.filename || "").slice(0,500),
-            previous_filename:String(file.previous_filename || "").slice(0,500),
+            ...(file.previous_filename ? {previous_filename:String(file.previous_filename).slice(0,500)} : {}),
             status:String(file.status || "").slice(0,40),
             additions:file.additions,deletions:file.deletions,changes:file.changes,
-            ...(index < 20 ? {patch:String(file.patch || "").slice(0,300)} : {}),
-            url:index < 20 ? String(file.url || "").slice(0,2048) : "",
+            patch:String(file.patch || "").slice(0,300),
+            patch_available:file.patch_available === true,patch_truncated:file.patch_truncated === true,
           })) : [],
-          files_returned_by_github:row.files_returned_by_github,files_included:row.files_included,
-          files_truncated:row.files_truncated === true,files_api_cap_reached:row.files_api_cap_reached === true,
+          files_returned_by_github:row.files_returned_by_github,
+          files_included:Array.isArray(row.files) ? Math.min(row.files.length,20) : 0,
+          files_truncated:row.files_truncated === true || (Array.isArray(row.files) && row.files.length > 20),
+          files_has_more:row.files_has_more === true,next_file_offset:row.next_file_offset,file_offset:row.file_offset,
+          files_api_cap_reached:row.files_api_cap_reached === true,
           files_only_on_first_page:row.files_only_on_first_page === true,
           files_available_on_this_page:row.files_available_on_this_page === true,
           url:String(row.url || "").slice(0,2048),
@@ -3107,7 +3108,7 @@
         },
         {
           name:"github.get_pull_request_files",provider:"github",toolName:"get_pull_request_files",
-          description:"Read up to 50 changed-file names, status and change counts per page for one pull request (GitHub exposes at most 3,000 files). Continue page+1 only when pagination.has_more is true. For a complete file diff, call github.get_pull_request_file_patch for each exact filename returned here; large patches are read in chunks using next_offset.",
+          description:"Read up to 30 changed-file names, status and change counts per page for one pull request (GitHub exposes at most 3,000 files). Continue page+1 only when pagination.has_more is true. For a complete file diff, call github.get_pull_request_file_patch for each exact filename returned here; large patches are read in chunks using next_offset.",
           parameters:{type:"object",additionalProperties:false,properties:{repository:repositorySchema,pull_number:{type:"integer",minimum:1,maximum:2147483647},page:{type:"integer",minimum:1,maximum:100}},required:["repository","pull_number"]},
         },
         {
@@ -3122,8 +3123,8 @@
         },
         {
           name:"github.compare_commits",provider:"github",toolName:"compare_commits",
-          description:"Compare two exact branches, tags or commit SHAs in one repository. Returns ahead/behind counts, commit summaries and up to 100 changed-file summaries (GitHub returns the file list only on page 1); later pages continue the commit list. Base and head must be explicitly mentioned or discovered from GitHub results. Continue page+1 only when pagination.has_more is true.",
-          parameters:{type:"object",additionalProperties:false,properties:{repository:repositorySchema,base:{type:"string",minLength:1,maxLength:255},head:{type:"string",minLength:1,maxLength:255},page:{type:"integer",minimum:1,maximum:100}},required:["repository","base","head"]},
+          description:"Compare two exact branches, tags or commit SHAs in one repository. Returns ahead/behind counts, commit summaries and 20 changed-file summaries at a time. Use file_offset 0 first, then only the next_file_offset returned while files_has_more=true; the GitHub API exposes at most 300 changed files. Later page+1 continues the commit list. Base and head must be explicitly mentioned or discovered from GitHub results.",
+          parameters:{type:"object",additionalProperties:false,properties:{repository:repositorySchema,base:{type:"string",minLength:1,maxLength:255},head:{type:"string",minLength:1,maxLength:255},page:{type:"integer",minimum:1,maximum:100},file_offset:{type:"integer",minimum:0,maximum:280,multipleOf:20}},required:["repository","base","head"]},
         },
         {
           name:"github.search_code",provider:"github",toolName:"search_code",
@@ -3388,7 +3389,13 @@
       if (!base || !head || base === head || base.length > 255 || head.length > 255
           || /[\u0000-\u001f\u007f]/.test(base + head)) throw new Error("GitHub compare base/head 参数无效");
       const page = pageValue();
-      return {repository,base,head,...(page === undefined ? {} : {page})};
+      const file_offset = args.file_offset === undefined ? 0 : args.file_offset;
+      if (typeof file_offset !== "number" || !Number.isSafeInteger(file_offset)
+          || file_offset < 0 || file_offset > 280 || file_offset % 20
+          || ((page || 1) !== 1 && file_offset !== 0)) {
+        throw new Error("GitHub compare file_offset 必须是 page 1 上 0-280 的 20 倍数");
+      }
+      return {repository,base,head,file_offset,...(page === undefined ? {} : {page})};
     }
     if (definition.name === "github.search_code") {
       const query = typeof args.query === "string" ? args.query.trim() : "";
@@ -3601,6 +3608,7 @@
     knownGithubReviewThreadRefs = new Set(), knownGithubReviewThreadCursorRefs = new Set(),
     knownGithubJobRefs = new Set(), knownGithubStepRefs = new Set(),
     knownGithubPrFileRefs = new Set(), knownGithubPatchOffsets = new Set(),
+    knownGithubCompareFileOffsets = new Set(),
     knownGithubLinkedIssueCursorRefs = new Set(), knownGithubPageRefs = new Set(),
     knownGithubReviewThreadPageCursorRefs = new Set(),
   ) {
@@ -3676,6 +3684,11 @@
           if (!knownGithubRefs.has(args.repository + ":" + ref) && !userPromptText.includes(ref)) {
             throw new Error("Commit 对比的 base/head 必须来自用户消息或此前 GitHub 分支、Tag、Commit 结果。");
           }
+        }
+        if (args.file_offset > 0 && !knownGithubCompareFileOffsets.has(
+          JSON.stringify([args.repository,args.base,args.head,args.file_offset])
+        )) {
+          throw new Error("必须使用上一段 Commit 对比返回的 next_file_offset，不能猜测文件偏移量。");
         }
       }
       if (definition.name === "github.list_workflow_run_artifacts") {
@@ -3766,7 +3779,7 @@
       // Keep one tool result bounded so a malicious or unusually large provider
       // response cannot inflate the next model-planning request indefinitely.
       let omittedResultsCount = 0;
-      const resultLimit = rawName === "github.get_pull_request_files" ? 30000 : 10000;
+      const resultLimit = ["github.get_pull_request_files","github.compare_commits"].includes(rawName) ? 30000 : 10000;
       while (JSON.stringify(result).length > resultLimit && result.results.length > 1) {
         result.results.pop();
         omittedResultsCount += 1;
@@ -3834,10 +3847,11 @@
               }))
             : rawName === "github.get_pull_request_files"
               ? result.results.map(row => ({
-                  repository:String(row.repository || args.repository || "").slice(0,240),number:row.number,
+                  repository:String(row.repository || args.repository || "").slice(0,120),number:row.number,
                   page:row.page,filename:String(row.filename || "").slice(0,500),
                   status:String(row.status || "").slice(0,40),additions:row.additions,deletions:row.deletions,
-                  changes:row.changes,previous_filename:String(row.previous_filename || "").slice(0,500),
+                  changes:row.changes,
+                  ...(row.previous_filename ? {previous_filename:String(row.previous_filename).slice(0,500)} : {}),
                 }))
               : rawName === "github.get_pull_request"
                 ? result.results.map(row => ({
@@ -3859,17 +3873,20 @@
                 }))
               : rawName === "github.compare_commits"
                 ? result.results.map(row => ({
-                    repository:String(row.repository || args.repository || "").slice(0,240),
+                    repository:String(row.repository || args.repository || "").slice(0,120),
                     base:String(row.base || "").slice(0,255),head:String(row.head || "").slice(0,255),
                     status:String(row.status || "").slice(0,40),ahead_by:row.ahead_by,behind_by:row.behind_by,
                     total_commits:row.total_commits,merge_base_sha:String(row.merge_base_sha || "").slice(0,40),
-                    files:Array.isArray(row.files) ? row.files.slice(0,100).map((file,index) => ({
-                      filename:String(file.filename || "").slice(0,500),previous_filename:String(file.previous_filename || "").slice(0,500),
+                    files:Array.isArray(row.files) ? row.files.slice(0,20).map(file => ({
+                      filename:String(file.filename || "").slice(0,500),
+                      ...(file.previous_filename ? {previous_filename:String(file.previous_filename).slice(0,500)} : {}),
                       status:String(file.status || "").slice(0,40),
                       additions:file.additions,deletions:file.deletions,changes:file.changes,
-                      ...(index < 20 ? {patch:String(file.patch || "").slice(0,300),url:String(file.url || "").slice(0,2048)} : {}),
+                      patch:String(file.patch || "").slice(0,300),
                     })) : [],
-                    files_included:row.files_included,files_truncated:row.files_truncated === true,
+                    files_returned_by_github:row.files_returned_by_github,files_included:row.files_included,
+                    files_truncated:row.files_truncated === true,files_has_more:row.files_has_more === true,
+                    next_file_offset:row.next_file_offset,file_offset:row.file_offset,
                     files_api_cap_reached:row.files_api_cap_reached === true,
                     files_only_on_first_page:row.files_only_on_first_page === true,
                     files_available_on_this_page:row.files_available_on_this_page === true,
@@ -3959,6 +3976,7 @@
     const knownGithubStepRefs = new Set();
     const knownGithubPrFileRefs = new Set();
     const knownGithubPatchOffsets = new Set();
+    const knownGithubCompareFileOffsets = new Set();
     const knownGithubLinkedIssueCursorRefs = new Set();
     const knownGithubPageRefs = new Set();
     const knownGithubRefs = new Set();
@@ -4098,6 +4116,11 @@
               }
             }));
           }
+          rows.forEach(row => {
+            if (row.files_has_more === true && Number.isSafeInteger(row.next_file_offset)) {
+              knownGithubCompareFileOffsets.add(JSON.stringify([repository,args.base,args.head,row.next_file_offset]));
+            }
+          });
         }
         if (tool === "github.list_workflow_runs") {
           rows.forEach(row => {
@@ -4204,8 +4227,10 @@
     let plannerRequests = 0;
     let toolCalls = 0;
     let limitReached = false;
-    const maxRounds = 3;
-    const maxToolCalls = 9;
+    const deepReviewRequested = /(?:\bPR\b|pull request)/i.test(userPromptText)
+      && /(?:深度审查|完整审查|审查|review|diff|差异)/i.test(userPromptText);
+    const maxRounds = deepReviewRequested ? 12 : 3;
+    const maxToolCalls = deepReviewRequested ? 36 : 9;
 
     while (plannerRequests < maxRounds && toolCalls < maxToolCalls) {
       if (state.pluginPlanningLease) await state.pluginPlanningLease.renew();
@@ -4313,6 +4338,7 @@
           knownGithubReviewThreadRefs,knownGithubReviewThreadCursorRefs,
           knownGithubJobRefs,knownGithubStepRefs,knownGithubPrFileRefs,knownGithubPatchOffsets,
           knownGithubLinkedIssueCursorRefs,knownGithubPageRefs,knownGithubReviewThreadPageCursorRefs,
+          knownGithubCompareFileOffsets,
         );
         if (outcome.result?.ok && outcome.result.pagination?.has_more === true) {
           const page = Number(outcome.result.pagination.page || outcome.result.arguments?.page || 1);
@@ -4411,6 +4437,11 @@
                 for (const ref of refs) knownGithubFileRefs.add(JSON.stringify([repository,ref,String(path)]));
               }
             });
+            if (row.files_has_more === true && Number.isSafeInteger(row.next_file_offset)) {
+              knownGithubCompareFileOffsets.add(JSON.stringify([
+                repository,outcome.result.arguments.base,outcome.result.arguments.head,row.next_file_offset,
+              ]));
+            }
           });
         }
         if (outcome.result?.ok && outcome.tool === "github.list_issues") {
