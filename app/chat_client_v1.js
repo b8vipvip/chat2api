@@ -6972,13 +6972,15 @@
       }));
     }
   }
-  async function pluginTaskOperation(conversation, message, operation, holder = "", checkpoint = null) {
+  async function pluginTaskOperation(conversation, message, operation, holder = "", checkpoint = null, toolEventLimit = 6) {
     const owner = String(state.user?.user_id || "");
     if (!owner) throw new Error("账户已失效");
+    const eventLimit = checkpoint?.tool_event_limit === 36 || toolEventLimit === 36 ? 36 : 6;
     const {response,result} = await fetchConversationMutation("/api/user/chat/conversations/plugin-task", {
       method:"POST",credentials:"same-origin",
       headers:{"Content-Type":"application/json","Accept":"application/json","X-Chat2API-User-ID":owner},
       body:JSON.stringify({conversation_id:conversation.id,message_id:message.id,operation,holder,
+        tool_event_limit:eventLimit,
         ...(checkpoint ? {checkpoint} : {})}),
     });
     if (String(state.user?.user_id || "") !== owner || !response.ok || typeof result.state !== "string")
@@ -7061,7 +7063,7 @@
   async function withPluginPlanningLease(conversation, assistant, run, providersOverride = []) {
     const holder = id();
     const transport = state.abortController;
-    const claim = await pluginTaskOperation(conversation,assistant,"claim",holder);
+    const claim = await pluginTaskOperation(conversation,assistant,"claim",holder,null,assistant.toolEventLimit);
     if (!claim.granted) throw new Error("该插件任务已被执行或已失效");
     let finished = false, renewal = null, outcome = "interrupted";
     const assertTransport = () => {
@@ -7102,7 +7104,7 @@
         if (finished) return Promise.reject(new Error("插件执行租约已结束"));
         try { assertTransport(); } catch (error) { return Promise.reject(error); }
         if (renewal) return renewal;
-        renewal = pluginTaskOperation(conversation,assistant,"renew",holder).then(result=>{
+        renewal = pluginTaskOperation(conversation,assistant,"renew",holder,null,assistant.toolEventLimit).then(result=>{
           if (!result.granted) throw new Error("插件执行租约已失效");
         }).catch(error=>{
           if (!finished) transport?.abort();
