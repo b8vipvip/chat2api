@@ -98,6 +98,13 @@ def test_detached_scheduler_resumes_results_plans_and_finishes_conversation(tmp_
     assert not asyncio.run(recovery.recover_one(app,key))
 
 
+def test_github_inventory_intent_requires_account_scope_and_count_or_list_language():
+    assert recovery._is_github_inventory_request("@github 你能否看到我的github仓库有几个项目？")
+    assert recovery._is_github_inventory_request("@GitHub list my repositories")
+    assert not recovery._is_github_inventory_request("@github search repositories for chat2api")
+    assert not recovery._is_github_inventory_request("仓库有几个项目")
+
+
 def test_current_account_repository_inventory_requires_an_original_empty_argument_call():
     bindings={"github":"binding"}
     prompt="@GitHub how many repositories are in my account?"
@@ -137,7 +144,9 @@ def test_detached_plugin_turn_reads_authenticated_repository_inventory_and_passe
         if "req_plugin_plan_" in rid:
             if len(model_calls)==1:
                 assert "github.list_user_repositories" in prompt
-                result='{"tool_calls":[{"name":"github.list_user_repositories","arguments":{}}]}'
+                # The explicit account-inventory intent must still dispatch if
+                # the language-model planner returns no tool call.
+                result='{"tool_calls":[]}'
             else:
                 assert '"total_count":3' in prompt and '"private_count":1' in prompt
                 result='{"tool_calls":[]}'

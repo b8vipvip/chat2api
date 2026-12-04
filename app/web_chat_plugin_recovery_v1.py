@@ -66,6 +66,19 @@ _SEARCH_TOOLS = {"github.search_repositories","github.search_issues","github.sea
 _NO_MORE = "已恢复插件查询；部分工具未执行或结果不完整，请仅根据已验证的数据作答，并明确说明缺失信息。"
 
 
+def _is_github_inventory_request(user_text):
+    """Recognize explicit requests for the connected account's own repository inventory."""
+    if not isinstance(user_text, str):
+        return False
+    has_github = re.search(r"(?i)(?:@github|github)", user_text) is not None
+    has_repositories = re.search(r"(?i)(?:仓库|repositories?|repos?)", user_text) is not None
+    has_inventory_intent = re.search(
+        r"(?i)(?:几个|多少|数量|总数|清单|列表|list|count|how\\s+many|inventory)",
+        user_text,
+    ) is not None
+    return has_github and has_repositories and has_inventory_intent
+
+
 def _planner_prompt(bindings):
     planner_tools = {name: sorted(fields) for name, fields in _TOOLS.items()
                      if name.split(".", 1)[0] in bindings}
@@ -731,8 +744,20 @@ async def recover_one(app, key):
             text,rid = await _model(app,uid,conversation,model,
                 reservation,messages+_tool_messages(history_journal+journal)+[{"role":"system","content":prompt}],planner=True,key=key,holder=holder)
             rounds=next_round
-            plan={"request_id":rid,"model":model,"start_tool_calls":calls,
-                  "calls":_parse_plan(text,user_text,journal,bindings,max_tool_calls-calls,original=rounds==1,context_journal=history_journal)}
+            planned_calls = _parse_plan(
+                text,user_text,journal,bindings,max_tool_calls-calls,
+                original=rounds==1,context_journal=history_journal,
+            )
+            current_user_text = next(
+                (str(message.get("content") or "") for message in reversed(messages)
+                 if message.get("role") == "user"),
+                "",
+            )
+            if rounds == 1 and "github" in bindings and _is_github_inventory_request(current_user_text):
+                # An explicit account-inventory request is deterministic: do not let
+                # an empty/incorrect planner response silently skip the connected account.
+                planned_calls = [{"name":"github.list_user_repositories","arguments":{}}]
+            plan={"request_id":rid,"model":model,"start_tool_calls":calls,"calls":planned_calls}
             updated={"rounds":rounds,"tool_calls":calls,"tool_events":events,"plan":plan,
                      "auto_resume":True,"resume_connections":bindings}
             if tool_event_limit == 36:
