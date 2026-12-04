@@ -7,7 +7,7 @@ const statusMatch = source.match(/function normalizeToolStatus\(value\) \{[\s\S]
 const eventsMatch = source.match(/function normalizeToolEvents\(value, role(?:, limit = 6)?\) \{[\s\S]*?\n  \}/);
 const applyMatch = source.match(/function applyToolEvent\(assistant, event\) \{[\s\S]*?\n  \}/);
 const refsMatch = source.match(/function referencesForMessage\(message\) \{[\s\S]*?\n  \}/);
-const persistableMatch = source.match(/function hasPersistableMessageContent\(role, content, pending, requestId, toolEvents, references\) \{[\s\S]*?\n  \}/);
+const persistableMatch = source.match(/function hasPersistableMessageContent\([^)]*\) \{[\s\S]*?\n  \}/);
 assert.ok(persistableMatch, "production persistence predicate must remain extractable");
 const rowMatch = source.match(/function normalizeConversationRow\(row(?:, maxMessages = MAX_MESSAGES)?\) \{[\s\S]*?\n  \}/);
 assert.ok(statusMatch, "production normalizeToolStatus function must remain extractable");
