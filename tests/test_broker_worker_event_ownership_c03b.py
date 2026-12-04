@@ -566,6 +566,13 @@ def test_live_voice_resume_serializes_with_inflight_old_socket_publish() -> None
             "voice_worker_disconnected": True,
             "voice_worker_resume_deadline_mono": 200.0,
         })
+        assert not await broker.resume_voice_worker_request(
+            state.request_id, client_id="worker-a",
+            session_id=state.diagnostics["voice_session_id"],
+            websocket=new_socket, current_socket=new_socket, now=150.0,
+            current_socket_check=lambda: False,
+        )
+        assert state.dispatch_socket is old_socket
 
         publish_entered = asyncio.Event()
         release_publish = asyncio.Event()
@@ -596,6 +603,12 @@ def test_live_voice_resume_serializes_with_inflight_old_socket_publish() -> None
         assert await event_task is True
         assert await resume_task is True
         assert state.dispatch_socket is new_socket
+        assert not await broker.publish_worker_event(
+            state.request_id,
+            {"type": "image.progress", "request_id": state.request_id, "kind": "voice-live"},
+            client_id="worker-a", websocket=new_socket, current_socket=new_socket,
+            current_socket_check=lambda: False,
+        )
 
         # Even a stale caller that captured the old socket as current before
         # the handoff cannot publish after the new lease has been accepted.
@@ -621,3 +634,5 @@ def test_mode1_journal_write_and_worker_publish_share_voice_resume_lock() -> Non
     assert "event_journal.append_worker_event(" in protected
     assert "broker.publish_worker_event(" in protected
     assert "lock_held=True" in protected
+    assert "current_socket_check=lambda: registry.sockets.get(client_id) is websocket" in protected
+    assert "current_socket_check=lambda: registry.sockets.get(client_id) is websocket" in source
