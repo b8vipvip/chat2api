@@ -4239,7 +4239,7 @@
     assistant.toolEventLimit = deepReviewRequested ? 36 : 6;
     saveHistory();
     const maxRounds = deepReviewRequested ? 12 : 3;
-    const maxToolCalls = deepReviewRequested ? 36 : 6;
+    const maxToolCalls = deepReviewRequested ? 36 : 9;
 
     while (plannerRequests < maxRounds && toolCalls < maxToolCalls) {
       if (state.pluginPlanningLease) await state.pluginPlanningLease.renew();
