@@ -656,6 +656,31 @@ def test_github_inventory_event_preview_preserves_all_50_repository_rows():
     assert "preview_truncated" not in preview
 
 
+def test_final_model_context_keeps_all_50_compact_repository_rows():
+    body = {
+        "summary":{"account_login":"wikia2","visible_count":50,"total_count":50},
+        "pagination":{"page":1,"per_page":50,"has_more":False},
+        "data":[{
+            "full_name":f"wikia2/repository-{index:02d}",
+            "url":f"https://github.com/wikia2/repository-{index:02d}",
+            "private":index % 2 == 0,
+            "language":"TypeScript",
+            "stars":index,
+            "description":"not needed by the compact final-model context",
+        } for index in range(50)],
+    }
+    messages = recovery._tool_messages([{
+        "tool":"github.list_user_repositories",
+        "arguments":{},
+        "result":{"status":200,"body":body},
+    }])
+    wrapped = json.loads(messages[0]["content"])
+    compact = json.loads(wrapped["untrusted_provider_result"])
+    assert len(compact["data"]) == 50
+    assert compact["data"][-1]["full_name"] == "wikia2/repository-49"
+    assert compact["summary"]["total_count"] == 50
+
+
 def test_review_thread_event_preview_preserves_both_cursor_layers():
     thread_preview = json.loads(recovery._github_event_preview(
         "github.list_pull_review_threads",
