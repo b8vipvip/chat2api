@@ -66,7 +66,7 @@ function makeHarness({selectedPlugins = ["github"], catalog = null, planner = []
       }
       if (provider === "github" && toolName === "get_pull_request_files") return rows.slice(0,30);
       if (provider === "github" && toolName === "list_user_repositories") return rows.slice(0,50);
-      if (provider === "github" && toolName === "analyze_user_repositories") return rows.slice(0,20);
+      if (provider === "github" && toolName === "analyze_user_repositories") return rows.slice(0,10);
       return rows.slice(0,10);
     },
     callPluginTool:async (...args) => {
@@ -256,9 +256,9 @@ test("GitHub project asset analysis automatically paginates inventory and analys
           internal_dependencies:["wikia2/qnbot"],shared_dependencies:["react"],
           readme_summary:"Project README evidence",analysis_confidence:"high",
         }],
-        summary:{account_login:"wikia2",page,per_page:20,repositories_analyzed:1,
+        summary:{account_login:"wikia2",page,per_page:10,repositories_analyzed:1,
           analysis_scope:"根目录 README 和依赖清单"},
-        pagination:{page,per_page:20,has_more:page===1},
+        pagination:{page,per_page:10,has_more:page===1},
       };
     },
   });
