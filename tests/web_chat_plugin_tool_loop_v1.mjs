@@ -96,7 +96,7 @@ function makeHarness({selectedPlugins = ["github"], catalog = null, planner = []
   );
   const selectionApi = vm.runInNewContext(
     "(() => { " + selectionSource + "\nreturn {" +
-      "normalizePluginMention,pluginMentionAliases,resolvePluginMentions}; })()",
+      "normalizePluginMention,pluginMentionAliases,resolvePluginMentions,isGithubAccountRepositoryRequest}; })()",
     context,
   );
   return {
@@ -122,6 +122,17 @@ test("@GitHub and @Gmail resolve only connected authorized providers", () => {
     h.selectionApi.resolvePluginMentions("请用 @GitHub 检查仓库")
   )),{providers:[],unavailable:["GitHub"]});
 });
+
+test("GitHub account repository information requests are recognized for automatic and explicit plugin use", () => {
+  const h = makeHarness({selectedPlugins:["github"]});
+  assert.equal(h.selectionApi.isGithubAccountRepositoryRequest("你能否读取我的仓库信息？"),true);
+  assert.equal(h.selectionApi.isGithubAccountRepositoryRequest("@GitHub 列出我账户所有仓库"),true);
+  assert.equal(h.selectionApi.isGithubAccountRepositoryRequest("分析我名下仓库的技术栈和依赖"),true);
+  assert.equal(h.selectionApi.isGithubAccountRepositoryRequest("列出 openai/repo 的仓库信息"),false);
+  assert.match(source,/const extendedGithubToolBudget = turnPluginProviders\.includes\("github"\)/);
+  assert.match(source,/toolEventLimit:36/);
+});
+
 
 test("explicit @mention adds a provider to the current tool surface without enabling it permanently", () => {
   const h = makeHarness({selectedPlugins:[]});
