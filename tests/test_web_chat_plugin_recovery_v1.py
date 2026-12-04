@@ -406,7 +406,7 @@ def test_deep_review_recovery_honors_36_call_budget_and_tool_history(tmp_path,mo
         "arguments":{"repository":"owner/repo","issue_number":100+index},
     } for index in range(3)]
     checkpoint={
-        "rounds":1,"tool_calls":33,"tool_events":events,"tool_event_limit":36,
+        "rounds":12,"tool_calls":33,"tool_events":events,"tool_event_limit":36,
         "auto_resume":True,"resume_connections":{"github":binding},
         "plan":{
             "request_id":"req_deep_plan_123456","model":"gpt-6",
