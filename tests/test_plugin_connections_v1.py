@@ -2203,3 +2203,163 @@ def test_github_concurrent_401_refresh_rotates_token_only_once(tmp_path: Path, m
         assert all(response.status_code==200 for response in responses),[response.text for response in responses]
         assert FakeAsyncClient.refresh_calls==1
         assert store.connection(user["user_id"],"github")["access_token"]=="fresh-token"
+
+def test_github_review_threads_and_comments_keep_exact_pagination_evidence(tmp_path: Path, monkeypatch):
+    app = make_app(tmp_path)
+    store = app.state.plugin_oauth_store
+    store.save_provider("github", enabled=True, client_id="gh-client",
+                        client_secret="gh-secret", private_repos=False)
+    mode = ["valid"]
+    calls = []
+
+    class FakeResponse:
+        status_code = 200
+        headers = {}
+
+        def __init__(self, payload):
+            self.payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self.payload
+
+    def comment(index):
+        return {
+            "databaseId": 1000 + index,
+            "author": {"login": "reviewer"},
+            "body": f"Review comment {index}",
+            "createdAt": "2026-12-04T01:00:00Z",
+            "url": f"https://github.com/acme/project/pull/12#discussion_r{index}",
+            "diffHunk": "@@ -1 +1 @@",
+            "replyTo": None,
+        }
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, **kwargs):
+            assert url == "https://api.github.com/graphql"
+            query = kwargs["json"]["query"]
+            variables = kwargs["json"]["variables"]
+            calls.append((query, variables))
+            if "reviewThreads(first: 10" in query:
+                if mode[0] == "missing-thread-cursor":
+                    return FakeResponse({"data": {"repository": {"pullRequest": {
+                        "reviewThreads": {"nodes": [], "pageInfo": {
+                            "hasNextPage": True, "endCursor": None,
+                        }},
+                    }}}})
+                if variables.get("after") == "thread-cursor-1":
+                    return FakeResponse({"data": {"repository": {"pullRequest": {
+                        "reviewThreads": {"nodes": [{
+                            "id": "PRRT_2", "isResolved": True, "isOutdated": False,
+                            "path": "src/other.py", "line": 8, "originalLine": 8,
+                            "comments": {"nodes": [comment(2)], "pageInfo": {
+                                "hasNextPage": False, "endCursor": None,
+                            }},
+                        }], "pageInfo": {"hasNextPage": False, "endCursor": None}},
+                    }}}})
+                return FakeResponse({"data": {"repository": {"pullRequest": {
+                    "reviewThreads": {"nodes": [{
+                        "id": "PRRT_1", "isResolved": False, "isOutdated": True,
+                        "path": "src/auth.py", "line": 42, "originalLine": 40,
+                        "comments": {"nodes": [comment(1)], "pageInfo": {
+                            "hasNextPage": True, "endCursor": "comment-cursor-1",
+                        }},
+                    }], "pageInfo": {"hasNextPage": True, "endCursor": "thread-cursor-1"}},
+                }}}})
+            assert "node(id: $threadId)" in query
+            assert variables["threadId"] == "PRRT_1"
+            assert variables["after"] == "comment-cursor-1"
+            if mode[0] == "missing-comment-cursor":
+                page_info = {"hasNextPage": True, "endCursor": None}
+                comments = []
+            else:
+                page_info = {"hasNextPage": True, "endCursor": "comment-cursor-2"}
+                comments = [comment(index) for index in range(8)]
+            return FakeResponse({"data": {"node": {
+                "id": "PRRT_1", "isResolved": False, "isOutdated": True,
+                "path": "src/auth.py", "line": 42, "originalLine": 40,
+                "pullRequest": {"number": 12, "repository": {"nameWithOwner": "acme/project"}},
+                "comments": {"nodes": comments, "pageInfo": page_info},
+            }}})
+
+    monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+    with TestClient(app) as client:
+        user = register(client, "github-review-threads@example.com")
+        store.save_connection(user["user_id"], "github", "42", "octocat",
+                              "review-thread-token", "", ["read:user"], None)
+        login = client.post("/api/user/login", json={
+            "email": "github-review-threads@example.com", "password": PASSWORD,
+        }, headers=ORIGIN)
+        assert login.status_code == 200
+
+        first = client.post(
+            "/api/user/plugins/github/tools/list_pull_review_threads",
+            headers=ORIGIN, json={"repository": "acme/project", "pull_number": 12},
+        )
+        assert first.status_code == 200, first.text
+        first_body = first.json()
+        thread = first_body["data"][0]
+        assert thread["thread_id"] == "PRRT_1"
+        assert thread["resolved"] is False and thread["outdated"] is True
+        assert thread["comments"][0]["body"] == "Review comment 1"
+        assert thread["comments_truncated"] is True
+        assert thread["comments_next_cursor"] == "comment-cursor-1"
+        assert first_body["pagination"]["has_more"] is True
+        assert first_body["pagination"]["next_cursor"] == "thread-cursor-1"
+
+        comments_page = client.post(
+            "/api/user/plugins/github/tools/list_pull_review_thread_comments",
+            headers=ORIGIN,
+            json={
+                "repository": "acme/project", "pull_number": 12,
+                "thread_id": "PRRT_1", "cursor": thread["comments_next_cursor"],
+            },
+        )
+        assert comments_page.status_code == 200, comments_page.text
+        comments_body = comments_page.json()
+        assert len(comments_body["data"][0]["comments"]) == 8
+        assert comments_body["data"][0]["comments_truncated"] is True
+        assert comments_body["data"][0]["comments_next_cursor"] == "comment-cursor-2"
+        assert comments_body["pagination"]["next_cursor"] == "comment-cursor-2"
+
+        second = client.post(
+            "/api/user/plugins/github/tools/list_pull_review_threads",
+            headers=ORIGIN,
+            json={"repository": "acme/project", "pull_number": 12, "cursor": "thread-cursor-1"},
+        )
+        assert second.status_code == 200, second.text
+        assert second.json()["data"][0]["thread_id"] == "PRRT_2"
+        assert second.json()["pagination"]["has_more"] is False
+        assert second.json()["pagination"]["next_cursor"] is None
+        assert [variables.get("after") for _query, variables in calls[:3]] == [
+            None, "comment-cursor-1", "thread-cursor-1",
+        ]
+
+        mode[0] = "missing-thread-cursor"
+        missing_thread_cursor = client.post(
+            "/api/user/plugins/github/tools/list_pull_review_threads",
+            headers=ORIGIN, json={"repository": "acme/project", "pull_number": 12},
+        )
+        assert missing_thread_cursor.status_code == 502
+
+        mode[0] = "missing-comment-cursor"
+        missing_comment_cursor = client.post(
+            "/api/user/plugins/github/tools/list_pull_review_thread_comments",
+            headers=ORIGIN,
+            json={
+                "repository": "acme/project", "pull_number": 12,
+                "thread_id": "PRRT_1", "cursor": "comment-cursor-1",
+            },
+        )
+        assert missing_comment_cursor.status_code == 502
