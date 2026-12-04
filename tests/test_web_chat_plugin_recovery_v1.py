@@ -9,14 +9,14 @@ from app import web_chat_plugin_recovery_v1 as recovery
 from app import web_chat_conversations_v1 as conversations
 
 
-def _fixture(tmp_path, monkeypatch, *, initial=False, tool_event_limit=6):
+def _fixture(tmp_path, monkeypatch, *, initial=False, tool_event_limit=6, user_text="Inspect owner/repo #12"):
     clock=[1000.0]
     monkeypatch.setattr(conversations.time,"time",lambda:clock[0])
     uid,cid,mid="alice","c2a_recovery_task_01","message_assistant_01"
     store=conversations.WebChatConversationStoreV1(tmp_path)
     conversation={"id":cid,"title":"resume","model":"gpt-6","apiKeyId":"owner-key",
         "createdAt":"2026-11-28T01:00:00Z","updatedAt":"2026-11-28T01:00:00Z",
-        "messages":[{"id":"message_user_001","role":"user","content":"Inspect owner/repo #12",
+        "messages":[{"id":"message_user_001","role":"user","content":user_text,
                      "createdAt":"2026-11-28T01:00:00Z","requestId":"","pending":False,"recoveryStatus":"","lastEventId":0},
                     {"id":mid,"role":"assistant","content":"","createdAt":"2026-11-28T01:00:00Z",
                      "requestId":"","pending":True,"recoveryStatus":"tool_planning","lastEventId":0,
@@ -55,6 +55,8 @@ def test_planner_prompt_supports_explicit_mentions_and_autonomous_relevance():
     assert "GitHub 仓库" in prompt and "Gmail 邮件" in prompt
     github_only = recovery._planner_prompt({"github": "binding"})
     assert "github.search_repositories" in github_only
+    assert "github.list_user_repositories" in github_only
+    assert "仓库数量" in prompt and "不得用 search_repositories 替代" in prompt
     assert "gmail.search_messages" not in github_only
 
 
@@ -96,7 +98,70 @@ def test_detached_scheduler_resumes_results_plans_and_finishes_conversation(tmp_
     assert not asyncio.run(recovery.recover_one(app,key))
 
 
-def test_reserved_original_model_request_is_never_blindly_replayed(tmp_path,monkeypatch):
+def test_reserved_original_model_request_is_never_blindly_replayed
+def test_current_account_repository_inventory_requires_an_original_empty_argument_call():
+    bindings={"github":"binding"}
+    prompt="@GitHub how many repositories are in my account?"
+    assert recovery._allowed(
+        "github.list_user_repositories",{},prompt,[],bindings,original=True,
+    )
+    assert not recovery._allowed(
+        "github.list_user_repositories",{"query":"user:wikia2"},prompt,[],bindings,original=True,
+    )
+    assert not recovery._allowed(
+        "github.list_user_repositories",{},prompt,[],bindings,original=False,
+    )
+
+
+def test_detached_plugin_turn_reads_authenticated_repository_inventory_and_passes_summary_to_answer(tmp_path,monkeypatch):
+    clock,key,store,binding=_fixture(
+        tmp_path,monkeypatch,initial=True,user_text="@GitHub how many repositories are in my account?",
+    )
+    provider_calls,model_calls=[],[]
+    summary={
+        "account_login":"wikia2","visible_count":3,"total_count":3,
+        "public_count":2,"private_count":1,"private_access_available":True,
+        "public_count_complete":True,"private_count_complete":True,"count_complete":True,
+    }
+    async def provider(user,provider,tool,args):
+        provider_calls.append((provider,tool,args))
+        return JSONResponse({"provider":"github","tool":tool,"summary":summary,"data":[
+            {"full_name":"wikia2/public-one","private":False,"url":"https://github.com/wikia2/public-one"},
+            {"full_name":"wikia2/private-one","private":True,"url":"https://github.com/wikia2/private-one"},
+            {"full_name":"wikia2/public-two","private":False,"url":"https://github.com/wikia2/public-two"},
+        ]})
+    async def adapter(body,request,client,rid,principal):
+        assert principal.key_id=="owner-key"
+        model_calls.append(rid)
+        prompt=json.dumps(body.model_dump(),ensure_ascii=False)
+        if "req_plugin_plan_" in rid:
+            if len(model_calls)==1:
+                assert "github.list_user_repositories" in prompt
+                result='{"tool_calls":[{"name":"github.list_user_repositories","arguments":{}}]}'
+            else:
+                assert '"total_count":3' in prompt and '"private_count":1' in prompt
+                result='{"tool_calls":[]}'
+        else:
+            assert '"public_count":2' in prompt and '"private_count":1' in prompt
+            result="GitHub 账户 wikia2 有 3 个仓库：Public 2 个，Private 1 个。"
+        return JSONResponse({"choices":[{"message":{"content":result}}]})
+    state=SimpleNamespace(web_chat_conversations=store,plugin_oauth_store=object(),
+        execute_plugin_provider_tool=provider,chat_completions_adapter=adapter,
+        telemetry=SimpleNamespace(get=lambda rid:None,get_many_persisted=lambda ids:{}))
+    app=SimpleNamespace(state=state)
+    assert store.expired_plugin_candidates()==[key]
+    assert asyncio.run(recovery.recover_one(app,key))
+    assert provider_calls==[("github","list_user_repositories",{})]
+    saved=store.get_for_user(*key[:2])
+    answer=saved["messages"][-1]
+    assert answer["content"]=="GitHub 账户 wikia2 有 3 个仓库：Public 2 个，Private 1 个。"
+    assert not answer["pending"] and answer["recoveryStatus"]=="completed"
+    event=json.loads(answer["toolEvents"][0]["resultPreview"])
+    assert event["summary"]["total_count"]==3
+    assert event["summary"]["private_count"]==1
+
+
+(tmp_path,monkeypatch):
     clock,key,store,binding=_fixture(tmp_path,monkeypatch)
     assert store.plugin_task(*key,"takeover","srv_first")["granted"]
     prior=store.reserve_plugin_planner(*key,"srv_first",2)
@@ -187,7 +252,8 @@ def test_full_catalog_enforces_pagination_path_ref_run_and_review_cursor_provena
     ]
     def allowed(name,params):
         return recovery._allowed(name,params,prompt,history,bindings)
-    assert len(recovery._TOOLS)==32
+    assert len(recovery._TOOLS)==33
+    assert recovery._TOOLS["github.list_user_repositories"]==set()
     assert recovery._TOOLS["github.list_pull_request_linked_issues"] == {"repository","pull_number","cursor"}
     assert allowed("github.get_file_contents",{**repo,"ref":"main","path":"README.md"})
     assert not allowed("github.get_file_contents",{**repo,"ref":"other","path":"README.md"})

@@ -286,6 +286,171 @@ def test_github_plugin_tool_is_read_only_and_scoped_to_the_connected_user(tmp_pa
         assert denied.status_code == 409
 
 @pytest.mark.parametrize("provider_id", ["github", "gmail"])
+
+def test_github_list_user_repositories_aggregates_public_and_private_counts(tmp_path: Path, monkeypatch):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider(
+        "github", enabled=True, client_id="gh-client",
+        client_secret="gh-secret", private_repos=True,
+    )
+
+    with TestClient(app) as client:
+        user = register(client, "github-inventory@example.com")
+        store.save_connection(
+            user["user_id"], "github", "42", "wikia2",
+            "inventory-access-token", "", ["read:user", "repo"], None,
+        )
+
+        class FakeResponse:
+            status_code = 200
+
+            def __init__(self, payload, headers=None):
+                self.payload = payload
+                self.headers = headers or {}
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return self.payload
+
+        class FakeAsyncClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def get(self, url, **kwargs):
+                if url == "https://api.github.com/user":
+                    return FakeResponse({"id": 42, "login": "wikia2"})
+                assert url == "https://api.github.com/user/repos"
+                assert kwargs["params"]["affiliation"] == "owner"
+                assert kwargs["params"]["visibility"] == "all"
+                assert kwargs["params"]["per_page"] == 100
+                assert kwargs["headers"]["Authorization"] == "Bearer inventory-access-token"
+                if kwargs["params"]["page"] == 1:
+                    return FakeResponse([
+                        {"full_name":"wikia2/public-one","private":False,"html_url":"https://github.com/wikia2/public-one","language":"Python"},
+                        {"full_name":"wikia2/private-one","private":True,"html_url":"https://github.com/wikia2/private-one","language":"TypeScript"},
+                    ], {"Link": '<https://api.github.com/user/repos?page=2>; rel="next"'})
+                assert kwargs["params"]["page"] == 2
+                return FakeResponse([
+                    {"full_name":"wikia2/public-two","private":False,"html_url":"https://github.com/wikia2/public-two","language":"Go"},
+                ])
+
+        monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+        login = client.post(
+            "/api/user/login",
+            json={"email":"github-inventory@example.com","password":PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+        response = client.post(
+            "/api/user/plugins/github/tools/list_user_repositories",
+            headers=ORIGIN, json={},
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert [row["full_name"] for row in body["data"]] == [
+            "wikia2/public-one","wikia2/private-one","wikia2/public-two",
+        ]
+        assert body["summary"] == {
+            "account_login":"wikia2",
+            "account_url":"https://github.com/wikia2",
+            "affiliation":"owner",
+            "visibility_scope":"public_and_private",
+            "private_access_available":True,
+            "visible_count":3,
+            "total_count":3,
+            "public_count":2,
+            "private_count":1,
+            "public_count_complete":True,
+            "private_count_complete":True,
+            "count_complete":True,
+            "pagination_complete":True,
+            "pages_read":2,
+            "sampled_repository_count":3,
+            "sample_truncated":False,
+            "max_pages_reached":False,
+            "note":"已完整读取当前 OAuth 账户拥有的 Public 与 Private 仓库。",
+        }
+        assert body["pagination"] == {"has_more":False,"pages_read":2,"total_count":3}
+        assert "inventory-access-token" not in response.text
+
+
+def test_github_list_user_repositories_does_not_claim_private_count_without_repo_scope(tmp_path: Path, monkeypatch):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider(
+        "github", enabled=True, client_id="gh-client",
+        client_secret="gh-secret", private_repos=False,
+    )
+
+    with TestClient(app) as client:
+        user = register(client, "github-public-inventory@example.com")
+        store.save_connection(
+            user["user_id"], "github", "43", "wikia2",
+            "public-inventory-token", "", ["read:user"], None,
+        )
+
+        class FakeResponse:
+            status_code = 200
+
+            def __init__(self, payload, headers=None):
+                self.payload = payload
+                self.headers = headers or {}
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return self.payload
+
+        class FakeAsyncClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def get(self, url, **kwargs):
+                if url == "https://api.github.com/user":
+                    return FakeResponse({"id":43,"login":"wikia2"})
+                assert url == "https://api.github.com/users/wikia2/repos"
+                assert kwargs["params"]["type"] == "owner"
+                assert kwargs["params"]["per_page"] == 100
+                return FakeResponse([
+                    {"full_name":"wikia2/public-one","private":False,"html_url":"https://github.com/wikia2/public-one"},
+                    {"full_name":"wikia2/public-two","private":False,"html_url":"https://github.com/wikia2/public-two"},
+                ])
+
+        monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+        login = client.post(
+            "/api/user/login",
+            json={"email":"github-public-inventory@example.com","password":PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+        response = client.post(
+            "/api/user/plugins/github/tools/list_user_repositories",
+            headers=ORIGIN, json={},
+        )
+        assert response.status_code == 200, response.text
+        summary = response.json()["summary"]
+        assert summary["account_login"] == "wikia2"
+        assert summary["visible_count"] == 2
+        assert summary["public_count"] == 2
+        assert summary["public_count_complete"] is True
+        assert summary["private_access_available"] is False
+        assert summary["private_count"] is None
+        assert summary["private_count_complete"] is False
+        assert summary["total_count"] is None
+        assert summary["count_complete"] is False
+        assert "Private 数量和账户总数无法确认" in summary["note"]
+
+
 def test_oauth_callback_persists_the_authenticated_users_provider_connection(
     tmp_path: Path, monkeypatch, provider_id: str,
 ):

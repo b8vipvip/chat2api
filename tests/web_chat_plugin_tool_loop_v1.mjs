@@ -140,7 +140,7 @@ test("only selected and connected plugins are exposed to the model", () => {
     h.api.selectedPluginToolDefinitions().map(item => item.name)
   ));
   assert.deepEqual(names,[
-    "github.search_repositories","github.get_repository","github.list_issues",
+    "github.list_user_repositories","github.search_repositories","github.get_repository","github.list_issues",
     "github.get_issue","github.list_pull_requests","github.get_pull_request",
     "github.list_pull_request_linked_issues","github.get_pull_request_files","github.get_pull_request_file_patch","github.list_commits","github.compare_commits","github.search_code","github.get_file_contents",
     "github.list_issue_comments","github.list_pull_reviews","github.list_pull_review_comments","github.list_pull_comments","github.list_branches","github.get_commit","github.list_directory",
@@ -159,6 +159,8 @@ test("plugin planner explicitly forbids Worker-native GitHub and connected apps"
   assert.ok(prompt.includes("所有 GitHub/Gmail 访问必须且只能通过本轮明确列出的 chat2api 工具"));
   assert.ok(prompt.includes("可用工具定义"));
   assert.ok(prompt.includes("@GitHub"));
+  assert.ok(prompt.includes("github.list_user_repositories"));
+  assert.ok(prompt.includes("不得用 search_repositories 替代"));
   assert.ok(prompt.includes("不能要求用户每次手动选择"));
 });
 
@@ -197,6 +199,47 @@ test("model autonomously chooses GitHub search, receives tool results, then stop
 });
 
 test("Gmail search IDs are carried into a second model-selected get_message call", async () => {
+test("authenticated GitHub account inventory is called directly and its Public/Private summary reaches the model", async () => {
+  const h = makeHarness({
+    selectedPlugins:["github"],
+    planner:[
+      '{"tool_calls":[{"name":"github.list_user_repositories","arguments":{}}]}',
+      '{"tool_calls":[]}',
+    ],
+    toolHandler:async (provider,tool,args) => {
+      assert.equal(provider,"github");
+      assert.equal(tool,"list_user_repositories");
+      assert.deepEqual(JSON.parse(JSON.stringify(args)),{});
+      return {
+        data:[
+          {full_name:"wikia2/public-one",private:false,url:"https://github.com/wikia2/public-one",language:"Python"},
+          {full_name:"wikia2/private-one",private:true,url:"https://github.com/wikia2/private-one",language:"TypeScript"},
+        ],
+        summary:{
+          account_login:"wikia2",visible_count:2,total_count:2,
+          public_count:1,private_count:1,private_access_available:true,
+          public_count_complete:true,private_count_complete:true,count_complete:true,
+        },
+      };
+    },
+  });
+  const messages=[{role:"user",content:"@github 统计我账户的仓库数量和 Public/Private 分布"}];
+  const result=await h.api.runAutonomousPluginToolLoop(
+    messages,h.assistant,"key-1",h.recoveryApi,"req-inventory-1",
+  );
+  assert.equal(result.toolCalls,1);
+  assert.equal(h.calls.length,1);
+  const toolMessage=messages.find(item=>item.role==="tool");
+  assert.ok(toolMessage);
+  assert.match(toolMessage.content,/"total_count":2/);
+  assert.match(toolMessage.content,/"private_count":1/);
+  const preview=JSON.parse(h.assistant.toolEvents[0].resultPreview);
+  assert.equal(preview.summary.public_count,1);
+  assert.equal(preview.summary.private_count,1);
+});
+
+
+
   const h = makeHarness({
     selectedPlugins:["gmail"],
     planner:[

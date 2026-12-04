@@ -2932,6 +2932,20 @@
       }));
     }
     if (providerId === "github") {
+      if (toolName === "list_user_repositories") {
+        return rows.slice(0,50).map(row => ({
+          full_name:String(row.full_name || "").slice(0,240),
+          description:String(row.description || "").slice(0,800),
+          url:String(row.url || "").slice(0,2048),
+          private:row.private === true,
+          default_branch:String(row.default_branch || "").slice(0,200),
+          language:String(row.language || "").slice(0,100),
+          stars:Number.isFinite(Number(row.stars)) ? Number(row.stars) : null,
+          forks:Number.isFinite(Number(row.forks)) ? Number(row.forks) : null,
+          open_issues:Number.isFinite(Number(row.open_issues)) ? Number(row.open_issues) : null,
+          updated_at:String(row.updated_at || "").slice(0,80),
+        }));
+      }
       if (toolName === "search_repositories" || toolName === "get_repository") {
         return rows.slice(0,10).map(row => ({
           full_name:String(row.full_name || "").slice(0,240),
@@ -3212,6 +3226,11 @@
       const stateSchema = {type:"string",enum:["open","closed","all"]};
       definitions.push(
         {
+          name:"github.list_user_repositories",provider:"github",toolName:"list_user_repositories",
+          description:"List repositories owned by the currently authenticated GitHub OAuth account. Takes no arguments. Use for questions about the user's own repository inventory and exact Public/Private counts; never guess an owner or replace this with keyword search. Returns a summary with visibility coverage and completeness plus a bounded sample of repository details.",
+          parameters:{type:"object",additionalProperties:false,properties:{},required:[]},
+        },
+        {
           name:"github.search_repositories",provider:"github",toolName:"search_repositories",
           description:"Search public or OAuth-authorized GitHub repositories by a natural-language query. Use page 1-100 to continue; results include pagination.has_more.",
           parameters:{type:"object",additionalProperties:false,properties:{query:{type:"string",minLength:1,maxLength:200},page:{type:"integer",minimum:1,maximum:100}},required:["query"]},
@@ -3401,6 +3420,7 @@
       "只允许调用下列工具。工具仅代表用户明确选择且已连接的账户。不得调用未列出的工具，不得尝试写入、发送、删除、发布、修改或授权其他账户。",
       "即使 Worker 当前 ChatGPT 页面显示原生 Apps、GitHub 或其他连接器，也绝对禁止使用；不得通过原生插件、@mention、应用切换或其他 ChatGPT 内置工具绕过本列表。所有 GitHub/Gmail 访问必须且只能通过本轮明确列出的 chat2api 工具。",
       "如果用户明确输入 @GitHub、@Gmail 或对应插件名称，且该插件出现在可用工具定义中，视为用户明确指定；请求涉及该插件数据时必须优先使用。没有 @mention 时，也要主动判断是否需要已连接插件，不能要求用户每次手动选择。若当前问题可以直接回答或工具数据不会实质改善答案，则返回空 tool_calls。一次最多返回 3 个相互独立的调用。",
+      "如果用户询问当前授权 GitHub 账户自己的仓库数量、Public/Private 数量或仓库清单，必须调用 github.list_user_repositories（无参数）；不得用 search_repositories 替代，也不得猜测用户名。",
       "本轮显式指定的插件：" + JSON.stringify([...new Set([...(state.explicitPluginProviders || []), ...(Array.isArray(explicitProviders) ? explicitProviders : [])])]),
       "arguments 必须是 JSON 对象并严格符合该工具的 parameters；不要附加额外属性。Gmail 必须先 search_messages，再仅使用返回的 message_id 调用 get_message。GitHub 仓库必须来自对话明确内容或 GitHub 搜索结果；Issue/PR 编号必须来自对话或对应列表结果。读取文件前必须先调用 search_code 或 list_directory，并且只能读取本轮返回的准确 repository/path；若代码搜索结果带 ref，读取时必须使用同一个 ref，目录浏览则必须沿用目录的 ref。目录从根目录或用户明确提供的路径开始；子目录和分支/提交 SHA 必须有可验证来源。GitHub 分页工具会返回 pagination.page 和 pagination.has_more；只有 has_more=true 时才能继续请求 page+1，不得猜测总页数。 PR 深度审查时，先读取 PR 元数据和所有文件页，再对每个返回的 filename 使用 get_pull_request_file_patch；关联 Issue 优先从 PR 元数据的 linked_issue_refs 读取（含跨仓库）；若 linked_issues_has_more=true，必须用 linked_issues_next_cursor 调用 list_pull_request_linked_issues 继续分页，后续仅用 pagination.next_cursor 且 has_more=true 时续读；同仓库 linked_issues 作为兼容字段；Reviews、普通评论、行内评论和 Review Threads 分别读取并分页，未解决线程要逐条完整读取。文件 patch offset 只能使用前一块返回的 next_offset。Commit 对比的 base/head 必须来自用户明确内容或已发现的分支、Tag、Commit。Actions Artifacts 必须先取得 workflow run 的 run_id。GitHub Review Thread 使用 pagination.next_cursor；仅在 has_more=true 时原样传递 cursor。单个 Review Thread 若 comments_truncated=true，必须使用该线程的 comments_next_cursor 调用 github.list_pull_review_thread_comments；该工具只接受先前 Review Thread 返回的 thread_id。workflow job 的 run_id 必须来自本轮 workflow run 结果或用户明确提供；读取 job/step 日志前必须先调用 list_workflow_jobs，并使用同一结果中的 job id 和 step number。",
       "只输出一个 JSON 对象，不要 Markdown、代码围栏、解释或自然语言。不得输出 action、answer 或其他字段。",
@@ -3893,6 +3913,26 @@
       const rows = Array.isArray(response.data) ? response.data : [];
       const safeRows = pluginContextRows(definition.provider,definition.toolName,rows);
       const references = pluginReferences(definition,rows);
+      const sourceSummary = response?.summary;
+      const toolSummary = sourceSummary && typeof sourceSummary === "object" && !Array.isArray(sourceSummary) ? {
+        account_login:String(sourceSummary.account_login || "").slice(0,100),
+        account_url:String(sourceSummary.account_url || "").slice(0,2048),
+        affiliation:String(sourceSummary.affiliation || "").slice(0,40),
+        visibility_scope:String(sourceSummary.visibility_scope || "").slice(0,40),
+        private_access_available:sourceSummary.private_access_available === true,
+        visible_count:Number.isSafeInteger(sourceSummary.visible_count) ? sourceSummary.visible_count : null,
+        total_count:Number.isSafeInteger(sourceSummary.total_count) ? sourceSummary.total_count : null,
+        public_count:Number.isSafeInteger(sourceSummary.public_count) ? sourceSummary.public_count : null,
+        private_count:Number.isSafeInteger(sourceSummary.private_count) ? sourceSummary.private_count : null,
+        public_count_complete:sourceSummary.public_count_complete === true,
+        private_count_complete:sourceSummary.private_count_complete === true,
+        count_complete:sourceSummary.count_complete === true,
+        pagination_complete:sourceSummary.pagination_complete === true,
+        sampled_repository_count:Number.isSafeInteger(sourceSummary.sampled_repository_count) ? sourceSummary.sampled_repository_count : null,
+        sample_truncated:sourceSummary.sample_truncated === true,
+        max_pages_reached:sourceSummary.max_pages_reached === true,
+        note:String(sourceSummary.note || "").slice(0,1000),
+      } : null;
       const sourcePagination = response?.pagination;
       const pagination = sourcePagination && typeof sourcePagination === "object" ? {
         page:Number.isSafeInteger(sourcePagination.page) ? sourcePagination.page : null,
@@ -3906,8 +3946,22 @@
       } : null;
       event.status = "completed";
       event.resultId = callId + "_result";
-      event.output = "完成，返回 " + rows.length + " 条记录。"
-        + (pagination ? " 第 " + pagination.page + " 页" + (pagination.has_more ? "，还有更多结果" : "，已到末页") : "");
+      if (rawName === "github.list_user_repositories" && toolSummary) {
+        const totalLabel = toolSummary.count_complete && Number.isSafeInteger(toolSummary.total_count)
+          ? "总计 " + toolSummary.total_count + " 个仓库"
+          : "已读取 " + String(toolSummary.visible_count ?? 0) + " 个可访问仓库，完整总数无法确认";
+        const publicLabel = "Public " + String(toolSummary.public_count ?? "未知")
+          + (toolSummary.public_count_complete ? " 个" : " 个（部分读取）");
+        const privateLabel = toolSummary.private_access_available
+          ? "Private " + String(toolSummary.private_count ?? "未知")
+            + (toolSummary.private_count_complete ? " 个" : " 个（部分读取）")
+          : "Private 数量未授权，无法确认";
+        event.output = "已读取 GitHub 账户 " + (toolSummary.account_login || "当前账户")
+          + " 的仓库清单：" + totalLabel + "；" + publicLabel + "；" + privateLabel + "。";
+      } else {
+        event.output = "完成，返回 " + rows.length + " 条记录。"
+          + (pagination ? " 第 " + pagination.page + " 页" + (pagination.has_more ? "，还有更多结果" : "，已到末页") : "");
+      }
       if (references.length) {
         event.references = references;
         assistant.references = [...(assistant.references || []),...references].filter((ref,index,all) => all.findIndex(other => other.url === ref.url) === index).slice(0,8);
@@ -3915,6 +3969,7 @@
       result = {
         ok:true,tool:rawName,arguments:args,
         results:safeRows,
+        ...(toolSummary ? {summary:toolSummary} : {}),
         ...(pagination ? {pagination} : {}),
       };
       // Keep one tool result bounded so a malicious or unusually large provider
@@ -4032,6 +4087,7 @@
                 : [...result.results];
         const preview = {
           tool:rawName,results:previewRows,pagination:result.pagination,preview_truncated:false,
+          ...(result.summary ? {summary:result.summary} : {}),
           ...(result.results_truncated ? {results_truncated:true,omitted_results_count:result.omitted_results_count} : {}),
           ...(result.single_result_truncated ? {single_result_truncated:true} : {}),
         };
@@ -4543,7 +4599,7 @@
             }
           });
         }
-        if (outcome.result?.ok && outcome.tool === "github.search_repositories") {
+        if (outcome.result?.ok && ["github.search_repositories","github.list_user_repositories"].includes(outcome.tool)) {
           (outcome.result.results || []).forEach(row => {
             const repository = String(row?.full_name || "");
             if (repository) knownGithubRepos.add(repository);
@@ -5705,7 +5761,8 @@
     const previewRows = Array.isArray(preview.results) ? preview.results : Array.isArray(preview.data) ? preview.data : [];
     const rows = previewRows.slice(0,50);
     const pagination = preview.pagination && typeof preview.pagination === "object" ? preview.pagination : {};
-    if (!rows.length && pagination.has_more !== true) return;
+    const hasSummary = preview.summary && typeof preview.summary === "object";
+    if (!rows.length && pagination.has_more !== true && !hasSummary) return;
 
     let args = {};
     try {
@@ -5738,6 +5795,7 @@
       "github.get_issue":"Issue 详情",
       "github.search_issues":"Issue 搜索结果",
       "github.search_repositories":"仓库搜索结果",
+      "github.list_user_repositories":"账户仓库清单",
       "github.get_repository":"仓库详情",
       "github.search_code":"代码搜索结果",
       "github.get_file_contents":"仓库文件",
@@ -5851,7 +5909,29 @@
       ));
     };
 
-    if (toolName === "github.list_workflow_run_artifacts") {
+    if (toolName === "github.list_user_repositories") {
+      const inventory = hasSummary ? preview.summary : {};
+      const totalLabel = inventory.count_complete && Number.isSafeInteger(inventory.total_count)
+        ? "总计 " + inventory.total_count + " 个仓库"
+        : "已读取 " + String(inventory.visible_count ?? 0) + " 个可访问仓库，完整总数未确认";
+      const publicLabel = "Public " + String(inventory.public_count ?? "未知")
+        + (inventory.public_count_complete ? " 个" : " 个（部分读取）");
+      const privateLabel = inventory.private_access_available
+        ? "Private " + String(inventory.private_count ?? "未知")
+          + (inventory.private_count_complete ? " 个" : " 个（部分读取）")
+        : "Private 未授权";
+      const inventoryCard = cardFor("GitHub 账户仓库",totalLabel + " · " + publicLabel + " · " + privateLabel,inventory.account_url);
+      pill(inventoryCard,inventory.count_complete ? "统计完整" : "统计不完整",inventory.count_complete ? "success" : "warning");
+      if (inventory.note) inventoryCard.appendChild(githubPreviewNode("div","message-tool-github-card-meta",String(inventory.note).slice(0,1000)));
+      rows.slice(0,20).forEach(row => {
+        const visibility = row.private === true ? "Private" : "Public";
+        const meta = [visibility,row.language,row.default_branch ? "默认分支 " + row.default_branch : ""].filter(Boolean).join(" · ");
+        cardFor(String(row.full_name || "GitHub 仓库"),meta,row.url);
+      });
+      if (!rows.length) inventoryCard.appendChild(githubPreviewNode("div","message-tool-github-card-meta","当前没有发现可读取的仓库记录"));
+      if (inventory.sample_truncated) inventoryCard.appendChild(githubPreviewNode("div","message-tool-github-card-meta","仓库卡片仅展示部分样本；数量统计以服务端汇总为准"));
+      if (inventory.max_pages_reached) inventoryCard.appendChild(githubPreviewNode("div","message-tool-github-card-meta","仓库分页达到安全上限，当前统计不完整"));
+    } else if (toolName === "github.list_workflow_run_artifacts") {
       rows.forEach(row => {
         const expired = row.expired === true;
         const card = cardFor(String(row.name || "构建产物"),formatBytes(row.size_in_bytes) + " · " + (expired ? "已过期" : "未过期"),
