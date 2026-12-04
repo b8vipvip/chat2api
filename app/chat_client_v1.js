@@ -4606,6 +4606,39 @@
           calls = [{name:"github.list_user_repositories",arguments:{}}];
         }
       }
+      const nextAccountRepositoryPage = toolName => {
+        const events = Array.isArray(assistant.toolEvents) ? assistant.toolEvents : [];
+        const latest = [...events].reverse().find(event =>
+          githubToolNameFromEvent(event?.toolName) === toolName
+          && event?.status === "completed" && typeof event?.resultPreview === "string"
+        );
+        if (!latest) return null;
+        try {
+          const preview = JSON.parse(latest.resultPreview);
+          if (preview?.pagination?.has_more !== true) return null;
+          let args = {};
+          try { args = JSON.parse(latest.arguments || "{}"); } catch {}
+          const page = Number(preview.pagination.page || args.page || 1);
+          if (!Number.isSafeInteger(page) || page < 1 || page >= 100) return null;
+          return {name:toolName,arguments:{page:page + 1}};
+        } catch { return null; }
+      };
+      const accountPageTools = [];
+      if (githubInventoryRequested || githubAssetAnalysisRequested) accountPageTools.push("github.list_user_repositories");
+      if (githubAssetAnalysisRequested) accountPageTools.push("github.analyze_user_repositories");
+      for (const toolName of accountPageTools) {
+        const continuation = nextAccountRepositoryPage(toolName);
+        if (!continuation || calls.length >= 3) continue;
+        const duplicate = calls.some(call => {
+          const name = String(call?.name || call?.function?.name || "");
+          const args = call?.arguments ?? call?.function?.arguments ?? {};
+          try {
+            const parsed = typeof args === "string" ? JSON.parse(args) : args;
+            return name === continuation.name && Number(parsed?.page || 1) === continuation.arguments.page;
+          } catch { return false; }
+        });
+        if (!duplicate) calls.push(continuation);
+      }
       // Persist only schema-validated, selected tool intents. They are data,
       // not authorization to invoke a provider; the actual dispatch still
       // performs the existing provenance and connection checks.
