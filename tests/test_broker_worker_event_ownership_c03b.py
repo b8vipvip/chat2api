@@ -612,3 +612,12 @@ def test_live_voice_resume_serializes_with_inflight_old_socket_publish() -> None
         await broker.release(state.request_id)
 
     asyncio.run(scenario())
+
+def test_mode1_journal_write_and_worker_publish_share_voice_resume_lock() -> None:
+    source = (ROOT / "app/main.py").read_text(encoding="utf-8")
+    start = source.index("async with active_state.worker_event_lock:")
+    end = source.index('worker_event_id = str(message.get("worker_event_id")', start)
+    protected = source[start:end]
+    assert "event_journal.append_worker_event(" in protected
+    assert "broker.publish_worker_event(" in protected
+    assert "lock_held=True" in protected
