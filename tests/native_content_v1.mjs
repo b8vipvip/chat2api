@@ -34,6 +34,10 @@ class Element {
       for(let node=this;node;node=node.parentElement)
         if(["dialog","alertdialog"].includes(node.getAttribute?.("role")))return node;
     }
+    if(selector.split(",").map(value=>value.trim().toLowerCase()).includes("dialog")){
+      for(let node=this;node;node=node.parentElement)
+        if(node.tagName==="DIALOG")return node;
+    }
     if(selector.includes("[role='radiogroup']")){
       for(let node=this;node;node=node.parentElement)
         if(node.getAttribute?.("role")==="radiogroup")return node;
