@@ -98,7 +98,6 @@ def test_detached_scheduler_resumes_results_plans_and_finishes_conversation(tmp_
     assert not asyncio.run(recovery.recover_one(app,key))
 
 
-def test_reserved_original_model_request_is_never_blindly_replayed
 def test_current_account_repository_inventory_requires_an_original_empty_argument_call():
     bindings={"github":"binding"}
     prompt="@GitHub how many repositories are in my account?"
@@ -113,7 +112,8 @@ def test_current_account_repository_inventory_requires_an_original_empty_argumen
     )
 
 
-def test_detached_plugin_turn_reads_authenticated_repository_inventory_and_passes_summary_to_answer(tmp_path,monkeypatch):
+def test_detached_plugin_turn_reads_authenticated_repository_inventory_and_passes_summary_to_answer
+def test_reserved_original_model_request_is_never_blindly_replayed(tmp_path,monkeypatch):
     clock,key,store,binding=_fixture(
         tmp_path,monkeypatch,initial=True,user_text="@GitHub how many repositories are in my account?",
     )

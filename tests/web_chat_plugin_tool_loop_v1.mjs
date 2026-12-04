@@ -198,8 +198,8 @@ test("model autonomously chooses GitHub search, receives tool results, then stop
   assert.equal(h.state.activeRequestRecord.request_id,"req-plan-1");
 });
 
-test("Gmail search IDs are carried into a second model-selected get_message call", async () => {
 test("authenticated GitHub account inventory is called directly and its Public/Private summary reaches the model", async () => {
+test("Gmail search IDs are carried into a second model-selected get_message call", async () => {
   const h = makeHarness({
     selectedPlugins:["github"],
     planner:[

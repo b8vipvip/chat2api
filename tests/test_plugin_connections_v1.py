@@ -285,8 +285,6 @@ def test_github_plugin_tool_is_read_only_and_scoped_to_the_connected_user(tmp_pa
         )
         assert denied.status_code == 409
 
-@pytest.mark.parametrize("provider_id", ["github", "gmail"])
-
 def test_github_list_user_repositories_aggregates_public_and_private_counts(tmp_path: Path, monkeypatch):
     app = make_app(tmp_path)
     store: PluginOAuthStore = app.state.plugin_oauth_store
@@ -451,6 +449,7 @@ def test_github_list_user_repositories_does_not_claim_private_count_without_repo
         assert "Private 数量和账户总数无法确认" in summary["note"]
 
 
+@pytest.mark.parametrize("provider_id", ["github", "gmail"])
 def test_oauth_callback_persists_the_authenticated_users_provider_connection(
     tmp_path: Path, monkeypatch, provider_id: str,
 ):
