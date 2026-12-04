@@ -1021,7 +1021,9 @@
       const rows = raw ? JSON.parse(raw) : [];
       if (!Array.isArray(rows)) return [];
       return rows.filter((row) => row && typeof row === "object" && typeof row.id === "string")
-        .slice(0, MAX_CONVERSATIONS).map(row => normalizeConversationRow(row, MAX_LOCAL_MESSAGES)).filter(Boolean);
+        .map(row => normalizeConversationRow(row, MAX_LOCAL_MESSAGES))
+        .filter(row => row && hasPersistableConversation(row))
+        .slice(0, MAX_CONVERSATIONS);
     } catch {
       toast("本地聊天历史无法读取，已使用空白历史。");
       return [];
@@ -1030,7 +1032,7 @@
 
   function persistHistorySnapshot() {
     if (!state.storageKey) return;
-    const conversations = state.conversations.slice(-MAX_CONVERSATIONS);
+    const conversations = state.conversations.filter(hasPersistableConversation).slice(-MAX_CONVERSATIONS);
     const priority = [...conversations].sort((a,b) => {
       const activeA = a.id === state.activeConversationId ? 1 : 0;
       const activeB = b.id === state.activeConversationId ? 1 : 0;
@@ -1101,6 +1103,27 @@
         };
       }).filter(Boolean),
     };
+  }
+
+  function hasPersistableConversation(conversation) {
+    return Boolean(conversation && serverConversationPayload(conversation).messages.length > 0);
+  }
+
+  function retainRecentConversations(rows, activeId = state.activeConversationId) {
+    const ordered = (Array.isArray(rows) ? rows : [])
+      .filter(row => row && typeof row.id === "string")
+      .sort((a,b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+    const active = ordered.find(row => row.id === activeId) || null;
+    const activePersistable = Boolean(active && hasPersistableConversation(active));
+    const selected = activePersistable
+      ? [active, ...ordered.filter(row => row.id !== activeId && hasPersistableConversation(row))
+        .slice(0, MAX_CONVERSATIONS - 1)]
+      : ordered.filter(hasPersistableConversation).slice(0, MAX_CONVERSATIONS);
+    const selectedIds = new Set(selected.map(row => row.id));
+    return [
+      ...(active && !activePersistable ? [active] : []),
+      ...ordered.filter(row => selectedIds.has(row.id)),
+    ];
   }
 
   function messageContentWeight(message) {
@@ -1290,7 +1313,7 @@
         return;
       }
       const normalized = normalizeConversationRow(row);
-      if (!normalized) return;
+      if (!normalized || !hasPersistableConversation(normalized)) return;
       normalized.serverRevision = Number.isInteger(row.revision) ? row.revision : 0;
       serverActive.set(normalized.id, normalized);
       state.remoteSyncFingerprints.set(normalized.id, JSON.stringify(serverConversationPayload(normalized)));
@@ -1305,8 +1328,7 @@
         merged.push({...localRow, serverRevision: 0});
       }
     });
-    state.conversations = merged.sort((a, b) =>
-      String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""))).slice(0, MAX_CONVERSATIONS);
+    state.conversations = retainRecentConversations(merged, state.activeConversationId);
     if (!state.conversations.some((row) => row.id === state.activeConversationId)) {
       state.activeConversationId = state.conversations[0]?.id || "";
     }
@@ -1314,7 +1336,8 @@
     state.remoteSyncRetryNeeded = false;
     recordClientDiagnostic("webchat.conversations.synced", {message_count: state.conversations.length, phase: "conversation_sync"});
     persistHistorySnapshot();
-    state.conversations.forEach((conversation) => scheduleConversationSync(conversation.id, 250));
+    state.conversations.filter(hasPersistableConversation)
+      .forEach((conversation) => scheduleConversationSync(conversation.id, 250));
     return true;
   }
 
@@ -1400,6 +1423,10 @@
         }
         const remote = normalizeConversationRow(row);
         if (!remote) continue;
+        if (!hasPersistableConversation(remote)) {
+          if (local && !hasPersistableConversation(local)) byId.delete(row.id);
+          continue;
+        }
         remote.serverRevision = row.revision;
         const merged = mergeConversation(remote,local);
         byId.set(row.id,merged);
@@ -1407,8 +1434,7 @@
         changed.add(row.id);
       }
       if (!deleted.size && !changed.size) return;
-      state.conversations = [...byId.values()].sort((a,b)=>
-        String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""))).slice(0,MAX_CONVERSATIONS);
+      state.conversations = retainRecentConversations([...byId.values()], state.activeConversationId);
       if (!state.conversations.some(row=>row.id===state.activeConversationId)) {
         state.activeConversationId = state.conversations[0]?.id || "";
       }
@@ -1446,7 +1472,8 @@
 
   function scheduleConversationSync(conversationId, delay = 450) {
     if (!state.remoteSyncReady || !conversationId || state.pendingConversationDeletes?.has(conversationId)) return;
-    if (!state.conversations.some((row) => row.id === conversationId)) return;
+    const conversation = state.conversations.find((row) => row.id === conversationId);
+    if (!conversation || !hasPersistableConversation(conversation)) return;
     // A fresh user edit starts a new retry budget; automatic backoff calls use
     // a distinct delay and preserve the accumulated retry count.
     if (delay === 450) state.remoteSyncRetryCounts.delete(conversationId);
@@ -1490,6 +1517,7 @@
         const conversation = state.conversations.find((row) => row.id === conversationId);
         if (!conversation) return;
         const body = serverConversationPayload(conversation);
+        if (!body.messages.length) return;
         const fingerprint = JSON.stringify(body);
         if (state.remoteSyncFingerprints.get(conversationId) === fingerprint) return;
         const {response,result} = await fetchConversationMutation("/api/user/chat/conversations/" + encodeURIComponent(conversationId), {
@@ -1589,7 +1617,7 @@
       else state.conversations.unshift(row);
       // Preserve the restored conversation even if another chat was created
       // while DELETE was pending and evicted it from the recent window.
-      state.conversations = state.conversations.slice(0, MAX_CONVERSATIONS);
+      state.conversations = retainRecentConversations(state.conversations, state.activeConversationId);
       if (!state.activeConversationId) state.activeConversationId = row.id;
       persistHistorySnapshot();
     };
@@ -1651,8 +1679,8 @@
 
   function saveHistory() {
     if (!state.storageKey) return;
-    state.conversations.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
-    state.conversations = state.conversations.slice(0, MAX_CONVERSATIONS);
+    state.conversations = retainRecentConversations(state.conversations, state.activeConversationId);
+    state.conversations = retainRecentConversations(state.conversations, state.activeConversationId);
     persistHistorySnapshot();
     if (state.remoteSyncReady) {
       state.conversations.forEach((conversation) => scheduleConversationSync(conversation.id));
@@ -1677,6 +1705,8 @@
       toast("请先发送或移除待发送附件，再新建对话。");
       return currentConversation();
     }
+    // A blank draft is only a transient workspace, not a history record.
+    state.conversations = state.conversations.filter(hasPersistableConversation);
     const conversation = {
       id: id(),
       title: "新对话",
@@ -1800,7 +1830,7 @@
     }
     const opened = {...row};
     state.conversations.unshift(opened);
-    state.conversations = state.conversations.slice(0, MAX_CONVERSATIONS);
+    state.conversations = retainRecentConversations(state.conversations, state.activeConversationId);
     if (Array.isArray(state.searchResults)) {
       state.searchResults = state.searchResults.map((item) => item.id === row.id ? opened : item);
     }
@@ -1872,7 +1902,7 @@
     const root = $("conversationList");
     root.replaceChildren();
     const query = $("conversationSearch").value.trim().toLocaleLowerCase();
-    const localRows = state.conversations.filter((conversation) => {
+    const localRows = state.conversations.filter(hasPersistableConversation).filter((conversation) => {
       if (!query) return true;
       return conversation.title.toLocaleLowerCase().includes(query) ||
         conversation.messages.some((message) => messageText(message).toLocaleLowerCase().includes(query));
@@ -1885,7 +1915,8 @@
             ? local : local ? mergeConversation(row, local) : row;
         }).concat(localRows.filter((row) => !serverIds.has(row.id)))
       : localRows;
-    const rows = serverRows.filter(row => !state.pendingConversationDeletes?.has(row.id));
+    const rows = serverRows.filter(row => hasPersistableConversation(row) &&
+      !state.pendingConversationDeletes?.has(row.id));
     if (!rows.length) {
       const empty = document.createElement("div");
       empty.className = "muted-empty";
@@ -7752,15 +7783,17 @@
     if (!imported) throw new Error("服务端返回的导入会话无效");
     imported.serverRevision = Number(result.conversation.revision || 0);
     const active = currentConversation();
-    state.conversations = [imported, ...state.conversations.filter((row) => row.id !== imported.id)]
-      .slice(0, MAX_CONVERSATIONS);
-    if (!canSwitch() && active && !state.conversations.some(row => row.id === active.id)) {
+    const switchToImported = canSwitch();
+    state.conversations = [imported, ...state.conversations.filter((row) => row.id !== imported.id)];
+    if (switchToImported) state.activeConversationId = imported.id;
+    state.conversations = retainRecentConversations(state.conversations, state.activeConversationId);
+    if (!switchToImported && active && !state.conversations.some(row => row.id === active.id)) {
       // A full recent window must not evict a conversation with a live turn.
-      state.conversations[MAX_CONVERSATIONS - 1] = active;
+      state.conversations = retainRecentConversations([...state.conversations, active], state.activeConversationId);
     }
     // If Voice/generation or an attachment started during the import request,
     // retain the imported history without stealing the active conversation.
-    if (canSwitch()) {
+    if (switchToImported) {
       state.activeConversationId = imported.id;
       state.sidebarPage = "";
       state.forceScrollToBottom = true;
