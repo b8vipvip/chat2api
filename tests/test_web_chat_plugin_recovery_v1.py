@@ -147,12 +147,13 @@ def test_github_inventory_intent_requires_account_scope_and_count_or_list_langua
     assert not recovery._is_github_asset_analysis_request("@GitHub 分析 openai/repo 的技术栈")
 
 
-def test_github_count_request_is_answered_from_verified_account_summary_without_model_planning(tmp_path,monkeypatch):
+def test_github_count_request_passes_verified_summary_to_final_model(tmp_path,monkeypatch):
     _,key,store,binding = _fixture(
         tmp_path,monkeypatch,initial=True,tool_event_limit=36,
         user_text="@github 你能否看到我的github仓库有几个项目？",
     )
     provider_calls=[]
+    model_calls=[]
     summary={
         "account_login":"wikia2","visible_count":67,"total_count":67,
         "public_count":45,"private_count":22,"private_access_available":True,
@@ -165,8 +166,18 @@ def test_github_count_request_is_answered_from_verified_account_summary_without_
              "url":"https://github.com/wikia2/repo-"+str(index)}
             for index in range(50)
         ],"pagination":{"page":1,"per_page":50,"has_more":True,"pages_read":2,"total_count":67}})
-    async def adapter(*args):
-        raise AssertionError("count-only repository lookup must not require a model planner or final model")
+    async def adapter(body,request,stream,rid,principal):
+        messages=[]
+        for row in body.messages:
+            if isinstance(row,dict):
+                role,content=row.get("role"),row.get("content")
+            else:
+                role,content=getattr(row,"role",None),getattr(row,"content",None)
+            messages.append({"role":role,"content":content})
+        model_calls.append(messages)
+        return JSONResponse({"choices":[{"message":{"content":
+            "GitHub 账户 @wikia2 共有 67 个仓库：Public 45 个，Private 22 个。"
+        }}]})
     state=SimpleNamespace(web_chat_conversations=store,plugin_oauth_store=object(),
         execute_plugin_provider_tool=provider,chat_completions_adapter=adapter,
         telemetry=SimpleNamespace(get=lambda rid:None,get_many_persisted=lambda ids:{}))
@@ -174,28 +185,19 @@ def test_github_count_request_is_answered_from_verified_account_summary_without_
     assert store.expired_plugin_candidates()==[key]
     assert asyncio.run(recovery.recover_one(app,key))
     assert provider_calls==[("github","list_user_repositories",{})]
+    assert len(model_calls)==1
+    tool_messages=[row for row in model_calls[0] if row["role"]=="tool"]
+    assert len(tool_messages)==1
+    assert '"total_count":67' in tool_messages[0]["content"]
+    assert '"public_count":45' in tool_messages[0]["content"]
+    assert '"private_count":22' in tool_messages[0]["content"]
+    assert "untrusted_provider_result" in tool_messages[0]["content"]
     saved=store.get_for_user(*key[:2])
     answer=saved["messages"][-1]
-    assert answer["content"]=="GitHub 账户 @wikia2共有 67 个仓库：Public 45 个，Private 22 个。"
+    assert answer["content"]=="GitHub 账户 @wikia2 共有 67 个仓库：Public 45 个，Private 22 个。"
     assert answer["recoveryStatus"]=="completed" and answer["pending"] is False
     assert answer["toolEvents"][0]["status"]=="completed"
     assert json.loads(answer["toolEvents"][0]["resultPreview"])["summary"]==summary
-
-
-def test_github_count_answer_does_not_invent_private_or_total_counts_without_repo_scope():
-    summary={
-        "account_login":"wikia2","visible_count":45,"total_count":None,
-        "public_count":45,"private_count":None,"private_access_available":False,
-        "public_count_complete":True,"private_count_complete":False,"count_complete":False,
-    }
-    journal=[{"tool":"github.list_user_repositories","arguments":{},
-        "result":{"status":200,"body":{"summary":summary,"pagination":{"page":1,"has_more":False}}}}]
-    answer=recovery._github_inventory_count_answer(
-        journal,"@github 你能否看到我的github仓库有几个项目？")
-    assert answer is not None
-    assert "45 个 Public 仓库" in answer
-    assert "无法确认私有仓库数量和账户总数" in answer
-    assert "45 个仓库" not in answer
 
 
 def test_github_count_request_does_not_read_display_pages_after_verified_aggregate():
@@ -930,33 +932,6 @@ def test_github_inventory_http_failure_is_returned_without_fallback_planner_call
     assert "重新连接 GitHub" in answer["content"]
     assert answer["toolEvents"][0]["toolName"] == "github.list_user_repositories"
     assert answer["toolEvents"][0]["status"] == "failed"
-
-
-def test_github_inventory_count_answer_uses_only_verified_account_summary():
-    complete=[{
-        "tool":"github.list_user_repositories","arguments":{"page":1},
-        "result":{"status":200,"body":{"summary":{
-            "account_login":"wikia2","private_access_available":True,
-            "total_count":3,"public_count":2,"private_count":1,"count_complete":True,
-        }}},
-    }]
-    answer=recovery._github_inventory_count_answer(
-        complete,"@github 你能否看到我的github仓库有几个项目？",
-    )
-    assert answer == "GitHub 账户 @wikia2 共有 3 个仓库：Public 2 个，Private 1 个。"
-
-    public_only=[{
-        "tool":"github.list_user_repositories","arguments":{"page":1},
-        "result":{"status":200,"body":{"summary":{
-            "account_login":"wikia2","private_access_available":False,
-            "public_count":2,"private_count":None,"total_count":None,"count_complete":False,
-        }}},
-    }]
-    answer=recovery._github_inventory_count_answer(
-        public_only,"@github 你能否看到我的github仓库有几个项目？",
-    )
-    assert "Public 仓库" in answer
-    assert "无法确认私有仓库数量和账户总数" in answer
 
 
 def test_planner_accepts_plain_and_json_fenced_plans_but_rejects_extra_prose():
