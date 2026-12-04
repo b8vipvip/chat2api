@@ -28,7 +28,8 @@ _GMAIL_ID = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
 # Complete read-only provider catalog. Values describe allowed argument names;
 # resource provenance below and provider-level validators both remain mandatory.
 _TOOLS = {
-    "github.list_user_repositories": set(),
+    "github.list_user_repositories": {"page"},
+    "github.analyze_user_repositories": {"page"},
     "github.search_repositories": {"query","page"},
     "github.get_repository": {"repository"},
     "github.list_issues": {"repository","state","page"},
@@ -72,15 +73,32 @@ def _is_github_inventory_request(user_text):
         return False
     has_github = re.search(r"(?i)(?:@github|github)", user_text) is not None
     has_self_scope = re.search(
-        r"(?i)(?:我的|本人|我账户|我账号|当前(?:连接|授权)?(?:账户|账号)|授权(?:账户|账号)|\bmy\b)",
+        r"(?i)(?:我的|本人|我账户|我账号|当前(?:连接|授权)?(?:账户|账号)|授权(?:账户|账号)|\bmy\b|my\s+repositories)",
         user_text,
     ) is not None
     has_repositories = re.search(r"(?i)(?:仓库|repositories?|repository|repos?)", user_text) is not None
     has_inventory_intent = re.search(
-        r"(?i)(?:几个|多少|数量|总数|清单|列表|list|count|how\s+many|inventory)",
+        r"(?i)(?:几个|多少|多少个|数量|总数|清单|列表|列出|列出来|全部|所有|list|count|how\s+many|inventory)",
         user_text,
     ) is not None
     return has_github and has_self_scope and has_repositories and has_inventory_intent
+
+
+def _is_github_asset_analysis_request(user_text):
+    """Recognize requests to analyze all repositories in the connected GitHub account."""
+    if not isinstance(user_text, str):
+        return False
+    has_github = re.search(r"(?i)(?:@github|github)", user_text) is not None
+    has_self_scope = re.search(
+        r"(?i)(?:我的|本人|我账户|我账号|当前(?:连接|授权)?(?:账户|账号)|授权(?:账户|账号)|\bmy\b|my\s+repositories)",
+        user_text,
+    ) is not None
+    has_repositories = re.search(r"(?i)(?:仓库|repositories?|repository|repos?|项目|projects?)", user_text) is not None
+    has_analysis_intent = re.search(
+        r"(?i)(?:资产|技术栈|tech(?:nology)?\s+stack|项目类型|依赖|dependencies?|关联|关系|分析|analy[sz]e)",
+        user_text,
+    ) is not None
+    return has_github and has_self_scope and has_repositories and has_analysis_intent
 
 
 def _planner_prompt(bindings):
@@ -91,7 +109,7 @@ def _planner_prompt(bindings):
         "如果原始用户消息明确包含 @GitHub、@Gmail 或对应插件名称，且该插件在可用绑定中，视为用户明确指定：请求涉及该插件的数据时必须优先调用对应工具。"
         "即使没有 @mention，只要问题涉及已连接账户中的实时或私有数据，例如 GitHub 仓库、代码、Issue、PR、提交、Actions，或 Gmail 邮件、发件人、账单和收据，也要主动判断并按需调用；不能要求用户每次手动选择插件。"
         "普通常识、纯写作或与插件数据无关的问题不要调用工具；工具数据不会实质改善答案时返回空 tool_calls。"
-        "如果用户询问当前授权 GitHub 账户自己的仓库数量、Public/Private 数量或仓库清单，必须调用 github.list_user_repositories（无参数）；不得用 search_repositories 替代，也不得猜测用户名。"
+        "如果用户询问当前授权 GitHub 账户自己的仓库数量、Public/Private 数量或仓库清单，必须调用 github.list_user_repositories；第 1 页后只在 pagination.has_more=true 时继续 page+1。若用户要求项目资产清单、技术栈、项目类型、依赖或项目关联，必须调用 github.analyze_user_repositories，并持续读取后续页直到 has_more=false 或工具预算用尽；未读完不得声称完整。"
         "首轮可搜索；后续只能选择已发现或用户明确提供的资源，不得猜测标识符。读取文件先查目录或代码；分页必须沿用上一页参数并有 has_more；评论游标必须使用原始返回值。GitHub Actions 日志必须先从 list_workflow_jobs 获取精确 job ID/step number，再读取对应 job 或 step 日志；Artifacts 必须先从 list_workflow_runs 获取 run_id。PR 深度审查应读取 PR 元数据、所有文件页及每个文件 patch、关联 Issue、Reviews、评论和未解决 Review Threads；文件 patch 的 offset 只能沿用上一段返回的 next_offset。Commit 对比的 base/head 必须来自用户明确内容或已发现的 branch/tag/commit。禁止将其他插件数据放入搜索词。仅输出 JSON："
         '{"tool_calls":[{"name":"provider.tool","arguments":{}}]}，无需更多工具则返回空数组。'
         "可用工具与参数：" + json.dumps(planner_tools, ensure_ascii=False)
@@ -277,8 +295,9 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False):
                 cursor=item.get("comments_next_cursor")
                 if item.get("comments_truncated") is True and clean(cursor,1024) and clean(item.get("thread_id"),200):
                     threads.add((repo,item.get("pull_number"),item["thread_id"],cursor))
-    if tool == "github.list_user_repositories":
-        return original and not args
+    if tool in {"github.list_user_repositories", "github.analyze_user_repositories"}:
+        return (original and (not args or args == {"page": 1})
+                or (not original and page > 1 and set(args) <= {"page"}))
     if tool in _SEARCH_TOOLS:
         query=args.get("query")
         limit=500 if tool.startswith("gmail.") else 256 if tool=="github.search_code" else 200
@@ -416,7 +435,12 @@ def _compact_github_preview_value(value, *, key="", tool="", depth=0):
         elif key == "diff_hunk":
             limit = 500
         elif key in {"body", "description", "message", "snippet", "log_excerpt"}:
-            limit = 700 if tool in {"github.list_pull_review_threads", "github.list_pull_review_thread_comments"} else 900
+            if tool == "github.list_user_repositories" and key == "description":
+                limit = 320
+            else:
+                limit = 700 if tool in {"github.list_pull_review_threads", "github.list_pull_review_thread_comments"} else 900
+        elif key == "readme_summary":
+            limit = 420
         elif key == "content":
             limit = 1200
         else:
@@ -464,6 +488,7 @@ def _github_event_preview(tool, body, *, limit=None):
         "github.get_pull_request_files": 30,
         "github.list_workflow_run_artifacts": 20,
         "github.list_user_repositories": 50,
+        "github.analyze_user_repositories": 20,
     }.get(tool, 20)
     results = [
         _compact_github_preview_value(item, tool=tool)
@@ -478,7 +503,10 @@ def _github_event_preview(tool, body, *, limit=None):
         preview["pagination"] = _compact_github_preview_value(pagination, tool=tool)
     if len(raw_data) > len(results):
         preview["results_truncated"] = True
-    max_chars = limit or (30000 if tool in {"github.get_pull_request_files", "github.compare_commits"} else 6000)
+    max_chars = limit or (
+        30000 if tool in {"github.get_pull_request_files", "github.compare_commits", "github.list_user_repositories"}
+        else 24000 if tool == "github.analyze_user_repositories" else 6000
+    )
     encoded = json.dumps(preview, ensure_ascii=False, separators=(",", ":"))
     while len(encoded) > max_chars and preview["results"]:
         preview["results"].pop()
@@ -523,7 +551,8 @@ def _prior_context_rows(conversation, current_message_id, bindings):
             data = [item for item in preview_rows[:100] if isinstance(item, dict)]
             summary = preview.get("summary")
             if (not data and not args.get("repository")
-                    and not (tool == "github.list_user_repositories" and isinstance(summary, dict))):
+                    and not (tool in {"github.list_user_repositories", "github.analyze_user_repositories"}
+                             and isinstance(summary, dict))):
                 continue
             body = {"data": data}
             if isinstance(summary, dict):
