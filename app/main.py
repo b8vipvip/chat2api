@@ -85,6 +85,7 @@ from .models import (
 from .prompting import build_prompt
 from .registry import ClientRegistry
 from .telemetry import DuplicateRequestIdentity, TelemetryStore, parse_request_since
+from .request_task_control_v1 import expire_stale_running_requests
 from .runtime_contract import SERVER_RUNTIME_VERSION
 from .runtime_code_identity import runtime_code_sha
 from .worker_probe_store import WorkerProbeStore
@@ -181,6 +182,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     deferred_generated_files = DeferredGeneratedFiles(generated_files)
     test_runs = TestRunStore(config.data_dir)
     replay_finalizing: set[str] = set()
+
+    async def request_timeout_watchdog() -> None:
+        while True:
+            try:
+                expired = await expire_stale_running_requests(telemetry, broker, registry)
+                if expired:
+                    logger.warning(
+                        "Automatically marked %s request(s) timeout after 15 minutes of active running",
+                        expired,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Request timeout watchdog failed")
+            await asyncio.sleep(30)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -403,7 +419,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     request = telemetry.get(row["request_id"]) or {}
                     if request and (request.get("api_key_id") != row["owner"]
                                     or str(request.get("status") or "").lower()
-                                    not in {"completed", "error", "cancelled", "stalled"}):
+                                    not in {"completed", "error", "cancelled", "stalled", "timeout"}):
                         continue
                     with conversation_files.generated_deletion_guard(
                         user_id, row["id"], row["request_id"]
@@ -483,6 +499,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         recovery_watchdog = asyncio.create_task(expire_lost_web_chat_leases())
         file_retention_task = asyncio.create_task(expire_web_chat_orphan_files())
+        request_timeout_task = asyncio.create_task(request_timeout_watchdog())
         plugin_recovery_task = plugin_cancel_task = None
         if getattr(app.state,"web_chat_conversations",None) is not None:
             from .web_chat_plugin_recovery_v1 import run_plugin_recovery_scheduler, run_plugin_cancellation_scheduler
@@ -499,6 +516,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await native_video_cleanup_stop()
             recovery_watchdog.cancel()
             file_retention_task.cancel()
+            request_timeout_task.cancel()
             for plugin_task in (plugin_recovery_task,plugin_cancel_task):
                 if plugin_task is not None:
                     plugin_task.cancel()
@@ -509,6 +527,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 pass
             try:
                 await file_retention_task
+            except asyncio.CancelledError:
+                pass
+            try:
+                await request_timeout_task
             except asyncio.CancelledError:
                 pass
 
@@ -1141,7 +1163,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         yield "event: native.snapshot\n" + "data: " + json.dumps(current, ensure_ascii=False) + "\n\n"
                     row = telemetry.get(request_id) or {}
                     status = row.get("status")
-                    if status in {"completed", "error", "cancelled", "stalled"}:
+                    if status in {"completed", "error", "cancelled", "stalled", "timeout"}:
                         # Broker completion does NOT imply async generated-file
                         # archive is ready. A verified 'processing' manifest
                         # keeps only this presentation SSE alive (max 3min),
@@ -1459,8 +1481,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Enrich only the display copies. Do not rewrite persisted requests,
         # shorten real IDs on the server, or infer a scene from prompt text.
         rows = result.get("data") or []
+
+        def available_actions(row: dict[str, Any]) -> list[str]:
+            request_id = str(row.get("request_id") or "")
+            state = broker.requests.get(request_id)
+            if state is None:
+                return []
+            terminal = state.terminal_event_type is not None or state.completed_mono is not None
+            if state.delivery_paused:
+                return ["start"] if terminal else ["start", "stop"]
+            return [] if terminal else ["pause", "stop"]
+
         result["data"] = [
-            {**row, **playground_link(test_index.get(str(row.get("request_id") or "")))}
+            {
+                **row,
+                **playground_link(test_index.get(str(row.get("request_id") or ""))),
+                "available_actions": available_actions(row),
+            }
             for row in rows
         ]
         return {**result, "summary": telemetry.summary(),
@@ -1473,6 +1510,100 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "q": q, "status": status_filter, "model": model,
                     "source": source, "execution_mode": execution_mode,
                 }}
+
+    @app.post("/api/admin/requests/{request_id}/control", dependencies=[Depends(require_admin_key)])
+    async def admin_request_control(request_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        action = str(payload.get("action") or "").strip().lower()
+        if action not in {"stop", "pause", "start"}:
+            raise HTTPException(status_code=422, detail="Unsupported request action")
+        row = telemetry.get(request_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="Request record not found")
+        state = broker.requests.get(request_id)
+        if state is None:
+            raise HTTPException(status_code=409, detail="This request is no longer active and cannot be controlled")
+        terminal = state.terminal_event_type is not None or state.completed_mono is not None
+
+        if action == "pause":
+            if terminal or state.delivery_paused or str(row.get("status") or "") != "running":
+                raise HTTPException(status_code=409, detail="Only a running request can be paused")
+            if not state.pause_delivery():
+                raise HTTPException(status_code=409, detail="Request is already terminal or paused")
+            diagnostics = dict(row.get("diagnostics") or {})
+            diagnostics.update({
+                "admin_paused": True,
+                "admin_paused_total_seconds": round(state.delivery_paused_total_seconds, 3),
+                "admin_control_action": "pause",
+            })
+            await telemetry.upsert({
+                "request_id": request_id, "status": "paused",
+                "diagnostics": diagnostics, "error": None,
+            })
+            return {
+                "success": True, "status": "paused",
+                "message": "请求输出已暂停；Worker 仍会继续生成并缓存事件",
+            }
+
+        if action == "start":
+            if not state.delivery_paused:
+                raise HTTPException(status_code=409, detail="Request is not paused")
+            state.resume_delivery()
+            latest = telemetry.get(request_id) or row
+            diagnostics = dict(latest.get("diagnostics") or {})
+            diagnostics.update({
+                "admin_paused": False,
+                "admin_paused_total_seconds": round(state.delivery_paused_total_seconds, 3),
+                "admin_control_action": "start",
+            })
+            saved = await telemetry.upsert({
+                "request_id": request_id, "status": "running",
+                "diagnostics": diagnostics, "error": None,
+            })
+            return {
+                "success": True, "status": saved.get("status") or "running",
+                "message": "请求输出已恢复，继续交付已缓存事件",
+            }
+
+        if terminal:
+            raise HTTPException(status_code=409, detail="A terminal request cannot be stopped")
+        if state.delivery_paused:
+            state.resume_delivery()
+        worker_cancel_sent = False
+        worker_cancel_error = ""
+        try:
+            await registry.send(state.client_id, {
+                "type": "chat.cancel", "request_id": request_id,
+            })
+            worker_cancel_sent = True
+        except Exception as error:
+            worker_cancel_error = type(error).__name__
+            state.diagnostics["admin_stop_worker_cancel_error"] = worker_cancel_error
+
+        state.diagnostics["admin_stopped"] = True
+        accepted = await broker.publish(request_id, {
+            "type": "chat.cancelled",
+            "request_id": request_id,
+            "reason": "Stopped by administrator",
+        })
+        if not accepted and state.terminal_event_type != "chat.cancelled":
+            raise HTTPException(status_code=409, detail="Request became terminal before the stop action was accepted")
+        latest = telemetry.get(request_id) or row
+        diagnostics = dict(latest.get("diagnostics") or {})
+        diagnostics.update({
+            "admin_stopped": True,
+            "admin_control_action": "stop",
+            "admin_stop_worker_cancel_sent": worker_cancel_sent,
+        })
+        if worker_cancel_error:
+            diagnostics["admin_stop_worker_cancel_error"] = worker_cancel_error
+        await telemetry.upsert({
+            "request_id": request_id, "status": "cancelled",
+            "error": "Stopped by administrator", "diagnostics": diagnostics,
+        })
+        return {
+            "success": True, "status": "cancelled",
+            "message": "请求已停止" if worker_cancel_sent else "服务端请求已停止，但 Worker 取消指令未确认",
+        }
 
     @app.get("/api/admin/requests/{request_id}", dependencies=[Depends(require_admin_key)])
     async def admin_request_detail(request_id: str) -> dict[str, object]:
@@ -2170,7 +2301,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 and terminal_snapshot.get("delivered_text_truncated") is not True
                             ):
                                 terminal_id = int(terminal_snapshot.get("last_event_id") or 0)
-                elif status_value in {"error", "cancelled", "stalled"}:
+                elif status_value in {"error", "cancelled", "stalled", "timeout"}:
                     terminal_id = await event_journal.append_terminal(
                         state.request_id, state.mode1_owner_key_id,
                         status_value, error or "",
@@ -2597,6 +2728,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     def failure_status(state: RequestState, event_type: str = "", message: str = "") -> str:
         diagnostics = state.diagnostics or {}
+        if diagnostics.get("admin_request_timeout") is True:
+            return "timeout"
         if event_type == "chat.cancelled" or diagnostics.get("playground_cancelled") is True:
             return "cancelled"
         if any(
@@ -2727,7 +2860,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 float(worker_lease) - float(effective), 3
             )
         state.diagnostics["deadline_policy_authority"] = "server-worker-one-lease-v222"
-        return started_at + effective - asyncio.get_running_loop().time()
+        return effective - state.active_elapsed_seconds(started_at)
 
 
     def archive_final_markdown(text: str, owner: str, request_id: str,
@@ -2820,7 +2953,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     yield "data: [DONE]\n\n"
                     break
                 try:
-                    event = await asyncio.wait_for(state.queue.get(), timeout=min(1.0, remaining))
+                    event = await state.next_event(timeout=min(1.0, remaining))
                 except asyncio.TimeoutError:
                     continue
                 event_type = event.get("type")
@@ -3857,7 +3990,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             while asyncio.get_running_loop().time() < deadline:
                 remaining = deadline - asyncio.get_running_loop().time()
                 try:
-                    event = await asyncio.wait_for(state.queue.get(), timeout=min(1.0, remaining))
+                    event = await state.next_event(timeout=min(1.0, remaining))
                 except asyncio.TimeoutError:
                     continue
                 kind = event.get("type")
