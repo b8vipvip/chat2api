@@ -1834,6 +1834,7 @@ def test_local_device_pairing_one_use_account_bound_and_revocable(tmp_path,monke
 
 
 def test_expired_local_device_revokes_evidence_and_stops_bound_tasks(tmp_path,monkeypatch):
+    from app.dot_v1 import DotDeviceJobRequest,DotDeviceJobResult
     monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
     store=DotStore(tmp_path)
     grant=store.create_device_pairing("a")
