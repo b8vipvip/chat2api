@@ -2807,7 +2807,6 @@ class DotRuntime:
         self.cleanup_jobs = {}
         self.loop_task = None
         self.next_autosave_renewal=0.0
-        self.next_device_retention=0.0
         self.next_desktop_cleanup=0.0
 
     async def start(self):
@@ -3552,12 +3551,12 @@ class DotRuntime:
                 key=(row["owner"],row["task_id"])
                 if key not in self.cleanup_jobs:
                     self.cleanup_jobs[key]=asyncio.create_task(self.cleanup_desktop_checkpoint(row))
+        # Run device/evidence revocation before expiring manual leases. A one-second
+        # tick keeps an expired device from being hidden by an earlier lease transition.
+        expired_manual = await asyncio.to_thread(self.store.prune_device_retention)
+        for row in expired_manual:
+            self.cancel_manual(row["owner"],row["id"],row["request_id"])
         await asyncio.to_thread(self.store.expire_manual)
-        if time.monotonic()>=self.next_device_retention:
-            self.next_device_retention=time.monotonic()+60
-            expired_manual = await asyncio.to_thread(self.store.prune_device_retention)
-            for row in expired_manual:
-                self.cancel_manual(row["owner"],row["id"],row["request_id"])
         await self.revoke_desktop_autosave()
         await self.renew_desktop_autosave()
         await asyncio.to_thread(self.store.advance_device_waiters)
