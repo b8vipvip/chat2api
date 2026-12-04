@@ -991,6 +991,16 @@ async def recover_one(app, key):
                 calls = max(calls,plan["start_tool_calls"]+call_index+1)
                 stage = "provider_progress_persistence"
                 await persist_progress()
+            # Do not ask the planner to recover from an authoritative
+            # account-inventory provider error. Surface the OAuth/API failure
+            # immediately and never let a second model call mask it.
+            inventory_failure = _github_inventory_failure_answer(journal,current_user_text)
+            if inventory_failure is not None:
+                stage = "conversation_finalization"
+                return await asyncio.to_thread(
+                    store.finish_plugin_recovery,*key,holder,inventory_failure,
+                    success=False,events=events,
+                )
             previous_calls = calls
             calls = max(calls,plan["start_tool_calls"]+len(planned))
             if calls != previous_calls:
