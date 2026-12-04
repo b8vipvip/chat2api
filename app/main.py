@@ -217,6 +217,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "Recovered %s queued request(s) from the previous process as stalled",
                 recovered_queued,
             )
+        recovered_paused = await telemetry.recover_paused_after_restart(set(broker.requests))
+        if recovered_paused:
+            logger.warning(
+                "Recovered %s paused request(s) from the previous process as stalled because their delivery queues were in memory",
+                recovered_paused,
+            )
         recovered_running = await telemetry.recover_running_after_restart(
             set(broker.requests), event_journal if journal_ready else None,
         )
