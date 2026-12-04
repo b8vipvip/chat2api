@@ -38,6 +38,7 @@ jobs:
           tests/test_request_execution_mode_v1.py
           tests/test_request_history_served_single_owner_v98.py
           tests/test_request_source_filter_v293.py
+          tests/test_request_task_control_v1.py
           --timeout=120
       - name: Dot WebRTC, desktop persistence and sandbox deployment regressions
         run: pytest -q tests/test_dot_rtc_v1.py tests/test_dot_compute_v1.py tests/test_dot_compute_deployment_config.py --timeout=90
