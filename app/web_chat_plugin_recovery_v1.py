@@ -73,7 +73,7 @@ def _is_github_inventory_request(user_text):
     has_github = re.search(r"(?i)(?:@github|github)", user_text) is not None
     has_repositories = re.search(r"(?i)(?:仓库|repositories?|repos?)", user_text) is not None
     has_inventory_intent = re.search(
-        r"(?i)(?:几个|多少|数量|总数|清单|列表|list|count|how\\s+many|inventory)",
+        r"(?i)(?:几个|多少|数量|总数|清单|列表|list|count|how\s+many|inventory)",
         user_text,
     ) is not None
     return has_github and has_repositories and has_inventory_intent
