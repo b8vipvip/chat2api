@@ -1394,3 +1394,149 @@ test("cross-turn Commit compare resumes only the saved next file offset", async 
   assert.equal(result.toolCalls,1);
   assert.equal(h.calls[0][2].file_offset,20);
 });
+
+
+// GitHub result cards are first-class message content, not hidden inside the
+// collapsed raw tool-event disclosure. Their pagination actions start a new
+// @GitHub turn so the existing provenance checks still authorize each cursor.
+const githubRendererStart = source.indexOf("  function githubToolNameFromEvent(");
+const githubRendererEnd = source.indexOf("  function renderToolActivity(",githubRendererStart);
+assert.ok(githubRendererStart >= 0 && githubRendererEnd > githubRendererStart,
+  "GitHub card renderer source anchors must exist");
+const githubRendererSource = source.slice(githubRendererStart,githubRendererEnd);
+
+class GithubCardNode {
+  constructor(tag) {
+    this.tagName = tag;
+    this.className = "";
+    this.children = [];
+    this.attributes = {};
+    this.listeners = {};
+    this._text = "";
+    this.disabled = false;
+  }
+  appendChild(node) { this.children.push(node); return node; }
+  setAttribute(name,value) { this.attributes[name] = String(value); }
+  addEventListener(name,callback) { this.listeners[name] = callback; }
+  get textContent() { return this._text + this.children.map(node => node.textContent).join(""); }
+  set textContent(value) { this._text = String(value ?? ""); this.children = []; }
+}
+function githubCardHarness() {
+  const sent = [];
+  const context = {
+    document:{createElement:tag => new GithubCardNode(tag)},
+    URL,
+    state:{streaming:false},
+    sendMessage:async prompt => { sent.push(String(prompt)); },
+  };
+  const api = vm.runInNewContext(
+    "(() => { " + githubRendererSource +
+    "\nreturn {githubToolNameFromEvent,renderGithubToolPreview}; })()",
+    context,
+  );
+  return {api,sent};
+}
+function findGithubCardNode(root,predicate) {
+  if (predicate(root)) return root;
+  for (const child of root.children || []) {
+    const found = findGithubCardNode(child,predicate);
+    if (found) return found;
+  }
+  return null;
+}
+
+test("GitHub tool event labels normalize to card renderer names", () => {
+  const h = githubCardHarness();
+  assert.equal(h.api.githubToolNameFromEvent("GitHub · list_workflow_run_artifacts"),"github.list_workflow_run_artifacts");
+  assert.equal(h.api.githubToolNameFromEvent("GitHub · github.compare_commits"),"github.compare_commits");
+  assert.equal(h.api.githubToolNameFromEvent("Gmail · search_messages"),"");
+});
+
+test("Actions Artifacts render filename, size, expiration and an actionable next page", async () => {
+  const h = githubCardHarness();
+  const parent = new GithubCardNode("section");
+  h.api.renderGithubToolPreview(parent,"github.list_workflow_run_artifacts",JSON.stringify({
+    results:[{
+      repository:"acme/project",run_id:987654321,artifact_id:765,name:"windows-x64.zip",
+      size_in_bytes:2097152,expired:false,created_at:"2026-12-04T01:00:00Z",
+      expires_at:"2027-01-01T00:00:00Z",url:"https://github.com/acme/project/actions/runs/987654321",
+    }],
+    pagination:{page:1,per_page:20,has_more:true,total_count:21},
+  }),{arguments:JSON.stringify({repository:"acme/project",run_id:987654321,page:1})});
+  assert.equal(parent.children.length,1);
+  assert.match(parent.textContent,/windows-x64\.zip/);
+  assert.match(parent.textContent,/2\.0 MB/);
+  assert.match(parent.textContent,/过期时间/);
+  assert.match(parent.textContent,/2027/);
+  const button=findGithubCardNode(parent,node=>node.className==="message-tool-github-action");
+  assert.ok(button,"a visible load-more action must be rendered");
+  await button.listeners.click();
+  assert.match(h.sent[0],/@GitHub/);
+  assert.match(h.sent[0],/987654321/);
+  assert.match(h.sent[0],/第 2 页/);
+});
+
+test("PR Review Threads render unresolved state, comment evidence and both pagination actions", async () => {
+  const h = githubCardHarness();
+  const parent = new GithubCardNode("section");
+  h.api.renderGithubToolPreview(parent,"github.list_pull_review_threads",JSON.stringify({
+    results:[{
+      repository:"acme/project",pull_number:12,thread_id:"PRRT_1",resolved:false,outdated:true,
+      path:"src/auth.py",line:42,comments:[{
+        author:"reviewer",body:"This branch can bypass the authorization check.",
+        created_at:"2026-12-04T01:00:00Z",url:"https://github.com/acme/project/pull/12#discussion_r1",
+      }],
+      comments_truncated:true,comments_next_cursor:"comment-cursor-1",
+    }],
+    pagination:{page:1,per_page:10,has_more:true,next_cursor:"thread-cursor-1"},
+  }),{arguments:JSON.stringify({repository:"acme/project",pull_number:12})});
+  assert.match(parent.textContent,/Review Threads/);
+  assert.match(parent.textContent,/未解决/);
+  assert.match(parent.textContent,/src\/auth\.py:42/);
+  assert.match(parent.textContent,/bypass the authorization check/);
+  const buttons=[];
+  const collect=node=>{if(node.className==="message-tool-github-action")buttons.push(node);(node.children||[]).forEach(collect);};
+  parent.children.forEach(collect);
+  assert.equal(buttons.length,2);
+  await buttons[0].listeners.click();
+  await buttons[1].listeners.click();
+  assert.ok(h.sent.some(prompt=>prompt.includes("comments_next_cursor")));
+  assert.ok(h.sent.some(prompt=>prompt.includes("pagination.next_cursor")));
+});
+
+test("Commit compare renders file stats and exposes independent file-offset and commit-page actions", async () => {
+  const h = githubCardHarness();
+  const parent = new GithubCardNode("section");
+  h.api.renderGithubToolPreview(parent,"github.compare_commits",JSON.stringify({
+    results:[{
+      repository:"acme/project",base:"main",head:"feature/patch",status:"ahead",
+      ahead_by:2,behind_by:0,total_commits:2,files:[{
+        filename:"src/auth.py",status:"modified",additions:4,deletions:1,changes:5,
+        patch:"@@ -1,2 +1,5 @@\n+allow = check_access()\n-return True",
+      }],
+      files_has_more:true,next_file_offset:20,file_offset:0,files_only_on_first_page:true,
+      files_available_on_this_page:true,url:"https://github.com/acme/project/compare/main...feature/patch",
+    }],
+    pagination:{page:1,per_page:100,has_more:true},
+  }),{arguments:JSON.stringify({repository:"acme/project",base:"main",head:"feature/patch",page:1,file_offset:0})});
+  assert.match(parent.textContent,/Commit 对比/);
+  assert.match(parent.textContent,/main/);
+  assert.match(parent.textContent,/feature\/patch/);
+  assert.match(parent.textContent,/src\/auth\.py/);
+  assert.match(parent.textContent,/allow = check_access/);
+  const buttons=[];
+  const collect=node=>{if(node.className==="message-tool-github-action")buttons.push(node);(node.children||[]).forEach(collect);};
+  parent.children.forEach(collect);
+  assert.equal(buttons.length,2);
+  await buttons[0].listeners.click();
+  await buttons[1].listeners.click();
+  assert.ok(h.sent.some(prompt=>prompt.includes("next_file_offset")));
+  assert.ok(h.sent.some(prompt=>prompt.includes("第 2 页")));
+});
+
+test("GitHub card integration renders outside tool disclosures and retains all deep-review events", () => {
+  assert.ok(source.includes("const githubToolName = githubToolNameFromEvent(item.toolName);"));
+  assert.ok(source.includes("renderGithubToolPreview(section,githubToolName,item.resultPreview,item);"));
+  assert.ok(source.includes("message?.toolEventLimit === 36 ? 36 : 6"));
+  assert.ok(!source.includes("renderGithubToolPreview(details,item.toolName,item.resultPreview)"));
+});
