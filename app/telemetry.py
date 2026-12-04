@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
 import json
 import os
 import re
@@ -25,6 +26,23 @@ class DuplicateRequestIdentity(RuntimeError):
 def utc_now() -> str:
     """Backward-compatible helper name; canonical timestamps are Asia/Shanghai."""
     return beijing_now_iso()
+
+
+request_execution_mode_context: ContextVar[str | None] = ContextVar(
+    "chat2api_request_execution_mode", default=None,
+)
+
+
+def request_execution_mode_value(row: dict[str, Any] | None) -> str:
+    """Return only a proven execution mode; legacy unmarked rows stay unknown."""
+    if not isinstance(row, dict):
+        return "unknown"
+    value = str(row.get("execution_mode") or "").strip().lower()
+    if value in {"mode1", "mode2"}:
+        return value
+    if row.get("web_chat_mode") is True or str(row.get("auth_kind") or "").lower() == "web_chat":
+        return "mode1"
+    return "unknown"
 
 
 def _normalize_record_time(row: dict[str, Any]) -> dict[str, Any]:
@@ -354,6 +372,26 @@ class TelemetryStore:
             if create_only and not request_id:
                 raise ValueError("create-only telemetry requires a request_id")
             existing = self.get(request_id) if request_id else None
+            # Mode is captured at the authenticated ingress boundary, not
+            # inferred from a model name, API-key label, or request type.
+            # Existing request identity owns an immutable mode across terminal,
+            # detached-finalizer and Worker-replay writes.
+            existing_mode = request_execution_mode_value(existing)
+            if existing_mode in {"mode1", "mode2"}:
+                record["execution_mode"] = existing_mode
+            else:
+                web_chat_evidence = (
+                    record.get("web_chat_mode") is True
+                    or (existing or {}).get("web_chat_mode") is True
+                    or str(record.get("auth_kind") or (existing or {}).get("auth_kind") or "").lower() == "web_chat"
+                )
+                current_mode = request_execution_mode_context.get()
+                if web_chat_evidence:
+                    record["execution_mode"] = "mode1"
+                elif current_mode in {"mode1", "mode2"}:
+                    record["execution_mode"] = current_mode
+                elif record.get("execution_mode") not in {"mode1", "mode2"}:
+                    record.pop("execution_mode", None)
             # Check the live finalizer fence inside the write lock as well.
             if protected_request_ids is not None and request_id in protected_request_ids:
                 return dict(existing or {})
@@ -557,6 +595,7 @@ class TelemetryStore:
         server_version: str | None = None,
         server_commit: str | None = None,
         source: str | None = None,
+        execution_mode: str | None = None,
         playground_request_ids: set[str] | None = None,
     ) -> dict[str, Any]:
         # Query consumers are allowed to decorate/redact list rows. Return copies
@@ -570,13 +609,18 @@ class TelemetryStore:
         key_value = (key_id or "").strip()
         search = (q or "").strip().lower()
         source_value = (source or "").strip().lower()
+        execution_mode_value_filter = (execution_mode or "").strip().lower()
         if source_value not in {"", "playground", "external"}:
             raise ValueError("Unsupported request source")
+        if execution_mode_value_filter not in {"", "mode1", "mode2", "unknown"}:
+            raise ValueError("Unsupported request execution mode")
         if source_value and playground_request_ids is None:
             raise ValueError("Request source needs verified Playground run IDs")
         known_tests = set(playground_request_ids or ())
 
         def matches(row: dict[str, Any]) -> bool:
+            if execution_mode_value_filter and request_execution_mode_value(row) != execution_mode_value_filter:
+                return False
             if source_value:
                 test_request = str(row.get("request_id") or "") in known_tests
                 if (source_value == "playground") != test_request:
@@ -611,6 +655,7 @@ class TelemetryStore:
                     str(value or "")
                     for value in (
                         row.get("request_id"),
+                        request_execution_mode_value(row),
                         row.get("trace_id"),
                         row.get("client_id"),
                         row.get("requested_model"),
@@ -629,6 +674,7 @@ class TelemetryStore:
         # download. Keep raw provisional text only in authenticated per-ID
         # details and request-log ZIPs, never in list rows.
         for row in filtered:
+            row["execution_mode"] = request_execution_mode_value(row)
             row.pop("response_text_provisional", None)
         if playground_request_ids is not None:
             for row in filtered:
