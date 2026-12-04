@@ -294,7 +294,7 @@ def _github_manifest_dependencies(path: str, source: str) -> tuple[str, list[str
         match = re.search(r"<AssemblyName>\s*([^<]+)\s*</AssemblyName>", source, re.I)
         package_name = match.group(1).strip()[:120] if match else ""
         dependencies.update(re.findall(r"""<PackageReference[^>]+Include=['"]([^'"]+)['"]""", source, re.I))
-    return package_name, sorted({value.strip() for value in dependencies if value and value.strip()})[:30]
+    return package_name, sorted({value.strip() for value in dependencies if value and value.strip()})[:20]
 
 
 def _github_project_profile(
@@ -350,7 +350,7 @@ def _github_project_profile(
     else:
         project_type = "通用应用 / 工具（需进一步确认）"
     stack = ([language] if language else []) + frameworks
-    return project_type, list(dict.fromkeys(frameworks))[:12], list(dict.fromkeys(stack))[:12]
+    return project_type, list(dict.fromkeys(frameworks))[:8], list(dict.fromkeys(stack))[:8]
 
 
 async def _github_request_with_retry(client: Any, method: str, url: str, **kwargs: Any) -> Any:
@@ -1746,11 +1746,11 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             readme_plain = re.sub(r"\x60{3}[\s\S]*?\x60{3}", " ", readme_text)
                             readme_plain = re.sub(r"(?m)^#+\s*", "", readme_plain)
                             readme_plain = re.sub(r"<[^>]+>", " ", readme_plain)
-                            readme_summary = re.sub(r"\s+", " ", readme_plain).strip()[:420]
+                            readme_summary = re.sub(r"\s+", " ", readme_plain).strip()[:320]
                             repo_mentions = list(dict.fromkeys(re.findall(
                                 r"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100})(?![A-Za-z0-9_.-])",
                                 readme_text,
-                            )))[:20]
+                            )))[:8]
                             return {
                                 "repository": full_name, "full_name": full_name,
                                 "description": str(repo_row.get("description") or "")[:320],
@@ -1761,7 +1761,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 "frameworks": frameworks, "manifest": manifest_path,
                                 "dependencies": dependencies, "internal_dependencies": [],
                                 "shared_dependencies": [], "repository_mentions": repo_mentions,
-                                "readme_summary": readme_summary, "root_markers": root_names[:24],
+                                "readme_summary": readme_summary, "root_markers": root_names[:8],
                                 "analysis_confidence": "high" if readme_text and manifest_text else
                                     "medium" if readme_text or manifest_text else "low",
                                 "analysis_notes": "" if manifest_text else "未发现受支持的根目录依赖清单；依赖关系分析可能不完整。",
@@ -1792,14 +1792,14 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 target = repo_index.get(normalized)
                                 if target and target != row.get("full_name"):
                                     internal.append(target)
-                            row["internal_dependencies"] = list(dict.fromkeys(internal))[:12]
+                            row["internal_dependencies"] = list(dict.fromkeys(internal))[:8]
                             row["shared_dependencies"] = [
                                 dependency for dependency in row.get("dependencies", [])
                                 if dependency_counts.get(dependency.lower(), 0) > 1
-                            ][:12]
+                            ][:8]
                             row["related_repositories"] = [
                                 name for name in row.get("repository_mentions", []) if name in page_repo_names
-                            ][:12]
+                            ][:8]
                         summary = {
                             "account_login": login, "account_url": "https://github.com/" + login,
                             "visibility_scope": "public_and_private" if private_access else "public_only",
