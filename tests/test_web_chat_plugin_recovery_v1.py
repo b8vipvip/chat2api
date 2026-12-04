@@ -61,6 +61,17 @@ def test_planner_prompt_supports_explicit_mentions_and_autonomous_relevance():
     assert "gmail.search_messages" not in github_only
 
 
+def test_server_plugin_start_persists_extended_budget_for_account_inventory(tmp_path,monkeypatch):
+    _,key,store,_ = _fixture(
+        tmp_path,monkeypatch,initial=True,tool_event_limit=36,
+        user_text="@GitHub 你能否读取我的github仓库信息？",
+    )
+    status = store.plugin_task(*key,"status")
+    assert status["recoverable"] is True
+    assert status["checkpoint"]["rounds"] == 0
+    assert status["checkpoint"]["tool_event_limit"] == 36
+
+
 def test_detached_scheduler_resumes_results_plans_and_finishes_conversation(tmp_path,monkeypatch):
     clock,key,store,binding=_fixture(tmp_path,monkeypatch)
     provider_calls,model_calls=[],[]
