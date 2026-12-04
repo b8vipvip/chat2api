@@ -559,8 +559,15 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False):
 
 
 def _parse_plan(text, user_text, journal, bindings, remaining, *, original=False, context_journal=None):
+    candidate = str(text or "").strip().lstrip("\\ufeff")
+    if candidate.startswith("```"):
+        lines = candidate.splitlines()
+        fence = lines[0].strip().lower()
+        if len(lines) < 3 or fence not in {"```", "```json"} or lines[-1].strip() != "```":
+            return []
+        candidate = "\\n".join(lines[1:-1]).strip()
     try:
-        raw = json.loads(text.strip())
+        raw = json.loads(candidate)
     except (ValueError,AttributeError):
         return []
     if not isinstance(raw,dict) or set(raw)!={"tool_calls"} or not isinstance(raw["tool_calls"],list):
