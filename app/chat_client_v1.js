@@ -4500,18 +4500,36 @@
       .filter(message => message.role === "user")
       .map(message => typeof message.content === "string" ? message.content : JSON.stringify(message.content || ""))
       .join("\n");
+    const currentUserPromptText = (() => {
+      const latest = [...messages].reverse().find(message => message?.role === "user");
+      return typeof latest?.content === "string" ? latest.content : JSON.stringify(latest?.content || "");
+    })();
+    const currentHasGithub = /(?:@github|github)/i.test(currentUserPromptText);
+    const currentHasSelfScope = /(?:我的|我账户|我账号|本人|当前授权账户|当前授权账号|已连接账户|授权账户|\bmy\b|\bmy account\b|\bmy repositories\b)/i.test(currentUserPromptText);
+    const currentHasRepositoryScope = /(?:仓库|repositories?|repos?|项目|projects?)/i.test(currentUserPromptText);
+    const currentHasInventoryIntent = /(?:清单|列表|统计|数量|总数|inventory|list|count|how many)/i.test(currentUserPromptText);
+    const currentHasAnalysisIntent = /(?:资产|技术栈|tech(?:nology)?\s+stack|项目类型|依赖|dependency|dependencies|关联|关系|分析|analy[sz]e)/i.test(currentUserPromptText);
+    const githubInventoryRequested = currentHasGithub && currentHasSelfScope && currentHasRepositoryScope && currentHasInventoryIntent;
+    const githubAssetAnalysisRequested = currentHasGithub && currentHasSelfScope && currentHasRepositoryScope && currentHasAnalysisIntent;
+    const inventoryContinuationMatch = currentUserPromptText.match(/(?:仓库清单|仓库列表|list_user_repositories|repository inventory)[\s\S]*?(?:第\s*(\d+)\s*页|page\s*(\d+))/i);
+    const analysisContinuationMatch = currentUserPromptText.match(/(?:项目资产分析|analyze_user_repositories|继续分析)[\s\S]*?(?:第\s*(\d+)\s*页|page\s*(\d+))/i);
+    const inventoryContinuationPage = inventoryContinuationMatch ? Number(inventoryContinuationMatch[1] || inventoryContinuationMatch[2]) : 0;
+    const analysisContinuationPage = analysisContinuationMatch ? Number(analysisContinuationMatch[1] || analysisContinuationMatch[2]) : 0;
     for (const match of userPromptText.matchAll(/\b([A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100})\b/g)) {
       knownGithubRepos.add(match[1]);
     }
     let plannerRequests = 0;
     let toolCalls = 0;
     let limitReached = false;
-    const deepReviewRequested = /(?:\bPR\b|pull request)/i.test(userPromptText)
-      && /(?:深度审查|完整审查|深入审查|审查全部|deep\s+review|full\s+review)/i.test(userPromptText);
-    assistant.toolEventLimit = deepReviewRequested ? 36 : 6;
+    const deepReviewRequested = /(?:\bPR\b|pull request)/i.test(currentUserPromptText)
+      && /(?:深度审查|完整审查|深入审查|审查全部|deep\s+review|full\s+review)/i.test(currentUserPromptText);
+    const deepGithubInventoryRequested = githubInventoryRequested || githubAssetAnalysisRequested
+      || inventoryContinuationPage > 1 || analysisContinuationPage > 1;
+    const extendedToolBudget = deepReviewRequested || deepGithubInventoryRequested;
+    assistant.toolEventLimit = extendedToolBudget ? 36 : 6;
     saveHistory();
-    const maxRounds = deepReviewRequested ? 12 : 3;
-    const maxToolCalls = deepReviewRequested ? 36 : 9;
+    const maxRounds = extendedToolBudget ? 36 : 3;
+    const maxToolCalls = extendedToolBudget ? 36 : 9;
 
     while (plannerRequests < maxRounds && toolCalls < maxToolCalls) {
       if (state.pluginPlanningLease) await state.pluginPlanningLease.renew();
@@ -4573,6 +4591,20 @@
         break;
       }
       plannerRequests += 1;
+      if (plannerRequests === 1 && definitions.some(item => item.provider === "github")) {
+        if (analysisContinuationPage > 1) {
+          calls = [{name:"github.analyze_user_repositories",arguments:{page:analysisContinuationPage}}];
+        } else if (inventoryContinuationPage > 1) {
+          calls = [{name:"github.list_user_repositories",arguments:{page:inventoryContinuationPage}}];
+        } else if (githubAssetAnalysisRequested) {
+          calls = [
+            {name:"github.list_user_repositories",arguments:{}},
+            {name:"github.analyze_user_repositories",arguments:{}},
+          ];
+        } else if (githubInventoryRequested) {
+          calls = [{name:"github.list_user_repositories",arguments:{}}];
+        }
+      }
       // Persist only schema-validated, selected tool intents. They are data,
       // not authorization to invoke a provider; the actual dispatch still
       // performs the existing provenance and connection checks.
