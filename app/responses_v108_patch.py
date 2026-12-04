@@ -494,7 +494,7 @@ def _new_call(event: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _collect(state: Any, timeout: int, include_sources: bool) -> tuple[str, list[dict[str, Any]]]:
-    started_at = time.perf_counter()
+    started_at = asyncio.get_running_loop().time()
     text = ""
     calls: list[dict[str, Any]] = []
     by_id: dict[str, dict[str, Any]] = {}
@@ -545,7 +545,7 @@ async def _stream(app: FastAPI, request: Request, state: Any, *, principal: ApiP
     raw_seen = ""
     media_gate = StreamMediaMarkerGate()
     message_added = False
-    started_at = time.perf_counter()
+    started_at = asyncio.get_running_loop().time()
     created = _response(response_id, body, prompt, "", [], created_at, status="in_progress")
     created["usage"] = None
     yield _sse("response.created", seq, response=created)
