@@ -1751,7 +1751,7 @@ test("production server data-shaped GitHub previews render as native cards", () 
       size_in_bytes:1024,expired:false,expires_at:"2027-01-01T00:00:00Z",
       url:"https://github.com/acme/project/actions/runs/987654321",
     }],
-    pagination:{page:1,per_page:20,has_more:true},
+    pagination:{page:1,per_page:10,has_more:true},
   }),{toolName:"github.list_workflow_run_artifacts",arguments:JSON.stringify({
     repository:"acme/project",run_id:987654321,page:1,
   })});
