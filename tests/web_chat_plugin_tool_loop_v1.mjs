@@ -208,14 +208,22 @@ test("GitHub account inventory automatically reads the next 50-repository segmen
   const h = makeHarness({
     selectedPlugins:["github"],
     planner:['{"tool_calls":[]}','{"tool_calls":[]}','{"tool_calls":[]}'],
-    toolHandler:async (provider,tool,args) => ({
-      data:[{full_name:"wikia2/repo-" + (args.page || 1),private:false,url:"https://github.com/wikia2/repo-" + (args.page || 1)}],
-      summary:args.page ? {account_login:"wikia2",page_only:true,page:args.page,per_page:50} : {
-        account_login:"wikia2",visible_count:65,total_count:65,public_count:65,private_count:0,
-        private_access_available:true,count_complete:true,
-      },
-      pagination:{page:args.page || 1,per_page:50,has_more:(args.page || 1) === 1,total_count:65},
-    }),
+    toolHandler:async (provider,tool,args) => {
+      const page=args.page || 1;
+      const first=page === 1 ? 1 : 51;
+      const count=page === 1 ? 50 : 15;
+      return {
+        data:Array.from({length:count},(_,index)=>({
+          full_name:"wikia2/repo-" + (first+index),private:false,
+          url:"https://github.com/wikia2/repo-" + (first+index),
+        })),
+        summary:page > 1 ? {account_login:"wikia2",page_only:true,page,per_page:50} : {
+          account_login:"wikia2",visible_count:65,total_count:65,public_count:65,private_count:0,
+          private_access_available:true,count_complete:true,
+        },
+        pagination:{page,per_page:50,has_more:page===1,total_count:65},
+      };
+    },
   });
   const messages=[{role:"user",content:"@GitHub 列出我账户所有仓库清单"}];
   const result=await h.api.runAutonomousPluginToolLoop(
