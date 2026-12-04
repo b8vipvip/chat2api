@@ -9,17 +9,23 @@ sys.path.insert(0, str(ROOT / ".github" / "gptauto"))
 import runtime_hotfix as hotfix
 
 
-def _run(name, sha, event, status, conclusion):
+def _run(name, sha, event, status, conclusion, *, run_id, created_at, attempt=1):
     return {"name": name, "head_sha": sha, "event": event,
-            "status": status, "conclusion": conclusion}
+            "status": status, "conclusion": conclusion, "id": run_id,
+            "created_at": created_at, "run_attempt": attempt}
 
 
 def test_exact_sha_ci_rejects_pr_success_and_pending_merge(monkeypatch):
     tested_sha = "a" * 40
     merged_sha = "b" * 40
+    merge_run = _run("CI", merged_sha, "push", "in_progress", None,
+                     run_id=102, created_at="2026-01-01T00:01:00Z")
     payload = {"workflow_runs": [
-        _run("CI", tested_sha, "pull_request", "completed", "success"),
-        _run("CI", merged_sha, "push", "in_progress", None),
+        _run("CI", tested_sha, "pull_request", "completed", "success",
+             run_id=101, created_at="2026-01-01T00:00:00Z"),
+        _run("CI", merged_sha, "pull_request", "completed", "success",
+             run_id=103, created_at="2026-01-01T00:02:00Z"),
+        merge_run,
     ]}
     observed_urls = []
 
@@ -33,13 +39,31 @@ def test_exact_sha_ci_rejects_pr_success_and_pending_merge(monkeypatch):
         "https://api.github.com/repos/b8vipvip/chat2api/actions/runs"
         "?head_sha=" + merged_sha + "&per_page=100"
     ]
-    payload["workflow_runs"].append(
-        _run("CI", merged_sha, "push", "completed", "success")
-    )
+    # Polling the API again returns the same push run in its new state.
+    merge_run.update(status="completed", conclusion="success")
     assert hotfix.github_ci_succeeded("chat2api", merged_sha, ("CI",))
     assert not hotfix.github_ci_succeeded(
         "chat2api", merged_sha, ("CI", "Production image smoke")
     )
+
+
+def test_newest_exact_sha_run_blocks_older_success_until_retry_passes(monkeypatch):
+    sha = "b" * 40
+    older = _run("CI", sha, "push", "completed", "success",
+                 run_id=201, created_at="2026-01-01T00:00:00Z")
+    newest = _run("CI", sha, "workflow_dispatch", "queued", None,
+                  run_id=202, created_at="2026-01-01T00:01:00Z")
+    payload = {"workflow_runs": [newest, older]}
+    monkeypatch.setattr(hotfix.urllib.request, "urlopen",
+                        lambda req, timeout=18: io.BytesIO(json.dumps(payload).encode("utf-8")))
+
+    assert hotfix.github_ci_status("chat2api", sha, ("CI",))[0] == "pending"
+    newest.update(status="completed", conclusion="failure")
+    assert hotfix.github_ci_status("chat2api", sha, ("CI",))[0] == "failure"
+    newest.update(status="in_progress", conclusion=None, run_attempt=2)
+    assert hotfix.github_ci_status("chat2api", sha, ("CI",))[0] == "pending"
+    newest.update(status="completed", conclusion="success")
+    assert hotfix.github_ci_succeeded("chat2api", sha, ("CI",))
 
 
 def test_exact_sha_ci_wait_handles_pending_until_success(monkeypatch, capsys):
