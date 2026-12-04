@@ -129,6 +129,7 @@ for (let index=0;index<40;index++) {
   });
 }
 assert.equal(deepAssistant.toolEvents.length,36);
+historyWrites = 0; // Keep the legacy history-write assertion isolated from the deep-review fixture.
 
 // Replayed/out-of-order events must not reopen a tool after terminal result.
 const completedAssistant = {toolEvents:[]};
