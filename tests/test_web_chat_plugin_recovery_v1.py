@@ -507,6 +507,50 @@ def test_server_github_event_preview_is_valid_bounded_and_keeps_pagination():
     assert patch_preview["pagination"]["next_offset"] == 4500
 
 
+def test_review_thread_event_preview_preserves_both_cursor_layers():
+    thread_preview = json.loads(recovery._github_event_preview(
+        "github.list_pull_review_threads",
+        {
+            "data": [{
+                "repository": "owner/repo",
+                "pull_number": 12,
+                "thread_id": "PRRT_1",
+                "resolved": False,
+                "outdated": True,
+                "comments": [{"id": 1, "author": "reviewer", "body": "Please fix this"}],
+                "comments_truncated": True,
+                "comments_next_cursor": "comment-cursor-1",
+            }],
+            "pagination": {
+                "page": 1, "per_page": 10, "has_more": True,
+                "next_cursor": "thread-page-cursor-1",
+            },
+        },
+    ))
+    thread = thread_preview["results"][0]
+    assert thread["thread_id"] == "PRRT_1"
+    assert thread["comments_truncated"] is True
+    assert thread["comments_next_cursor"] == "comment-cursor-1"
+    assert thread_preview["pagination"]["next_cursor"] == "thread-page-cursor-1"
+
+    comments_preview = json.loads(recovery._github_event_preview(
+        "github.list_pull_review_thread_comments",
+        {
+            "data": [{
+                "repository": "owner/repo", "pull_number": 12, "thread_id": "PRRT_1",
+                "comments": [{"id": index, "body": "Review comment " + str(index)} for index in range(8)],
+                "comments_truncated": True,
+                "comments_next_cursor": "comment-cursor-2",
+            }],
+            "pagination": {"page": 1, "per_page": 8, "has_more": True, "next_cursor": "comment-cursor-2"},
+        },
+    ))
+    comments = comments_preview["results"][0]
+    assert len(comments["comments"]) == 8
+    assert comments["comments_next_cursor"] == "comment-cursor-2"
+    assert comments_preview["pagination"]["next_cursor"] == "comment-cursor-2"
+
+
 def test_prior_context_accepts_server_data_shape_and_event_tool_name():
     bindings = {"github": "a" * 64}
     conversation = {"messages": [
