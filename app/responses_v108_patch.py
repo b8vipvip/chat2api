@@ -564,7 +564,7 @@ async def _stream(app: FastAPI, request: Request, state: Any, *, principal: ApiP
                 event = await state.next_event(timeout=min(1.0, remaining))
             except asyncio.TimeoutError:
                 if state.delivery_paused:
-                    yield ": chat2api-keepalive\\n\\n"
+                    yield ": chat2api-keepalive\n\n"
                 continue
             kind = str(event.get("type") or "")
             if kind == "chat.tool.call" and str(event.get("tool_name") or "") == "web.run":
