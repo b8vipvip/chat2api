@@ -2191,9 +2191,10 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         threads = pull.get("reviewThreads") or {}
                         if not isinstance(threads, dict):
                             raise HTTPException(502, "Invalid GitHub review thread response", headers=_PRIVATE_HEADERS)
-                        thread_nodes = threads.get("nodes") or []
-                        page_info = threads.get("pageInfo") or {}
-                        if not isinstance(thread_nodes, list) or not isinstance(page_info, dict):
+                        thread_nodes = threads.get("nodes")
+                        page_info = threads.get("pageInfo")
+                        if (not isinstance(thread_nodes, list) or not isinstance(page_info, dict)
+                                or type(page_info.get("hasNextPage")) is not bool):
                             raise HTTPException(502, "Invalid GitHub review thread pagination", headers=_PRIVATE_HEADERS)
                         has_more = page_info.get("hasNextPage") is True
                         next_cursor = page_info.get("endCursor") if has_more else None
@@ -2211,9 +2212,10 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             comment_page = row.get("comments") or {}
                             if not isinstance(comment_page, dict):
                                 raise HTTPException(502, "Invalid GitHub review thread comment page", headers=_PRIVATE_HEADERS)
-                            comment_nodes = comment_page.get("nodes") or []
-                            comment_page_info = comment_page.get("pageInfo") or {}
-                            if not isinstance(comment_nodes, list) or not isinstance(comment_page_info, dict):
+                            comment_nodes = comment_page.get("nodes")
+                            comment_page_info = comment_page.get("pageInfo")
+                            if (not isinstance(comment_nodes, list) or not isinstance(comment_page_info, dict)
+                                    or type(comment_page_info.get("hasNextPage")) is not bool):
                                 raise HTTPException(502, "Invalid GitHub review thread comment pagination", headers=_PRIVATE_HEADERS)
                             if comment_page_info.get("hasNextPage") is True:
                                 comment_cursor = comment_page_info.get("endCursor")
@@ -2289,9 +2291,10 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         comments_page = thread.get("comments") or {}
                         if not isinstance(comments_page, dict):
                             raise HTTPException(502, "Invalid GitHub review thread comments response", headers=_PRIVATE_HEADERS)
-                        comments = comments_page.get("nodes") or []
-                        page_info = comments_page.get("pageInfo") or {}
-                        if not isinstance(comments, list) or not isinstance(page_info, dict):
+                        comments = comments_page.get("nodes")
+                        page_info = comments_page.get("pageInfo")
+                        if (not isinstance(comments, list) or not isinstance(page_info, dict)
+                                or type(page_info.get("hasNextPage")) is not bool):
                             raise HTTPException(502, "Invalid GitHub review thread comments pagination", headers=_PRIVATE_HEADERS)
                         has_more = page_info.get("hasNextPage") is True
                         next_cursor = page_info.get("endCursor") if has_more else None
