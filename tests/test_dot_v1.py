@@ -2444,15 +2444,16 @@ def test_admin_disable_erases_completed_device_evidence_and_stops_tasks(tmp_path
         DotDeviceJobResult(claim=claim["claim"],status="completed",data="sensitive"))
     evidence_task=store.create("a",DotGoal(goal="analyze evidence",model="default",
         idempotency_key=uuid.uuid4(),device_evidence_id=uuid.UUID(job)))
-    store.claim("a",evidence_task["id"])
+    evidence_task=store.claim("a",evidence_task["id"])
     store.admin_set_policy(store._owner_hash("a"),{**store._default_policy(),"enabled":False})
     disabled_task=next(item for item in store.list("a") if item["id"]==evidence_task["id"])
     assert disabled_task["status"]=="running"
     assert disabled_task["stop_requested"]==1
     assert disabled_task["device_evidence_id"]==""
-    finished=store.finish("a",evidence_task["id"],store.get_for_owner_task_request_id("a",evidence_task["id"])
-        if hasattr(store,"get_for_owner_task_request_id") else store.list("a")[0].get("request_id",""),
+    finished=store.finish("a",evidence_task["id"],evidence_task["request_id"],
         "completed","late output after account disable")
+    assert finished["status"]=="cancelled"
+    assert finished["result"]==""
     with store.tx() as db:
         row=db.execute("SELECT status,result,result_encrypted FROM dot_device_jobs WHERE id=?",(job,)).fetchone()
         assert tuple(row)==("cancelled","",0)
