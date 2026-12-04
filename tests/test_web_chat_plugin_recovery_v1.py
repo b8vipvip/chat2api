@@ -128,6 +128,9 @@ def test_current_account_repository_inventory_requires_an_original_empty_argumen
     assert recovery._allowed(
         "github.list_user_repositories",{"page":2},prompt,page_one,bindings,original=False,
     )
+    assert recovery._allowed(
+        "github.list_user_repositories",{"page":2},prompt,page_one,bindings,original=True,
+    )
     assert not recovery._allowed(
         "github.list_user_repositories",{"page":3},prompt,page_one,bindings,original=False,
     )
