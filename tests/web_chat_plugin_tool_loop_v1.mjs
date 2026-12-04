@@ -13,7 +13,7 @@ assert.ok(toolNameStart >= 0 && toolNameEnd > toolNameStart,
   "GitHub tool event name normalization must be available to the isolated planner harness");
 const helperSource = source.slice(start, end) + "\n" + source.slice(toolNameStart, toolNameEnd);
 const selectionStart = source.indexOf("  function pluginSelectionStorageKey() {");
-const selectionEnd = source.indexOf("  function normalizePluginMention(value) {", selectionStart);
+const selectionEnd = source.indexOf("  function setPluginSelected(providerId, checked) {", selectionStart);
 assert.ok(selectionStart >= 0 && selectionEnd > selectionStart, "plugin preference source anchors must exist");
 const selectionSource = source.slice(selectionStart, selectionEnd);
 
