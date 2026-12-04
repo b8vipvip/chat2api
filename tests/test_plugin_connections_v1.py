@@ -1549,18 +1549,18 @@ def test_leased_plugin_tool_response_is_committed_before_http_ack(tmp_path: Path
         cid, mid, holder = "c2a_durable_plugin_123", "message_assistant_01", "holder_first"
         assert store.plugin_task(uid, cid, mid, "claim", holder)["granted"]
         args = {"query":"repo"}
-        checkpoint = {"rounds":1,"tool_calls":0,"tool_events":[],
+        checkpoint = {"rounds":36,"tool_calls":35,"tool_events":[],"tool_event_limit":36,
                       "plan":{"request_id":"req_plugin_plan_123","model":"gpt-6",
-                              "start_tool_calls":0,"calls":[{"name":"github.search_repositories","arguments":args}]}}
+                              "start_tool_calls":35,"calls":[{"name":"github.search_repositories","arguments":args}]}}
         assert store.plugin_task(uid,cid,mid,"checkpoint",holder,checkpoint)["granted"]
         headers = {**ORIGIN,"X-Chat2API-Plugin-Conversation":cid,
                    "X-Chat2API-Plugin-Message":mid,"X-Chat2API-Plugin-Holder":holder,
-                   "X-Chat2API-Plugin-Round":"1"}
+                   "X-Chat2API-Plugin-Round":"36"}
         url = "/api/user/plugins/github/tools/search_repositories"
         result = client.post(url,json=args,headers=headers)
         assert result.status_code == 200, result.text
         assert result.json()["data"][0]["description"] == "full result"
-        assert store.plugin_result(uid,cid,mid,holder,1,"github.search_repositories",args)["result"]["body"] == result.json()
+        assert store.plugin_result(uid,cid,mid,holder,36,"github.search_repositories",args)["result"]["body"] == result.json()
         assert client.post(url,json=args,headers=headers).json() == result.json()
         assert len(calls) == 1
         assert client.post(url,json={"query":"unplanned"},headers=headers).status_code == 409
