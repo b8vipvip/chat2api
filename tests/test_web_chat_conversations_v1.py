@@ -1267,7 +1267,7 @@ def test_legacy_empty_conversation_rows_are_hidden_from_history_delta_and_search
     empty_id = "c2a_legacy_empty_0001"
     empty = {
         "id": empty_id,
-        "title": "新对话",
+        "title": "legacy-empty-draft-marker-xyz",
         "model": "gpt-6",
         "apiKeyId": "",
         "createdAt": "2026-12-04T00:00:00Z",
@@ -1285,7 +1285,7 @@ def test_legacy_empty_conversation_rows_are_hidden_from_history_delta_and_search
     assert [row["id"] for row in store.list_for_user("owner")] == [visible["id"]]
     assert empty_id not in {row["id"] for row in store.delta_for_user("owner", {})}
     assert empty_id not in {row["id"] for row in store.delta_for_user("owner", {empty_id: 1})}
-    assert store.search_for_user("owner", "新对话") == []
+    assert store.search_for_user("owner", "legacy-empty-draft-marker-xyz") == []
 
 
 def test_native_video_worker_socket_restart_reopens_canvas_and_webgl_channels(tmp_path):
