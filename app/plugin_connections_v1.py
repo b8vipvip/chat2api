@@ -1441,8 +1441,9 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             response = await _github_request_with_retry(client, method, url, **kwargs)
                         return response
                     if tool_name == "list_user_repositories":
-                        if payload:
-                            raise HTTPException(422, "list_user_repositories does not accept arguments", headers=_PRIVATE_HEADERS)
+                        if set(payload) - {"page"}:
+                            raise HTTPException(422, "list_user_repositories only accepts an optional page", headers=_PRIVATE_HEADERS)
+                        requested_page = _github_page(payload.get("page"))
                         profile_response = await github_request(
                             "GET", "https://api.github.com/user", headers=github_headers,
                         )
@@ -1460,34 +1461,24 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             repository_url = "https://api.github.com/user/repos"
                             repository_params = {
                                 "affiliation": "owner", "visibility": "all",
-                                "per_page": 100, "sort": "updated", "direction": "desc",
+                                "per_page": 50, "sort": "updated", "direction": "desc",
                             }
                         else:
-                            # read:user alone does not grant private-repository access.
-                            # Use the public user endpoint rather than misreporting an
-                            # empty private list as a complete account inventory.
                             repository_url = "https://api.github.com/users/" + login + "/repos"
                             repository_params = {
-                                "type": "owner", "per_page": 100,
+                                "type": "owner", "per_page": 50,
                                 "sort": "updated", "direction": "desc",
                             }
-                        data = []
-                        public_count = 0
-                        private_count = 0
-                        visible_count = 0
-                        pages_read = 0
-                        has_more = False
-                        for page in range(1, 101):
-                            params = {**repository_params, "page": page}
+                        if requested_page > 1:
                             response = await github_request(
-                                "GET", repository_url, params=params, headers=github_headers,
+                                "GET", repository_url,
+                                params={**repository_params, "page": requested_page}, headers=github_headers,
                             )
                             response.raise_for_status()
                             page_rows = response.json()
                             if not isinstance(page_rows, list):
                                 raise HTTPException(502, "GitHub 返回的仓库列表格式无效", headers=_PRIVATE_HEADERS)
-                            pages_read = page
-                            for row in page_rows[:100]:
+                            for row in page_rows[:50]:
                                 if not isinstance(row, dict):
                                     continue
                                 full_name = str(row.get("full_name") or "").strip()
@@ -1496,60 +1487,112 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 is_private = row.get("private") is True
                                 if is_private and not private_access:
                                     continue
-                                if is_private:
-                                    private_count += 1
-                                else:
-                                    public_count += 1
-                                visible_count += 1
-                                if len(data) < 50:
-                                    data.append({
-                                        "full_name": full_name,
-                                        "description": str(row.get("description") or "")[:1000],
-                                        "url": row.get("html_url"),
-                                        "private": is_private,
-                                        "default_branch": str(row.get("default_branch") or "")[:200],
-                                        "language": str(row.get("language") or "")[:100],
-                                        "stars": row.get("stargazers_count"),
-                                        "forks": row.get("forks_count"),
-                                        "open_issues": row.get("open_issues_count"),
-                                        "updated_at": row.get("updated_at"),
-                                    })
-                            has_more = _github_has_more(response)
-                            if not has_more:
-                                break
-                        pagination_complete = not has_more
-                        notes = []
-                        if not private_access:
-                            notes.append("当前 OAuth 授权仅能读取 Public 仓库；Private 数量和账户总数无法确认。")
-                        if has_more:
-                            notes.append("仓库列表达到 100 页安全上限，当前计数仅覆盖已读取部分。")
-                        if not notes:
-                            notes.append("已完整读取当前 OAuth 账户拥有的 Public 与 Private 仓库。")
-                        summary = {
-                            "account_login": login,
-                            "account_url": "https://github.com/" + login,
-                            "affiliation": "owner",
-                            "visibility_scope": "public_and_private" if private_access else "public_only",
-                            "private_access_available": private_access,
-                            "visible_count": visible_count,
-                            "total_count": visible_count if private_access and pagination_complete else None,
-                            "public_count": public_count,
-                            "private_count": private_count if private_access else None,
-                            "public_count_complete": pagination_complete,
-                            "private_count_complete": private_access and pagination_complete,
-                            "count_complete": private_access and pagination_complete,
-                            "pagination_complete": pagination_complete,
-                            "pages_read": pages_read,
-                            "sampled_repository_count": len(data),
-                            "sample_truncated": has_more or visible_count > len(data),
-                            "max_pages_reached": has_more,
-                            "note": " ".join(notes),
-                        }
-                        pagination = {
-                            "has_more": has_more,
-                            "pages_read": pages_read,
-                            "total_count": visible_count,
-                        }
+                                data.append({
+                                    "full_name": full_name,
+                                    "description": str(row.get("description") or "")[:320],
+                                    "url": row.get("html_url"),
+                                    "private": is_private,
+                                    "default_branch": str(row.get("default_branch") or "")[:200],
+                                    "language": str(row.get("language") or "")[:100],
+                                    "stars": row.get("stargazers_count"),
+                                    "forks": row.get("forks_count"),
+                                    "open_issues": row.get("open_issues_count"),
+                                    "updated_at": row.get("updated_at"),
+                                })
+                            pagination = {
+                                "page": requested_page, "per_page": 50,
+                                "has_more": _github_has_more(response),
+                            }
+                            summary = {
+                                "account_login": login,
+                                "account_url": "https://github.com/" + login,
+                                "affiliation": "owner",
+                                "visibility_scope": "public_and_private" if private_access else "public_only",
+                                "private_access_available": private_access,
+                                "page_only": True,
+                                "note": "当前为分段读取的第 " + str(requested_page) + " 页；完整数量统计以第 1 页汇总为准。",
+                            }
+                        else:
+                            public_count = 0
+                            private_count = 0
+                            visible_count = 0
+                            pages_read = 0
+                            upstream_has_more = False
+                            for upstream_page in range(1, 101):
+                                params = {**repository_params, "page": upstream_page}
+                                response = await github_request(
+                                    "GET", repository_url, params=params, headers=github_headers,
+                                )
+                                response.raise_for_status()
+                                page_rows = response.json()
+                                if not isinstance(page_rows, list):
+                                    raise HTTPException(502, "GitHub 返回的仓库列表格式无效", headers=_PRIVATE_HEADERS)
+                                pages_read = upstream_page
+                                for row in page_rows[:50]:
+                                    if not isinstance(row, dict):
+                                        continue
+                                    full_name = str(row.get("full_name") or "").strip()
+                                    if not _GITHUB_REPO.fullmatch(full_name):
+                                        continue
+                                    is_private = row.get("private") is True
+                                    if is_private and not private_access:
+                                        continue
+                                    if is_private:
+                                        private_count += 1
+                                    else:
+                                        public_count += 1
+                                    visible_count += 1
+                                    if len(data) < 50:
+                                        data.append({
+                                            "full_name": full_name,
+                                            "description": str(row.get("description") or "")[:320],
+                                            "url": row.get("html_url"),
+                                            "private": is_private,
+                                            "default_branch": str(row.get("default_branch") or "")[:200],
+                                            "language": str(row.get("language") or "")[:100],
+                                            "stars": row.get("stargazers_count"),
+                                            "forks": row.get("forks_count"),
+                                            "open_issues": row.get("open_issues_count"),
+                                            "updated_at": row.get("updated_at"),
+                                        })
+                                upstream_has_more = _github_has_more(response)
+                                if not upstream_has_more:
+                                    break
+                            pagination_complete = not upstream_has_more
+                            notes = []
+                            if not private_access:
+                                notes.append("当前 OAuth 授权仅能读取 Public 仓库；Private 数量和账户总数无法确认。")
+                            if upstream_has_more:
+                                notes.append("仓库列表达到 100 页安全上限，当前计数仅覆盖已读取部分。")
+                            if not notes:
+                                notes.append("已完整读取当前 OAuth 账户拥有的 Public 与 Private 仓库。")
+                            summary = {
+                                "account_login": login,
+                                "account_url": "https://github.com/" + login,
+                                "affiliation": "owner",
+                                "visibility_scope": "public_and_private" if private_access else "public_only",
+                                "private_access_available": private_access,
+                                "visible_count": visible_count,
+                                "total_count": visible_count if private_access and pagination_complete else None,
+                                "public_count": public_count,
+                                "private_count": private_count if private_access else None,
+                                "public_count_complete": pagination_complete,
+                                "private_count_complete": private_access and pagination_complete,
+                                "count_complete": private_access and pagination_complete,
+                                "pagination_complete": pagination_complete,
+                                "pages_read": pages_read,
+                                "sampled_repository_count": len(data),
+                                "sample_truncated": False,
+                                "max_pages_reached": upstream_has_more,
+                                "note": " ".join(notes),
+                            }
+                            pagination = {
+                                "page": 1, "per_page": 50,
+                                "has_more": visible_count > 50 or upstream_has_more,
+                                "pages_read": pages_read,
+                                "total_count": visible_count,
+                            }
+
                     elif tool_name == "search_repositories":
                         query = payload.get("query")
                         query = query.strip() if isinstance(query, str) else ""
