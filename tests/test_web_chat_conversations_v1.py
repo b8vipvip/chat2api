@@ -1224,14 +1224,63 @@ def test_owned_empty_terminal_status_and_reference_only_reply_do_not_block_sync(
     assert normalize()["messages"][1]["requestId"] == rid
     with pytest.raises(LookupError):
         normalize("other")
-    with pytest.raises(ValueError,match="content is empty"):
-        normalize(records={})
+    without_owned_telemetry = normalize(records={})
+    assert [row["id"] for row in without_owned_telemetry["messages"]] == [
+        conversation["messages"][0]["id"]
+    ]
     message.update(requestId="",recoveryStatus="completed",references=[
         {"url":"https://docs.python.org/3/","title":"Python"}])
     assert normalize()["messages"][1]["references"][0]["url"] == "https://docs.python.org/3/"
     message.update(references=[],content="   ")
     with pytest.raises(ValueError,match="content is empty"):
         normalize()
+
+
+def test_empty_conversation_is_rejected_as_a_durable_record():
+    import pytest
+
+    conversation = {
+        "id": "c2a_empty_draft_0001",
+        "title": "新对话",
+        "model": "gpt-6",
+        "apiKeyId": "",
+        "createdAt": "2026-12-04T00:00:00Z",
+        "updatedAt": "2026-12-04T00:00:00Z",
+        "messages": [],
+    }
+    accounts = SimpleNamespace(owns_key=lambda _user, _key: False)
+    with pytest.raises(ValueError, match="no persistable messages"):
+        normalize_conversation(conversation["id"], conversation, accounts=accounts,
+                               telemetry={}, user_id="owner")
+
+
+def test_legacy_empty_conversation_rows_are_hidden_from_history_delta_and_search(tmp_path):
+    store = WebChatConversationStoreV1(tmp_path)
+    visible = _conversation("c2a_visible_history_001")
+    assert store.upsert("owner", visible, 0)[0]
+
+    empty_id = "c2a_legacy_empty_0001"
+    empty = {
+        "id": empty_id,
+        "title": "新对话",
+        "model": "gpt-6",
+        "apiKeyId": "",
+        "createdAt": "2026-12-04T00:00:00Z",
+        "updatedAt": "2026-12-04T00:00:01Z",
+        "messages": [],
+    }
+    with sqlite3.connect(store.path) as connection:
+        connection.execute(
+            """INSERT INTO web_chat_conversations
+               (user_id, conversation_id, revision, updated_at, deleted, payload)
+               VALUES (?, ?, 1, ?, 0, ?)""",
+            ("owner", empty_id, empty["updatedAt"], json.dumps(empty, ensure_ascii=False)),
+        )
+
+    assert [row["id"] for row in store.list_for_user("owner")] == [visible["id"]]
+    assert empty_id not in {row["id"] for row in store.delta_for_user("owner", {})}
+    assert empty_id not in {row["id"] for row in store.delta_for_user("owner", {empty_id: 1})}
+    assert store.search_for_user("owner", "新对话") == []
 
 
 def test_native_video_worker_socket_restart_reopens_canvas_and_webgl_channels(tmp_path):
