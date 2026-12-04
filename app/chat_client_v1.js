@@ -4139,7 +4139,8 @@
           ...(result.results_truncated ? {results_truncated:true,omitted_results_count:result.omitted_results_count} : {}),
           ...(result.single_result_truncated ? {single_result_truncated:true} : {}),
         };
-        const previewLimit = ["github.get_pull_request_files","github.compare_commits"].includes(rawName) ? 30000 : [
+        const previewLimit = ["github.get_pull_request_files","github.compare_commits","github.list_user_repositories"].includes(rawName)
+          ? 30000 : rawName === "github.analyze_user_repositories" ? 24000 : [
            "github.list_pull_review_threads","github.list_pull_review_thread_comments","github.get_pull_request_file_patch",
            "github.get_pull_request","github.list_pull_requests","github.list_pull_reviews",
            "github.list_pull_review_comments","github.list_pull_comments","github.list_workflow_runs",
