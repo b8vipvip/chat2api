@@ -1867,6 +1867,12 @@ def install_web_chat_conversations_v1(app: FastAPI) -> None:
                     or (operation not in {"status","cancel"} and (not _MESSAGE_ID_RE.fullmatch(holder) or holder.startswith("srv_")))):
                 raise ValueError("invalid task")
             raw_checkpoint = body.get("checkpoint")
+            tool_event_limit = body.get(
+                "tool_event_limit",
+                raw_checkpoint.get("tool_event_limit", 6) if isinstance(raw_checkpoint, dict) else 6,
+            )
+            if type(tool_event_limit) is not int or tool_event_limit not in {6, 36}:
+                raise ValueError("invalid tool event limit")
             if operation == "checkpoint" and isinstance(raw_checkpoint, dict):
                 raw_checkpoint = dict(raw_checkpoint)
                 raw_checkpoint.pop("resume_connections", None)
@@ -1896,7 +1902,7 @@ def install_web_chat_conversations_v1(app: FastAPI) -> None:
             result = await asyncio.to_thread(store.cancel_server_plugin_turn,str(user["user_id"]),cid,mid)
         else:
             result = await asyncio.to_thread(
-                store.plugin_task, str(user["user_id"]), cid, mid, operation, holder, checkpoint,
+                store.plugin_task, str(user["user_id"]), cid, mid, operation, holder, checkpoint, tool_event_limit,
             )
         # Full result rows are consumed only by the internal executor, not by
         # browser takeover responses (which may follow an OAuth account switch).
