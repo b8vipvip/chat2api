@@ -392,7 +392,7 @@ def test_deep_review_recovery_honors_36_call_budget_and_tool_history(tmp_path,mo
     clock,key,store,binding=_fixture(
         tmp_path,monkeypatch,initial=True,tool_event_limit=36,
     )
-    assert store.plugin_task(*key,"claim","holder_deep")["granted"]
+    assert store.plugin_task(*key,"takeover","srv_deep")["granted"]
     events=[{
         "toolName":"github.search_code",
         "callId":f"deep-prior-{index}",
@@ -413,7 +413,7 @@ def test_deep_review_recovery_honors_36_call_budget_and_tool_history(tmp_path,mo
             "start_tool_calls":33,"calls":planned,
         },
     }
-    assert store.plugin_task(*key,"checkpoint","holder_deep",checkpoint)["granted"]
+    assert store.plugin_task(*key,"checkpoint","srv_deep",checkpoint)["granted"]
     clock[0]+=181
 
     provider_calls=[]
