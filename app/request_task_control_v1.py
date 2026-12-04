@@ -90,8 +90,21 @@ async def expire_stale_running_requests(
                 },
             )
             if not accepted:
-                # A real Worker terminal won the race. Its status is
-                # authoritative and must not be replaced by this watchdog.
+                # A real Worker terminal won the race. Keep timeout provenance
+                # only when the Worker acknowledged the cancellation we just
+                # sent; a natural completion/error remains authoritative.
+                worker_acknowledged_cancel = (
+                    cancel_sent
+                    and state.terminal_event_type in {"chat.cancelled", "image.cancelled"}
+                )
+                if not worker_acknowledged_cancel:
+                    for key in (
+                        "admin_request_timeout",
+                        "admin_request_timeout_seconds",
+                        "admin_request_timeout_at",
+                        "admin_request_timeout_worker_cancel_error",
+                    ):
+                        state.diagnostics.pop(key, None)
                 continue
 
         latest = telemetry.get(request_id) or row
