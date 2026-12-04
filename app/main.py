@@ -4000,7 +4000,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 "probe_policy": state.probe_policy},
                 },
             )
-            started_at = time.perf_counter()
+            started_at = asyncio.get_running_loop().time()
             completed: dict[str, Any] | None = None
             while state.active_elapsed_seconds(started_at) < timeout_seconds:
                 remaining = timeout_seconds - state.active_elapsed_seconds(started_at)
