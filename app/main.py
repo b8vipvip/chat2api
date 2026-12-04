@@ -1617,7 +1617,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         })
         return {
             "success": True, "status": "cancelled",
-            "message": "请求已停止" if worker_cancel_sent else "服务端请求已停止，但 Worker 取消指令未确认",
+            "message": "服务端请求已停止，Worker 取消指令已发送" if worker_cancel_sent else "服务端请求已停止，但 Worker 取消指令未确认",
         }
 
     @app.get("/api/admin/requests/{request_id}", dependencies=[Depends(require_admin_key)])
@@ -3702,6 +3702,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     break
                 except asyncio.TimeoutError:
                     continue
+            # Non-streaming callers also honor the operator delivery gate if
+            # the Worker completed while this request was paused.
+            await state.wait_until_resumed()
             # The real image bytes must be on chat2api storage before the API
             # exposes any image URI; the historical data URI is never logged.
             try:
