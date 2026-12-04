@@ -2827,14 +2827,9 @@
       }
       if (toolName === "get_pull_request_files") {
         return rows.slice(0,30).map(row => ({
-          repository:String(row.repository || "").slice(0,120),number:row.number,
-          page:row.page,has_more:row.has_more === true,
           filename:String(row.filename || "").slice(0,500),
           status:String(row.status || "").slice(0,40),
           additions:row.additions,deletions:row.deletions,changes:row.changes,
-          sha:String(row.sha || "").slice(0,40),
-          ...(row.previous_filename ? {previous_filename:String(row.previous_filename).slice(0,500)} : {}),
-          patch_available:row.patch_available === true,
         }));
       }
       if (toolName === "get_pull_request_file_patch") {
@@ -2972,10 +2967,9 @@
           })) : [],
           files:Array.isArray(row.files) ? row.files.slice(0,20).map(file => ({
             filename:String(file.filename || "").slice(0,500),
-            ...(file.previous_filename ? {previous_filename:String(file.previous_filename).slice(0,500)} : {}),
             status:String(file.status || "").slice(0,40),
             additions:file.additions,deletions:file.deletions,changes:file.changes,
-            patch:String(file.patch || "").slice(0,300),
+            patch:String(file.patch || "").slice(0,200),
             patch_available:file.patch_available === true,patch_truncated:file.patch_truncated === true,
           })) : [],
           files_returned_by_github:row.files_returned_by_github,
@@ -3847,11 +3841,9 @@
               }))
             : rawName === "github.get_pull_request_files"
               ? result.results.map(row => ({
-                  repository:String(row.repository || args.repository || "").slice(0,120),number:row.number,
-                  page:row.page,filename:String(row.filename || "").slice(0,500),
-                  status:String(row.status || "").slice(0,40),additions:row.additions,deletions:row.deletions,
-                  changes:row.changes,
-                  ...(row.previous_filename ? {previous_filename:String(row.previous_filename).slice(0,500)} : {}),
+                  filename:String(row.filename || "").slice(0,500),
+                  status:String(row.status || "").slice(0,40),
+                  additions:row.additions,deletions:row.deletions,changes:row.changes,
                 }))
               : rawName === "github.get_pull_request"
                 ? result.results.map(row => ({
@@ -3879,10 +3871,9 @@
                     total_commits:row.total_commits,merge_base_sha:String(row.merge_base_sha || "").slice(0,40),
                     files:Array.isArray(row.files) ? row.files.slice(0,20).map(file => ({
                       filename:String(file.filename || "").slice(0,500),
-                      ...(file.previous_filename ? {previous_filename:String(file.previous_filename).slice(0,500)} : {}),
                       status:String(file.status || "").slice(0,40),
                       additions:file.additions,deletions:file.deletions,changes:file.changes,
-                      patch:String(file.patch || "").slice(0,300),
+                      patch:String(file.patch || "").slice(0,200),
                     })) : [],
                     files_returned_by_github:row.files_returned_by_github,files_included:row.files_included,
                     files_truncated:row.files_truncated === true,files_has_more:row.files_has_more === true,
