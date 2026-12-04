@@ -1920,9 +1920,35 @@ class DotStore:
     def _prune_devices(self, db, now):
         db.execute("DELETE FROM dot_device_pairings WHERE expires<=?",(now,))
         db.execute("DELETE FROM dot_local_devices WHERE expires<=?",(now,))
+        # Device expiry is a revocation boundary, not merely an availability
+        # check. Erase completed encrypted evidence too; otherwise it would
+        # remain on disk until retention cleanup even though its device expired.
+        db.execute("""UPDATE dot_device_jobs SET
+            status=CASE WHEN status IN ('claimed','interrupted') THEN 'interrupted' ELSE 'cancelled' END,
+            claim_hash='',result='',result_encrypted=0,arguments='{}',frame_sha256='',updated=?
+            WHERE status!='deleted'
+            AND NOT EXISTS(SELECT 1 FROM dot_local_devices d
+                WHERE d.id=dot_device_jobs.device_id AND d.owner=dot_device_jobs.owner)
+            AND (status NOT IN ('cancelled','interrupted') OR claim_hash!='' OR result!=''
+                OR result_encrypted!=0 OR arguments!='{}' OR frame_sha256!='')""",(now,))
         db.execute("""UPDATE dot_device_jobs SET status=CASE WHEN status='claimed' THEN 'interrupted' ELSE 'cancelled' END,
-            claim_hash='',result='',result_encrypted=0,arguments='{}',frame_sha256='',updated=? WHERE status IN ('queued','claimed','pending_approval') AND
-            (expires<=? OR NOT EXISTS(SELECT 1 FROM dot_local_devices d WHERE d.id=dot_device_jobs.device_id AND d.owner=dot_device_jobs.owner))""",(now,now))
+            claim_hash='',result='',result_encrypted=0,arguments='{}',frame_sha256='',updated=?
+            WHERE status IN ('queued','claimed','pending_approval') AND expires<=?""",(now,now))
+        orphan_evidence = """device_evidence_id IN (
+            SELECT j.id FROM dot_device_jobs j WHERE j.owner=dot_tasks.owner
+            AND NOT EXISTS(SELECT 1 FROM dot_local_devices d WHERE d.owner=j.owner AND d.id=j.device_id))"""
+        missing_device = """(local_device_id!='' AND NOT EXISTS(
+            SELECT 1 FROM dot_local_devices d WHERE d.owner=dot_tasks.owner AND d.id=dot_tasks.local_device_id))"""
+        revoked = "(" + orphan_evidence + " OR " + missing_device + ")"
+        db.execute(f"""UPDATE dot_tasks SET stop_requested=1,device_evidence_id='',
+            local_device_id='',local_device_job_id='',error='Local device authorization expired',updated=?
+            WHERE status IN ('running','manual') AND {revoked}""",(now,))
+        db.execute(f"""UPDATE dot_tasks SET status='cancelled',stop_requested=1,device_evidence_id='',
+            local_device_id='',local_device_job_id='',error='Local device authorization expired',
+            updated=?,lease_until=0 WHERE status IN ('queued','scheduled','paused','pending_approval')
+            AND {revoked}""",(now,))
+        db.execute(f"""UPDATE dot_tasks SET device_evidence_id='',local_device_id='',local_device_job_id=''
+            WHERE {revoked}""")
         db.execute("""UPDATE dot_device_jobs SET status='interrupted',claim_hash='',result='',result_encrypted=0,updated=?
             WHERE action='preview' AND status='claimed' AND preview_started>0
             AND preview_started+?<=?""",(now,LOCAL_PREVIEW_DURATION_SECONDS,now))
