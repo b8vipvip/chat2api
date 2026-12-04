@@ -112,10 +112,10 @@ def _patch_admin_html() -> bool:
         raise RuntimeError(f"{PATCH_ID}: expected one canonical request-history row renderer")
     html = html.replace(row_old, row_new, 1)
 
-    colspan_count = html.count("colSpan=13")
+    colspan_count = html.count("colSpan=14")
     if colspan_count != 3:
-        raise RuntimeError(f"{PATCH_ID}: expected three canonical request-history colSpan=13 markers, found {colspan_count}")
-    html = html.replace("colSpan=13", "colSpan=14")
+        raise RuntimeError(f"{PATCH_ID}: expected three canonical request-history colSpan=14 markers, found {colspan_count}")
+    html = html.replace("colSpan=14", "colSpan=15")
     admin_module.ADMIN_HTML = html
     return True
 
