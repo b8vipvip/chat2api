@@ -103,10 +103,12 @@ def test_github_inventory_intent_requires_account_scope_and_count_or_list_langua
     assert recovery._is_github_inventory_request("@github 你能否看到我的github仓库有几个项目？")
     assert recovery._is_github_inventory_request("@GitHub list my repositories")
     assert recovery._is_github_inventory_request("@GitHub 你能否读取我的github仓库信息？")
+    assert recovery._is_github_inventory_request("你能否读取我的仓库信息？")
     assert not recovery._is_github_inventory_request("@github search repositories for chat2api")
     assert not recovery._is_github_inventory_request("@github how many repositories does openai have?")
     assert not recovery._is_github_inventory_request("仓库有几个项目")
     assert recovery._is_github_asset_analysis_request("@GitHub 分析我账户所有仓库的技术栈、项目类型、依赖和关联，生成资产清单")
+    assert recovery._is_github_asset_analysis_request("分析我名下仓库的技术栈和依赖")
     assert not recovery._is_github_asset_analysis_request("@GitHub 分析 openai/repo 的技术栈")
 
 
