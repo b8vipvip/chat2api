@@ -15,6 +15,7 @@ class Element {
   getAttribute(name){return Object.prototype.hasOwnProperty.call(this.attributes,name)?this.attributes[name]:null;}
   dispatchEvent(event){(this.dispatchedEvents??=[]).push(event.type);return true;}
   setAttribute(name,value){this.attributes[name]=String(value);}
+  removeAttribute(name){delete this.attributes[name];}
   click(){
     if(this.type==="checkbox")this.checked=!this.checked;
     else if(this.type==="radio")this.checked=true;
