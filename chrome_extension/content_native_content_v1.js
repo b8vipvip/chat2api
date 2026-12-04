@@ -655,7 +655,8 @@
       if(ariaDisabledRaw!==null && !["true","false"].includes(ariaDisabledRaw))return null;
       const popupKind=element.getAttribute?.("aria-haspopup");
       if ((popupKind==="menu" || popupKind==="dialog") &&
-          element.getAttribute?.("aria-expanded")!==null) {
+          element.getAttribute?.("aria-expanded")!==null &&
+          !(popupKind==="menu" && semanticRole==="menuitem" && element.closest?.("[role='menu']"))) {
         const roots=scopedRoots?.length?scopedRoots:[reply];
         const expanded=element.getAttribute?.("aria-expanded");
         const panel=nativeMenuDialogPopup(element,roots);
