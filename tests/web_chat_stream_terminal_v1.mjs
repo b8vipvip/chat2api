@@ -14,6 +14,10 @@ const productionLimit = vm.runInNewContext(source.slice(limitStart, limitEnd) + 
   MAX_ASSISTANT_MESSAGE_CHARS:assistantLimit, ASSISTANT_TRUNCATION_NOTICE:assistantNotice,
 });
 
+const intentStart = source.indexOf("  function isGithubAccountRepositoryRequest(");
+const intentEnd = source.indexOf("\n  function ", intentStart + 1);
+assert.ok(intentStart >= 0 && intentEnd > intentStart);
+const intentHelper = source.slice(intentStart, intentEnd);
 const start = source.indexOf("  function appendDelta(");
 const end = source.indexOf("  async function loadModels(", start);
 assert.ok(start >= 0 && end > start);
@@ -123,7 +127,7 @@ async function send(chunks, close = true, onCancel = () => {}, scenario = {}) {
     },
   });
   // Keep the separate native-content sidecar out of this generation-stream test.
-  const sendSource = source.slice(start, end).replace("      void streamNativeContent(requestId);\n", "");
+  const sendSource = intentHelper + "\n" + source.slice(start, end).replace("      void streamNativeContent(requestId);\n", "");
   assert.ok(!sendSource.includes("void streamNativeContent(requestId);"));
   const sendMessage = vm.runInContext(sendSource + "\nsendMessage", context);
   await sendMessage("test question");
