@@ -94,6 +94,20 @@ def test_web_chat_conversations_sync_between_two_browser_profiles(tmp_path: Path
                 assert device_a.request.get(base_url + "/api/user/keys").json()["data"] == []
                 assert device_b.request.get(base_url + "/api/user/keys").json()["data"] == []
 
+                # New Chat creates an in-memory draft only. Repeatedly opening
+                # and abandoning drafts must not create durable server history.
+                page_a.locator("#newChatButton").click()
+                page_a.locator("#newChatButton").click()
+                assert page_a.locator(".conversation-title").count() == 0
+                page_a.wait_for_timeout(650)
+                assert device_a.request.get(base_url + "/api/user/chat/conversations").json()["data"] == []
+                page_a.reload(wait_until="domcontentloaded")
+                page_a.locator("#conversationList .muted-empty").wait_for(
+                    state="visible", timeout=15000,
+                )
+                assert page_a.locator("#conversationList .muted-empty").inner_text() == "还没有对话"
+                assert page_a.locator(".conversation-title").count() == 0
+
                 conversation_id = "conv_browser_sync_001"
                 created_at = "2026-11-20T00:00:00Z"
                 conversation_payload = {
