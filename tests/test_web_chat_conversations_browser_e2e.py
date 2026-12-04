@@ -205,16 +205,14 @@ def test_web_chat_conversations_sync_between_two_browser_profiles(tmp_path: Path
                 )
                 page_b.get_by_text("History reply 0497").wait_for(state="visible", timeout=15000)
                 assert page_b.locator(".message").count() == 500
-                tool_summary = page_b.get_by_text("browser.search · 已完成")
+                tool_summary = page_b.locator(".message-tool-event-status").filter(
+                    has_text="browser · 插件调用 · 已完成"
+                )
                 tool_summary.wait_for(state="visible", timeout=10000)
-                # Citation-bearing tool details are intentionally expanded on
-                # first render; clicking the summary here would collapse them.
-                assert page_b.locator(".message-tool-event").first.evaluate(
-                    "(node) => node.open"
-                )
-                page_b.get_by_text("Found two search results.").wait_for(
-                    state="visible", timeout=10000,
-                )
+                # Provider debug output and raw arguments are deliberately not
+                # exposed in the conversation; only safe status and references remain.
+                assert page_b.locator(".message-tool-event").count() == 0
+                assert page_b.get_by_text("Found two search results.", exact=True).count() == 0
                 citation_links = page_b.locator(".message-tool-reference")
                 # One source comes from the final assistant annotation and one
                 # from the completed browser.search tool result. Both must be
