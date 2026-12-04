@@ -1680,10 +1680,10 @@
   function saveHistory() {
     if (!state.storageKey) return;
     state.conversations = retainRecentConversations(state.conversations, state.activeConversationId);
-    state.conversations = retainRecentConversations(state.conversations, state.activeConversationId);
     persistHistorySnapshot();
     if (state.remoteSyncReady) {
-      state.conversations.forEach((conversation) => scheduleConversationSync(conversation.id));
+      state.conversations.filter(hasPersistableConversation)
+        .forEach((conversation) => scheduleConversationSync(conversation.id));
     }
   }
 
