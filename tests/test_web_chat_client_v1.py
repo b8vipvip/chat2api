@@ -285,7 +285,7 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert "citationTextForMessage" in script.text
         assert "引用来源" in script.text
         assert 'eventName === "chat.references"' in script.text
-        assert "const toolEvents = normalizeToolEvents(message.toolEvents,message.role)" in script.text
+        assert "const toolEvents = normalizeToolEvents(message.toolEvents,message.role,toolEventLimit)" in script.text
         assert "expected_revision" in script.text
         assert "orphanedFileIds" not in script.text
         assert "remainingFileIds" not in script.text
@@ -308,8 +308,8 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert 'assistant.requestId = "";' in script.text
         assert 'message.recoveryStatus === "tool_planning"' in script.text
         assert "页面刷新导致工具调用中断" in script.text
-        assert "maxRounds = 3" in script.text
-        assert "maxToolCalls = 9" in script.text
+        assert "maxRounds = extendedToolBudget ? 36 : 3" in script.text
+        assert "maxToolCalls = extendedToolBudget ? 36 : 9" in script.text
         assert "knownGmailMessageIds" in script.text
         assert 'role:"tool"' in script.text
         assert "stream:false" in script.text
@@ -735,16 +735,17 @@ def test_github_plugin_ui_prompts_for_oauth_scope_reauthorization() -> None:
     assert 'name:"github.get_pull_request_file_patch"' in source
     assert 'name:"github.list_pull_request_linked_issues"' in source
     assert "knownGithubLinkedIssueCursorRefs" in source
-    assert "evidenceBudget = 50000" in source
+    assert "evidenceBudget = 100000" in source
     assert "resultPreview:event.resultPreview.slice(0,30000)" in source
     assert "previous_filename" in source
     assert "knownGithubPageRefs" in source
-    assert "const maxToolCalls = deepReviewRequested ? 36 : 9" in source
-    assert "const maxRounds = deepReviewRequested ? 12 : 3" in source
-    assert "value.slice(-36)" in source
-    assert "assistant.toolEventLimit = deepReviewRequested ? 36 : 6" in source
-    assert "priorPluginEvidence.length >= 16" in source
-    assert "evidenceBudget = 100000" in source
+    assert "const maxToolCalls = extendedToolBudget ? 36 : 9" in source
+    assert "const maxRounds = extendedToolBudget ? 36 : 3" in source
+    assert "value.slice(-eventLimit)" in source
+    assert "const eventLimit = limit === 36 ? 36 : 6" in source
+    assert "assistant.toolEventLimit = extendedToolBudget ? 36 : 6" in source
+    assert "priorPluginEvidence.length < 16 && weight <= evidenceBudget" in source
+    assert "priorPluginProvenance.length < 36" in source
     assert "file_offset" in source and "next_file_offset" in source
     assert "Read up to 30 changed-file names" in source
     assert "async function callPluginTool" in source

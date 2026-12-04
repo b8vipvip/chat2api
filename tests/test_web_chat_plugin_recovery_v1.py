@@ -182,6 +182,17 @@ def test_detached_plugin_turn_reads_authenticated_repository_inventory_and_passe
             {"full_name":"wikia2/private-one","private":True,"url":"https://github.com/wikia2/private-one"},
             {"full_name":"wikia2/public-two","private":False,"url":"https://github.com/wikia2/public-two"},
         ]})
+    def assert_inventory_result(body):
+        tool_messages = [json.loads(message["content"]) for message in body.model_dump()["messages"]
+                         if message["role"] == "tool"]
+        inventory = [row for row in tool_messages if row["name"] == "github.list_user_repositories"]
+        assert len(inventory) == 1 and inventory[0]["status"] == 200
+        result = json.loads(inventory[0]["untrusted_provider_result"])
+        assert result["summary"] == summary
+        assert [row["full_name"] for row in result["data"]] == [
+            "wikia2/public-one", "wikia2/private-one", "wikia2/public-two",
+        ]
+
     async def adapter(body,request,client,rid,principal):
         assert principal.key_id=="owner-key"
         model_calls.append(rid)
@@ -193,10 +204,10 @@ def test_detached_plugin_turn_reads_authenticated_repository_inventory_and_passe
                 # the language-model planner returns no tool call.
                 result='{"tool_calls":[]}'
             else:
-                assert '"total_count":3' in prompt and '"private_count":1' in prompt
+                assert_inventory_result(body)
                 result='{"tool_calls":[]}'
         else:
-            assert '"public_count":2' in prompt and '"private_count":1' in prompt
+            assert_inventory_result(body)
             assert "private_count 为 null 代表未授权或未知，不是 0" in prompt
             result="GitHub 账户 wikia2 有 3 个仓库：Public 2 个，Private 1 个。"
         return JSONResponse({"choices":[{"message":{"content":result}}]})

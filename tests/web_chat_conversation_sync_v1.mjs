@@ -7,6 +7,12 @@ const source = readFileSync("app/chat_client_v1.js", "utf8");
 const start = source.indexOf("  function messageContentWeight(");
 const end = source.indexOf("  async function syncServerConversations(", start);
 assert.ok(start >= 0 && end > start, "conversation merge helpers must remain extractable");
+const retentionHelpers = source.slice(
+  source.indexOf("  function hasPersistableConversation("),
+  source.indexOf("  function messageContentWeight("),
+);
+assert.ok(retentionHelpers.includes("function retainRecentConversations("));
+const userMessage = (content) => ({role:"user",content});
 const referenceHelpersStart = source.indexOf("  function cleanToolReferenceText(");
 const referenceHelpersEnd = source.indexOf("  function toolReferencesEqual(", referenceHelpersStart);
 assert.ok(referenceHelpersStart >= 0 && referenceHelpersEnd > referenceHelpersStart,
@@ -135,7 +141,7 @@ test("conversation sync retries transient transport failures with bounded backof
     apiKeyId:"",
     createdAt:"2026-11-23T00:00:00Z",
     updatedAt:"2026-11-23T00:00:01Z",
-    messages:[],
+    messages:[userMessage("retry me")],
     serverRevision:0,
   };
   const state = {
@@ -188,7 +194,7 @@ test("conversation sync retries transient transport failures with bounded backof
     toast() {},
   });
   const api = vm.runInContext(
-    source.slice(syncStart,syncEnd) + "\n({scheduleConversationSync,syncConversationToServer})",
+    retentionHelpers + source.slice(syncStart,syncEnd) + "\n({scheduleConversationSync,syncConversationToServer})",
     context,
   );
 
@@ -301,7 +307,7 @@ test("stale same-query search responses cannot overwrite a newer search", async 
 
 
 function deleteHarness(fetcher) {
-  const row = {id:"c2a_delete_test_001",title:"original",serverRevision:3,messages:[{id:"m1",content:"unsynced text"}]};
+  const row = {id:"c2a_delete_test_001",title:"original",serverRevision:3,messages:[{id:"m1",role:"user",content:"unsynced text"}]};
   const other = {id:"c2a_delete_test_002",title:"other",serverRevision:1,messages:[]};
   const searchController = new AbortController();
   const state = {
@@ -326,7 +332,7 @@ function deleteHarness(fetcher) {
   const uiEnd=source.indexOf("  function renameConversation(",uiStart);
   const mutationStart=source.indexOf("  async function fetchConversationMutation(");
   const mutationEnd=source.indexOf("  async function syncConversationToServer(",mutationStart);
-  const api=vm.runInContext(source.slice(mutationStart,mutationEnd)+source.slice(deleteStart,deleteEnd)+source.slice(uiStart,uiEnd)+
+  const api=vm.runInContext(retentionHelpers+source.slice(mutationStart,mutationEnd)+source.slice(deleteStart,deleteEnd)+source.slice(uiStart,uiEnd)+
     "\n({deleteConversation,deleteConversationFromServer})",context);
   return {state,row,other,api,saves,warnings,searchController};
 }
@@ -358,7 +364,7 @@ test("failed or unconfirmed DELETE keeps the original conversation and clears th
     h.api.deleteConversation(h.row.id);
     await new Promise(r=>setImmediate(r));
     assert.equal(h.state.pendingConversationDeletes.size,0);
-    assert.equal(h.state.conversations[0].messages[0].content,"unsynced text");
+    assert.equal(h.state.conversations.find(row=>row.id===h.row.id).messages[0].content,"unsynced text");
     assert.equal(h.warnings.length,1);
     assert.ok(h.saves.at(-1).includes(h.row.id));
   }
@@ -366,20 +372,21 @@ test("failed or unconfirmed DELETE keeps the original conversation and clears th
 
 test("delete conflict keeps the latest server revision for explicit reconfirmation", async () => {
   const h=deleteHarness(async()=>({ok:false,status:409,json:async()=>({
-    conversation:{id:"c2a_delete_test_001",revision:7,title:"remote edit",messages:[]}
+    conversation:{id:"c2a_delete_test_001",revision:7,title:"remote edit",messages:[userMessage("unsynced text")]}
   })}));
   h.api.deleteConversation(h.row.id);
   await new Promise(r=>setImmediate(r));
   assert.equal(h.state.pendingConversationDeletes.size,0);
-  assert.equal(h.state.conversations[0].title,"remote edit");
-  assert.equal(h.state.conversations[0].serverRevision,7);
+  assert.equal(h.state.conversations.find(row=>row.id===h.row.id).title,"remote edit");
+  assert.equal(h.state.conversations.find(row=>row.id===h.row.id).serverRevision,7);
   assert.match(h.warnings[0],/再次确认删除/);
 });
 
 test("import does not switch away from a Voice session started while import was in flight", async () => {
   const state={streaming:false,voiceActive:false,pendingImages:[],pendingFiles:[],
     activeConversationId:"voice-chat",conversations:[
-      ...Array.from({length:14},(_,i)=>({id:"older-"+i})),{id:"voice-chat"}
+      ...Array.from({length:14},(_,i)=>({id:"older-"+i,messages:[userMessage("saved history")]})),
+      {id:"voice-chat",messages:[userMessage("start voice")]}
     ],remoteSyncFingerprints:new Map()};
   let resolve;
   const context=vm.createContext({state,MAX_CONVERSATIONS:15,
@@ -391,7 +398,7 @@ test("import does not switch away from a Voice session started while import was 
   });
   const start=source.indexOf("  async function importConversationJson(");
   const end=source.indexOf("  async function bootstrap(",start);
-  const run=vm.runInContext(source.slice(start,end)+"\nimportConversationJson",context);
+  const run=vm.runInContext(retentionHelpers+source.slice(start,end)+"\nimportConversationJson",context);
   const file={size:2,text:async()=>"{}"};
   state.voiceActive=true;
   await assert.rejects(run(file),/实时语音/);
@@ -399,7 +406,7 @@ test("import does not switch away from a Voice session started while import was 
   const task=run(file);
   await new Promise(r=>setImmediate(r));
   state.voiceActive=true;
-  resolve({ok:true,json:async()=>({conversation:{id:"imported",revision:1}})});
+  resolve({ok:true,json:async()=>({conversation:{id:"imported",revision:1,updatedAt:"2026-12-04T00:00:00Z",messages:[userMessage("imported history")]}})});
   await task;
   assert.equal(state.activeConversationId,"voice-chat");
   assert.equal(state.conversations[0].id,"imported");
@@ -570,7 +577,7 @@ test("plugin catalog ignores old account responses and clears stale grants on fa
   const mentionMenuSnapshots=[];
   const state={user:{user_id:"a"},pluginCatalog:[],selectedPlugins:[]};
   const ctx=vm.createContext({
-    state,apiJson:()=>new Promise((resolve,reject)=>requests.push({resolve,reject})),
+    state,$:()=>null,apiJson:()=>new Promise((resolve,reject)=>requests.push({resolve,reject})),
     updatePluginPickerButton(){},renderPluginCatalog(){},restorePluginSelection(){},recordClientDiagnostic(){},
     updatePluginMentionMenu(){
       mentionMenuSnapshots.push({
@@ -706,7 +713,7 @@ test("search hydration does not replace live messages or evict the active conver
 
 test("a revision conflict or tombstone cannot detach a live assistant from the conversation", async () => {
   for (const deleted of [false,true]) {
-    const assistant={id:"m1",requestId:"req_active",pending:true,content:"live"};
+    const assistant={id:"m1",role:"assistant",requestId:"req_active",pending:true,content:"live"};
     const conversation={id:"c2a_live_conflict",serverRevision:1,messages:[assistant]};
     const state={remoteSyncReady:true,remoteSyncTimers:new Map(),remoteSyncInFlight:new Map(),
       remoteSyncAgain:new Set(),remoteSyncFingerprints:new Map(),remoteSyncRetryCounts:new Map(),
@@ -724,7 +731,7 @@ test("a revision conflict or tombstone cannot detach a live assistant from the c
     });
     const start=source.indexOf("  function scheduleConversationSync(");
     const end=source.indexOf("  async function deleteConversationFromServer(",start);
-    const sync=vm.runInContext(source.slice(start,end)+"\nsyncConversationToServer",ctx);
+    const sync=vm.runInContext(retentionHelpers+source.slice(start,end)+"\nsyncConversationToServer",ctx);
     await sync(conversation.id);
     assert.equal(state.conversations[0],conversation);
     assert.equal(conversation.messages[0],assistant);
@@ -735,8 +742,8 @@ test("a revision conflict or tombstone cannot detach a live assistant from the c
 
 
 test("incremental conversation pull applies tombstones and rejects an in-flight stale snapshot", async () => {
-  const a={id:"old",serverRevision:1,messages:[],updatedAt:"1"};
-  const b={id:"new",serverRevision:1,messages:[],updatedAt:"2"};
+  const a={id:"old",serverRevision:1,messages:[userMessage("removed history")],updatedAt:"1"};
+  const b={id:"new",serverRevision:1,messages:[userMessage("retained history")],updatedAt:"2"};
   const state={user:{user_id:"u"},storageKey:"u",remoteSyncReady:true,conversations:[a,b],
     activeConversationId:"old",pendingImages:[],pendingFiles:[],recoveryInFlight:new Set(),
     pendingConversationDeletes:new Set(),remoteSyncInFlight:new Map(),remoteSyncTimers:new Map(),
@@ -751,7 +758,7 @@ test("incremental conversation pull applies tombstones and rejects an in-flight 
   });
   const start=source.indexOf("  function canPullConversationDelta(");
   const end=source.indexOf("  function scheduleConversationSync(",start);
-  const pull=vm.runInContext(source.slice(start,end)+"\npullConversationDelta",ctx);
+  const pull=vm.runInContext(retentionHelpers+source.slice(start,end)+"\npullConversationDelta",ctx);
   const stale=pull();
   assert.equal(sent.known.old,1);
   state.streaming=true;
