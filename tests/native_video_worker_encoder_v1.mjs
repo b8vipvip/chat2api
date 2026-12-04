@@ -155,7 +155,7 @@ assert.match(startFn,/waitingKeyframe:true/);
     "WebGL context lifecycle helpers must remain independently testable");
   const lifecycle=vm.runInNewContext(
     source.slice(lifecycleStart,lifecycleEnd)+
-      "\\n({bindNativeVideoContextListeners,removeNativeVideoContextListeners})",
+      "\n({bindNativeVideoContextListeners,removeNativeVideoContextListeners})",
     {},
   );
   const listeners=new Map(),removed=[];
