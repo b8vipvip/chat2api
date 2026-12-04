@@ -26,8 +26,8 @@ test("Web Chat planner can select only explicitly listed server-side read-only t
     "[User]",
     "@github 读取我已连接的仓库",
     "[System]",
-    "你是 chat2api Web Chat plugin-planner。",
-    "可用工具定义：github.list_user_repositories",
+    "[chat2api Web Chat plugin-planner system instruction]",
+    "chat2api read-only tool allowlist (JSON schemas). 可用工具定义：github.list_user_repositories",
     "只输出 JSON tool_calls。",
   ].join("\n");
   await h.context.handleServerMessage({type:"chat.request",request_id:"req-planner",prompt});
