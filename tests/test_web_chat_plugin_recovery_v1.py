@@ -143,6 +143,7 @@ def test_detached_plugin_turn_reads_authenticated_repository_inventory_and_passe
                 result='{"tool_calls":[]}'
         else:
             assert '"public_count":2' in prompt and '"private_count":1' in prompt
+            assert "private_count 为 null 代表未授权或未知，不是 0" in prompt
             result="GitHub 账户 wikia2 有 3 个仓库：Public 2 个，Private 1 个。"
         return JSONResponse({"choices":[{"message":{"content":result}}]})
     state=SimpleNamespace(web_chat_conversations=store,plugin_oauth_store=object(),
