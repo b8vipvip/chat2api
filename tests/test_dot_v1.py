@@ -1945,15 +1945,16 @@ def test_expired_device_retention_returns_manual_stop_candidates(tmp_path,monkey
         db.execute("UPDATE dot_local_devices SET expires=? WHERE owner=? AND id=?",
             (time.time()-1,owner,device["id"]))
 
-    candidates=store.prune_device_retention()
-    # Device revocation is scanned before manual lease expiry in the runtime tick.
-    # Expiring the lease afterwards must preserve the device-expiry cancellation target.
-    store.expire_manual()
     expected={
         (owner,local_task["id"],local_claim["request_id"]),
         (owner,evidence_task["id"],evidence_claim["request_id"]),
     }
+    candidates=store.prune_device_retention()
+    # Device revocation is scanned before manual lease expiry in the runtime tick.
+    # Expiring the lease afterwards must preserve and return the cancellation targets.
+    lease_candidates=store.expire_manual()
     assert {(row["owner"],row["id"],row["request_id"]) for row in candidates}==expected
+    assert {(row["owner"],row["id"],row["request_id"]) for row in lease_candidates}==expected
     assert {(row["owner"],row["id"],row["request_id"])
             for row in store.device_manual_stop_candidates(owner,device["id"])}==expected
     rows={item["id"]:item for item in store.list(owner)}
