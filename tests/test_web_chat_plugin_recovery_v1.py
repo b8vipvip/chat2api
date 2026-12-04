@@ -9,7 +9,7 @@ from app import web_chat_plugin_recovery_v1 as recovery
 from app import web_chat_conversations_v1 as conversations
 
 
-def _fixture(tmp_path, monkeypatch, *, initial=False):
+def _fixture(tmp_path, monkeypatch, *, initial=False, tool_event_limit=6):
     clock=[1000.0]
     monkeypatch.setattr(conversations.time,"time",lambda:clock[0])
     uid,cid,mid="alice","c2a_recovery_task_01","message_assistant_01"
@@ -19,7 +19,8 @@ def _fixture(tmp_path, monkeypatch, *, initial=False):
         "messages":[{"id":"message_user_001","role":"user","content":"Inspect owner/repo #12",
                      "createdAt":"2026-11-28T01:00:00Z","requestId":"","pending":False,"recoveryStatus":"","lastEventId":0},
                     {"id":mid,"role":"assistant","content":"","createdAt":"2026-11-28T01:00:00Z",
-                     "requestId":"","pending":True,"recoveryStatus":"tool_planning","lastEventId":0}]}
+                     "requestId":"","pending":True,"recoveryStatus":"tool_planning","lastEventId":0,
+                     **({"toolEventLimit":36} if tool_event_limit == 36 else {})}]}
     binding="a"*64
     assert store.upsert(uid,conversation,0,plugin_start=(mid,{"github":binding}) if initial else None)[0]
     key=(uid,cid,mid)
@@ -386,3 +387,58 @@ def test_artifact_pr_patch_compare_and_prior_turn_provenance():
     args_only=recovery._prior_context_rows(args_only_conversation,"new",bindings)
     assert len(args_only)==1 and args_only[0]["result"]["body"]["data"]==[]
     assert recovery._allowed("github.get_issue",repo|{"issue_number":44},prompt,args_only,bindings)
+
+def test_deep_review_recovery_honors_36_call_budget_and_tool_history(tmp_path,monkeypatch):
+    clock,key,store,binding=_fixture(
+        tmp_path,monkeypatch,initial=True,tool_event_limit=36,
+    )
+    assert store.plugin_task(*key,"claim","holder_deep")["granted"]
+    events=[{
+        "toolName":"github.search_code",
+        "callId":f"deep-prior-{index}",
+        "resultId":f"deep-prior-result-{index}",
+        "status":"completed",
+        "arguments":"{}",
+        "output":"prior result",
+    } for index in range(33)]
+    planned=[{
+        "name":"github.get_issue",
+        "arguments":{"repository":"owner/repo","issue_number":100+index},
+    } for index in range(3)]
+    checkpoint={
+        "rounds":1,"tool_calls":33,"tool_events":events,"tool_event_limit":36,
+        "auto_resume":True,"resume_connections":{"github":binding},
+        "plan":{
+            "request_id":"req_deep_plan_123456","model":"gpt-6",
+            "start_tool_calls":33,"calls":planned,
+        },
+    }
+    assert store.plugin_task(*key,"checkpoint","holder_deep",checkpoint)["granted"]
+    clock[0]+=181
+
+    provider_calls=[]
+    async def provider(user,provider_name,tool,args):
+        provider_calls.append((provider_name,tool,args))
+        return JSONResponse({"data":[{"number":args["issue_number"],"title":"Deep result"}]})
+    async def adapter(body,request,client,rid,principal):
+        assert principal.key_id=="owner-key"
+        return JSONResponse({"choices":[{"message":{"content":"Deep review completed"}}]})
+
+    state=SimpleNamespace(
+        web_chat_conversations=store,
+        plugin_oauth_store=object(),
+        execute_plugin_provider_tool=provider,
+        chat_completions_adapter=adapter,
+        telemetry=SimpleNamespace(get=lambda rid:None,get_many_persisted=lambda ids:{}),
+    )
+    app=SimpleNamespace(state=state)
+    monkeypatch.setattr(recovery,"_allowed",lambda *args,**kwargs:True)
+    assert store.expired_plugin_candidates()==[key]
+    assert asyncio.run(recovery.recover_one(app,key))
+    assert len(provider_calls)==3
+    saved=store.get_for_user(*key[:2])
+    answer=saved["messages"][-1]
+    assert answer["content"]=="Deep review completed"
+    assert answer["toolEventLimit"]==36
+    assert len(answer["toolEvents"])==36
+    assert store.plugin_task(*key,"status")["state"]=="completed"
