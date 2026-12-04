@@ -28,7 +28,7 @@ _BASE_HEADER = (
 )
 _FINAL_HEADER = (
     '<thead><tr><th>时间（北京时间）</th><th>请求ID</th><th>类型</th><th>状态</th><th>Key</th>'
-    '<th>设备标识</th><th>模型</th><th>附件</th><th>首包</th><th>总耗时</th><th>Token</th>'
+    '<th>模式</th><th>设备标识</th><th>模型</th><th>附件</th><th>首包</th><th>总耗时</th><th>Token</th>'
     '<th>对话</th><th>日志</th></tr></thead><tbody id="rqBody"></tbody>'
 )
 
@@ -562,6 +562,7 @@ function requestHistoryFilterParams(){
   const rawInput=document.getElementById('rqSearch')?.value.trim()||'';
   const state=document.getElementById('rqStatus')?.value||'';
   const source=document.getElementById('rqSource')?.value||'';
+  const executionMode=document.getElementById('rqExecutionMode')?.value||'';
   // One input covers request / trace / client / key / error and model.
   // Model-looking strings use the dedicated model predicate; all other
   // strings use server-side q (which also searches actual/served model).
@@ -571,6 +572,7 @@ function requestHistoryFilterParams(){
   if(input)query.set(isModel?'model':'q',input);
   if(state)query.set('status',state);
   if(source)query.set('source',source);
+  if(executionMode)query.set('execution_mode',executionMode);
   if(document.getElementById('rqBatchExportCurrentVersion')?.checked)
     query.set('current_version_only','true');
   const raw=document.getElementById('rqBatchExportSince')?.value.trim()||'';
@@ -590,6 +592,20 @@ function requestHistoryEnsureControls(){
     }
     const state=document.getElementById('rqStatus');
     state?.insertAdjacentElement('afterend',select);
+  }
+  if(toolbar&&!document.getElementById('rqExecutionMode')){
+    const select=document.createElement('select');
+    select.id='rqExecutionMode';
+    select.setAttribute('aria-label','运行模式');
+    for(const [value,label] of [
+      ['','全部模式'],['mode1','Mode 1'],['mode2','Mode 2'],['unknown','未知'],
+    ]){
+      const option=document.createElement('option');option.value=value;
+      option.textContent=label;select.appendChild(option);
+    }
+    const source=document.getElementById('rqSource');
+    if(source)source.insertAdjacentElement('afterend',select);
+    else document.getElementById('rqStatus')?.insertAdjacentElement('afterend',select);
   }
   if(toolbar&&!document.getElementById('rqBatchExportLogs')){
     const group=document.createElement('div');
@@ -688,7 +704,7 @@ function requestHistoryEnsureControls(){
   }
   if(section&&!section.querySelector('[data-request-history-diagnostic-hint]')){
     const hint=document.createElement('div');hint.dataset.requestHistoryDiagnosticHint='1';hint.className='footer';
-    hint.textContent='统一搜索自动识别 request / client / error / model；来源可选测试场或外部。「当前版本」按实际 Git SHA 筛选；搜索、状态、来源、起始时间和版本取交集。ZIP 仅打包筛选命中的留存请求（最多500条）；分享前请脱敏。';
+    hint.textContent='统一搜索自动识别 request / client / error / model；来源可选测试场或外部；运行模式可选 Mode 1 / Mode 2 / 未知。「当前版本」按实际 Git SHA 筛选；搜索、状态、来源、运行模式、起始时间和版本取交集。ZIP 仅打包筛选命中的留存请求（最多500条）；分享前请脱敏。';
     section.appendChild(hint);
   }
 }
@@ -720,7 +736,7 @@ async function loadRequests(){
   qs.set('limit','100');
   body.replaceChildren();
   const loading=document.createElement('tr'),loadingCell=document.createElement('td');
-  loadingCell.colSpan=13;loadingCell.className='muted';loadingCell.textContent='正在读取请求记录…';
+  loadingCell.colSpan=14;loadingCell.className='muted';loadingCell.textContent='正在读取请求记录…';
   loading.appendChild(loadingCell);body.appendChild(loading);
   try{
     const d=await api('/api/admin/requests?'+qs);
@@ -735,6 +751,13 @@ async function loadRequests(){
       throw new Error('服务端返回了不一致的请求来源条件');
     if(selectedSource && rows.some(row=>row?.request_source!==selectedSource))
       throw new Error('请求来源筛选未实际生效，已阻止错误导出');
+    const selectedExecutionMode=qs.get('execution_mode')||'';
+    if(applied && Object.hasOwn(applied,'execution_mode') &&
+        String(applied.execution_mode||'')!==selectedExecutionMode)
+      throw new Error('服务端返回了不一致的运行模式条件');
+    if(selectedExecutionMode && rows.some(row=>
+        String(row?.execution_mode||'unknown')!==selectedExecutionMode))
+      throw new Error('运行模式筛选未实际生效，已阻止错误导出');
     // "applied_filters" is additive metadata: some production wrappers omit
     // the echo even while the underlying telemetry.query really filtered.
     // An absent echo must not turn a correctly filtered table into an error.
@@ -789,6 +812,10 @@ async function loadRequests(){
       requestHistoryCell(tr,r?.request_type||r?.type||(historicalRepair?'responses-repair':'-'));
       requestHistoryStatusCell(tr,r?.status||(historicalRepair?'历史未记录':'-'),r?.diagnostics?.request_admission_stage||'',r?.diagnostics||{});
       requestHistoryCell(tr,r?.api_key_name||r?.key_name||(historicalRepair?'历史未记录':'-'));
+      const executionMode=String(r?.execution_mode||(
+        r?.web_chat_mode===true||r?.auth_kind==='web_chat'?'mode1':'unknown'
+      )).toLowerCase();
+      requestHistoryCell(tr,executionMode==='mode1'?'Mode 1':executionMode==='mode2'?'Mode 2':'未知');
       const clientId=requestHistoryText(r?.worker_client_id||r?.client_id,'');
       requestHistoryCell(tr,r?.device_name||(clientId?`未绑定 · ${clientId}`:'-'));
       requestHistoryCell(tr,r?.requested_model||r?.model);
@@ -808,7 +835,7 @@ async function loadRequests(){
     if(rows.length)body.appendChild(fragment);
     else{
       const empty=document.createElement('tr'),cell=document.createElement('td');
-      cell.colSpan=13;cell.className='muted';cell.textContent='当前筛选条件下没有请求记录。';
+      cell.colSpan=14;cell.className='muted';cell.textContent='当前筛选条件下没有请求记录。';
       empty.appendChild(cell);body.appendChild(empty);
     }
     return true;
@@ -818,7 +845,7 @@ async function loadRequests(){
     requestHistoryAppliedFilterTotal=0;
     body.replaceChildren();
     const failed=document.createElement('tr'),cell=document.createElement('td');
-    cell.colSpan=13;cell.className='bad';cell.textContent=`请求记录加载失败：${String(error?.message||error)}`;
+    cell.colSpan=14;cell.className='bad';cell.textContent=`请求记录加载失败：${String(error?.message||error)}`;
     failed.appendChild(cell);body.appendChild(failed);
     return false;
   }
