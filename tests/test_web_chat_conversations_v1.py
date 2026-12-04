@@ -1420,6 +1420,14 @@ def test_deep_review_tool_event_limits_are_bounded_and_persisted():
         "output": f"result-{index}",
     } for index in range(36)]
     assert len(_normalize_tool_events(events, "assistant", 36)) == 36
+    repository_event = {
+        **events[0],
+        "toolName":"github.list_user_repositories",
+        "resultPreview":"x" * 24000,
+    }
+    assert len(_normalize_tool_events([repository_event], "assistant", 36)[0]["resultPreview"]) == 24000
+    with pytest.raises(ValueError, match="tool result preview is invalid"):
+        _normalize_tool_events([{**repository_event,"resultPreview":"x" * 24001}], "assistant", 36)
     with pytest.raises(ValueError, match="message tool activity is invalid"):
         _normalize_tool_events(events[:7], "assistant")
 
