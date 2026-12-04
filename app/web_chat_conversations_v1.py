@@ -1202,7 +1202,20 @@ class WebChatConversationStoreV1:
                             checkpoint.get("resume_connections",{}) != prior_payload.get("resume_connections",{})
                         ):
                             return {"state":state,"granted":False}
-                    if not prior or sequence > int(prior["sequence"]):
+                    prior_payload = json.loads(prior["payload"]) if prior else None
+                    same_sequence_event_enrichment = bool(
+                        prior_payload
+                        and sequence == int(prior["sequence"])
+                        and checkpoint["rounds"] == prior_payload.get("rounds")
+                        and checkpoint["tool_calls"] == prior_payload.get("tool_calls")
+                        and checkpoint.get("plan") == prior_payload.get("plan")
+                        and checkpoint.get("auto_resume") == prior_payload.get("auto_resume")
+                        and checkpoint.get("resume_connections",{}) == prior_payload.get("resume_connections",{})
+                        and checkpoint["tool_events"][:len(prior_payload.get("tool_events",[]))]
+                            == prior_payload.get("tool_events",[])
+                        and len(checkpoint["tool_events"]) > len(prior_payload.get("tool_events",[]))
+                    )
+                    if not prior or sequence > int(prior["sequence"]) or same_sequence_event_enrichment:
                         connection.execute("""
                             INSERT INTO web_chat_plugin_checkpoints
                             VALUES (?,?,?,?,?,?)
