@@ -938,9 +938,10 @@
     );
   }
 
-  function normalizeToolEvents(value, role) {
+  function normalizeToolEvents(value, role, limit = 6) {
     if (role !== "assistant" || !Array.isArray(value)) return [];
-    return value.slice(-36).map(item => {
+    const eventLimit = limit === 36 ? 36 : 6;
+    return value.slice(-eventLimit).map(item => {
       if (!item || typeof item !== "object") return null;
       const toolName = safeToolName(item.toolName);
       const callIdRaw = String(item.callId || "").slice(0,128);
@@ -974,7 +975,8 @@
       if (!message || (message.role !== "user" && message.role !== "assistant")) return null;
       const content = normalizeMessageContent(message.content, message.role);
       const pending = message.pending === true;
-      const toolEvents = normalizeToolEvents(message.toolEvents,message.role);
+      const toolEventLimit = message.role === "assistant" && message.toolEventLimit === 36 ? 36 : 6;
+      const toolEvents = normalizeToolEvents(message.toolEvents,message.role,toolEventLimit);
       const references = message.role === "assistant" ? normalizeToolReferences([
         ...(Array.isArray(message.references) ? message.references : []),
         ...toolEvents.flatMap(item => Array.isArray(item.references) ? item.references : []),
@@ -993,6 +995,7 @@
           ? Math.min(message.lastEventId, Number.MAX_SAFE_INTEGER) : 0,
       };
       if (toolEvents.length) normalized.toolEvents = toolEvents;
+      if (toolEventLimit === 36) normalized.toolEventLimit = 36;
       if (references.length) normalized.references = references;
       const mediaPlayback=message.role==="assistant" && normalized.requestId ? normalizeMediaPlayback(message.mediaPlayback) : [];
       if(mediaPlayback.length) normalized.mediaPlayback=mediaPlayback;
@@ -1072,7 +1075,8 @@
       updatedAt: String(conversation.updatedAt || new Date().toISOString()),
       messages: (conversation.messages || []).slice(-MAX_MESSAGES).map((message) => {
         if (!message || (message.role !== "user" && message.role !== "assistant")) return null;
-        const toolEvents = normalizeToolEvents(message.toolEvents,message.role);
+        const toolEventLimit = message.role === "assistant" && message.toolEventLimit === 36 ? 36 : 6;
+        const toolEvents = normalizeToolEvents(message.toolEvents,message.role,toolEventLimit);
         const references = message.role === "assistant"
           ? normalizeToolReferences(message.references) : [];
         const content = normalizeMessageContent(message.content, message.role);
@@ -1090,6 +1094,7 @@
           lastEventId: Number.isSafeInteger(message.lastEventId) && message.lastEventId >= 0
             ? Math.min(message.lastEventId, Number.MAX_SAFE_INTEGER) : 0,
           ...(toolEvents.length ? {toolEvents} : {}),
+          ...(toolEventLimit === 36 ? {toolEventLimit:36} : {}),
           ...(references.length ? {references} : {}),
           ...(message.role==="assistant" && message.requestId && normalizeMediaPlayback(message.mediaPlayback).length
             ? {mediaPlayback:normalizeMediaPlayback(message.mediaPlayback)} : {}),
@@ -1179,13 +1184,18 @@
           ...(refs.length ? {references:refs} : {}),
         });
       }
-      const combinedToolEvents = [...mergedEvents.values()].slice(-36);
+      const toolEventLimit = Math.max(
+        existing.toolEventLimit === 36 ? 36 : 6,
+        message.toolEventLimit === 36 ? 36 : 6,
+      );
+      const combinedToolEvents = [...mergedEvents.values()].slice(-toolEventLimit);
       const mergedPlayback=existing.requestId && existing.requestId===message.requestId
         ? normalizeMediaPlayback([...normalizeMediaPlayback(existing.mediaPlayback),...normalizeMediaPlayback(message.mediaPlayback)]) : [];
       const withMergedReferences = row => ({
         ...row,
         lastEventId: mergedEventCursor,
         ...(combinedToolEvents.length ? {toolEvents:combinedToolEvents} : {}),
+        ...(toolEventLimit === 36 ? {toolEventLimit:36} : {}),
         ...(mergedReferences.length ? {references:mergedReferences} : {}),
         ...(mergedPlayback.length ? {mediaPlayback:mergedPlayback} : {}),
       });
@@ -3588,8 +3598,7 @@
     };
     assistant.toolEvents = Array.isArray(assistant.toolEvents) ? assistant.toolEvents : [];
     assistant.toolEvents.push(event);
-    const eventLimit = Number.isSafeInteger(assistant.toolEventLimit)
-      ? Math.max(6,Math.min(36,assistant.toolEventLimit)) : 6;
+    const eventLimit = assistant.toolEventLimit === 36 ? 36 : 6;
     while (assistant.toolEvents.length > eventLimit) assistant.toolEvents.shift();
     saveHistory();
     renderAll();
@@ -4228,8 +4237,9 @@
     const deepReviewRequested = /(?:\bPR\b|pull request)/i.test(userPromptText)
       && /(?:深度审查|完整审查|审查|review|diff|差异)/i.test(userPromptText);
     assistant.toolEventLimit = deepReviewRequested ? 36 : 6;
+    saveHistory();
     const maxRounds = deepReviewRequested ? 12 : 3;
-    const maxToolCalls = deepReviewRequested ? 36 : 9;
+    const maxToolCalls = deepReviewRequested ? 36 : 6;
 
     while (plannerRequests < maxRounds && toolCalls < maxToolCalls) {
       if (state.pluginPlanningLease) await state.pluginPlanningLease.renew();
@@ -5333,6 +5343,7 @@
     const resultId = String(event.result_id || "").slice(0,128);
     const validId = value => /^[A-Za-z0-9_.:-]{1,128}$/.test(value);
     if (!validId(callId) && !validId(resultId)) return false;
+    const eventLimit = assistant.toolEventLimit === 36 ? 36 : 6;
     const rows = Array.isArray(assistant.toolEvents) ? assistant.toolEvents : [];
     let row = rows.find(item => (callId && item.callId === callId) ||
       (resultId && item.resultId === resultId));
@@ -5379,7 +5390,7 @@
         }
       }
       if (enriched) {
-        while (rows.length > 36) rows.shift();
+        while (rows.length > eventLimit) rows.shift();
         assistant.toolEvents = rows;
         saveHistory();
       }
@@ -5401,7 +5412,7 @@
         ...references,
       ]);
     }
-    while (rows.length > 36) rows.shift();
+    while (rows.length > eventLimit) rows.shift();
     assistant.toolEvents = rows;
     saveHistory();
     return true;
@@ -6942,10 +6953,12 @@
       },
       async checkpoint(rounds, toolCalls, plan = null) {
         assertTransport();
-        const toolEvents = normalizeToolEvents(assistant.toolEvents,"assistant")
+        const toolEventLimit = assistant.toolEventLimit === 36 ? 36 : 6;
+        const toolEvents = normalizeToolEvents(assistant.toolEvents,"assistant",toolEventLimit)
           .filter(event => ["completed","failed"].includes(event.status));
         const result = await pluginTaskOperation(conversation,assistant,"checkpoint",holder,{
-          rounds,tool_calls:toolCalls,tool_events:toolEvents,...(plan ? {plan,auto_resume:true,selected_providers:selectedProviders} : {}),
+          rounds,tool_calls:toolCalls,tool_events:toolEvents,tool_event_limit:toolEventLimit,
+          ...(plan ? {plan,auto_resume:true,selected_providers:selectedProviders} : {}),
         });
         assertTransport();
         if (!result.granted) throw new Error("插件检查点未获确认");
@@ -7024,15 +7037,18 @@
           // conversation snapshot catches up. A terminal local event may
           // already contain newer data; never replace it with an older one.
           if (Array.isArray(task.checkpoint?.tool_events)) {
-            const local = normalizeToolEvents(message.toolEvents,"assistant");
-            const merged = new Map(normalizeToolEvents(task.checkpoint.tool_events,"assistant")
+            const toolEventLimit = message.toolEventLimit === 36 || task.checkpoint.tool_event_limit === 36 ? 36 : 6;
+            if (toolEventLimit === 36) message.toolEventLimit = 36;
+            else delete message.toolEventLimit;
+            const local = normalizeToolEvents(message.toolEvents,"assistant",toolEventLimit);
+            const merged = new Map(normalizeToolEvents(task.checkpoint.tool_events,"assistant",toolEventLimit)
               .map(event=>[event.callId || event.resultId,event]));
             for (const event of local) {
               const key = event.callId || event.resultId;
               if (!merged.has(key) || ["completed","failed"].includes(event.status))
                 merged.set(key,event);
             }
-            message.toolEvents = [...merged.values()].slice(-36);
+            message.toolEvents = [...merged.values()].slice(-toolEventLimit);
             message.references = normalizeToolReferences([
               ...(message.references || []),
               ...message.toolEvents.flatMap(event=>event.references || []),
