@@ -4192,6 +4192,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         session_id=session_id,
                         websocket=websocket,
                         current_socket=registry.sockets.get(client_id),
+                        current_socket_check=lambda: registry.sockets.get(client_id) is websocket,
                     )
                     await websocket.send_json({
                         "type": "voice.session.resume.ack",
@@ -4802,6 +4803,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 websocket=websocket,
                                 current_socket=current_socket,
                                 lock_held=True,
+                                current_socket_check=lambda: registry.sockets.get(client_id) is websocket,
                             )
                     worker_event_id = str(message.get("worker_event_id") or "").strip()
                     if message_type in worker_event_ack_types and worker_event_id:
