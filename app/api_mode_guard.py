@@ -4,6 +4,8 @@ from typing import Any, Awaitable, Callable
 
 from starlette.responses import JSONResponse
 
+from .telemetry import request_execution_mode_context
+
 
 ASGIApp = Callable[[dict[str, Any], Callable[..., Any], Callable[..., Any]], Awaitable[None]]
 
@@ -52,6 +54,13 @@ class ApiModeGuardMiddleware:
         )
         await response(scope, receive, send)
 
+    async def _call_mode2(self, scope: dict[str, Any], receive, send) -> None:
+        token = request_execution_mode_context.set("mode2")
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            request_execution_mode_context.reset(token)
+
     async def __call__(self, scope: dict[str, Any], receive, send) -> None:
         # Do not inspect WebSocket handshakes or any non-HTTP ASGI scope.
         if scope.get("type") != "http":
@@ -88,7 +97,7 @@ class ApiModeGuardMiddleware:
 
         if not mode_headers:
             self._set_mode_state(scope, source="default")
-            await self.app(scope, receive, send)
+            await self._call_mode2(scope, receive, send)
             return
 
         try:
@@ -98,7 +107,7 @@ class ApiModeGuardMiddleware:
 
         if requested_mode in MODE2_VALUES:
             self._set_mode_state(scope, source="header")
-            await self.app(scope, receive, send)
+            await self._call_mode2(scope, receive, send)
             return
 
         await self._reject(
