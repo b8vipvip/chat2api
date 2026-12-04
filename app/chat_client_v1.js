@@ -4239,6 +4239,7 @@
         "github.list_pull_comments","github.list_pull_review_threads","github.list_pull_review_thread_comments",
         "github.list_workflow_runs","github.list_workflow_run_artifacts","github.list_branches","github.list_tags",
         "github.list_commits","github.get_commit","github.compare_commits",
+        "github.list_user_repositories","github.analyze_user_repositories",
       ]);
       const priorityEvents = recentEvents.filter(event =>
         priorityGithubTools.has(githubToolNameFromEvent(event?.toolName))
@@ -4507,7 +4508,7 @@
     const currentHasGithub = /(?:@github|github)/i.test(currentUserPromptText);
     const currentHasSelfScope = /(?:我的|我账户|我账号|本人|当前授权账户|当前授权账号|已连接账户|授权账户|\bmy\b|\bmy account\b|\bmy repositories\b)/i.test(currentUserPromptText);
     const currentHasRepositoryScope = /(?:仓库|repositories?|repos?|项目|projects?)/i.test(currentUserPromptText);
-    const currentHasInventoryIntent = /(?:清单|列表|统计|数量|总数|inventory|list|count|how many)/i.test(currentUserPromptText);
+    const currentHasInventoryIntent = /(?:清单|列表|统计|数量|总数|多少|列出|列出来|全部|所有|inventory|list|count|how many|number of)/i.test(currentUserPromptText);
     const currentHasAnalysisIntent = /(?:资产|技术栈|tech(?:nology)?\s+stack|项目类型|依赖|dependency|dependencies|关联|关系|分析|analy[sz]e)/i.test(currentUserPromptText);
     const githubInventoryRequested = currentHasGithub && currentHasSelfScope && currentHasRepositoryScope && currentHasInventoryIntent;
     const githubAssetAnalysisRequested = currentHasGithub && currentHasSelfScope && currentHasRepositoryScope && currentHasAnalysisIntent;
