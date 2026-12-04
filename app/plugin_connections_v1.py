@@ -1353,7 +1353,8 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
             return await execute_provider_tool(user, provider_id, tool_name, payload)
         cid, mid, holder, round_text = lease_headers
         if (not all(isinstance(value, str) and 1 <= len(value) <= 128 for value in (cid, mid, holder))
-                or round_text not in {"1", "2", "3"}):
+                or not isinstance(round_text, str)
+                or not re.fullmatch(r"(?:[1-9]|[12][0-9]|3[0-6])", round_text)):
             raise HTTPException(422, "Invalid plugin execution lease", headers=_PRIVATE_HEADERS)
         conversations = getattr(request.app.state, "web_chat_conversations", None)
         if conversations is None:
