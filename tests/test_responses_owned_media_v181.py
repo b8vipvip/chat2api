@@ -17,6 +17,17 @@ from app.media_archive_v173 import MediaArchive
 from app.responses_v108_patch import _archive_response_media, _collect, _stream
 
 
+def _state(queue):
+    state = SimpleNamespace(queue=queue, delivery_paused=False)
+    def active_elapsed_seconds(started_at):
+        return asyncio.get_running_loop().time() - started_at
+    async def next_event(timeout=1.0):
+        return await asyncio.wait_for(queue.get(), timeout=timeout)
+    state.active_elapsed_seconds = active_elapsed_seconds
+    state.next_event = next_event
+    return state
+
+
 def _png() -> bytes:
     out = io.BytesIO()
     Image.new("RGB", (500, 500), (28, 65, 137)).save(out, "PNG")
@@ -57,10 +68,10 @@ def test_responses_archived_original_and_thumbnail_from_native_markdown(tmp_path
 
 def test_responses_collect_accepts_chat_completed_after_a_snapshot():
     async def run():
-        state = SimpleNamespace(queue=asyncio.Queue())
-        await state.queue.put({"type": "chat.response.snapshot", "text": "模型内容"})
-        await state.queue.put({"type": "chat.completed", "text": "模型内容"})
-        return await _collect(state, 1, False)
+        queue = asyncio.Queue()
+        await queue.put({"type": "chat.response.snapshot", "text": "模型内容"})
+        await queue.put({"type": "chat.completed", "text": "模型内容"})
+        return await _collect(_state(queue), 1, False)
     text, items = asyncio.run(run())
     assert text == "模型内容" and items == []
 
@@ -88,7 +99,7 @@ def test_responses_stream_defers_image_source_and_completes_with_owned_link(tmp_
         await queue.put({"type": "chat.response.snapshot", "text": original[:30]})
         await queue.put({"type": "chat.response.snapshot", "text": original})
         await queue.put({"type": "chat.completed", "text": original})
-        state = SimpleNamespace(queue=queue)
+        state = _state(queue)
         req = _request()
         async def connected():
             return False
