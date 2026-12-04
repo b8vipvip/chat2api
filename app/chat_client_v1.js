@@ -4127,8 +4127,15 @@
     for (const message of [...(activeConversation?.messages || [])].reverse()) {
       if (message?.id === assistant.id || message?.role !== "assistant") continue;
       const recentEvents = [...(Array.isArray(message.toolEvents) ? message.toolEvents : [])].reverse();
+      const priorityGithubTools = new Set([
+        "github.get_pull_request","github.get_pull_request_files","github.get_pull_request_file_patch",
+        "github.list_pull_request_linked_issues","github.list_pull_reviews","github.list_pull_review_comments",
+        "github.list_pull_comments","github.list_pull_review_threads","github.list_pull_review_thread_comments",
+        "github.list_workflow_runs","github.list_workflow_run_artifacts","github.list_branches","github.list_tags",
+        "github.list_commits","github.get_commit","github.compare_commits",
+      ]);
       const priorityEvents = recentEvents.filter(event =>
-        /^GitHub · (?:get_pull_request$|get_pull_request_files$|get_pull_request_file_patch$|list_pull_request_linked_issues$|list_pull_reviews$|list_pull_review_comments$|list_pull_comments$|list_pull_review_threads$|list_pull_review_thread_comments$|list_workflow_runs$|list_workflow_run_artifacts$|list_branches$|list_tags$|list_commits$|get_commit$|compare_commits$)/.test(String(event?.toolName || ""))
+        priorityGithubTools.has(githubToolNameFromEvent(event?.toolName))
       );
       const orderedEvents = [...priorityEvents,...recentEvents.filter(event => !priorityEvents.includes(event))];
       for (const event of orderedEvents) {
@@ -5806,14 +5813,16 @@
       action(panel,label,followUp(instruction));
     };
     const genericPageAction = () => {
-      if (pagination.has_more !== true || !validRepository) return;
-      let target = String(toolName).replace(/^github\./,"");
-      let context = "";
-      if (Number.isSafeInteger(pullNumber) && pullNumber > 0) context = " PR #" + pullNumber;
-      if (Number.isSafeInteger(runId) && runId > 0) context = " Actions run " + runId;
-      if (args.base && args.head) context = " " + String(args.base).slice(0,255) + "..." + String(args.head).slice(0,255);
+      const query = typeof args.query === "string" ? args.query.trim().slice(0,180) : "";
+      if (pagination.has_more !== true || (!validRepository && !query)) return;
+      const target = String(toolName).replace(/^github\./,"");
+      let context = validRepository ? "仓库 " + repository : "GitHub 搜索";
+      if (Number.isSafeInteger(pullNumber) && pullNumber > 0) context += " PR #" + pullNumber;
+      if (Number.isSafeInteger(runId) && runId > 0) context += " Actions run " + runId;
+      if (args.base && args.head) context += " " + String(args.base).slice(0,255) + "..." + String(args.head).slice(0,255);
+      if (query) context += "，搜索条件 " + query;
       action(panel,"加载第 " + nextPage + " 页",followUp(
-        "请调用 GitHub 工具 github." + target + " 继续读取仓库 " + repository + context +
+        "请调用 GitHub 工具 github." + target + " 继续读取" + context +
         " 的第 " + nextPage + " 页结果"
       ));
     };
