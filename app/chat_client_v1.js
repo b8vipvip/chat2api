@@ -5877,6 +5877,7 @@
       "github.search_issues":"Issue 搜索结果",
       "github.search_repositories":"仓库搜索结果",
       "github.list_user_repositories":"账户仓库清单",
+      "github.analyze_user_repositories":"GitHub 项目资产分析",
       "github.get_repository":"仓库详情",
       "github.search_code":"代码搜索结果",
       "github.get_file_contents":"仓库文件",
@@ -5992,26 +5993,76 @@
 
     if (toolName === "github.list_user_repositories") {
       const inventory = hasSummary ? preview.summary : {};
-      const totalLabel = inventory.count_complete && Number.isSafeInteger(inventory.total_count)
-        ? "总计 " + inventory.total_count + " 个仓库"
-        : "已读取 " + String(inventory.visible_count ?? 0) + " 个可访问仓库，完整总数未确认";
-      const publicLabel = "Public " + String(inventory.public_count ?? "未知")
-        + (inventory.public_count_complete ? " 个" : " 个（部分读取）");
-      const privateLabel = inventory.private_access_available
-        ? "Private " + String(inventory.private_count ?? "未知")
-          + (inventory.private_count_complete ? " 个" : " 个（部分读取）")
-        : "Private 未授权";
-      const inventoryCard = cardFor("GitHub 账户仓库",totalLabel + " · " + publicLabel + " · " + privateLabel,inventory.account_url);
-      pill(inventoryCard,inventory.count_complete ? "统计完整" : "统计不完整",inventory.count_complete ? "success" : "warning");
-      if (inventory.note) inventoryCard.appendChild(githubPreviewNode("div","message-tool-github-card-meta",String(inventory.note).slice(0,1000)));
-      rows.slice(0,20).forEach(row => {
+      let inventoryCard;
+      if (inventory.page_only === true) {
+        inventoryCard = cardFor("GitHub 账户仓库清单","第 " + pageNumber + " 页 · 本页 " + rows.length + " 个仓库",inventory.account_url);
+        if (inventory.note) inventoryCard.appendChild(githubPreviewNode("div","message-tool-github-card-meta",String(inventory.note).slice(0,1000)));
+      } else {
+        const totalLabel = inventory.count_complete && Number.isSafeInteger(inventory.total_count)
+          ? "总计 " + inventory.total_count + " 个仓库"
+          : "已读取 " + String(inventory.visible_count ?? 0) + " 个可访问仓库，完整总数未确认";
+        const publicLabel = "Public " + String(inventory.public_count ?? "未知")
+          + (inventory.public_count_complete ? " 个" : " 个（部分读取）");
+        const privateLabel = inventory.private_access_available
+          ? "Private " + String(inventory.private_count ?? "未知")
+            + (inventory.private_count_complete ? " 个" : " 个（部分读取）")
+          : "Private 未授权";
+        inventoryCard = cardFor("GitHub 账户仓库",totalLabel + " · " + publicLabel + " · " + privateLabel,inventory.account_url);
+        pill(inventoryCard,inventory.count_complete ? "统计完整" : "统计不完整",inventory.count_complete ? "success" : "warning");
+        if (inventory.note) inventoryCard.appendChild(githubPreviewNode("div","message-tool-github-card-meta",String(inventory.note).slice(0,1000)));
+      }
+      rows.slice(0,50).forEach(row => {
         const visibility = row.private === true ? "Private" : "Public";
         const meta = [visibility,row.language,row.default_branch ? "默认分支 " + row.default_branch : ""].filter(Boolean).join(" · ");
         cardFor(String(row.full_name || "GitHub 仓库"),meta,row.url);
       });
       if (!rows.length) inventoryCard.appendChild(githubPreviewNode("div","message-tool-github-card-meta","当前没有发现可读取的仓库记录"));
-      if (inventory.sample_truncated) inventoryCard.appendChild(githubPreviewNode("div","message-tool-github-card-meta","仓库卡片仅展示部分样本；数量统计以服务端汇总为准"));
+      if (inventory.sample_truncated) inventoryCard.appendChild(githubPreviewNode("div","message-tool-github-card-meta","当前页仅展示部分样本；请检查分页状态"));
       if (inventory.max_pages_reached) inventoryCard.appendChild(githubPreviewNode("div","message-tool-github-card-meta","仓库分页达到安全上限，当前统计不完整"));
+      if (pagination.has_more === true && pageNumber < 100) {
+        action(panel,"加载第 " + nextPage + " 页仓库",followUp(
+          "请调用 github.list_user_repositories 继续读取当前授权 GitHub 账户仓库清单的第 " + nextPage + " 页"
+        ));
+      }
+    } else if (toolName === "github.analyze_user_repositories") {
+      const analysis = hasSummary ? preview.summary : {};
+      const analysisCard = cardFor(
+        "GitHub 项目资产分析",
+        "第 " + pageNumber + " 页 · 本页分析 " + rows.length + " 个仓库",
+        analysis.account_url
+      );
+      if (analysis.analysis_scope) analysisCard.appendChild(githubPreviewNode("div","message-tool-github-card-meta",String(analysis.analysis_scope).slice(0,500)));
+      if (analysis.note) analysisCard.appendChild(githubPreviewNode("div","message-tool-github-card-meta",String(analysis.note).slice(0,800)));
+      rows.forEach(row => {
+        const stack = Array.isArray(row.technology_stack) ? row.technology_stack.join(" · ") : String(row.language || "");
+        const meta = [row.project_type,stack].filter(Boolean).join(" · ");
+        const card = cardFor(String(row.full_name || row.repository || "GitHub 项目"),meta,row.url);
+        const confidence = String(row.analysis_confidence || "low");
+        pill(card,confidence === "high" ? "证据较充分" : confidence === "medium" ? "部分证据" : "证据有限",
+          confidence === "high" ? "success" : confidence === "low" ? "warning" : "");
+        if (row.manifest) card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","依赖清单 · " + String(row.manifest)));
+        if (row.package_name) card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","包名 · " + String(row.package_name)));
+        if (Array.isArray(row.dependencies) && row.dependencies.length) {
+          card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","直接依赖 · " + row.dependencies.slice(0,18).join("、")));
+        }
+        if (Array.isArray(row.internal_dependencies) && row.internal_dependencies.length) {
+          card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","可能的仓库间依赖 · " + row.internal_dependencies.join("、")));
+        }
+        if (Array.isArray(row.shared_dependencies) && row.shared_dependencies.length) {
+          card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","共同依赖（不代表直接调用关系） · " + row.shared_dependencies.join("、")));
+        }
+        if (Array.isArray(row.related_repositories) && row.related_repositories.length) {
+          card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","README 明确引用 · " + row.related_repositories.join("、")));
+        }
+        if (row.readme_summary) card.appendChild(githubPreviewNode("p","message-tool-github-comment",String(row.readme_summary).slice(0,420)));
+        if (row.analysis_notes) card.appendChild(githubPreviewNode("div","message-tool-github-card-meta",String(row.analysis_notes).slice(0,400)));
+      });
+      if (!rows.length) analysisCard.appendChild(githubPreviewNode("div","message-tool-github-card-meta","当前页没有可分析的仓库"));
+      if (pagination.has_more === true && pageNumber < 100) {
+        action(panel,"分析第 " + nextPage + " 页项目",followUp(
+          "请调用 github.analyze_user_repositories 继续分析当前授权 GitHub 账户的第 " + nextPage + " 页仓库，保持相同的根目录 README、依赖清单和语言分析范围"
+        ));
+      }
     } else if (toolName === "github.list_workflow_run_artifacts") {
       rows.forEach(row => {
         const expired = row.expired === true;
