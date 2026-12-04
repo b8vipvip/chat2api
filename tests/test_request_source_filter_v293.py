@@ -119,6 +119,10 @@ def test_served_request_history_replaces_model_field_with_one_smart_query():
     assert "select.id='rqSource'" in rendered
     assert "['playground','测试场']" in rendered
     assert "['external','外部']" in rendered
+    assert "select.id='rqExecutionMode'" in rendered
+    assert "['mode1','Mode 1']" in rendered
+    assert "['mode2','Mode 2']" in rendered
     assert "query.set(isModel?'model':'q',input)" in rendered
     assert "query.set('source',source)" in rendered
+    assert "query.set('execution_mode',executionMode)" in rendered
     assert "warning.textContent=' · HTTP连接断开'" in rendered
