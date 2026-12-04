@@ -1992,6 +1992,10 @@ def test_device_evidence_is_explicit_owner_scoped_revocable_and_not_repeated(tmp
     assert rows[queued["id"]]["device_evidence_id"]==""
     with pytest.raises(ValueError):
         store.task_device_evidence(task)
+    finished=store.finish("a",row["id"],task["request_id"],"completed",
+        "late model output must be discarded after device revocation")
+    assert finished["status"]=="cancelled"
+    assert finished["result"]==""
 
 
 def test_agent_local_request_waits_for_approval_and_resumes_once(tmp_path,monkeypatch):
@@ -2446,6 +2450,9 @@ def test_admin_disable_erases_completed_device_evidence_and_stops_tasks(tmp_path
     assert disabled_task["status"]=="running"
     assert disabled_task["stop_requested"]==1
     assert disabled_task["device_evidence_id"]==""
+    finished=store.finish("a",evidence_task["id"],store.get_for_owner_task_request_id("a",evidence_task["id"])
+        if hasattr(store,"get_for_owner_task_request_id") else store.list("a")[0].get("request_id",""),
+        "completed","late output after account disable")
     with store.tx() as db:
         row=db.execute("SELECT status,result,result_encrypted FROM dot_device_jobs WHERE id=?",(job,)).fetchone()
         assert tuple(row)==("cancelled","",0)
