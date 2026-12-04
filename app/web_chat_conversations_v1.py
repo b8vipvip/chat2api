@@ -173,7 +173,10 @@ def _normalize_tool_events(value: Any, role: str, limit: int = 6) -> list[dict[s
             "toolName": tool_name, "callId": call_id, "resultId": result_id,
             "status": status, "arguments": arguments, "output": output,
         }
-        preview = _bounded_string(item.get("resultPreview", ""), "tool result preview", 6000)
+        preview_limit = 24000 if any(
+            name in tool_name for name in ("list_user_repositories", "analyze_user_repositories")
+        ) else 6000
+        preview = _bounded_string(item.get("resultPreview", ""), "tool result preview", preview_limit)
         if preview:
             normalized["resultPreview"] = preview
         references = normalize_tool_references(item.get("references"))
@@ -1179,7 +1182,7 @@ class WebChatConversationStoreV1:
                 elif operation == "checkpoint":
                     sequence = checkpoint["rounds"] * 10 + checkpoint["tool_calls"]
                     payload = json.dumps(checkpoint, ensure_ascii=False, separators=(",", ":"))
-                    if len(payload.encode("utf-8")) > 393216:
+                    if len(payload.encode("utf-8")) > 1048576:
                         raise ValueError("plugin checkpoint is too large")
                     # Older HTTP retries cannot roll back durable progress.
                     prior = connection.execute(
