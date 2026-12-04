@@ -1489,6 +1489,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         rows = result.get("data") or []
 
         def available_actions(row: dict[str, Any]) -> list[str]:
+            request_type = str(row.get("request_type") or row.get("type") or "").strip().lower()
+            if request_type not in {"text", "responses", "multimodal", "responses-repair", "image_generation"}:
+                return []
             request_id = str(row.get("request_id") or "")
             state = broker.requests.get(request_id)
             if state is None:
@@ -1528,6 +1531,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         state = broker.requests.get(request_id)
         if state is None:
             raise HTTPException(status_code=409, detail="This request is no longer active and cannot be controlled")
+        request_type = str(row.get("request_type") or row.get("type") or "").strip().lower()
+        if request_type not in {"text", "responses", "multimodal", "responses-repair", "image_generation"}:
+            raise HTTPException(status_code=409, detail="This request type does not support administrator controls")
+        image_request = request_type == "image_generation"
+        cancel_type = "image.cancel" if image_request else "chat.cancel"
+        terminal_cancel_type = "image.cancelled" if image_request else "chat.cancelled"
         terminal = state.terminal_event_type is not None or state.completed_mono is not None
 
         if action == "pause":
@@ -1578,7 +1587,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         worker_cancel_error = ""
         try:
             await registry.send(state.client_id, {
-                "type": "chat.cancel", "request_id": request_id,
+                "type": cancel_type, "request_id": request_id,
             })
             worker_cancel_sent = True
         except Exception as error:
@@ -1587,11 +1596,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         state.diagnostics["admin_stopped"] = True
         accepted = await broker.publish(request_id, {
-            "type": "chat.cancelled",
+            "type": terminal_cancel_type,
             "request_id": request_id,
             "reason": "Stopped by administrator",
         })
-        if not accepted and state.terminal_event_type != "chat.cancelled":
+        if not accepted and state.terminal_event_type != terminal_cancel_type:
             raise HTTPException(status_code=409, detail="Request became terminal before the stop action was accepted")
         latest = telemetry.get(request_id) or row
         diagnostics = dict(latest.get("diagnostics") or {})
@@ -3991,10 +4000,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 "probe_policy": state.probe_policy},
                 },
             )
-            deadline = asyncio.get_running_loop().time() + timeout_seconds
+            started_at = time.perf_counter()
             completed: dict[str, Any] | None = None
-            while asyncio.get_running_loop().time() < deadline:
-                remaining = deadline - asyncio.get_running_loop().time()
+            while state.active_elapsed_seconds(started_at) < timeout_seconds:
+                remaining = timeout_seconds - state.active_elapsed_seconds(started_at)
                 try:
                     event = await state.next_event(timeout=min(1.0, remaining))
                 except asyncio.TimeoutError:
