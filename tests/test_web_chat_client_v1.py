@@ -775,7 +775,7 @@ def test_github_tool_results_render_as_cards_without_raw_provider_debug_payloads
         Path(__file__).resolve().parents[1] / "app" / "chat_client_v1.js"
     ).read_text(encoding="utf-8")
     start = source.index("  function renderToolActivity(body, message) {")
-    end = source.index("\\n  function consumeSseFrame(", start)
+    end = source.index("  function consumeSseFrame(", start)
     renderer = source[start:end]
     assert "renderGithubToolPreview(section,githubToolName,item.resultPreview,item)" in renderer
     assert "message-tool-event-status" in renderer
