@@ -116,8 +116,15 @@ def test_detached_scheduler_resumes_results_plans_and_finishes_conversation(tmp_
     answer=saved["messages"][-1]
     assert answer["content"]=="Verified issue #12." and not answer["pending"]
     assert answer["requestId"]==model_calls[-1]
+    assert [event["toolName"] for event in answer["toolEvents"]] == [
+        "github.list_issues","github.get_issue",
+    ]
+    assert all(event["status"]=="completed" for event in answer["toolEvents"])
     assert answer["recoveryStatus"]=="completed"
-    assert store.plugin_task(*key,"status")["state"]=="completed"
+    terminal_status=store.plugin_task(*key,"status")
+    assert terminal_status["state"]=="completed"
+    assert terminal_status["progress"]["tool_event_count"] == 2
+    assert terminal_status["progress"]["last_tool_name"] == "github.get_issue"
     assert not asyncio.run(recovery.recover_one(app,key))
 
 
