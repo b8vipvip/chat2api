@@ -1355,9 +1355,13 @@ class WebChatConversationStoreV1:
                             if isinstance(events, list) and events and isinstance(events[-1], dict) else "",
                         "last_tool_status": str(events[-1].get("status") or "")[:24]
                             if isinstance(events, list) and events and isinstance(events[-1], dict) else "",
-                        "thinking_summary": str(checkpoint_payload.get("thinking_summary") or "")[:500],
-                        "thinking_steps": checkpoint_payload.get("thinking_steps", [])[-24:],
                     }
+                    summary = str(checkpoint_payload.get("thinking_summary") or "")[:500]
+                    steps = checkpoint_payload.get("thinking_steps", [])
+                    if summary:
+                        result["progress"]["thinking_summary"] = summary
+                    if isinstance(steps, list) and steps:
+                        result["progress"]["thinking_steps"] = steps[-24:]
                     # The full checkpoint contains previews and arguments. Return
                     # it only after the server lease has ended, when the browser
                     # needs to reconcile durable evidence into conversation history.

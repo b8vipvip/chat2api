@@ -350,7 +350,7 @@ def _github_tool_progress_summary(tool, args, result):
         "github.list_pull_review_threads": f"已读取 {pr_prefix} 的 Review Threads，共 {count} 个线程。",
         "github.list_pull_review_thread_comments": f"已读取 {pr_prefix} 指定 Review 线程的评论，共 {count} 条。",
         "github.list_workflow_run_artifacts": f"已读取 {repository} Actions 运行 {args.get('run_id')} 第 {page} 页 Artifacts，共 {count} 个产物。",
-        "github.compare_commits": f"已比较 {repository} 的 {args.get('base')} 与 {args.get('head')}，读取文件偏移 {args.get('file_offset', 0)} 的差异段。",
+        "github.compare_commits": f"已完成 Commit 对比：{repository} 的 {args.get('base')} 与 {args.get('head')}，当前文件偏移 {args.get('file_offset', 0)}。",
     }
     return labels.get(tool, f"已完成 GitHub {tool.split('.', 1)[-1]} 查询，返回 {count} 条记录。")
 
@@ -844,7 +844,13 @@ def _compact_github_preview_value(value, *, key="", tool="", depth=0):
             limit = 1200
         return value[:limit]
     if isinstance(value, list):
-        if key == "comments":
+        if key == "data" and tool == "github.list_user_repositories":
+            limit = 50
+        elif key == "data" and tool == "github.get_pull_request_files":
+            limit = 30
+        elif key == "data" and tool == "github.list_workflow_run_artifacts":
+            limit = 20
+        elif key == "comments":
             limit = 1 if tool == "github.list_pull_review_threads" else 8
         elif key in {"linked_issue_refs", "linked_issues"}:
             limit = 30
@@ -1042,7 +1048,7 @@ def _tool_messages(journal):
             "freshness":"stale_prior_turn_locator_only" if stale else "current_turn",
             "result_truncated":truncated,
         }
-        encoded = json.dumps(payload,ensure_ascii=False)
+        encoded = json.dumps(payload,ensure_ascii=False,separators=(",",":"))
         if len(encoded) > remaining:
             return False
         messages.append({"role":"tool","content":encoded})
@@ -1081,10 +1087,36 @@ def _tool_messages(journal):
     return messages
 
 
+
+def _provider_result_is_incomplete(result, event=None):
+    if not isinstance(result, dict) or result.get("status") != 200:
+        return True
+    body = result.get("body")
+    if isinstance(body, dict) and any(
+        body.get(key) is True
+        for key in ("preview_truncated", "results_truncated", "single_result_truncated", "truncated")
+    ):
+        return True
+    preview_text = event.get("resultPreview") if isinstance(event, dict) else ""
+    if isinstance(preview_text, str) and preview_text:
+        try:
+            preview = json.loads(preview_text)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return True
+        if isinstance(preview, dict) and any(
+            preview.get(key) is True
+            for key in ("preview_truncated", "results_truncated", "single_result_truncated")
+        ):
+            return True
+    return False
+
 def _server_tool_event(round_number, tool, args, result):
     provider = tool.split(".", 1)[0]
+    # A provider read is idempotent across recovery rounds. The same tool
+    # and normalized arguments must update one card, not create duplicate cards.
     event_id = "srv_" + hashlib.sha256(
-        json.dumps([round_number, tool, args], sort_keys=True).encode()
+        json.dumps([tool, args], sort_keys=True, ensure_ascii=False,
+                   separators=(",", ":")).encode()
     ).hexdigest()[:32]
     body = result.get("body", {}) if isinstance(result, dict) else {}
     rows = body.get("data", []) if isinstance(body, dict) else []
@@ -1300,6 +1332,8 @@ async def recover_one(app, key):
                     if result.get("connection_binding") != bindings.get(tool.split(".",1)[0]):
                         raise PermissionError("provider result owner mismatch")
                     event = _server_tool_event(rounds,tool,args,result)
+                    if _provider_result_is_incomplete(result,event):
+                        incomplete = True
                     event_changed = not any(item.get("callId") == event["callId"] for item in events)
                     if event_changed:
                         events = (events + [event])[-tool_event_limit:]
@@ -1320,6 +1354,17 @@ async def recover_one(app, key):
                 check_bindings()
                 if not _allowed(tool,args,user_text,history_journal+journal,bindings,original=(rounds==1 or rounds==checkpoint["rounds"] and checkpoint["rounds"]>0 and not journal)):
                     incomplete = True
+                    skipped_result = {
+                        "status":403,
+                        "body":{"detail":"服务端来源、权限或分页校验未通过；本次调用未执行。"},
+                        "connection_binding":bindings.get(tool.split(".",1)[0]),
+                    }
+                    journal.append({"round":rounds,"tool":tool,"arguments":args,"result":skipped_result})
+                    skipped_event = _server_tool_event(rounds,tool,args,skipped_result)
+                    skipped_event["output"] = "服务端安全校验未通过，已跳过本次工具调用。"
+                    events = (events + [skipped_event])[-tool_event_limit:]
+                    add_progress(skipped_event["output"])
+                    await persist_progress()
                     continue
                 provider,name = tool.split(".",1)
                 result_key = (*key,holder,rounds,tool,args)
@@ -1350,14 +1395,8 @@ async def recover_one(app, key):
                 event = _server_tool_event(rounds,tool,args,result)
                 if not any(item.get("callId") == event["callId"] for item in events):
                     events = (events + [event])[-tool_event_limit:]
-                if result.get("status") != 200:
+                if _provider_result_is_incomplete(result,event):
                     incomplete = True
-                try:
-                    preview = json.loads(event.get("resultPreview") or "{}")
-                    if preview.get("preview_truncated") or preview.get("results_truncated") or preview.get("single_result_truncated"):
-                        incomplete = True
-                except (TypeError, ValueError, json.JSONDecodeError):
-                    pass
                 add_progress(event["output"])
                 calls = max(calls,plan["start_tool_calls"]+call_index+1)
                 stage = "provider_progress_persistence"

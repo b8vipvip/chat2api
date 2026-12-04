@@ -972,6 +972,30 @@ def test_final_model_context_keeps_late_pr_results_within_the_shared_budget():
     assert all('"result_truncated":true' in message["content"] for message in messages)
 
 
+
+def test_replayed_provider_result_reuses_one_stable_tool_card_and_marks_truncation():
+    result={
+        "status":200,
+        "body":{"data":[{"filename":"src/core.py"}]},
+        "connection_binding":"binding",
+    }
+    first=recovery._server_tool_event(1,"github.get_pull_request_files",{
+        "repository":"owner/repo","pull_number":12,"page":1,
+    },result)
+    replay=recovery._server_tool_event(3,"github.get_pull_request_files",{
+        "repository":"owner/repo","pull_number":12,"page":1,
+    },result)
+    assert first["callId"]==replay["callId"]
+    assert recovery._provider_result_is_incomplete(result,first) is False
+    truncated=recovery._server_tool_event(1,"github.get_pull_request_file_patch",{
+        "repository":"owner/repo","pull_number":12,"path":"src/core.py","offset":0,
+    },{"status":200,"body":{"data":[{"filename":"src/core.py","patch":"x"}]}})
+    truncated["resultPreview"]='{"tool":"github.get_pull_request_file_patch","results":[],"preview_truncated":true}'
+    assert recovery._provider_result_is_incomplete(
+        {"status":200,"body":{"data":[{"filename":"src/core.py","patch":"x"}]}},truncated
+    ) is True
+    assert recovery._provider_result_is_incomplete({"status":503,"body":{}},None) is True
+
 def test_github_deep_review_artifacts_and_compare_pagination_are_deterministic():
     pr_prompt="请对 owner/repo PR #12 进行深度审查"
     pr_journal=[{
@@ -1130,6 +1154,20 @@ def test_completed_artifacts_and_compare_results_resume_after_restart_without_du
     }
 
 
+
+
+def test_replayed_failed_or_truncated_provider_result_marks_final_answer_incomplete():
+    failed={"status":503,"body":{"detail":"upstream unavailable"}}
+    event=recovery._server_tool_event(1,"github.list_workflow_run_artifacts",{
+        "repository":"owner/repo","run_id":123456,
+    },failed)
+    assert recovery._provider_result_is_incomplete(failed,event) is True
+    truncated={"status":200,"body":{"data":[{"name":"artifact.zip"}]}}
+    event=recovery._server_tool_event(1,"github.list_workflow_run_artifacts",{
+        "repository":"owner/repo","run_id":123456,
+    },truncated)
+    event["resultPreview"]='{"tool":"github.list_workflow_run_artifacts","results":[],"results_truncated":true}'
+    assert recovery._provider_result_is_incomplete(truncated,event) is True
 def test_current_turn_pr_results_take_priority_over_stale_cross_turn_locators():
     prior=[]
     current=[]
