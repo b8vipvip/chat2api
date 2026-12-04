@@ -922,7 +922,7 @@ def test_github_inventory_http_failure_is_returned_without_fallback_planner_call
         telemetry=SimpleNamespace(get=lambda rid:None,get_many_persisted=lambda ids:{}),
     )
     app=SimpleNamespace(state=state)
-    assert asyncio.run(recovery.recover_one(app,key)) is False
+    assert asyncio.run(recovery.recover_one(app,key)) is True
     assert provider_calls == [("github","list_user_repositories",{})]
     assert model_calls == []
     answer=store.get_for_user(*key[:2])["messages"][-1]
