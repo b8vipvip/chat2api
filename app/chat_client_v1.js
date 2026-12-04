@@ -4506,7 +4506,7 @@
       return typeof latest?.content === "string" ? latest.content : JSON.stringify(latest?.content || "");
     })();
     const currentHasGithub = /(?:@github|github)/i.test(currentUserPromptText);
-    const currentHasSelfScope = /(?:我的|我账户|我账号|本人|当前授权账户|当前授权账号|已连接账户|授权账户|\bmy\b|\bmy account\b|\bmy repositories\b)/i.test(currentUserPromptText);
+    const currentHasSelfScope = /(?:我的|我账户|我账号|我所有|我全部|我名下|我有|本人|当前授权账户|当前授权账号|已连接账户|授权账户|\bmy\b|\bmy account\b|\bmy repositories\b)/i.test(currentUserPromptText);
     const currentHasRepositoryScope = /(?:仓库|repositories?|repos?|项目|projects?)/i.test(currentUserPromptText);
     const currentHasInventoryIntent = /(?:清单|列表|统计|数量|总数|多少|列出|列出来|全部|所有|inventory|list|count|how many|number of)/i.test(currentUserPromptText);
     const currentHasAnalysisIntent = /(?:资产|技术栈|tech(?:nology)?\s+stack|项目类型|依赖|dependency|dependencies|关联|关系|分析|analy[sz]e)/i.test(currentUserPromptText);
