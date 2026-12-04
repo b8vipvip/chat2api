@@ -102,6 +102,7 @@ def test_github_inventory_intent_requires_account_scope_and_count_or_list_langua
     assert recovery._is_github_inventory_request("@github 你能否看到我的github仓库有几个项目？")
     assert recovery._is_github_inventory_request("@GitHub list my repositories")
     assert not recovery._is_github_inventory_request("@github search repositories for chat2api")
+    assert not recovery._is_github_inventory_request("@github how many repositories does openai have?")
     assert not recovery._is_github_inventory_request("仓库有几个项目")
 
 

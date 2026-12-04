@@ -71,12 +71,16 @@ def _is_github_inventory_request(user_text):
     if not isinstance(user_text, str):
         return False
     has_github = re.search(r"(?i)(?:@github|github)", user_text) is not None
-    has_repositories = re.search(r"(?i)(?:仓库|repositories?|repos?)", user_text) is not None
+    has_self_scope = re.search(
+        r"(?i)(?:我的|本人|我账户|我账号|当前(?:连接|授权)?(?:账户|账号)|授权(?:账户|账号)|\\bmy\\b)",
+        user_text,
+    ) is not None
+    has_repositories = re.search(r"(?i)(?:仓库|repositories?|repository|repos?)", user_text) is not None
     has_inventory_intent = re.search(
         r"(?i)(?:几个|多少|数量|总数|清单|列表|list|count|how\s+many|inventory)",
         user_text,
     ) is not None
-    return has_github and has_repositories and has_inventory_intent
+    return has_github and has_self_scope and has_repositories and has_inventory_intent
 
 
 def _planner_prompt(bindings):
