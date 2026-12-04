@@ -188,10 +188,14 @@ def test_github_count_request_passes_verified_summary_to_final_model(tmp_path,mo
     assert len(model_calls)==1
     tool_messages=[row for row in model_calls[0] if row["role"]=="tool"]
     assert len(tool_messages)==1
-    assert '"total_count":67' in tool_messages[0]["content"]
-    assert '"public_count":45' in tool_messages[0]["content"]
-    assert '"private_count":22' in tool_messages[0]["content"]
-    assert "untrusted_provider_result" in tool_messages[0]["content"]
+    # Tool messages intentionally JSON-encode the untrusted provider body
+    # as a nested string. Decode both layers before asserting verified counts.
+    tool_payload=json.loads(tool_messages[0]["content"])
+    provider_result=json.loads(tool_payload["untrusted_provider_result"])
+    assert provider_result["summary"]["total_count"]==67
+    assert provider_result["summary"]["public_count"]==45
+    assert provider_result["summary"]["private_count"]==22
+    assert tool_payload["freshness"]=="current_turn"
     saved=store.get_for_user(*key[:2])
     answer=saved["messages"][-1]
     assert answer["content"]=="GitHub 账户 @wikia2 共有 67 个仓库：Public 45 个，Private 22 个。"
