@@ -226,6 +226,44 @@ class TelemetryStore:
                 continue
         return recovered
 
+    async def recover_paused_after_restart(
+        self, active_request_ids: set[str] | None = None,
+    ) -> int:
+        """Fail closed for paused streams whose in-memory Broker was lost.
+
+        The request's queued delivery events are process-local, so a paused
+        stream cannot be resumed safely after a server restart. Preserve the
+        record and explain why it was terminalized instead of leaving a
+        permanently paused row with no controllable lease.
+        """
+        active = {str(value) for value in (active_request_ids or set()) if value}
+        recovered = 0
+        for row in self.recent(self.items.maxlen or 500):
+            request_id = str(row.get("request_id") or "")
+            if (
+                not request_id
+                or request_id in active
+                or str(row.get("status") or "").lower() != "paused"
+            ):
+                continue
+            diagnostics = row.get("diagnostics")
+            diagnostics = dict(diagnostics) if isinstance(diagnostics, dict) else {}
+            diagnostics.update({
+                "admin_paused": False,
+                "admin_pause_recovery": "server-restart-lost-in-memory-delivery-queue",
+            })
+            try:
+                await self.upsert({
+                    **row,
+                    "status": "stalled",
+                    "error": "Server restarted while request output was paused; the in-memory delivery queue cannot be resumed",
+                    "diagnostics": diagnostics,
+                })
+                recovered += 1
+            except Exception:
+                continue
+        return recovered
+
     async def recover_running_after_restart(
         self,
         active_request_ids: set[str] | None = None,
@@ -454,7 +492,7 @@ class TelemetryStore:
             # observer or late write from an earlier running snapshot may not
             # reopen the completed/error request or replace its final body.
             if existing and str(existing.get("status") or "") in {
-                "completed", "error", "cancelled", "stalled",
+                "completed", "error", "cancelled", "stalled", "timeout",
             } and record.get("status") is not None and (
                 str(record["status"]) != str(existing["status"])
             ):
@@ -486,7 +524,7 @@ class TelemetryStore:
             # final delivery, for admin diagnostics. Never re-label a partial
             # candidate as a completed OpenAI response, and never affect the
             # authoritative Broker terminal status.
-            if record.get("status") in {"error", "cancelled", "stalled"}:
+            if record.get("status") in {"error", "cancelled", "stalled", "timeout"}:
                 candidate = record.get("response_text")
                 incoming_diagnostics = record.get("diagnostics")
                 replayed_terminal = (
@@ -515,7 +553,7 @@ class TelemetryStore:
                 record["completion_chars"] = 0
             record.setdefault("recorded_at", utc_now())
             record["updated_at"] = utc_now()
-            if str(record.get("status") or "") in {"completed", "error", "cancelled", "stalled"}:
+            if str(record.get("status") or "") in {"completed", "error", "cancelled", "stalled", "timeout"}:
                 record.setdefault("finished_at", utc_now())
             record = _normalize_record_time(record)
             self._remember(record)
@@ -716,7 +754,7 @@ class TelemetryStore:
             stats["request_count"] += 1
             if row.get("status") == "completed":
                 stats["completed_requests"] += 1
-            elif row.get("status") in {"error", "cancelled", "stalled"}:
+            elif row.get("status") in {"error", "cancelled", "stalled", "timeout"}:
                 stats["error_requests"] += 1
             stats["estimated_tokens"] += int((row.get("usage") or {}).get("total_tokens") or 0)
             stats["last_request_at"] = row.get("recorded_at") or stats["last_request_at"]
@@ -725,7 +763,7 @@ class TelemetryStore:
     def summary(self) -> dict[str, Any]:
         rows = list(self.items)
         completed = [row for row in rows if row.get("status") == "completed"]
-        errors = [row for row in rows if row.get("status") in {"error", "cancelled", "stalled"}]
+        errors = [row for row in rows if row.get("status") in {"error", "cancelled", "stalled", "timeout"}]
         running = [row for row in rows if row.get("status") == "running"]
         terminal_count = len(completed) + len(errors)
         prompt_tokens = sum(int((row.get("usage") or {}).get("prompt_tokens") or 0) for row in rows)
