@@ -136,6 +136,15 @@ test("explicit v2 auto-use selection is restored", () => {
   assert.deepEqual(JSON.parse(JSON.stringify(h.state.selectedPlugins)),["github"]);
 });
 
+test("ordinary prompts without @ do not enter plugin planning by default", () => {
+  const h = makeHarness({selectedPlugins:[]});
+  h.selectionApi.restorePluginSelection();
+  const mentions = h.selectionApi.resolvePluginMentions("请写一首四句诗");
+  assert.deepEqual(JSON.parse(JSON.stringify(mentions)),{providers:[],unavailable:[]});
+  assert.equal(h.api.selectedPluginToolDefinitions(mentions.providers).length,0);
+  assert.ok(source.includes("const pluginPlanning = !resumeFrom && turnPluginProviders.length > 0;"));
+});
+
 test("@GitHub and @Gmail resolve only connected authorized providers", () => {
   const h = makeHarness({selectedPlugins:[]});
   assert.deepEqual(JSON.parse(JSON.stringify(
