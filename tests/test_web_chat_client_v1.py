@@ -731,6 +731,10 @@ def test_github_plugin_ui_prompts_for_oauth_scope_reauthorization() -> None:
     assert "knownGithubPageRefs" in source
     assert "const maxToolCalls = deepReviewRequested ? 36 : 9" in source
     assert "const maxRounds = deepReviewRequested ? 12 : 3" in source
+    assert "value.slice(-36)" in source
+    assert "assistant.toolEventLimit = deepReviewRequested ? 36 : 6" in source
+    assert "priorPluginEvidence.length >= 16" in source
+    assert "evidenceBudget = 100000" in source
     assert "file_offset" in source and "next_file_offset" in source
     assert "Read up to 30 changed-file names" in source
     assert "async function callPluginTool" in source
