@@ -514,7 +514,7 @@ def _github_event_preview(tool, body, *, limit=None):
         "github.get_pull_request_files": 30,
         "github.list_workflow_run_artifacts": 20,
         "github.list_user_repositories": 50,
-        "github.analyze_user_repositories": 20,
+        "github.analyze_user_repositories": 10,
     }.get(tool, 20)
     results = [
         _compact_github_preview_value(item, tool=tool)
