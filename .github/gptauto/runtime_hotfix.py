@@ -139,7 +139,7 @@ def github_ci_succeeded(repo: str, sha: str, checks: tuple[str, ...]) -> bool:
 
 
 def wait_for_github_ci_result(repo: str, sha: str, checks: tuple[str, ...],
-                              *, max_wait_seconds: int = 420,
+                              *, max_wait_seconds: int = 900,
                               poll_seconds: int = 20) -> tuple[str, str, str]:
     """Wait only while exact-SHA checks are pending; fail/cancel immediately."""
     if not SHA.fullmatch(sha) or repo not in PROVIDER or not checks:
@@ -183,7 +183,7 @@ def wait_for_github_ci_result(repo: str, sha: str, checks: tuple[str, ...],
 
 
 def wait_for_github_ci(repo: str, sha: str, checks: tuple[str, ...],
-                       *, max_wait_seconds: int = 420,
+                       *, max_wait_seconds: int = 900,
                        poll_seconds: int = 20) -> bool:
     """Backward-compatible boolean wrapper around the detailed CI waiter."""
     return wait_for_github_ci_result(
@@ -386,7 +386,7 @@ def main() -> int:
     p.add_argument("--check-ci-only", action="store_true",
                    help="Wait for exact-SHA required GitHub Actions without touching Docker")
     p.add_argument("--required-check", action="append", default=[])
-    p.add_argument("--ci-max-wait-seconds", type=int, default=420)
+    p.add_argument("--ci-max-wait-seconds", type=int, default=900)
     p.add_argument("--ci-poll-seconds", type=int, default=20)
     args = p.parse_args()
 
