@@ -1184,9 +1184,12 @@ def test_completed_native_only_turn_is_preserved_and_owner_checked(tmp_path: Pat
     with pytest.raises(LookupError):
         normalize_conversation(conversation["id"],conversation,accounts=accounts,
                                telemetry=telemetry,user_id="other")
-    with pytest.raises(ValueError,match="content is empty"):
-        normalize_conversation(conversation["id"],conversation,accounts=accounts,
-                               telemetry={},user_id="owner")
+    without_telemetry = normalize_conversation(
+        conversation["id"],conversation,accounts=accounts,telemetry={},user_id="owner"
+    )
+    assert [message["id"] for message in without_telemetry["messages"]] == [
+        conversation["messages"][0]["id"]
+    ]
 
 
 def test_native_media_playback_is_owner_scoped_and_normalized():
@@ -1232,8 +1235,10 @@ def test_owned_empty_terminal_status_and_reference_only_reply_do_not_block_sync(
         {"url":"https://docs.python.org/3/","title":"Python"}])
     assert normalize()["messages"][1]["references"][0]["url"] == "https://docs.python.org/3/"
     message.update(references=[],content="   ")
-    with pytest.raises(ValueError,match="content is empty"):
-        normalize()
+    without_content = normalize()
+    assert [row["id"] for row in without_content["messages"]] == [
+        conversation["messages"][0]["id"]
+    ]
 
 
 def test_empty_conversation_is_rejected_as_a_durable_record():
