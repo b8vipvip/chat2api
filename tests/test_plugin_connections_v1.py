@@ -326,7 +326,7 @@ def test_github_list_user_repositories_aggregates_public_and_private_counts(tmp_
                 assert url == "https://api.github.com/user/repos"
                 assert kwargs["params"]["affiliation"] == "owner"
                 assert kwargs["params"]["visibility"] == "all"
-                assert kwargs["params"]["per_page"] == 100
+                assert kwargs["params"]["per_page"] == 50
                 assert kwargs["headers"]["Authorization"] == "Bearer inventory-access-token"
                 if kwargs["params"]["page"] == 1:
                     return FakeResponse([
@@ -374,7 +374,9 @@ def test_github_list_user_repositories_aggregates_public_and_private_counts(tmp_
             "max_pages_reached":False,
             "note":"已完整读取当前 OAuth 账户拥有的 Public 与 Private 仓库。",
         }
-        assert body["pagination"] == {"has_more":False,"pages_read":2,"total_count":3}
+        assert body["pagination"] == {
+            "page":1,"per_page":50,"has_more":False,"pages_read":2,"total_count":3,
+        }
         assert "inventory-access-token" not in response.text
 
 
@@ -2529,3 +2531,153 @@ def test_github_review_threads_and_comments_keep_exact_pagination_evidence(tmp_p
             },
         )
         assert missing_comment_cursor.status_code == 502
+
+
+def test_github_list_user_repositories_reads_later_segments_without_rescanning_inventory(tmp_path: Path, monkeypatch):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider("github", enabled=True, client_id="gh-client",
+                        client_secret="gh-secret", private_repos=True)
+    with TestClient(app) as client:
+        user = register(client, "github-inventory-page@example.com")
+        store.save_connection(user["user_id"], "github", "42", "wikia2",
+                              "inventory-page-token", "", ["read:user", "repo"], None)
+
+        class FakeResponse:
+            status_code = 200
+            def __init__(self, payload, headers=None):
+                self.payload = payload
+                self.headers = headers or {}
+            def raise_for_status(self):
+                return None
+            def json(self):
+                return self.payload
+
+        class FakeAsyncClient:
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+            async def get(self, url, **kwargs):
+                if url == "https://api.github.com/user":
+                    return FakeResponse({"id":42,"login":"wikia2"})
+                assert url == "https://api.github.com/user/repos"
+                assert kwargs["params"]["page"] == 2
+                assert kwargs["params"]["per_page"] == 50
+                return FakeResponse([
+                    {"full_name":f"wikia2/repo-{index}","private":False,
+                     "html_url":f"https://github.com/wikia2/repo-{index}","language":"TypeScript"}
+                    for index in range(50,65)
+                ])
+
+        monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+        login = client.post("/api/user/login", json={
+            "email":"github-inventory-page@example.com","password":PASSWORD,
+        }, headers=ORIGIN)
+        assert login.status_code == 200
+        response = client.post(
+            "/api/user/plugins/github/tools/list_user_repositories",
+            headers=ORIGIN, json={"page":2},
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert len(body["data"]) == 15
+        assert body["data"][0]["full_name"] == "wikia2/repo-50"
+        assert body["data"][-1]["full_name"] == "wikia2/repo-64"
+        assert body["summary"]["page_only"] is True
+        assert body["summary"]["account_login"] == "wikia2"
+        assert body["pagination"] == {"page":2,"per_page":50,"has_more":False}
+        assert "total_count" not in body["summary"]
+
+
+def test_github_analyze_user_repositories_extracts_stack_dependencies_and_relationships(tmp_path: Path, monkeypatch):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider("github", enabled=True, client_id="gh-client",
+                        client_secret="gh-secret", private_repos=True)
+    with TestClient(app) as client:
+        user = register(client, "github-asset-analysis@example.com")
+        store.save_connection(user["user_id"], "github", "42", "wikia2",
+                              "asset-analysis-token", "", ["read:user", "repo"], None)
+
+        class FakeResponse:
+            status_code = 200
+            def __init__(self, payload, headers=None):
+                self.payload = payload
+                self.headers = headers or {}
+            def raise_for_status(self):
+                return None
+            def json(self):
+                return self.payload
+
+        manifest_by_repo = {
+            "chat2api": '{"name":"chat2api","dependencies":{"next":"14","react":"18","qnbot":"workspace:*"}}',
+            "qnbot": '{"name":"qnbot","dependencies":{"react":"18","chat2api":"workspace:*"}}',
+        }
+        readme_by_repo = {
+            "chat2api": "# Chat2API\\nRelated project: wikia2/qnbot",
+            "qnbot": "# QnBot\\nRelated project: wikia2/chat2api",
+        }
+
+        class FakeAsyncClient:
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+            async def get(self, url, **kwargs):
+                if url == "https://api.github.com/user":
+                    return FakeResponse({"id":42,"login":"wikia2"})
+                if url == "https://api.github.com/user/repos":
+                    return FakeResponse([
+                        {"full_name":"wikia2/chat2api","private":False,"html_url":"https://github.com/wikia2/chat2api",
+                         "default_branch":"main","language":"TypeScript","description":"Chat2API web application"},
+                        {"full_name":"wikia2/qnbot","private":False,"html_url":"https://github.com/wikia2/qnbot",
+                         "default_branch":"main","language":"TypeScript","description":"QnBot web application"},
+                    ])
+                parts = url.split("/")
+                if url.endswith("/contents"):
+                    return FakeResponse([
+                        {"name":"README.md","type":"file"},
+                        {"name":"package.json","type":"file"},
+                        {"name":"Dockerfile","type":"file"},
+                    ])
+                if url.endswith("/languages"):
+                    return FakeResponse({"TypeScript":5000,"JavaScript":200})
+                if "/contents/README.md" in url:
+                    slug = parts[5]
+                    return FakeResponse({"type":"file","content":base64.b64encode(
+                        readme_by_repo[slug].encode()
+                    ).decode()})
+                if "/contents/package.json" in url:
+                    slug = parts[5]
+                    return FakeResponse({"type":"file","content":base64.b64encode(
+                        manifest_by_repo[slug].encode()
+                    ).decode()})
+                raise AssertionError("Unexpected GitHub API URL: " + url)
+
+        monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+        login = client.post("/api/user/login", json={
+            "email":"github-asset-analysis@example.com","password":PASSWORD,
+        }, headers=ORIGIN)
+        assert login.status_code == 200
+        response = client.post(
+            "/api/user/plugins/github/tools/analyze_user_repositories",
+            headers=ORIGIN, json={},
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["pagination"] == {"page":1,"per_page":20,"has_more":False}
+        assert body["summary"]["repositories_analyzed"] == 2
+        assert "不递归扫描 monorepo 子目录" in body["summary"]["analysis_scope"]
+        by_name = {row["full_name"]:row for row in body["data"]}
+        first = by_name["wikia2/chat2api"]
+        assert first["project_type"] == "Web 前端 / 全栈应用"
+        assert "Next.js" in first["frameworks"] and "React" in first["frameworks"]
+        assert {"next","react","qnbot"} <= set(first["dependencies"])
+        assert first["internal_dependencies"] == ["wikia2/qnbot"]
+        assert "react" in first["shared_dependencies"]
+        assert first["related_repositories"] == ["wikia2/qnbot"]
+        assert first["analysis_confidence"] == "high"
+        assert "asset-analysis-token" not in response.text
+
+
