@@ -16,6 +16,7 @@ from app.config import Settings
 from app.main import create_app
 from app.v7_patch import install_v7_patch
 from app.v8_patch import install_v8_patch
+from app.voice_patch import install_voice_patch
 
 
 def _app(tmp_path: Path):
@@ -27,6 +28,7 @@ def _app(tmp_path: Path):
         CHAT2API_REQUEST_TIMEOUT_SECONDS=10,
         CHAT2API_DESKTOP_WAKE_TIMEOUT_SECONDS=2,
     ))
+    install_voice_patch(app)
     install_v7_patch(app)
     install_v8_patch(app)
     return app
