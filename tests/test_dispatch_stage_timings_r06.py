@@ -211,11 +211,14 @@ def test_worker_event_ingress_requires_exact_request_client_and_socket() -> None
     assert not state.owns_dispatch_socket("ext_r06", dispatched_socket, replacement_socket)
 
     source = (ROOT / "app/main.py").read_text(encoding="utf-8")
-    ingress = source[source.index('if request_id and message_type in {'):]
+    ingress_start = source.index(
+        'if request_id and message_type in {\n                    "chat.diagnostics", "chat.started"'
+    )
+    ingress = source[ingress_start:]
     ownership_gate = ingress.index("active_state.owns_dispatch_socket(")
     broker_publish = ingress.index("await broker.publish_worker_event(")
     assert ownership_gate < broker_publish
-    assert "current_socket=registry.sockets.get(client_id)" in ingress
+    assert "current_socket = registry.sockets.get(client_id)" in ingress
 
 
 
@@ -589,7 +592,7 @@ def test_every_request_scoped_worker_sidecar_uses_dispatch_socket_ownership() ->
     # File chunks, native DOM evidence, native sidecars, probe events,
     # ordinary chat/image ingress and the terminal-journal retry must share the
     # same request/client/original-socket/current-socket ownership predicate.
-    assert source.count("owns_dispatch_socket(") == 6
+    assert source.count("owns_dispatch_socket(") == 7
     assert "active_state.owns_dispatch_socket(" in source
 
 
