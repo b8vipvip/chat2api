@@ -738,6 +738,43 @@ def _tool_messages(journal):
     return messages
 
 
+
+def _server_tool_event(round_number, tool, args, result):
+    provider = tool.split(".", 1)[0]
+    event_id = "srv_" + hashlib.sha256(
+        json.dumps([round_number, tool, args], sort_keys=True).encode()
+    ).hexdigest()[:32]
+    body = result.get("body", {}) if isinstance(result, dict) else {}
+    rows = body.get("data", []) if isinstance(body, dict) else []
+    references = []
+    for item in rows[:6] if isinstance(rows, list) else []:
+        if not isinstance(item, dict):
+            continue
+        if provider == "github" and isinstance(item.get("url"), str):
+            references.append({
+                "url": item["url"],
+                "title": str(item.get("title") or item.get("full_name") or item.get("path") or item.get("name") or "GitHub")[:180],
+                "snippet": str(item.get("description") or item.get("body") or item.get("message") or "")[:420],
+            })
+        elif provider == "gmail" and isinstance(item.get("id"), str) and _GMAIL_ID.fullmatch(item["id"]):
+            references.append({
+                "url": "https://mail.google.com/mail/u/0/#all/" + item["id"],
+                "title": str(item.get("subject") or "Gmail")[:180],
+                "snippet": "",
+            })
+    event = {
+        "toolName": tool,
+        "callId": event_id,
+        "resultId": event_id + "_result",
+        "references": normalize_tool_references(references),
+        "status": "completed" if result.get("status") == 200 else "failed",
+        "arguments": json.dumps(args, ensure_ascii=False)[:1200],
+        "output": "服务端恢复执行",
+    }
+    if provider == "github":
+        event["resultPreview"] = _github_event_preview(tool, body)
+    return event
+
 def _request(app, uid):
     configured = str(getattr(app.state.settings,"public_url","") or
         app.state.control_plane.public_client().get("client_domain") or "").strip()
@@ -872,11 +909,39 @@ async def recover_one(app, key):
         rounds, calls = checkpoint["rounds"],checkpoint["tool_calls"]
         plan = checkpoint["plan"]
         incomplete = False
+
+        async def persist_progress():
+            updated = {
+                "rounds":rounds,"tool_calls":calls,"tool_events":events,"plan":plan,
+                "auto_resume":True,"resume_connections":bindings,
+            }
+            if tool_event_limit == 36:
+                updated["tool_event_limit"] = 36
+            saved = await asyncio.to_thread(store.plugin_task,*key,"checkpoint",holder,updated)
+            if not saved.get("granted"):
+                raise PermissionError("provider progress checkpoint lost lease")
+
         while True:
             planned = plan["calls"]
-            for call in planned:
+            for call_index, call in enumerate(planned):
                 tool,args = call["name"],call["arguments"]
-                if any(_key(r["tool"],r["arguments"])==_key(tool,args) for r in journal):
+                existing_row = next(
+                    (row for row in journal
+                     if _key(row["tool"],row["arguments"]) == _key(tool,args)),
+                    None,
+                )
+                if existing_row:
+                    result = existing_row["result"]
+                    if result.get("connection_binding") != bindings.get(tool.split(".",1)[0]):
+                        raise PermissionError("provider result owner mismatch")
+                    event = _server_tool_event(rounds,tool,args,result)
+                    event_changed = not any(item.get("callId") == event["callId"] for item in events)
+                    if event_changed:
+                        events = (events + [event])[-tool_event_limit:]
+                    next_calls = max(calls,plan["start_tool_calls"]+call_index+1)
+                    if event_changed or next_calls != calls:
+                        calls = next_calls
+                        await persist_progress()
                     continue
                 stage = "provider_argument_validation"
                 await fence()
@@ -910,25 +975,17 @@ async def recover_one(app, key):
                 if result.get("connection_binding")!=bindings.get(provider):
                     raise PermissionError("provider result owner mismatch")
                 journal.append({"round":rounds,"tool":tool,"arguments":args,"result":result})
-                event_id = "srv_"+hashlib.sha256(json.dumps([rounds,tool,args],sort_keys=True).encode()).hexdigest()[:32]
-                references=[]
-                for item in result.get("body",{}).get("data",[])[:6]:
-                    if not isinstance(item,dict):
-                        continue
-                    if provider=="github" and isinstance(item.get("url"),str):
-                        references.append({"url":item["url"],
-                            "title":str(item.get("title") or item.get("full_name") or item.get("path") or item.get("name") or "GitHub")[:180],
-                            "snippet":str(item.get("description") or item.get("body") or item.get("message") or "")[:420]})
-                    elif provider=="gmail" and isinstance(item.get("id"),str) and _GMAIL_ID.fullmatch(item["id"]):
-                        references.append({"url":"https://mail.google.com/mail/u/0/#all/"+item["id"],
-                            "title":str(item.get("subject") or "Gmail")[:180],"snippet":""})
-                events = (events+[{"toolName":tool,"callId":event_id,"resultId":event_id+"_result",
-                    "references":normalize_tool_references(references),
-                    "status":"completed" if result["status"]==200 else "failed",
-                    "arguments":json.dumps(args,ensure_ascii=False)[:1200],"output":"服务端恢复执行",
-                    **({"resultPreview":_github_event_preview(tool,result.get("body",{}))}
-                       if provider=="github" else {})}])[-tool_event_limit:]
+                event = _server_tool_event(rounds,tool,args,result)
+                if not any(item.get("callId") == event["callId"] for item in events):
+                    events = (events + [event])[-tool_event_limit:]
+                calls = max(calls,plan["start_tool_calls"]+call_index+1)
+                stage = "provider_progress_persistence"
+                await persist_progress()
+            previous_calls = calls
             calls = max(calls,plan["start_tool_calls"]+len(planned))
+            if calls != previous_calls:
+                stage = "provider_progress_persistence"
+                await persist_progress()
             if (_is_github_count_request(current_user_text) and any(
                 row.get("tool") == "github.list_user_repositories"
                 and row.get("arguments", {}).get("page", 1) == 1
