@@ -2044,6 +2044,46 @@ assert.equal(Boolean(popupButtonSnapshot?.root?.children?.some(node=>node.contro
 }
 
 {
+  const submenuTrigger=new Element("BUTTON",[],{
+    type:"button",role:"menuitem","aria-label":"More options","aria-haspopup":"menu",
+    "aria-controls":"assistant-submenu","aria-expanded":"false",
+  });
+  submenuTrigger.type="button";submenuTrigger.disabled=false;
+  const parentMenu=new Element("DIV",[submenuTrigger],{
+    id:"assistant-parent-menu",role:"menu","aria-label":"Assistant actions",
+  });
+  const submenuItem=new Element("DIV",[],{role:"menuitem","aria-label":"Export as CSV"});
+  const submenu=new Element("DIV",[submenuItem],{
+    id:"assistant-submenu",role:"menu","aria-label":"More options",
+  });
+  const root=new Element("DIV",[parentMenu,submenu]);
+  submenuTrigger.getRootNode=()=>({getElementById:id=>id==="assistant-submenu"?submenu:null});
+  submenuTrigger.click=()=>{
+    submenuTrigger.attributes["aria-expanded"]=submenuTrigger.getAttribute("aria-expanded")==="true"?"false":"true";
+    submenuTrigger.dispatchEvent({type:"click"});
+  };
+  const requestId="req_native_nested_submenu_123";
+  const snapshot=interactionApi.snapshot({
+    requestId,submitStartedAt:Date.now(),lastCandidateNode:root,
+  });
+  assert.ok(snapshot,"a nested ARIA menuitem may expose its exact same-reply submenu");
+  const submenuNode=snapshot.root.children[0].children[0];
+  assert.deepEqual(JSON.parse(JSON.stringify(submenuNode.control)),{
+    kind:"toggle",label:"More options",disabled:false,pressed:false,role:"disclosure",
+  });
+  assert.deepEqual(dispatchNativeAction("set_pressed",submenuNode.interaction_id,true,
+    snapshot.revision,requestId),{ok:true,revision:snapshot.revision+1});
+  assert.equal(submenuTrigger.getAttribute("aria-expanded"),"true",
+    "opening a submenu must activate only its captured menuitem trigger");
+  const clickCount=submenuTrigger.dispatchedEvents.filter(type=>type==="click").length;
+  parentMenu.setAttribute("aria-disabled","true");
+  assert.equal(dispatchNativeAction("set_pressed",submenuNode.interaction_id,false,
+    snapshot.revision+1,requestId).ok,false,
+    "a submenu trigger must not remain active after its parent menu is disabled");
+  assert.equal(submenuTrigger.dispatchedEvents.filter(type=>type==="click").length,clickCount);
+}
+
+{
   const trigger=new Element("BUTTON",[],{
     type:"button","aria-label":"Disabled actions","aria-haspopup":"menu",
     "aria-controls":"disabled-actions","aria-expanded":"false",
