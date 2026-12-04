@@ -73,7 +73,7 @@ def _is_github_inventory_request(user_text):
         return False
     has_github = re.search(r"(?i)(?:@github|github)", user_text) is not None
     has_self_scope = re.search(
-        r"(?i)(?:我的|本人|我账户|我账号|当前(?:连接|授权)?(?:账户|账号)|授权(?:账户|账号)|\bmy\b|my\s+repositories)",
+        r"(?i)(?:我的|本人|我账户|我账号|我所有|我全部|我名下|我有|当前(?:连接|授权)?(?:账户|账号)|授权(?:账户|账号)|\bmy\b|my\s+repositories)",
         user_text,
     ) is not None
     has_repositories = re.search(r"(?i)(?:仓库|repositories?|repository|repos?)", user_text) is not None
