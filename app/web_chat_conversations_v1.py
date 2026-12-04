@@ -1231,21 +1231,38 @@ class WebChatConversationStoreV1:
                     result["tool_results"] = [{"round": row["round"], "tool": row["tool"],
                         "arguments": json.loads(row["arguments"]), "result": json.loads(row["payload"])}
                         for row in journal]
-            if operation == "status" and state != "running":
+            if operation == "status":
                 saved = connection.execute(
                     "SELECT payload FROM web_chat_plugin_checkpoints "
                     "WHERE user_id=? AND conversation_id=? AND message_id=?", key,
                 ).fetchone()
-                if saved:
-                    result["checkpoint"] = json.loads(saved["payload"])
-                    attempts = connection.execute(
-                        "SELECT attempts FROM web_chat_plugin_takeovers WHERE user_id=? AND conversation_id=? AND message_id=?", key
-                    ).fetchone()
-                    if row and row["holder"].startswith("srv_"):
-                        result["server_finalized"] = state in {"completed","interrupted"} and not row["expires_at"]
-                    result["recoverable"] = bool(row and state == "interrupted" and row["expires_at"] > 0
-                        and result["checkpoint"].get("auto_resume") is True
-                        and (not attempts or attempts["attempts"] < 3))
+                checkpoint_payload = json.loads(saved["payload"]) if saved else None
+                attempts = connection.execute(
+                    "SELECT attempts FROM web_chat_plugin_takeovers WHERE user_id=? AND conversation_id=? AND message_id=?", key
+                ).fetchone()
+                if row and row["holder"].startswith("srv_"):
+                    result["server_finalized"] = state in {"completed","interrupted"} and not row["expires_at"]
+                result["recoverable"] = bool(
+                    row and state == "interrupted" and row["expires_at"] > 0
+                    and checkpoint_payload and checkpoint_payload.get("auto_resume") is True
+                    and (not attempts or attempts["attempts"] < 3)
+                )
+                if checkpoint_payload:
+                    events = checkpoint_payload.get("tool_events", [])
+                    result["progress"] = {
+                        "rounds": checkpoint_payload.get("rounds", 0),
+                        "tool_calls": checkpoint_payload.get("tool_calls", 0),
+                        "tool_event_count": len(events) if isinstance(events, list) else 0,
+                        "last_tool_name": str(events[-1].get("toolName") or "")[:100]
+                            if isinstance(events, list) and events and isinstance(events[-1], dict) else "",
+                        "last_tool_status": str(events[-1].get("status") or "")[:24]
+                            if isinstance(events, list) and events and isinstance(events[-1], dict) else "",
+                    }
+                    # The full checkpoint contains previews and arguments. Return
+                    # it only after the server lease has ended, when the browser
+                    # needs to reconcile durable evidence into conversation history.
+                    if state != "running":
+                        result["checkpoint"] = checkpoint_payload
             connection.commit()
             return result
 
