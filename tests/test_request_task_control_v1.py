@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -23,7 +22,7 @@ def test_request_delivery_pause_retains_events_and_excludes_pause_from_deadline(
     async def scenario() -> None:
         broker = RequestBroker()
         state = await broker.create("req_pause_delivery", "ext_pause_delivery")
-        started = time.perf_counter()
+        started = asyncio.get_running_loop().time()
         assert state.pause_delivery() is True
         await broker.publish(
             state.request_id,
@@ -111,5 +110,37 @@ def test_timeout_is_a_terminal_telemetry_status(tmp_path) -> None:
         await telemetry.upsert({"request_id": "req_timeout_terminal", "status": "timeout"})
         await telemetry.upsert({"request_id": "req_timeout_terminal", "status": "running"})
         assert telemetry.get("req_timeout_terminal")["status"] == "timeout"
+
+    asyncio.run(scenario())
+
+
+def test_stale_image_request_uses_image_cancel_terminal(tmp_path) -> None:
+    async def scenario() -> None:
+        telemetry = TelemetryStore(tmp_path)
+        broker = RequestBroker()
+        registry = FakeRegistry()
+        now = datetime.now(timezone.utc)
+        request_id = "req_stale_image_timeout"
+        await telemetry.upsert({
+            "request_id": request_id,
+            "request_type": "image_generation",
+            "status": "running",
+            "recorded_at": (now - timedelta(minutes=16)).isoformat(),
+            "diagnostics": {},
+        })
+        state = await broker.create(request_id, "ext_image_timeout")
+
+        expired = await expire_stale_running_requests(
+            telemetry, broker, registry, now=now,
+        )
+
+        assert expired == 1
+        assert telemetry.get(request_id)["status"] == "timeout"
+        assert state.terminal_event_type == "image.error"
+        assert registry.sent == [(
+            "ext_image_timeout",
+            {"type": "image.cancel", "request_id": request_id},
+        )]
+        await broker.release(request_id)
 
     asyncio.run(scenario())
