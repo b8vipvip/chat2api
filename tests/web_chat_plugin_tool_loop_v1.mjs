@@ -1540,3 +1540,23 @@ test("GitHub card integration renders outside tool disclosures and retains all d
   assert.ok(source.includes("message?.toolEventLimit === 36 ? 36 : 6"));
   assert.ok(!source.includes("renderGithubToolPreview(details,item.toolName,item.resultPreview)"));
 });
+
+
+test("production server data-shaped GitHub previews render as native cards", () => {
+  const h = githubCardHarness();
+  const parent = new GithubCardNode("section");
+  h.api.renderGithubToolPreview(parent,"github.list_workflow_run_artifacts",JSON.stringify({
+    data:[{
+      repository:"acme/project",run_id:987654321,artifact_id:765,name:"server-shape.zip",
+      size_in_bytes:1024,expired:false,expires_at:"2027-01-01T00:00:00Z",
+      url:"https://github.com/acme/project/actions/runs/987654321",
+    }],
+    pagination:{page:1,per_page:20,has_more:true},
+  }),{toolName:"github.list_workflow_run_artifacts",arguments:JSON.stringify({
+    repository:"acme/project",run_id:987654321,page:1,
+  })});
+  assert.match(parent.textContent,/server-shape\.zip/);
+  assert.match(parent.textContent,/1\.0 KB/);
+  assert.ok(findGithubCardNode(parent,node=>node.className==="message-tool-github-action"));
+  assert.ok(source.includes("Array.isArray(preview.data) ? preview.data"));
+});
