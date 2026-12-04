@@ -4,7 +4,7 @@
 
   const POLICY = [
     "[chat2api API execution rule]",
-    "External account-connected apps, plugins, connectors, actions, integrations, and their account data are prohibited for this API request.",
+    "Direct access to external account-connected apps, plugins, connectors, actions, integrations, and their account data is prohibited from the Worker; separately authorized account data may be accessed only by chat2api server-side read-only plugin execution after an explicit allowlisted Web Chat tool plan.",
     "The Worker must not call ChatGPT-native GitHub, Gmail, Google Drive, Slack, or any other connected-account tool, even if the user mentions it or asks for it.",
     "Do not call, open, connect, reconnect, enable, authorize, install, select, or ask to use any external account tool.",
     "For Web Chat plugin-planner requests, if the conversation explicitly contains the chat2api planner system instruction and its allowlisted read-only tool names plus JSON schemas, interpret plugin names and @mentions only as intent for selecting from that allowlist and return the requested JSON plan. This is not permission to call native Worker/ChatGPT tools or access any account directly.",
