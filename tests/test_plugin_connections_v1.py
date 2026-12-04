@@ -314,6 +314,10 @@ def test_github_list_user_repositories_aggregates_public_and_private_counts(tmp_
                 return self.payload
 
         class FakeAsyncClient:
+            def __init__(self, *, timeout, follow_redirects):
+                assert timeout is not None
+                assert follow_redirects is False
+
             async def __aenter__(self):
                 return self
 
@@ -409,6 +413,10 @@ def test_github_list_user_repositories_does_not_claim_private_count_without_repo
                 return self.payload
 
         class FakeAsyncClient:
+            def __init__(self, *, timeout, follow_redirects):
+                assert timeout is not None
+                assert follow_redirects is False
+
             async def __aenter__(self):
                 return self
 
@@ -635,7 +643,7 @@ def test_github_repository_issue_pull_request_commit_and_file_read_tools(tmp_pat
                         "updated_at": "2026-11-25T00:00:00Z",
                     })
                 if url == "https://api.github.com/repos/acme/project/pulls/8/files":
-                    assert kwargs["params"] == {"per_page": 50, "page": 2}
+                    assert kwargs["params"] == {"per_page": 30, "page": 2}
                     return FakeResponse([{
                         "filename": "src/parser.py", "status": "modified",
                         "additions": 3, "deletions": 1, "changes": 4,
@@ -716,7 +724,7 @@ def test_github_repository_issue_pull_request_commit_and_file_read_tools(tmp_pat
             responses.append(payload_json["data"])
 
         assert response_payloads[4]["pagination"] == {
-            "page": 2, "per_page": 50, "has_more": True,
+            "page": 2, "per_page": 30, "has_more": True,
         }
         assert responses[0][0]["default_branch"] == "main"
         assert responses[1][0]["number"] == 7
@@ -2554,6 +2562,10 @@ def test_github_list_user_repositories_reads_later_segments_without_rescanning_i
                 return self.payload
 
         class FakeAsyncClient:
+            def __init__(self, *, timeout, follow_redirects):
+                assert timeout is not None
+                assert follow_redirects is False
+
             async def __aenter__(self):
                 return self
             async def __aexit__(self, *args):
@@ -2620,6 +2632,10 @@ def test_github_analyze_user_repositories_extracts_stack_dependencies_and_relati
         }
 
         class FakeAsyncClient:
+            def __init__(self, *, timeout, follow_redirects):
+                assert timeout is not None
+                assert follow_redirects is False
+
             async def __aenter__(self):
                 return self
             async def __aexit__(self, *args):

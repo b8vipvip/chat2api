@@ -1515,11 +1515,11 @@ def test_deep_review_tool_event_limits_are_bounded_and_persisted():
             "toolEvents": events,
         }],
     }
-    normalized = normalize_conversation(raw, accounts, telemetry, "user")
+    normalized = normalize_conversation(raw["id"], raw, accounts=accounts, telemetry=telemetry, user_id="user")
     assert normalized["messages"][0]["toolEventLimit"] == 36
     assert len(normalized["messages"][0]["toolEvents"]) == 36
 
     raw["messages"][0].pop("toolEventLimit")
     raw["messages"][0]["toolEvents"] = events[:7]
     with pytest.raises(ValueError, match="message tool activity is invalid"):
-        normalize_conversation(raw, accounts, telemetry, "user")
+        normalize_conversation(raw["id"], raw, accounts=accounts, telemetry=telemetry, user_id="user")

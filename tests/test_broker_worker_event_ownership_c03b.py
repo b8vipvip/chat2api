@@ -226,7 +226,11 @@ def test_all_request_scoped_worker_sidecars_require_original_dispatch_socket() -
     source = (ROOT / "app/main.py").read_text(encoding="utf-8")
     # File chunks, DOM evidence, native sidecars, probes and generic
     # Chat/Image progress+terminal ingress must share the exact socket check.
-    assert source.count(".owns_dispatch_socket(") == 6
+    assert source.count(".owns_dispatch_socket(") == 7
+    assert "retry_event_id = await event_journal.append_worker_event(" in source
+    retry_ingress = source.split("not terminal_journaled", 1)[1].split("retry_event_id = await event_journal.append_worker_event(", 1)[0]
+    assert "active_state.owns_dispatch_socket(" in retry_ingress
+    assert "client_id, websocket, registry.sockets.get(client_id)" in retry_ingress
     assert "web_chat_worker_terminal_journaled_event_id" in source
     assert "state.completed_mono is None" in source
     assert "active_state.completed_mono is None" in source

@@ -1455,6 +1455,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         if set(payload) - {"page"}:
                             raise HTTPException(422, "list_user_repositories only accepts an optional page", headers=_PRIVATE_HEADERS)
                         requested_page = _github_page(payload.get("page"))
+                        data = []
                         profile_response = await github_request(
                             "GET", "https://api.github.com/user", headers=github_headers,
                         )
