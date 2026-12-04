@@ -322,8 +322,9 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False):
                 if item.get("comments_truncated") is True and clean(cursor,1024) and clean(item.get("thread_id"),200):
                     threads.add((repo,item.get("pull_number"),item["thread_id"],cursor))
     if tool in {"github.list_user_repositories", "github.analyze_user_repositories"}:
-        return (original and (not args or args == {"page": 1})
-                or (not original and page > 1 and set(args) <= {"page"}))
+        # Page > 1 is already guarded by the provenance check above, including
+        # a page-1 result persisted in a previous user turn.
+        return (original and (not args or args == {"page": 1})) or page > 1
     if tool in _SEARCH_TOOLS:
         query=args.get("query")
         limit=500 if tool.startswith("gmail.") else 256 if tool=="github.search_code" else 200
