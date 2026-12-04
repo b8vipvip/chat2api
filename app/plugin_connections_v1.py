@@ -1593,6 +1593,212 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 "total_count": visible_count,
                             }
 
+                    elif tool_name == "analyze_user_repositories":
+                        if set(payload) - {"page"}:
+                            raise HTTPException(422, "analyze_user_repositories only accepts an optional page", headers=_PRIVATE_HEADERS)
+                        page = _github_page(payload.get("page"))
+                        profile_response = await github_request(
+                            "GET", "https://api.github.com/user", headers=github_headers,
+                        )
+                        profile_response.raise_for_status()
+                        profile = profile_response.json()
+                        login = str(profile.get("login") or "").strip() if isinstance(profile, dict) else ""
+                        subject = str(profile.get("id") or login) if isinstance(profile, dict) else ""
+                        expected_subject = str(connection.get("subject") or "") if connection else ""
+                        if (not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?", login)
+                                or (expected_subject and subject != expected_subject)):
+                            raise HTTPException(409, "GitHub 授权账户身份校验失败，请重新连接账户", headers=_PRIVATE_HEADERS)
+                        granted_scopes = set(_scope_list(connection.get("scopes") if connection else []))
+                        private_access = bool(config.get("private_repos")) and "repo" in granted_scopes
+                        if private_access:
+                            repository_url = "https://api.github.com/user/repos"
+                            repository_params = {
+                                "affiliation": "owner", "visibility": "all", "per_page": 10,
+                                "sort": "updated", "direction": "desc", "page": page,
+                            }
+                        else:
+                            repository_url = "https://api.github.com/users/" + login + "/repos"
+                            repository_params = {
+                                "type": "owner", "per_page": 10,
+                                "sort": "updated", "direction": "desc", "page": page,
+                            }
+                        response = await github_request(
+                            "GET", repository_url, params=repository_params, headers=github_headers,
+                        )
+                        response.raise_for_status()
+                        repo_rows = response.json()
+                        if not isinstance(repo_rows, list):
+                            raise HTTPException(502, "GitHub 返回的仓库列表格式无效", headers=_PRIVATE_HEADERS)
+                        semaphore = asyncio.Semaphore(6)
+
+                        async def bounded_get(url: str, params: dict[str, Any] | None = None) -> Any:
+                            async with semaphore:
+                                return await github_request("GET", url, params=params, headers=github_headers)
+
+                        async def read_root_file(full_name: str, branch: str, filename: str) -> str:
+                            safe_path = filename.strip()
+                            if not safe_path or "/" in safe_path or "\\" in safe_path:
+                                return ""
+                            encoded_path = quote(safe_path, safe="")
+                            url = "https://api.github.com/repos/" + full_name + "/contents/" + encoded_path
+                            file_response = await bounded_get(url, {"ref": branch} if branch else None)
+                            if file_response.status_code == 404:
+                                return ""
+                            file_response.raise_for_status()
+                            file_row = file_response.json()
+                            encoded = file_row.get("content") if isinstance(file_row, dict) else None
+                            if not isinstance(encoded, str) or len(encoded) > 1_500_000:
+                                return ""
+                            try:
+                                return base64.b64decode("".join(encoded.split())).decode("utf-8", errors="replace")[:16000]
+                            except (ValueError, TypeError):
+                                return ""
+
+                        async def analyze_one(repo_row: dict[str, Any]) -> dict[str, Any] | None:
+                            full_name = str(repo_row.get("full_name") or "").strip()
+                            if not _GITHUB_REPO.fullmatch(full_name):
+                                return None
+                            is_private = repo_row.get("private") is True
+                            if is_private and not private_access:
+                                return None
+                            branch = str(repo_row.get("default_branch") or "").strip()[:200]
+                            root_url = "https://api.github.com/repos/" + full_name + "/contents"
+                            async with semaphore:
+                                root_response = await github_request(
+                                    "GET", root_url, params={"ref": branch} if branch else None,
+                                    headers=github_headers,
+                                )
+                            if root_response.status_code == 404:
+                                return {
+                                    "repository": full_name, "full_name": full_name,
+                                    "description": str(repo_row.get("description") or "")[:320],
+                                    "url": repo_row.get("html_url"), "private": is_private,
+                                    "default_branch": branch, "language": str(repo_row.get("language") or "")[:100],
+                                    "project_type": "无法读取（仓库可能已移动或授权不足）",
+                                    "technology_stack": [], "frameworks": [], "dependencies": [],
+                                    "internal_dependencies": [], "shared_dependencies": [],
+                                    "analysis_confidence": "none", "analysis_notes": "无法读取仓库根目录。",
+                                }
+                            root_response.raise_for_status()
+                            root_rows = root_response.json()
+                            if not isinstance(root_rows, list):
+                                root_rows = []
+                            root_names = [
+                                str(item.get("name") or "")[:160] for item in root_rows
+                                if isinstance(item, dict) and item.get("type") == "file"
+                            ]
+                            lower_to_name = {name.lower(): name for name in root_names}
+                            readme_path = next((
+                                lower_to_name[key] for key in ("readme.md", "readme.rst", "readme.txt", "readme")
+                                if key in lower_to_name
+                            ), "")
+                            language = str(repo_row.get("language") or "")[:100]
+                            candidates = {
+                                "python": ("pyproject.toml", "requirements.txt", "pipfile", "setup.py"),
+                                "javascript": ("package.json",), "typescript": ("package.json",),
+                                "go": ("go.mod",), "rust": ("cargo.toml",),
+                                "java": ("pom.xml", "build.gradle", "build.gradle.kts"),
+                                "php": ("composer.json",), "ruby": ("gemfile",),
+                                "dart": ("pubspec.yaml",),
+                            }
+                            manifest_keys = candidates.get(language.lower(), (
+                                "package.json", "pyproject.toml", "requirements.txt", "go.mod",
+                                "cargo.toml", "pom.xml", "composer.json", "gemfile", "pubspec.yaml",
+                            ))
+                            manifest_path = next((
+                                lower_to_name[key] for key in manifest_keys if key in lower_to_name
+                            ), "")
+                            if not manifest_path:
+                                manifest_path = next((
+                                    name for name in root_names if name.lower().endswith(".csproj")
+                                ), "")
+                            readme_text, manifest_text, language_response = await asyncio.gather(
+                                read_root_file(full_name, branch, readme_path) if readme_path else asyncio.sleep(0, result=""),
+                                read_root_file(full_name, branch, manifest_path) if manifest_path else asyncio.sleep(0, result=""),
+                                bounded_get("https://api.github.com/repos/" + full_name + "/languages"),
+                            )
+                            if language_response.status_code == 404:
+                                languages = {}
+                            else:
+                                language_response.raise_for_status()
+                                raw_languages = language_response.json()
+                                languages = raw_languages if isinstance(raw_languages, dict) else {}
+                            language_names = [
+                                str(key) for key, _ in sorted(languages.items(), key=lambda item: item[1], reverse=True)[:6]
+                            ]
+                            if not language_names and language:
+                                language_names = [language]
+                            package_name, dependencies = _github_manifest_dependencies(manifest_path, manifest_text)
+                            project_type, frameworks, technology_stack = _github_project_profile(
+                                str(repo_row.get("description") or "")[:320], readme_text, language,
+                                dependencies, root_names,
+                            )
+                            readme_plain = re.sub(r"\x60{3}[\s\S]*?\x60{3}", " ", readme_text)
+                            readme_plain = re.sub(r"(?m)^#+\s*", "", readme_plain)
+                            readme_plain = re.sub(r"<[^>]+>", " ", readme_plain)
+                            readme_summary = re.sub(r"\s+", " ", readme_plain).strip()[:420]
+                            repo_mentions = list(dict.fromkeys(re.findall(
+                                r"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100})(?![A-Za-z0-9_.-])",
+                                readme_text,
+                            )))[:20]
+                            return {
+                                "repository": full_name, "full_name": full_name,
+                                "description": str(repo_row.get("description") or "")[:320],
+                                "url": repo_row.get("html_url"), "private": is_private,
+                                "default_branch": branch, "language": language,
+                                "languages": language_names, "package_name": package_name,
+                                "project_type": project_type, "technology_stack": technology_stack,
+                                "frameworks": frameworks, "manifest": manifest_path,
+                                "dependencies": dependencies, "internal_dependencies": [],
+                                "shared_dependencies": [], "repository_mentions": repo_mentions,
+                                "readme_summary": readme_summary, "root_markers": root_names[:24],
+                                "analysis_confidence": "high" if readme_text and manifest_text else
+                                    "medium" if readme_text or manifest_text else "low",
+                                "analysis_notes": "" if manifest_text else "未发现受支持的根目录依赖清单；依赖关系分析可能不完整。",
+                            }
+
+                        analyzed = await asyncio.gather(*[
+                            analyze_one(row) for row in repo_rows[:10] if isinstance(row, dict)
+                        ])
+                        data = [row for row in analyzed if isinstance(row, dict)]
+                        repo_index: dict[str, str] = {}
+                        for row in data:
+                            full_name = row.get("full_name")
+                            slug = str(full_name).split("/", 1)[-1].lower() if isinstance(full_name, str) else ""
+                            package_name = str(row.get("package_name") or "").lower()
+                            if slug:
+                                repo_index[slug] = full_name
+                            if package_name:
+                                repo_index[package_name] = full_name
+                        dependency_counts: dict[str, int] = {}
+                        for row in data:
+                            for dependency in row.get("dependencies", []):
+                                dependency_counts[dependency.lower()] = dependency_counts.get(dependency.lower(), 0) + 1
+                        page_repo_names = {item.get("full_name") for item in data}
+                        for row in data:
+                            internal = []
+                            for dependency in row.get("dependencies", []):
+                                normalized = dependency.lower().split("/")[-1].lstrip("@")
+                                target = repo_index.get(normalized)
+                                if target and target != row.get("full_name"):
+                                    internal.append(target)
+                            row["internal_dependencies"] = list(dict.fromkeys(internal))[:12]
+                            row["shared_dependencies"] = [
+                                dependency for dependency in row.get("dependencies", [])
+                                if dependency_counts.get(dependency.lower(), 0) > 1
+                            ][:12]
+                            row["related_repositories"] = [
+                                name for name in row.get("repository_mentions", []) if name in page_repo_names
+                            ][:12]
+                        summary = {
+                            "account_login": login, "account_url": "https://github.com/" + login,
+                            "visibility_scope": "public_and_private" if private_access else "public_only",
+                            "private_access_available": private_access, "page": page, "per_page": 10,
+                            "repositories_analyzed": len(data),
+                            "analysis_scope": "根目录 README、根目录依赖清单和 GitHub Languages；不递归扫描 monorepo 子目录。",
+                            "note": "依赖关系仅按清单中的直接依赖、仓库包名及 README 明确仓库引用建立；共同依赖不等同于项目之间存在调用关系。",
+                        }
+                        pagination = {"page": page, "per_page": 10, "has_more": _github_has_more(response)}
                     elif tool_name == "search_repositories":
                         query = payload.get("query")
                         query = query.strip() if isinstance(query, str) else ""
