@@ -4874,15 +4874,17 @@
 
   async function loadPluginCatalog(force = false) {
     const owner = String(state.user?.user_id || "");
-    if (state.pluginCatalogOwner !== owner) {
+    const ownerChanged = state.pluginCatalogOwner !== owner;
+    if (ownerChanged) {
       state.pluginCatalogOwner = owner;
       state.pluginCatalog = [];
       state.pluginCatalogLoaded = false;
       state.pluginCatalogError = "";
       state.selectedPlugins = [];
-      updatePluginPickerButton();
     }
     if (!owner || state.user?.is_guest) {
+      state.pluginCatalogRequest = null;
+      if (ownerChanged) updatePluginPickerButton();
       renderPluginCatalog();
       return;
     }
@@ -4891,9 +4893,13 @@
       updatePluginMentionMenu();
       return;
     }
+    if (state.pluginCatalogRequest && !force && !ownerChanged) return;
     const flight = {};
     state.pluginCatalogRequest = flight;
     const current = () => state.pluginCatalogRequest === flight && String(state.user?.user_id || "") === owner;
+    // Set the in-flight marker before updating the visible menu so rendering
+    // cannot recursively start a second catalog request during account changes.
+    if (ownerChanged) updatePluginPickerButton();
     try {
       const payload = await apiJson("/api/user/plugins");
       if (!current()) return;

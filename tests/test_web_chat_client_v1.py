@@ -164,6 +164,7 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert 'input.setRangeText(prefix + "@" + provider + " "' in script.text
         assert "plugin.connected === true" in script.text
         assert "if (current()) state.pluginCatalogRequest = null" in script.text
+        assert "if (state.pluginCatalogRequest && !force && !ownerChanged) return" in script.text
         assert "if (state.pluginCatalogRequest)" in script.text
         assert "重试加载" in script.text
         assert 'classList.toggle("has-draft"' in script.text
