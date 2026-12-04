@@ -71,7 +71,6 @@ def _is_github_inventory_request(user_text):
     """Recognize explicit requests for the connected account's own repository inventory."""
     if not isinstance(user_text, str):
         return False
-    has_github = re.search(r"(?i)(?:@github|github)", user_text) is not None
     has_self_scope = re.search(
         r"(?i)(?:我的|本人|我账户|我账号|我所有|我全部|我名下|我有|当前(?:连接|授权)?(?:账户|账号)|授权(?:账户|账号)|\bmy\b|my\s+repositories)",
         user_text,
@@ -81,16 +80,15 @@ def _is_github_inventory_request(user_text):
         r"(?i)(?:几个|多少|多少个|数量|总数|清单|列表|列出|列出来|全部|所有|信息|情况|查看|读取|访问|有哪些|list|count|how\s+many|inventory)",
         user_text,
     ) is not None
-    return has_github and has_self_scope and has_repositories and has_inventory_intent
+    return has_self_scope and has_repositories and has_inventory_intent
 
 
 def _is_github_asset_analysis_request(user_text):
     """Recognize requests to analyze all repositories in the connected GitHub account."""
     if not isinstance(user_text, str):
         return False
-    has_github = re.search(r"(?i)(?:@github|github)", user_text) is not None
     has_self_scope = re.search(
-        r"(?i)(?:我的|本人|我账户|我账号|当前(?:连接|授权)?(?:账户|账号)|授权(?:账户|账号)|\bmy\b|my\s+repositories)",
+        r"(?i)(?:我的|本人|我账户|我账号|我所有|我全部|我名下|我有|当前(?:连接|授权)?(?:账户|账号)|授权(?:账户|账号)|\bmy\b|my\s+repositories)",
         user_text,
     ) is not None
     has_repositories = re.search(r"(?i)(?:仓库|repositories?|repository|repos?|项目|projects?)", user_text) is not None
@@ -98,7 +96,7 @@ def _is_github_asset_analysis_request(user_text):
         r"(?i)(?:资产|asset|portfolio|技术栈|tech(?:nology)?\s+stack|项目类型|依赖|dependencies?|关联|关系|relationship|relationships|分析|analy[sz]e)",
         user_text,
     ) is not None
-    return has_github and has_self_scope and has_repositories and has_analysis_intent
+    return has_self_scope and has_repositories and has_analysis_intent
 
 
 def _next_account_repo_pages(journal, user_text):
