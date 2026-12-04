@@ -124,7 +124,7 @@
     "sync_revision", "client_version", "browser", "platform", "status",
     "operation", "task_state", "recoverable", "server_finalized", "rounds",
     "tool_calls", "tool_event_count", "last_tool_name", "last_tool_status",
-    "providers", "message_id",
+    "providers", "message_id", "error_name",
   ]);
 
   function recordClientDiagnostic(event, details = {}, level = "info") {
