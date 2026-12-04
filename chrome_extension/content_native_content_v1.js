@@ -2171,7 +2171,12 @@
   function nativeTreeItemIdentityIsCurrent(element,target) {
     const group=target?.group,identity=target?.identity;
     if(!group?.isConnected || !identity || group.getAttribute?.("role")!=="tree" ||
-        element.closest?.("[role='tree']")!==group)return false;
+        element.closest?.("[role='tree']")!==group || !nativeElementVisible(element))return false;
+    for(let ancestor=element.parentElement;ancestor && ancestor!==group;ancestor=ancestor.parentElement){
+      if(ancestor.getAttribute?.("role")==="treeitem" &&
+          (ancestor.getAttribute?.("aria-expanded")==="false" ||
+           ancestor.getAttribute?.("aria-disabled")==="true"))return false;
+    }
     const parent=element.parentElement || group;
     const siblings=composedFind(parent,node=>node.getAttribute?.("role")==="treeitem" &&
       node.parentElement===parent && node.closest?.("[role='tree']")===group,129);
@@ -2207,9 +2212,14 @@
   function nativeTreeGridCellIdentityIsCurrent(element,target) {
     const group=target?.group,identity=target?.identity;
     if(!group?.isConnected || !identity || group.getAttribute?.("role")!=="treegrid" ||
-        element.closest?.("[role='treegrid']")!==group)return false;
+        element.closest?.("[role='treegrid']")!==group || !nativeElementVisible(element))return false;
     const rowElement=element.closest?.("[role='row']");
     if(!rowElement || rowElement!==identity.rowElement || rowElement.closest?.("[role='treegrid']")!==group)return false;
+    for(let ancestor=rowElement.parentElement;ancestor && ancestor!==group;ancestor=ancestor.parentElement){
+      if(ancestor.getAttribute?.("role")==="row" &&
+          (ancestor.getAttribute?.("aria-expanded")==="false" ||
+           ancestor.getAttribute?.("aria-disabled")==="true"))return false;
+    }
     const rowRaw=rowElement.getAttribute?.("aria-rowindex");
     const rowindex=rowRaw===null ? composedFind(group,node=>node.getAttribute?.("role")==="row" &&
       node.closest?.("[role='treegrid']")===group,129).indexOf(rowElement)+1 : Number(rowRaw);
