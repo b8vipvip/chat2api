@@ -94,13 +94,13 @@ def test_actual_served_admin_and_assets_have_one_request_history_owner() -> None
     assert page.count('id="rqBody"') == 1
     assert page.count('id="rqGo"') == 1
     assert "时间（北京时间）" in page
-    for label in ("请求ID", "模式", "设备标识", "对话", "日志"):
+    for label in ("请求ID", "模式", "设备标识", "操作", "对话", "日志"):
         assert f"<th>{label}</th>" in page
     assert ">窗口标识</th>" in page
     assert "execution_mode" in page
     assert "requestHistoryButton(tr,'查看对话'" in page
     assert "requestHistoryButton(tr,'下载日志'" in page
-    assert "cell.colSpan=15" in page
+    assert "cell.colSpan=16" in page
 
     bundle = probe["bundle"]
     for signature in OLD_OWNER_SIGNATURES:
@@ -112,7 +112,7 @@ def test_actual_served_admin_and_assets_have_one_request_history_owner() -> None
             assert signature not in payload["text"], (route, signature)
 
 
-def test_canonical_renderer_has_exact_fourteen_cell_contract() -> None:
+def test_canonical_renderer_has_exact_sixteen_cell_contract() -> None:
     probe = _run_fresh_entry_probe()
     page = probe["page"]
     start = page.index("async function loadRequests()")
@@ -120,8 +120,10 @@ def test_canonical_renderer_has_exact_fourteen_cell_contract() -> None:
     loader = page[start:end]
     # time, request ID, type, key, mode, device, window identity, model,
     # attachment, first-token, total-time and token are normal cells; status
-    # is one cell; conversation and log are two action cells.
+    # is one cell; operation, conversation and log are three action cells.
     assert loader.count("requestHistoryCell(tr,") == 12
     assert loader.count("requestHistoryStatusCell(tr,") == 1
+    assert loader.count("requestHistoryActionCell(tr,") == 1
     assert loader.count("requestHistoryButton(tr,") == 2
-    assert loader.count("requestHistoryCell(tr,") + loader.count("requestHistoryStatusCell(tr,") + loader.count("requestHistoryButton(tr,") == 15
+    assert (loader.count("requestHistoryCell(tr,") + loader.count("requestHistoryStatusCell(tr,")
+            + loader.count("requestHistoryActionCell(tr,") + loader.count("requestHistoryButton(tr,")) == 16
