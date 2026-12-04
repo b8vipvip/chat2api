@@ -49,7 +49,9 @@ def test_exact_sha_ci_wait_handles_pending_until_success(monkeypatch, capsys):
 
     def probe(repo, value, checks):
         calls.append((repo, value, checks))
-        return len(calls) >= 3
+        if len(calls) >= 3:
+            return ("success", "All required exact-SHA GitHub Actions succeeded", "")
+        return ("pending", "Required exact-SHA GitHub Actions are still pending: CI", "")
 
     def sleep(seconds):
         clock[0] += seconds
@@ -63,7 +65,9 @@ def test_exact_sha_ci_wait_handles_pending_until_success(monkeypatch, capsys):
     assert clock[0] == 40
     assert len(calls) == 3
     assert all(call == ("chat2api", sha, ("CI",)) for call in calls)
-    assert "exact-SHA CI not yet verified" in capsys.readouterr().err
+    output = capsys.readouterr().err
+    assert "GPTAuto exact-SHA CI pending" in output
+    assert "GPTAuto exact-SHA CI success" in output
 
 
 def test_exact_sha_ci_wait_times_out_without_deploy(monkeypatch):
@@ -73,7 +77,7 @@ def test_exact_sha_ci_wait_times_out_without_deploy(monkeypatch):
 
     def no_success(repo, value, checks):
         calls.append((repo, value, checks))
-        return False
+        return ("pending", "Required exact-SHA GitHub Actions are still pending: CI", "")
 
     monkeypatch.setattr(hotfix, "github_ci_succeeded", no_success)
     monkeypatch.setattr(hotfix.time, "monotonic", lambda: clock[0])
