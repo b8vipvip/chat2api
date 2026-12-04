@@ -2935,11 +2935,11 @@
       if (toolName === "list_user_repositories") {
         return rows.slice(0,50).map(row => ({
           full_name:String(row.full_name || "").slice(0,240),
-          description:String(row.description || "").slice(0,320),
+          description:String(row.description || "").slice(0,160),
           url:String(row.url || "").slice(0,500),
           private:row.private === true,
-          default_branch:String(row.default_branch || "").slice(0,200),
-          language:String(row.language || "").slice(0,100),
+          default_branch:String(row.default_branch || "").slice(0,80),
+          language:String(row.language || "").slice(0,60),
           stars:Number.isFinite(Number(row.stars)) ? Number(row.stars) : null,
           forks:Number.isFinite(Number(row.forks)) ? Number(row.forks) : null,
           open_issues:Number.isFinite(Number(row.open_issues)) ? Number(row.open_issues) : null,
