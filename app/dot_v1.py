@@ -1173,6 +1173,17 @@ class DotStore:
         if status not in {"completed", "failed", "interrupted", "cancelled"}:
             raise ValueError("invalid terminal status")
         with self.tx() as db:
+            lease = db.execute("""SELECT stop_requested FROM dot_tasks
+                WHERE owner=? AND id=? AND request_id=? AND status='running'""",
+                (owner,task_id,request_id)).fetchone()
+            if not lease:
+                raise ValueError("task lease no longer owns the terminal transition")
+            # A committed stop request wins an in-flight model response. This
+            # is the atomic boundary for evidence revocation, policy disable,
+            # and user cancellation: no late "completed" result may survive.
+            if status=="completed" and lease["stop_requested"]:
+                status="cancelled"
+                result=""
             changed = db.execute("""UPDATE dot_tasks SET status=?,result=?,error=?,updated=?,lease_until=0
                 WHERE owner=? AND id=? AND request_id=? AND status='running'""",
                 (status, result[:65536], error[:500], time.time(), owner, task_id, request_id)).rowcount
@@ -2814,6 +2825,11 @@ class DotRuntime:
             pass  # another executor committed this exact step
 
     async def model_result(self, task, text):
+        # Recheck stop intent for every provider, including one-time evidence
+        # tasks that intentionally have no persistent local_device_id.
+        if await asyncio.to_thread(self.store.stopped,task["owner"],task["id"],task["request_id"]):
+            await self.finish(task,"cancelled")
+            return
         if task.get("local_device_id") and (not task.get("device_evidence_id") or max(task.get("local_device_used",0),int(bool(task.get("local_device_job_id"))))<task.get("local_device_budget",1)):
             try:
                 _,principal=await resolve_dot_task_principal(self.app,task["owner"])
