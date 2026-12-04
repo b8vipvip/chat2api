@@ -74,7 +74,7 @@ class RequestState:
         if self.delivery_paused or self.terminal_event_type is not None or self.completed_mono is not None:
             return False
         self.delivery_paused = True
-        self.delivery_pause_started_mono = time.perf_counter()
+        self.delivery_pause_started_mono = time.monotonic()
         self.delivery_resumed.clear()
         return True
 
@@ -83,7 +83,7 @@ class RequestState:
             return False
         started = self.delivery_pause_started_mono
         if started is not None:
-            self.delivery_paused_total_seconds += max(0.0, time.perf_counter() - started)
+            self.delivery_paused_total_seconds += max(0.0, time.monotonic() - started)
         self.delivery_pause_started_mono = None
         self.delivery_paused = False
         self.diagnostics["admin_paused_total_seconds"] = round(self.delivery_paused_total_seconds, 3)
@@ -91,7 +91,7 @@ class RequestState:
         return True
 
     def active_elapsed_seconds(self, started_mono: float) -> float:
-        now = time.perf_counter()
+        now = time.monotonic()
         paused = self.delivery_paused_total_seconds
         if self.delivery_paused and self.delivery_pause_started_mono is not None:
             paused += max(0.0, now - self.delivery_pause_started_mono)
@@ -130,7 +130,7 @@ class RequestState:
         )
 
     def timings(self) -> dict[str, float | None]:
-        end = self.completed_mono or time.perf_counter()
+        end = self.completed_mono or time.monotonic()
         response_started = self.response_started_mono
         if response_started is None:
             response_started = self.browser_started_mono
@@ -795,7 +795,7 @@ class RequestBroker:
             # terminal cutoff (for example, an API timeout). A late Worker
             # completion must not overturn an already finalized API response.
             return False
-        now = time.perf_counter()
+        now = time.monotonic()
         if event_type in {"chat.diagnostics", "image.diagnostics"}:
             diagnostics = event.get("diagnostics")
             if isinstance(diagnostics, dict):
