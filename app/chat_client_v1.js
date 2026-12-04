@@ -6347,70 +6347,48 @@
     parent.appendChild(panel);
   }
 
-  function renderToolActivity(body, message, options = {}) {
+  function renderToolActivity(body, message) {
     const eventLimit = message?.toolEventLimit === 36 ? 36 : 6;
     const events = Array.isArray(message?.toolEvents) ? message.toolEvents.slice(-eventLimit) : [];
     if (!events.length) return;
-    const includeReferences = options.includeReferences !== false;
-    const messageReferences = includeReferences ? referencesForMessage(message) : [];
-    const referenceNumbers = new Map(messageReferences.map((reference,index) => [
-      reference.id ? "id:" + reference.id : "url:" + reference.url, index + 1,
-    ]));
     const section = document.createElement("section");
     section.className = "message-tool-events";
+    let hasVisibleContent = false;
+    const actionLabels = {
+      "github.list_user_repositories":"账户仓库清单",
+      "github.analyze_user_repositories":"项目资产分析",
+      "github.get_pull_request":"PR 深度审查",
+      "github.get_pull_request_files":"PR 变更文件",
+      "github.get_pull_request_file_patch":"文件差异审查",
+      "github.list_pull_review_threads":"Review Threads",
+      "github.list_workflow_run_artifacts":"Actions 构建产物",
+      "github.compare_commits":"Commit 对比",
+    };
     events.forEach(item => {
       const githubToolName = githubToolNameFromEvent(item.toolName);
-      if (githubToolName) renderGithubToolPreview(section,githubToolName,item.resultPreview,item);
-      const details = document.createElement("details");
-      details.className = "message-tool-event";
-      const itemReferences = normalizeToolReferences(item.references);
-      details.open = item.status === "running" || (includeReferences && itemReferences.length > 0);
-      const summary = document.createElement("summary");
-      summary.textContent = String(item.toolName || "tool").slice(0,80) + " · " + toolStatusLabel(item.status);
-      details.appendChild(summary);
-      for (const [label,value] of [["调用参数",item.arguments],["执行结果",item.output],["GitHub 查询结果（有限预览）",item.resultPreview]]) {
-        if (typeof value !== "string" || !value) continue;
-        const heading = document.createElement("div");
-        heading.className = "message-tool-event-label";
-        heading.textContent = label;
-        const pre = document.createElement("pre");
-        pre.className = "message-tool-event-data";
-        pre.textContent = value;
-        details.append(heading,pre);
+      if (githubToolName) {
+        const before = section.childNodes.length;
+        renderGithubToolPreview(section,githubToolName,item.resultPreview,item);
+        if (section.childNodes.length > before) hasVisibleContent = true;
       }
-      const references = includeReferences ? itemReferences : [];
-      if (references.length) {
-        const referenceBox = document.createElement("div");
-        referenceBox.className = "message-tool-references";
-        const referenceLabel = document.createElement("div");
-        referenceLabel.className = "message-tool-event-label";
-        referenceLabel.textContent = "参考来源";
-        referenceBox.appendChild(referenceLabel);
-        references.forEach(reference => {
-          const link = document.createElement("a");
-          link.className = "message-tool-reference";
-          link.href = reference.url;
-          link.target = "_blank";
-          link.rel = "noopener noreferrer nofollow";
-          link.referrerPolicy = "no-referrer";
-          const title = document.createElement("strong");
-          const referenceNumber = referenceNumbers.get(
-            reference.id ? "id:" + reference.id : "url:" + reference.url
-          );
-          title.textContent = (referenceNumber ? "[" + referenceNumber + "] " : "") + reference.title;
-          link.appendChild(title);
-          if (reference.snippet) {
-            const snippet = document.createElement("span");
-            snippet.textContent = reference.snippet;
-            link.appendChild(snippet);
-          }
-          referenceBox.appendChild(link);
-        });
-        details.appendChild(referenceBox);
+      // Tool arguments, provider JSON and raw execution payloads are internal
+      // evidence. Only show a compact human-readable status; cards are rendered
+      // from the bounded presentation preview above.
+      if (item.status !== "completed" || !githubToolName) {
+        const status = document.createElement("div");
+        status.className = "message-tool-event-status";
+        const provider = githubToolName ? "GitHub" : String(item.toolName || "插件").split(".")[0];
+        const action = githubToolName ? (actionLabels[githubToolName] || "查询") : "插件调用";
+        const stateLabel = item.status === "running" ? "正在执行"
+          : item.status === "failed" ? "执行失败"
+          : item.status === "cancelled" ? "已取消"
+          : item.status === "completed" ? "已完成" : "状态未知";
+        status.textContent = provider + " · " + action + " · " + stateLabel;
+        section.appendChild(status);
+        hasVisibleContent = true;
       }
-      section.appendChild(details);
     });
-    body.appendChild(section);
+    if (hasVisibleContent) body.appendChild(section);
   }
 
   function consumeSseFrame(frame, assistant) {
