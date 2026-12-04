@@ -128,8 +128,8 @@ def _plugin_recovery_failure_text(stage, error, journal):
         if has_saved_data:
             return "GitHub 查询结果已保存，但模型整理回答失败。请重试生成回答，无需重新授权。"
         return "GitHub 插件规划服务暂时不可用，尚未完成仓库读取。请稍后重试。"
-    if stage == "provider_result_persistence":
-        return "GitHub 已返回结果，但服务未能安全保存查询记录。为避免重复读取，已停止本次任务，请重新发起查询。"
+    if stage in {"provider_result_persistence", "provider_progress_persistence"}:
+        return "GitHub 已返回结果，但服务未能安全保存查询进度。为避免重复读取，已停止本次任务，请重新发起查询。"
     return "插件任务在安全校验或结果保存阶段未能完成，已安全停止。请重新发起查询。"
 
 
