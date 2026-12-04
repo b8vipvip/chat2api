@@ -1201,6 +1201,71 @@ test("a prior Review Thread page authorizes only its exact next cursor", async (
 
 
 
+test("36-event deep-review history keeps older Review Thread cursors across turns", async () => {
+  const h=makeHarness({
+    planner:[
+      JSON.stringify({tool_calls:[
+        {name:"github.list_pull_review_thread_comments",arguments:{
+          repository:"acme/project",pull_number:12,thread_id:"PRRT_OLD",cursor:"comment-cursor-old",
+        }},
+        {name:"github.list_pull_review_threads",arguments:{
+          repository:"acme/project",pull_number:12,cursor:"thread-cursor-old",
+        }},
+      ]}),
+      '{"tool_calls":[]}',
+    ],
+    toolHandler:async (_provider,tool,args) => {
+      if(tool==="list_pull_review_thread_comments") {
+        assert.equal(args.thread_id,"PRRT_OLD");
+        assert.equal(args.cursor,"comment-cursor-old");
+        return {data:[{repository:"acme/project",pull_number:12,thread_id:"PRRT_OLD",
+          comments:[{author:"reviewer",body:"Resolved after the full diff."}]}],
+          pagination:{has_more:false}};
+      }
+      assert.equal(tool,"list_pull_review_threads");
+      assert.equal(args.cursor,"thread-cursor-old");
+      return {data:[{repository:"acme/project",pull_number:12,thread_id:"PRRT_NEXT",resolved:false}],
+        pagination:{has_more:false}};
+    },
+  });
+  const events=Array.from({length:35},(_,index)=>({
+    toolName:"GitHub · get_pull_request_file_patch",
+    callId:"deep-patch-"+index,resultId:"deep-patch-result-"+index,
+    status:"completed",
+    arguments:JSON.stringify({repository:"acme/project",pull_number:12,path:"src/module-"+index+".py",offset:0}),
+    resultPreview:JSON.stringify({tool:"github.get_pull_request_file_patch",results:[{
+      repository:"acme/project",pull_number:12,filename:"src/module-"+index+".py",patch:"bounded prior diff",
+    }]}),
+  }));
+  events.unshift({
+    toolName:"GitHub · list_pull_review_threads",
+    callId:"deep-review-threads",resultId:"deep-review-threads-result",
+    status:"completed",
+    arguments:JSON.stringify({repository:"acme/project",pull_number:12}),
+    resultPreview:JSON.stringify({
+      tool:"github.list_pull_review_threads",
+      results:[{repository:"acme/project",pull_number:12,thread_id:"PRRT_OLD",
+        comments_truncated:true,comments_next_cursor:"comment-cursor-old"}],
+      pagination:{page:1,per_page:10,has_more:true,next_cursor:"thread-cursor-old"},
+    }),
+  });
+  h.state.conversations=[{
+    id:"conversation-1",
+    messages:[{
+      id:"assistant-deep-review",role:"assistant",createdAt:"2026-12-04T08:00:00Z",
+      toolEventLimit:36,toolEvents:events,
+    }],
+  }];
+  const result=await h.api.runAutonomousPluginToolLoop(
+    [{role:"user",content:"继续审查 acme/project PR #12 的未解决 Review Threads"}],
+    h.assistant,"key",h.recoveryApi,"req",
+  );
+  assert.equal(result.toolCalls,2);
+  assert.deepEqual(h.calls.map(row=>row[1]),[
+    "list_pull_review_thread_comments","list_pull_review_threads",
+  ]);
+});
+
 test("bounded GitHub plugin loop can complete all three planner rounds", async () => {
   const h=makeHarness({
     selectedPlugins:["github"],
