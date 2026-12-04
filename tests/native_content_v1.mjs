@@ -2512,6 +2512,14 @@ console.log("native-aria-tree-capture-and-stale-target-regressions-passed");
     {ok:true,revision:snapshot.revision+1});
   assert.equal(cellA.dispatchedEvents.includes("click"),true);
   const before=cellA.dispatchedEvents.length;
+  const hiddenCell=gridNode.children[1];
+  const hiddenBefore=cellB.dispatchedEvents.length;
+  cellB.getBoundingClientRect=()=>({width:0,height:0});
+  assert.equal(dispatchNativeAction("activate",hiddenCell.interaction_id,null,
+    snapshot.revision+1,requestId).ok,false,
+    "a hidden ARIA grid cell must not receive an interaction");
+  assert.equal(cellB.dispatchedEvents.length,hiddenBefore);
+  cellB.getBoundingClientRect=()=>({width:100,height:20});
   const otherGrid=new Element("DIV",[cellA],{role:"grid","aria-label":"Other grid",
     "aria-rowcount":"1","aria-colcount":"1"});
   cellA.parentElement=otherGrid;
