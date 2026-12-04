@@ -420,7 +420,7 @@ def test_github_list_user_repositories_does_not_claim_private_count_without_repo
                     return FakeResponse({"id":43,"login":"wikia2"})
                 assert url == "https://api.github.com/users/wikia2/repos"
                 assert kwargs["params"]["type"] == "owner"
-                assert kwargs["params"]["per_page"] == 100
+                assert kwargs["params"]["per_page"] == 50
                 return FakeResponse([
                     {"full_name":"wikia2/public-one","private":False,"html_url":"https://github.com/wikia2/public-one"},
                     {"full_name":"wikia2/public-two","private":False,"html_url":"https://github.com/wikia2/public-two"},
