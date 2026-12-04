@@ -311,7 +311,7 @@ def test_filter_parity_between_history_table_and_full_retained_zip(tmp_path: Pat
             assert manifest["time_filter_field"] == "recorded_at"
             assert manifest["filters"] == {
                 "q": "mv3c", "status": "completed", "model": "gpt-6",
-                "source": None,
+                "source": None, "execution_mode": None,
             }
             assert {v["request_id"] for v in manifest["requests"]} == {
                 f"req_match_{i:03d}" for i in range(130)
