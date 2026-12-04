@@ -895,7 +895,7 @@ test("an empty request-bound assistant placeholder alone is not a history conver
   const end=source.indexOf("  function messageContentWeight(",start);
   assert.ok(start>=0&&end>start);
   const hasPersistable=vm.runInNewContext(
-    source.slice(start,end)+"\\nhasPersistableConversation",
+    source.slice(start,end)+"\nhasPersistableConversation",
     {serverConversationPayload:row=>({messages:row.messages||[]}),MAX_CONVERSATIONS:15,
       state:{activeConversationId:""}}
   );
