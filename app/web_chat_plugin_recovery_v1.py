@@ -615,7 +615,22 @@ def _tool_messages(journal):
     # explicit truncation, rather than pretending a preview is the full result.
     messages, remaining = [], 60000
     for row in journal:
-        body = json.dumps(row["result"]["body"],ensure_ascii=False,separators=(",",":"))
+        body_value = row["result"]["body"]
+        if row.get("tool") == "github.list_user_repositories" and isinstance(body_value, dict):
+            raw_rows = body_value.get("data", [])
+            compact_rows = [{
+                "full_name":str(item.get("full_name") or "")[:140],
+                "url":str(item.get("url") or "")[:180],
+                "private":item.get("private") is True,
+                "language":str(item.get("language") or "")[:50],
+                "stars":item.get("stars") if type(item.get("stars")) is int else None,
+            } for item in raw_rows[:50] if isinstance(item, dict)] if isinstance(raw_rows, list) else []
+            body_value = {
+                "summary":body_value.get("summary"),
+                "pagination":body_value.get("pagination"),
+                "data":compact_rows,
+            }
+        body = json.dumps(body_value,ensure_ascii=False,separators=(",",":"))
         take = min(20000,remaining)
         if take<=0:
             break
