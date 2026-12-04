@@ -2800,6 +2800,14 @@
     return {providers:[...providers],unavailable:[...unavailable]};
   }
 
+  function isGithubAccountRepositoryRequest(text) {
+    const value = String(text || "");
+    const selfScope = /(?:我的|本人|我账户|我账号|我所有|我全部|我名下|我有|当前(?:连接|授权)?(?:账户|账号)|授权(?:账户|账号)|\bmy\b|\bmy account\b|\bmy repositories\b)/i.test(value);
+    const repositoryScope = /(?:仓库|repositories?|repos?|项目|projects?)/i.test(value);
+    const requestIntent = /(?:清单|列表|统计|数量|总数|多少|列出|列出来|全部|所有|信息|情况|查看|读取|访问|有哪些|资产|asset|portfolio|技术栈|tech(?:nology)?\s+stack|项目类型|依赖|dependency|dependencies|关联|关系|relationship|relationships|分析|analy[sz]e|inventory|list|count|how many|number of)/i.test(value);
+    return selfScope && repositoryScope && requestIntent;
+  }
+
   function setPluginSelected(providerId, checked) {
     if (state.streaming) {
       toast("当前回复完成后再修改插件选择。");
@@ -7859,6 +7867,8 @@
     state.explicitPluginProviders = explicitPluginProviders;
     const turnPluginProviders = resumeFrom ? [] : [...new Set([...(state.selectedPlugins || []), ...explicitPluginProviders])]
       .filter(provider => ["github","gmail"].includes(provider)).slice(0,2);
+    const extendedGithubToolBudget = turnPluginProviders.includes("github")
+      && isGithubAccountRepositoryRequest(clean);
     const conversation = currentConversation() || createConversation();
     const resumedEvidence = resumeFrom ? buildPluginResumeEvidence(resumeFrom) : [];
     if (resumeFrom && (conversation.messages.at(-1) !== resumeFrom ||
@@ -7949,7 +7959,8 @@
       conversation.messages.push(userMessage);
       autoTitle(conversation);
       const pluginPlanning = !resumeFrom && turnPluginProviders.length > 0;
-      assistant = {id:id(),role:"assistant",content:"",createdAt:new Date().toISOString(),requestId:pluginPlanning ? "" : requestId,pending:true,recoveryStatus:pluginPlanning ? "tool_planning" : "streaming",toolEvents:[],lastEventId:0};
+      assistant = {id:id(),role:"assistant",content:"",createdAt:new Date().toISOString(),requestId:pluginPlanning ? "" : requestId,pending:true,recoveryStatus:pluginPlanning ? "tool_planning" : "streaming",toolEvents:[],lastEventId:0,
+        ...(extendedGithubToolBudget ? {toolEventLimit:36} : {})};
       conversation.messages.push(assistant);
       state.recoveryController = makeRecoveryController(conversation, assistant);
       state.activeRequestRecord = {request_id:requestId, assistant_message_id:assistant.id};
