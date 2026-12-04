@@ -2209,24 +2209,43 @@
     return rowindex===identity.rowindex && colindex===identity.colindex &&
       element.getAttribute?.("role")===identity.role;
   }
+  function nativeTreeGridRowLevel(row,group) {
+    const raw=row.getAttribute?.("aria-level");
+    if(raw!==null)return Number(raw);
+    let level=1;
+    for(let ancestor=row.parentElement;ancestor && ancestor!==group;ancestor=ancestor.parentElement)
+      if(ancestor.getAttribute?.("role")==="row")level++;
+    return level;
+  }
+
   function nativeTreeGridCellIdentityIsCurrent(element,target) {
     const group=target?.group,identity=target?.identity;
     if(!group?.isConnected || !identity || group.getAttribute?.("role")!=="treegrid" ||
         element.closest?.("[role='treegrid']")!==group || !nativeElementVisible(element))return false;
     const rowElement=element.closest?.("[role='row']");
     if(!rowElement || rowElement!==identity.rowElement || rowElement.closest?.("[role='treegrid']")!==group)return false;
-    for(let ancestor=rowElement.parentElement;ancestor && ancestor!==group;ancestor=ancestor.parentElement){
-      if(ancestor.getAttribute?.("role")==="row" &&
-          (ancestor.getAttribute?.("aria-expanded")==="false" ||
-           ancestor.getAttribute?.("aria-disabled")==="true"))return false;
+    const rows=composedFind(group,node=>node.getAttribute?.("role")==="row" &&
+      node.closest?.("[role='treegrid']")===group,129);
+    const rowIndexFor=row=>{
+      const raw=row.getAttribute?.("aria-rowindex");
+      return raw===null?rows.indexOf(row)+1:Number(raw);
+    };
+    const orderedRows=rows.slice().sort((left,right)=>rowIndexFor(left)-rowIndexFor(right));
+    const rowindex=rowIndexFor(rowElement);
+    const level=nativeTreeGridRowLevel(rowElement,group);
+    // ARIA TreeGrids often flatten rows in the DOM and express ancestry only
+    // through aria-level. Walk preceding logical rows as well as supporting
+    // genuinely nested DOM rows, revoking descendants of collapsed parents.
+    let parentLevel=level;
+    for(let index=orderedRows.indexOf(rowElement)-1;index>=0 && parentLevel>1;index--){
+      const ancestor=orderedRows[index];
+      const ancestorLevel=nativeTreeGridRowLevel(ancestor,group);
+      if(Number.isFinite(ancestorLevel) && ancestorLevel<parentLevel){
+        if(ancestor.getAttribute?.("aria-expanded")==="false" ||
+            ancestor.getAttribute?.("aria-disabled")==="true")return false;
+        parentLevel=ancestorLevel;
+      }
     }
-    const rowRaw=rowElement.getAttribute?.("aria-rowindex");
-    const rowindex=rowRaw===null ? composedFind(group,node=>node.getAttribute?.("role")==="row" &&
-      node.closest?.("[role='treegrid']")===group,129).indexOf(rowElement)+1 : Number(rowRaw);
-    const levelRaw=rowElement.getAttribute?.("aria-level");
-    let level=levelRaw===null?1:Number(levelRaw);
-    if(levelRaw===null)for(let ancestor=rowElement.parentElement;ancestor && ancestor!==group;ancestor=ancestor.parentElement)
-      if(ancestor.getAttribute?.("role")==="row")level++;
     const expandedRaw=rowElement.getAttribute?.("aria-expanded");
     const colRaw=element.getAttribute?.("aria-colindex");
     const cells=composedFind(rowElement,node=>["gridcell","rowheader","columnheader"].includes(node.getAttribute?.("role")) &&
