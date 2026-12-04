@@ -1857,9 +1857,23 @@ def test_expired_local_device_revokes_evidence_and_stops_bound_tasks(tmp_path,mo
     queued_task=store.create("b",DotGoal(goal="queued device work",model="default",
         idempotency_key=uuid.uuid4(),local_device_id=uuid.UUID(local_device["id"])))
 
+    grant_c=store.create_device_pairing("c")
+    retained_device=store.pair_local_device(grant_c["code"],"Retention device")
+    retained_job=str(uuid.uuid4())
+    store.create_device_job("c",retained_device["id"],DotDeviceJobRequest(
+        idempotency_key=uuid.UUID(retained_job),action="read_text"))
+    retained_claim=store.claim_device_job("c",retained_device["id"],retained_device["token"])
+    store.complete_device_job("c",retained_device["id"],retained_device["token"],retained_job,
+        DotDeviceJobResult(claim=retained_claim["claim"],status="completed",data="expired by retention"))
+    retained_task=store.create("c",DotGoal(goal="analyze retained evidence",model="default",
+        idempotency_key=uuid.uuid4(),device_evidence_id=uuid.UUID(retained_job)))
+    retained_task=store.claim("c",retained_task["id"])
+
     with store.tx() as db:
         db.execute("UPDATE dot_local_devices SET expires=? WHERE id IN (?,?)",
             (time.time()-1,evidence_device["id"],local_device["id"]))
+        db.execute("UPDATE dot_device_jobs SET updated=? WHERE owner='c' AND id=?",
+            (time.time()-86401,retained_job))
     store.prune_device_retention()
 
     with store.tx() as db:
@@ -1879,6 +1893,14 @@ def test_expired_local_device_revokes_evidence_and_stops_bound_tasks(tmp_path,mo
     finished=store.finish("a",evidence_task["id"],evidence_task["request_id"],
         "completed","late result after device expiry")
     assert finished["status"]=="cancelled" and finished["result"]==""
+    retained_rows={item["id"]:item for item in store.list("c")}
+    assert retained_rows[retained_task["id"]]["stop_requested"]==1
+    assert retained_rows[retained_task["id"]]["device_evidence_id"]==""
+    with store.tx() as db:
+        assert db.execute("SELECT 1 FROM dot_device_jobs WHERE owner='c' AND id=?",(retained_job,)).fetchone() is None
+    finished_retained=store.finish("c",retained_task["id"],retained_task["request_id"],
+        "completed","late result after evidence retention expiry")
+    assert finished_retained["status"]=="cancelled" and finished_retained["result"]==""
 
 
 def test_device_revocation_exposes_manual_operations_for_immediate_cancel(tmp_path,monkeypatch):
