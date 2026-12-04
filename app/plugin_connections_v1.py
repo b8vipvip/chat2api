@@ -213,6 +213,136 @@ def _github_page(value: Any) -> int:
     return value
 
 
+def _github_manifest_dependencies(path: str, source: str) -> tuple[str, list[str]]:
+    """Extract package identity and direct dependencies from a bounded root manifest."""
+    if not path or not source:
+        return "", []
+    name = path.rsplit("/", 1)[-1].lower()
+    dependencies: set[str] = set()
+    package_name = ""
+    if name in {"package.json", "composer.json"}:
+        try:
+            document = json.loads(source)
+        except (TypeError, ValueError):
+            document = {}
+        if isinstance(document, dict):
+            package_name = str(document.get("name") or "")[:120]
+            sections = ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies")
+            if name == "composer.json":
+                sections = ("require", "require-dev")
+            for section in sections:
+                values = document.get(section)
+                if isinstance(values, dict):
+                    dependencies.update(str(key) for key in values if isinstance(key, str))
+    elif name in {"requirements.txt", "requirements-dev.txt"}:
+        for line in source.splitlines():
+            match = re.match(r"^\s*([A-Za-z0-9_.-]+)", line)
+            if match and not line.lstrip().startswith(("#", "-")):
+                dependencies.add(match.group(1))
+    elif name == "pyproject.toml":
+        match = re.search(r"(?im)^\s*name\s*=\s*['""]([^'""]+)['""]", source)
+        package_name = match.group(1)[:120] if match else ""
+        for line in source.splitlines():
+            match = re.match(r"""^\s*['"]?([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?['"]?\s*(?:[<>=!~;]|$)""", line)
+            if match and match.group(1).lower() not in {"name", "version", "python", "requires-python"}:
+                dependencies.add(match.group(1))
+    elif name == "go.mod":
+        match = re.search(r"(?m)^\s*module\s+(\S+)", source)
+        package_name = match.group(1).rstrip("/").split("/")[-1][:120] if match else ""
+        dependencies.update(re.findall(r"(?m)^\s*([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)\s+v[0-9]", source))
+    elif name == "cargo.toml":
+        match = re.search(r"(?im)^\s*name\s*=\s*['""]([^'""]+)['""]", source)
+        package_name = match.group(1)[:120] if match else ""
+        in_dependencies = False
+        for line in source.splitlines():
+            section = re.match(r"^\s*\[([^\]]+)\]", line)
+            if section:
+                in_dependencies = section.group(1).lower() in {"dependencies", "dev-dependencies", "build-dependencies"}
+                continue
+            if in_dependencies:
+                dependency = re.match(r"^\s*([A-Za-z0-9_-]+)\s*=", line)
+                if dependency:
+                    dependencies.add(dependency.group(1))
+    elif name == "pom.xml":
+        artifacts = re.findall(r"<artifactId>\s*([^<]+)\s*</artifactId>", source, re.I)
+        package_name = artifacts[0].strip()[:120] if artifacts else ""
+        dependencies.update(value.strip() for value in artifacts[1:] if value.strip())
+    elif name == "gemfile":
+        dependencies.update(re.findall(r"""(?im)^\s*gem\s+['"]([^'"]+)['"]""", source))
+    elif name == "pubspec.yaml":
+        match = re.search(r"(?im)^name:\s*['""]?([A-Za-z0-9_.-]+)", source)
+        package_name = match.group(1)[:120] if match else ""
+        in_dependencies = False
+        for line in source.splitlines():
+            if re.match(r"^(dependencies|dev_dependencies):\s*$", line):
+                in_dependencies = True
+                continue
+            if line and not line[0].isspace() and line.rstrip().endswith(":"):
+                in_dependencies = False
+            if in_dependencies:
+                dependency = re.match(r"^\s{2}([A-Za-z0-9_-]+)\s*:", line)
+                if dependency:
+                    dependencies.add(dependency.group(1))
+    elif name.endswith(".csproj"):
+        match = re.search(r"<AssemblyName>\s*([^<]+)\s*</AssemblyName>", source, re.I)
+        package_name = match.group(1).strip()[:120] if match else ""
+        dependencies.update(re.findall(r"""<PackageReference[^>]+Include=['"]([^'"]+)['"]""", source, re.I))
+    return package_name, sorted({value.strip() for value in dependencies if value and value.strip()})[:30]
+
+
+def _github_project_profile(
+    description: str, readme: str, language: str, dependencies: list[str], root_names: list[str],
+) -> tuple[str, list[str], list[str]]:
+    """Infer a conservative project category and stack from repository evidence."""
+    dep_lower = {value.lower() for value in dependencies}
+    root_lower = {value.lower() for value in root_names}
+    evidence = (description + " " + readme[:5000] + " " + " ".join(root_names)).lower()
+    framework_rules = (
+        ({"next", "next.js"}, "Next.js"), ({"react"}, "React"), ({"vue"}, "Vue"),
+        ({"svelte"}, "Svelte"), ({"@angular/core", "angular"}, "Angular"),
+        ({"vite"}, "Vite"), ({"express"}, "Express"), ({"@nestjs/core", "nestjs"}, "NestJS"),
+        ({"fastapi"}, "FastAPI"), ({"django"}, "Django"), ({"flask"}, "Flask"),
+        ({"spring-boot-starter-web"}, "Spring Boot"), ({"laravel/framework"}, "Laravel"),
+        ({"pytorch", "torch"}, "PyTorch"), ({"tensorflow"}, "TensorFlow"),
+        ({"transformers"}, "Hugging Face Transformers"), ({"langchain"}, "LangChain"),
+        ({"numpy"}, "NumPy"), ({"pandas"}, "Pandas"), ({"electron"}, "Electron"),
+        ({"tauri"}, "Tauri"), ({"react-native"}, "React Native"),
+    )
+    frameworks = [label for names, label in framework_rules if dep_lower.intersection(names)]
+    if "dockerfile" in root_lower or "docker-compose.yml" in root_lower or "compose.yaml" in root_lower:
+        frameworks.append("Docker")
+    if any(word in evidence for word in ("unity", "unreal engine", "godot", "game project", "游戏")):
+        project_type = "游戏项目"
+    elif any(word in evidence for word in ("react native", "flutter", "android app", "ios app", "mobile application", "移动应用")):
+        project_type = "移动应用"
+    elif dep_lower.intersection({"pytorch", "torch", "tensorflow", "transformers", "langchain", "scikit-learn"}) or any(
+        word in evidence for word in ("machine learning", "artificial intelligence", "llm", "机器学习", "人工智能")
+    ):
+        project_type = "AI / 数据 / 机器学习"
+    elif dep_lower.intersection({"next", "react", "vue", "svelte", "vite", "@angular/core"}) or any(
+        word in evidence for word in ("frontend", "front-end", "web app", "website", "前端", "网页")
+    ):
+        project_type = "Web 前端 / 全栈应用"
+    elif dep_lower.intersection({"fastapi", "django", "flask", "express", "@nestjs/core", "spring-boot-starter-web", "laravel/framework"}) or any(
+        word in evidence for word in ("backend", "back-end", "rest api", "api service", "后端", "接口服务")
+    ):
+        project_type = "后端 / API 服务"
+    elif any(word in evidence for word in ("automation", "workflow", "bot", "crawler", "scraper", "agent", "自动化", "机器人")):
+        project_type = "自动化 / Agent / 机器人"
+    elif any(word in evidence for word in ("command line", " cli ", "developer tool", "命令行", "开发工具")):
+        project_type = "CLI / 开发工具"
+    elif any(word in evidence for word in ("sdk", "library", "framework", "package", "软件开发包", "组件库")):
+        project_type = "SDK / 共享库"
+    elif any(word in evidence for word in ("terraform", "kubernetes", "infrastructure", "devops", "基础设施")) or "dockerfile" in root_lower:
+        project_type = "基础设施 / DevOps"
+    elif any(word in evidence for word in ("documentation", "docs site", "文档站")):
+        project_type = "文档 / 内容项目"
+    else:
+        project_type = "通用应用 / 工具（需进一步确认）"
+    stack = ([language] if language else []) + frameworks
+    return project_type, list(dict.fromkeys(frameworks))[:12], list(dict.fromkeys(stack))[:12]
+
+
 async def _github_request_with_retry(client: Any, method: str, url: str, **kwargs: Any) -> Any:
     """Retry idempotent GitHub reads on transient transport and rate-limit responses."""
     request = getattr(client, method.lower(), None)
