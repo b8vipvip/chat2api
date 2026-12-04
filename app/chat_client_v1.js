@@ -3970,6 +3970,11 @@
         sampled_repository_count:Number.isSafeInteger(sourceSummary.sampled_repository_count) ? sourceSummary.sampled_repository_count : null,
         sample_truncated:sourceSummary.sample_truncated === true,
         max_pages_reached:sourceSummary.max_pages_reached === true,
+        page_only:sourceSummary.page_only === true,
+        page:Number.isSafeInteger(sourceSummary.page) ? sourceSummary.page : null,
+        per_page:Number.isSafeInteger(sourceSummary.per_page) ? sourceSummary.per_page : null,
+        repositories_analyzed:Number.isSafeInteger(sourceSummary.repositories_analyzed) ? sourceSummary.repositories_analyzed : null,
+        analysis_scope:String(sourceSummary.analysis_scope || "").slice(0,500),
         note:String(sourceSummary.note || "").slice(0,1000),
       } : null;
       const sourcePagination = response?.pagination;
@@ -3997,6 +4002,9 @@
           : "Private 数量未授权，无法确认";
         event.output = "已读取 GitHub 账户 " + (toolSummary.account_login || "当前账户")
           + " 的仓库清单：" + totalLabel + "；" + publicLabel + "；" + privateLabel + "。";
+      } else if (rawName === "github.analyze_user_repositories") {
+        event.output = "已分析当前授权 GitHub 账户第 " + String(pagination?.page || args.page || 1)
+          + " 页，共 " + rows.length + " 个仓库；" + (pagination?.has_more ? "还有后续页面。" : "已到当前结果末页。");
       } else {
         event.output = "完成，返回 " + rows.length + " 条记录。"
           + (pagination ? " 第 " + pagination.page + " 页" + (pagination.has_more ? "，还有更多结果" : "，已到末页") : "");
@@ -4014,7 +4022,8 @@
       // Keep one tool result bounded so a malicious or unusually large provider
       // response cannot inflate the next model-planning request indefinitely.
       let omittedResultsCount = 0;
-      const resultLimit = ["github.get_pull_request_files","github.compare_commits"].includes(rawName) ? 30000 : 10000;
+      const resultLimit = ["github.get_pull_request_files","github.compare_commits","github.list_user_repositories"].includes(rawName)
+        ? 30000 : rawName === "github.analyze_user_repositories" ? 24000 : 10000;
       while (JSON.stringify(result).length > resultLimit && result.results.length > 1) {
         result.results.pop();
         omittedResultsCount += 1;
@@ -4638,7 +4647,7 @@
             }
           });
         }
-        if (outcome.result?.ok && ["github.search_repositories","github.list_user_repositories"].includes(outcome.tool)) {
+        if (outcome.result?.ok && ["github.search_repositories","github.list_user_repositories","github.analyze_user_repositories"].includes(outcome.tool)) {
           (outcome.result.results || []).forEach(row => {
             const repository = String(row?.full_name || "");
             if (repository) knownGithubRepos.add(repository);
