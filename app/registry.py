@@ -318,12 +318,12 @@ class ClientRegistry:
             "voice.live.start", "voice.live.request", "dictation.request",
         }
         request_followup_types = {
-            "chat.cancel", "voice.cancel", "dictation.cancel",
+            "chat.cancel", "image.cancel", "voice.cancel", "dictation.cancel",
             "voice.live.audio", "voice.live.text", "voice.live.multimodal",
             "voice.live.cancel_response", "voice.live.stop",
         }
         cancellation_types = {
-            "chat.cancel", "voice.cancel", "dictation.cancel",
+            "chat.cancel", "image.cancel", "voice.cancel", "dictation.cancel",
             "voice.live.cancel_response", "voice.live.stop",
         }
         if request_type in initial_request_types and not self.chatgpt_routing_ready(client_id):
