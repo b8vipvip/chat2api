@@ -174,6 +174,8 @@ test("plugin planner explicitly forbids Worker-native GitHub and connected apps"
   assert.ok(prompt.includes("Worker 当前 ChatGPT 页面显示原生 Apps、GitHub 或其他连接器"));
   assert.ok(prompt.includes("所有 GitHub/Gmail 访问必须且只能通过本轮明确列出的 chat2api 工具"));
   assert.ok(prompt.includes("可用工具定义"));
+  assert.ok(prompt.includes("[chat2api Web Chat plugin-planner system instruction]"));
+  assert.ok(prompt.includes("chat2api read-only tool allowlist (JSON schemas)"));
   assert.ok(prompt.includes("@GitHub"));
   assert.ok(prompt.includes("github.list_user_repositories"));
   assert.ok(prompt.includes("仓库信息"));
