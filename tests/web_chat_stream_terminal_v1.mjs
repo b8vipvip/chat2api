@@ -911,6 +911,11 @@ test("local cache keeps the active long reply first within a bounded global text
   const next=source.slice(start+1).search(/\n  (?:(?:async )?function |class )/);
   assert.ok(start>=0 && next>0,"persistHistorySnapshot must exist");
   const persistSource=source.slice(start,next<0?source.length:start+1+next);
+  const helperStart=source.indexOf("  function hasPersistableConversation(");
+  const helperEnd=source.indexOf("\n  function retainRecentConversations(",helperStart);
+  assert.ok(helperStart>=0 && helperEnd>helperStart,
+    "the production persistability predicate must remain available to the cache writer");
+  const persistHarnessSource=persistSource+"\n"+source.slice(helperStart,helperEnd);
   let saved="";
   const state={
     storageKey:"chat-history-test",
@@ -926,7 +931,7 @@ test("local cache keeps the active long reply first within a bounded global text
     ],
   };
   const persist=vm.runInNewContext(
-    persistSource+"\npersistHistorySnapshot",
+    persistHarnessSource+"\npersistHistorySnapshot",
     {
       state,
       MAX_CONVERSATIONS:15,
