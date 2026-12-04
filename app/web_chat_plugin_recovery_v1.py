@@ -113,8 +113,15 @@ def _is_github_asset_analysis_request(user_text):
 def _plugin_recovery_failure_text(stage, error, journal):
     """Return a useful user-facing reason without exposing provider credentials or raw payloads."""
     status = getattr(error, "status_code", None)
-    if isinstance(error, PermissionError) or status in {401, 403, 409}:
+    if stage == "model_entitlement_validation":
+        return "当前 Web Chat 模型或账户权限不允许执行插件任务，已安全停止。请切换到可用模型或检查账户权限后重试。"
+    if status in {401, 403, 409} or (
+        isinstance(error, PermissionError)
+        and stage in {"resume_validation", "lease_and_account_validation", "provider_argument_validation"}
+    ):
         return "GitHub 授权、账户绑定或访问权限发生变化，已安全停止。请检查 GitHub 插件连接后重新发起查询。"
+    if stage in {"provider_result_persistence", "provider_progress_persistence"}:
+        return "GitHub 已返回结果，但服务未能安全保存查询进度。为避免重复读取，已停止本次任务，请重新发起查询。"
     if status == 429:
         return "GitHub API 暂时触发访问频率限制，已安全停止。请稍后重试。"
     if stage == "provider_execution":
@@ -128,8 +135,8 @@ def _plugin_recovery_failure_text(stage, error, journal):
         if has_saved_data:
             return "GitHub 查询结果已保存，但模型整理回答失败。请重试生成回答，无需重新授权。"
         return "GitHub 插件规划服务暂时不可用，尚未完成仓库读取。请稍后重试。"
-    if stage in {"provider_result_persistence", "provider_progress_persistence"}:
-        return "GitHub 已返回结果，但服务未能安全保存查询进度。为避免重复读取，已停止本次任务，请重新发起查询。"
+    if stage == "provider_execution" and isinstance(error, PermissionError):
+        return "GitHub 查询执行租约已失效，已安全停止。请重新发起查询。"
     return "插件任务在安全校验或结果保存阶段未能完成，已安全停止。请重新发起查询。"
 
 
