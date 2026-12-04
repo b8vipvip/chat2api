@@ -2428,6 +2428,12 @@ assert.match(code,/new MediaStreamTrackProcessor\(\{track\}\)/);
   assert.deepEqual(dispatchNativeAction("activate",parentNode.interaction_id,null,snapshot.revision,requestId),
     {ok:true,revision:snapshot.revision+1});
   assert.equal(parentItem.getAttribute("aria-expanded"),"false");
+  const childNode=treeNode.children[1];
+  const childBefore=childItem.dispatchedEvents.length;
+  assert.equal(dispatchNativeAction("activate",childNode.interaction_id,null,
+    snapshot.revision+1,requestId).ok,false,
+    "a nested treeitem under a collapsed ancestor must not remain actionable");
+  assert.equal(childItem.dispatchedEvents.length,childBefore);
   const before=parentItem.dispatchedEvents.length;
   const movedTree=new Element("UL",[parentItem],{role:"tree","aria-label":"Other tree"});
   parentItem.parentElement=movedTree;
@@ -2597,6 +2603,18 @@ console.log("native-aria-treegrid-capture-and-stale-target-regressions-passed");
     snapshot.revision,requestId),{ok:true,revision:snapshot.revision+1});
   assert.ok(grandName.dispatchedEvents.includes("click"));
   const before=grandName.dispatchedEvents.length;
+  childRow.setAttribute("aria-expanded","false");
+  assert.equal(dispatchNativeAction("activate",grandchildCell.interaction_id,null,
+    snapshot.revision+1,requestId).ok,false,
+    "a grandchild cell under a collapsed ancestor row must not be actionable");
+  assert.equal(grandName.dispatchedEvents.length,before);
+  childRow.setAttribute("aria-expanded","true");
+  grandName.getBoundingClientRect=()=>({width:0,height:0});
+  assert.equal(dispatchNativeAction("activate",grandchildCell.interaction_id,null,
+    snapshot.revision+1,requestId).ok,false,
+    "a hidden nested TreeGrid cell must not receive an interaction");
+  assert.equal(grandName.dispatchedEvents.length,before);
+  grandName.getBoundingClientRect=()=>({width:100,height:20});
   // Moving the nested row group changes the computed aria-level even though
   // the original cell and row nodes remain connected.
   childGroup.parentElement=treegrid;
