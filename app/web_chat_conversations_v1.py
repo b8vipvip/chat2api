@@ -189,7 +189,7 @@ def _normalize_plugin_checkpoint(value: Any) -> dict[str, Any]:
     tool_event_limit = value.get("tool_event_limit", 6)
     if type(tool_event_limit) is not int or tool_event_limit not in {6, 36}:
         raise ValueError("invalid plugin checkpoint tool event limit")
-    max_rounds, max_calls = (12, 36) if tool_event_limit == 36 else (3, 9)
+    max_rounds, max_calls = (36, 36) if tool_event_limit == 36 else (3, 9)
     rounds, calls = value.get("rounds"), value.get("tool_calls")
     if (type(rounds) is not int or not 1 <= rounds <= max_rounds
             or type(calls) is not int or not 0 <= calls <= max_calls):
@@ -763,7 +763,7 @@ class WebChatConversationStoreV1:
         """Lease-fenced journal of actual server provider responses, not client previews."""
         key = (user_id, conversation_id, message_id)
         args = json.dumps(arguments, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-        if not 1 <= round_number <= 3 or len(args.encode("utf-8")) > 8192:
+        if type(round_number) is not int or not 1 <= round_number <= 36 or len(args.encode("utf-8")) > 8192:
             raise ValueError("invalid plugin result key")
         call = (*key, round_number, tool, args)
         with self.lock, closing(self._connect()) as conn:
@@ -783,6 +783,10 @@ class WebChatConversationStoreV1:
                     or not checkpoint):
                 return {"state": "denied"}
             progress = json.loads(checkpoint["payload"])
+            extended = progress.get("tool_event_limit") == 36
+            if round_number > (36 if extended else 3):
+                return {"state": "denied"}
+            result_limit = 36 if extended else 6
             plan = progress.get("plan") or {}
             if progress.get("rounds") != round_number or not any(
                 item["name"] == tool and json.dumps(item["arguments"], sort_keys=True,
@@ -798,7 +802,7 @@ class WebChatConversationStoreV1:
                     return {"state": "running"}
                 if not prior and conn.execute(
                     "SELECT COUNT(*) FROM web_chat_plugin_results WHERE user_id=? AND conversation_id=? AND message_id=?", key
-                ).fetchone()[0] >= 6:
+                ).fetchone()[0] >= result_limit:
                     return {"state": "denied"}
                 conn.execute("""
                     INSERT INTO web_chat_plugin_results VALUES (?,?,?,?,?,?,?,'running','',?)
@@ -861,12 +865,22 @@ class WebChatConversationStoreV1:
 
     def reserve_plugin_planner(self, user_id: str, cid: str, mid: str, holder: str,
                                round_number: int) -> dict | None:
-        if round_number not in {1,2,3}:
+        if type(round_number) is not int or not 1 <= round_number <= 36:
             raise ValueError("invalid recovery planning round")
         key = (user_id,cid,mid)
         with self.lock, closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             if not self._plugin_server_pending(conn,key,holder):
+                return None
+            saved_checkpoint = conn.execute(
+                "SELECT payload FROM web_chat_plugin_checkpoints WHERE user_id=? AND conversation_id=? AND message_id=?",
+                key,
+            ).fetchone()
+            if not saved_checkpoint:
+                return None
+            progress = json.loads(saved_checkpoint["payload"])
+            max_rounds = 36 if progress.get("tool_event_limit") == 36 else 3
+            if round_number > max_rounds:
                 return None
             row = conn.execute(
                 "SELECT request_id FROM web_chat_plugin_planner_requests WHERE user_id=? AND conversation_id=? AND message_id=? AND round=?",
