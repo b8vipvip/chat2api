@@ -1205,6 +1205,44 @@ def test_extended_plugin_journal_supports_more_than_six_results_and_three_rounds
         assert connection.execute("SELECT COUNT(*) FROM web_chat_plugin_results").fetchone()[0] == 7
 
 
+def test_extended_plugin_checkpoint_persists_all_36_inventory_page_previews(tmp_path: Path):
+    store = WebChatConversationStoreV1(tmp_path)
+    cid, mid, holder = "c2a_inventory_previews_001", "message_assistant_01", "srv_inventory"
+    conversation = _conversation(cid)
+    conversation["messages"][1].update(pending=True, recoveryStatus="tool_planning")
+    assert store.upsert("alice", conversation, 0)[0]
+    assert store.plugin_task("alice", cid, mid, "claim", holder)["granted"]
+    events = [{
+        "toolName":"github.list_user_repositories",
+        "callId":f"inventory-call-{index:02d}",
+        "resultId":f"inventory-result-{index:02d}",
+        "status":"completed",
+        "arguments":json.dumps({"page":index + 1}),
+        "output":"已读取仓库页",
+        "resultPreview":"x" * 20000,
+    } for index in range(36)]
+    checkpoint = {
+        "rounds":36,
+        "tool_calls":36,
+        "tool_events":events,
+        "tool_event_limit":36,
+        "plan":{
+            "request_id":"req_inventory_preview_checkpoint",
+            "model":"gpt-6",
+            "start_tool_calls":36,
+            "calls":[],
+        },
+        "auto_resume":True,
+        "resume_connections":{"github":"a" * 64},
+    }
+    saved = store.plugin_task("alice", cid, mid, "checkpoint", holder, checkpoint)
+    assert saved["granted"] is True
+    reopened = WebChatConversationStoreV1(tmp_path)
+    restored = reopened.plugin_task("alice", cid, mid, "status")["checkpoint"]
+    assert len(restored["tool_events"]) == 36
+    assert len(restored["tool_events"][-1]["resultPreview"]) == 20000
+
+
 def test_completed_native_only_turn_is_preserved_and_owner_checked(tmp_path: Path):
     import pytest
     from types import SimpleNamespace
