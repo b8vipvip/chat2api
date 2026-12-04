@@ -12,8 +12,8 @@ const toolNameEnd = source.indexOf("\n  function githubPreviewNode(", toolNameSt
 assert.ok(toolNameStart >= 0 && toolNameEnd > toolNameStart,
   "GitHub tool event name normalization must be available to the isolated planner harness");
 const helperSource = source.slice(start, end) + "\n" + source.slice(toolNameStart, toolNameEnd);
-const selectionStart = source.indexOf("  function normalizePluginMention(value) {");
-const selectionEnd = source.indexOf("  function setPluginSelected(", selectionStart);
+const selectionStart = source.indexOf("  function pluginSelectionStorageKey() {");
+const selectionEnd = source.indexOf("  function normalizePluginMention(value) {", selectionStart);
 assert.ok(selectionStart >= 0 && selectionEnd > selectionStart, "plugin preference source anchors must exist");
 const selectionSource = source.slice(selectionStart, selectionEnd);
 
@@ -96,7 +96,7 @@ function makeHarness({selectedPlugins = ["github"], catalog = null, planner = []
   );
   const selectionApi = vm.runInNewContext(
     "(() => { " + selectionSource + "\nreturn {" +
-      "normalizePluginMention,pluginMentionAliases,resolvePluginMentions,isGithubAccountRepositoryRequest}; })()",
+      "pluginAutoUseStorageKey,restorePluginSelection,normalizePluginMention,pluginMentionAliases,resolvePluginMentions,isGithubAccountRepositoryRequest}; })()",
     context,
   );
   return {
@@ -106,10 +106,30 @@ function makeHarness({selectedPlugins = ["github"], catalog = null, planner = []
   };
 }
 
-test("connected plugins default to relevance-based auto-use unless the user opts out", () => {
-  assert.ok(source.includes("if (!preferenceConfigured && !saved.length) saved = available;"));
+test("connected plugins are not auto-enabled until the user opts in", () => {
+  const h = makeHarness({selectedPlugins:[]});
+  h.selectionApi.restorePluginSelection();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.state.selectedPlugins)),[]);
+  assert.equal(h.storage.get("chat2api.webchat.plugins.test-user-1.auto-use-v2"),"1");
   assert.ok(source.includes('localStorage.setItem(pluginAutoUseStorageKey(), "1")'));
   assert.ok(source.includes('localStorage.getItem(autoUseKey) === "1"'));
+});
+
+test("legacy first-use auto-enabled plugins migrate to opt-out", () => {
+  const h = makeHarness({selectedPlugins:["github"]});
+  h.storage.set("chat2api.webchat.plugins.test-user-1",JSON.stringify(["github","gmail"]));
+  h.storage.set("chat2api.webchat.plugins.test-user-1.auto-use-v1","1");
+  h.selectionApi.restorePluginSelection();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.state.selectedPlugins)),[],
+    "v1 cannot distinguish implicit first-use enablement from deliberate opt-in");
+});
+
+test("explicit v2 auto-use selection is restored", () => {
+  const h = makeHarness({selectedPlugins:[]});
+  h.storage.set("chat2api.webchat.plugins.test-user-1",JSON.stringify(["github"]));
+  h.storage.set("chat2api.webchat.plugins.test-user-1.auto-use-v2","1");
+  h.selectionApi.restorePluginSelection();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.state.selectedPlugins)),["github"]);
 });
 
 test("@GitHub and @Gmail resolve only connected authorized providers", () => {
