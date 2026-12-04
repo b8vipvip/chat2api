@@ -386,6 +386,86 @@ def _messages(conversation, mid):
     return messages
 
 
+def _compact_github_preview_value(value, *, key="", tool="", depth=0):
+    if depth > 6:
+        return None
+    if isinstance(value, str):
+        if key == "patch":
+            limit = 4500 if tool == "github.get_pull_request_file_patch" else 240
+        elif key == "diff_hunk":
+            limit = 500
+        elif key in {"body", "description", "message", "snippet", "log_excerpt"}:
+            limit = 700 if tool in {"github.list_pull_review_threads", "github.list_pull_review_thread_comments"} else 900
+        elif key == "content":
+            limit = 1200
+        else:
+            limit = 1200
+        return value[:limit]
+    if isinstance(value, list):
+        if key == "comments":
+            limit = 1 if tool == "github.list_pull_review_threads" else 8
+        elif key in {"linked_issue_refs", "linked_issues"}:
+            limit = 30
+        elif key == "files":
+            limit = 20
+        elif key == "steps":
+            limit = 30
+        elif key == "assets":
+            limit = 10
+        else:
+            limit = 20
+        return [_compact_github_preview_value(item, key="", tool=tool, depth=depth + 1)
+                for item in value[:limit]]
+    if isinstance(value, dict):
+        return {
+            str(name)[:80]: _compact_github_preview_value(item, key=str(name), tool=tool, depth=depth + 1)
+            for name, item in list(value.items())[:80]
+        }
+    if value is None or type(value) in {bool, int, float}:
+        return value
+    return str(value)[:200]
+
+
+def _github_event_preview(tool, body, *, limit=None):
+    """Serialize a valid, bounded GitHub card preview shared by the UI and resume path."""
+    if not isinstance(tool, str) or not tool.startswith("github.") or not isinstance(body, dict):
+        return ""
+    raw_data = body.get("data")
+    if not isinstance(raw_data, list):
+        raw_data = []
+    row_limit = {
+        "github.get_pull_request": 1,
+        "github.get_pull_request_file_patch": 1,
+        "github.compare_commits": 1,
+        "github.get_commit": 1,
+        "github.list_pull_review_threads": 10,
+        "github.list_pull_review_thread_comments": 1,
+        "github.get_pull_request_files": 30,
+        "github.list_workflow_run_artifacts": 20,
+    }.get(tool, 20)
+    results = [
+        _compact_github_preview_value(item, tool=tool)
+        for item in raw_data[:row_limit] if isinstance(item, dict)
+    ]
+    preview = {"tool": tool, "results": results}
+    pagination = body.get("pagination")
+    if isinstance(pagination, dict):
+        preview["pagination"] = _compact_github_preview_value(pagination, tool=tool)
+    if len(raw_data) > len(results):
+        preview["results_truncated"] = True
+    max_chars = limit or (30000 if tool in {"github.get_pull_request_files", "github.compare_commits"} else 6000)
+    encoded = json.dumps(preview, ensure_ascii=False, separators=(",", ":"))
+    while len(encoded) > max_chars and preview["results"]:
+        preview["results"].pop()
+        preview["preview_truncated"] = True
+        encoded = json.dumps(preview, ensure_ascii=False, separators=(",", ":"))
+    if len(encoded) > max_chars:
+        preview["results"] = []
+        preview["preview_truncated"] = True
+        encoded = json.dumps(preview, ensure_ascii=False, separators=(",", ":"))
+    return encoded[:max_chars] if len(encoded) > max_chars else encoded
+
+
 def _prior_context_rows(conversation, current_message_id, bindings):
     """Rehydrate bounded user-owned prior-turn GitHub results as stale locators only."""
     rows = []
@@ -405,12 +485,17 @@ def _prior_context_rows(conversation, current_message_id, bindings):
                 args = json.loads(event.get("arguments") or "{}")
             except (ValueError, TypeError):
                 continue
-            tool = preview.get("tool") if isinstance(preview, dict) else None
+            if not isinstance(preview, dict):
+                continue
+            tool = preview.get("tool") or event.get("toolName")
+            preview_rows = preview.get("results")
+            if not isinstance(preview_rows, list):
+                preview_rows = preview.get("data")
             if (not isinstance(tool, str) or tool not in _TOOLS or not tool.startswith("github.")
                     or tool.split(".", 1)[0] not in bindings or not isinstance(args, dict)
-                    or set(args) - _TOOLS[tool] or not isinstance(preview.get("results"), list)):
+                    or set(args) - _TOOLS[tool] or not isinstance(preview_rows, list)):
                 continue
-            data = [item for item in preview["results"][:100] if isinstance(item, dict)]
+            data = [item for item in preview_rows[:100] if isinstance(item, dict)]
             if not data and not args.get("repository"):
                 continue
             body = {"data": data}
@@ -621,7 +706,7 @@ async def recover_one(app, key):
                     "references":normalize_tool_references(references),
                     "status":"completed" if result["status"]==200 else "failed",
                     "arguments":json.dumps(args,ensure_ascii=False)[:1200],"output":"服务端恢复执行",
-                    **({"resultPreview":json.dumps(result["body"],ensure_ascii=False)[:6000]}
+                    **({"resultPreview":_github_event_preview(tool,result.get("body",{}))}
                        if provider=="github" else {})}])[-tool_event_limit:]
             calls = max(calls,plan["start_tool_calls"]+len(planned))
             if rounds>=max_rounds or calls>=max_tool_calls or (rounds>0 and not planned) or not bindings:
