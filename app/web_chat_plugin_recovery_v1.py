@@ -95,7 +95,7 @@ def _is_github_asset_analysis_request(user_text):
     ) is not None
     has_repositories = re.search(r"(?i)(?:仓库|repositories?|repository|repos?|项目|projects?)", user_text) is not None
     has_analysis_intent = re.search(
-        r"(?i)(?:资产|技术栈|tech(?:nology)?\s+stack|项目类型|依赖|dependencies?|关联|关系|分析|analy[sz]e)",
+        r"(?i)(?:资产|asset|portfolio|技术栈|tech(?:nology)?\s+stack|项目类型|依赖|dependencies?|关联|关系|relationship|relationships|分析|analy[sz]e)",
         user_text,
     ) is not None
     return has_github and has_self_scope and has_repositories and has_analysis_intent
