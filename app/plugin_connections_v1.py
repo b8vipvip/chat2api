@@ -1463,7 +1463,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         profile = profile_response.json()
                         login = str(profile.get("login") or "").strip() if isinstance(profile, dict) else ""
                         subject = str(profile.get("id") or login) if isinstance(profile, dict) else ""
-                        expected_subject = str(connection.get("subject") or "") if connection else ""
+                        expected_subject = str(connection.get("provider_subject") or "") if connection else ""
                         if (not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?", login)
                                 or (expected_subject and subject != expected_subject)):
                             raise HTTPException(409, "GitHub 授权账户身份校验失败，请重新连接账户", headers=_PRIVATE_HEADERS)
@@ -1616,7 +1616,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         profile = profile_response.json()
                         login = str(profile.get("login") or "").strip() if isinstance(profile, dict) else ""
                         subject = str(profile.get("id") or login) if isinstance(profile, dict) else ""
-                        expected_subject = str(connection.get("subject") or "") if connection else ""
+                        expected_subject = str(connection.get("provider_subject") or "") if connection else ""
                         if (not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?", login)
                                 or (expected_subject and subject != expected_subject)):
                             raise HTTPException(409, "GitHub 授权账户身份校验失败，请重新连接账户", headers=_PRIVATE_HEADERS)
