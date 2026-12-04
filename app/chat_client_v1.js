@@ -2935,7 +2935,7 @@
       if (toolName === "list_user_repositories") {
         return rows.slice(0,50).map(row => ({
           full_name:String(row.full_name || "").slice(0,240),
-          description:String(row.description || "").slice(0,800),
+          description:String(row.description || "").slice(0,320),
           url:String(row.url || "").slice(0,2048),
           private:row.private === true,
           default_branch:String(row.default_branch || "").slice(0,200),
