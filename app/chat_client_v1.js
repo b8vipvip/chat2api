@@ -2948,10 +2948,9 @@
       }
       if (toolName === "analyze_user_repositories") {
         return rows.slice(0,10).map(row => ({
-          repository:String(row.repository || row.full_name || "").slice(0,240),
           full_name:String(row.full_name || "").slice(0,240),
           description:String(row.description || "").slice(0,200),
-          url:String(row.url || "").slice(0,2048),
+          url:String(row.url || "").slice(0,500),
           private:row.private === true,
           default_branch:String(row.default_branch || "").slice(0,80),
           language:String(row.language || "").slice(0,60),
