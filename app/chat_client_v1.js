@@ -4626,9 +4626,10 @@
       const accountPageTools = [];
       if (githubInventoryRequested || githubAssetAnalysisRequested) accountPageTools.push("github.list_user_repositories");
       if (githubAssetAnalysisRequested) accountPageTools.push("github.analyze_user_repositories");
+      const autoContinuations = [];
       for (const toolName of accountPageTools) {
         const continuation = nextAccountRepositoryPage(toolName);
-        if (!continuation || calls.length >= 3) continue;
+        if (!continuation) continue;
         const duplicate = calls.some(call => {
           const name = String(call?.name || call?.function?.name || "");
           const args = call?.arguments ?? call?.function?.arguments ?? {};
@@ -4636,8 +4637,22 @@
             const parsed = typeof args === "string" ? JSON.parse(args) : args;
             return name === continuation.name && Number(parsed?.page || 1) === continuation.arguments.page;
           } catch { return false; }
+        }) || autoContinuations.some(call =>
+          call.name === continuation.name && call.arguments.page === continuation.arguments.page
+        );
+        if (!duplicate) autoContinuations.push(continuation);
+      }
+      if (autoContinuations.length) {
+        const autoNames = new Set(autoContinuations.map(call => call.name + ":" + call.arguments.page));
+        const retainedCalls = calls.filter(call => {
+          const name = String(call?.name || call?.function?.name || "");
+          const args = call?.arguments ?? call?.function?.arguments ?? {};
+          try {
+            const parsed = typeof args === "string" ? JSON.parse(args) : args;
+            return !autoNames.has(name + ":" + Number(parsed?.page || 1));
+          } catch { return true; }
         });
-        if (!duplicate) calls.push(continuation);
+        calls = [...autoContinuations, ...retainedCalls].slice(0,3);
       }
       // Persist only schema-validated, selected tool intents. They are data,
       // not authorization to invoke a provider; the actual dispatch still
