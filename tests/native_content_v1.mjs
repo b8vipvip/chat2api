@@ -867,7 +867,10 @@ assert.equal(canvasActive.nativeCanvasOmitted,1);
 assert.equal(canvasActive.nativeGraphicsUnsupported,1);
 assert.ok(!JSON.stringify(safeWithoutCanvas).includes("canvas"));
 
-const iframeElement=new Element("IFRAME",[],{
+const iframeElement=new Element("IFRAME",[
+  {nodeType:3,nodeValue:"iframe-private-sentinel"},
+  new Element("DIV",[{nodeType:3,nodeValue:"nested-frame-private-sentinel"}]),
+],{
   title:"\u0001Embedded analytics",
   src:"https://widgets.example.test/analytics",
 });
@@ -883,6 +886,9 @@ assert.equal(iframeFallback.children[2].tag,"a");
 assert.equal(iframeFallback.children[2].href,"https://widgets.example.test/analytics");
 assert.equal(iframeActive.nativeGraphicsUnsupported,1,
   "iframe fallback must remain explicitly marked as content not captured");
+assert.ok(!JSON.stringify(iframeSnapshot).includes("iframe-private-sentinel"));
+assert.ok(!JSON.stringify(iframeSnapshot).includes("nested-frame-private-sentinel"),
+  "iframe document descendants must never be traversed or copied into the parent reply");
 
 const privateIframe=new Element("IFRAME",[],{
   title:"Private report",
@@ -2519,7 +2525,66 @@ console.log("native-aria-grid-capture-and-stale-target-regressions-passed");
     lastCandidateNode:invalid}),null,"single-select TreeGrids cannot have multiple selected rows");
 }
 
+
 console.log("native-aria-treegrid-capture-and-stale-target-regressions-passed");
+
+// A TreeGrid whose rows are genuinely nested in the source DOM must retain
+// their three-level hierarchy after the native snapshot flattens rows into
+// aria-level metadata. The captured cell lease is tied to that hierarchy.
+{
+  const rootName=new Element("DIV",[],{role:"rowheader","aria-label":"src"});
+  const rootState=new Element("DIV",[],{role:"gridcell","aria-label":"Open"});
+  const childName=new Element("DIV",[],{role:"rowheader","aria-label":"modules"});
+  const childState=new Element("DIV",[],{role:"gridcell","aria-label":"Assigned"});
+  const grandName=new Element("DIV",[],{role:"rowheader","aria-label":"index.ts"});
+  const grandState=new Element("DIV",[],{role:"gridcell","aria-label":"Ready"});
+  const siblingName=new Element("DIV",[],{role:"rowheader","aria-label":"README.md"});
+  const siblingState=new Element("DIV",[],{role:"gridcell","aria-label":"Closed"});
+  const grandRow=new Element("DIV",[grandName,grandState],{role:"row","aria-rowindex":"3"});
+  const grandGroup=new Element("DIV",[grandRow],{role:"group"});
+  const childRow=new Element("DIV",[childName,childState,grandGroup],{
+    role:"row","aria-rowindex":"2","aria-expanded":"true",
+  });
+  const childGroup=new Element("DIV",[childRow],{role:"group"});
+  const rootRow=new Element("DIV",[rootName,rootState,childGroup],{
+    role:"row","aria-rowindex":"1","aria-expanded":"true",
+  });
+  const siblingRow=new Element("DIV",[siblingName,siblingState],{role:"row","aria-rowindex":"4"});
+  const treegrid=new Element("DIV",[rootRow,siblingRow],{
+    role:"treegrid","aria-label":"Nested project tasks","aria-rowcount":"4",
+    "aria-colcount":"2","aria-multiselectable":"false",
+  });
+  for(const node of [rootRow,siblingRow])node.parentElement=treegrid;
+  childGroup.parentElement=rootRow;childRow.parentElement=childGroup;
+  grandGroup.parentElement=childRow;grandRow.parentElement=grandGroup;
+  for(const [row,cells] of [
+    [rootRow,[rootName,rootState]],
+    [childRow,[childName,childState]],
+    [grandRow,[grandName,grandState]],
+    [siblingRow,[siblingName,siblingState]],
+  ])for(const cell of cells)cell.parentElement=row;
+  const requestId="req_aria_treegrid_deep_nested_12345";
+  const snapshot=interactionApi.snapshot({
+    requestId,submitStartedAt:Date.now(),lastCandidateNode:treegrid,
+  });
+  assert.ok(snapshot,"deeply nested TreeGrid rows must be captured");
+  assert.deepEqual(snapshot.root.children.map(row=>[
+    row.control.rowindex,row.control.level,row.control.colcount,
+  ]),[[1,1,2],[2,2,2],[3,3,2],[4,1,2]]);
+  const grandchildCell=snapshot.root.children[2].children[0];
+  assert.deepEqual(dispatchNativeAction("activate",grandchildCell.interaction_id,null,
+    snapshot.revision,requestId),{ok:true,revision:snapshot.revision+1});
+  assert.ok(grandName.dispatchedEvents.includes("click"));
+  const before=grandName.dispatchedEvents.length;
+  // Moving the nested row group changes the computed aria-level even though
+  // the original cell and row nodes remain connected.
+  childGroup.parentElement=treegrid;
+  assert.equal(dispatchNativeAction("activate",grandchildCell.interaction_id,null,
+    snapshot.revision+1,requestId).error,"native-control-kind-changed");
+  assert.equal(grandName.dispatchedEvents.length,before,
+    "a nested cell must lose its lease when its source row hierarchy changes");
+}
+
 
 
 // Menu and dialog actions are leases on the exact visible DOM nodes captured
