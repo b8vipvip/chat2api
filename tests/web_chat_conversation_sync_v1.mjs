@@ -888,3 +888,20 @@ test("an empty draft cannot issue a server conversation PUT",async()=>{
   await sync(draft.id);
   assert.equal(fetches,0);
 });
+
+
+test("an empty request-bound assistant placeholder alone is not a history conversation",()=>{
+  const start=source.indexOf("  function hasPersistableConversation(");
+  const end=source.indexOf("  function messageContentWeight(",start);
+  assert.ok(start>=0&&end>start);
+  const hasPersistable=vm.runInNewContext(
+    source.slice(start,end)+"\\nhasPersistableConversation",
+    {serverConversationPayload:row=>({messages:row.messages||[]}),MAX_CONVERSATIONS:15,
+      state:{activeConversationId:""}}
+  );
+  assert.equal(hasPersistable({messages:[{
+    id:"orphan",role:"assistant",content:"",requestId:"req_orphan_123456",
+    pending:false,toolEvents:[],references:[],
+  }]}),false);
+  assert.equal(hasPersistable({messages:[{id:"user",role:"user",content:"question"}]}),true);
+});
