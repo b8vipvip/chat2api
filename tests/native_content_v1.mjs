@@ -2455,6 +2455,39 @@ assert.match(code,/new MediaStreamTrackProcessor\(\{track\}\)/);
     lastCandidateNode:invalidTree}),null,"single-select trees cannot contain multiple selected treeitems");
 }
 
+{
+  // Some ARIA trees flatten all treeitems into one DOM parent and express
+  // hierarchy only through aria-level. Collapsing a parent must still revoke
+  // interactions for its later logical descendants.
+  const rootItem=new Element("LI",[],{
+    role:"treeitem","aria-label":"Project","aria-level":"1","aria-expanded":"true",
+  });
+  const childItem=new Element("LI",[],{
+    role:"treeitem","aria-label":"src","aria-level":"2",
+  });
+  const tree=new Element("UL",[rootItem,childItem],{role:"tree","aria-label":"Flat project tree"});
+  rootItem.parentElement=tree;childItem.parentElement=tree;
+  rootItem.click=()=>{
+    rootItem.setAttribute("aria-expanded","false");
+    rootItem.dispatchEvent({type:"click"});
+  };
+  const requestId="req_aria_tree_flat_parent_12345";
+  const snapshot=interactionApi.snapshot({
+    requestId,submitStartedAt:Date.now(),lastCandidateNode:tree,
+  });
+  assert.ok(snapshot,"a flattened ARIA tree must be captured");
+  const parentNode=snapshot.root.children[0];
+  const childNode=snapshot.root.children[1];
+  assert.equal(dispatchNativeAction("activate",parentNode.interaction_id,null,
+    snapshot.revision,requestId).ok,true);
+  assert.equal(rootItem.getAttribute("aria-expanded"),"false");
+  const before=childItem.dispatchedEvents.length;
+  assert.equal(dispatchNativeAction("activate",childNode.interaction_id,null,
+    snapshot.revision+1,requestId).ok,false,
+    "aria-level descendants in a flat tree must not remain actionable under a collapsed parent");
+  assert.equal(childItem.dispatchedEvents.length,before);
+}
+
 console.log("native-aria-tree-capture-and-stale-target-regressions-passed");
 
 // ARIA grids are captured as bounded, indexed cells; dispatch is fenced to
