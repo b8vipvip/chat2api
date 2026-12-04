@@ -2340,6 +2340,8 @@ def test_github_review_threads_and_comments_keep_exact_pagination_evidence(tmp_p
         )
         assert second.status_code == 200, second.text
         assert second.json()["data"][0]["thread_id"] == "PRRT_2"
+        assert second.json()["data"][0]["comments_truncated"] is False
+        assert second.json()["data"][0]["comments_next_cursor"] is None
         assert second.json()["pagination"]["has_more"] is False
         assert second.json()["pagination"]["next_cursor"] is None
         assert [variables.get("after") for _query, variables in calls[:3]] == [
