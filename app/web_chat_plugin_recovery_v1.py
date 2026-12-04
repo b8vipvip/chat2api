@@ -52,7 +52,7 @@ _TOOLS = {
     "github.list_workflow_jobs": {"repository","run_id","page"},
     "github.list_workflow_run_artifacts": {"repository","run_id","page"},
     "github.get_pull_request_file_patch": {"repository","pull_number","path","offset"},
-    "github.compare_commits": {"repository","base","head","page"},
+    "github.compare_commits": {"repository","base","head","page","file_offset"},
     "github.get_workflow_job_logs": {"repository","run_id","job_id"},
     "github.get_workflow_step_logs": {"repository","run_id","job_id","step_number"},
     "github.list_pull_review_threads": {"repository","pull_number","cursor"},
@@ -130,7 +130,7 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False):
         for r in rows):
         return False
     repos = {repo for repo in _REPO.findall(user_text) if _REPO_EXACT.fullmatch(repo)}
-    issues,pulls,mail,refs,files,dirs,commits,runs,jobs,steps,threads,pr_files,patch_offsets,artifacts,linked_issue_cursors = set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set()
+    issues,pulls,mail,refs,files,dirs,commits,runs,jobs,steps,threads,pr_files,patch_offsets,artifacts,linked_issue_cursors,compare_file_offsets = set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set()
     for row in rows:
         body = row["result"].get("body",{})
         source,params = row["tool"],row["arguments"]
@@ -233,6 +233,13 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False):
                     previous=item.get("previous_filename")
                     if clean(previous,500):
                         pr_files.add((repo,pull_number,previous))
+            if source=="github.compare_commits":
+                base_ref,head_ref=params.get("base"),params.get("head")
+                for item_offset in body.get("data",[]):
+                    if (isinstance(item_offset,dict) and item_offset.get("files_has_more") is True
+                            and type(item_offset.get("next_file_offset")) is int
+                            and clean(base_ref,255) and clean(head_ref,255)):
+                        compare_file_offsets.add((repo,base_ref,head_ref,item_offset["next_file_offset"]))
             if source=="github.get_pull_request_file_patch":
                 pull_number=params.get("pull_number")
                 path=params.get("path")
@@ -317,6 +324,10 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False):
         return (repository,pull_number,path,offset) in patch_offsets
     if tool=="github.compare_commits":
         base,head=args.get("base"),args.get("head")
+        file_offset=args.get("file_offset",0)
+        if (type(file_offset) is not int or not 0<=file_offset<=280 or file_offset%20
+                or (file_offset and (repository,base,head,file_offset) not in compare_file_offsets)):
+            return False
         return (clean(base,255) and clean(head,255) and base!=head
                 and ((repository,base) in refs or base in user_text)
                 and ((repository,head) in refs or head in user_text))
