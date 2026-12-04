@@ -77,7 +77,7 @@ def _is_github_inventory_request(user_text):
     ) is not None
     has_repositories = re.search(r"(?i)(?:仓库|repositories?|repository|repos?|项目|projects?)", user_text) is not None
     has_inventory_intent = re.search(
-        r"(?i)(?:几个|多少|多少个|数量|总数|清单|列表|列出|列出来|全部|所有|信息|情况|查看|读取|访问|有哪些|list|count|how\s+many|inventory)",
+        r"(?i)(?:几个|多少|多少个|数量|总数|清单|列表|列出|列出来|全部|所有|信息|情况|查看|读取|访问|有哪些|仓库名|仓库名称|仓库名字|叫什么|repository\s+names?|repo\s+names?|what.*(?:repo|repository)|which.*(?:repo|repository)|list|count|how\s+many|inventory)",
         user_text,
     ) is not None
     return has_self_scope and has_repositories and has_inventory_intent
@@ -223,6 +223,130 @@ def _github_inventory_failure_answer(journal, user_text):
     if isinstance(status, int) and status >= 500:
         return "仓库清单可能已读取，但 GitHub 项目分析服务暂时不可用，请稍后重试。"
     return f"仓库清单可能已读取，但 GitHub 项目分析失败（HTTP {status}），请稍后重试。"
+
+
+def _github_repository_inventory_answer(journal, user_text, *, incomplete=False):
+    """Answer simple account-inventory questions from verified OAuth results.
+
+    Repository names/counts are already structured provider facts. A second
+    model-planning round adds no value here and can turn a successful read into
+    a failed turn if the Worker stream is interrupted.
+    """
+    if not _is_github_inventory_request(user_text) or _is_github_asset_analysis_request(user_text):
+        return None
+
+    pages = []
+    summaries = []
+    for entry in journal:
+        if not isinstance(entry, dict) or entry.get("tool") != "github.list_user_repositories":
+            continue
+        result = entry.get("result")
+        if not isinstance(result, dict) or result.get("status") != 200:
+            continue
+        body = result.get("body")
+        if not isinstance(body, dict):
+            continue
+        pagination = body.get("pagination")
+        pagination = pagination if isinstance(pagination, dict) else {}
+        args = entry.get("arguments")
+        args = args if isinstance(args, dict) else {}
+        page = pagination.get("page")
+        if type(page) is not int:
+            page = args.get("page", 1)
+        if type(page) is not int:
+            page = 1
+        pages.append((page, body))
+        summary = body.get("summary")
+        if isinstance(summary, dict):
+            summaries.append(summary)
+
+    if not pages:
+        return None
+    pages.sort(key=lambda item: item[0])
+    summary = next((row for row in summaries if row.get("page_only") is not True), None)
+    if summary is None:
+        summary = summaries[0] if summaries else {}
+
+    login = str(summary.get("account_login") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9-]{1,39}", login):
+        login = "当前授权账户"
+    total_count = summary.get("total_count")
+    total_complete = summary.get("count_complete") is True and type(total_count) is int and total_count >= 0
+    public_count = summary.get("public_count")
+    public_complete = summary.get("public_count_complete") is True and type(public_count) is int and public_count >= 0
+    private_count = summary.get("private_count")
+    private_complete = summary.get("private_count_complete") is True and type(private_count) is int and private_count >= 0
+
+    if _is_github_count_request(user_text):
+        if total_complete:
+            total_text = f"GitHub 账户 @{login} 共有 {total_count} 个仓库"
+        else:
+            visible = summary.get("visible_count")
+            visible_text = str(visible) if type(visible) is int and visible >= 0 else "部分"
+            total_text = f"GitHub 账户 @{login} 当前可确认 {visible_text} 个仓库，完整总数尚未确认"
+        public_text = f"Public {public_count} 个" if public_complete else "Public 数量未完整确认"
+        private_text = f"Private {private_count} 个" if private_complete else "Private 数量未知（未获得完整统计）"
+        return total_text + "：" + "，".join((public_text, private_text)) + "。"
+
+    repositories = []
+    seen = set()
+    last_pagination = {}
+    for _, body in pages:
+        pagination = body.get("pagination")
+        if isinstance(pagination, dict):
+            last_pagination = pagination
+        data = body.get("data")
+        if not isinstance(data, list):
+            continue
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            full_name = item.get("full_name")
+            if not isinstance(full_name, str) or not _REPO_EXACT.fullmatch(full_name) or full_name in seen:
+                continue
+            seen.add(full_name)
+            candidate_url = item.get("url")
+            safe_url = f"https://github.com/{full_name}"
+            if isinstance(candidate_url, str):
+                try:
+                    parsed = urlsplit(candidate_url)
+                    if (parsed.scheme == "https" and parsed.netloc.lower() == "github.com"
+                            and parsed.path.rstrip("/") == "/" + full_name):
+                        safe_url = candidate_url
+                except ValueError:
+                    pass
+            visibility = "Private" if item.get("private") is True else (
+                "Public" if item.get("private") is False else "可见性未知"
+            )
+            language = str(item.get("language") or "").strip()
+            repositories.append((full_name, safe_url, visibility, language))
+
+    if total_complete and total_count == 0 and not repositories:
+        return f"GitHub 账户 @{login} 当前没有仓库。"
+
+    if total_complete:
+        answer = f"你当前连接的 GitHub 账户是 **{login}**，共有 **{total_count}** 个仓库。"
+    else:
+        answer = f"你当前连接的 GitHub 账户是 **{login}**，本次已读取到 **{len(repositories)}** 个仓库；完整总数尚未确认。"
+    if public_complete and private_complete:
+        answer += f" Public {public_count} 个，Private {private_count} 个。"
+    elif summary.get("private_access_available") is not True:
+        answer += " Private 仓库数量未获得完整授权统计。"
+
+    if repositories:
+        answer += "\n\n仓库名称：\n"
+        for full_name, url, visibility, language in repositories[:50]:
+            details = visibility + (f"，{language}" if language else "")
+            answer += f"- [{full_name}]({url})（{details}）\n"
+        if len(repositories) > 50:
+            answer += f"- 另有 {len(repositories) - 50} 个仓库名称未在此回复中展开。\n"
+    else:
+        answer += "\n\n本次 GitHub 结果没有返回可展示的仓库名称。"
+
+    has_more = last_pagination.get("has_more") is True
+    if incomplete or has_more or (total_complete and total_count > len(repositories)):
+        answer += "\n\n说明：以上只列出本次成功读取的仓库；尚未返回的仓库名称不会推测。"
+    return answer
 
 def _planner_prompt(bindings):
     planner_tools = {name: sorted(fields) for name, fields in _TOOLS.items()
@@ -1013,6 +1137,10 @@ async def recover_one(app, key):
                 for row in journal
             )):
                 break
+            if (_is_github_inventory_request(current_user_text)
+                    and not _is_github_asset_analysis_request(current_user_text)
+                    and not _next_account_repo_pages(history_journal + journal, current_user_text)):
+                break
             if rounds>=max_rounds or calls>=max_tool_calls or (rounds>0 and not planned) or not bindings:
                 break
             await fence()
@@ -1075,6 +1203,21 @@ async def recover_one(app, key):
                 store.finish_plugin_recovery,*key,holder,inventory_failure,
                 success=False,events=events,
             )
+        # Simple account inventory/name/count questions can be answered exactly
+        # from the already-verified GitHub result. Do not spend another Worker
+        # model request on deterministic structured data.
+        if (_is_github_inventory_request(current_user_text)
+                and not _is_github_asset_analysis_request(current_user_text)):
+            direct_answer = _github_repository_inventory_answer(
+                journal, current_user_text, incomplete=incomplete,
+            )
+            if direct_answer:
+                stage = "conversation_finalization"
+                return await asyncio.to_thread(
+                    store.finish_plugin_recovery, *key, holder, direct_answer,
+                    success=True, events=events,
+                )
+
         # Every successful provider result returns to the model as a tool
         # message. The model produces the user-facing answer; the client gets
         # only bounded card previews and source references for presentation.
