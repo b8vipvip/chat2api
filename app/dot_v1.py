@@ -653,6 +653,9 @@ class DotStore:
                     updated=?,lease_until=0 WHERE owner=? AND local_device_id!=''
                     AND status IN ('queued','scheduled','paused','pending_approval')""",(now,owner))
             if not policy["enabled"]:
+                # Account disablement also revokes evidence-only tasks that no
+                # longer carry a local_device_id after selecting a saved result.
+                db.execute("UPDATE dot_tasks SET device_evidence_id='' WHERE owner=?",(owner,))
                 db.execute("""UPDATE dot_tasks SET stop_requested=1,updated=?
                     WHERE owner=? AND status IN ('running','manual')""",(now,owner))
                 db.execute("""UPDATE dot_tasks SET status='cancelled',error='Dot access disabled by administrator',
@@ -2010,6 +2013,22 @@ class DotStore:
             local_device_job_id='',error='Local device authorization revoked',updated=?,lease_until=0
             WHERE owner=? AND local_device_id=? AND status IN ('queued','scheduled','paused','pending_approval')""",
             (now,owner,device_id))
+        # Tasks may use a completed device result as one-time evidence without
+        # retaining local_device_id. Revocation must still fence those tasks:
+        # stop active Worker requests, cancel work that has not started, and
+        # remove the evidence pointer from every historical task.
+        evidence_filter = "device_evidence_id IN (SELECT id FROM dot_device_jobs WHERE owner=? AND device_id=?)"
+        db.execute(f"""UPDATE dot_tasks SET stop_requested=1,device_evidence_id='',
+            error='Local device authorization revoked',updated=?
+            WHERE owner=? AND {evidence_filter} AND status IN ('running','manual')""",
+            (now,owner,owner,device_id))
+        db.execute(f"""UPDATE dot_tasks SET status='cancelled',stop_requested=1,device_evidence_id='',
+            error='Local device authorization revoked',updated=?,lease_until=0
+            WHERE owner=? AND {evidence_filter}
+            AND status IN ('queued','scheduled','paused','pending_approval')""",
+            (now,owner,owner,device_id))
+        db.execute(f"""UPDATE dot_tasks SET device_evidence_id=''
+            WHERE owner=? AND {evidence_filter}""",(owner,owner,device_id))
         default_reason=("Local device authorization revoked by administrator" if reviewer=="master-admin"
                         else "Local device authorization revoked by account owner")
         audit_reason=(reason.strip()[:500] if isinstance(reason,str) and reason.strip() else default_reason)
