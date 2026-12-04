@@ -1937,18 +1937,21 @@ class DotStore:
         orphan_evidence = """device_evidence_id IN (
             SELECT j.id FROM dot_device_jobs j WHERE j.owner=dot_tasks.owner
             AND NOT EXISTS(SELECT 1 FROM dot_local_devices d WHERE d.owner=j.owner AND d.id=j.device_id))"""
+        expired_evidence = """device_evidence_id IN (
+            SELECT j.id FROM dot_device_jobs j WHERE j.owner=dot_tasks.owner
+            AND j.status='completed' AND j.updated<=?)"""
         missing_device = """(local_device_id!='' AND NOT EXISTS(
             SELECT 1 FROM dot_local_devices d WHERE d.owner=dot_tasks.owner AND d.id=dot_tasks.local_device_id))"""
-        revoked = "(" + orphan_evidence + " OR " + missing_device + ")"
+        revoked = "(" + orphan_evidence + " OR " + expired_evidence + " OR " + missing_device + ")"
         db.execute(f"""UPDATE dot_tasks SET stop_requested=1,device_evidence_id='',
             local_device_id='',local_device_job_id='',error='Local device authorization expired',updated=?
-            WHERE status IN ('running','manual') AND {revoked}""",(now,))
+            WHERE status IN ('running','manual') AND {revoked}""",(now,now-86400))
         db.execute(f"""UPDATE dot_tasks SET status='cancelled',stop_requested=1,device_evidence_id='',
             local_device_id='',local_device_job_id='',error='Local device authorization expired',
             updated=?,lease_until=0 WHERE status IN ('queued','scheduled','paused','pending_approval')
-            AND {revoked}""",(now,))
+            AND {revoked}""",(now,now-86400))
         db.execute(f"""UPDATE dot_tasks SET device_evidence_id='',local_device_id='',local_device_job_id=''
-            WHERE {revoked}""")
+            WHERE {revoked}""",(now-86400,))
         db.execute("""UPDATE dot_device_jobs SET status='interrupted',claim_hash='',result='',result_encrypted=0,updated=?
             WHERE action='preview' AND status='claimed' AND preview_started>0
             AND preview_started+?<=?""",(now,LOCAL_PREVIEW_DURATION_SECONDS,now))
