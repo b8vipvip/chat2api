@@ -66,6 +66,7 @@ function makeHarness({selectedPlugins = ["github"], catalog = null, planner = []
       }
       if (provider === "github" && toolName === "get_pull_request_files") return rows.slice(0,30);
       if (provider === "github" && toolName === "list_user_repositories") return rows.slice(0,50);
+      if (provider === "github" && toolName === "analyze_user_repositories") return rows.slice(0,20);
       return rows.slice(0,10);
     },
     callPluginTool:async (...args) => {
@@ -201,11 +202,85 @@ test("model autonomously chooses GitHub search, receives tool results, then stop
 });
 
 
+
+
+test("GitHub account inventory automatically reads the next 50-repository segment", async () => {
+  const h = makeHarness({
+    selectedPlugins:["github"],
+    planner:['{"tool_calls":[]}','{"tool_calls":[]}','{"tool_calls":[]}'],
+    toolHandler:async (provider,tool,args) => ({
+      data:[{full_name:"wikia2/repo-" + (args.page || 1),private:false,url:"https://github.com/wikia2/repo-" + (args.page || 1)}],
+      summary:args.page ? {account_login:"wikia2",page_only:true,page:args.page,per_page:50} : {
+        account_login:"wikia2",visible_count:65,total_count:65,public_count:65,private_count:0,
+        private_access_available:true,count_complete:true,
+      },
+      pagination:{page:args.page || 1,per_page:50,has_more:(args.page || 1) === 1,total_count:65},
+    }),
+  });
+  const messages=[{role:"user",content:"@GitHub 列出我账户所有仓库清单"}];
+  const result=await h.api.runAutonomousPluginToolLoop(
+    messages,h.assistant,"key-1",h.recoveryApi,"req-inventory-pages",
+  );
+  assert.equal(result.toolCalls,2);
+  assert.deepEqual(h.calls.map(call=>[call[1],JSON.parse(JSON.stringify(call[2]))]),[
+    ["list_user_repositories",{}],
+    ["list_user_repositories",{page:2}],
+  ]);
+  assert.match(messages.map(message=>message.content || "").join("\\n"),/repo-2/);
+});
+
+
+test("GitHub project asset analysis automatically paginates inventory and analysis tools", async () => {
+  const h = makeHarness({
+    selectedPlugins:["github"],
+    planner:['{"tool_calls":[]}','{"tool_calls":[]}','{"tool_calls":[]}'],
+    toolHandler:async (provider,tool,args) => {
+      const page=args.page || 1;
+      if (tool === "list_user_repositories") {
+        return {
+          data:[{full_name:"wikia2/project-" + page,private:false,url:"https://github.com/wikia2/project-" + page}],
+          summary:page === 1 ? {
+            account_login:"wikia2",visible_count:65,total_count:65,public_count:65,private_count:0,
+            private_access_available:true,count_complete:true,
+          } : {account_login:"wikia2",page_only:true,page,per_page:50},
+          pagination:{page,per_page:50,has_more:page===1,total_count:65},
+        };
+      }
+      assert.equal(tool,"analyze_user_repositories");
+      return {
+        data:[{
+          repository:"wikia2/project-" + page,full_name:"wikia2/project-" + page,
+          url:"https://github.com/wikia2/project-" + page,project_type:"Web 前端 / 全栈应用",
+          technology_stack:["TypeScript","Next.js"],frameworks:["Next.js","React"],
+          manifest:"package.json",dependencies:["next","react","qnbot"],
+          internal_dependencies:["wikia2/qnbot"],shared_dependencies:["react"],
+          readme_summary:"Project README evidence",analysis_confidence:"high",
+        }],
+        summary:{account_login:"wikia2",page,per_page:20,repositories_analyzed:1,
+          analysis_scope:"根目录 README 和依赖清单"},
+        pagination:{page,per_page:20,has_more:page===1},
+      };
+    },
+  });
+  const messages=[{role:"user",content:"@GitHub 分析我账户所有仓库的技术栈、项目类型、依赖和关联，生成资产清单"}];
+  const result=await h.api.runAutonomousPluginToolLoop(
+    messages,h.assistant,"key-1",h.recoveryApi,"req-asset-pages",
+  );
+  assert.equal(result.toolCalls,4);
+  assert.deepEqual(h.calls.map(call=>[call[1],JSON.parse(JSON.stringify(call[2]))]),[
+    ["list_user_repositories",{}],
+    ["analyze_user_repositories",{}],
+    ["list_user_repositories",{page:2}],
+    ["analyze_user_repositories",{page:2}],
+  ]);
+});
+
+
 test("authenticated GitHub account inventory is called directly and its Public/Private summary reaches the model", async () => {
   const h = makeHarness({
     selectedPlugins:["github"],
     planner:[
-      '{"tool_calls":[{"name":"github.list_user_repositories","arguments":{}}]}',
+      '{"tool_calls":[]}',
       '{"tool_calls":[]}',
     ],
     toolHandler:async (provider,tool,args) => {
