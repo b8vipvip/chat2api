@@ -1168,7 +1168,7 @@ def test_extended_plugin_journal_supports_more_than_six_results_and_three_rounds
     now = [1000.0]
     monkeypatch.setattr(module.time, "time", lambda: now[0])
     store = WebChatConversationStoreV1(tmp_path)
-    cid, mid, holder = "c2a_extended_plugin_0001", "message_assistant_01", "holder_extended"
+    cid, mid, holder = "c2a_extended_plugin_0001", "message_assistant_01", "srv_extended"
     conversation = _conversation(cid)
     conversation["messages"][1].update(pending=True, recoveryStatus="tool_planning")
     assert store.upsert("alice", conversation, 0)[0]
