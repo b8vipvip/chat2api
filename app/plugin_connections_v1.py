@@ -267,6 +267,13 @@ def _github_manifest_dependencies(path: str, source: str) -> tuple[str, list[str
         artifacts = re.findall(r"<artifactId>\s*([^<]+)\s*</artifactId>", source, re.I)
         package_name = artifacts[0].strip()[:120] if artifacts else ""
         dependencies.update(value.strip() for value in artifacts[1:] if value.strip())
+    elif name in {"build.gradle", "build.gradle.kts"}:
+        group = re.search(r"(?im)^\s*group\s*=\s*['"]?([^'"\s]+)", source)
+        package_name = group.group(1).split(".")[-1][:120] if group else ""
+        dependencies.update(re.findall(
+            r"""(?im)^\s*(?:implementation|api|testImplementation|compileOnly|runtimeOnly)\s*(?:\(?\s*)?['"]([^'"]+)['"]""",
+            source,
+        ))
     elif name == "gemfile":
         dependencies.update(re.findall(r"""(?im)^\s*gem\s+['"]([^'"]+)['"]""", source))
     elif name == "pubspec.yaml":
@@ -308,7 +315,10 @@ def _github_project_profile(
         ({"numpy"}, "NumPy"), ({"pandas"}, "Pandas"), ({"electron"}, "Electron"),
         ({"tauri"}, "Tauri"), ({"react-native"}, "React Native"),
     )
-    frameworks = [label for names, label in framework_rules if dep_lower.intersection(names)]
+    frameworks = [
+        label for names, label in framework_rules
+        if dep_lower.intersection(names) or any(name in evidence for name in names if len(name) > 3)
+    ]
     if "dockerfile" in root_lower or "docker-compose.yml" in root_lower or "compose.yaml" in root_lower:
         frameworks.append("Docker")
     if any(word in evidence for word in ("unity", "unreal engine", "godot", "game project", "游戏")):
@@ -1694,7 +1704,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             ), "")
                             language = str(repo_row.get("language") or "")[:100]
                             candidates = {
-                                "python": ("pyproject.toml", "requirements.txt", "pipfile", "setup.py"),
+                                "python": ("pyproject.toml", "requirements.txt"),
                                 "javascript": ("package.json",), "typescript": ("package.json",),
                                 "go": ("go.mod",), "rust": ("cargo.toml",),
                                 "java": ("pom.xml", "build.gradle", "build.gradle.kts"),
