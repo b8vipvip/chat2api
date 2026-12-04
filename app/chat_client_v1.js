@@ -1106,16 +1106,17 @@
   }
 
   function hasPersistableConversation(conversation) {
-    if (!conversation) return false;
-    const messages = serverConversationPayload(conversation).messages;
-    return messages.some(message => {
-      if (message.role === "user") return true;
-      if (message.role !== "assistant") return false;
-      const content = typeof message.content === "string"
-        ? Boolean(message.content.trim())
-        : Boolean(message.content && message.content.length);
-      return content || message.pending || (message.toolEvents || []).length > 0 ||
-        (message.references || []).length > 0;
+    if (!conversation || !Array.isArray(conversation.messages)) return false;
+    return conversation.messages.some(message => {
+      if (!message || (message.role !== "user" && message.role !== "assistant")) return false;
+      const content = message.content;
+      const hasContent = Array.isArray(content) ? content.length > 0
+        : typeof content === "string" ? (message.role === "assistant" ? Boolean(content.trim()) : Boolean(content))
+        : Boolean(content);
+      if (message.role === "user") return hasContent;
+      return hasContent || message.pending === true ||
+        (Array.isArray(message.toolEvents) && message.toolEvents.length > 0) ||
+        (Array.isArray(message.references) && message.references.length > 0);
     });
   }
 
