@@ -64,6 +64,8 @@ function makeHarness({selectedPlugins = ["github"], catalog = null, planner = []
           body_text:String(row.body_text || "").slice(0,5000),
         }));
       }
+      if (provider === "github" && toolName === "get_pull_request_files") return rows.slice(0,30);
+      if (provider === "github" && toolName === "list_user_repositories") return rows.slice(0,50);
       return rows.slice(0,10);
     },
     callPluginTool:async (...args) => {
