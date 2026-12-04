@@ -4294,6 +4294,13 @@
             for (const sha of [row.merge_base_sha,...(Array.isArray(row.commits) ? row.commits.map(commit => commit.sha) : [])]) {
               if (/^[0-9a-fA-F]{7,40}$/.test(String(sha || ""))) knownGithubCommitRefs.add(args.repository + ":" + String(sha).toLowerCase());
             }
+            const nextOffset = Number(row.next_file_offset);
+            if (row.files_has_more === true && Number.isSafeInteger(nextOffset)
+                && nextOffset > 0 && nextOffset <= 10000) {
+              knownGithubCompareFileOffsets.add(JSON.stringify([
+                args.repository,args.base,args.head,nextOffset,
+              ]));
+            }
           });
         }
         if (tool === "github.list_workflow_jobs" && args.repository && Number.isSafeInteger(args.run_id)) {
