@@ -154,7 +154,7 @@ def test_current_account_repository_inventory_requires_an_original_empty_argumen
 
 def test_detached_plugin_turn_reads_authenticated_repository_inventory_and_passes_summary_to_answer(tmp_path,monkeypatch):
     clock,key,store,binding=_fixture(
-        tmp_path,monkeypatch,initial=True,user_text="@GitHub how many repositories are in my account?",
+        tmp_path,monkeypatch,initial=True,user_text="@GitHub 你能否读取我的github仓库信息？",
     )
     provider_calls,model_calls=[],[]
     summary={
