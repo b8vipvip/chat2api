@@ -3,6 +3,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
 from app import web_chat_plugin_recovery_v1 as recovery
@@ -897,3 +898,35 @@ def test_recovery_failure_text_preserves_completed_data_and_redacts_credentials(
     assert "模型或账户权限" in recovery._plugin_recovery_failure_text(
         "model_entitlement_validation",PermissionError("model no longer allowed"),[],
     )
+
+
+def test_github_inventory_http_failure_is_returned_without_fallback_planner_call(
+    tmp_path, monkeypatch,
+):
+    _,key,store,_ = _fixture(
+        tmp_path,monkeypatch,initial=True,tool_event_limit=36,
+        user_text="@github 你能否看到我的github仓库有几个项目？",
+    )
+    provider_calls=[]
+    model_calls=[]
+    async def provider(user,provider_name,tool,args):
+        provider_calls.append((provider_name,tool,args))
+        raise HTTPException(401,"GitHub token expired")
+    def model_adapter(*args):
+        model_calls.append(args)
+        return JSONResponse({"choices":[{"message":{"content":"错误的模型兜底"}}]})
+    state=SimpleNamespace(
+        web_chat_conversations=store,plugin_oauth_store=object(),
+        execute_plugin_provider_tool=provider,
+        chat_completions_adapter=model_adapter,
+        telemetry=SimpleNamespace(get=lambda rid:None,get_many_persisted=lambda ids:{}),
+    )
+    app=SimpleNamespace(state=state)
+    assert asyncio.run(recovery.recover_one(app,key)) is False
+    assert provider_calls == [("github","list_user_repositories",{})]
+    assert model_calls == []
+    answer=store.get_for_user(*key[:2])["messages"][-1]
+    assert answer["recoveryStatus"] == "error"
+    assert "重新连接 GitHub" in answer["content"]
+    assert answer["toolEvents"][0]["toolName"] == "github.list_user_repositories"
+    assert answer["toolEvents"][0]["status"] == "failed"
