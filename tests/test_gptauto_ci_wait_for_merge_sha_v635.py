@@ -56,7 +56,7 @@ def test_exact_sha_ci_wait_handles_pending_until_success(monkeypatch, capsys):
     def sleep(seconds):
         clock[0] += seconds
 
-    monkeypatch.setattr(hotfix, "github_ci_succeeded", probe)
+    monkeypatch.setattr(hotfix, "github_ci_status", probe)
     monkeypatch.setattr(hotfix.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(hotfix.time, "sleep", sleep)
     assert hotfix.wait_for_github_ci(
@@ -79,7 +79,7 @@ def test_exact_sha_ci_wait_times_out_without_deploy(monkeypatch):
         calls.append((repo, value, checks))
         return ("pending", "Required exact-SHA GitHub Actions are still pending: CI", "")
 
-    monkeypatch.setattr(hotfix, "github_ci_succeeded", no_success)
+    monkeypatch.setattr(hotfix, "github_ci_status", no_success)
     monkeypatch.setattr(hotfix.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(hotfix.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
     assert not hotfix.wait_for_github_ci(
