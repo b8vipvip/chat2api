@@ -48,5 +48,5 @@ test("ordinary requests still treat plugin mentions as text and cannot use nativ
   });
   const isolated = h.handled[0];
   assert.match(isolated.prompt,/if no explicit planner instruction and tool allowlist are present/i);
-  assert.match(isolated.prompt,/do not call native Worker\/ChatGPT tools or access any account directly/i);
+  assert.match(isolated.prompt,/This is not permission to call native Worker\/ChatGPT tools or access any account directly/i);
 });
