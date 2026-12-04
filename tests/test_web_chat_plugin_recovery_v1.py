@@ -57,6 +57,7 @@ def test_planner_prompt_supports_explicit_mentions_and_autonomous_relevance():
     assert "github.search_repositories" in github_only
     assert "github.list_user_repositories" in github_only
     assert "仓库数量" in prompt and "不得用 search_repositories 替代" in prompt
+    assert "github.analyze_user_repositories" in github_only
     assert "gmail.search_messages" not in github_only
 
 
@@ -104,6 +105,8 @@ def test_github_inventory_intent_requires_account_scope_and_count_or_list_langua
     assert not recovery._is_github_inventory_request("@github search repositories for chat2api")
     assert not recovery._is_github_inventory_request("@github how many repositories does openai have?")
     assert not recovery._is_github_inventory_request("仓库有几个项目")
+    assert recovery._is_github_asset_analysis_request("@GitHub 分析我账户所有仓库的技术栈、项目类型、依赖和关联，生成资产清单")
+    assert not recovery._is_github_asset_analysis_request("@GitHub 分析 openai/repo 的技术栈")
 
 
 def test_current_account_repository_inventory_requires_an_original_empty_argument_call():
@@ -118,6 +121,30 @@ def test_current_account_repository_inventory_requires_an_original_empty_argumen
     assert not recovery._allowed(
         "github.list_user_repositories",{},prompt,[],bindings,original=False,
     )
+    page_one = [{
+        "tool":"github.list_user_repositories","arguments":{},
+        "result":{"status":200,"body":{"pagination":{"page":1,"has_more":True}}},
+    }]
+    assert recovery._allowed(
+        "github.list_user_repositories",{"page":2},prompt,page_one,bindings,original=False,
+    )
+    assert not recovery._allowed(
+        "github.list_user_repositories",{"page":3},prompt,page_one,bindings,original=False,
+    )
+    assert recovery._allowed(
+        "github.analyze_user_repositories",{"page":2},prompt,
+        [{"tool":"github.analyze_user_repositories","arguments":{},
+          "result":{"status":200,"body":{"pagination":{"page":1,"has_more":True}}}}],
+        bindings,original=False,
+    )
+    assert recovery._next_account_repo_pages(
+        page_one + [{"tool":"github.analyze_user_repositories","arguments":{},
+          "result":{"status":200,"body":{"pagination":{"page":1,"has_more":True}}}}],
+        "@GitHub 分析我账户所有仓库的技术栈和依赖",
+    ) == [
+        {"name":"github.list_user_repositories","arguments":{"page":2}},
+        {"name":"github.analyze_user_repositories","arguments":{"page":2}},
+    ]
 
 
 
@@ -264,8 +291,9 @@ def test_full_catalog_enforces_pagination_path_ref_run_and_review_cursor_provena
     ]
     def allowed(name,params):
         return recovery._allowed(name,params,prompt,history,bindings)
-    assert len(recovery._TOOLS)==33
-    assert recovery._TOOLS["github.list_user_repositories"]==set()
+    assert len(recovery._TOOLS)==34
+    assert recovery._TOOLS["github.list_user_repositories"]=={"page"}
+    assert recovery._TOOLS["github.analyze_user_repositories"]=={"page"}
     assert recovery._TOOLS["github.list_pull_request_linked_issues"] == {"repository","pull_number","cursor"}
     assert allowed("github.get_file_contents",{**repo,"ref":"main","path":"README.md"})
     assert not allowed("github.get_file_contents",{**repo,"ref":"other","path":"README.md"})
