@@ -770,6 +770,22 @@ def test_github_plugin_ui_prompts_for_oauth_scope_reauthorization() -> None:
     assert '必须先调用 list_workflow_jobs' in source
 
 
+def test_github_tool_results_render_as_cards_without_raw_provider_debug_payloads() -> None:
+    source = (
+        Path(__file__).resolve().parents[1] / "app" / "chat_client_v1.js"
+    ).read_text(encoding="utf-8")
+    start = source.index("  function renderToolActivity(body, message) {")
+    end = source.index("\\n  function consumeSseFrame(", start)
+    renderer = source[start:end]
+    assert "renderGithubToolPreview(section,githubToolName,item.resultPreview,item)" in renderer
+    assert "message-tool-event-status" in renderer
+    assert "调用参数" not in renderer
+    assert "执行结果" not in renderer
+    assert "GitHub 查询结果（有限预览）" not in renderer
+    assert "pre.textContent" not in renderer
+    assert "document.createElement(\"details\")" not in renderer
+
+
 def test_web_chat_plugin_and_live_video_copy_matches_supported_capabilities() -> None:
     html = (
         Path(__file__).resolve().parents[1] / "app" / "chat_client_v1.html"
