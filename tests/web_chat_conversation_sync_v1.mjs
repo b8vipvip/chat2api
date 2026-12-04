@@ -832,3 +832,59 @@ test("outbound sync excludes empty orphan placeholders while retaining valid ter
   assert.deepEqual(Array.from(api.normalizeConversationRow(payload).messages,m=>m.id),messages.slice(0,5).map(m=>m.id));
   assert.equal(row.messages.length,8);
 });
+
+
+test("empty draft conversations stay out of local history and remote synchronization", () => {
+  const draft={id:"draft_empty_0001",title:"新对话",updatedAt:"2026-12-04T00:00:02Z",messages:[]};
+  const real={id:"real_history_0001",title:"真实对话",updatedAt:"2026-12-04T00:00:01Z",
+    messages:[{id:"message_user_0001",role:"user",content:"hello"}]};
+  const state={storageKey:"history-owner",conversations:[draft,real],
+    activeConversationId:draft.id,remoteSyncReady:true};
+  const scheduled=[];
+  let savedRows=[];
+  const context=vm.createContext({
+    state,MAX_CONVERSATIONS:15,MAX_LOCAL_MESSAGES:30,
+    MAX_LOCAL_HISTORY_CHARS:10000,MAX_LOCAL_MESSAGE_CHARS:10000,
+    LOCAL_TRUNCATION_NOTICE:"[truncated]",
+    serverConversationPayload:row=>({messages:Array.isArray(row.messages)?row.messages:[]}),
+    normalizeMessageContent:content=>content,
+    localStorage:{setItem(_key,value){savedRows=JSON.parse(value);}},
+    scheduleConversationSync:id=>scheduled.push(id),
+  });
+  const helperStart=source.indexOf("  function hasPersistableConversation(");
+  const helperEnd=source.indexOf("  function messageContentWeight(",helperStart);
+  const persistStart=source.indexOf("  function persistHistorySnapshot(");
+  const persistEnd=source.indexOf("  function serverConversationPayload(",persistStart);
+  const saveStart=source.indexOf("  function saveHistory(");
+  const saveEnd=source.indexOf("  function currentConversation(",saveStart);
+  assert.ok(helperStart>=0&&helperEnd>helperStart&&persistStart>=0&&persistEnd>persistStart&&saveStart>=0&&saveEnd>saveStart);
+  const run=vm.runInContext(
+    source.slice(helperStart,helperEnd)+source.slice(persistStart,persistEnd)+
+      source.slice(saveStart,saveEnd)+"\\nsaveHistory",context
+  );
+  run();
+  assert.deepEqual(Array.from(savedRows,row=>row.id),[real.id]);
+  assert.deepEqual(scheduled,[real.id]);
+  assert.equal(state.conversations[0].id,draft.id,"the active blank draft remains usable in memory");
+});
+
+test("an empty draft cannot issue a server conversation PUT",async()=>{
+  const draft={id:"draft_empty_0002",messages:[]};
+  let fetches=0;
+  const state={
+    remoteSyncReady:true,pendingConversationDeletes:new Set(),remoteSyncInFlight:new Map(),
+    remoteSyncAgain:new Set(),remoteSyncFingerprints:new Map(),remoteSyncRetryCounts:new Map(),
+    storageKey:"owner",user:{user_id:"owner"},conversations:[draft],
+  };
+  const context=vm.createContext({
+    state,serverConversationPayload:row=>({messages:row.messages||[]}),
+    hasPersistableConversation:row=>Array.isArray(row.messages)&&row.messages.length>0,
+    fetchConversationMutation:async()=>{fetches++;throw Error("must not fetch");},
+  });
+  const start=source.indexOf("  function scheduleConversationSync(");
+  const end=source.indexOf("  async function deleteConversationFromServer(",start);
+  assert.ok(start>=0&&end>start);
+  const sync=vm.runInContext(source.slice(start,end)+"\\nsyncConversationToServer",context);
+  await sync(draft.id);
+  assert.equal(fetches,0);
+});
