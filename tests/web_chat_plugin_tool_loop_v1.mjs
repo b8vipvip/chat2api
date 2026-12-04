@@ -1315,3 +1315,82 @@ test("deep PR review gets a larger bounded tool budget than ordinary chat", asyn
   assert.equal(h.assistant.toolEvents.length,12,"deep review evidence must survive the normal six-event UI window");
   assert.equal(h.calls.length,12);
 });
+
+
+test("cross-turn GitHub context retains linked Issue provenance beyond six recent calls", async () => {
+  const h=makeHarness({
+    planner:[
+      JSON.stringify({tool_calls:[{name:"github.get_issue",arguments:{repository:"acme/shared",issue_number:45}}]}),
+      '{"tool_calls":[]}',
+    ],
+    toolHandler:async (_provider,tool,args) => {
+      assert.equal(tool,"get_issue");
+      assert.equal(args.repository,"acme/shared");
+      assert.equal(args.issue_number,45);
+      return {data:[{repository:"acme/shared",number:45,title:"Shared linked issue"}]};
+    },
+  });
+  const events=[{
+    toolName:"GitHub · get_pull_request",callId:"prior-pr",resultId:"prior-pr-result",
+    status:"completed",arguments:JSON.stringify({repository:"acme/project",pull_number:12}),
+    resultPreview:JSON.stringify({tool:"github.get_pull_request",results:[{
+      repository:"acme/project",number:12,
+      linked_issue_refs:[{repository:"acme/shared",number:45,title:"Shared linked issue"}],
+    }]}),
+  }];
+  for(let index=0;index<12;index++) events.push({
+    toolName:"GitHub · get_pull_request_file_patch",callId:"prior-patch-"+index,
+    resultId:"prior-patch-result-"+index,status:"completed",
+    arguments:JSON.stringify({repository:"acme/project",pull_number:12,path:"src/module-"+index+".py",offset:0}),
+    resultPreview:JSON.stringify({tool:"github.get_pull_request_file_patch",results:[{
+      repository:"acme/project",pull_number:12,filename:"src/module-"+index+".py",patch:"bounded diff",
+    }]}),
+  });
+  h.state.conversations=[{
+    id:"conversation-1",
+    messages:[{id:"assistant-pr-review",role:"assistant",createdAt:"2026-12-04T08:00:00Z",toolEvents:events}],
+  }];
+  const result=await h.api.runAutonomousPluginToolLoop(
+    [{role:"user",content:"继续查看之前 PR 发现的关联 Issue"}],
+    h.assistant,"key",h.recoveryApi,"req",
+  );
+  assert.equal(result.toolCalls,1);
+  assert.equal(h.calls[0][1],"get_issue");
+});
+
+test("cross-turn Commit compare resumes only the saved next file offset", async () => {
+  const h=makeHarness({
+    planner:[
+      JSON.stringify({tool_calls:[{name:"github.compare_commits",arguments:{
+        repository:"acme/project",base:"main",head:"feature/patch",file_offset:20,
+      }}]}),
+      '{"tool_calls":[]}',
+    ],
+    toolHandler:async (_provider,tool,args) => {
+      assert.equal(tool,"compare_commits");
+      assert.equal(args.file_offset,20);
+      return {data:[{
+        repository:"acme/project",base:"main",head:"feature/patch",
+        files:[{filename:"src/module-20.py"}],files_has_more:false,next_file_offset:null,
+      }]};
+    },
+  });
+  h.state.conversations=[{
+    id:"conversation-1",
+    messages:[{id:"assistant-compare",role:"assistant",createdAt:"2026-12-04T08:00:00Z",toolEvents:[{
+      toolName:"GitHub · compare_commits",callId:"prior-compare",resultId:"prior-compare-result",
+      status:"completed",
+      arguments:JSON.stringify({repository:"acme/project",base:"main",head:"feature/patch",file_offset:0}),
+      resultPreview:JSON.stringify({tool:"github.compare_commits",results:[{
+        repository:"acme/project",base:"main",head:"feature/patch",
+        files_has_more:true,next_file_offset:20,file_offset:0,
+      }]}),
+    }]}],
+  }];
+  const result=await h.api.runAutonomousPluginToolLoop(
+    [{role:"user",content:"继续比较之前 acme/project main 和 feature/patch 的文件差异"}],
+    h.assistant,"key",h.recoveryApi,"req",
+  );
+  assert.equal(result.toolCalls,1);
+  assert.equal(h.calls[0][2].file_offset,20);
+});
