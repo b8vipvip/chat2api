@@ -32,6 +32,9 @@ _ALLOWED_DETAIL_KEYS = frozenset({
     "model_count", "file_count", "image_count", "message_count",
     "duration_ms", "http_status", "retryable", "connection_state",
     "sync_revision", "client_version", "browser", "platform", "status",
+    "operation", "task_state", "recoverable", "server_finalized", "rounds",
+    "tool_calls", "tool_event_count", "last_tool_name", "last_tool_status",
+    "providers", "message_id",
 })
 _SECRET_PATTERNS = (
     re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/-]+=*"),
