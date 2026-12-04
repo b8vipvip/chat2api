@@ -2603,12 +2603,84 @@
       ? "已启用 " + count + " 个插件；模型会在相关问题中自动调用"
       : "未启用自动插件；可在输入框使用 @ 指定已连接插件";
     button.disabled = state.streaming || state.voiceActive;
-    const menuButton = $("composerPluginsMenuItem");
-    if (menuButton) menuButton.disabled = button.disabled;
-    const menuStatus = $("composerPluginStatus");
-    if (menuStatus) menuStatus.textContent = count
-      ? "已启用 " + count + " 个插件，相关问题会自动调用"
-      : "输入 @GitHub 或 @Gmail 可在本轮指定插件";
+    const menu = $("composerToolsMenu");
+    if (menu && !menu.classList.contains("hidden")) renderComposerConnectedPlugins();
+  }
+
+  function renderComposerConnectedPlugins() {
+    const root = $("composerConnectedPlugins");
+    if (!root) return;
+    root.replaceChildren();
+    const appendMessage = (message) => {
+      const node = document.createElement("div");
+      node.className = "composer-plugin-empty";
+      node.textContent = message;
+      root.appendChild(node);
+    };
+    if (!state.user || state.user.is_guest) {
+      appendMessage("登录后可连接并使用 GitHub、Gmail 等工具");
+      return;
+    }
+    if (!state.pluginCatalogLoaded) {
+      appendMessage(state.pluginCatalogError ? "工具连接状态暂不可用" : "正在加载已连接工具…");
+      if (!state.pluginCatalogRequest) void loadPluginCatalog();
+      return;
+    }
+    // Only expose providers whose tool schemas and call path are implemented
+    // in this Web Chat client. A connected provider must never look callable
+    // before its client-side integration is ready.
+    const connected = (state.pluginCatalog || []).filter(plugin =>
+      plugin && ["github","gmail"].includes(String(plugin.id || ""))
+        && plugin.enabled === true && plugin.configured === true
+        && plugin.connected === true && plugin.reauthorization_required !== true
+    );
+    if (!connected.length) {
+      appendMessage(state.pluginCatalogError ? "工具连接状态暂不可用" : "暂无已连接的工具");
+      const manage = document.createElement("button");
+      manage.type = "button";
+      manage.className = "composer-menu-item composer-plugin-manage";
+      manage.setAttribute("role","menuitem");
+      const icon = document.createElement("span");
+      icon.className = "composer-menu-icon";
+      icon.setAttribute("aria-hidden","true");
+      icon.textContent = "＋";
+      const copy = document.createElement("span");
+      copy.className = "composer-menu-copy";
+      const title = document.createElement("strong");
+      title.textContent = "管理连接";
+      const detail = document.createElement("small");
+      detail.textContent = "连接 GitHub 或 Gmail 账户";
+      copy.append(title,detail);
+      manage.append(icon,copy);
+      manage.addEventListener("click",() => {
+        setComposerToolsMenuOpen(false);
+        openSidebarPage("plugins");
+      });
+      root.appendChild(manage);
+      return;
+    }
+    connected.forEach(plugin => {
+      const provider = String(plugin.id || "").toLowerCase();
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "composer-menu-item composer-connected-plugin";
+      button.setAttribute("role","menuitem");
+      button.setAttribute("aria-label","使用 " + String(plugin.name || provider));
+      const icon = document.createElement("span");
+      icon.className = "composer-menu-icon composer-provider-icon";
+      icon.setAttribute("aria-hidden","true");
+      icon.textContent = provider === "github" ? "GH" : "G";
+      const copy = document.createElement("span");
+      copy.className = "composer-menu-copy";
+      const title = document.createElement("strong");
+      title.textContent = String(plugin.name || provider);
+      const detail = document.createElement("small");
+      detail.textContent = "点击后在输入框插入 @" + provider;
+      copy.append(title,detail);
+      button.append(icon,copy);
+      button.addEventListener("click",() => insertComposerPluginMention(plugin));
+      root.appendChild(button);
+    });
   }
 
   function restorePluginSelection() {
@@ -7947,8 +8019,26 @@
     return true;
   }
 
+  function insertComposerPluginMention(plugin) {
+    const input = $("messageInput");
+    const provider = String(plugin?.id || "").toLowerCase();
+    if (!input || !["github","gmail"].includes(provider)) return;
+    const start = Number.isInteger(input.selectionStart) ? input.selectionStart : input.value.length;
+    const end = Number.isInteger(input.selectionEnd) ? input.selectionEnd : start;
+    const before = input.value.slice(0,start);
+    const prefix = before && !/\\s$/.test(before) ? " " : "";
+    input.setRangeText(prefix + "@" + provider + " ",start,end,"end");
+    setComposerToolsMenuOpen(false);
+    setPluginMentionMenuOpen(false);
+    input.dispatchEvent(new Event("input",{bubbles:true}));
+    input.focus();
+  }
+
   function setComposerToolsMenuOpen(open, returnFocus = false) {
-    if (open) setPluginMentionMenuOpen(false);
+    if (open) {
+      setPluginMentionMenuOpen(false);
+      renderComposerConnectedPlugins();
+    }
     const menu = $("composerToolsMenu");
     const trigger = $("composerPlusButton");
     if (!menu || !trigger) return;
@@ -7986,10 +8076,6 @@
   $("composerAddFileMenuItem").addEventListener("click", () => {
     setComposerToolsMenuOpen(false);
     $("fileButton").click();
-  });
-  $("composerPluginsMenuItem").addEventListener("click", () => {
-    setComposerToolsMenuOpen(false);
-    $("pluginPickerButton").click();
   });
   $("attachButton").addEventListener("click", () => $("imageInput").click());
   $("fileButton").addEventListener("click", () => $("fileInput").click());

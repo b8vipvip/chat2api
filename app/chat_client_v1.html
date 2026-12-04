@@ -205,14 +205,8 @@
                   <small>上传 PDF、Office、文本等文档</small>
                 </span>
               </button>
-              <button class="composer-menu-item" id="composerPluginsMenuItem" type="button" role="menuitem">
-                <span class="composer-menu-icon" aria-hidden="true">◉</span>
-                <span class="composer-menu-copy">
-                  <strong>插件</strong>
-                  <small id="composerPluginStatus">已连接插件会按需自动调用，也可输入 @ 指定插件</small>
-                </span>
-                <span class="composer-menu-chevron" aria-hidden="true">›</span>
-              </button>
+              <div class="composer-menu-divider" aria-hidden="true"></div>
+              <div class="composer-connected-plugins" id="composerConnectedPlugins" role="group" aria-label="已连接工具"></div>
             </div>
             <div class="plugin-mention-menu hidden" id="pluginMentionMenu" role="listbox" aria-label="选择插件"></div>
             <div class="composer-legacy-actions" aria-hidden="true">

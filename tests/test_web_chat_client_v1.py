@@ -129,7 +129,9 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert 'id="composerToolsMenu"' in composer_html
         assert 'id="composerAddImageMenuItem"' in composer_html
         assert 'id="composerAddFileMenuItem"' in composer_html
-        assert 'id="composerPluginsMenuItem"' in composer_html
+        assert 'id="composerPluginsMenuItem"' not in composer_html
+        assert 'id="composerConnectedPlugins"' in composer_html
+        assert 'aria-label="已连接工具"' in composer_html
         assert 'id="pluginMentionMenu"' in composer_html
         assert 'aria-autocomplete="list"' in composer_html
         assert 'id="voiceStartButton"' in composer_html
@@ -156,7 +158,11 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert "enqueueServerPluginTurn(conversation,assistant,turnPluginProviders)" in script.text
         assert '$("composerAddImageMenuItem").addEventListener("click"' in script.text
         assert '$("composerAddFileMenuItem").addEventListener("click"' in script.text
-        assert '$("composerPluginsMenuItem").addEventListener("click"' in script.text
+        assert '$("composerPluginsMenuItem").addEventListener("click"' not in script.text
+        assert "function renderComposerConnectedPlugins()" in script.text
+        assert "function insertComposerPluginMention(plugin)" in script.text
+        assert 'input.setRangeText(prefix + "@" + provider + " "' in script.text
+        assert "plugin.connected === true" in script.text
         assert 'classList.toggle("has-draft"' in script.text
         assert 'fetch("/api/client/config"' in script.text
         assert 'state.registrationMode === "invite_only"' in script.text
