@@ -4123,6 +4123,7 @@
     const knownGithubReviewThreadPageCursorRefs = new Set();
     const activeConversation = (state.conversations || []).find(row => row?.id === state.activeConversationId);
     const priorPluginEvidence = [];
+    const priorPluginProvenance = [];
     let evidenceBudget = 100000;
     for (const message of [...(activeConversation?.messages || [])].reverse()) {
       if (message?.id === assistant.id || message?.role !== "assistant") continue;
@@ -4147,16 +4148,21 @@
           resultPreview:event.resultPreview.slice(0,30000),
           references:normalizeToolReferences(event.references).slice(0,4),
         };
+        // Keep the compact model prompt bounded separately from the complete
+        // 36-event provenance window. Large diff previews must not evict an
+        // older Review Thread cursor that is still needed for a safe follow-up.
+        if (priorPluginProvenance.length < 36) priorPluginProvenance.unshift(evidence);
         const weight = JSON.stringify(evidence).length;
-        if (weight > evidenceBudget) break;
-        priorPluginEvidence.unshift(evidence);
-        evidenceBudget -= weight;
+        if (priorPluginEvidence.length < 16 && weight <= evidenceBudget) {
+          priorPluginEvidence.unshift(evidence);
+          evidenceBudget -= weight;
+        }
       }
-      if (evidenceBudget <= 0 || priorPluginEvidence.length >= 16) break;
+      if (priorPluginProvenance.length >= 36) break;
     }
     // Rehydrate provenance from the bounded, user-owned conversation evidence so
     // follow-up turns can safely refer to previously discovered GitHub resources.
-    for (const evidence of priorPluginEvidence) {
+    for (const evidence of priorPluginProvenance) {
       try {
         const args = JSON.parse(evidence.arguments || "{}");
         const preview = JSON.parse(evidence.resultPreview || "{}");
