@@ -66,6 +66,7 @@ def _event(event_id: str = "event_test_0001") -> ClientDiagnosticEvent:
             "last_tool_status": "completed",
             "providers": "github",
             "message_id": "message_assistant_01",
+            "error_name": "PluginTaskOperationError",
         },
     )
 
@@ -81,6 +82,7 @@ def test_diagnostic_store_persists_deduplicates_and_redacts_across_instances(tmp
     assert row["details"]["server_finalized"] is True
     assert row["details"]["last_tool_name"] == "github.list_user_repositories"
     assert row["details"]["message_id"] == "message_assistant_01"
+    assert row["details"]["error_name"] == "PluginTaskOperationError"
 
     assert asyncio.run(store.append_many([row])) == 1
     reopened = WebChatClientDiagnosticStore(tmp_path)
