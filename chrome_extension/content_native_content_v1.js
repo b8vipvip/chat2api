@@ -2168,22 +2168,35 @@
     }
   }
 
+  function nativeTreeItemLevel(element,group) {
+    const raw=element.getAttribute?.("aria-level");
+    if(raw!==null)return Number(raw);
+    let level=1;
+    for(let ancestor=element.parentElement;ancestor && ancestor!==group;ancestor=ancestor.parentElement)
+      if(ancestor.getAttribute?.("role")==="treeitem")level++;
+    return level;
+  }
+
   function nativeTreeItemIdentityIsCurrent(element,target) {
     const group=target?.group,identity=target?.identity;
     if(!group?.isConnected || !identity || group.getAttribute?.("role")!=="tree" ||
         element.closest?.("[role='tree']")!==group || !nativeElementVisible(element))return false;
-    for(let ancestor=element.parentElement;ancestor && ancestor!==group;ancestor=ancestor.parentElement){
-      if(ancestor.getAttribute?.("role")==="treeitem" &&
-          (ancestor.getAttribute?.("aria-expanded")==="false" ||
-           ancestor.getAttribute?.("aria-disabled")==="true"))return false;
-    }
     const parent=element.parentElement || group;
     const siblings=composedFind(parent,node=>node.getAttribute?.("role")==="treeitem" &&
       node.parentElement===parent && node.closest?.("[role='tree']")===group,129);
-    const levelRaw=element.getAttribute?.("aria-level");
-    let level=levelRaw===null ? 1 : Number(levelRaw);
-    if(levelRaw===null){for(let ancestor=element.parentElement;ancestor && ancestor!==group;ancestor=ancestor.parentElement)
-      if(ancestor.getAttribute?.("role")==="treeitem")level++;}
+    const orderedItems=composedFind(group,node=>node.getAttribute?.("role")==="treeitem" &&
+      node.closest?.("[role='tree']")===group,257);
+    const level=nativeTreeItemLevel(element,group);
+    let parentLevel=level;
+    for(let index=orderedItems.indexOf(element)-1;index>=0 && parentLevel>1;index--){
+      const ancestor=orderedItems[index];
+      const ancestorLevel=nativeTreeItemLevel(ancestor,group);
+      if(Number.isFinite(ancestorLevel) && ancestorLevel<parentLevel){
+        if(ancestor.getAttribute?.("aria-expanded")==="false" ||
+            ancestor.getAttribute?.("aria-disabled")==="true")return false;
+        parentLevel=ancestorLevel;
+      }
+    }
     const posRaw=element.getAttribute?.("aria-posinset");
     const sizeRaw=element.getAttribute?.("aria-setsize");
     const pos=posRaw===null ? siblings.indexOf(element)+1 : Number(posRaw);
