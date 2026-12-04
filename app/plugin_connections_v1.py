@@ -268,7 +268,7 @@ def _github_manifest_dependencies(path: str, source: str) -> tuple[str, list[str
         package_name = artifacts[0].strip()[:120] if artifacts else ""
         dependencies.update(value.strip() for value in artifacts[1:] if value.strip())
     elif name in {"build.gradle", "build.gradle.kts"}:
-        group = re.search(r"(?im)^\s*group\s*=\s*['"]?([^'"\s]+)", source)
+        group = re.search(r"""(?im)^\s*group\s*=\s*['"]?([^'"\s]+)""", source)
         package_name = group.group(1).split(".")[-1][:120] if group else ""
         dependencies.update(re.findall(
             r"""(?im)^\s*(?:implementation|api|testImplementation|compileOnly|runtimeOnly)\s*(?:\(?\s*)?['"]([^'"]+)['"]""",
