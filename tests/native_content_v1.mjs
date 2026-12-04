@@ -2486,6 +2486,11 @@ assert.match(code,/new MediaStreamTrackProcessor\(\{track\}\)/);
     snapshot.revision+1,requestId).ok,false,
     "aria-level descendants in a flat tree must not remain actionable under a collapsed parent");
   assert.equal(childItem.dispatchedEvents.length,before);
+  rootItem.removeAttribute("aria-expanded");
+  assert.equal(dispatchNativeAction("activate",childNode.interaction_id,null,
+    snapshot.revision+1,requestId).ok,false,
+    "a nested treeitem with an ambiguous parent expansion state must fail closed");
+  assert.equal(childItem.dispatchedEvents.length,before);
 }
 
 console.log("native-aria-tree-capture-and-stale-target-regressions-passed");
@@ -2666,6 +2671,12 @@ console.log("native-aria-treegrid-capture-and-stale-target-regressions-passed");
     "a hidden nested TreeGrid cell must not receive an interaction");
   assert.equal(grandName.dispatchedEvents.length,before);
   grandName.getBoundingClientRect=()=>({width:100,height:20});
+  childRow.removeAttribute("aria-expanded");
+  assert.equal(dispatchNativeAction("activate",grandchildCell.interaction_id,null,
+    snapshot.revision+1,requestId).ok,false,
+    "a nested TreeGrid descendant with an ambiguous parent expansion state must fail closed");
+  assert.equal(grandName.dispatchedEvents.length,before);
+  childRow.setAttribute("aria-expanded","true");
   // Moving the nested row group changes the computed aria-level even though
   // the original cell and row nodes remain connected.
   childGroup.parentElement=treegrid;
