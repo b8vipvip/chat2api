@@ -294,7 +294,7 @@ def _github_manifest_dependencies(path: str, source: str) -> tuple[str, list[str
         match = re.search(r"<AssemblyName>\s*([^<]+)\s*</AssemblyName>", source, re.I)
         package_name = match.group(1).strip()[:120] if match else ""
         dependencies.update(re.findall(r"""<PackageReference[^>]+Include=['"]([^'"]+)['"]""", source, re.I))
-    return package_name, sorted({value.strip() for value in dependencies if value and value.strip()})[:20]
+    return package_name, sorted({value.strip() for value in dependencies if value and value.strip()})[:12]
 
 
 def _github_project_profile(
@@ -350,7 +350,7 @@ def _github_project_profile(
     else:
         project_type = "通用应用 / 工具（需进一步确认）"
     stack = ([language] if language else []) + frameworks
-    return project_type, list(dict.fromkeys(frameworks))[:8], list(dict.fromkeys(stack))[:8]
+    return project_type, list(dict.fromkeys(frameworks))[:6], list(dict.fromkeys(stack))[:6]
 
 
 async def _github_request_with_retry(client: Any, method: str, url: str, **kwargs: Any) -> Any:
@@ -1680,8 +1680,8 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 )
                             if root_response.status_code == 404:
                                 return {
-                                    "repository": full_name, "full_name": full_name,
-                                    "description": str(repo_row.get("description") or "")[:320],
+                                    "full_name": full_name,
+                                    "description": str(repo_row.get("description") or "")[:200],
                                     "url": repo_row.get("html_url"), "private": is_private,
                                     "default_branch": branch, "language": str(repo_row.get("language") or "")[:100],
                                     "project_type": "无法读取（仓库可能已移动或授权不足）",
@@ -1740,7 +1740,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 language_names = [language]
                             package_name, dependencies = _github_manifest_dependencies(manifest_path, manifest_text)
                             project_type, frameworks, technology_stack = _github_project_profile(
-                                str(repo_row.get("description") or "")[:320], readme_text, language,
+                                str(repo_row.get("description") or "")[:240], readme_text, language,
                                 dependencies, root_names,
                             )
                             readme_plain = re.sub(r"\x60{3}[\s\S]*?\x60{3}", " ", readme_text)
@@ -1750,10 +1750,10 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             repo_mentions = list(dict.fromkeys(re.findall(
                                 r"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100})(?![A-Za-z0-9_.-])",
                                 readme_text,
-                            )))[:8]
+                            )))[:6]
                             return {
                                 "repository": full_name, "full_name": full_name,
-                                "description": str(repo_row.get("description") or "")[:320],
+                                "description": str(repo_row.get("description") or "")[:200],
                                 "url": repo_row.get("html_url"), "private": is_private,
                                 "default_branch": branch, "language": language,
                                 "languages": language_names, "package_name": package_name,
@@ -1761,7 +1761,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 "frameworks": frameworks, "manifest": manifest_path,
                                 "dependencies": dependencies, "internal_dependencies": [],
                                 "shared_dependencies": [], "repository_mentions": repo_mentions,
-                                "readme_summary": readme_summary, "root_markers": root_names[:8],
+                                "readme_summary": readme_summary,
                                 "analysis_confidence": "high" if readme_text and manifest_text else
                                     "medium" if readme_text or manifest_text else "low",
                                 "analysis_notes": "" if manifest_text else "未发现受支持的根目录依赖清单；依赖关系分析可能不完整。",
