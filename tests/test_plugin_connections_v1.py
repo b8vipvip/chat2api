@@ -2666,7 +2666,7 @@ def test_github_analyze_user_repositories_extracts_stack_dependencies_and_relati
         )
         assert response.status_code == 200, response.text
         body = response.json()
-        assert body["pagination"] == {"page":1,"per_page":20,"has_more":False}
+        assert body["pagination"] == {"page":1,"per_page":10,"has_more":False}
         assert body["summary"]["repositories_analyzed"] == 2
         assert "不递归扫描 monorepo 子目录" in body["summary"]["analysis_scope"]
         by_name = {row["full_name"]:row for row in body["data"]}
