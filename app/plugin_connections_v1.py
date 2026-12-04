@@ -1746,13 +1746,13 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             readme_plain = re.sub(r"\x60{3}[\s\S]*?\x60{3}", " ", readme_text)
                             readme_plain = re.sub(r"(?m)^#+\s*", "", readme_plain)
                             readme_plain = re.sub(r"<[^>]+>", " ", readme_plain)
-                            readme_summary = re.sub(r"\s+", " ", readme_plain).strip()[:320]
+                            readme_summary = re.sub(r"\s+", " ", readme_plain).strip()[:240]
                             repo_mentions = list(dict.fromkeys(re.findall(
                                 r"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100})(?![A-Za-z0-9_.-])",
                                 readme_text,
                             )))[:6]
                             return {
-                                "repository": full_name, "full_name": full_name,
+                                "full_name": full_name,
                                 "description": str(repo_row.get("description") or "")[:200],
                                 "url": repo_row.get("html_url"), "private": is_private,
                                 "default_branch": branch, "language": language,
@@ -1792,14 +1792,14 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 target = repo_index.get(normalized)
                                 if target and target != row.get("full_name"):
                                     internal.append(target)
-                            row["internal_dependencies"] = list(dict.fromkeys(internal))[:8]
+                            row["internal_dependencies"] = list(dict.fromkeys(internal))[:6]
                             row["shared_dependencies"] = [
                                 dependency for dependency in row.get("dependencies", [])
                                 if dependency_counts.get(dependency.lower(), 0) > 1
-                            ][:8]
+                            ][:6]
                             row["related_repositories"] = [
                                 name for name in row.get("repository_mentions", []) if name in page_repo_names
-                            ][:8]
+                            ][:6]
                         summary = {
                             "account_login": login, "account_url": "https://github.com/" + login,
                             "visibility_scope": "public_and_private" if private_access else "public_only",
