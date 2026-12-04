@@ -17,7 +17,10 @@ from app.control_plane_v1_patch import install_control_plane_v1
 from app.main import create_app
 from app.user_commerce import USER_SESSION_COOKIE
 from app.user_console_v104_patch import install_user_console_v104_patch
-from app.web_chat_conversations_v1 import WebChatConversationStoreV1, _limit_assistant_text, _normalize_content
+from app.web_chat_conversations_v1 import (
+    WebChatConversationStoreV1, _limit_assistant_text, _normalize_content,
+    _normalize_plugin_checkpoint, _normalize_tool_events, normalize_conversation,
+)
 from app.web_chat_integration_v1 import install_web_chat_features_v1
 
 
@@ -1310,3 +1313,67 @@ def test_native_video_worker_socket_restart_reopens_canvas_and_webgl_channels(tm
     assert store.close_socket(new_socket)==1
     assert store.total_bytes==0,"all frame buffers must be released after the restarted Worker disconnects"
 
+def test_deep_review_tool_event_limits_are_bounded_and_persisted():
+    import pytest
+
+    events = [{
+        "toolName": "github.search_code",
+        "callId": f"deep-call-{index}",
+        "status": "completed",
+        "arguments": "{}",
+        "output": f"result-{index}",
+    } for index in range(36)]
+    assert len(_normalize_tool_events(events, "assistant", 36)) == 36
+    with pytest.raises(ValueError, match="message tool activity is invalid"):
+        _normalize_tool_events(events[:7], "assistant")
+
+    checkpoint = _normalize_plugin_checkpoint({
+        "rounds": 12,
+        "tool_calls": 36,
+        "tool_events": events,
+        "tool_event_limit": 36,
+    })
+    assert checkpoint["rounds"] == 12
+    assert checkpoint["tool_calls"] == 36
+    assert checkpoint["tool_event_limit"] == 36
+    assert len(checkpoint["tool_events"]) == 36
+    legacy_checkpoint = _normalize_plugin_checkpoint({
+        "rounds": 3, "tool_calls": 6, "tool_events": events[:6],
+    })
+    assert "tool_event_limit" not in legacy_checkpoint
+    with pytest.raises(ValueError, match="invalid plugin checkpoint counters"):
+        _normalize_plugin_checkpoint({
+            "rounds": 13, "tool_calls": 36, "tool_events": events,
+            "tool_event_limit": 36,
+        })
+    with pytest.raises(ValueError, match="invalid plugin checkpoint counters"):
+        _normalize_plugin_checkpoint({
+            "rounds": 3, "tool_calls": 7, "tool_events": events[:6],
+        })
+
+    accounts = SimpleNamespace(owns_key=lambda *_args: True)
+    telemetry = SimpleNamespace(get=lambda _request_id: None)
+    raw = {
+        "id": "conversation-deep-review",
+        "title": "Deep review",
+        "model": "gpt-6",
+        "apiKeyId": "",
+        "messages": [{
+            "id": "message-deep-review",
+            "role": "assistant",
+            "content": "Deep review completed",
+            "createdAt": "",
+            "requestId": "",
+            "pending": False,
+            "toolEventLimit": 36,
+            "toolEvents": events,
+        }],
+    }
+    normalized = normalize_conversation(raw, accounts, telemetry, "user")
+    assert normalized["messages"][0]["toolEventLimit"] == 36
+    assert len(normalized["messages"][0]["toolEvents"]) == 36
+
+    raw["messages"][0].pop("toolEventLimit")
+    raw["messages"][0]["toolEvents"] = events[:7]
+    with pytest.raises(ValueError, match="message tool activity is invalid"):
+        normalize_conversation(raw, accounts, telemetry, "user")
