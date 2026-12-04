@@ -519,10 +519,22 @@ def _github_event_preview(tool, body, *, limit=None):
         "github.list_user_repositories": 50,
         "github.analyze_user_repositories": 10,
     }.get(tool, 20)
-    results = [
-        _compact_github_preview_value(item, tool=tool)
-        for item in raw_data[:row_limit] if isinstance(item, dict)
-    ]
+    if tool == "github.list_user_repositories":
+        # Preserve every repository in the 50-item segment. Descriptions and
+        # secondary metadata stay in the durable provider journal; the card
+        # preview keeps the identity, visibility and primary language compact.
+        results = [{
+            "full_name": str(item.get("full_name") or "")[:140],
+            "url": str(item.get("url") or "")[:180],
+            "private": item.get("private") is True,
+            "language": str(item.get("language") or "")[:50],
+            "stars": item.get("stars") if type(item.get("stars")) is int else None,
+        } for item in raw_data[:row_limit] if isinstance(item, dict)]
+    else:
+        results = [
+            _compact_github_preview_value(item, tool=tool)
+            for item in raw_data[:row_limit] if isinstance(item, dict)
+        ]
     preview = {"tool": tool, "results": results}
     summary = body.get("summary")
     if isinstance(summary, dict):
@@ -533,7 +545,7 @@ def _github_event_preview(tool, body, *, limit=None):
     if len(raw_data) > len(results):
         preview["results_truncated"] = True
     max_chars = limit or (
-        30000 if tool in {"github.get_pull_request_files", "github.compare_commits", "github.list_user_repositories", "github.analyze_user_repositories"}
+        24000 if tool in {"github.get_pull_request_files", "github.compare_commits", "github.list_user_repositories", "github.analyze_user_repositories"}
         else 6000
     )
     encoded = json.dumps(preview, ensure_ascii=False, separators=(",", ":"))
