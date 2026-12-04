@@ -146,6 +146,59 @@ assert.match(startFn,/sequence:0/);
 assert.match(startFn,/forceKeyframe:true/);
 assert.match(startFn,/waitingKeyframe:true/);
 
+// Exercise the actual WebGL context lifecycle listeners, not only the
+// encoder's manually toggled contextLost flag.
+{
+  const lifecycleStart=source.indexOf("  function bindNativeVideoContextListeners(");
+  const lifecycleEnd=source.indexOf("  async function consumeNativeVideoTrack",lifecycleStart);
+  assert.ok(lifecycleStart>=0 && lifecycleEnd>lifecycleStart,
+    "WebGL context lifecycle helpers must remain independently testable");
+  const lifecycle=vm.runInNewContext(
+    source.slice(lifecycleStart,lifecycleEnd)+
+      "\\n({bindNativeVideoContextListeners,removeNativeVideoContextListeners})",
+    {},
+  );
+  const listeners=new Map(),removed=[];
+  const sourceCanvas={
+    addEventListener(type,handler,options){listeners.set(type,{handler,options});},
+    removeEventListener(type,handler,options){
+      removed.push({type,handler,options});
+      if(listeners.get(type)?.handler===handler)listeners.delete(type);
+    },
+  };
+  const state={
+    source:sourceCanvas,contextLost:false,pending:[{sequence:1},{sequence:2}],
+    waitingKeyframe:false,forceKeyframe:false,lastSampleHash:"sample-hash",
+    lastCapture:250,lastKeyframeAt:500,
+  };
+  assert.equal(lifecycle.bindNativeVideoContextListeners(state),true);
+  assert.equal(listeners.size,2);
+  let prevented=false;
+  listeners.get("webglcontextlost").handler({preventDefault(){prevented=true;}});
+  assert.equal(prevented,true,"the browser must be allowed to restore the lost context");
+  assert.equal(state.contextLost,true);
+  assert.equal(state.pending.length,0);
+  assert.equal(state.waitingKeyframe,true);
+  assert.equal(state.forceKeyframe,true);
+  assert.equal(state.lastSampleHash,null);
+  state.lastCapture=900;
+  state.lastKeyframeAt=950;
+  listeners.get("webglcontextrestored").handler();
+  assert.equal(state.contextLost,false);
+  assert.equal(state.lastCapture,0);
+  assert.equal(state.lastSampleHash,null);
+  assert.equal(state.waitingKeyframe,true);
+  assert.equal(state.forceKeyframe,true);
+  assert.equal(state.lastKeyframeAt,-Infinity);
+  lifecycle.removeNativeVideoContextListeners(state);
+  assert.equal(listeners.size,0,"stopped streams must remove both context listeners");
+  assert.deepEqual(removed.map(row=>row.type).sort(),[
+    "webglcontextlost","webglcontextrestored",
+  ]);
+  assert.equal(state.webglContextLostHandler,null);
+  assert.equal(state.webglContextRestoredHandler,null);
+}
+
 // WebGL-backed HTMLCanvasElements use a capture-stream track and processor
 // when the browser exposes them; rAF remains the bounded compatibility path.
 assert.ok(source.includes('source.addEventListener("webglcontextlost"'),
