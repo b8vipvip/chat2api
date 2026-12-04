@@ -1264,6 +1264,12 @@ test("36-event deep-review history keeps older Review Thread cursors across turn
   assert.deepEqual(h.calls.map(row=>row[1]),[
     "list_pull_review_thread_comments","list_pull_review_threads",
   ]);
+  const context=h.requests[0].messages.find(row=>
+    row.role==="user" && String(row.content).includes("历史插件查询证据"));
+  assert.ok(context,"cross-turn planner context must retain bounded historical evidence");
+  assert.match(context.content,/comment-cursor-old/);
+  assert.match(context.content,/thread-cursor-old/,
+    "the exact thread-page cursor must remain visible even when its event is older than the prompt's 16-item evidence window");
 });
 
 test("bounded GitHub plugin loop can complete all three planner rounds", async () => {
