@@ -2563,3 +2563,75 @@ def test_desktop_checkpoint_prefers_valid_head_and_reseals_corrupt_backup(tmp_pa
     assert recovered["_recovered_from_backup"] is True
     assert recovered["_recovery_head_repaired"] is True
     assert target.read_bytes()==backup.read_bytes()
+
+
+def test_desktop_checkpoint_prefers_valid_head_and_rebuilds_corrupt_previous_generation(tmp_path,monkeypatch):
+    import base64
+    directory=tmp_path/"desktop-corrupt-previous"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"key"
+    key.write_bytes(b"p"*32)
+    key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+    owner,task="7"*64,"8"*36
+    target=directory/("desktop-"+owner+"-"+task+".bin")
+    backup=directory/(target.name+".prev")
+    first=[{"name":"state.txt","data":base64.b64encode(b"first").decode()}]
+    second=[{"name":"state.txt","data":base64.b64encode(b"second").decode()}]
+    third=[{"name":"state.txt","data":base64.b64encode(b"third").decode()}]
+
+    runner.desktop_checkpoint(owner,task,files=first)
+    runner.desktop_checkpoint(owner,task,files=second)
+    assert target.exists() and backup.exists()
+
+    damaged=bytearray(backup.read_bytes())
+    damaged[-1]^=0x01
+    backup.write_bytes(damaged)
+    backup.chmod(0o600)
+    assert runner.desktop_checkpoint(owner,task)==second, (
+        "a valid current generation must take priority over a corrupt previous generation"
+    )
+
+    # A later committed save must replace the damaged backup with the exact
+    # authenticated current head, not copy untrusted bytes from the old backup.
+    runner.desktop_checkpoint(owner,task,files=third)
+    assert runner.desktop_checkpoint(owner,task)==third
+    assert target.exists() and backup.exists()
+    damaged=bytearray(target.read_bytes())
+    damaged[-1]^=0x01
+    target.write_bytes(damaged)
+    target.chmod(0o600)
+    assert runner.desktop_checkpoint(owner,task)==second, (
+        "the regenerated backup must be the last trusted head before the new save"
+    )
+    assert target.read_bytes()==backup.read_bytes(), (
+        "fallback must atomically repair the head from the regenerated authenticated backup"
+    )
+
+
+def test_desktop_checkpoint_fails_closed_when_only_previous_generation_is_corrupt(tmp_path,monkeypatch):
+    directory=tmp_path/"desktop-only-corrupt-previous"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"key"
+    key.write_bytes(b"q"*32)
+    key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+    owner,task="9"*64,"a"*36
+    target=directory/("desktop-"+owner+"-"+task+".bin")
+    backup=directory/(target.name+".prev")
+
+    runner.desktop_checkpoint(owner,task,files=[{"name":"state.txt","data":"b25l"}])
+    runner.desktop_checkpoint(owner,task,files=[{"name":"state.txt","data":"dHdv"}])
+    assert target.exists() and backup.exists()
+    target.unlink()
+    damaged=bytearray(backup.read_bytes())
+    damaged[-1]^=0x01
+    backup.write_bytes(damaged)
+    backup.chmod(0o600)
+
+    with pytest.raises(runner.CheckpointCorrupt,match="no valid recovery generation"):
+        runner.desktop_checkpoint(owner,task)
