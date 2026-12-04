@@ -50,6 +50,8 @@ def _fixture(tmp_path, monkeypatch, *, initial=False, tool_event_limit=6, user_t
 
 def test_planner_prompt_supports_explicit_mentions_and_autonomous_relevance():
     prompt = recovery._planner_prompt({"github": "binding", "gmail": "binding"})
+    assert "[chat2api Web Chat plugin-planner system instruction]" in prompt
+    assert "chat2api read-only tool allowlist (JSON schemas)" in prompt
     assert "@GitHub" in prompt and "@Gmail" in prompt
     assert "不能要求用户每次手动选择插件" in prompt
     assert "GitHub 仓库" in prompt and "Gmail 邮件" in prompt
