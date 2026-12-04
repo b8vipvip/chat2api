@@ -58,6 +58,66 @@ class RequestState:
     # Serialize Worker event publication with Voice lease rebinding so an old
     # socket cannot finish an in-flight publish after the replacement is accepted.
     worker_event_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
+    # Admin pause gates API event delivery without pretending to pause the
+    # upstream ChatGPT generation. Events are retained in the Broker queue and
+    # delivered in order when the operator resumes the request.
+    delivery_paused: bool = False
+    delivery_pause_started_mono: float | None = None
+    delivery_paused_total_seconds: float = 0.0
+    delivery_resumed: asyncio.Event = field(default_factory=asyncio.Event, repr=False, compare=False)
+    pending_delivery_event: dict[str, Any] | None = field(default=None, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        self.delivery_resumed.set()
+
+    def pause_delivery(self) -> bool:
+        if self.delivery_paused or self.terminal_event_type is not None or self.completed_mono is not None:
+            return False
+        self.delivery_paused = True
+        self.delivery_pause_started_mono = time.perf_counter()
+        self.delivery_resumed.clear()
+        return True
+
+    def resume_delivery(self) -> bool:
+        if not self.delivery_paused:
+            return False
+        started = self.delivery_pause_started_mono
+        if started is not None:
+            self.delivery_paused_total_seconds += max(0.0, time.perf_counter() - started)
+        self.delivery_pause_started_mono = None
+        self.delivery_paused = False
+        self.diagnostics["admin_paused_total_seconds"] = round(self.delivery_paused_total_seconds, 3)
+        self.delivery_resumed.set()
+        return True
+
+    def active_elapsed_seconds(self, started_mono: float) -> float:
+        now = time.perf_counter()
+        paused = self.delivery_paused_total_seconds
+        if self.delivery_paused and self.delivery_pause_started_mono is not None:
+            paused += max(0.0, now - self.delivery_pause_started_mono)
+        return max(0.0, now - float(started_mono) - paused)
+
+    async def next_event(self, timeout: float | None = None) -> dict[str, Any]:
+        async def read_next() -> dict[str, Any]:
+            while True:
+                if self.delivery_paused:
+                    await self.delivery_resumed.wait()
+                    continue
+                if self.pending_delivery_event is not None:
+                    event = self.pending_delivery_event
+                    self.pending_delivery_event = None
+                    return event
+                event = await self.queue.get()
+                # Pause may race with queue.get(). Preserve the event locally
+                # and wait for resume rather than leaking it downstream.
+                if self.delivery_paused:
+                    self.pending_delivery_event = event
+                    continue
+                return event
+
+        if timeout is None:
+            return await read_next()
+        return await asyncio.wait_for(read_next(), timeout=max(0.001, float(timeout)))
 
     def owns_dispatch_socket(self, client_id: str, websocket: Any, current_socket: Any) -> bool:
         """Require the assigned Worker and exact original/current socket."""
@@ -556,6 +616,11 @@ class RequestBroker:
     async def release(self, request_id: str) -> None:
         async with self.lock:
             state = self.requests.pop(request_id, None)
+            if state is not None:
+                # Never strand a stream consumer behind an operator pause when
+                # its Broker lease is being reclaimed.
+                state.resume_delivery()
+                state.delivery_resumed.set()
             if state and state.final_future and state.final_future.done() and not state.final_future.cancelled():
                 try:
                     state.final_future.exception()
