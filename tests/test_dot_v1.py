@@ -1852,10 +1852,10 @@ def test_expired_local_device_revokes_evidence_and_stops_bound_tasks(tmp_path,mo
     grant_b=store.create_device_pairing("b")
     local_device=store.pair_local_device(grant_b["code"],"Bound device")
     local_task=store.create("b",DotGoal(goal="inspect authorized device",model="default",
-        idempotency_key=uuid.uuid4(),local_device_id=uuid.UUID(local_device["id"])))
+        idempotency_key=uuid.uuid4(),local_device_id=local_device["id"]))
     local_task=store.claim("b",local_task["id"])
     queued_task=store.create("b",DotGoal(goal="queued device work",model="default",
-        idempotency_key=uuid.uuid4(),local_device_id=uuid.UUID(local_device["id"])))
+        idempotency_key=uuid.uuid4(),local_device_id=local_device["id"]))
 
     grant_c=store.create_device_pairing("c")
     retained_device=store.pair_local_device(grant_c["code"],"Retention device")
@@ -1916,6 +1916,46 @@ def test_device_revocation_exposes_manual_operations_for_immediate_cancel(tmp_pa
     store.revoke_local_device(owner,device["id"])
     candidates=store.device_manual_stop_candidates(owner,device["id"])
     assert candidates==[{"owner":owner,"id":task["id"],"request_id":claimed["request_id"]}]
+
+
+def test_expired_device_retention_returns_manual_stop_candidates(tmp_path,monkeypatch):
+    from app.dot_v1 import DotDeviceJobRequest,DotDeviceJobResult
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    store=DotStore(tmp_path)
+    owner="expired-manual-device-owner"
+    device=store.pair_local_device(store.create_device_pairing(owner)["code"],"Manual PC",protocol=2)
+
+    local_task=store.create(owner,DotGoal(goal="manual local device task",model="default",
+        idempotency_key=uuid.uuid4(),local_device_id=device["id"]))
+    local_claim=store.claim(owner,local_task["id"])
+
+    evidence_job=str(uuid.uuid4())
+    store.create_device_job(owner,device["id"],DotDeviceJobRequest(
+        idempotency_key=uuid.UUID(evidence_job),action="read_text"))
+    job_claim=store.claim_device_job(owner,device["id"],device["token"])
+    store.complete_device_job(owner,device["id"],device["token"],evidence_job,
+        DotDeviceJobResult(claim=job_claim["claim"],status="completed",data="evidence"))
+    evidence_task=store.create(owner,DotGoal(goal="manual evidence task",model="default",
+        idempotency_key=uuid.uuid4(),device_evidence_id=uuid.UUID(evidence_job)))
+    evidence_claim=store.claim(owner,evidence_task["id"])
+
+    with store.tx() as db:
+        db.execute("UPDATE dot_tasks SET status='manual',lease_until=? WHERE owner=? AND id IN (?,?)",
+            (time.time()+120,owner,local_task["id"],evidence_task["id"]))
+        db.execute("UPDATE dot_local_devices SET expires=? WHERE owner=? AND id=?",
+            (time.time()-1,owner,device["id"]))
+
+    candidates=store.prune_device_retention()
+    expected={
+        (owner,local_task["id"],local_claim["request_id"]),
+        (owner,evidence_task["id"],evidence_claim["request_id"]),
+    }
+    assert {(row["owner"],row["id"],row["request_id"]) for row in candidates}==expected
+    assert {(row["owner"],row["id"],row["request_id"])
+            for row in store.device_manual_stop_candidates(owner,device["id"])}==expected
+    rows={item["id"]:item for item in store.list(owner)}
+    assert rows[local_task["id"]]["stop_requested"]==1
+    assert rows[evidence_task["id"]]["stop_requested"]==1
 
 
 def test_local_device_jobs_approval_fencing_recovery_and_owner_isolation(tmp_path,monkeypatch):
