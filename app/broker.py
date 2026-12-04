@@ -593,6 +593,7 @@ class RequestBroker:
         websocket: Any,
         current_socket: Any,
         now: float | None = None,
+        current_socket_check: Any = None,
     ) -> bool:
         """Rebind one live Voice lease after the same authenticated device reconnects.
 
@@ -603,6 +604,12 @@ class RequestBroker:
         """
         if websocket is None or current_socket is not websocket:
             return False
+        if current_socket_check is not None:
+            try:
+                if not callable(current_socket_check) or current_socket_check() is not True:
+                    return False
+            except Exception:
+                return False
         request_key = str(request_id or "")
         async with self.lock:
             state = self.requests.get(request_key)
@@ -611,6 +618,12 @@ class RequestBroker:
         async with state.worker_event_lock:
             if self.requests.get(request_key) is not state:
                 return False
+            if current_socket_check is not None:
+                try:
+                    if not callable(current_socket_check) or current_socket_check() is not True:
+                        return False
+                except Exception:
+                    return False
             try:
                 current_time = time.monotonic() if now is None else float(now)
             except (TypeError, ValueError):
@@ -661,6 +674,7 @@ class RequestBroker:
         websocket: Any,
         current_socket: Any,
         lock_held: bool = False,
+        current_socket_check: Any = None,
     ) -> bool:
         """Publish only from the current socket that owns the request lease.
 
@@ -670,6 +684,12 @@ class RequestBroker:
         """
         if websocket is None or current_socket is not websocket:
             return False
+        if current_socket_check is not None:
+            try:
+                if not callable(current_socket_check) or current_socket_check() is not True:
+                    return False
+            except Exception:
+                return False
         state = self.requests.get(request_id)
         if state is None:
             return False
@@ -677,6 +697,12 @@ class RequestBroker:
         async def publish_locked() -> bool:
             if self.requests.get(request_id) is not state:
                 return False
+            if current_socket_check is not None:
+                try:
+                    if not callable(current_socket_check) or current_socket_check() is not True:
+                        return False
+                except Exception:
+                    return False
             if not state.owns_dispatch_socket(client_id, websocket, current_socket):
                 return False
             source_event_id = str(event.get("worker_event_id") or "").strip()[:180]
