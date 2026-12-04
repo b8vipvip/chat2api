@@ -72,6 +72,15 @@ def test_server_plugin_start_persists_extended_budget_for_account_inventory(tmp_
     assert status["recoverable"] is True
     assert status["checkpoint"]["rounds"] == 0
     assert status["checkpoint"]["tool_event_limit"] == 36
+    assert status["progress"] == {
+        "rounds":0,"tool_calls":0,"tool_event_count":0,
+        "last_tool_name":"","last_tool_status":"",
+    }
+    assert store.plugin_task(*key,"takeover","srv_live")["granted"] is True
+    running = store.plugin_task(*key,"status")
+    assert running["state"] == "running"
+    assert running["progress"]["rounds"] == 0
+    assert "checkpoint" not in running
 
 
 def test_detached_scheduler_resumes_results_plans_and_finishes_conversation(tmp_path,monkeypatch):
@@ -117,6 +126,10 @@ def test_github_inventory_intent_requires_account_scope_and_count_or_list_langua
     assert recovery._is_github_inventory_request("@GitHub list my repositories")
     assert recovery._is_github_inventory_request("@GitHub 你能否读取我的github仓库信息？")
     assert recovery._is_github_inventory_request("你能否读取我的仓库信息？")
+    assert recovery._is_github_inventory_request("读取用户已连接的仓库信息")
+    assert recovery._is_github_inventory_request("查看已连接 GitHub 仓库清单")
+    assert recovery._is_github_inventory_request("读取连接的GitHub仓库")
+    assert recovery._is_github_asset_analysis_request("分析用户已连接的 GitHub 仓库技术栈和依赖")
     assert not recovery._is_github_inventory_request("@github search repositories for chat2api")
     assert not recovery._is_github_inventory_request("@github how many repositories does openai have?")
     assert not recovery._is_github_inventory_request("仓库有几个项目")
@@ -838,3 +851,39 @@ def test_prior_context_accepts_server_data_shape_and_event_tool_name():
     assert recovery._allowed("github.list_pull_review_threads", {
         "repository": "owner/repo", "pull_number": 12, "cursor": "thread-cursor",
     }, "继续审查 owner/repo PR #12", prior, bindings)
+
+
+def test_provider_failure_is_logged_with_stage_and_returns_actionable_user_message(tmp_path,monkeypatch,caplog):
+    _,key,store,_ = _fixture(
+        tmp_path,monkeypatch,initial=True,tool_event_limit=36,
+        user_text="@github 你能否看到我的github仓库有几个项目？",
+    )
+    calls=[]
+    async def provider(user,provider_name,tool,args):
+        calls.append((provider_name,tool,args))
+        raise RuntimeError("simulated GitHub provider transport failure")
+    state=SimpleNamespace(
+        web_chat_conversations=store,plugin_oauth_store=object(),
+        execute_plugin_provider_tool=provider,
+        chat_completions_adapter=lambda *args: None,
+        telemetry=SimpleNamespace(get=lambda rid:None,get_many_persisted=lambda ids:{}),
+    )
+    app=SimpleNamespace(state=state)
+    assert asyncio.run(recovery.recover_one(app,key)) is False
+    assert calls == [("github","list_user_repositories",{})]
+    saved=store.get_for_user(*key[:2])
+    answer=saved["messages"][-1]
+    assert answer["recoveryStatus"] == "error"
+    assert "读取 GitHub 仓库时服务暂时不可用" in answer["content"]
+    assert "stage=provider_execution" in caplog.text
+    assert "simulated GitHub provider transport failure" in caplog.text
+
+
+def test_recovery_failure_text_preserves_completed_data_and_redacts_credentials():
+    journal=[{"result":{"status":200,"body":{"data":[]}}}]
+    assert "查询结果已保存" in recovery._plugin_recovery_failure_text(
+        "final_model",RuntimeError("model timeout"),journal,
+    )
+    assert "[REDACTED]" in recovery._safe_recovery_error_detail(
+        RuntimeError("Bearer secret-value access_token=private-token"),
+    )
