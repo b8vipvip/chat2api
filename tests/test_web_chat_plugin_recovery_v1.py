@@ -308,6 +308,9 @@ def test_artifact_pr_patch_compare_and_prior_turn_provenance():
         row("github.get_pull_request_file_patch",repo|{"pull_number":12,"path":"src/feature.py","offset":0},[{
             "repository":"owner/repo","pull_number":12,"filename":"src/feature.py","has_more":True,"next_offset":12000,
         }]),
+        row("github.compare_commits",repo|{"base":"main","head":"b"*40,"file_offset":0},[{
+            "repository":"owner/repo","base":"main","head":"b"*40,"files_has_more":True,"next_file_offset":20,
+        }]),
     ]
     assert recovery._allowed("github.get_issue",repo|{"issue_number":44},prompt,history,bindings)
     # The cross-repository target is authorized only because it was returned
@@ -324,7 +327,9 @@ def test_artifact_pr_patch_compare_and_prior_turn_provenance():
     assert recovery._allowed("github.get_pull_request_file_patch",repo|{"pull_number":12,"path":"src/feature.py","offset":12000},prompt,history,bindings)
     assert not recovery._allowed("github.get_pull_request_file_patch",repo|{"pull_number":12,"path":"src/other.py","offset":0},prompt,history,bindings)
     assert recovery._allowed("github.list_workflow_run_artifacts",repo|{"run_id":987654321,"page":1},prompt,history,bindings)
-    assert recovery._allowed("github.compare_commits",repo|{"base":"main","head":"b"*40,"page":1},prompt,history,bindings)
+    assert recovery._allowed("github.compare_commits",repo|{"base":"main","head":"b"*40,"page":1,"file_offset":0},prompt,history,bindings)
+    assert recovery._allowed("github.compare_commits",repo|{"base":"main","head":"b"*40,"file_offset":20},prompt,history,bindings)
+    assert not recovery._allowed("github.compare_commits",repo|{"base":"main","head":"b"*40,"file_offset":40},prompt,history,bindings)
     assert not recovery._allowed("github.compare_commits",repo|{"base":"unknown","head":"another"},prompt,history,bindings)
 
     conversation={"messages":[
