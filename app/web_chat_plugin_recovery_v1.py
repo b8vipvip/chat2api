@@ -234,7 +234,7 @@ def _github_deep_review_request(user_text):
 
 
 def _github_artifact_request(user_text):
-    return bool(re.search(r"(?i)(?:artifact|artifacts|构建产物|工作流产物|Actions\s*产物)", str(user_text or ""))
+    return bool(re.search(r"(?i)(?:artifact|artifacts|构建产物|工作流产物|Actions\s*产物)", str(user_text or "")))
 
 
 def _github_compare_request(user_text):

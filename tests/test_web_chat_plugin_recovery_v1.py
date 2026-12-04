@@ -1090,7 +1090,7 @@ def test_completed_artifacts_and_compare_results_resume_after_restart_without_du
     for tool,args,result in saved_results:
         result_key=(*key,holder,1,tool,args)
         assert store.plugin_result(*result_key)["state"]=="claimed"
-        assert store.plugin_result(*result_key,result)["state"]=="completed"
+        assert store.plugin_result(*result_key,result=result)["state"]=="completed"
 
     clock[0]+=181
     reopened=conversations.WebChatConversationStoreV1(tmp_path)
