@@ -3256,7 +3256,7 @@
         },
         {
           name:"github.analyze_user_repositories",provider:"github",toolName:"analyze_user_repositories",
-          description:"Analyze 10 repositories per page from the currently authenticated GitHub OAuth account. Reads root README, supported root dependency manifests and GitHub language statistics; returns project type, technology stack, direct dependencies, shared dependencies and evidence-backed repository relationships. Use for project asset inventories and continue page+1 until pagination.has_more=false.",
+          description:"Analyze 10 repositories per page from the currently authenticated GitHub OAuth account. Reads root README, supported root dependency manifests and GitHub language statistics; returns project type, technology stack, manifest-declared dependencies, shared dependencies and evidence-backed repository relationships. Use for project asset inventories and continue page+1 until pagination.has_more=false.",
           parameters:{type:"object",additionalProperties:false,properties:{page:{type:"integer",minimum:1,maximum:100}},required:[]},
         },
         {
@@ -6106,7 +6106,7 @@
         if (row.manifest) card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","依赖清单 · " + String(row.manifest)));
         if (row.package_name) card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","包名 · " + String(row.package_name)));
         if (Array.isArray(row.dependencies) && row.dependencies.length) {
-          card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","直接依赖 · " + row.dependencies.slice(0,18).join("、")));
+          card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","依赖清单 · " + row.dependencies.slice(0,18).join("、")));
         }
         if (Array.isArray(row.internal_dependencies) && row.internal_dependencies.length) {
           card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","可能的仓库间依赖 · " + row.internal_dependencies.join("、")));
