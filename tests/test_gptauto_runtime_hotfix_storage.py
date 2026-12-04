@@ -45,6 +45,20 @@ def test_exact_sha_ci_api_errors_stop_after_three_short_retries(monkeypatch):
     assert sleeps == [5, 5]
 
 
+def test_exact_sha_ci_invalid_api_payload_is_not_misreported_as_pending(monkeypatch):
+    import io
+
+    monkeypatch.setattr(
+        runtime_hotfix.urllib.request, "urlopen",
+        lambda *_args, **_kwargs: io.BytesIO(b'{"message":"unexpected response"}'),
+    )
+    status, detail, failed = runtime_hotfix.github_ci_status(
+        "chat2api", "f" * 40, ("CI",))
+    assert status == "unavailable"
+    assert "invalid workflow_runs payload" in detail
+    assert failed == ""
+
+
 def test_exact_sha_ci_latest_attempt_failure_overrides_older_success(monkeypatch):
     import io
 

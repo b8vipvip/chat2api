@@ -71,9 +71,9 @@ def github_ci_status(repo: str, sha: str,
     with urllib.request.urlopen(urllib.request.Request(url, headers=headers),
                                 timeout=18) as reply:
         payload = json.load(reply)
-    runs = payload.get("workflow_runs", []) if isinstance(payload, dict) else []
+    runs = payload.get("workflow_runs") if isinstance(payload, dict) else None
     if not isinstance(runs, list):
-        return "pending", "GitHub Actions returned an invalid run list", ""
+        return "unavailable", "GitHub Actions API returned an invalid workflow_runs payload", ""
     pending_checks = []
     failed_checks = []
     for check in checks:
