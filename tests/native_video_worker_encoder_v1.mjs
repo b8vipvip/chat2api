@@ -248,3 +248,48 @@ assert.equal(jpegState.sequence,1);
 jpegState.forceKeyframe=true;
 helpers.encodeNativeVideoSourceFrame(jpegState,{},600);
 assert.equal(jpegState.sequence,2);
+
+
+// If the browser cannot play the captureStream video element, the Worker must
+// release that track and resume bounded rAF capture from the verified source canvas.
+{
+  const start=source.indexOf("  function nativeVideoFrameSource(state,now)");
+  const end=source.indexOf("  async function startNativeVideoStream(",start);
+  assert.ok(start>=0 && end>start,"the JPEG video-element fallback must have an independent recovery helper");
+  const choose=vm.runInNewContext(
+    source.slice(start,end)+"\\n nativeVideoFrameSource",
+    {},
+  );
+  const sourceCanvas={kind:"verified-source-canvas"};
+  let stopped=0,paused=0;
+  const track={stop(){stopped++;}};
+  const video={readyState:0,srcObject:{},pause(){paused++;}};
+  const state={
+    source:sourceCanvas,video,videoStartedAt:100,videoPlayFailed:false,
+    captureTrack:track,captureStream:{getTracks:()=>[track]},
+  };
+  assert.equal(choose(state,1000),null,
+    "the Worker should allow the capture video a short startup window");
+  state.videoPlayFailed=true;
+  assert.equal(choose(state,1001),sourceCanvas,
+    "a rejected video.play() must fall back to the original verified Canvas");
+  assert.equal(state.video,null);
+  assert.equal(state.captureStream,null);
+  assert.equal(state.captureTrack,null);
+  assert.equal(video.srcObject,null);
+  assert.equal(paused,1);
+  assert.equal(stopped,1,"the abandoned capture track must be released exactly once");
+  assert.equal(choose(state,1100),sourceCanvas,
+    "subsequent frames must continue using the Canvas without reopening the failed video");
+
+  let timeoutStopped=0;
+  const timeoutState={
+    source:sourceCanvas,video:{readyState:0,pause(){},srcObject:{}},
+    videoStartedAt:100,videoPlayFailed:false,
+    captureStream:{getTracks:()=>[{stop(){timeoutStopped++;}}]},
+  };
+  assert.equal(choose(timeoutState,1599),null);
+  assert.equal(choose(timeoutState,1600),sourceCanvas,
+    "a video element that never produces a frame must time out to Canvas capture");
+  assert.equal(timeoutStopped,1);
+}

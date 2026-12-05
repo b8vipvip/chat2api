@@ -3182,6 +3182,26 @@
     }
   }
 
+  function nativeVideoFrameSource(state,now){
+    if(!state?.video)return state?.source || null;
+    if(state.video.readyState>=2)return state.video;
+    const started=Number(state.videoStartedAt);
+    const playFailed=state.videoPlayFailed===true;
+    if(!playFailed && Number.isFinite(started) && now-started<1500)return null;
+    const video=state.video;
+    state.video=null;
+    state.videoStartedAt=null;
+    state.videoPlayFailed=false;
+    try{video.pause?.();}catch(_){}
+    try{video.srcObject=null;}catch(_){}
+    for(const track of state.captureStream?.getTracks?.()||[]){
+      try{track.stop();}catch(_){}
+    }
+    state.captureStream=null;
+    state.captureTrack=null;
+    return state.source || null;
+  }
+
   async function startNativeVideoStream(message,workerReceivedAtMs){
     const requestId=String(message.request_id||""),streamId=String(message.stream_id||"");
     const revision=Number(message.revision),fps=Number(message.fps);
@@ -3240,6 +3260,7 @@
           forceKeyframe:true,waitingKeyframe:true,flushInFlight:false,flushTimer:null,
           captureStream:null,captureTrack:null,frameReader:null,frameReadTask:null,
           contextLost:false,webglContextLostHandler:null,webglContextRestoredHandler:null,
+          videoStartedAt:null,videoPlayFailed:false,
           raf:0,stopping:false,stopped:false};
         stream.channels.push(state);
         bindNativeVideoContextListeners(state);
@@ -3295,9 +3316,12 @@
                 state.frameReader=processor.readable.getReader();
               }else if(jpeg){
                 const video=document.createElement("video");
-                state.video=video;video.muted=true;video.playsInline=true;video.srcObject=capture;
+                state.video=video;state.videoStartedAt=performance.now();
+                video.muted=true;video.playsInline=true;video.srcObject=capture;
                 // Do not block the start ACK waiting for the first painted frame.
-                video.play().catch(()=>{});
+                // If autoplay is rejected or no frame arrives, the rAF path
+                // falls back to the verified source Canvas and releases this track.
+                video.play().catch(()=>{state.videoPlayFailed=true;});
               }
             }else{
               for(const item of capture?.getTracks?.()||[])try{item.stop();}catch(_){}
@@ -3362,7 +3386,8 @@
         if(!nativeVideoRootsValid(context,requestId,revision,state.source)){
           void stopNativeVideoStream(streamId);return;
         }
-        try{if(!state.video || state.video.readyState>=2)encodeNativeVideoSourceFrame(state,state.video||state.source,now);}
+        try{const frameSource=nativeVideoFrameSource(state,now);
+           if(frameSource)encodeNativeVideoSourceFrame(state,frameSource,now);}
         catch(_){state.forceKeyframe=true;state.waitingKeyframe=true;}
         state.raf=requestAnimationFrame(tick);
       };
