@@ -360,3 +360,14 @@ def test_local_device_polling_is_responsive_and_uses_bounded_backoff():
     assert client.local_device_poll_delay(60,True)==60
     assert client.local_device_poll_delay(60,False)==5
 
+
+
+def test_windows_dot_client_build_embeds_current_release_version():
+    root=Path(__file__).resolve().parents[1]
+    build=(root/"scripts"/"build_dot_local_client.ps1").read_text(encoding="utf-8")
+    version=(root/"scripts"/"dot_local_client_version.txt").read_text(encoding="utf-8")
+    assert "--version-file scripts/dot_local_client_version.txt" in build
+    assert "filevers=(0, 22, 312, 0)" in version
+    assert "prodvers=(0, 22, 312, 0)" in version
+    assert 'StringStruct("ProductVersion", "0.22.312")' in version
+    assert 'StringStruct("OriginalFilename", "Chat2API-Dot-LocalClient.exe")' in version
