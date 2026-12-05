@@ -1836,7 +1836,7 @@
       }
     }
     let root = null;
-    const captureRootsForContext=baseScopedRoots ? [...baseScopedRoots] : [];
+    const openPortalOwnersForContext=new Map();
     if (scopedRoots?.length) {
       const children = [];
       const baseRoots=[...scopedRoots];
@@ -1864,7 +1864,7 @@
             active.nativeStructuralFailure="interactive-dialog-portal-empty";
             return null;
           }
-          captureRootsForContext.push(panel);
+          openPortalOwnersForContext.set(panel,owner.trigger);
         }
         let label=controlLabel(panel);
         if (!label || label.length>160) label="对话框";
@@ -1900,7 +1900,7 @@
     nativeControlTargetsByRequest.set(active.requestId, revisions);
     nativeControlLatestRevision.set(active.requestId, revision);
     if (scopedRoots?.length && (controlTargets.size || canvasRasters) && !active.nativeGraphicsUnsupported) {
-      nativeControlCaptureContexts.set(active.requestId,{active,revision,roots:[...captureRootsForContext],root,canvasRasters,imageCount:images,canvasElements:[...canvasElements],controlCount:controlTargets.size});
+      nativeControlCaptureContexts.set(active.requestId,{active,revision,roots:[...scopedRoots],openPortalOwners:openPortalOwnersForContext,root,canvasRasters,imageCount:images,canvasElements:[...canvasElements],controlCount:controlTargets.size});
     } else nativeControlCaptureContexts.delete(active.requestId);
     while (nativeControlTargetsByRequest.size > 24) {
       const oldest = nativeControlTargetsByRequest.keys().next().value;
@@ -3461,11 +3461,24 @@
     const context=nativeControlCaptureContexts.get(requestId);
     if (context?.revision===Number(message.revision)) {
       const current=globalThis.__CHAT2API_NATIVE_DOM_EVIDENCE_V1__?.replyRoots?.(context.active);
-      const target=nativeControlTargetsByRequest.get(requestId)?.get(context.revision)
-        ?.get(String(message.interaction_id || ""))?.element;
+      const binding=nativeControlTargetsByRequest.get(requestId)?.get(context.revision)
+        ?.get(String(message.interaction_id || ""));
+      const target=binding?.element;
       if (!Array.isArray(current?.roots) || current.roots.length!==context.roots.length ||
           current.roots.some((root,index)=>root!==context.roots[index] || !root.isConnected) ||
-          !target || !context.roots.some(root=>root===target || root.contains?.(target))) {
+          !target) {
+        sendResponse({ok:false,error:"native-interaction-reply-scope-changed"});
+        return false;
+      }
+      // A portal is not a reply root. Permit only its captured dialog action,
+      // while the original trigger still uniquely owns that exact open panel.
+      const panel=binding.kind==="dialog-action" ? binding.group : null;
+      const owner=panel && context.openPortalOwners?.get(panel);
+      const inCapturedPortal=Boolean(owner && panel.contains?.(target) &&
+        nativeDialogPortalOwnerForPanel(panel,current.roots)===owner &&
+        owner.getAttribute?.("aria-expanded")==="true" &&
+        nativeDialogPortalSafe(owner,panel,current.roots) && nativeDialogIsOpen(panel));
+      if (!context.roots.some(root=>root===target || root.contains?.(target)) && !inCapturedPortal) {
         sendResponse({ok:false,error:"native-interaction-reply-scope-changed"});
         return false;
       }

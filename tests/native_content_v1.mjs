@@ -2940,26 +2940,37 @@ assert.equal(portalDialogNode.control.open,true);
 assert.equal(portalDialogNode.control.source_id,"portal-export-dialog");
 assert.equal(portalDialogNode.control.trigger_interaction_id,portalTriggerNode.interaction_id);
 assert.equal(portalDialogNode.children[0].control.kind,"action");
-const dispatchPortalAction=(action,interactionId,value,actionId="e".repeat(32))=>{
-  let response=null;
-  portalInteractionListener({
-    type:"chat2api.native.interaction",request_id:portalRequestId,
-    action_id:actionId,revision:portalSnapshot.revision,
-    interaction_id:interactionId,action,value,
-  },{},result=>{response=result;});
-  return response===null?null:JSON.parse(JSON.stringify(response));
-};
+const dispatchPortalAction=(action,interactionId,value,actionId="e".repeat(32))=>
+  new Promise(resolve=>{
+    portalInteractionListener({
+      type:"chat2api.native.interaction",request_id:portalRequestId,
+      action_id:actionId,revision:portalSnapshot.revision,
+      interaction_id:interactionId,action,value,
+    },{},result=>resolve(JSON.parse(JSON.stringify(result))));
+  });
 portalBody.childNodes=portalBody.childNodes.filter(node=>node!==portalDialog);
 portalDialog.parentElement=null;
-assert.equal(dispatchPortalAction("activate",portalDialogNode.children[0].interaction_id,null).ok,false,
+assert.equal((await dispatchPortalAction("activate",portalDialogNode.children[0].interaction_id,null)).ok,false,
   "a portal dialog moved outside document.body must lose its interaction lease");
 portalBody.childNodes.push(portalDialog);
 portalDialog.parentElement=portalBody;
 portalTrigger.setAttribute("aria-controls","replaced-dialog-id");
-assert.equal(dispatchPortalAction("activate",portalDialogNode.children[0].interaction_id,null).ok,false,
+assert.equal((await dispatchPortalAction("activate",portalDialogNode.children[0].interaction_id,null)).ok,false,
   "a portal trigger whose aria-controls target changes must lose its interaction lease");
 portalTrigger.setAttribute("aria-controls","portal-export-dialog");
-assert.equal(dispatchPortalAction("activate",portalDialogNode.children[0].interaction_id,null).ok,true);
+const replacementPortalTrigger=new Element("BUTTON",[],{...portalTrigger.attributes});
+replacementPortalTrigger.type="button";
+replacementPortalTrigger.disabled=false;
+portalReplyRoot.childNodes=[replacementPortalTrigger];
+attachPortalDocument(replacementPortalTrigger,portalReplyRoot);
+portalTrigger.parentElement=null;
+assert.equal((await dispatchPortalAction("activate",portalDialogNode.children[0].interaction_id,null)).ok,false,
+  "replacing the captured trigger must not authorize actions in its old portal");
+assert.equal(portalDialogButton.dispatchedEvents.includes("click"),false);
+portalReplyRoot.childNodes=[portalTrigger];
+attachPortalDocument(portalTrigger,portalReplyRoot);
+replacementPortalTrigger.parentElement=null;
+assert.equal((await dispatchPortalAction("activate",portalDialogNode.children[0].interaction_id,null)).ok,true);
 assert.ok(portalDialogButton.dispatchedEvents.includes("click"));
 
 const duplicatePortalNode=new Element("DIV",[],{id:"portal-export-dialog",role:"dialog"});
@@ -2969,6 +2980,5 @@ const duplicatePortalSnapshot=portalApi.snapshot({
   requestId:"req_native_external_dialog_duplicate",submitStartedAt:Date.now(),
   lastCandidateNode:portalReplyRoot,
 });
-assert.ok(duplicatePortalSnapshot);
-assert.equal(duplicatePortalSnapshot.root.children[0].children.length,0,
-  "duplicate portal IDs must not be trusted as a dialog association");
+assert.equal(duplicatePortalSnapshot,null,
+  "with duplicate portal IDs and no other safe reply content, the native snapshot must be rejected");
