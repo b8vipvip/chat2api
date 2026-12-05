@@ -1241,7 +1241,7 @@ def _verified_planner_candidate(row, request_id, owner_key_id):
             or row.get("execution_mode") != "mode1"
             or row.get("status") not in {"error", "stalled"}
             or row.get("response_text_available") is not False
-            or row.get("response_text") not in {"", None}
+            or row.get("response_text") not in ("", None)
             or row.get("response_text_provisional_unverified") is not True
             or row.get("model_response_ok") is not True
             or row.get("model_response_status") != 200
@@ -1289,8 +1289,10 @@ def _verified_planner_candidate(row, request_id, owner_key_id):
     if not isinstance(calls, list) or not 1 <= len(calls) <= 3:
         return None
     for call in calls:
-        if (not isinstance(call, dict) or set(call) != {"name", "arguments"}
-                or call.get("name") not in _TOOLS or not isinstance(call.get("arguments"), dict)):
+        if not isinstance(call, dict) or set(call) != {"name", "arguments"}:
+            return None
+        name = call.get("name")
+        if not isinstance(name, str) or name not in _TOOLS or not isinstance(call.get("arguments"), dict):
             return None
     return candidate
 
