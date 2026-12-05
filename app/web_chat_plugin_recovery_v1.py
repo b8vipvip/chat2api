@@ -1324,7 +1324,7 @@ async def _model(app, uid, conversation, model, reservation, messages, *, planne
             if planner and row.get("status") in {"error","stalled"}:
                 candidate = _verified_planner_candidate(row,rid,principal.key_id)
                 if candidate is not None:
-                    logger.warning("Recovered owner-bound native planner JSON after stream abort: request_id=%s",rid)
+                    logger.warning("Recovered owner-bound native planner JSON after stream abort: request_id=%s chars=%s native_revision=%s",rid,len(candidate),row.get("diagnostics",{}).get("native_snapshot_received_revision"))
                     return candidate,rid
             raise RuntimeError("original request failed")
         raise PendingOriginal()
@@ -1353,7 +1353,7 @@ async def _model(app, uid, conversation, model, reservation, messages, *, planne
                 failed_row = (await asyncio.to_thread(telemetry.get_many_persisted,{rid})).get(rid)
             candidate = _verified_planner_candidate(failed_row,rid,principal.key_id)
             if candidate is not None:
-                logger.warning("Recovered owner-bound native planner JSON after stream abort: request_id=%s",rid)
+                logger.warning("Recovered owner-bound native planner JSON after stream abort: request_id=%s chars=%s native_revision=%s",rid,len(candidate),failed_row.get("diagnostics",{}).get("native_snapshot_received_revision"))
                 return candidate,rid
         raise RuntimeError("model failed")
     text = json.loads(response.body)["choices"][0]["message"]["content"]
