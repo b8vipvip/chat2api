@@ -447,7 +447,7 @@ assert.ok(findAll(googlePlaySourceHost,node=>node.className==="native-source-chi
 assert.ok(googlePlaySourceLinks[0].childNodes.some(node=>node.textContent==="Vietnamese lunar calendar app."));
 sourceChipWrapper.events.mouseleave();
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false");
-const sourceChipLinks=findAll(document.body,node=>node.className==="native-source-chip-links")[0];
+const sourceChipLinks=googlePlayPopover;
 assert.ok(sourceChipLinks);
 sourceChipWrapper.rect={left:10,top:8,width:100,height:20};
 sourceChipTrigger.click();
