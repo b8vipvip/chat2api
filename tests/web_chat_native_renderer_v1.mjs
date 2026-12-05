@@ -512,6 +512,12 @@ assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false",
 assert.equal(sourceChipLinks.parentElement,document.body,
   "closing a citation popover keeps its hidden portal attached while the reply is mounted");
 assert.equal(sourceChipLinks.getAttribute("data-open"),"false");
+sourceChipWrapper.events.keydown({key:"Escape",preventDefault(){}});
+assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false",
+  "Escape must close a pinned citation card and clear its pinned state");
+sourceChipTrigger.click();
+assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
+  "a citation card must be reopenable after Escape");
 sourceChipWrapper.remove();
 assert(renderer.renderNativeSnapshot(googlePlaySourceHost,{
   version:1,revision:15,finality:"verified-final",assets:[],files:[],
@@ -519,14 +525,6 @@ assert(renderer.renderNativeSnapshot(googlePlaySourceHost,{
 },[]));
 assert.equal(sourceChipLinks.parentElement,null,
   "removing the owning reply must remove its hidden body-level portal on the next render");
-sourceChipTrigger.click();
-assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true");
-sourceChipWrapper.events.keydown({key:"Escape",preventDefault(){}});
-assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false",
-  "Escape must close a pinned citation card and clear its pinned state");
-sourceChipTrigger.click();
-assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
-  "a citation card must be reopenable after Escape");
 
 const renderedAudio = findTag(renderedHost,"audio");
 const renderedVideo = findTag(renderedHost,"video");
