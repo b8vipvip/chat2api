@@ -1623,22 +1623,63 @@ def test_github_repository_overview_paginates_and_rejects_ambiguous_short_names(
     assert recovery._next_github_repository_overview_calls([first_page], prompt) == [
         {"name": "github.list_user_repositories", "arguments": {"page": 2}},
     ]
-    ambiguous = {
+
+    # A single basename match on page one is not unique until all pages have
+    # been checked; page two may contain a second repository with that name.
+    first_page_with_match = {
         "tool": "github.list_user_repositories", "arguments": {},
         "result": {"status": 200, "body": {
-            "data": [
-                {"full_name": "owner-a/test-git", "description": "first"},
-                {"full_name": "owner-b/test-git", "description": "second"},
-            ],
-            "pagination": {"page": 1, "has_more": False},
+            "data": [{
+                "full_name": "owner-a/test-git", "description": "first",
+                "default_branch": "main",
+            }],
+            "pagination": {"page": 1, "has_more": True},
         }},
     }
-    assert recovery._next_github_repository_overview_calls([ambiguous], prompt) == []
-    answer, success = recovery._github_repository_overview_answer([ambiguous], prompt)
+    assert recovery._next_github_repository_overview_calls([first_page_with_match], prompt) == [
+        {"name": "github.list_user_repositories", "arguments": {"page": 2}},
+    ]
+
+    second_page_unique = {
+        "tool": "github.list_user_repositories", "arguments": {"page": 2},
+        "result": {"status": 200, "body": {
+            "data": [{"full_name": "owner-a/another", "default_branch": "main"}],
+            "pagination": {"page": 2, "has_more": False},
+        }},
+    }
+    assert recovery._next_github_repository_overview_calls(
+        [first_page_with_match, second_page_unique], prompt,
+    ) == [{
+        "name": "github.list_directory",
+        "arguments": {"repository": "owner-a/test-git", "path": "", "ref": "main"},
+    }]
+
+    second_page_ambiguous = {
+        "tool": "github.list_user_repositories", "arguments": {"page": 2},
+        "result": {"status": 200, "body": {
+            "data": [{"full_name": "owner-b/test-git", "description": "second"}],
+            "pagination": {"page": 2, "has_more": False},
+        }},
+    }
+    ambiguous_pages = [first_page_with_match, second_page_ambiguous]
+    assert recovery._next_github_repository_overview_calls(ambiguous_pages, prompt) == []
+    answer, success = recovery._github_repository_overview_answer(ambiguous_pages, prompt)
     assert success is False
     assert "多个名为 test-git 的仓库" in answer
     assert "owner-a/test-git" in answer and "owner-b/test-git" in answer
 
+    capped = {
+        "tool": "github.list_user_repositories", "arguments": {"page": 100},
+        "result": {"status": 200, "body": {
+            "data": [{"full_name": "owner-a/test-git", "description": "first"}],
+            "pagination": {"page": 100, "has_more": True},
+        }},
+    }
+    assert recovery._next_github_repository_overview_calls([capped], prompt) == []
+    answer, success = recovery._github_repository_overview_answer([capped], prompt)
+    assert success is False
+    assert "100 页安全上限" in answer
+    assert "owner/repository" in answer
 
 def test_detached_named_repository_overview_avoids_planner_and_returns_readme(tmp_path,monkeypatch):
     prompt = "@github 我test-git仓库这个项目是做什么的?"
