@@ -50,15 +50,15 @@ def test_request_history_v94_normalizer_replaces_base_owner_instead_of_wrapping_
     assert "时间（北京时间）" in html
     assert "<th>请求ID</th>" in html
     assert "<th>设备标识</th>" in html
-    assert "<th>操作</th>" in html
+    assert "<th>操作</th>" not in html
     assert "<th>对话</th>" in html
     assert html.count("<th>日志</th>") == 1
-    assert "requestHistoryActionCell" in html
-    assert "colSpan=15" in html
+    assert "requestHistoryActionCell" not in html
+    assert "available_actions" not in html
+    assert "colSpan=14" in html
     assert "body.replaceChildren()" in html
     assert "requestHistoryCell" in html
     assert "requestHistoryButton" in html
-    assert "available_actions" in html or "requestHistoryActionCell" in html
     assert "textContent=requestHistoryText(value)" in html
     assert "requestId.slice(-4)" in html
     assert "查看对话" in html
