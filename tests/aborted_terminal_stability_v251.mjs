@@ -41,4 +41,96 @@ assert.ok(monitor.includes("response_recovery_rich_tail_complete:"),
   "rich serialization failures need read-only evidence");
 assert.ok(monitor.includes("response_recovery_serializer_chars:"),
   "capture length must be measurable without logging user content");
+const intentStart=source.indexOf("  function requestedUserText(prompt)");
+const intentEnd=source.indexOf("\\n  function isLocalImageBuildCommand",intentStart);
+assert.ok(intentStart>=0&&intentEnd>intentStart);
+const intentContext={};
+vm.runInNewContext(source.slice(intentStart,intentEnd)+
+  "\\nthis.isImageCreationRequest=isImageCreationRequest;",intentContext);
+const ordinaryCustomerServicePrompt=[
+  "system: 你是淘宝店铺客服助手。",
+  "真人客服式会话规则：生成答案后如果买家又发来新消息，旧答案应作废，结合新消息重新生成。看到[图片]、[视频]、[语音]等占位符时，不得假装看懂。",
+  "user: [2026-12-05 14:03:12 买家] [图片]"
+].join("\\n");
+assert.equal(intentContext.isImageCreationRequest(ordinaryCustomerServicePrompt),false,
+  "a style instruction saying 生成答案 and later mentioning [图片] is not image generation");
+assert.equal(intentContext.isImageCreationRequest("请生成一张猫咪的图片，背景为蓝色。"),true,
+  "a direct image object after the creation verb remains an image request");
+assert.equal(intentContext.isImageCreationRequest("Generate an image of a cat."),true,
+  "English direct image-generation intent remains supported");
+assert.equal(intentContext.isImageCreationRequest("生成一份交接说明，包含图片链接。"),false,
+  "an image mentioned in a later clause is not the direct output object");
+
+const identityStart=source.indexOf("  function verifiedNativeIdentityAbortedShortCandidate");
+const identityEnd=source.indexOf("\\n  // v246:",identityStart);
+assert.ok(identityStart>=0&&identityEnd>identityStart);
+const replyText="验证码收到，稍等我这边处理。";
+const candidate={isConnected:true,innerText:replyText,textContent:replyText};
+const scope={isConnected:true,innerText:replyText,textContent:replyText,
+  contains:node=>node===candidate};
+const identityHelper={resolveRequest:(_active,node)=>({
+  ok:node===candidate,node:scope,candidate_count:node===candidate?1:0
+})};
+const identityContext={
+  normalize:value=>String(value||"").replace(/\\s+/g," ").trim().normalize("NFC"),
+  shortRolelessSourceOverlap:(answer,observed)=>{
+    const text=String(answer||"").replace(/\\s+/g," ").trim();
+    const source=String(observed||"").replace(/\\s+/g," ").trim();
+    if(source.length<3||!text)return false;
+    if(text.includes(source))return true;
+    const width=source.length>=12?8:source.length;
+    for(let i=0;i+width<=source.length;i++)if(text.includes(source.slice(i,i+width)))return true;
+    return false;
+  },
+  upstreamStillWorking:()=>false,
+  promptStillPresent:()=>false,
+  transientText:()=>false,
+  internalToolPayload:()=>false,
+  visible:()=>true,
+  document:{},
+  globalThis:{__CHAT2API_NATIVE_MESSAGE_IDENTITY_V291__:identityHelper},
+};
+vm.runInNewContext(source.slice(identityStart,identityEnd)+
+  "\\nthis.verify=verifiedNativeIdentityAbortedShortCandidate;",identityContext);
+const active={
+  nativeMessageIdentityBound:true,
+  nativeMessageIdentityReason:"verified-native-message-id",
+  nativeVerifiedReplyScope:scope,
+  networkTerminalText:replyText,
+  networkObservedText:replyText,
+  networkTerminalStreamId:"stream-1",
+  networkStreamResponseId:"stream-1",
+  networkUnverifiedStreamId:"stream-1",
+  networkTerminalAt:1000,
+  networkTerminalTransportErrorAt:1200,
+  networkTerminalTransportDoneAt:0,
+  networkTerminalEvidenceSource:"sse-protocol-complete",
+  networkTerminalTransportErrorReason:"network-observer-read-AbortError",
+  networkStreamSeen:true,
+  networkStreamResponseStatus:200,
+  promptNormalized:"处理当前买家消息",
+};
+const current={reason:"fresh-roleless-short-answer-v245",isNew:true,
+  latest:candidate,text:replyText};
+const accepted=identityContext.verify(active,current,false);
+assert.ok(accepted,"explicit SSE terminal plus a unique same-request native message ID can recover a short reply");
+assert.equal(accepted.streamId,"stream-1");
+assert.equal(identityContext.verify(active,current,true),null,
+  "an active generation can never be completed from DOM stability alone");
+assert.equal(identityContext.verify({...active,nativeMessageIdentityBound:false},current,false),null,
+  "without the shared native message identity the abort remains unverified");
+assert.equal(identityContext.verify({...active,networkUnverifiedStreamId:"stream-2"},current,false),null,
+  "a newer or mismatched stream cannot inherit the old terminal");
+assert.equal(identityContext.verify({...active,networkTerminalTransportErrorReason:"network-observer-read-TypeError"},current,false),null,
+  "only the observed page-owned AbortError recovery path is eligible");
+assert.equal(identityContext.verify({...active,networkTerminalEvidenceSource:"stream-eof"},current,false),null,
+  "an EOF label without an explicit terminal source is not accepted");
+
+assert.ok(monitor.includes("verifiedNativeIdentityAbortedShortCandidate(active,current,generating)"));
+assert.ok(monitor.includes("await native.capture(active,true)"));
+assert.ok(monitor.includes("active.nativeFinalCaptureCommitted!==true"));
+assert.ok(monitor.includes("abortedReplyStableSince(nativeIdentityAbortCandidateSince"));
+assert.ok(monitor.includes("verified-aborted-sse-native-message-id-v291"));
+console.log("Image-intent clause boundary and native-ID aborted-SSE recovery contracts passed");
+
 console.log("Short-only stable gate, monotonic policy and rich recovery evidence passed");
