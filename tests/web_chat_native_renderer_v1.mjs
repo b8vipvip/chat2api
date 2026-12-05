@@ -7,15 +7,18 @@ const stylesheet = await readFile(new URL("../app/chat_client_v1.css", import.me
 class FakeElement {
   constructor(tagName) {
     this.tagName=tagName; this.childNodes=[]; this.style={}; this.attributes={};
-    this.parentElement=null; this.className=""; this.disabled=false;
+    this.parentElement=null; this.className=""; this.disabled=false; this.dataset={};
     this.classList={
       contains:name=>String(this.className||"").split(/\s+/).includes(name),
       add:name=>{if(!this.classList.contains(name))this.className=[this.className,name].filter(Boolean).join(" ");},
       remove:name=>{this.className=String(this.className||"").split(/\s+/).filter(item=>item&&item!==name).join(" ");},
     };
   }
-  appendChild(node) { if(node && typeof node==="object")node.parentElement=this; this.childNodes.push(node); return node; }
+  appendChild(node) { if(node && typeof node==="object"){node.remove?.();node.parentElement=this;} this.childNodes.push(node); return node; }
   append(...nodes) { for(const node of nodes)this.appendChild(node); }
+  remove() { if(this.parentElement){const parent=this.parentElement;parent.childNodes=parent.childNodes.filter(child=>child!==this);this.parentElement=null;} }
+  get isConnected() { for(let node=this;node;node=node.parentElement)if(node===document.body)return true; return false; }
+  matches(selector) { return selector!==":hover"; }
   replaceChildren(...nodes) { this.childNodes=[]; this.append(...nodes); }
   setAttribute(name,value) { this.attributes[name]=value; }
   getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attributes,name)?this.attributes[name]:null; }
@@ -57,6 +60,7 @@ const windowListeners=new Map();
 const documentListeners=new Map();
 const document = {
   visibilityState:"visible",
+  body:new FakeElement("body"),
   addEventListener:(name,callback)=>documentListeners.set(name,callback),
   createElement:(tag)=>new FakeElement(tag),
   createElementNS:(_namespace,tag)=>new FakeElement(tag),
@@ -68,6 +72,7 @@ const window = {
   innerWidth:1024,
   innerHeight:768,
   addEventListener:(name,callback)=>windowListeners.set(name,callback),
+  removeEventListener:(name,callback)=>{if(windowListeners.get(name)===callback)windowListeners.delete(name);},
 };
 vm.runInNewContext(source, {window, URL, document});
 const renderer = window.Chat2APINativeRendererV1;
@@ -372,14 +377,16 @@ const sourceChipHost=new FakeElement("host");
 assert(renderer.renderNativeSnapshot(sourceChipHost,sourceChipSnapshot,[]));
 assert.equal(findAll(sourceChipHost,node=>node.className==="native-inline-reference").length,0);
 assert(renderer.renderNativeSnapshot(sourceChipHost,sourceChipSnapshot,sourceChipReferences));
-const inlineSourceLinks=findAll(sourceChipHost,node=>node.className==="native-inline-reference");
+const inlineSourceLinks=findAll(document.body,node=>node.className==="native-inline-reference");
 assert.equal(inlineSourceLinks.length,4);
 assert.deepEqual(inlineSourceLinks.map(node=>node.href),sourceChipReferences.map(item=>item.url));
-const sourceChipLinkGroups=findAll(sourceChipHost,node=>node.className==="native-source-chip-links");
+const sourceChipLinkGroups=findAll(document.body,node=>node.className==="native-source-chip-links");
 assert.equal(sourceChipLinkGroups.length,1,
   "nested flex wrappers must not split or duplicate one grouped source chip");
 assert.equal(sourceChipLinkGroups[0].childNodes.length,4);
 assert.equal(findAll(sourceChipHost,node=>node.className==="native-source-reference").length,0);
+assert.equal(findAll(sourceChipHost,node=>node.className==="native-source-chip-links").length,0,
+  "citation links must not remain nested inside the reply/article stacking context");
 
 // Newer source pills may show the publisher/title rather than a hostname.
 const titleOnlyHost=new FakeElement("host");
@@ -401,7 +408,7 @@ const genericSourceSnapshot={version:1,revision:16,finality:"verified-final",ass
     tag:"span",style:{display:"inline-flex"},text:"Sources +2"
   }]}]}};
 assert(renderer.renderNativeSnapshot(genericSourceHost,genericSourceSnapshot,sourceChipReferences));
-const genericSourceLinks=findAll(genericSourceHost,node=>node.className==="native-inline-reference");
+const genericSourceLinks=findAll(document.body,node=>node.className==="native-inline-reference");
 assert.equal(genericSourceLinks.length,3);
 assert.deepEqual(genericSourceLinks.map(node=>node.href),sourceChipReferences.slice(0,3).map(item=>item.url));
 
@@ -417,10 +424,10 @@ const googlePlaySourceReferences=[
   {url:"https://docs.python.org/3/",title:"Python docs",snippet:"Not part of the Google Play source group."},
 ];
 assert(renderer.renderNativeSnapshot(googlePlaySourceHost,googlePlaySourceSnapshot,googlePlaySourceReferences));
-const googlePlaySourceLinks=findAll(googlePlaySourceHost,node=>node.className==="native-inline-reference");
+const googlePlaySourceLinks=findAll(document.body,node=>node.className==="native-inline-reference");
 assert.equal(googlePlaySourceLinks.length,3);
 assert.deepEqual(googlePlaySourceLinks.map(node=>node.href),googlePlaySourceReferences.slice(0,3).map(item=>item.url));
-const googlePlayPopover=findAll(googlePlaySourceHost,node=>node.className==="native-source-chip-links")[0];
+const googlePlayPopover=findAll(document.body,node=>node.className==="native-source-chip-links")[0];
 assert.ok(googlePlayPopover);
 assert.equal(googlePlayPopover.childNodes.length,3);
 assert.ok(findAll(googlePlaySourceHost,node=>node.className==="native-source-chip-trigger").length===1);
@@ -429,32 +436,37 @@ const sourceChipWrapper=findAll(googlePlaySourceHost,node=>node.className==="nat
 const sourceChipTrigger=findAll(googlePlaySourceHost,node=>node.className==="native-source-chip-trigger")[0];
 assert.ok(sourceChipWrapper && sourceChipTrigger);
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false");
-const sourceChipLinks=findAll(sourceChipWrapper,node=>node.className==="native-source-chip-links")[0];
+const sourceChipLinks=findAll(document.body,node=>node.className==="native-source-chip-links")[0];
 assert.ok(sourceChipLinks);
 sourceChipWrapper.rect={left:10,top:8,width:100,height:20};
 sourceChipTrigger.click();
-assert.equal(sourceChipLinks.style.top,"calc(100% + 8px)",
+assert.equal(sourceChipLinks.style.position,"fixed");
+assert.equal(sourceChipLinks.style.top,"28px",
   "citation cards near the top of the viewport must open below the source chip");
-assert.equal(sourceChipLinks.style.bottom,"auto");
+assert.equal(sourceChipLinks.getAttribute("data-open"),"true");
+assert.equal(sourceChipLinks.parentElement,document.body,
+  "citation popovers must be portaled outside the reply/article stacking context");
 sourceChipTrigger.click();
+sourceChipLinks.rect={left:0,top:0,width:360,height:300};
 sourceChipWrapper.rect={left:900,top:700,width:100,height:20};
 sourceChipTrigger.click();
-assert.equal(sourceChipLinks.style.top,"auto",
+assert.equal(sourceChipLinks.style.top,"400px",
   "citation cards near the bottom of the viewport must open above the source chip");
-assert.equal(sourceChipLinks.style.bottom,"calc(100% + 8px)");
-assert.equal(sourceChipLinks.style.left,"auto");
-assert.equal(sourceChipLinks.style.right,"0");
+assert.equal(sourceChipLinks.style.bottom,"auto");
+assert.equal(sourceChipLinks.style.left,"640px");
 sourceChipTrigger.click();
 window.innerHeight=240;
+sourceChipLinks.rect={left:0,top:0,width:360,height:300};
 sourceChipWrapper.rect={left:10,top:110,width:100,height:20};
 sourceChipTrigger.click();
-assert.equal(sourceChipLinks.style.top,"calc(100% + 8px)",
-  "when neither side fits the estimated card height, the larger available side must be selected");
+assert.equal(sourceChipLinks.style.top,"130px",
+  "when neither side fits, the larger available side must be selected");
 assert.equal(sourceChipLinks.style.bottom,"auto");
+assert.equal(sourceChipLinks.style.maxHeight,"102px");
 sourceChipTrigger.click();
 window.innerHeight=768;
-assert.match(stylesheet, /\.native-source-chip-links\s*\{display:none;/);
-assert.match(stylesheet, /\.native-source-chip-trigger\[aria-expanded="true"\]\+\.native-source-chip-links\s*\{display:grid\}/);
+assert.match(stylesheet, /\.native-source-chip-links\s*\{display:none;position:fixed;/);
+assert.match(stylesheet, /\.native-source-chip-links\[data-open="true"\]\s*\{display:grid\}/);
 assert.doesNotMatch(stylesheet,/native-source-chip-with-links:not\(\.native-source-chip-dismissed\):(hover|focus-within)/,
   "popover visibility must follow aria-expanded so outside-click dismissal wins over focus CSS");
 assert.match(stylesheet,/\.native-reference-overlay\{position:fixed;/,
@@ -486,6 +498,8 @@ assert.equal(documentListeners.has("pointerdown"),true,
 documentListeners.get("pointerdown")({target:googlePlaySourceHost});
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false",
   "clicking outside a citation popover must close it");
+assert.equal(sourceChipLinks.parentElement,null,
+  "closing a citation popover must remove the body-level portal");
 sourceChipTrigger.click();
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true");
 sourceChipWrapper.events.keydown({key:"Escape",preventDefault(){}});
