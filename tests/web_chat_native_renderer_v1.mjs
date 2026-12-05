@@ -1606,6 +1606,9 @@ const externalDialogSnapshot={
       {tag:"button",interaction_id:"nc_61_2",control:{
         kind:"action",label:"Confirm export",disabled:false,
       }},
+      {tag:"button",interaction_id:"nc_61_3",control:{
+        kind:"action",label:"Cancel export",disabled:false,
+      }},
     ]},
   ]},
 };
@@ -1633,6 +1636,28 @@ assert.equal(renderedDialogTrigger.getAttribute("aria-controls"),renderedPortalD
 assert.equal(renderedPortalDialog.getAttribute("role"),"dialog");
 assert.equal(renderedPortalDialog.getAttribute("aria-label"),"Export options");
 assert.equal(renderedPortalDialog.getAttribute("aria-modal"),"true");
+const renderedDialogActions=findAll(document.body,node=>node.className==="native-action-control");
+assert.equal(renderedDialogActions.length,2);
+assert.equal(document.activeElement,renderedDialogActions[0],
+  "opening a modal dialog moves focus to its first available action");
+document.activeElement=renderedDialogActions[1];
+let forwardTabPrevented=false;
+await renderedPortalDialog.dispatchEvent({
+  type:"keydown",key:"Tab",shiftKey:false,
+  preventDefault(){forwardTabPrevented=true;},stopPropagation(){},
+});
+assert.equal(forwardTabPrevented,true);
+assert.equal(document.activeElement,renderedDialogActions[0],
+  "Tab is trapped at the end of the modal dialog");
+document.activeElement=renderedDialogActions[0];
+let reverseTabPrevented=false;
+await renderedPortalDialog.dispatchEvent({
+  type:"keydown",key:"Tab",shiftKey:true,
+  preventDefault(){reverseTabPrevented=true;},stopPropagation(){},
+});
+assert.equal(reverseTabPrevented,true);
+assert.equal(document.activeElement,renderedDialogActions[1],
+  "Shift+Tab is trapped at the start of the modal dialog");
 await renderedPortalDialog.dispatchEvent({
   type:"keydown",key:"Escape",preventDefault(){},stopPropagation(){},
 });
@@ -1685,6 +1710,8 @@ const manySourceSnapshot={
 const manySourceHost=new FakeElement("host");
 assert.equal(interactiveRenderer.validateSnapshot(manySourceSnapshot),true);
 assert.equal(interactiveRenderer.renderNativeSnapshot(manySourceHost,manySourceSnapshot,manySourceReferences),true);
+assert.equal(closedDialogOverlay.parentElement,null,
+  "detaching the owner host prunes its remaining hidden dialog portal");
 const manySourceWrapper=findAll(manySourceHost,node=>node.className==="native-source-chip-with-links")[0];
 const manySourceTrigger=findAll(manySourceHost,node=>node.className==="native-source-chip-trigger")[0];
 assert.ok(manySourceWrapper && manySourceTrigger);

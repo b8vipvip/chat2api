@@ -26,6 +26,32 @@
       }
     }
   }
+  let nativeDialogPortalObserver=null;
+  function ensureNativeDialogPortalObserver() {
+    if(nativeDialogPortalObserver || typeof MutationObserver!=="function" || !document.body)return;
+    nativeDialogPortalObserver=new MutationObserver(()=>pruneNativeDialogPortals());
+    nativeDialogPortalObserver.observe(document.body,{childList:true,subtree:true});
+  }
+  function nativeDialogFocusableElements(root) {
+    const focusable=[];
+    const pending=Array.from(root?.childNodes || []);
+    while(pending.length) {
+      const node=pending.shift();
+      if(!node || typeof node!=="object")continue;
+      const tag=String(node.tagName||"").toLowerCase();
+      const hidden=node.hidden===true || node.getAttribute?.("aria-hidden")==="true";
+      const disabled=node.disabled===true || node.getAttribute?.("aria-disabled")==="true";
+      const href=node.getAttribute?.("href");
+      const tabIndex=node.getAttribute?.("tabindex");
+      const nativeFocusable=["button","input","select","textarea"].includes(tag) ||
+        tag==="a" && href!==null;
+      const tabFocusable=tabIndex!==null && Number(tabIndex)>=0;
+      if(!hidden && !disabled && node.isConnected!==false && (nativeFocusable || tabFocusable))
+        focusable.push(node);
+      pending.push(...Array.from(node.childNodes || []).filter(child=>child && typeof child==="object"));
+    }
+    return focusable;
+  }
 
   function ensureSourceChipPopoverDismissal() {
     if (sourceChipPopoverDismissalBound || typeof document.addEventListener !== "function") return;
@@ -2074,13 +2100,29 @@
       if(!value.style?.backgroundColor)element.style.backgroundColor="rgba(127,127,127,0.98)";
       if(dialog.open){
         element.addEventListener("keydown",event=>{
-          if(event.key!=="Escape")return;
-          event.preventDefault?.();
-          event.stopPropagation?.();
-          const owner=context.dialogTriggers?.get(dialog.trigger_interaction_id);
-          if(owner && !owner.disabled && owner.getAttribute?.("aria-busy")!=="true"){
-            owner.click?.();
-            owner.focus?.();
+          if(event.key==="Escape"){
+            event.preventDefault?.();
+            event.stopPropagation?.();
+            const owner=context.dialogTriggers?.get(dialog.trigger_interaction_id);
+            if(owner && !owner.disabled && owner.getAttribute?.("aria-busy")!=="true"){
+              owner.click?.();
+              owner.focus?.();
+            }
+            return;
+          }
+          if(event.key!=="Tab" || !dialog.modal)return;
+          const focusable=nativeDialogFocusableElements(element);
+          if(!focusable.length){
+            event.preventDefault?.();
+            element.focus?.();
+            return;
+          }
+          const first=focusable[0],last=focusable[focusable.length-1];
+          const active=document.activeElement;
+          if(event.shiftKey && (active===first || active===element)){
+            event.preventDefault?.();last.focus?.();
+          } else if(!event.shiftKey && (active===last || active===element)){
+            event.preventDefault?.();first.focus?.();
           }
         });
       }
@@ -2246,12 +2288,17 @@
       }
       overlay.appendChild(element);
       portalHost.appendChild(overlay);
+      ensureNativeDialogPortalObserver();
       nativeDialogPortals.set(overlay,{
         host:context.host,trigger,triggerId:dialog.trigger_interaction_id,
         sourceId:dialog.source_id,open:dialog.open,
       });
-      if(dialog.open)element.focus?.();
-      else if(context.previouslyOpenDialogSourceIds?.has(dialog.source_id))trigger?.focus?.();
+      if(dialog.open){
+        const first=nativeDialogFocusableElements(element)[0];
+        (first || element).focus?.();
+      } else if(context.previouslyOpenDialogSourceIds?.has(dialog.source_id)) {
+        context.focusAfterRender=trigger;
+      }
       if(dialog.modal)overlay.addEventListener("click",event=>{
         if(event.target!==overlay || !trigger || trigger.disabled)return;
         trigger.click?.();
@@ -2365,7 +2412,13 @@
       const references = normalizeSourceReferences(sourceReferences);
       const inlineReferenceUrls=new Set();
       const root = document.createElement("div"); root.className = "native-rich-root";
-      root.appendChild(createNode(snapshot.root,snapshot,0,{references,inlineReferenceUrls,layouts:classifyLayout(snapshot.root),replyPalette:snapshot.root.tag==="div" && !snapshot.root.control && !snapshot.root.interaction_id ? snapshot.root.style : null,radioGroups:new Map(),radioSelection:new Map(),radioMembers:new Map(),pendingRadioGroups:new Set(),radioIndex:0,tabSelection:new Map(),pendingTabGroups:new Set(),listboxSelection:new Map(),pendingListboxGroups:new Set(),dialogTriggers:new Map(),host,previouslyOpenDialogSourceIds,prefix:"native-"+(++renderSequence),onInteraction,revision:snapshot.revision}));
+      const renderContext={references,inlineReferenceUrls,layouts:classifyLayout(snapshot.root),
+        replyPalette:snapshot.root.tag==="div" && !snapshot.root.control && !snapshot.root.interaction_id ? snapshot.root.style : null,
+        radioGroups:new Map(),radioSelection:new Map(),radioMembers:new Map(),pendingRadioGroups:new Set(),
+        radioIndex:0,tabSelection:new Map(),pendingTabGroups:new Set(),listboxSelection:new Map(),
+        pendingListboxGroups:new Set(),dialogTriggers:new Map(),host,previouslyOpenDialogSourceIds,
+        prefix:"native-"+(++renderSequence),onInteraction,revision:snapshot.revision};
+      root.appendChild(createNode(snapshot.root,snapshot,0,renderContext));
       const files = document.createElement("div"); files.className = "native-generated-files";
       for (const item of snapshot.files) {
         if (!item || typeof item !== "object" || typeof item.filename !== "string") continue;
@@ -2399,6 +2452,7 @@
         files.appendChild(card);
       }
       host.replaceChildren(state,root);
+      renderContext.focusAfterRender?.focus?.();
       if (files.childNodes.length) host.appendChild(files);
       const remainingReferences=references.filter(reference=>!inlineReferenceUrls.has(reference.url));
       if (remainingReferences.length) {
