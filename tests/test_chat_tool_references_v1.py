@@ -121,11 +121,6 @@ def test_extracts_search_results_references_and_sources_roots() -> None:
 
     assert extract_tool_references(metadata) == [
         {
-            "url": "https://search.example.org/a",
-            "title": "Search result",
-            "snippet": "",
-        },
-        {
             "url": "https://docs.example.org/reference",
             "title": "Reference",
             "snippet": "",
@@ -133,6 +128,11 @@ def test_extracts_search_results_references_and_sources_roots() -> None:
         {
             "url": "https://source.example.org/item",
             "title": "Source",
+            "snippet": "",
+        },
+        {
+            "url": "https://search.example.org/a",
+            "title": "Search result",
             "snippet": "",
         },
     ]
@@ -172,12 +172,6 @@ def test_broker_extracts_forwarded_citation_roots_for_web_chat_mode() -> None:
         event = await state.queue.get()
         assert event["references"] == [
             {
-                "url": "https://search.example.org/a",
-                "title": "Search result",
-                "snippet": "",
-                "id": "turn0search0",
-            },
-            {
                 "url": "https://docs.example.org/reference",
                 "title": "Reference",
                 "snippet": "",
@@ -186,6 +180,12 @@ def test_broker_extracts_forwarded_citation_roots_for_web_chat_mode() -> None:
                 "url": "https://source.example.org/item",
                 "title": "Source",
                 "snippet": "",
+            },
+            {
+                "url": "https://search.example.org/a",
+                "title": "Search result",
+                "snippet": "",
+                "id": "turn0search0",
             },
         ]
 
