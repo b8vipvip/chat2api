@@ -1013,6 +1013,42 @@ DESKTOP_CONFIG_FILES = {"mousepad/mousepadrc", "pcmanfm/default/pcmanfm.conf", "
 MAX_DESKTOP_CONFIG = 128 * 1024
 DESKTOP_WIDTH, DESKTOP_HEIGHT = 800, 450
 MAX_DESKTOP_WINDOWS = 12
+DESKTOP_CHECKPOINT_TEMP_TTL = 60 * 60
+DESKTOP_CHECKPOINT_TEMP_NAME = re.compile(
+    r"^(?:\\.[0-9a-f]{64}\\.[0-9a-f]{32}|"
+    r"\\.retired-[0-9a-f]{64}-[0-9a-f-]{36}\\.bin\\.[0-9a-f]{32})\\.tmp$"
+)
+
+
+def cleanup_desktop_checkpoint_temps(directory_fd):
+    """Reap only stale, private, runner-owned atomic-write leftovers."""
+    directory_info=os.fstat(directory_fd)
+    if (not stat.S_ISDIR(directory_info.st_mode) or directory_info.st_uid!=os.getuid()
+            or directory_info.st_mode&0o077):
+        raise Rejected("Unsafe desktop checkpoint directory permissions")
+    cutoff=time.time()-DESKTOP_CHECKPOINT_TEMP_TTL
+    removed=0
+    for name in os.listdir(directory_fd):
+        if not DESKTOP_CHECKPOINT_TEMP_NAME.fullmatch(name):
+            continue
+        try:
+            info=os.stat(name,dir_fd=directory_fd,follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        # Never follow symlinks, remove hard-linked files, or touch files that
+        # do not match the runner's private temporary-file contract.
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
+                or info.st_mode&0o077 or info.st_nlink!=1
+                or info.st_size>MAX_DESKTOP_IPC or info.st_mtime>cutoff):
+            continue
+        try:
+            os.unlink(name,dir_fd=directory_fd)
+        except FileNotFoundError:
+            continue
+        removed+=1
+    if removed:
+        os.fsync(directory_fd)
+    return removed
 
 
 def desktop_environment(value):
@@ -1435,6 +1471,7 @@ def desktop_checkpoint(owner, task, *, files=None, clear=False, retire=False, en
                     or lock_info.st_mode&0o077 or lock_info.st_nlink!=1):
                 raise Rejected("Unsafe desktop checkpoint transaction lock")
             fcntl.flock(lock_fd,fcntl.LOCK_EX)
+            cleanup_desktop_checkpoint_temps(directory_fd)
             return _desktop_checkpoint_unlocked(
                 owner, task, files=files, clear=clear, retire=retire, environment=environment,
                 image_digest=image_digest, include_environment=include_environment,

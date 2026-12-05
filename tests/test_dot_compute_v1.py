@@ -2635,3 +2635,42 @@ def test_desktop_checkpoint_fails_closed_when_only_previous_generation_is_corrup
 
     with pytest.raises(runner.CheckpointCorrupt,match="no valid recovery generation"):
         runner.desktop_checkpoint(owner,task)
+
+
+def test_orphan_desktop_checkpoint_temps_are_reaped_safely_on_next_transaction(tmp_path,monkeypatch):
+    import os
+    import time
+
+    directory=tmp_path/"desktop-orphan-temps"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"key"
+    key.write_bytes(b"t"*32)
+    key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+    owner,task="a"*64,"b"*36
+
+    stale_atomic=directory/("."+owner+"."+"c"*32+".tmp")
+    stale_retirement=directory/(".retired-"+owner+"-"+task+".bin."+"d"*32+".tmp")
+    recent_atomic=directory/("."+owner+"."+"e"*32+".tmp")
+    unrelated=directory/(".not-a-checkpoint."+"f"*32+".tmp")
+    victim=tmp_path/"outside-victim"
+    victim.write_text("keep")
+    stale_symlink=directory/("."+owner+"."+"9"*32+".tmp")
+    for path in (stale_atomic,stale_retirement,recent_atomic,unrelated):
+        path.write_bytes(b"orphan")
+        path.chmod(0o600)
+    old=time.time()-runner.DESKTOP_CHECKPOINT_TEMP_TTL-60
+    os.utime(stale_atomic,(old,old))
+    os.utime(stale_retirement,(old,old))
+    stale_symlink.symlink_to(victim)
+
+    saved=runner.desktop_checkpoint(owner,task,files=[])
+    assert saved==[]
+    assert not stale_atomic.exists()
+    assert not stale_retirement.exists()
+    assert recent_atomic.exists(),"recent temporary files must not be mistaken for crash leftovers"
+    assert unrelated.exists(),"unrecognized temporary names must be left untouched"
+    assert stale_symlink.is_symlink(),"symlink candidates must never be followed or deleted as regular temp files"
+    assert victim.read_text()=="keep"
