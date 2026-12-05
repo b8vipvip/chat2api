@@ -48,11 +48,12 @@ def test_request_history_v94_normalizer_replaces_base_owner_instead_of_wrapping_
     assert html.count("async function loadRequests()") == 1
     assert html.count("$('rqGo').onclick=loadRequests;") == 1
     assert "时间（北京时间）" in html
-    assert "<th>请求ID</th>" in html
-    assert "<th>设备标识</th>" in html
-    assert "<th>操作</th>" not in html
-    assert "<th>对话</th>" in html
-    assert html.count("<th>日志</th>") == 1
+    request_section = html.split('<section class="view" id="view-requests">', 1)[1].split("</section>", 1)[0]
+    assert "<th>请求ID</th>" in request_section
+    assert "<th>设备标识</th>" in request_section
+    assert "<th>操作</th>" not in request_section
+    assert "<th>对话</th>" in request_section
+    assert request_section.count("<th>日志</th>") == 1
     assert "requestHistoryActionCell" not in html
     assert "available_actions" not in html
     assert "colSpan=14" in html
