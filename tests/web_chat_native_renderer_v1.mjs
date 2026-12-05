@@ -433,6 +433,7 @@ const googlePlaySourceReferences=[
   {url:"https://play.google.com/store/apps/details?id=vn.calendar.three",title:"Lịch Âm Việt",snippet:"Vietnamese calendar."},
   {url:"https://docs.python.org/3/",title:"Python docs",snippet:"Not part of the Google Play source group."},
 ];
+document.body.appendChild(googlePlaySourceHost);
 assert(renderer.renderNativeSnapshot(googlePlaySourceHost,googlePlaySourceSnapshot,googlePlaySourceReferences));
 const sourceChipWrapper=findAll(googlePlaySourceHost,node=>node.className==="native-source-chip-with-links")[0];
 const sourceChipTrigger=findAll(googlePlaySourceHost,node=>node.className==="native-source-chip-trigger")[0];
