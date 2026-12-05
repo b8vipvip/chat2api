@@ -5,9 +5,9 @@ chat2api 同时包含服务端 Python 包、分层运行时/控制台、Chrome B
 ## 当前版本面
 
 - Python package：`0.7.3`
-- Server runtime / console：`0.22.311`
-- Chrome Bridge：`0.22.311`
-- Chrome Bundle / manifest：`0.22.311`
+- Server runtime / console：`0.22.312`
+- Chrome Bridge：`0.22.312`
+- Chrome Bundle / manifest：`0.22.312`
 - Realtime Voice protocol：`chat2api-live-v1`
 - 生产入口：`app.entry:app`
 
@@ -71,13 +71,20 @@ GET /version
 8. Worker 内容运行时升级时，bundle marker、content runtime contract、programmatic bootstrap 和 background runtime preflight 必须在同一次发布中对齐；如果采用兼容热修复并保持 manifest 版本不变，服务端 Worker 自动同步必须依据 `chrome_extension/` 路径变化强制刷新 Worker payload。涉及页面 MAIN-world 能力时还必须把 MAIN-world marker 纳入 runtime contract。
 9. 自动处理 ChatGPT 页面弹窗只能执行无副作用的关闭/跳过动作；涉及授权、连接健康数据、付款、登录、验证、删除账号等动作必须保持人工确认，且 runtime preflight 必须把当前 UI hygiene revision 纳入完整性检查。
 
+## v0.22.312
+
+- Recover only a complete, same-request, owner-bound native JSON tool-planning snapshot after a Mode 1 page Fetch AbortError; keep Broker finality unchanged and continue to enforce the server-side read-only tool allowlist, OAuth binding and resource provenance.
+- Recover the exact planner reservation after a server restart without redispatching an ambiguous request; never reuse provisional planner JSON as a user-visible final assistant answer.
+- Keep the Web Chat composer in normal flex layout with a viewport-bounded scroll region so the input and account footer remain visible across browser resizing and zoom.
+- Server runtime, Bridge, and Chrome Worker Bundle advance together to `0.22.312`; Python package `0.7.3` and the Voice wire protocol remain unchanged.
+
 ## v0.22.311
 
 - Recover short text replies when ChatGPT's page-owned AbortSignal aborts after an explicit assistant SSE terminal: require the same stream, a unique native assistant Message ID, matching stable DOM text, and a server-committed final native snapshot acknowledgement.
 - Restrict image-generation intent to the clause containing the creation verb and direct image object, preventing ordinary customer-service prompts that mention `[图片]` later from activating the 180-second media grace period.
 - Remove the request-history operation column while retaining conversation viewing and log download.
 - Add cross-origin iframe safe-fallback regression coverage: never read iframe documents/windows, and never expose credential-bearing, query/fragment-bearing, or non-HTTPS iframe URLs.
-- Server runtime, Bridge, and Chrome Worker Bundle advance together to `0.22.311`; Python package `0.7.3` and the Voice wire protocol remain unchanged.
+- Server runtime, Bridge, and Chrome Worker Bundle advance together to `0.22.312`; Python package `0.7.3` and the Voice wire protocol remain unchanged.
 
 ## v0.22.310
 
