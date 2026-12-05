@@ -49,8 +49,8 @@
   async function emitFinalReferences(detail, requestId, options = {}) {
     const REFERENCE_ROOT_KEYS = [
       "citations","content_references","annotations","citation_annotations","url_citation",
-      "source_references","tool_references","search_result_groups","search_results",
-      "references","sources","web_search_results",
+      "source_references","tool_references","references","sources",
+      "search_result_groups","search_results","web_search_results",
     ];
     const REFERENCE_URL_KEYS = [
       "url","href","safe_url","source_url","web_url","link_url","canonical_url","resolved_url","target_url",
@@ -149,7 +149,7 @@
           ...(item.id?{id:item.id}:{}),
           ...(validRange?{start_index:item.start_index,end_index:item.end_index}:{}),
         });
-        if(rows.length>=8)break;
+        if(rows.length>=32)break;
       }
       return rows;
     }
@@ -168,7 +168,7 @@
             title:item.title || rows[existing].title,
             snippet:item.snippet || rows[existing].snippet,
           };
-        } else if(rows.length<8) {
+        } else if(rows.length<32) {
           positions.set(identity,rows.length);
           rows.push(item);
         }

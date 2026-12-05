@@ -583,3 +583,28 @@ def test_extracts_and_preserves_more_than_eight_citations_in_source_order():
     assert references[7]["id"] == "turnSource7"
     assert references[-1]["id"] == "turnSource31"
     assert len(normalize_tool_references(references + references[:4])) == 32
+
+
+def test_direct_reference_roots_are_not_starved_by_deep_search_result_payloads():
+    def deep_search_payload():
+        return {
+            "noise": [
+                [{"value": "unrelated"} for _ in range(32)]
+                for _ in range(32)
+            ],
+        }
+
+    metadata = {
+        "search_results": [deep_search_payload(), deep_search_payload()],
+        "references": [{
+            "name": "Late citation root",
+            "href": "https://docs.example.org/late-root",
+            "ref_id": "turnLateRoot",
+        }],
+    }
+    assert extract_tool_references(metadata) == [{
+        "url": "https://docs.example.org/late-root",
+        "title": "Late citation root",
+        "snippet": "",
+        "id": "turnLateRoot",
+    }]

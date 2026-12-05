@@ -21,10 +21,10 @@ _ROOT_KEYS = (
     "url_citation",
     "source_references",
     "tool_references",
-    "search_result_groups",
-    "search_results",
     "references",
     "sources",
+    "search_result_groups",
+    "search_results",
     "web_search_results",
 )
 _ROOT_KEY_PRIORITY = {key: index for index, key in enumerate(_ROOT_KEYS)}

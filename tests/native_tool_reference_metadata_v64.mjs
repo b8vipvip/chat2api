@@ -151,3 +151,41 @@ assert.match(
   /event\?\.type === "chat\.completed" && active\?\.nativeCitationMetadata/,
   "request-v6 canonical terminal must merge the captured citation metadata",
 );
+
+
+// The isolated content bridge must preserve the same 32-reference bound as
+// the server and final Web Chat renderer, rather than silently truncating at 8.
+activeRequestState.nativeCitationMetadata={references:[]};
+const manyNativeCitations=Array.from({length:40},(_,index)=>({
+  ref_id:"turnSource"+index,
+  title:"Source "+index,
+  url:"https://source-"+String(index).padStart(2,"0")+".example.org/reference/"+index,
+}));
+await emitFinalReferences({
+  message_id:"assistant-final-many",
+  text:"The answer cites many sources.",
+  metadata:{citations:manyNativeCitations},
+},"req-citation-1");
+assert.equal(activeRequestState.nativeCitationMetadata.references.length,32);
+assert.equal(activeRequestState.nativeCitationMetadata.references[0].id,"turnSource0");
+assert.equal(activeRequestState.nativeCitationMetadata.references[31].id,"turnSource31");
+assert.equal(bridgeEvents[bridgeEvents.length-1].references.length,32);
+
+// Deep unrelated search payloads must not consume the traversal budget before
+// a direct references root that appears later in the metadata object.
+const deepSearchPayload=()=>({
+  noise:Array.from({length:32},()=>Array.from({length:32},()=>({value:"unrelated"}))),
+});
+const lateRootReferences=await emitFinalReferences({
+  metadata:{
+    search_results:[deepSearchPayload(),deepSearchPayload()],
+    references:[{
+      name:"Late citation root",
+      href:"https://docs.example.org/late-root",
+      ref_id:"turnLateRoot",
+    }],
+  },
+},"req-citation-1",{extractOnly:true});
+assert.equal(lateRootReferences.length,1);
+assert.equal(lateRootReferences[0].id,"turnLateRoot");
+assert.equal(lateRootReferences[0].url,"https://docs.example.org/late-root");
