@@ -4,6 +4,7 @@
   let sourceChipPopoverSequence = 0;
   let sourceChipPopoverDismissalBound = false;
   const activeSourceChipPopovers = new Map();
+  const sourceChipPopoverPortals = new Map();
 
   function ensureSourceChipPopoverDismissal() {
     if (sourceChipPopoverDismissalBound || typeof document.addEventListener !== "function") return;
@@ -13,7 +14,11 @@
       if (!target) return;
       for (const [wrapper, entry] of [...activeSourceChipPopovers]) {
         if (wrapper.isConnected === false) {
+          const portal=entry?.portal || sourceChipPopoverPortals.get(wrapper);
           entry?.close?.();
+          portal?.remove?.();
+          activeSourceChipPopovers.delete(wrapper);
+          sourceChipPopoverPortals.delete(wrapper);
           continue;
         }
         if (wrapper.contains(target) || entry?.portal?.contains?.(target)) continue;
@@ -22,8 +27,13 @@
     }, true);
   }
   function pruneSourceChipPopovers() {
-    for (const [wrapper, entry] of [...activeSourceChipPopovers]) {
-      if (wrapper.isConnected === false) entry?.close?.();
+    for (const [wrapper, portal] of [...sourceChipPopoverPortals]) {
+      if (wrapper.isConnected === false) {
+        activeSourceChipPopovers.get(wrapper)?.close?.();
+        portal?.remove?.();
+        activeSourceChipPopovers.delete(wrapper);
+        sourceChipPopoverPortals.delete(wrapper);
+      }
     }
   }
   const HTML_TAGS = new Set(["div","p","span","strong","em","h1","h2","h3","h4","ul","ol","li","blockquote","pre","code","table","thead","tbody","tr","td","th","figure","figcaption","img","hr","br","a","details","summary","input","select","option","button"]);
@@ -254,6 +264,7 @@
     trigger.setAttribute("aria-controls",links.id);
     links.setAttribute("role","group");
     links.setAttribute("aria-label","来源列表");
+    sourceChipPopoverPortals.set(wrapper,links);
     for(const reference of fresh) {
       const index=context.references.findIndex(item=>item.url===reference.url);
       if(index<0)continue;
@@ -342,7 +353,6 @@
         placePopover();
       } else {
         links.setAttribute("data-open","false");
-        links.remove?.();
         activeSourceChipPopovers.delete(wrapper);
         unbindPositioning();
       }
