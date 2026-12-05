@@ -295,6 +295,7 @@ a{color:inherit}
 .native-source-chip-links{display:none;position:fixed;top:0;left:0;right:auto;bottom:auto;z-index:1005;box-sizing:border-box;width:min(360px,calc(100vw - 24px));max-height:min(360px,calc(100vh - 16px));overflow:auto;overscroll-behavior:contain;gap:6px;padding:8px;border:1px solid var(--line);border-radius:12px;background:var(--panel);box-shadow:0 12px 32px rgba(0,0,0,.24);text-align:left}
 .native-source-chip-links[data-open="true"]{display:grid}
 .native-inline-reference{display:grid;gap:3px;min-width:0;padding:9px 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel2);color:var(--text);text-decoration:none;overflow-wrap:anywhere}
+.native-source-chip-links .native-inline-reference{color:var(--link);text-decoration:underline;text-underline-offset:2px}
 .native-inline-reference:hover,.native-inline-reference:focus-visible{border-color:var(--accent);background:var(--panel);outline-offset:2px}
 .native-inline-reference strong{font-size:12px;font-weight:650;line-height:1.35}
 .native-inline-reference small{font-size:10px;color:var(--muted)}
