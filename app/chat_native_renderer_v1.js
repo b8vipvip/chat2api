@@ -372,6 +372,7 @@
     });
     wrapper.addEventListener("mouseleave",event=>{
       if(clickPinned || links.contains(event?.relatedTarget))return;
+      wrapper.classList.remove("native-source-chip-dismissed");
       if(!links.contains(document.activeElement))setExpanded(false);
     });
     links.addEventListener("mouseleave",event=>{
