@@ -1225,6 +1225,76 @@ class PendingOriginal(Exception):
     """A reserved model request is not yet terminal; do not dispatch again."""
 
 
+def _verified_planner_candidate(row, request_id, owner_key_id):
+    """Accept only a complete, request-owned native JSON tool plan after a page-fetch abort.
+
+    This is deliberately NOT assistant-answer recovery and never changes Broker
+    finality. The caller may use the candidate only when planner=True; the normal
+    server allowlist, OAuth binding and resource-provenance checks still run
+    before any provider operation.
+    """
+    if not isinstance(row, dict):
+        return None
+    if (row.get("request_id") != request_id
+            or row.get("api_key_id") != owner_key_id
+            or row.get("web_chat_mode") is not True
+            or row.get("execution_mode") != "mode1"
+            or row.get("status") not in {"error", "stalled"}
+            or row.get("response_text_available") is not False
+            or row.get("response_text") not in {"", None}
+            or row.get("response_text_provisional_unverified") is not True
+            or row.get("model_response_ok") is not True
+            or row.get("model_response_status") != 200
+            or row.get("model_authority_violation") is True):
+        return None
+    candidate = row.get("response_text_provisional")
+    if not isinstance(candidate, str) or not candidate or len(candidate) > 12000:
+        return None
+    diagnostics = row.get("diagnostics")
+    if not isinstance(diagnostics, dict):
+        return None
+    required = {
+        "native_snapshot_server_committed": True,
+        "native_boundary_scope_bound": True,
+        "native_boundary_gate_reason": "verified",
+        "native_boundary_message_identity_reason": "verified-native-message-id",
+        "native_boundary_message_candidate_count": 1,
+        "response_recovery_part_set_complete": True,
+        "response_recovery_roleless_verified": True,
+        "network_stream_phase": "error",
+        "network_stream_error_name": "AbortError",
+        "network_stream_native_signal_abort_observed": True,
+        "network_stream_terminal_marker_seen": True,
+        "network_stream_stale_relative_to_request": False,
+        "network_stream_http_status": 200,
+    }
+    if any(diagnostics.get(key) != value for key, value in required.items()):
+        return None
+    if diagnostics.get("model_authority_violation") is True:
+        return None
+    if type(diagnostics.get("native_snapshot_received_revision")) is not int or diagnostics["native_snapshot_received_revision"] < 1:
+        return None
+    for field in (
+        "response_recovery_serializer_chars",
+        "response_recovery_expected_chars",
+        "response_recovery_candidate_chars",
+    ):
+        if type(diagnostics.get(field)) is not int or diagnostics[field] != len(candidate):
+            return None
+    try:
+        parsed = json.loads(candidate)
+    except (TypeError, ValueError):
+        return None
+    calls = parsed.get("tool_calls") if isinstance(parsed, dict) and set(parsed) == {"tool_calls"} else None
+    if not isinstance(calls, list) or not 1 <= len(calls) <= 3:
+        return None
+    for call in calls:
+        if (not isinstance(call, dict) or set(call) != {"name", "arguments"}
+                or call.get("name") not in _TOOLS or not isinstance(call.get("arguments"), dict)):
+            return None
+    return candidate
+
+
 async def _model(app, uid, conversation, model, reservation, messages, *, planner, key=None, holder=None):
     if not reservation:
         raise ValueError("plugin lease lost")
@@ -1245,6 +1315,14 @@ async def _model(app, uid, conversation, model, reservation, messages, *, planne
         if row.get("status")=="completed" and isinstance(row.get("response_text"),str):
             return row["response_text"],rid
         if row.get("status") in {"error","cancelled","stalled"}:
+            # A terminal Broker error is never replayed. Planner-only recovery
+            # may consume a complete, identity-bound JSON plan from the exact
+            # same request's committed native snapshot; final answers may not.
+            if planner and row.get("status") in {"error","stalled"}:
+                candidate = _verified_planner_candidate(row,rid,principal.key_id)
+                if candidate is not None:
+                    logger.warning("Recovered owner-bound native planner JSON after stream abort: request_id=%s",rid)
+                    return candidate,rid
             raise RuntimeError("original request failed")
         raise PendingOriginal()
     if not reservation["new"]:
@@ -1264,6 +1342,16 @@ async def _model(app, uid, conversation, model, reservation, messages, *, planne
             request.scope["chat2api_plugin_dispatch_allowed"]=dispatch_allowed
     response = await adapter(body,request,None,rid,principal)
     if response.status_code != 200:
+        if planner:
+            # The adapter persists terminal telemetry before returning. Re-read
+            # the exact reserved ID once; never redispatch an ambiguous request.
+            failed_row = telemetry.get(rid)
+            if not failed_row:
+                failed_row = (await asyncio.to_thread(telemetry.get_many_persisted,{rid})).get(rid)
+            candidate = _verified_planner_candidate(failed_row,rid,principal.key_id)
+            if candidate is not None:
+                logger.warning("Recovered owner-bound native planner JSON after stream abort: request_id=%s",rid)
+                return candidate,rid
         raise RuntimeError("model failed")
     text = json.loads(response.body)["choices"][0]["message"]["content"]
     if not isinstance(text,str) or not text.strip():
