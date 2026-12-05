@@ -1667,7 +1667,9 @@ def test_native_external_dialog_portal_requires_a_unique_verified_trigger():
         validate_native_snapshot(orphan)
 
     duplicate = json.loads(json.dumps(payload))
-    duplicate["root"]["children"].append(json.loads(json.dumps(duplicate["root"]["children"][1])))
+    duplicate_dialog = json.loads(json.dumps(duplicate["root"]["children"][1]))
+    duplicate_dialog["children"] = []
+    duplicate["root"]["children"].append(duplicate_dialog)
     duplicate["root"]["children"][2]["control"]["trigger_interaction_id"] = "nc_31_1"
     with pytest.raises(ValueError, match="referenced more than once"):
         validate_native_snapshot(duplicate)
