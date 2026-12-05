@@ -367,12 +367,12 @@ jobs:
       - name: Install Python dependencies
         run: python -m pip install -e '.[dev,browser]' pytest-timeout
       - name: Collect and balance the complete Python test suite
-        run: python scripts/plan_pytest_shards.py --shards 8 --output-dir .ci-test-shards
+        run: python scripts/plan_pytest_shards.py --shards 8 --output-dir ci-test-shards
       - name: Upload deterministic shard plan
         uses: actions/upload-artifact@v4
         with:
           name: chat2api-python-test-shards
-          path: .ci-test-shards/
+          path: ci-test-shards/
           if-no-files-found: error
           retention-days: 7
 
@@ -404,13 +404,13 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: chat2api-python-test-shards
-          path: .ci-test-shards
+          path: ci-test-shards
       - name: Run assigned complete Python test shard
         env:
           SHARD_INDEX: ${{ matrix.shard }}
           SHARD_COUNT: '8'
         run: |
-          mapfile -t test_files < ".ci-test-shards/shard-${SHARD_INDEX}.txt"
+          mapfile -t test_files < "ci-test-shards/shard-${SHARD_INDEX}.txt"
           if [ "${#test_files[@]}" -eq 0 ]; then
             echo "Shard ${SHARD_INDEX} has no test files" >&2
             exit 1
