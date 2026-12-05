@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.control_plane_v1_patch import install_control_plane_v1
 from app.main import create_app
-from app.plugin_connections_v1 import PluginOAuthStore, _github_request_with_retry, _gmail_body_text, install_plugin_connections_v1
+from app.plugin_connections_v1 import PluginOAuthStore, _github_request_with_retry, _gmail_body_text, install_plugin_connections_v1, plugin_connection_binding
 from app.plugin_registry_v1_patch import install_plugin_registry
 from app.user_console_v104_patch import install_user_console_v104_patch
 from app.v17_patch import install_v17_patch
@@ -1749,6 +1749,79 @@ def test_leased_plugin_tool_retries_transient_rate_limit_without_caching_failure
         assert replay.status_code == 200
         assert replay.json() == retried.json()
         assert len(calls) == 2
+
+
+def test_leased_plugin_tool_waits_for_existing_durable_result_after_browser_retry(tmp_path: Path, monkeypatch):
+    from app.web_chat_conversations_v1 import install_web_chat_conversations_v1
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr("app.plugin_connections_v1.asyncio.sleep", no_sleep)
+    app = make_app(tmp_path)
+    install_web_chat_conversations_v1(app)
+    oauth = app.state.plugin_oauth_store
+    oauth.save_provider("github", enabled=True, client_id="gh-client",
+                        client_secret="gh-secret", private_repos=False)
+
+    with TestClient(app) as client:
+        user = register(client, "plugin-durable-inflight@example.com")
+        uid = user["user_id"]
+        oauth.save_connection(uid, "github", "42", "octocat", "token", "", ["read:user"], None)
+        login = client.post(
+            "/api/user/login",
+            json={"email": "plugin-durable-inflight@example.com", "password": PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+
+        store = app.state.web_chat_conversations
+        cid, mid, holder = "c2a_durable_inflight_123", "message_assistant_03", "holder_inflight"
+        assert store.plugin_task(uid, cid, mid, "claim", holder)["granted"]
+        args = {"query": "chat2api"}
+        checkpoint = {
+            "rounds": 36, "tool_calls": 35, "tool_events": [], "tool_event_limit": 36,
+            "plan": {
+                "request_id": "req_plugin_plan_inflight", "model": "gpt-6",
+                "start_tool_calls": 35,
+                "calls": [{"name": "github.search_repositories", "arguments": args}],
+            },
+        }
+        assert store.plugin_task(uid, cid, mid, "checkpoint", holder, checkpoint)["granted"]
+        assert store.plugin_result(uid, cid, mid, holder, 36, "github.search_repositories", args)["state"] == "claimed"
+
+        binding = plugin_connection_binding(oauth, uid, "github")
+        saved_body = {
+            "provider": "github", "tool": "search_repositories",
+            "data": [{"full_name": "acme/project", "url": "https://github.com/acme/project"}],
+        }
+        saved_result = {
+            "status": 200, "body": saved_body, "connection_binding": binding,
+        }
+        poll_count = 0
+
+        def delayed_result(*call_args, **kwargs):
+            nonlocal poll_count
+            poll_count += 1
+            return {"state": "running"} if poll_count == 1 else {
+                "state": "completed", "result": saved_result,
+            }
+
+        monkeypatch.setattr(store, "plugin_result", delayed_result)
+        headers = {
+            **ORIGIN,
+            "X-Chat2API-Plugin-Conversation": cid,
+            "X-Chat2API-Plugin-Message": mid,
+            "X-Chat2API-Plugin-Holder": holder,
+            "X-Chat2API-Plugin-Round": "36",
+        }
+        response = client.post(
+            "/api/user/plugins/github/tools/search_repositories",
+            headers=headers, json=args,
+        )
+        assert response.status_code == 200, response.text
+        assert response.json() == saved_body
+        assert poll_count == 2
 
 
 def test_slack_user_oauth_and_read_only_message_tools(tmp_path: Path, monkeypatch):

@@ -1399,6 +1399,20 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
             )
             return {**_PRIVATE_HEADERS, **retry_headers}
 
+        if claimed["state"] == "running":
+            # A previous browser attempt may still be finishing after its local
+            # timeout. Wait for its durable result instead of returning a false
+            # conflict or issuing a duplicate provider request.
+            for _ in range(40):
+                await asyncio.sleep(0.25)
+                claimed = await asyncio.to_thread(conversations.plugin_result, *key)
+                if claimed["state"] != "running":
+                    break
+            if claimed["state"] == "running":
+                raise HTTPException(
+                    503, "插件查询仍在执行，稍后重试将复用同一结果",
+                    headers={**_PRIVATE_HEADERS, "Retry-After": "2"},
+                )
         if claimed["state"] == "completed":
             saved = claimed["result"]
             if saved.get("connection_binding") != binding or not binding:
