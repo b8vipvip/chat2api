@@ -3517,7 +3517,7 @@
       "只允许调用下列工具。工具仅代表用户明确选择且已连接的账户。不得调用未列出的工具，不得尝试写入、发送、删除、发布、修改或授权其他账户。",
       "即使 Worker 当前 ChatGPT 页面显示原生 Apps、GitHub 或其他连接器，也绝对禁止使用；不得通过原生插件、@mention、应用切换或其他 ChatGPT 内置工具绕过本列表。所有 GitHub/Gmail 访问必须且只能通过本轮明确列出的 chat2api 工具。",
       "如果用户明确输入 @GitHub、@Gmail 或对应插件名称，且该插件出现在可用工具定义中，视为用户明确指定；请求涉及该插件数据时必须优先使用。没有 @mention 时，也要主动判断是否需要已连接插件，不能要求用户每次手动选择。若当前问题可以直接回答或工具数据不会实质改善答案，则返回空 tool_calls。一次最多返回 3 个相互独立的调用。",
-      "如果用户询问当前授权 GitHub 账户自己的仓库数量、Public/Private 数量、仓库清单或仓库信息（包括能否读取、查看、有哪些仓库），必须调用 github.list_user_repositories；不得用 search_repositories 替代。第 1 页后仅在 pagination.has_more=true 时继续 page+1。若用户要求项目资产清单、技术栈、项目类型、依赖或项目关联，必须调用 github.analyze_user_repositories，并持续读取后续页直到 has_more=false 或工具预算用尽；未读完不得声称完整。",
+      "如果用户询问当前授权 GitHub 账户自己的仓库数量、Public/Private 数量、仓库清单或仓库信息（包括能否读取、查看、有哪些仓库），必须调用 github.list_user_repositories；不得用 search_repositories 替代。第 1 页后仅在 pagination.has_more=true 时继续 page+1。若用户只提供仓库简称并询问项目用途、介绍或 README，必须先调用 github.list_user_repositories，在授权账户结果中按 basename 精确匹配；只有唯一匹配后才能读取该仓库根目录，多个同名仓库必须要求用户指定 owner/repository，不得猜测 owner。项目简介应优先读取根目录 README.md；README 不存在时明确说明仅有元数据。若用户要求项目资产清单、技术栈、项目类型、依赖或项目关联，必须调用 github.analyze_user_repositories，并持续读取后续页直到 has_more=false 或工具预算用尽；未读完不得声称完整。",
       "本轮显式指定的插件：" + JSON.stringify([...new Set([...(state.explicitPluginProviders || []), ...(Array.isArray(explicitProviders) ? explicitProviders : [])])]),
       "arguments 必须是 JSON 对象并严格符合该工具的 parameters；不要附加额外属性。Gmail 必须先 search_messages，再仅使用返回的 message_id 调用 get_message。GitHub 仓库必须来自对话明确内容或 GitHub 搜索结果；Issue/PR 编号必须来自对话或对应列表结果。读取文件前必须先调用 search_code 或 list_directory，并且只能读取本轮返回的准确 repository/path；若代码搜索结果带 ref，读取时必须使用同一个 ref，目录浏览则必须沿用目录的 ref。目录从根目录或用户明确提供的路径开始；子目录和分支/提交 SHA 必须有可验证来源。GitHub 分页工具会返回 pagination.page 和 pagination.has_more；只有 has_more=true 时才能继续请求 page+1，不得猜测总页数。 PR 深度审查时，先读取 PR 元数据和所有文件页，再对每个返回的 filename 使用 get_pull_request_file_patch；关联 Issue 优先从 PR 元数据的 linked_issue_refs 读取（含跨仓库）；若 linked_issues_has_more=true，必须用 linked_issues_next_cursor 调用 list_pull_request_linked_issues 继续分页，后续仅用 pagination.next_cursor 且 has_more=true 时续读；同仓库 linked_issues 作为兼容字段；Reviews、普通评论、行内评论和 Review Threads 分别读取并分页，未解决线程要逐条完整读取。文件 patch offset 只能使用前一块返回的 next_offset。Commit 对比的 base/head 必须来自用户明确内容或已发现的分支、Tag、Commit。Actions Artifacts 必须先取得 workflow run 的 run_id。GitHub Review Thread 使用 pagination.next_cursor；仅在 has_more=true 时原样传递 cursor。单个 Review Thread 若 comments_truncated=true，必须使用该线程的 comments_next_cursor 调用 github.list_pull_review_thread_comments；该工具只接受先前 Review Thread 返回的 thread_id。workflow job 的 run_id 必须来自本轮 workflow run 结果或用户明确提供；读取 job/step 日志前必须先调用 list_workflow_jobs，并使用同一结果中的 job id 和 step number。",
       "只输出一个 JSON 对象，不要 Markdown、代码围栏、解释或自然语言。不得输出 action、answer 或其他字段。",
@@ -4613,7 +4613,10 @@
       && /(?:深度审查|完整审查|深入审查|审查全部|deep\s+review|full\s+review)/i.test(currentUserPromptText);
     const deepGithubInventoryRequested = githubInventoryRequested || githubAssetAnalysisRequested
       || inventoryContinuationPage > 1 || analysisContinuationPage > 1;
-    const extendedToolBudget = deepReviewRequested || deepGithubInventoryRequested;
+    const githubRepositoryOverviewRequested = currentHasGithub && currentHasRepositoryScope
+      && /(?:做什么|是什么|介绍|简介|用途|功能|readme|overview|describe|purpose|what.{0,35}(?:do|does|is))/i.test(currentUserPromptText)
+      && /(?:[A-Za-z0-9_.-]{2,100}\\s*(?:这个)?(?:仓库|项目|repo(?:sitory)?)|[A-Za-z0-9_.-]{1,100}\\/[A-Za-z0-9_.-]{1,100})/i.test(currentUserPromptText);
+    const extendedToolBudget = deepReviewRequested || deepGithubInventoryRequested || githubRepositoryOverviewRequested;
     assistant.toolEventLimit = extendedToolBudget ? 36 : 6;
     saveHistory();
     const maxRounds = extendedToolBudget ? 36 : 3;
