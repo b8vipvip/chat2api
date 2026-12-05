@@ -1263,32 +1263,32 @@ safeIframe.ownerDocument={baseURI:"https://chatgpt.com/c/12345678-1234-1234-1234
 Object.defineProperty(safeIframe,"contentDocument",{get(){throw new Error("cross-origin document must never be read");}});
 Object.defineProperty(safeIframe,"contentWindow",{get(){throw new Error("cross-origin window must never be read");}});
 const safeIframeRoot=new Element("DIV",[safeIframe]);
-const iframeSnapshot=iframeCtx.__CHAT2API_NATIVE_CONTENT_V1__.snapshot({
+const safeIframeSnapshotV2=iframeCtx.__CHAT2API_NATIVE_CONTENT_V1__.snapshot({
   requestId:"req_native_iframe_safe123",submitStartedAt:Date.now(),lastCandidateNode:safeIframeRoot,
 });
-assert.ok(iframeSnapshot,"a visible iframe should degrade to a safe fallback card");
-const iframeCard=iframeSnapshot.root.children[0];
+assert.ok(safeIframeSnapshotV2,"a visible iframe should degrade to a safe fallback card");
+const iframeCard=safeIframeSnapshotV2.root.children[0];
 assert.equal(iframeCard.tag,"div");
 assert.equal(iframeCard.children[0].text,"External chart");
 assert.ok(iframeCard.children.some(node=>node.tag==="a" &&
   node.href==="https://charts.example.org/embed/weekly"),
   "a token-free HTTPS iframe URL may be opened explicitly");
-assert.ok(!JSON.stringify(iframeSnapshot).includes("contentDocument"));
-assert.ok(!JSON.stringify(iframeSnapshot).includes("contentWindow"));
+assert.ok(!JSON.stringify(safeIframeSnapshotV2).includes("contentDocument"));
+assert.ok(!JSON.stringify(safeIframeSnapshotV2).includes("contentWindow"));
 
-const privateIframe=new Element("IFRAME",[],{
+const privateIframeWithQuery=new Element("IFRAME",[],{
   title:"Private chart",src:"https://embed.example.org/chart?token=secret-value#session",
 });
-privateIframe.ownerDocument=safeIframe.ownerDocument;
-Object.defineProperty(privateIframe,"contentDocument",{get(){throw new Error("private iframe document must never be read");}});
-const privateIframeRoot=new Element("DIV",[privateIframe]);
-const privateSnapshot=iframeCtx.__CHAT2API_NATIVE_CONTENT_V1__.snapshot({
-  requestId:"req_native_iframe_private1",submitStartedAt:Date.now(),lastCandidateNode:privateIframeRoot,
+privateIframeWithQuery.ownerDocument=safeIframe.ownerDocument;
+Object.defineProperty(privateIframeWithQuery,"contentDocument",{get(){throw new Error("private iframe document must never be read");}});
+const privateIframeWithQueryRoot=new Element("DIV",[privateIframeWithQuery]);
+const privateIframeSnapshotV2=iframeCtx.__CHAT2API_NATIVE_CONTENT_V1__.snapshot({
+  requestId:"req_native_iframe_private1",submitStartedAt:Date.now(),lastCandidateNode:privateIframeWithQueryRoot,
 });
-assert.ok(privateSnapshot,"private embeds still receive a visible explanatory fallback");
-assert.ok(!JSON.stringify(privateSnapshot).includes("secret-value"));
-assert.ok(!JSON.stringify(privateSnapshot).includes("?token="));
-assert.ok(!privateSnapshot.root.children[0].children.some(node=>node.tag==="a"),
+assert.ok(privateIframeSnapshotV2,"private embeds still receive a visible explanatory fallback");
+assert.ok(!JSON.stringify(privateIframeSnapshotV2).includes("secret-value"));
+assert.ok(!JSON.stringify(privateIframeSnapshotV2).includes("?token="));
+assert.ok(!privateIframeSnapshotV2.root.children[0].children.some(node=>node.tag==="a"),
   "query/fragment-bearing iframe URLs must not be persisted or exposed");
 
 const credentialIframe=new Element("IFRAME",[],{
