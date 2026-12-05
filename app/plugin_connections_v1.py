@@ -409,6 +409,26 @@ async def _github_request_with_retry(client: Any, method: str, url: str, **kwarg
     return response
 
 
+def _safe_retry_after_header(headers: Any) -> dict[str, str]:
+    """Preserve only a bounded numeric Retry-After value across durable tool replay."""
+    getter = getattr(headers, "get", None)
+    if not callable(getter):
+        return {}
+    value = getter("Retry-After")
+    if not isinstance(value, str):
+        return {}
+    value = value.strip()
+    if not value.isdigit():
+        return {}
+    try:
+        seconds = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return {}
+    if not 0 <= seconds <= 3600:
+        return {}
+    return {"Retry-After": str(seconds)}
+
+
 def _github_linked_issue_numbers(value: Any) -> list[int]:
     if not isinstance(value, str):
         return []
@@ -1372,18 +1392,34 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(422, "Invalid durable tool arguments", headers=_PRIVATE_HEADERS) from exc
         binding = plugin_connection_binding(store,user_id,provider_id)
+
+        def durable_result_headers(value: Any) -> dict[str, str]:
+            retry_headers = _safe_retry_after_header(
+                value.get("headers") if isinstance(value, dict) else None,
+            )
+            return {**_PRIVATE_HEADERS, **retry_headers}
+
         if claimed["state"] == "completed":
             saved = claimed["result"]
             if saved.get("connection_binding") != binding or not binding:
                 raise HTTPException(409, "插件账户已改变；请重新发起查询", headers=_PRIVATE_HEADERS)
-            return JSONResponse(saved["body"], status_code=saved["status"], headers=_PRIVATE_HEADERS)
+            return JSONResponse(
+                saved["body"], status_code=saved["status"],
+                headers=durable_result_headers(saved),
+            )
         if claimed["state"] != "claimed":
             raise HTTPException(409, "Plugin execution lease is stale or call is already running", headers=_PRIVATE_HEADERS)
         try:
             response = await execute_provider_tool(user, provider_id, tool_name, payload)
             result = {"status": response.status_code, "body": json.loads(response.body)}
+            retry_headers = _safe_retry_after_header(response.headers)
+            if retry_headers:
+                result["headers"] = retry_headers
         except HTTPException as exc:
             result = {"status": exc.status_code, "body": {"detail": str(exc.detail)[:1000]}}
+            retry_headers = _safe_retry_after_header(exc.headers)
+            if retry_headers:
+                result["headers"] = retry_headers
         try:
             if not binding or plugin_connection_binding(store,user_id,provider_id) != binding:
                 raise HTTPException(409, "插件账户已改变；请重新发起查询", headers=_PRIVATE_HEADERS)
@@ -1393,7 +1429,10 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
             raise HTTPException(503, "Plugin result exceeds durable limit", headers=_PRIVATE_HEADERS) from exc
         if committed["state"] != "completed":
             raise HTTPException(409, "Plugin execution lease was superseded", headers=_PRIVATE_HEADERS)
-        return JSONResponse(committed["result"]["body"], status_code=committed["result"]["status"], headers=_PRIVATE_HEADERS)
+        return JSONResponse(
+            committed["result"]["body"], status_code=committed["result"]["status"],
+            headers=durable_result_headers(committed["result"]),
+        )
 
     async def execute_provider_tool(user: dict[str, Any], provider_id: str, tool_name: str,
                                     payload: dict[str, Any]) -> JSONResponse:
