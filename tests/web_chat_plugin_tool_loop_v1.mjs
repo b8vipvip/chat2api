@@ -213,6 +213,8 @@ test("plugin planner explicitly forbids Worker-native GitHub and connected apps"
   assert.ok(prompt.includes("chat2api read-only tool allowlist (JSON schemas)"));
   assert.ok(prompt.includes("@GitHub"));
   assert.ok(prompt.includes("github.list_user_repositories"));
+  assert.ok(prompt.includes("仓库简称"));
+  assert.ok(prompt.includes("不得猜测 owner"));
   assert.ok(prompt.includes("仓库信息"));
   assert.ok(prompt.includes("不得用 search_repositories 替代"));
   assert.ok(prompt.includes("不能要求用户每次手动选择"));
