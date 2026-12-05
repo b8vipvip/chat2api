@@ -1636,6 +1636,98 @@ def test_leased_plugin_tool_response_is_committed_before_http_ack(tmp_path: Path
         assert client.post(url,json=args,headers=headers).status_code == 409
 
 
+
+def test_leased_plugin_tool_preserves_retry_after_header_across_durable_replay(tmp_path: Path, monkeypatch):
+    from app.web_chat_conversations_v1 import install_web_chat_conversations_v1
+
+    app = make_app(tmp_path)
+    install_web_chat_conversations_v1(app)
+    oauth = app.state.plugin_oauth_store
+    oauth.save_provider("github", enabled=True, client_id="gh-client",
+                        client_secret="gh-secret", private_repos=False)
+    calls = []
+
+    class RateLimitedResponse:
+        status_code = 403
+        headers = {"Retry-After": "17", "X-RateLimit-Remaining": "10"}
+
+        def __init__(self, url):
+            self.url = url
+
+        def json(self):
+            return {"message": "You have exceeded a secondary rate limit."}
+
+        def raise_for_status(self):
+            request = httpx.Request("GET", self.url)
+            response = httpx.Response(
+                403, headers=self.headers, json=self.json(), request=request,
+            )
+            raise httpx.HTTPStatusError(
+                "secondary rate limit", request=request, response=response,
+            )
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, **kwargs):
+            calls.append(url)
+            return RateLimitedResponse(url)
+
+    monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeClient)
+    with TestClient(app) as client:
+        user = register(client, "plugin-durable-rate-limit@example.com")
+        uid = user["user_id"]
+        oauth.save_connection(uid, "github", "42", "octocat", "token", "", ["read:user"], None)
+        login = client.post(
+            "/api/user/login",
+            json={"email": "plugin-durable-rate-limit@example.com", "password": PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+
+        store = app.state.web_chat_conversations
+        cid, mid, holder = "c2a_durable_rate_limit_123", "message_assistant_02", "holder_rate_limit"
+        assert store.plugin_task(uid, cid, mid, "claim", holder)["granted"]
+        args = {"query": "chat2api"}
+        checkpoint = {
+            "rounds": 36, "tool_calls": 35, "tool_events": [], "tool_event_limit": 36,
+            "plan": {
+                "request_id": "req_plugin_plan_rate_limit", "model": "gpt-6",
+                "start_tool_calls": 35,
+                "calls": [{"name": "github.search_repositories", "arguments": args}],
+            },
+        }
+        assert store.plugin_task(uid, cid, mid, "checkpoint", holder, checkpoint)["granted"]
+        headers = {
+            **ORIGIN,
+            "X-Chat2API-Plugin-Conversation": cid,
+            "X-Chat2API-Plugin-Message": mid,
+            "X-Chat2API-Plugin-Holder": holder,
+            "X-Chat2API-Plugin-Round": "36",
+        }
+        url = "/api/user/plugins/github/tools/search_repositories"
+
+        response = client.post(url, json=args, headers=headers)
+        assert response.status_code == 429, response.text
+        assert response.headers.get("Retry-After") == "17"
+        assert "17 秒" in response.json()["detail"]
+        saved = store.plugin_result(uid, cid, mid, holder, 36, "github.search_repositories", args)["result"]
+        assert saved["headers"] == {"Retry-After": "17"}
+
+        replay = client.post(url, json=args, headers=headers)
+        assert replay.status_code == 429
+        assert replay.headers.get("Retry-After") == "17"
+        assert replay.json() == response.json()
+        assert len(calls) == 1
+
+
 def test_slack_user_oauth_and_read_only_message_tools(tmp_path: Path, monkeypatch):
     app = make_app(tmp_path)
     store: PluginOAuthStore = app.state.plugin_oauth_store
