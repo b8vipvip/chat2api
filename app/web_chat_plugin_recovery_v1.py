@@ -333,6 +333,41 @@ def _next_github_repository_overview_calls(journal, user_text):
     return []
 
 
+def _github_repository_overview_inventory_failure_answer(journal, user_text):
+    """Fail closed when any required account-inventory page failed during basename resolution."""
+    target = _github_repository_overview_target(user_text)
+    if target is None or target.get("repository"):
+        return None
+    latest_by_page = {}
+    for row in journal:
+        if not isinstance(row, dict) or row.get("tool") != "github.list_user_repositories":
+            continue
+        args = row.get("arguments") if isinstance(row.get("arguments"), dict) else {}
+        page = args.get("page", 1)
+        if type(page) is not int or page < 1:
+            page = 1
+        latest_by_page[page] = row
+    failed = next((
+        row for page, row in sorted(latest_by_page.items())
+        if not isinstance(row.get("result"), dict) or row["result"].get("status") != 200
+    ), None)
+    if failed is None:
+        return None
+    result = failed.get("result") if isinstance(failed.get("result"), dict) else {}
+    status = result.get("status", "未知")
+    args = failed.get("arguments") if isinstance(failed.get("arguments"), dict) else {}
+    page = args.get("page", 1)
+    if status in {401, 403}:
+        return "GitHub 授权已失效或仓库读取权限不足，无法完整检查当前账户的仓库清单。请重新连接 GitHub 并确认仓库读取权限后重试。"
+    if status == 409:
+        return "GitHub 当前授权账户身份校验失败，无法确认仓库归属。请断开并重新连接正确的 GitHub 账户后重试。"
+    if status == 429:
+        return f"GitHub 仓库清单第 {page} 页触发访问频率限制，无法确认 {target['name']} 是否唯一匹配。请稍后重试。"
+    if isinstance(status, int) and status >= 500:
+        return f"GitHub 仓库服务暂时不可用，清单第 {page} 页未能读取，无法确认 {target['name']} 是否唯一匹配。请稍后重试。"
+    return f"读取 GitHub 仓库清单第 {page} 页失败（HTTP {status}），无法确认 {target['name']} 是否唯一匹配。为避免读取错误项目，已安全停止；请稍后重试或明确指定 owner/repository。"
+
+
 def _github_inventory_failure_answer(journal, user_text):
     """Stop an account-inventory turn on provider failure instead of masking it with another model call."""
     if not _is_github_inventory_request(user_text):
@@ -1856,6 +1891,13 @@ async def recover_one(app, key):
                     store.finish_plugin_recovery,*key,holder,inventory_failure,
                     success=False,events=events,
                 )
+            overview_inventory_failure = _github_repository_overview_inventory_failure_answer(journal,current_user_text)
+            if overview_inventory_failure is not None:
+                stage = "conversation_finalization"
+                return await asyncio.to_thread(
+                    store.finish_plugin_recovery,*key,holder,overview_inventory_failure,
+                    success=False,events=events,
+                )
             overview = _github_repository_overview_answer(journal,current_user_text)
             if overview is not None:
                 overview_text, overview_success = overview
@@ -1973,6 +2015,13 @@ async def recover_one(app, key):
             stage = "conversation_finalization"
             return await asyncio.to_thread(
                 store.finish_plugin_recovery,*key,holder,inventory_failure,
+                success=False,events=events,
+            )
+        overview_inventory_failure = _github_repository_overview_inventory_failure_answer(journal,current_user_text)
+        if overview_inventory_failure is not None:
+            stage = "conversation_finalization"
+            return await asyncio.to_thread(
+                store.finish_plugin_recovery,*key,holder,overview_inventory_failure,
                 success=False,events=events,
             )
         overview = _github_repository_overview_answer(journal,current_user_text)
