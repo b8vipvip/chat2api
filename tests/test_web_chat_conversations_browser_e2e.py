@@ -375,6 +375,13 @@ def test_web_chat_native_snapshot_adapts_to_client_theme() -> None:
                 {url:'https://research.example.org/',title:'Calendar research',snippet:'Regional study'},
                 {url:'https://archive.example.org/',title:'Archive',snippet:'Historical calendar'}
               ])""")
+            source_trigger = page.locator(".native-source-chip-trigger")
+            assert source_trigger.count() == 1
+            source_trigger.focus()
+            assert source_trigger.get_attribute("aria-expanded") == "true"
+            source_portal = page.locator(".native-source-chip-links")
+            assert source_portal.count() == 1
+            assert source_portal.evaluate("(el) => el.parentElement === document.body") is True
             for width in (390, 768, 1280):
                 page.set_viewport_size({"width": width, "height": 800})
                 for theme, text_color, page_color in (
