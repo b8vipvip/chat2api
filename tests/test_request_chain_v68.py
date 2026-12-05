@@ -386,3 +386,30 @@ def test_final_citation_metadata_is_attached_by_the_single_request_v6_terminal_o
     assert "...active.nativeCitationMetadata" in request
     assert "nativeCitationTextMatch" in request
     assert "native_citation_text_match: nativeCitationTextMatch" in request
+
+
+def test_v291_native_identity_aborted_sse_recovery_has_explicit_terminal_and_final_ack():
+    request = read("chrome_extension/content_request_v6.js")
+    assert "function verifiedNativeIdentityAbortedShortCandidate(active,current,generating)" in request
+    assert 'active.nativeMessageIdentityReason!=="verified-native-message-id"' in request
+    assert 'error!=="network-observer-read-AbortError"' in request
+    assert '"sse-protocol-complete","sse-done-marker"' in request
+    assert "streamId!==String(active.networkStreamResponseId||\"\")" in request
+    assert "streamId!==String(active.networkUnverifiedStreamId||\"\")" in request
+    assert "shortRolelessSourceOverlap(text,terminalText)" in request
+    assert "shortRolelessSourceOverlap(text,observed)" in request
+    assert "abortedReplyStableSince(nativeIdentityAbortCandidateSince" in request
+    assert "await Promise.race([" in request
+    assert "delay(8000)" in request
+    assert "active.nativeFinalCaptureCommitted!==true" in request
+    assert "active.nativeChunkComplete!==true" in request
+    assert "verified-aborted-sse-native-message-id-v291" in request
+    assert "response_integrity_evidence:\"explicit-sse-terminal+unique-native-message-id+4.5s-stable+committed-final-snapshot-ack\"" in request
+    assert request.index("verified-aborted-sse-native-message-id-v291") < request.index(
+        "unverifiedNetworkFailureReady(active, Date.now()"
+    )
+    assert "return explicitCreationIntent(prompt," in request
+    image_intent = request.split("function isImageCreationRequest(prompt)", 1)[1].split(
+        "function isLocalImageBuildCommand", 1
+    )[0]
+    assert image_intent.rstrip().endswith("true);\n  }")
