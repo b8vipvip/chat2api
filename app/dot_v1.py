@@ -2146,9 +2146,16 @@ class DotStore:
             parent=db.execute("SELECT local_device_id,local_device_input_enabled FROM dot_tasks WHERE owner=? AND id=?",(owner,parent_task_id)).fetchone()
             if not parent or parent["local_device_id"]!=device_id or not parent["local_device_input_enabled"] or not has_input_args:
                 raise ValueError("Agent local input was not explicitly authorized")
+        arguments={key:value for key,value in {"x":body.x,"y":body.y,"key":body.key,"frame_sha256":body.frame_sha256}.items() if value is not None}
         old=db.execute("SELECT * FROM dot_device_jobs WHERE owner=? AND id=?",(owner,job_id)).fetchone()
         if old:
-            if old["status"]=="deleted" or old["parent_task_id"]!=parent_task_id or old["device_id"]!=device_id or old["action"]!=body.action:
+            try:
+                old_arguments=json.loads(old["arguments"] or "{}")
+            except (TypeError,ValueError) as error:
+                raise ValueError("Device job idempotency key reused") from error
+            if (old["status"]=="deleted" or old["parent_task_id"]!=parent_task_id
+                    or old["device_id"]!=device_id or old["action"]!=body.action
+                    or not isinstance(old_arguments,dict) or old_arguments!=arguments):
                 raise ValueError("Device job idempotency key reused")
             return job_id
         device=db.execute("SELECT protocol FROM dot_local_devices WHERE owner=? AND id=? AND expires>?",
@@ -2166,7 +2173,6 @@ class DotStore:
             raise ValueError("Device job storage capacity reached")
         self._consume_tool_quota(db,owner,now,policy)
         approval=policy["require_approval_for_compute"] or body.action in LOCAL_INPUT_ACTIONS
-        arguments={key:value for key,value in {"x":body.x,"y":body.y,"key":body.key,"frame_sha256":body.frame_sha256}.items() if value is not None}
         db.execute("""INSERT INTO dot_device_jobs(owner,id,device_id,action,status,approval_status,created,updated,expires,parent_task_id,arguments)
             VALUES(?,?,?,?,?,?,?,?,?,?,?)""",(owner,job_id,device_id,body.action,
                 "pending_approval" if approval else "queued","pending" if approval else "not_required",
