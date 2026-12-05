@@ -1032,3 +1032,98 @@ def test_native_modal_dialog_portal_focus_and_cleanup_across_browser_engines() -
                 assert result["backdropFocus"] is True, browser_type.name
             finally:
                 browser.close()
+
+
+def test_native_source_chip_renders_all_32_reference_cards_across_browser_engines() -> None:
+    root = Path(__file__).resolve().parents[1]
+    renderer = root / "app" / "chat_native_renderer_v1.js"
+    snapshot = {
+        "version": 1,
+        "revision": 81,
+        "finality": "verified-final",
+        "assets": [],
+        "files": [],
+        "root": {
+            "tag": "div",
+            "children": [{
+                "tag": "button",
+                "interaction_id": "nc_81_1",
+                "control": {
+                    "kind": "action",
+                    "label": "Sources+31",
+                    "disabled": False,
+                },
+            }],
+        },
+    }
+    references = [{
+        "id": f"turnSource{index}",
+        "url": f"https://source-{index:02d}.example.org/reference/{index}",
+        "title": f"Source {index + 1}",
+        "snippet": f"Description for source {index + 1}",
+    } for index in range(32)]
+
+    with sync_playwright() as playwright:
+        for browser_type in (playwright.chromium, playwright.firefox, playwright.webkit):
+            browser = browser_type.launch(
+                headless=True,
+                args=["--no-sandbox"] if browser_type.name == "chromium" else [],
+            )
+            try:
+                page = browser.new_page()
+                page.set_content("<main><div id='native-host'></div></main>")
+                page.add_script_tag(path=str(renderer))
+                result = page.evaluate(
+                    """({snapshot,references}) => {
+                      const renderer=window.Chat2APINativeRendererV1;
+                      const host=document.querySelector('#native-host');
+                      const rendered=renderer.renderNativeSnapshot(host,snapshot,references);
+                      const wrapper=host.querySelector('.native-source-chip-with-links');
+                      const trigger=host.querySelector('.native-source-chip-trigger');
+                      const openPopover=()=>{
+                        trigger.click();
+                        const popover=document.querySelector('.native-source-chip-links');
+                        const links=[...document.querySelectorAll('.native-inline-reference')];
+                        return {
+                          expanded:trigger.getAttribute('aria-expanded'),
+                          open:popover?.getAttribute('data-open'),
+                          portalInBody:popover?.parentElement===document.body,
+                          count:links.length,
+                          firstHref:links[0]?.href,
+                          lastHref:links[31]?.href,
+                          firstTitle:links[0]?.querySelector('strong')?.textContent,
+                          firstSnippet:links[0]?.querySelector('span')?.textContent,
+                          safeLink:links[0]?.target==='_blank' &&
+                            links[0]?.rel.includes('noopener') &&
+                            links[0]?.rel.includes('noreferrer') &&
+                            links[0]?.referrerPolicy==='no-referrer',
+                        };
+                      };
+                      const opened=openPopover();
+                      trigger.click();
+                      return {
+                        rendered,
+                        wrapper:!!wrapper,
+                        trigger:!!trigger,
+                        opened,
+                        closed:trigger.getAttribute('aria-expanded')==='false' &&
+                          document.querySelector('.native-source-chip-links')?.getAttribute('data-open')==='false',
+                      };
+                    }""",
+                    {"snapshot": snapshot, "references": references},
+                )
+                assert result["rendered"] is True, browser_type.name
+                assert result["wrapper"] is True, browser_type.name
+                assert result["trigger"] is True, browser_type.name
+                assert result["opened"]["expanded"] == "true", browser_type.name
+                assert result["opened"]["open"] == "true", browser_type.name
+                assert result["opened"]["portalInBody"] is True, browser_type.name
+                assert result["opened"]["count"] == 32, browser_type.name
+                assert result["opened"]["firstHref"] == references[0]["url"], browser_type.name
+                assert result["opened"]["lastHref"] == references[-1]["url"], browser_type.name
+                assert result["opened"]["firstTitle"] == "Source 1", browser_type.name
+                assert result["opened"]["firstSnippet"] == "Description for source 1", browser_type.name
+                assert result["opened"]["safeLink"] is True, browser_type.name
+                assert result["closed"] is True, browser_type.name
+            finally:
+                browser.close()
