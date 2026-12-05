@@ -28,12 +28,18 @@ assert "ro" in root_mount[3].split(","), "sandbox root filesystem is writable"
 with open("/tmp/chat2api-dot-gvisor-probe","w",encoding="ascii") as stream:
     stream.write("tmpfs-ok")
 try:
+    socket.getaddrinfo("example.com",443,type=socket.SOCK_STREAM)
+except OSError:
+    pass
+else:
+    raise AssertionError("networkless sandbox unexpectedly resolved public DNS")
+try:
     socket.create_connection(("1.1.1.1",443),timeout=1)
 except OSError:
     pass
 else:
     raise AssertionError("networkless sandbox unexpectedly reached the public network")
-print("PASS: uid, capabilities, read-only root, writable bounded tmpfs and network isolation")
+print("PASS: uid, capabilities, read-only root, writable bounded tmpfs, DNS isolation and network isolation")
 '
 
 for image in "$DOT_CODE_IMAGE" "$DOT_BROWSER_IMAGE" "$DOT_BROWSER_SESSION_IMAGE" "$DOT_DESKTOP_SESSION_IMAGE"; do
