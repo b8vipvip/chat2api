@@ -1967,6 +1967,42 @@ def test_expired_device_retention_returns_manual_stop_candidates(tmp_path,monkey
     assert rows[evidence_task["id"]]["stop_requested"]==1
 
 
+def test_local_device_job_idempotency_rejects_changed_arguments_and_parent_task(tmp_path,monkeypatch):
+    from app.dot_v1 import DotDeviceJobRequest
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
+    monkeypatch.setenv("CHAT2API_DOT_LOCAL_INPUT_ENABLED","1")
+    store=DotStore(tmp_path)
+    owner="device-idempotency-owner"
+    device=store.pair_local_device(store.create_device_pairing(owner)["code"],"PC",protocol=2)
+
+    first_task=store.create(owner,DotGoal(goal="first screenshot-bound action",model="default",
+        idempotency_key=uuid.uuid4(),local_device_id=device["id"],local_device_budget=2,
+        local_device_input_enabled=True))
+    second_task=store.create(owner,DotGoal(goal="second screenshot-bound action",model="default",
+        idempotency_key=uuid.uuid4(),local_device_id=device["id"],local_device_budget=2,
+        local_device_input_enabled=True))
+    key=uuid.uuid4()
+    body=DotDeviceJobRequest(action="click_once",idempotency_key=key,x=120,y=220,frame_sha256="a"*64)
+
+    with store.tx() as db:
+        job_id=store._create_device_job(db,owner,device["id"],body,time.time(),parent_task_id=first_task["id"])
+    with store.tx() as db:
+        assert store._create_device_job(db,owner,device["id"],body,time.time(),parent_task_id=first_task["id"])==job_id
+
+    changed_coordinates=DotDeviceJobRequest(
+        action="click_once",idempotency_key=key,x=121,y=220,frame_sha256="a"*64)
+    changed_frame=DotDeviceJobRequest(
+        action="click_once",idempotency_key=key,x=120,y=220,frame_sha256="b"*64)
+    for changed in (changed_coordinates,changed_frame):
+        with store.tx() as db:
+            with pytest.raises(ValueError,match="idempotency key reused"):
+                store._create_device_job(db,owner,device["id"],changed,time.time(),parent_task_id=first_task["id"])
+
+    with store.tx() as db:
+        with pytest.raises(ValueError,match="idempotency key reused"):
+            store._create_device_job(db,owner,device["id"],body,time.time(),parent_task_id=second_task["id"])
+
+
 def test_local_device_jobs_approval_fencing_recovery_and_owner_isolation(tmp_path,monkeypatch):
     from app.dot_v1 import DotDeviceJobRequest, DotDeviceJobResult
     monkeypatch.setenv("CHAT2API_DOT_LOCAL_DEVICE_ENABLED","1")
