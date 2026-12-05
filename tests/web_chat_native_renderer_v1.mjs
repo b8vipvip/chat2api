@@ -377,6 +377,8 @@ const sourceChipHost=new FakeElement("host");
 assert(renderer.renderNativeSnapshot(sourceChipHost,sourceChipSnapshot,[]));
 assert.equal(findAll(sourceChipHost,node=>node.className==="native-inline-reference").length,0);
 assert(renderer.renderNativeSnapshot(sourceChipHost,sourceChipSnapshot,sourceChipReferences));
+const lateReferenceWrapper=findAll(sourceChipHost,node=>node.className==="native-source-chip-with-links")[0];
+lateReferenceWrapper.events.mouseenter();
 const inlineSourceLinks=findAll(document.body,node=>node.className==="native-inline-reference");
 assert.equal(inlineSourceLinks.length,4);
 assert.deepEqual(inlineSourceLinks.map(node=>node.href),sourceChipReferences.map(item=>item.url));
@@ -387,6 +389,7 @@ assert.equal(sourceChipLinkGroups[0].childNodes.length,4);
 assert.equal(findAll(sourceChipHost,node=>node.className==="native-source-reference").length,0);
 assert.equal(findAll(sourceChipHost,node=>node.className==="native-source-chip-links").length,0,
   "citation links must not remain nested inside the reply/article stacking context");
+lateReferenceWrapper.events.mouseleave();
 
 // Newer source pills may show the publisher/title rather than a hostname.
 const titleOnlyHost=new FakeElement("host");
@@ -397,9 +400,12 @@ const titleOnlySnapshot={version:1,revision:15,finality:"verified-final",assets:
 assert(renderer.renderNativeSnapshot(titleOnlyHost,titleOnlySnapshot,[{
   url:"https://library.example.org/catalog",title:"National library",snippet:"Public catalogue"
 }]));
-const titleOnlyLink=findAll(titleOnlyHost,node=>node.className==="native-inline-reference")[0];
+const titleOnlyWrapper=findAll(titleOnlyHost,node=>node.className==="native-source-chip-with-links")[0];
+titleOnlyWrapper.events.mouseenter();
+const titleOnlyLink=findAll(document.body,node=>node.className==="native-inline-reference")[0];
 assert.ok(titleOnlyLink,"title-only source pill must still become a clickable citation");
 assert.equal(titleOnlyLink.href,"https://library.example.org/catalog");
+titleOnlyWrapper.events.mouseleave();
 
 // Generic source-count pills must recover the complete grouped reference set.
 const genericSourceHost=new FakeElement("host");
@@ -408,9 +414,12 @@ const genericSourceSnapshot={version:1,revision:16,finality:"verified-final",ass
     tag:"span",style:{display:"inline-flex"},text:"Sources +2"
   }]}]}};
 assert(renderer.renderNativeSnapshot(genericSourceHost,genericSourceSnapshot,sourceChipReferences));
+const genericSourceWrapper=findAll(genericSourceHost,node=>node.className==="native-source-chip-with-links")[0];
+genericSourceWrapper.events.mouseenter();
 const genericSourceLinks=findAll(document.body,node=>node.className==="native-inline-reference");
 assert.equal(genericSourceLinks.length,3);
 assert.deepEqual(genericSourceLinks.map(node=>node.href),sourceChipReferences.slice(0,3).map(item=>item.url));
+genericSourceWrapper.events.mouseleave();
 
 const googlePlaySourceHost=new FakeElement("host");
 const googlePlaySourceSnapshot={version:1,revision:17,finality:"verified-final",assets:[],files:[],
@@ -424,6 +433,10 @@ const googlePlaySourceReferences=[
   {url:"https://docs.python.org/3/",title:"Python docs",snippet:"Not part of the Google Play source group."},
 ];
 assert(renderer.renderNativeSnapshot(googlePlaySourceHost,googlePlaySourceSnapshot,googlePlaySourceReferences));
+const sourceChipWrapper=findAll(googlePlaySourceHost,node=>node.className==="native-source-chip-with-links")[0];
+const sourceChipTrigger=findAll(googlePlaySourceHost,node=>node.className==="native-source-chip-trigger")[0];
+assert.ok(sourceChipWrapper && sourceChipTrigger);
+sourceChipWrapper.events.mouseenter();
 const googlePlaySourceLinks=findAll(document.body,node=>node.className==="native-inline-reference");
 assert.equal(googlePlaySourceLinks.length,3);
 assert.deepEqual(googlePlaySourceLinks.map(node=>node.href),googlePlaySourceReferences.slice(0,3).map(item=>item.url));
@@ -432,9 +445,7 @@ assert.ok(googlePlayPopover);
 assert.equal(googlePlayPopover.childNodes.length,3);
 assert.ok(findAll(googlePlaySourceHost,node=>node.className==="native-source-chip-trigger").length===1);
 assert.ok(googlePlaySourceLinks[0].childNodes.some(node=>node.textContent==="Vietnamese lunar calendar app."));
-const sourceChipWrapper=findAll(googlePlaySourceHost,node=>node.className==="native-source-chip-with-links")[0];
-const sourceChipTrigger=findAll(googlePlaySourceHost,node=>node.className==="native-source-chip-trigger")[0];
-assert.ok(sourceChipWrapper && sourceChipTrigger);
+sourceChipWrapper.events.mouseleave();
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false");
 const sourceChipLinks=findAll(document.body,node=>node.className==="native-source-chip-links")[0];
 assert.ok(sourceChipLinks);
