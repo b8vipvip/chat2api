@@ -752,3 +752,34 @@ html,body{width:100%;height:100%;min-height:0;overflow:hidden}
 .chat-screen,.utility-screen,.auth-required,.key-required{min-height:0}
 .utility-screen{flex:1 1 0}
 .composer-area{position:relative;left:auto;right:auto;bottom:auto;flex:0 0 auto;max-height:45vh;max-height:45dvh;overflow-y:auto;overscroll-behavior:contain;z-index:6}
+
+
+/* Keep the account footer visible even when the desktop viewport is short.
+   History is the only sidebar region allowed to give up space and scroll. */
+.sidebar{min-height:0;overflow:hidden}
+.sidebar-top,.new-chat-button,.search-box,.history-label,.sidebar-account{flex-shrink:0}
+.conversation-list{flex:1 1 0;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+.sidebar-spacer{flex:1 1 0;min-height:0}
+.sidebar-account{flex:0 0 auto;margin-top:auto;padding-bottom:max(2px,env(safe-area-inset-bottom))}
+.main-panel{min-height:0;min-width:0}
+.topbar{flex:0 0 58px}
+.chat-screen{flex:1 1 0;min-height:0}
+.composer-area{flex:0 0 auto;min-height:max-content;max-height:45dvh;overflow-y:auto;padding-bottom:max(12px,env(safe-area-inset-bottom))}
+@media(max-height:620px){
+  .sidebar{gap:7px;padding:8px 9px 6px}
+  .sidebar-top{padding-bottom:2px}
+  .sidebar-account{padding-top:6px}
+  .account-menu-trigger{min-height:36px}
+  .key-picker{padding-bottom:4px}
+  .topbar{height:48px;flex-basis:48px}
+  .composer-area{padding-top:7px;padding-bottom:max(7px,env(safe-area-inset-bottom))}
+  .composer-disclaimer{display:none}
+  .messages{padding-top:12px;padding-bottom:90px}
+}
+@media(max-width:760px) and (max-height:620px){
+  .composer-area{padding-left:8px;padding-right:8px}
+  .composer{padding-top:6px;padding-bottom:6px}
+  .composer-top-row{min-height:36px}
+  .composer-top-row textarea#messageInput{min-height:28px;max-height:120px}
+  .composer-hint{display:none}
+}
