@@ -981,7 +981,10 @@ def test_github_inventory_http_failure_is_returned_without_fallback_planner_call
     app=SimpleNamespace(state=state)
     assert asyncio.run(recovery.recover_one(app,key)) is True
     assert provider_calls == [("github","list_user_repositories",{})]
-    assert model_calls == []
+    assert len(model_calls) == 1
+    model_request = model_calls[0][0]
+    assert model_request.stream is False
+    assert any(message.get("role") == "tool" and "This project validates Git workflows" in str(message.get("content")) for message in model_request.messages)
     answer=store.get_for_user(*key[:2])["messages"][-1]
     assert answer["recoveryStatus"] == "error"
     assert "重新连接 GitHub" in answer["content"]
@@ -1712,7 +1715,7 @@ def test_github_repository_overview_fails_closed_when_inventory_page_read_fails(
     assert "无法确认 test-git 是否唯一匹配" in answer
 
 
-def test_detached_named_repository_overview_avoids_planner_and_returns_readme(tmp_path,monkeypatch):
+def test_detached_named_repository_overview_returns_saved_evidence_to_mode1_final_model(tmp_path,monkeypatch):
     prompt = "@github 我test-git仓库这个项目是做什么的?"
     _,key,store,binding = _fixture(
         tmp_path,monkeypatch,initial=True,tool_event_limit=36,user_text=prompt,
@@ -1744,7 +1747,7 @@ def test_detached_named_repository_overview_avoids_planner_and_returns_readme(tm
         return JSONResponse({"provider":"github","tool":tool,**payload})
     async def adapter(*args):
         model_calls.append(args)
-        raise AssertionError("repository overview must not depend on a planner or final model request")
+        return JSONResponse({"choices":[{"message":{"content":"基于 README，wikia2/test-git 是用于验证 Git 工作流和仓库元数据的 Python 项目。"}}]})
     state=SimpleNamespace(web_chat_conversations=store,plugin_oauth_store=object(),
         execute_plugin_provider_tool=provider,chat_completions_adapter=adapter,
         telemetry=SimpleNamespace(get=lambda rid:None,get_many_persisted=lambda ids:{}))
@@ -1759,8 +1762,8 @@ def test_detached_named_repository_overview_avoids_planner_and_returns_readme(tm
     answer=store.get_for_user(*key[:2])["messages"][-1]
     assert answer["pending"] is False and answer["recoveryStatus"] == "completed"
     assert "wikia2/test-git" in answer["content"]
-    assert "Test Git project for integration checks" in answer["content"]
-    assert "This project validates Git workflows" in answer["content"]
+    assert "wikia2/test-git" in answer["content"]
+    assert "用于验证 Git 工作流" in answer["content"]
     assert [event["toolName"] for event in answer["toolEvents"]] == [
         "github.list_user_repositories","github.list_directory","github.get_file_contents",
     ]
