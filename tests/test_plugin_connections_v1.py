@@ -386,7 +386,7 @@ def test_github_list_user_repositories_aggregates_public_and_private_counts(tmp_
                 if url == "https://api.github.com/user":
                     return FakeResponse({"id": 42, "login": "wikia2"})
                 assert url == "https://api.github.com/user/repos"
-                assert kwargs["params"]["affiliation"] == "owner"
+                assert kwargs["params"]["affiliation"] == "owner,collaborator,organization_member"
                 assert kwargs["params"]["visibility"] == "all"
                 assert kwargs["params"]["per_page"] == 50
                 assert kwargs["headers"]["Authorization"] == "Bearer inventory-access-token"
@@ -394,10 +394,12 @@ def test_github_list_user_repositories_aggregates_public_and_private_counts(tmp_
                     return FakeResponse([
                         {"full_name":"wikia2/public-one","private":False,"html_url":"https://github.com/wikia2/public-one","language":"Python"},
                         {"full_name":"wikia2/private-one","private":True,"html_url":"https://github.com/wikia2/private-one","language":"TypeScript"},
+                        {"full_name":"acme/collaborator-public","private":False,"html_url":"https://github.com/acme/collaborator-public","language":"Go"},
                     ], {"Link": '<https://api.github.com/user/repos?page=2>; rel="next"'})
                 assert kwargs["params"]["page"] == 2
                 return FakeResponse([
                     {"full_name":"wikia2/public-two","private":False,"html_url":"https://github.com/wikia2/public-two","language":"Go"},
+                    {"full_name":"acme/organization-private","private":True,"html_url":"https://github.com/acme/organization-private","language":"Rust"},
                 ])
 
         monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
@@ -414,30 +416,31 @@ def test_github_list_user_repositories_aggregates_public_and_private_counts(tmp_
         assert response.status_code == 200, response.text
         body = response.json()
         assert [row["full_name"] for row in body["data"]] == [
-            "wikia2/public-one","wikia2/private-one","wikia2/public-two",
+            "wikia2/public-one","wikia2/private-one","acme/collaborator-public",
+            "wikia2/public-two","acme/organization-private",
         ]
         assert body["summary"] == {
             "account_login":"wikia2",
             "account_url":"https://github.com/wikia2",
-            "affiliation":"owner",
+            "affiliation":"owner,collaborator,organization_member",
             "visibility_scope":"public_and_private",
             "private_access_available":True,
-            "visible_count":3,
-            "total_count":3,
-            "public_count":2,
-            "private_count":1,
+            "visible_count":5,
+            "total_count":5,
+            "public_count":3,
+            "private_count":2,
             "public_count_complete":True,
             "private_count_complete":True,
             "count_complete":True,
             "pagination_complete":True,
             "pages_read":2,
-            "sampled_repository_count":3,
+            "sampled_repository_count":5,
             "sample_truncated":False,
             "max_pages_reached":False,
-            "note":"已完整读取当前 OAuth 账户拥有的 Public 与 Private 仓库。",
+            "note":"已完整读取当前 OAuth 账户拥有、协作或作为组织成员可访问的 Public 与 Private 仓库。",
         }
         assert body["pagination"] == {
-            "page":1,"per_page":50,"has_more":False,"pages_read":2,"total_count":3,
+            "page":1,"per_page":50,"has_more":False,"pages_read":2,"total_count":5,
         }
         assert "inventory-access-token" not in response.text
 
@@ -2725,6 +2728,7 @@ def test_github_list_user_repositories_reads_later_segments_without_rescanning_i
                     return FakeResponse({"id":42,"login":"wikia2"})
                 assert url == "https://api.github.com/user/repos"
                 assert kwargs["params"]["page"] == 2
+                assert kwargs["params"]["affiliation"] == "owner,collaborator,organization_member"
                 assert kwargs["params"]["per_page"] == 50
                 return FakeResponse([
                     {"full_name":f"wikia2/repo-{index}","private":False,
@@ -2794,6 +2798,7 @@ def test_github_analyze_user_repositories_extracts_stack_dependencies_and_relati
                 if url == "https://api.github.com/user":
                     return FakeResponse({"id":42,"login":"wikia2"})
                 if url == "https://api.github.com/user/repos":
+                    assert kwargs["params"]["affiliation"] == "owner,collaborator,organization_member"
                     return FakeResponse([
                         {"full_name":"wikia2/chat2api","private":False,"html_url":"https://github.com/wikia2/chat2api",
                          "default_branch":"main","language":"TypeScript","description":"Chat2API web application"},
@@ -2834,6 +2839,7 @@ def test_github_analyze_user_repositories_extracts_stack_dependencies_and_relati
         body = response.json()
         assert body["pagination"] == {"page":1,"per_page":10,"has_more":False}
         assert body["summary"]["repositories_analyzed"] == 2
+        assert body["summary"]["affiliation"] == "owner,collaborator,organization_member"
         assert "不递归扫描 monorepo 子目录" in body["summary"]["analysis_scope"]
         by_name = {row["full_name"]:row for row in body["data"]}
         first = by_name["wikia2/chat2api"]

@@ -1509,10 +1509,11 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             raise HTTPException(409, "GitHub 授权账户身份校验失败，请重新连接账户", headers=_PRIVATE_HEADERS)
                         granted_scopes = set(_scope_list(connection.get("scopes") if connection else []))
                         private_access = bool(config.get("private_repos")) and "repo" in granted_scopes
+                        repository_affiliation = "owner,collaborator,organization_member" if private_access else "owner"
                         if private_access:
                             repository_url = "https://api.github.com/user/repos"
                             repository_params = {
-                                "affiliation": "owner", "visibility": "all",
+                                "affiliation": repository_affiliation, "visibility": "all",
                                 "per_page": 50, "sort": "updated", "direction": "desc",
                             }
                         else:
@@ -1558,7 +1559,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             summary = {
                                 "account_login": login,
                                 "account_url": "https://github.com/" + login,
-                                "affiliation": "owner",
+                                "affiliation": repository_affiliation,
                                 "visibility_scope": "public_and_private" if private_access else "public_only",
                                 "private_access_available": private_access,
                                 "page_only": True,
@@ -1613,15 +1614,15 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             pagination_complete = not upstream_has_more
                             notes = []
                             if not private_access:
-                                notes.append("当前 OAuth 授权仅能读取 Public 仓库；Private 数量和账户总数无法确认。")
+                                notes.append("当前 OAuth 授权仅能列出账户拥有的 Public 仓库；Private 数量和账户总数无法确认，协作/组织成员仓库范围也无法完整枚举。")
                             if upstream_has_more:
                                 notes.append("仓库列表达到 100 页安全上限，当前计数仅覆盖已读取部分。")
                             if not notes:
-                                notes.append("已完整读取当前 OAuth 账户拥有的 Public 与 Private 仓库。")
+                                notes.append("已完整读取当前 OAuth 账户拥有、协作或作为组织成员可访问的 Public 与 Private 仓库。")
                             summary = {
                                 "account_login": login,
                                 "account_url": "https://github.com/" + login,
-                                "affiliation": "owner",
+                                "affiliation": repository_affiliation,
                                 "visibility_scope": "public_and_private" if private_access else "public_only",
                                 "private_access_available": private_access,
                                 "visible_count": visible_count,
@@ -1663,10 +1664,11 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             raise HTTPException(409, "GitHub 授权账户身份校验失败，请重新连接账户", headers=_PRIVATE_HEADERS)
                         granted_scopes = set(_scope_list(connection.get("scopes") if connection else []))
                         private_access = bool(config.get("private_repos")) and "repo" in granted_scopes
+                        repository_affiliation = "owner,collaborator,organization_member" if private_access else "owner"
                         if private_access:
                             repository_url = "https://api.github.com/user/repos"
                             repository_params = {
-                                "affiliation": "owner", "visibility": "all", "per_page": 10,
+                                "affiliation": repository_affiliation, "visibility": "all", "per_page": 10,
                                 "sort": "updated", "direction": "desc", "page": page,
                             }
                         else:
@@ -1845,6 +1847,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             ][:6]
                         summary = {
                             "account_login": login, "account_url": "https://github.com/" + login,
+                            "affiliation": repository_affiliation,
                             "visibility_scope": "public_and_private" if private_access else "public_only",
                             "private_access_available": private_access, "page": page, "per_page": 10,
                             "repositories_analyzed": len(data),

@@ -604,7 +604,7 @@ def _github_repository_overview_answer(journal, user_text):
         successful = [row for row in inventory_rows if row.get("result", {}).get("status") == 200]
         if not successful:
             status = inventory_rows[-1].get("result", {}).get("status", "未知")
-            return (f"读取当前授权 GitHub 账户的仓库清单失败（HTTP {status}），无法确认 {target['name']} 是否属于该账户。", False)
+            return (f"读取当前授权 GitHub 账户的仓库清单失败（HTTP {status}），无法确认 {target['name']} 是否可由该账户访问。", False)
         matches = []
         for row in successful:
             data = body(row).get("data")
@@ -846,7 +846,7 @@ def _planner_prompt(bindings):
         "如果原始用户消息明确包含 @GitHub、@Gmail 或对应插件名称，且该插件在可用绑定中，视为用户明确指定：请求涉及该插件的数据时必须优先调用对应工具。"
         "即使没有 @mention，只要问题涉及已连接账户中的实时或私有数据，例如 GitHub 仓库、代码、Issue、PR、提交、Actions，或 Gmail 邮件、发件人、账单和收据，也要主动判断并按需调用；不能要求用户每次手动选择插件。"
         "普通常识、纯写作或与插件数据无关的问题不要调用工具；工具数据不会实质改善答案时返回空 tool_calls。"
-        "如果用户询问当前授权 GitHub 账户自己的仓库数量、Public/Private 数量、仓库清单或仓库信息（包括能否读取、查看、有哪些仓库），必须调用 github.list_user_repositories；不得用 search_repositories 替代。第 1 页后只在 pagination.has_more=true 时继续 page+1。若用户只提供仓库简称并询问项目用途、介绍或 README，必须先调用 github.list_user_repositories，在授权账户结果中按仓库 basename 精确匹配；只有唯一匹配后才能继续读取该仓库，多个同名仓库必须要求用户指定 owner/repository，不得猜测 owner。项目简介应读取根目录 README.md；README 不存在时明确说明仅有元数据。若用户要求项目资产清单、技术栈、项目类型、依赖或项目关联，必须调用 github.analyze_user_repositories，并持续读取后续页直到 has_more=false 或工具预算用尽；未读完不得声称完整。"
+        "如果用户询问当前授权 GitHub 账户可访问的仓库数量、Public/Private 数量、仓库清单或仓库信息（包括能否读取、查看、有哪些仓库），必须调用 github.list_user_repositories；不得用 search_repositories 替代。已授予 repo 权限时，清单包括 owner、collaborator 和 organization_member 可访问的仓库；未授予 repo 权限时，只能列出账户拥有的 Public 仓库，并明确说明协作/组织成员范围无法完整枚举。第 1 页后只在 pagination.has_more=true 时继续 page+1。若用户只提供仓库简称并询问项目用途、介绍或 README，必须先调用 github.list_user_repositories，在授权账户结果中按仓库 basename 精确匹配；只有唯一匹配后才能继续读取该仓库，多个同名仓库必须要求用户指定 owner/repository，不得猜测 owner。项目简介应读取根目录 README.md；README 不存在时明确说明仅有元数据。若用户要求项目资产清单、技术栈、项目类型、依赖或项目关联，必须调用 github.analyze_user_repositories，并持续读取后续页直到 has_more=false 或工具预算用尽；未读完不得声称完整."
         "首轮可搜索；后续只能选择已发现或用户明确提供的资源，不得猜测标识符。读取文件先查目录或代码；分页必须沿用上一页参数并有 has_more；评论游标必须使用原始返回值。GitHub Actions 日志必须先从 list_workflow_jobs 获取精确 job ID/step number，再读取对应 job 或 step 日志；Artifacts 必须先从 list_workflow_runs 获取 run_id。PR 深度审查应读取 PR 元数据、所有文件页及每个文件 patch、关联 Issue、Reviews、评论和未解决 Review Threads；文件 patch 的 offset 只能沿用上一段返回的 next_offset。Commit 对比的 base/head 必须来自用户明确内容或已发现的 branch/tag/commit。禁止将其他插件数据放入搜索词。仅输出 JSON："
         '{"tool_calls":[{"name":"provider.tool","arguments":{}}]}，无需更多工具则返回空数组。'
         "可用工具与参数：" + json.dumps(planner_tools, ensure_ascii=False)

@@ -3319,12 +3319,12 @@
       definitions.push(
         {
           name:"github.list_user_repositories",provider:"github",toolName:"list_user_repositories",
-          description:"List repositories owned by the currently authenticated GitHub OAuth account in 50-repository segments. Page 1 returns exact visibility counts when authorized; later pages return the next segment. Continue with page+1 only while pagination.has_more=true.",
+          description:"List repositories accessible to the currently authenticated GitHub OAuth account in 50-repository segments. With the existing repo scope this includes owner, collaborator and organization-member repositories; without it, only public repositories owned by the account can be enumerated. Page 1 returns exact counts only for the authorized visibility and affiliation scope; later pages return the next segment. Continue with page+1 only while pagination.has_more=true.",
           parameters:{type:"object",additionalProperties:false,properties:{page:{type:"integer",minimum:1,maximum:100}},required:[]},
         },
         {
           name:"github.analyze_user_repositories",provider:"github",toolName:"analyze_user_repositories",
-          description:"Analyze 10 repositories per page from the currently authenticated GitHub OAuth account. Reads root README, supported root dependency manifests and GitHub language statistics; returns project type, technology stack, manifest-declared dependencies, shared dependencies and evidence-backed repository relationships. Use for project asset inventories and continue page+1 until pagination.has_more=false.",
+          description:"Analyze 10 repositories per page that are accessible to the currently authenticated GitHub OAuth account. With the existing repo scope this includes owner, collaborator and organization-member repositories; without it, only public repositories owned by the account can be enumerated. Reads root README, supported root dependency manifests and GitHub language statistics; returns project type, technology stack, manifest-declared dependencies, shared dependencies and evidence-backed repository relationships. Use for project asset inventories and continue page+1 until pagination.has_more=false.",
           parameters:{type:"object",additionalProperties:false,properties:{page:{type:"integer",minimum:1,maximum:100}},required:[]},
         },
         {
