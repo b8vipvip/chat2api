@@ -100,6 +100,21 @@ def test_v0_22_311_request_recovery_and_request_history_features_are_advertised(
     assert payload["features"]["aborted_sse_native_identity_recovery_v291"] is True
     assert payload["features"]["image_intent_clause_boundary_v1"] is True
     assert payload["features"]["request_history_no_operation_column_v99"] is True
+    worker = (ROOT / "chrome_extension" / "content_request_v6.js").read_text(encoding="utf-8")
+    failure_start = worker.index('error: "ChatGPT network stream ended without a verified assistant completion"')
+    failure_end = worker.index("        return;", failure_start)
+    failure = worker[failure_start:failure_end]
+    for field in (
+        "network_terminal_evidence_source",
+        "network_terminal_stream_matches_response",
+        "native_message_identity_bound",
+        "native_message_identity_reason",
+        "native_final_capture_committed",
+        "native_chunk_complete",
+        "native_transport_ack_error",
+        "network_unverified_elapsed_ms",
+    ):
+        assert f"{field}:" in failure
 
 
 def test_realtime_protocol_contract_matches_live_bridge():
