@@ -1,9 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from fastapi import HTTPException
+from fastapi.routing import APIRoute
+
+from app.config import Settings
+from app.main import create_app
 
 from app.broker import RequestBroker
 from app.request_task_control_v1 import expire_stale_running_requests
@@ -142,5 +148,82 @@ def test_stale_image_request_uses_image_cancel_terminal(tmp_path) -> None:
             {"type": "image.cancel", "request_id": request_id},
         )]
         await broker.release(request_id)
+
+    asyncio.run(scenario())
+
+
+def test_stale_active_request_outside_recent_window_is_still_timed_out(tmp_path) -> None:
+    async def scenario() -> None:
+        telemetry = TelemetryStore(tmp_path, max_items=2)
+        broker = RequestBroker()
+        registry = FakeRegistry()
+        now = datetime.now(timezone.utc)
+        request_id = "req_stale_outside_recent_window"
+        await telemetry.upsert({
+            "request_id": request_id,
+            "status": "running",
+            "recorded_at": (now - timedelta(minutes=16)).isoformat(),
+            "diagnostics": {},
+        })
+        state = await broker.create(request_id, "ext_timeout_old")
+
+        # Evict the active row from the in-memory display cache while keeping
+        # its durable JSONL record and Broker lease alive.
+        await telemetry.upsert({"request_id": "req_recent_a", "status": "completed"})
+        await telemetry.upsert({"request_id": "req_recent_b", "status": "completed"})
+        assert telemetry.get(request_id) is None
+
+        expired = await expire_stale_running_requests(
+            telemetry, broker, registry, now=now,
+        )
+
+        assert expired == 1
+        saved = telemetry.get(request_id)
+        assert saved is not None and saved["status"] == "timeout"
+        assert state.terminal_event_type == "chat.error"
+        assert registry.sent == [(
+            "ext_timeout_old",
+            {"type": "chat.cancel", "request_id": request_id},
+        )]
+        await broker.release(request_id)
+
+    asyncio.run(scenario())
+
+
+def test_terminal_paused_request_cannot_be_resumed_or_offered_actions(tmp_path) -> None:
+    async def scenario() -> None:
+        app = create_app(Settings(CHAT2API_DATA_DIR=tmp_path))
+        request_id = "req_terminal_while_paused"
+        await app.state.telemetry.upsert({
+            "request_id": request_id,
+            "request_type": "text",
+            "status": "completed",
+            "recorded_at": datetime.now(timezone.utc).isoformat(),
+        })
+        state = await app.state.broker.create(request_id, "ext_terminal_paused")
+        assert state.pause_delivery()
+        state.terminal_event_type = "chat.completed"
+        state.completed_mono = time.monotonic()
+
+        def route_call(path: str):
+            return next(
+                route.dependant.call for route in app.routes
+                if isinstance(route, APIRoute) and route.path == path
+            )
+
+        list_call = route_call("/api/admin/requests")
+        listed = await list_call(
+            limit=100, offset=0, status_filter=None, model=None,
+            key_id=None, q=None, source=None, execution_mode=None,
+            since=None, current_version_only=False,
+        )
+        row = next(item for item in listed["data"] if item["request_id"] == request_id)
+        assert row["available_actions"] == []
+
+        control_call = route_call("/api/admin/requests/{request_id}/control")
+        with pytest.raises(HTTPException) as error:
+            await control_call(request_id=request_id, payload={"action": "start"})
+        assert error.value.status_code == 409
+        assert state.delivery_paused is True
 
     asyncio.run(scenario())
