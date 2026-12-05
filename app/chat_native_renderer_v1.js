@@ -42,7 +42,8 @@
       const hidden=node.hidden===true || node.getAttribute?.("aria-hidden")==="true" ||
         Boolean(node.closest?.("[hidden],[inert],[aria-hidden='true']"));
       const inert=node.inert===true || node.getAttribute?.("inert")!==null && node.getAttribute?.("inert")!==undefined;
-      const disabled=node.disabled===true || node.getAttribute?.("aria-disabled")==="true";
+      const disabled=node.disabled===true || node.matches?.(":disabled")===true ||
+        node.getAttribute?.("aria-disabled")==="true";
       const href=node.getAttribute?.("href");
       const tabIndex=node.getAttribute?.("tabindex");
       const nativeFocusable=["button","input","select","textarea"].includes(tag) ||
@@ -58,7 +59,7 @@
       if(!hidden && !inert && !styleHidden && !disabled && !negativeTabIndex &&
           node.isConnected!==false && (nativeFocusable || tabFocusable))
         focusable.push(node);
-      if(hidden || inert || styleHidden)continue;
+      if(hidden || inert || styleHidden || disabled)continue;
       pending.push(...Array.from(node.childNodes || []).filter(child=>child && typeof child==="object"));
     }
     return focusable;

@@ -968,6 +968,14 @@ def test_native_modal_dialog_portal_focus_and_cleanup_across_browser_engines() -
                       const negativeTabIndex=document.createElement('button');
                       negativeTabIndex.setAttribute('tabindex','-1');
                       dialog.appendChild(negativeTabIndex);
+                      const hiddenContainer=document.createElement('div');
+                      hiddenContainer.style.display='none';
+                      hiddenContainer.appendChild(document.createElement('button'));
+                      dialog.appendChild(hiddenContainer);
+                      const disabledFieldset=document.createElement('fieldset');
+                      disabledFieldset.disabled=true;
+                      disabledFieldset.appendChild(document.createElement('button'));
+                      dialog.appendChild(disabledFieldset);
                       const actions=[...document.querySelectorAll('.native-dialog-portal .native-action-control')];
                       const focusInitially=actions.length===2 && document.activeElement===actions[0];
                       actions[1].focus();
