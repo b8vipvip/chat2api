@@ -264,13 +264,16 @@ def _next_github_repository_overview_calls(journal, user_text):
         unique = {str(item.get("full_name")): item for item in matches}
         if len(unique) > 1:
             return []
+        latest = max(successful, key=page_number)
+        pagination = body(latest).get("pagination")
+        if isinstance(pagination, dict) and pagination.get("has_more") is True:
+            page = page_number(latest)
+            if page < 100:
+                # A single match on an early page is not yet unique: a later
+                # page may contain another repository with the same basename.
+                return [{"name": "github.list_user_repositories", "arguments": {"page": page + 1}}]
+            return []
         if not unique:
-            latest = max(successful, key=page_number)
-            pagination = body(latest).get("pagination")
-            if isinstance(pagination, dict) and pagination.get("has_more") is True:
-                page = page_number(latest)
-                if page < 100:
-                    return [{"name": "github.list_user_repositories", "arguments": {"page": page + 1}}]
             return []
         repository, metadata = next(iter(unique.items()))
 
@@ -580,11 +583,13 @@ def _github_repository_overview_answer(journal, user_text):
         if len(unique) > 1:
             candidates = "、".join(f"**{name}**" for name in sorted(unique)[:8])
             return (f"当前授权账户中存在多个名为 {target['name']} 的仓库：{candidates}。请明确指定 owner/repository，避免读取错误项目。", False)
+        latest = max(successful, key=page_number)
+        pagination = body(latest).get("pagination")
+        if isinstance(pagination, dict) and pagination.get("has_more") is True:
+            if page_number(latest) >= 100:
+                return (f"GitHub 仓库清单已达到 100 页安全上限，仍无法确认 {target['name']} 是否唯一匹配。请明确指定 owner/repository，避免读取错误项目。", False)
+            return None
         if not unique:
-            latest = max(successful, key=page_number)
-            pagination = body(latest).get("pagination")
-            if isinstance(pagination, dict) and pagination.get("has_more") is True:
-                return None
             summary = body(successful[0]).get("summary")
             public_only = isinstance(summary, dict) and summary.get("visibility_scope") == "public_only"
             note = " 当前 GitHub 授权只允许读取 Public 仓库；如果它是 Private 仓库，需要启用私有仓库访问并重新授权。" if public_only else ""
