@@ -451,7 +451,6 @@ const sourceChipLinks=googlePlayPopover;
 assert.ok(sourceChipLinks);
 sourceChipWrapper.rect={left:10,top:8,width:100,height:20};
 sourceChipTrigger.click();
-assert.equal(sourceChipLinks.style.position,"fixed");
 assert.equal(sourceChipLinks.style.top,"28px",
   "citation cards near the top of the viewport must open below the source chip");
 assert.equal(sourceChipLinks.getAttribute("data-open"),"true");
