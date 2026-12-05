@@ -1494,12 +1494,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return []
             request_id = str(row.get("request_id") or "")
             state = broker.requests.get(request_id)
-            if state is None:
+            row_status = str(row.get("status") or "").strip().lower()
+            terminal_statuses = {"completed", "error", "cancelled", "stalled", "timeout"}
+            if state is None or row_status in terminal_statuses:
                 return []
             terminal = state.terminal_event_type is not None or state.completed_mono is not None
-            if state.delivery_paused:
-                return ["start"] if terminal else ["stop", "start"]
-            return [] if terminal else ["stop", "pause"]
+            if terminal:
+                return []
+            if state.delivery_paused and row_status == "paused":
+                return ["stop", "start"]
+            if not state.delivery_paused and row_status == "running":
+                return ["stop", "pause"]
+            return []
 
         result["data"] = [
             {
@@ -1537,7 +1543,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         image_request = request_type == "image_generation"
         cancel_type = "image.cancel" if image_request else "chat.cancel"
         terminal_cancel_type = "image.cancelled" if image_request else "chat.cancelled"
-        terminal = state.terminal_event_type is not None or state.completed_mono is not None
+        row_status = str(row.get("status") or "").strip().lower()
+        terminal_statuses = {"completed", "error", "cancelled", "stalled", "timeout"}
+        terminal = (
+            state.terminal_event_type is not None
+            or state.completed_mono is not None
+            or row_status in terminal_statuses
+        )
 
         if action == "pause":
             if terminal or state.delivery_paused or str(row.get("status") or "") != "running":
@@ -1560,8 +1572,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             }
 
         if action == "start":
-            if not state.delivery_paused:
-                raise HTTPException(status_code=409, detail="Request is not paused")
+            if terminal or row_status != "paused" or not state.delivery_paused:
+                raise HTTPException(status_code=409, detail="Only a paused active request can be resumed")
             state.resume_delivery()
             latest = telemetry.get(request_id) or row
             diagnostics = dict(latest.get("diagnostics") or {})
@@ -1579,8 +1591,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "message": "请求输出已恢复，继续交付已缓存事件",
             }
 
-        if terminal:
-            raise HTTPException(status_code=409, detail="A terminal request cannot be stopped")
+        if terminal or row_status not in {"running", "paused"}:
+            raise HTTPException(status_code=409, detail="Only an active request can be stopped")
         if state.delivery_paused:
             state.resume_delivery()
         worker_cancel_sent = False
