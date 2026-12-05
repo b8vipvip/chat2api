@@ -2911,6 +2911,7 @@
     let nativeIdentityAbortCandidate = "";
     let nativeIdentityAbortCandidateSince = null;
     let lastNativeIdentityAbortCaptureAt = 0;
+    let lastNativeIdentityFinalCaptureAttemptAt = 0;
     const imageCreationRequested = isImageCreationRequest(active.prompt);
     const fileCreationRequested = isFileCreationRequest(active.prompt);
 
@@ -3473,7 +3474,25 @@
               nativeIdentityAbortCandidateSince=null;
               continue;
             }
-            await native.capture(active,true);
+            if(!(active.nativeFinalCaptureCommitted===true
+                && active.nativeChunkComplete===true
+                && !String(active.nativeTransportAckError||""))) {
+              if(Date.now()-lastNativeIdentityFinalCaptureAttemptAt<5000) continue;
+              lastNativeIdentityFinalCaptureAttemptAt=Date.now();
+              let finalCaptureSettled=false;
+              await Promise.race([
+                native.capture(active,true).then(()=>{finalCaptureSettled=true;}),
+                delay(8000),
+              ]);
+              if(!finalCaptureSettled) {
+                await diagnostic(active,"native-id-aborted-terminal-final-capture-timeout",{
+                  response_recovery_revision:291,
+                  response_recovery_native_identity_bound:true,
+                  response_recovery_final_capture_timed_out:true,
+                });
+                continue;
+              }
+            }
             if(active.nativeFinalCaptureCommitted!==true
                 || active.nativeChunkComplete!==true
                 || String(active.nativeTransportAckError||"")) {
