@@ -3826,6 +3826,10 @@
               && active.networkTerminalStreamId === active.networkStreamResponseId
               && active.networkTerminalStreamId === active.networkUnverifiedStreamId
               && active.nativeVerifiedReplyScope?.isConnected),
+            native_identity_abort_candidate_seen: Boolean(nativeIdentityAbortCandidate),
+            native_identity_abort_candidate_stable_ms: nativeIdentityAbortCandidateSince === null
+              ? 0 : Math.max(0, abortedReplyMonotonicNow() - nativeIdentityAbortCandidateSince),
+            native_identity_abort_final_capture_attempted: Number(lastNativeIdentityFinalCaptureAttemptAt || 0) > 0,
             native_boundary_candidate_kind: String(current?.reason || "").slice(0, 60),
             native_boundary_candidate_chars: String(current?.text || "").length,
             native_final_capture_committed: active.nativeFinalCaptureCommitted === true,

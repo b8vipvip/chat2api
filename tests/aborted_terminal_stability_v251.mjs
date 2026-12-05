@@ -127,7 +127,9 @@ assert.equal(identityContext.verify({...active,networkTerminalEvidenceSource:"st
   "an EOF label without an explicit terminal source is not accepted");
 
 assert.ok(monitor.includes("verifiedNativeIdentityAbortedShortCandidate(active,current,generating)"));
-assert.ok(monitor.includes("await native.capture(active,true)"));
+assert.ok(monitor.includes("native.capture(active,true).then(()=>{finalCaptureSettled=true;})"));
+assert.ok(monitor.includes("delay(nativeIdentityAbortFinalCaptureTimeoutMs)"));
+assert.ok(monitor.includes("Promise.race(["));
 assert.ok(monitor.includes("active.nativeFinalCaptureCommitted!==true"));
 assert.ok(monitor.includes("abortedReplyStableSince(nativeIdentityAbortCandidateSince"));
 assert.ok(monitor.includes("verified-aborted-sse-native-message-id-v291"));
