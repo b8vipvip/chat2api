@@ -57,11 +57,21 @@ jobs:
           fi
 
           changed_paths="$(git diff --name-only "$base" "$target")"
-          # Any shipped application or Worker source must be validated in the
-          # production image. The generic smart-update classifier may classify
-          # patch modules and static assets as checks-only, but they are copied
-          # into the runtime image and therefore need an image-level proof.
-          if grep -Eq '^(app/.*\.(py|js|css|html|json)|chrome_extension/.*|scripts/dot_compute_runner\.py|scripts/init-dot-desktop-state\.sh)
+          printf '%s\n' "$changed_paths" > /tmp/changed-paths.txt
+          # Shipped app/Worker sources and this policy file always require an
+          # image-level proof; the generic classifier may label patch modules
+          # or static assets checks-only even though they ship in the image.
+          if grep -Eq '^app/' /tmp/changed-paths.txt ||
+             grep -Eq '^chrome_extension/' /tmp/changed-paths.txt ||
+             grep -Fxq "scripts/dot_compute_runner.py" /tmp/changed-paths.txt ||
+             grep -Fxq "scripts/init-dot-desktop-state.sh" /tmp/changed-paths.txt ||
+             grep -Fxq ".github/workflows/production-image-smoke.yml" /tmp/changed-paths.txt ||
+             grep -Fxq "app/linux_worker_install_patch.py" /tmp/changed-paths.txt ||
+             grep -Fxq "app/runtime_contract.py" /tmp/changed-paths.txt ||
+             grep -Fxq "scripts/bootstrap_linux_worker.sh" /tmp/changed-paths.txt; then
+            echo "Application/Worker runtime source or image-smoke policy changed; require a full production image build"
+            exit 0
+          fi
 
           classifier=.github/gptauto/smart_update.py
           [[ -f "$classifier" ]] || { echo "Classifier not installed; image proof required"; exit 0; }
