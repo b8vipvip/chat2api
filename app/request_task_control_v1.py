@@ -29,7 +29,27 @@ async def expire_stale_running_requests(
     timeout = max(1, int(timeout_seconds))
     expired = 0
 
-    for row in telemetry.recent(telemetry.items.maxlen or 500):
+    # The admin list cache is intentionally bounded (normally 500 rows), but
+    # an active Broker lease may outlive that display window. Merge the latest
+    # persisted rows for every active Broker request so high request volume
+    # cannot silently exempt an older live request from the 15-minute watchdog.
+    candidate_rows = {
+        str(row.get("request_id") or ""): row
+        for row in telemetry.recent(telemetry.items.maxlen or 500)
+        if str(row.get("request_id") or "")
+    }
+    active_request_ids = {
+        str(request_id) for request_id in getattr(broker, "requests", {})
+        if str(request_id)
+    }
+    if active_request_ids:
+        persisted_reader = getattr(telemetry, "get_many_persisted", None)
+        if callable(persisted_reader):
+            persisted_rows = persisted_reader(active_request_ids)
+            if isinstance(persisted_rows, dict):
+                candidate_rows.update(persisted_rows)
+
+    for row in candidate_rows.values():
         if str(row.get("status") or "").lower() != "running":
             continue
         request_id = str(row.get("request_id") or "")
