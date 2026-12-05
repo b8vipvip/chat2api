@@ -400,7 +400,9 @@ def test_v291_native_identity_aborted_sse_recovery_has_explicit_terminal_and_fin
     assert "shortRolelessSourceOverlap(text,observed)" in request
     assert "abortedReplyStableSince(nativeIdentityAbortCandidateSince" in request
     assert "await Promise.race([" in request
-    assert "delay(8000)" in request
+    assert "const nativeIdentityAbortFinalCaptureRetryMs = 5000;" in request
+    assert "const nativeIdentityAbortFinalCaptureTimeoutMs = 8000;" in request
+    assert "delay(nativeIdentityAbortFinalCaptureTimeoutMs)" in request
     assert "active.nativeFinalCaptureCommitted!==true" in request
     assert "active.nativeChunkComplete!==true" in request
     assert "verified-aborted-sse-native-message-id-v291" in request

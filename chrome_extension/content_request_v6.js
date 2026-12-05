@@ -2912,6 +2912,8 @@
     let nativeIdentityAbortCandidateSince = null;
     let lastNativeIdentityAbortCaptureAt = 0;
     let lastNativeIdentityFinalCaptureAttemptAt = 0;
+    const nativeIdentityAbortFinalCaptureRetryMs = 5000;
+    const nativeIdentityAbortFinalCaptureTimeoutMs = 8000;
     const imageCreationRequested = isImageCreationRequest(active.prompt);
     const fileCreationRequested = isFileCreationRequest(active.prompt);
 
@@ -3477,12 +3479,12 @@
             if(!(active.nativeFinalCaptureCommitted===true
                 && active.nativeChunkComplete===true
                 && !String(active.nativeTransportAckError||""))) {
-              if(Date.now()-lastNativeIdentityFinalCaptureAttemptAt<5000) continue;
+              if(Date.now()-lastNativeIdentityFinalCaptureAttemptAt<nativeIdentityAbortFinalCaptureRetryMs) continue;
               lastNativeIdentityFinalCaptureAttemptAt=Date.now();
               let finalCaptureSettled=false;
               await Promise.race([
                 native.capture(active,true).then(()=>{finalCaptureSettled=true;}),
-                delay(8000),
+                delay(nativeIdentityAbortFinalCaptureTimeoutMs),
               ]);
               if(!finalCaptureSettled) {
                 await diagnostic(active,"native-id-aborted-terminal-final-capture-timeout",{
