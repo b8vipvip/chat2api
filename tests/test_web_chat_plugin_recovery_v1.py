@@ -1346,6 +1346,8 @@ def test_verified_native_planner_candidate_is_owner_bound_and_not_a_final_answer
 
     wrong_request={**row,"request_id":"different-request"}
     assert recovery._verified_planner_candidate(wrong_request,request_id,"owner-key") is None
+    wrong_error={**row,"error":"GitHub OAuth permission denied"}
+    assert recovery._verified_planner_candidate(wrong_error,request_id,"owner-key") is None
     malformed={**row,"response_text_provisional":'{"tool_calls":[{"name":"not-allowlisted","arguments":{}}]}'}
     assert recovery._verified_planner_candidate(malformed,request_id,"owner-key") is None
     assert recovery._verified_planner_candidate(row,request_id,"owner-key") is not None
