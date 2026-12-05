@@ -23,9 +23,9 @@ _ROOT_KEYS = (
     "tool_references",
     "references",
     "sources",
+    "web_search_results",
     "search_result_groups",
     "search_results",
-    "web_search_results",
 )
 _ROOT_KEY_PRIORITY = {key: index for index, key in enumerate(_ROOT_KEYS)}
 _URL_KEYS = (
