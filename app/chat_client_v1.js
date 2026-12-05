@@ -4615,7 +4615,7 @@
       || inventoryContinuationPage > 1 || analysisContinuationPage > 1;
     const githubRepositoryOverviewRequested = currentHasGithub && currentHasRepositoryScope
       && /(?:做什么|是什么|介绍|简介|用途|功能|readme|overview|describe|purpose|what.{0,35}(?:do|does|is))/i.test(currentUserPromptText)
-      && /(?:[A-Za-z0-9_.-]{2,100}\s*(?:这个)?(?:仓库|项目|repo(?:sitory)?)|[A-Za-z0-9_.-]{1,100}\\/[A-Za-z0-9_.-]{1,100})/i.test(currentUserPromptText);
+      && /(?:[A-Za-z0-9_.-]{2,100}\s*(?:这个)?(?:仓库|项目|repo(?:sitory)?)|[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100})/i.test(currentUserPromptText);
     const extendedToolBudget = deepReviewRequested || deepGithubInventoryRequested || githubRepositoryOverviewRequested;
     assistant.toolEventLimit = extendedToolBudget ? 36 : 6;
     saveHistory();
