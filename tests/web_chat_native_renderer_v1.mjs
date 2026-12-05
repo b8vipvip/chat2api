@@ -577,7 +577,7 @@ const interactive = {
 assert.equal(renderer.validateSnapshot(interactive),true);
 const interactiveHost=new FakeElement("host");
 let copied="";
-const interactiveWindow = {};
+const interactiveWindow = {location:{origin:"https://chat.example"}};
 const interactiveRendererSource = source;
 const interactiveContext = {
   window:interactiveWindow,URL,document,
