@@ -90,14 +90,15 @@ def test_actual_served_admin_and_assets_have_one_request_history_owner() -> None
     assert probe["compiler_revision"] == probe["expected_revision"] == ASSET_COMPILER_REVISION
 
     page = probe["page"]
+    request_section = page.split('<section class="view" id="view-requests">', 1)[1].split("</section>", 1)[0]
     assert page.count("async function loadRequests()") == 1
     assert page.count('id="rqBody"') == 1
     assert page.count('id="rqGo"') == 1
-    assert "时间（北京时间）" in page
+    assert "时间（北京时间）" in request_section
     for label in ("请求ID", "模式", "设备标识", "对话", "日志"):
-        assert f"<th>{label}</th>" in page
-    assert ">窗口标识</th>" in page
-    assert "<th>操作</th>" not in page
+        assert f"<th>{label}</th>" in request_section
+    assert ">窗口标识</th>" in request_section
+    assert "<th>操作</th>" not in request_section
     assert "requestHistoryActionCell" not in page
     assert "available_actions" not in page
     assert "execution_mode" in page
