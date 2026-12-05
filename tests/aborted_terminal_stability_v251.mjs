@@ -46,12 +46,12 @@ const intentEnd=source.indexOf("function isLocalImageBuildCommand",intentStart);
 assert.ok(intentStart>=0&&intentEnd>intentStart);
 const intentContext={};
 vm.runInNewContext(source.slice(intentStart,intentEnd)+
-  "\\nthis.isImageCreationRequest=isImageCreationRequest;",intentContext);
+  "\nthis.isImageCreationRequest=isImageCreationRequest;",intentContext);
 const ordinaryCustomerServicePrompt=[
   "system: 你是淘宝店铺客服助手。",
   "真人客服式会话规则：生成答案后如果买家又发来新消息，旧答案应作废，结合新消息重新生成。看到[图片]、[视频]、[语音]等占位符时，不得假装看懂。",
   "user: [2026-12-05 14:03:12 买家] [图片]"
-].join("\\n");
+].join("\n");
 assert.equal(intentContext.isImageCreationRequest(ordinaryCustomerServicePrompt),false,
   "a style instruction saying 生成答案 and later mentioning [图片] is not image generation");
 assert.equal(intentContext.isImageCreationRequest("请生成一张猫咪的图片，背景为蓝色。"),true,
@@ -72,10 +72,10 @@ const identityHelper={resolveRequest:(_active,node)=>({
   ok:node===candidate,node:scope,candidate_count:node===candidate?1:0
 })};
 const identityContext={
-  normalize:value=>String(value||"").replace(/\\s+/g," ").trim().normalize("NFC"),
+  normalize:value=>String(value||"").replace(/\s+/g," ").trim().normalize("NFC"),
   shortRolelessSourceOverlap:(answer,observed)=>{
-    const text=String(answer||"").replace(/\\s+/g," ").trim();
-    const source=String(observed||"").replace(/\\s+/g," ").trim();
+    const text=String(answer||"").replace(/\s+/g," ").trim();
+    const source=String(observed||"").replace(/\s+/g," ").trim();
     if(source.length<3||!text)return false;
     if(text.includes(source))return true;
     const width=source.length>=12?8:source.length;
@@ -91,7 +91,7 @@ const identityContext={
   globalThis:{__CHAT2API_NATIVE_MESSAGE_IDENTITY_V291__:identityHelper},
 };
 vm.runInNewContext(source.slice(identityStart,identityEnd)+
-  "\\nthis.verify=verifiedNativeIdentityAbortedShortCandidate;",identityContext);
+  "\nthis.verify=verifiedNativeIdentityAbortedShortCandidate;",identityContext);
 const active={
   nativeMessageIdentityBound:true,
   nativeMessageIdentityReason:"verified-native-message-id",
@@ -131,6 +131,14 @@ assert.ok(monitor.includes("await native.capture(active,true)"));
 assert.ok(monitor.includes("active.nativeFinalCaptureCommitted!==true"));
 assert.ok(monitor.includes("abortedReplyStableSince(nativeIdentityAbortCandidateSince"));
 assert.ok(monitor.includes("verified-aborted-sse-native-message-id-v291"));
+const failureStart=source.indexOf('error: "ChatGPT network stream ended without a verified assistant completion"');
+const failureEnd=source.indexOf("        return;",failureStart);
+assert.ok(failureStart>=0 && failureEnd>failureStart);
+const failureDiagnostics=source.slice(failureStart,failureEnd);
+for(const field of ["network_terminal_evidence_source","network_terminal_stream_matches_response",
+  "native_message_identity_bound","native_message_identity_reason","native_final_capture_committed",
+  "native_chunk_complete","native_transport_ack_error","network_unverified_elapsed_ms"])
+  assert.ok(failureDiagnostics.includes(field), "unverified network failure must preserve " + field);
 console.log("Image-intent clause boundary and native-ID aborted-SSE recovery contracts passed");
 
 console.log("Short-only stable gate, monotonic policy and rich recovery evidence passed");

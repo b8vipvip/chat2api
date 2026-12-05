@@ -3805,6 +3805,27 @@
             network_unverified_fail_closed_after_page_idle: true,
             network_unverified_image_creation_requested: imageCreationRequested,
             network_unverified_idle_failure_grace_ms: imageCreationRequested ? 180000 : 20000,
+            network_stream_id: String(active.networkStreamResponseId || ""),
+            network_unverified_stream_id: String(active.networkUnverifiedStreamId || ""),
+            network_terminal_stream_id: String(active.networkTerminalStreamId || ""),
+            network_terminal_evidence_source: String(active.networkTerminalEvidenceSource || ""),
+            network_terminal_stream_matches_response: Boolean(active.networkTerminalStreamId
+              && active.networkTerminalStreamId === active.networkStreamResponseId
+              && active.networkTerminalStreamId === active.networkUnverifiedStreamId),
+            network_terminal_transport_error: String(active.networkTerminalTransportErrorReason || "").slice(0, 80),
+            network_terminal_transport_error_at: Number(active.networkTerminalTransportErrorAt || 0),
+            native_message_identity_bound: active.nativeMessageIdentityBound === true,
+            native_message_identity_reason: String(active.nativeMessageIdentityReason || "").slice(0, 40),
+            native_reply_scope_bound: Boolean(active.nativeVerifiedReplyScope?.isConnected),
+            native_boundary_candidate_kind: String(current?.reason || "").slice(0, 60),
+            native_boundary_candidate_chars: String(current?.text || "").length,
+            native_final_capture_committed: active.nativeFinalCaptureCommitted === true,
+            native_chunk_complete: active.nativeChunkComplete === true,
+            native_transport_ack_error: String(active.nativeTransportAckError || "").slice(0, 80),
+            network_unverified_elapsed_ms: Math.max(0,
+              Date.now() - Number(active.networkStreamEndedWithoutTerminalAt || 0)),
+            network_unverified_page_working: upstreamStillWorking(),
+            network_unverified_generation_control: Boolean(generating),
           },
         });
         return;
