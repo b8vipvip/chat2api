@@ -1015,8 +1015,8 @@ DESKTOP_WIDTH, DESKTOP_HEIGHT = 800, 450
 MAX_DESKTOP_WINDOWS = 12
 DESKTOP_CHECKPOINT_TEMP_TTL = 60 * 60
 DESKTOP_CHECKPOINT_TEMP_NAME = re.compile(
-    r"^(?:\\.[0-9a-f]{64}\\.[0-9a-f]{32}|"
-    r"\\.retired-[0-9a-f]{64}-[0-9a-f-]{36}\\.bin\\.[0-9a-f]{32})\\.tmp$"
+    r"^(?:\.[0-9a-f]{64}\.[0-9a-f]{32}|"
+    r"\.retired-[0-9a-f]{64}-[0-9a-f-]{36}\.bin\.[0-9a-f]{32})\.tmp$"
 )
 
 
