@@ -353,6 +353,12 @@ def _github_project_profile(
     return project_type, list(dict.fromkeys(frameworks))[:6], list(dict.fromkeys(stack))[:6]
 
 
+async def _plugin_sleep(delay: float, result: Any = None) -> Any:
+    """Local wait hook so tests can stub plugin delays without mutating asyncio globally."""
+    await asyncio.sleep(delay)
+    return result
+
+
 async def _github_request_with_retry(client: Any, method: str, url: str, **kwargs: Any) -> Any:
     """Retry idempotent GitHub reads on transient transport and rate-limit responses."""
     request = getattr(client, method.lower(), None)
@@ -365,7 +371,7 @@ async def _github_request_with_retry(client: Any, method: str, url: str, **kwarg
         except (httpx.TimeoutException, httpx.TransportError):
             if attempt >= 2:
                 raise
-            await asyncio.sleep(0.2 * (attempt + 1))
+            await _plugin_sleep(0.2 * (attempt + 1))
             continue
         status = getattr(response, "status_code", 0)
         headers = getattr(response, "headers", {}) or {}
@@ -405,7 +411,7 @@ async def _github_request_with_retry(client: Any, method: str, url: str, **kwarg
             if requested_delay > 2:
                 return response
             delay = max(delay, requested_delay)
-        await asyncio.sleep(delay)
+        await _plugin_sleep(delay)
     return response
 
 
@@ -1404,7 +1410,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
             # timeout. Wait for its durable result instead of returning a false
             # conflict or issuing a duplicate provider request.
             for _ in range(40):
-                await asyncio.sleep(0.25)
+                await _plugin_sleep(0.25)
                 claimed = await asyncio.to_thread(conversations.plugin_result, *key)
                 if claimed["state"] != "running":
                     break
@@ -1794,8 +1800,8 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                     name for name in root_names if name.lower().endswith(".csproj")
                                 ), "")
                             readme_text, manifest_text, language_response = await asyncio.gather(
-                                read_root_file(full_name, branch, readme_path) if readme_path else asyncio.sleep(0, result=""),
-                                read_root_file(full_name, branch, manifest_path) if manifest_path else asyncio.sleep(0, result=""),
+                                read_root_file(full_name, branch, readme_path) if readme_path else _plugin_sleep(0, result=""),
+                                read_root_file(full_name, branch, manifest_path) if manifest_path else _plugin_sleep(0, result=""),
                                 bounded_get("https://api.github.com/repos/" + full_name + "/languages"),
                             )
                             if language_response.status_code == 404:

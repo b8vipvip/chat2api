@@ -30,7 +30,9 @@ jobs:
       - name: Vendor pinned KaTeX runtime
         run: sh scripts/vendor_katex.sh
       - name: Install Python dependencies
-        run: python -m pip install -e '.[dev]'
+        run: python -m pip install -e '.[dev]' pytest-timeout
+      - name: GitHub durable plugin wait regression
+        run: pytest -vv --tb=short --timeout=30 tests/test_plugin_connections_v1.py::test_leased_plugin_tool_waits_for_existing_durable_result_after_browser_retry
       - name: Python compile
         run: |
           python -m compileall -q app

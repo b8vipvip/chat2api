@@ -1818,10 +1818,12 @@ def test_leased_plugin_tool_retries_transient_rate_limit_without_caching_failure
 def test_leased_plugin_tool_waits_for_existing_durable_result_after_browser_retry(tmp_path: Path, monkeypatch):
     from app.web_chat_conversations_v1 import install_web_chat_conversations_v1
 
+    original_asyncio_sleep = asyncio.sleep
     async def no_sleep(_seconds):
         return None
 
-    monkeypatch.setattr("app.plugin_connections_v1.asyncio.sleep", no_sleep)
+    monkeypatch.setattr("app.plugin_connections_v1._plugin_sleep", no_sleep)
+    assert asyncio.sleep is original_asyncio_sleep
     app = make_app(tmp_path)
     install_web_chat_conversations_v1(app)
     oauth = app.state.plugin_oauth_store
@@ -2314,7 +2316,7 @@ def test_github_artifacts_pr_file_patch_and_commit_compare_are_read_only_and_pag
 def test_github_read_retry_retries_transient_status_and_timeout(tmp_path: Path, monkeypatch):
     async def no_sleep(_seconds):
         return None
-    monkeypatch.setattr("app.plugin_connections_v1.asyncio.sleep", no_sleep)
+    monkeypatch.setattr("app.plugin_connections_v1._plugin_sleep", no_sleep)
     class Response:
         def __init__(self, status):
             self.status_code=status
@@ -2427,7 +2429,7 @@ def test_github_401_forces_refresh_before_marking_connection_invalid(tmp_path: P
 def test_github_primary_rate_limit_retries_when_reset_is_imminent(monkeypatch):
     async def no_sleep(_seconds):
         return None
-    monkeypatch.setattr("app.plugin_connections_v1.asyncio.sleep", no_sleep)
+    monkeypatch.setattr("app.plugin_connections_v1._plugin_sleep", no_sleep)
     class Response:
         def __init__(self,status,headers=None,payload=None):
             self.status_code=status
