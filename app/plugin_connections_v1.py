@@ -1408,6 +1408,8 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                 claimed = await asyncio.to_thread(conversations.plugin_result, *key)
                 if claimed["state"] != "running":
                     break
+            if not binding or plugin_connection_binding(store,user_id,provider_id) != binding:
+                raise HTTPException(409, "插件账户已改变；请重新发起查询", headers=_PRIVATE_HEADERS)
             if claimed["state"] == "running":
                 raise HTTPException(
                     503, "插件查询仍在执行，稍后重试将复用同一结果",
