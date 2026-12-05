@@ -1681,6 +1681,37 @@ def test_github_repository_overview_paginates_and_rejects_ambiguous_short_names(
     assert "100 页安全上限" in answer
     assert "owner/repository" in answer
 
+
+def test_github_repository_overview_fails_closed_when_inventory_page_read_fails():
+    prompt = "@github test-git 仓库介绍"
+    first_page = {
+        "tool": "github.list_user_repositories", "arguments": {},
+        "result": {"status": 200, "body": {
+            "data": [{"full_name": "owner-a/test-git", "default_branch": "main"}],
+            "pagination": {"page": 1, "has_more": True},
+        }},
+    }
+    forbidden_page = {
+        "tool": "github.list_user_repositories", "arguments": {"page": 2},
+        "result": {"status": 403, "body": {"detail": "forbidden"}},
+    }
+    answer = recovery._github_repository_overview_inventory_failure_answer(
+        [first_page, forbidden_page], prompt,
+    )
+    assert "仓库读取权限不足" in answer
+    assert recovery._github_repository_overview_answer([first_page, forbidden_page], prompt) is None
+
+    rate_limited_page = {
+        "tool": "github.list_user_repositories", "arguments": {"page": 2},
+        "result": {"status": 429, "body": {"detail": "rate limited"}},
+    }
+    answer = recovery._github_repository_overview_inventory_failure_answer(
+        [first_page, rate_limited_page], prompt,
+    )
+    assert "第 2 页触发访问频率限制" in answer
+    assert "无法确认 test-git 是否唯一匹配" in answer
+
+
 def test_detached_named_repository_overview_avoids_planner_and_returns_readme(tmp_path,monkeypatch):
     prompt = "@github 我test-git仓库这个项目是做什么的?"
     _,key,store,binding = _fixture(
