@@ -1600,6 +1600,59 @@
         candidate_chars:current.text.length,independent_count:0,scan_structural_node_count:1}};
   }
 
+  // When ChatGPT's page-owned AbortSignal fires immediately after an
+  // explicit assistant terminal marker, a clean clone EOF is unavailable even
+  // though the same request has a fresh, unique native Assistant Message ID.
+  // This narrow fallback requires that shared ID, a single short paragraph
+  // overlapping both the explicit terminal text and observed SSE, a quiet page,
+  // 4.5s DOM stability, and the server's committed final native snapshot ACK.
+  // It never treats an AbortError or a provisional marker alone as completion.
+  function verifiedNativeIdentityAbortedShortCandidate(active,current,generating) {
+    const text=normalize(String(current?.text||""));
+    const terminalText=normalize(String(active?.networkTerminalText||""));
+    const observed=normalize(String(active?.networkObservedText||""));
+    const streamId=String(active?.networkTerminalStreamId||"");
+    const scope=active?.nativeVerifiedReplyScope;
+    const terminalAt=Number(active?.networkTerminalAt||0);
+    const errorAt=Number(active?.networkTerminalTransportErrorAt||0);
+    const error=String(active?.networkTerminalTransportErrorReason||"");
+    const terminalSource=String(active?.networkTerminalEvidenceSource||"");
+    const identityHelper=globalThis.__CHAT2API_NATIVE_MESSAGE_IDENTITY_V291__;
+    const allowedTerminalSources=new Set([
+      "sse-protocol-complete","sse-done-marker",
+      "assistant-end-turn-patch","sse-eof-confirmed-explicit-marker",
+    ]);
+    if(generating || upstreamStillWorking() || promptStillPresent(active)
+        || !active?.nativeMessageIdentityBound
+        || active.nativeMessageIdentityReason!=="verified-native-message-id"
+        || !scope?.isConnected
+        || current?.reason!=="fresh-roleless-short-answer-v245"
+        || !current?.isNew || !current.latest?.isConnected || !visible(current.latest)
+        || !(scope===current.latest || scope.contains?.(current.latest))
+        || !active.networkStreamSeen || !streamId
+        || streamId!==String(active.networkStreamResponseId||"")
+        || streamId!==String(active.networkUnverifiedStreamId||"")
+        || !terminalAt || !errorAt || errorAt<terminalAt
+        || Number(active.networkTerminalTransportDoneAt||0)>0
+        || !allowedTerminalSources.has(terminalSource)
+        || error!=="network-observer-read-AbortError"
+        || Number(active.networkStreamResponseStatus||0)!==200
+        || text.length<3 || text.length>220
+        || terminalText.length<3 || terminalText.length>180
+        || observed.length<3 || observed.length>180
+        || !shortRolelessSourceOverlap(text,terminalText)
+        || !shortRolelessSourceOverlap(text,observed)
+        || transientText(text) || internalToolPayload(text)
+        || (active.promptNormalized && text.length>20
+          && text.includes(active.promptNormalized.slice(0,100)))) return null;
+    const identity=identityHelper?.resolveRequest?.(active,current.latest,document,visible);
+    if(!identity?.ok || identity.node!==scope || identity.candidate_count!==1) return null;
+    const scopeText=normalize(scope.innerText||scope.textContent||"");
+    if(!scopeText || !scopeText.includes(text)) return null;
+    return {node:current.latest,scope,text,terminalText,observed,streamId,
+      terminalSource,error,reason:"verified-native-message-id-aborted-sse-v291"};
+  }
+
   // v246: The redesigned roleless page puts a COMPLETE rich assistant DIV
   // immediately after its freshly-rendered "ChatGPT said:" H4. The old
   // generic candidate can pick a 600-character descendant from a 6K answer,
@@ -2561,9 +2614,13 @@
 
 
   function isImageCreationRequest(prompt) {
-    // An explicit "do not generate" instruction must not block text-only replies.
+    // Image intent must be the direct object of the creation verb. A customer
+    // service prompt may mention "生成答案" and later discuss [图片]; that is
+    // ordinary text, not an image-generation request or a reason to hold the
+    // request open for the three-minute image grace period.
     return explicitCreationIntent(prompt,
-      /(?:图片|图像|头像|插画|插图|参考图|图标|image|avatar|icon|illustration|picture)/i);
+      /(?:图片|图像|头像|插画|插图|参考图|图标|image|avatar|icon|illustration|picture)/i,
+      true);
   }
 
   function isLocalImageBuildCommand(value) {
@@ -2851,6 +2908,9 @@
     let abortedRenderedCandidate = "";
     let abortedRenderedCandidateSince = null;
     let lastAbortedRenderedCaptureAt = 0;
+    let nativeIdentityAbortCandidate = "";
+    let nativeIdentityAbortCandidateSince = null;
+    let lastNativeIdentityAbortCaptureAt = 0;
     const imageCreationRequested = isImageCreationRequest(active.prompt);
     const fileCreationRequested = isFileCreationRequest(active.prompt);
 
@@ -3358,6 +3418,128 @@
       } else {
         verifiedRenderedCandidate = "";
         verifiedRenderedCandidateSince = 0;
+      }
+
+      // v291: A native page abort after an explicit SSE assistant terminal
+      // is recoverable only through the same fresh native Message ID. The
+      // final DOM must match both SSE text sources, remain quiet/stable, and
+      // receive a committed server-side native snapshot before API completion.
+      const nativeIdentityAbort = !captureMedia && !fileCreationRequested
+          && !imageCreationRequested && !confirmedTransportTerminal(active)
+          && typeof native?.capture === "function"
+          && active.networkTerminalTransportErrorAt
+          && Date.now()-active.networkTerminalTransportErrorAt>=5000
+          && active.networkObservedAt && Date.now()-active.networkObservedAt>=12000
+        ? verifiedNativeIdentityAbortedShortCandidate(active,current,generating) : null;
+      if(nativeIdentityAbort && Date.now()-lastNativeIdentityAbortCaptureAt>=750) {
+        lastNativeIdentityAbortCaptureAt=Date.now();
+        try {
+          const captured=await finalNodeText(nativeIdentityAbort.node);
+          const capturedText=String(captured?.text||"").trim();
+          const normalizedCapture=normalize(capturedText);
+          const scope=nativeIdentityAbort.scope;
+          const identity=globalThis.__CHAT2API_NATIVE_MESSAGE_IDENTITY_V291__
+            ?.resolveRequest?.(active,nativeIdentityAbort.node,document,visible);
+          const validCapture=normalizedCapture.length>=3 && normalizedCapture.length<=220
+            && normalizedCapture===normalize(nativeIdentityAbort.text)
+            && shortRolelessSourceOverlap(normalizedCapture,nativeIdentityAbort.terminalText)
+            && shortRolelessSourceOverlap(normalizedCapture,nativeIdentityAbort.observed)
+            && scope?.isConnected && scope.contains?.(nativeIdentityAbort.node)
+            && identity?.ok && identity.node===scope && identity.candidate_count===1
+            && !generating && !upstreamStillWorking() && !promptStillPresent(active);
+          if(!validCapture) {
+            nativeIdentityAbortCandidate="";
+            nativeIdentityAbortCandidateSince=null;
+          } else if(capturedText!==nativeIdentityAbortCandidate) {
+            nativeIdentityAbortCandidate=capturedText;
+            nativeIdentityAbortCandidateSince=abortedReplyMonotonicNow();
+          } else if(abortedReplyStableSince(nativeIdentityAbortCandidateSince,
+              {shortTextVerified:true})) {
+            const bounded=assistantOnlyReplyText(active,capturedText);
+            if(bounded.pending) {
+              await diagnostic(active,"native-id-aborted-terminal-await-boundary",{
+                response_recovery_revision:291,
+                response_recovery_native_identity_bound:true,
+                response_recovery_capture_pending:true,
+              });
+              continue;
+            }
+            const finalText=String(bounded.text||"").trim();
+            if(finalText.length<3 || finalText.length>220
+                || !shortRolelessSourceOverlap(finalText,nativeIdentityAbort.terminalText)
+                || !shortRolelessSourceOverlap(finalText,nativeIdentityAbort.observed)
+                || internalToolPayload(finalText) || transientText(finalText)) {
+              nativeIdentityAbortCandidate="";
+              nativeIdentityAbortCandidateSince=null;
+              continue;
+            }
+            await native.capture(active,true);
+            if(active.nativeFinalCaptureCommitted!==true
+                || active.nativeChunkComplete!==true
+                || String(active.nativeTransportAckError||"")) {
+              await diagnostic(active,"native-id-aborted-terminal-await-final-ack",{
+                response_recovery_revision:291,
+                response_recovery_native_identity_bound:true,
+                response_recovery_final_capture_committed:active.nativeFinalCaptureCommitted===true,
+                response_recovery_final_chunk_complete:active.nativeChunkComplete===true,
+                response_recovery_final_ack_error:Boolean(active.nativeTransportAckError),
+              });
+              continue;
+            }
+            const finalCapture=await finalNodeText(nativeIdentityAbort.node);
+            const finalCaptureText=String(finalCapture?.text||"").trim();
+            const finalIdentity=globalThis.__CHAT2API_NATIVE_MESSAGE_IDENTITY_V291__
+              ?.resolveRequest?.(active,nativeIdentityAbort.node,document,visible);
+            if(normalize(finalCaptureText)!==normalizedCapture
+                || !scope?.isConnected || !scope.contains?.(nativeIdentityAbort.node)
+                || !finalIdentity?.ok || finalIdentity.node!==scope
+                || finalIdentity.candidate_count!==1
+                || generating || upstreamStillWorking() || promptStillPresent(active)
+                || String(active.networkStreamResponseId||"")!==nativeIdentityAbort.streamId
+                || String(active.networkTerminalStreamId||"")!==nativeIdentityAbort.streamId
+                || String(active.networkUnverifiedStreamId||"")!==nativeIdentityAbort.streamId) {
+              await diagnostic(active,"native-id-aborted-terminal-final-recheck-failed",{
+                response_recovery_revision:291,
+                response_recovery_native_identity_bound:true,
+                response_recovery_final_capture_committed:true,
+                response_recovery_final_dom_stable:false,
+              });
+              continue;
+            }
+            responseStarted=await ensureResponseStarted(active,responseStarted,
+              "verified-aborted-sse-native-message-id-v291");
+            await emit({
+              type:"chat.completed",request_id:active.requestId,text:finalText,
+              diagnostics:{
+                response_terminal_source:"verified-aborted-sse-native-message-id-v291",
+                response_terminal_dom_reconciled:true,
+                response_integrity_evidence:"explicit-sse-terminal+unique-native-message-id+4.5s-stable+committed-final-snapshot-ack",
+                response_terminal_final_chars:finalText.length,
+                response_terminal_network_chars:nativeIdentityAbort.terminalText.length,
+                response_terminal_stable_ms:abortedReplyStableElapsedMs(nativeIdentityAbortCandidateSince),
+                network_transport_terminal_confirmed:false,
+                network_transport_error:nativeIdentityAbort.error,
+                network_terminal_evidence_source:nativeIdentityAbort.terminalSource,
+                network_stream_id:nativeIdentityAbort.streamId,
+                native_message_identity_bound:true,
+                native_final_capture_committed:true,
+                native_chunk_complete:true,
+                response_format:"markdown",
+              },
+            });
+            active.completed=true;
+            return;
+          }
+        } catch(_) {
+          await diagnostic(active,"native-id-aborted-terminal-capture-failed",{
+            response_recovery_revision:291,
+            response_recovery_native_identity_bound:true,
+            response_recovery_final_capture_error:true,
+          });
+        }
+      } else if(!nativeIdentityAbort) {
+        nativeIdentityAbortCandidate="";
+        nativeIdentityAbortCandidateSince=null;
       }
 
       // v200: Chrome can abort an SSE response clone after ChatGPT has rendered
