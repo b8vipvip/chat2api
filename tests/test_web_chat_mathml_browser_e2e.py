@@ -149,6 +149,7 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                       sourceTrigger.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
                       const sourceCollapsedOnEscape=sourceTrigger.getAttribute("aria-expanded")==="false";
                       const sourceHiddenOnEscape=getComputedStyle(sourceLinks).display==="none";
+                      sourceTrigger.blur();
                       sourceTrigger.focus();
                       const sourceReopensOnFocus=sourceTrigger.getAttribute("aria-expanded")==="true"
                         && getComputedStyle(sourceLinks).display==="grid";
