@@ -268,16 +268,14 @@ def test_user_admin_default_is_the_consolidated_user_management_view():
     assert "user_admin:'admin-users'" in admin_source
 
 
-def test_request_history_exposes_live_status_filters_and_request_controls():
+
+def test_request_history_base_template_contains_all_persisted_status_filters():
     html = admin_response("requests").body.decode("utf-8")
     for status in (
         "queued", "running", "paused", "recovering", "completed",
         "error", "cancelled", "stalled", "timeout",
     ):
         assert f'<option value="{status}">{status}</option>' in html
-    assert "<th>操作</th>" in html
-    assert 'data-request-action' in html
-    assert "available_actions" in html
-    assert "/api/admin/requests/" in html and "/control" in html
-    assert "确定停止该请求？停止后无法恢复。" in html
-    assert "if(event.target?.closest?.('[data-request-action]'))return;" in html
+    # The v94 request-history compiler owns the final table header and action
+    # renderer; the base template must retain its exact normalization contract.
+    assert "<th>Token</th></tr></thead><tbody id=\"rqBody\"></tbody>" in html
