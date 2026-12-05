@@ -42,7 +42,7 @@ assert.ok(monitor.includes("response_recovery_rich_tail_complete:"),
 assert.ok(monitor.includes("response_recovery_serializer_chars:"),
   "capture length must be measurable without logging user content");
 const intentStart=source.indexOf("  function requestedUserText(prompt)");
-const intentEnd=source.indexOf("\\n  function isLocalImageBuildCommand",intentStart);
+const intentEnd=source.indexOf("function isLocalImageBuildCommand",intentStart);
 assert.ok(intentStart>=0&&intentEnd>intentStart);
 const intentContext={};
 vm.runInNewContext(source.slice(intentStart,intentEnd)+
@@ -62,7 +62,7 @@ assert.equal(intentContext.isImageCreationRequest("生成一份交接说明，�
   "an image mentioned in a later clause is not the direct output object");
 
 const identityStart=source.indexOf("  function verifiedNativeIdentityAbortedShortCandidate");
-const identityEnd=source.indexOf("\\n  // v246:",identityStart);
+const identityEnd=source.indexOf("// v246:",identityStart);
 assert.ok(identityStart>=0&&identityEnd>identityStart);
 const replyText="验证码收到，稍等我这边处理。";
 const candidate={isConnected:true,innerText:replyText,textContent:replyText};
