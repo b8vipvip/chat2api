@@ -3817,6 +3817,15 @@
             native_message_identity_bound: active.nativeMessageIdentityBound === true,
             native_message_identity_reason: String(active.nativeMessageIdentityReason || "").slice(0, 40),
             native_reply_scope_bound: Boolean(active.nativeVerifiedReplyScope?.isConnected),
+            native_identity_abort_base_gates_satisfied: Boolean(
+              !captureMedia && !fileCreationRequested && !imageCreationRequested
+              && active.nativeMessageIdentityBound === true
+              && active.nativeMessageIdentityReason === "verified-native-message-id"
+              && active.networkTerminalTransportErrorReason === "network-observer-read-AbortError"
+              && active.networkTerminalStreamId
+              && active.networkTerminalStreamId === active.networkStreamResponseId
+              && active.networkTerminalStreamId === active.networkUnverifiedStreamId
+              && active.nativeVerifiedReplyScope?.isConnected),
             native_boundary_candidate_kind: String(current?.reason || "").slice(0, 60),
             native_boundary_candidate_chars: String(current?.text || "").length,
             native_final_capture_committed: active.nativeFinalCaptureCommitted === true,

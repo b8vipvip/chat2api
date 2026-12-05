@@ -113,6 +113,7 @@ def test_v0_22_311_request_recovery_and_request_history_features_are_advertised(
         "native_chunk_complete",
         "native_transport_ack_error",
         "network_unverified_elapsed_ms",
+        "native_identity_abort_base_gates_satisfied",
     ):
         assert f"{field}:" in failure
 
