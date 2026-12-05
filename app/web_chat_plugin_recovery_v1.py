@@ -1245,7 +1245,8 @@ def _verified_planner_candidate(row, request_id, owner_key_id):
             or row.get("response_text_provisional_unverified") is not True
             or row.get("model_response_ok") is not True
             or row.get("model_response_status") != 200
-            or row.get("model_authority_violation") is True):
+            or row.get("model_authority_violation") is True
+            or "network stream ended without a verified assistant completion" not in str(row.get("error") or "").lower()):
         return None
     candidate = row.get("response_text_provisional")
     if not isinstance(candidate, str) or not candidate or len(candidate) > 12000:
