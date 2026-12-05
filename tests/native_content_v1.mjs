@@ -1262,9 +1262,9 @@ const safeIframe=new Element("IFRAME",[],{
 safeIframe.ownerDocument={baseURI:"https://chatgpt.com/c/12345678-1234-1234-1234-123456789012"};
 Object.defineProperty(safeIframe,"contentDocument",{get(){throw new Error("cross-origin document must never be read");}});
 Object.defineProperty(safeIframe,"contentWindow",{get(){throw new Error("cross-origin window must never be read");}});
-const iframeRoot=new Element("DIV",[safeIframe]);
+const safeIframeRoot=new Element("DIV",[safeIframe]);
 const iframeSnapshot=iframeCtx.__CHAT2API_NATIVE_CONTENT_V1__.snapshot({
-  requestId:"req_native_iframe_safe123",submitStartedAt:Date.now(),lastCandidateNode:iframeRoot,
+  requestId:"req_native_iframe_safe123",submitStartedAt:Date.now(),lastCandidateNode:safeIframeRoot,
 });
 assert.ok(iframeSnapshot,"a visible iframe should degrade to a safe fallback card");
 const iframeCard=iframeSnapshot.root.children[0];
@@ -1281,9 +1281,9 @@ const privateIframe=new Element("IFRAME",[],{
 });
 privateIframe.ownerDocument=safeIframe.ownerDocument;
 Object.defineProperty(privateIframe,"contentDocument",{get(){throw new Error("private iframe document must never be read");}});
-const privateRoot=new Element("DIV",[privateIframe]);
+const privateIframeRoot=new Element("DIV",[privateIframe]);
 const privateSnapshot=iframeCtx.__CHAT2API_NATIVE_CONTENT_V1__.snapshot({
-  requestId:"req_native_iframe_private1",submitStartedAt:Date.now(),lastCandidateNode:privateRoot,
+  requestId:"req_native_iframe_private1",submitStartedAt:Date.now(),lastCandidateNode:privateIframeRoot,
 });
 assert.ok(privateSnapshot,"private embeds still receive a visible explanatory fallback");
 assert.ok(!JSON.stringify(privateSnapshot).includes("secret-value"));
