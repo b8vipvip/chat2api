@@ -867,3 +867,154 @@ def test_web_chat_logout_confirmation_and_theme_selection_persist_in_browser(tmp
         server.should_exit = True
         server_thread.join(timeout=10)
 
+
+
+def test_native_modal_dialog_portal_focus_and_cleanup_across_browser_engines() -> None:
+    """The native dialog portal must preserve modal keyboard behavior in all engines."""
+    root = Path(__file__).resolve().parents[1]
+    renderer = root / "app" / "chat_native_renderer_v1.js"
+    snapshot = {
+        "version": 1,
+        "revision": 61,
+        "finality": "verified-final",
+        "assets": [],
+        "files": [],
+        "root": {
+            "tag": "div",
+            "children": [
+                {
+                    "tag": "button",
+                    "interaction_id": "nc_61_1",
+                    "control": {
+                        "kind": "toggle",
+                        "label": "More actions",
+                        "disabled": False,
+                        "pressed": True,
+                        "role": "disclosure",
+                        "popup_kind": "dialog",
+                    },
+                },
+                {
+                    "tag": "div",
+                    "control": {
+                        "kind": "dialog",
+                        "label": "Export options",
+                        "modal": True,
+                        "open": True,
+                        "source_id": "portal-export-dialog",
+                        "trigger_interaction_id": "nc_61_1",
+                    },
+                    "children": [
+                        {
+                            "tag": "button",
+                            "interaction_id": "nc_61_2",
+                            "control": {
+                                "kind": "action",
+                                "label": "Confirm export",
+                                "disabled": False,
+                            },
+                        },
+                        {
+                            "tag": "button",
+                            "interaction_id": "nc_61_3",
+                            "control": {
+                                "kind": "action",
+                                "label": "Cancel export",
+                                "disabled": False,
+                            },
+                        },
+                    ],
+                },
+            ],
+        },
+    }
+
+    with sync_playwright() as playwright:
+        for browser_type in (playwright.chromium, playwright.firefox, playwright.webkit):
+            browser = browser_type.launch(
+                headless=True,
+                args=["--no-sandbox"] if browser_type.name == "chromium" else [],
+            )
+            try:
+                page = browser.new_page()
+                page.set_content("<main><div id='native-host'></div></main>")
+                page.add_script_tag(path=str(renderer))
+                result = page.evaluate(
+                    """(snapshot) => {
+                      const renderer=window.Chat2APINativeRendererV1;
+                      const host=document.querySelector('#native-host');
+                      const calls=[];
+                      const onInteraction=payload=>{
+                        calls.push(payload);
+                        return Promise.resolve({
+                          ok:true,revision:payload.revision+1,persisted:true,
+                        });
+                      };
+                      const rendered=renderer.renderNativeSnapshot(host,snapshot,[],onInteraction);
+                      const trigger=host.querySelector('.native-toggle-control');
+                      const overlay=document.querySelector('.native-dialog-portal-overlay');
+                      const dialog=document.querySelector('.native-dialog-portal');
+                      const actions=[...document.querySelectorAll('.native-dialog-portal .native-action-control')];
+                      const focusInitially=actions.length===2 && document.activeElement===actions[0];
+                      actions[1].focus();
+                      const forward=new KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true});
+                      actions[1].dispatchEvent(forward);
+                      const tabTrapped=forward.defaultPrevented && document.activeElement===actions[0];
+                      const reverse=new KeyboardEvent('keydown',{key:'Tab',shiftKey:true,bubbles:true,cancelable:true});
+                      actions[0].dispatchEvent(reverse);
+                      const shiftTabTrapped=reverse.defaultPrevented && document.activeElement===actions[1];
+                      const escape=new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true});
+                      actions[1].dispatchEvent(escape);
+                      const escapeClosed=escape.defaultPrevented && calls.length===1 &&
+                        calls[0].interaction_id==='nc_61_1' &&
+                        calls[0].action==='set_pressed' && calls[0].value===false;
+                      const closed=JSON.parse(JSON.stringify(snapshot));
+                      closed.revision=62;
+                      closed.root.children[0].interaction_id='nc_62_1';
+                      closed.root.children[0].control.pressed=false;
+                      closed.root.children[1].control.open=false;
+                      closed.root.children[1].control.trigger_interaction_id='nc_62_1';
+                      const closedRendered=renderer.renderNativeSnapshot(host,closed,[],onInteraction);
+                      const closedOverlay=document.querySelector('.native-dialog-portal-overlay');
+                      const closedDialog=document.querySelector('.native-dialog-portal');
+                      const restoredFocus=document.activeElement===host.querySelector('.native-toggle-control');
+                      const oldPortalRemoved=!overlay.isConnected;
+                      const closedHidden=closedRendered && closedOverlay.hidden && closedDialog.hidden;
+
+                      const reopened=JSON.parse(JSON.stringify(snapshot));
+                      reopened.revision=63;
+                      reopened.root.children[0].interaction_id='nc_63_1';
+                      reopened.root.children[1].control.trigger_interaction_id='nc_63_1';
+                      const reopenedOk=renderer.renderNativeSnapshot(host,reopened,[],onInteraction);
+                      const backdrop=document.querySelector('.native-dialog-portal-overlay');
+                      backdrop.dispatchEvent(new MouseEvent('click',{bubbles:true}));
+                      const backdropClosed=calls.length===2 &&
+                        calls[1].interaction_id==='nc_63_1' &&
+                        calls[1].action==='set_pressed' && calls[1].value===false;
+                      const backdropFocus=document.activeElement===host.querySelector('.native-toggle-control');
+                      return {
+                        rendered,overlayInBody:overlay.parentElement===document.body,
+                        triggerControls:trigger.getAttribute('aria-controls')===dialog.id,
+                        focusInitially,tabTrapped,shiftTabTrapped,escapeClosed,
+                        closedRendered,restoredFocus,oldPortalRemoved,closedHidden,
+                        reopenedOk,backdropClosed,backdropFocus,
+                      };
+                    }""",
+                    snapshot,
+                )
+                assert result["rendered"] is True, browser_type.name
+                assert result["overlayInBody"] is True, browser_type.name
+                assert result["triggerControls"] is True, browser_type.name
+                assert result["focusInitially"] is True, browser_type.name
+                assert result["tabTrapped"] is True, browser_type.name
+                assert result["shiftTabTrapped"] is True, browser_type.name
+                assert result["escapeClosed"] is True, browser_type.name
+                assert result["closedRendered"] is True, browser_type.name
+                assert result["restoredFocus"] is True, browser_type.name
+                assert result["oldPortalRemoved"] is True, browser_type.name
+                assert result["closedHidden"] is True, browser_type.name
+                assert result["reopenedOk"] is True, browser_type.name
+                assert result["backdropClosed"] is True, browser_type.name
+                assert result["backdropFocus"] is True, browser_type.name
+            finally:
+                browser.close()
