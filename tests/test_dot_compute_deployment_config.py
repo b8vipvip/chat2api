@@ -40,6 +40,7 @@ def test_gvisor_acceptance_probe_checks_real_runtime_and_all_pinned_images():
                  "--tmpfs /tmp"):
         assert flag in script
     assert "CapEff:" in script
+    assert "socket.getaddrinfo" in script
     assert "socket.create_connection" in script
     assert "--volume" not in script and " -v " not in script
     assert "/var/run/docker.sock" not in script
