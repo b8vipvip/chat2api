@@ -1350,6 +1350,10 @@ def test_verified_native_planner_candidate_is_owner_bound_and_not_a_final_answer
     assert recovery._verified_planner_candidate(wrong_error,request_id,"owner-key") is None
     malformed={**row,"response_text_provisional":'{"tool_calls":[{"name":"not-allowlisted","arguments":{}}]}'}
     assert recovery._verified_planner_candidate(malformed,request_id,"owner-key") is None
+    extra_argument={**row,"response_text_provisional":json.dumps({"tool_calls":[{
+        "name":"github.search_repositories","arguments":{"query":"test-git","page":1,"admin":True},
+    }]},separators=(",",":"))}
+    assert recovery._verified_planner_candidate(extra_argument,request_id,"owner-key") is None
     assert recovery._verified_planner_candidate(row,request_id,"owner-key") is not None
     # A candidate is only returned to _model when planner=True; no Broker or
     # normal assistant finality is changed by this forensic recovery path.
