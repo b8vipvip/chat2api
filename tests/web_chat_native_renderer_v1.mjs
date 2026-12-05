@@ -1601,7 +1601,7 @@ const externalDialogSnapshot={
     }},
     {tag:"div",control:{
       kind:"dialog",label:"Export options",modal:true,open:true,
-      trigger_interaction_id:"nc_61_1",
+      source_id:"portal-export-dialog",trigger_interaction_id:"nc_61_1",
     },children:[
       {tag:"button",interaction_id:"nc_61_2",control:{
         kind:"action",label:"Confirm export",disabled:false,
@@ -1617,13 +1617,17 @@ const duplicateDialogSnapshot=structuredClone(externalDialogSnapshot);
 duplicateDialogSnapshot.root.children.push(structuredClone(duplicateDialogSnapshot.root.children[1]));
 assert.equal(interactiveRenderer.validateSnapshot(duplicateDialogSnapshot),false);
 const externalDialogHost=new FakeElement("host");
+document.body.appendChild(externalDialogHost);
 const externalDialogCalls=[];
 assert.equal(interactiveRenderer.renderNativeSnapshot(externalDialogHost,externalDialogSnapshot,[],async payload=>{
   externalDialogCalls.push(payload);return {ok:true,revision:payload.revision+1,persisted:true};
 }),true);
 const renderedDialogTrigger=findAll(externalDialogHost,node=>node.className==="native-toggle-control")[0];
-const renderedPortalDialog=findAll(externalDialogHost,node=>node.className==="native-dialog-portal")[0];
-assert.ok(renderedDialogTrigger && renderedPortalDialog);
+const renderedPortalDialog=findAll(document.body,node=>node.className==="native-dialog-portal")[0];
+const renderedDialogOverlay=findAll(document.body,node=>node.className==="native-dialog-portal-overlay")[0];
+assert.ok(renderedDialogTrigger && renderedPortalDialog && renderedDialogOverlay);
+assert.equal(renderedPortalDialog.parentElement,renderedDialogOverlay);
+assert.equal(renderedDialogOverlay.parentElement,document.body);
 assert.equal(renderedDialogTrigger.getAttribute("aria-haspopup"),"dialog");
 assert.equal(renderedDialogTrigger.getAttribute("aria-controls"),renderedPortalDialog.getAttribute("id"));
 assert.equal(renderedPortalDialog.getAttribute("role"),"dialog");
@@ -1647,9 +1651,18 @@ const closedExternalDialog={...structuredClone(externalDialogSnapshot),revision:
   ]},
 };
 assert.equal(interactiveRenderer.validateSnapshot(closedExternalDialog),true);
-const closedExternalDialogHost=new FakeElement("host");
-assert.equal(interactiveRenderer.renderNativeSnapshot(closedExternalDialogHost,closedExternalDialog),true);
-assert.equal(findClass(closedExternalDialogHost,"native-dialog-portal").hidden,true);
+const previousDialogOverlay=renderedDialogOverlay;
+assert.equal(interactiveRenderer.renderNativeSnapshot(externalDialogHost,closedExternalDialog),true);
+const closedPortalDialog=findClass(document.body,"native-dialog-portal");
+const closedDialogOverlay=findClass(document.body,"native-dialog-portal-overlay");
+assert.equal(previousDialogOverlay.parentElement,null,
+  "a body-level dialog portal must be removed when its owner snapshot is replaced");
+assert.equal(closedPortalDialog.hidden,true);
+assert.equal(closedDialogOverlay.hidden,true);
+const closedDialogTrigger=findAll(externalDialogHost,node=>node.className==="native-toggle-control")[0];
+assert.equal(document.activeElement,closedDialogTrigger,
+  "closing a portal dialog restores focus to the new snapshot's trigger");
+externalDialogHost.remove();
 console.log("native-renderer-external-dialog-portal-passed");
 
 

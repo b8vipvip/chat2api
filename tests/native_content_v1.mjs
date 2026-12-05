@@ -2937,6 +2937,7 @@ const portalDialogNode=portalSnapshot.root.children[1];
 assert.equal(portalTriggerNode.control.popup_kind,"dialog");
 assert.equal(portalDialogNode.control.kind,"dialog");
 assert.equal(portalDialogNode.control.open,true);
+assert.equal(portalDialogNode.control.source_id,"portal-export-dialog");
 assert.equal(portalDialogNode.control.trigger_interaction_id,portalTriggerNode.interaction_id);
 assert.equal(portalDialogNode.children[0].control.kind,"action");
 const dispatchPortalAction=(action,interactionId,value,actionId="e".repeat(32))=>{

@@ -5,6 +5,27 @@
   let sourceChipPopoverDismissalBound = false;
   const activeSourceChipPopovers = new Map();
   const sourceChipPopoverPortals = new Map();
+  const nativeDialogPortals = new Map();
+
+  function clearNativeDialogPortalsForHost(host) {
+    const previouslyOpenSourceIds=new Set();
+    for(const [overlay,entry] of [...nativeDialogPortals]) {
+      if(entry?.host!==host)continue;
+      if(entry.open && entry.sourceId)previouslyOpenSourceIds.add(entry.sourceId);
+      overlay.remove?.();
+      nativeDialogPortals.delete(overlay);
+    }
+    return previouslyOpenSourceIds;
+  }
+
+  function pruneNativeDialogPortals() {
+    for(const [overlay,entry] of [...nativeDialogPortals]) {
+      if(overlay?.isConnected===false || entry?.host?.isConnected===false) {
+        overlay?.remove?.();
+        nativeDialogPortals.delete(overlay);
+      }
+    }
+  }
 
   function ensureSourceChipPopoverDismissal() {
     if (sourceChipPopoverDismissalBound || typeof document.addEventListener !== "function") return;
@@ -811,9 +832,10 @@
       control.kind==="option" && safeControlText(control.value,128) &&
       typeof control.disabled==="boolean" && typeof control.selected==="boolean";
     if (tag==="div") {
-      if(control.kind==="dialog") return exact(["kind","label","modal","open","trigger_interaction_id"]) &&
+      if(control.kind==="dialog") return exact(["kind","label","modal","open","source_id","trigger_interaction_id"]) &&
         safeControlText(control.label,160) && control.label.trim().length>0 &&
         typeof control.modal==="boolean" && typeof control.open==="boolean" &&
+        typeof control.source_id==="string" && /^[A-Za-z0-9_:-]{1,128}$/.test(control.source_id) &&
         typeof control.trigger_interaction_id==="string" &&
         /^nc_[1-9][0-9]{0,6}_[1-9][0-9]{0,3}$/.test(control.trigger_interaction_id);
       if(control.kind==="tablist") return exact(["kind","group"]) &&
@@ -2038,17 +2060,19 @@
       const trigger=context.dialogTriggers?.get(dialog.trigger_interaction_id);
       if(trigger)trigger.setAttribute("aria-controls",dialogId);
       element.hidden=!dialog.open;
+      element.tabIndex=-1;
+      element.style.boxSizing="border-box";
+      element.style.width="min(720px, calc(100vw - 32px))";
+      element.style.maxWidth="100%";
+      element.style.maxHeight="min(70vh, 720px)";
+      element.style.overflow="auto";
+      element.style.margin="0";
+      element.style.padding=value.style?.padding || "12px";
+      element.style.border=value.style?.border || "1px solid rgba(127,127,127,0.28)";
+      element.style.borderRadius=value.style?.borderRadius || "12px";
+      element.style.boxShadow="0 20px 60px rgba(0,0,0,0.24)";
+      if(!value.style?.backgroundColor)element.style.backgroundColor="rgba(127,127,127,0.98)";
       if(dialog.open){
-        element.tabIndex=-1;
-        element.style.boxSizing="border-box";
-        element.style.maxWidth="100%";
-        element.style.maxHeight="min(70vh, 720px)";
-        element.style.overflow="auto";
-        element.style.margin="12px 0";
-        element.style.padding=value.style?.padding || "12px";
-        element.style.border=value.style?.border || "1px solid rgba(127,127,127,0.28)";
-        element.style.borderRadius=value.style?.borderRadius || "12px";
-        if(!value.style?.backgroundColor)element.style.backgroundColor="rgba(127,127,127,0.08)";
         element.addEventListener("keydown",event=>{
           if(event.key!=="Escape")return;
           event.preventDefault?.();
@@ -2193,6 +2217,52 @@
       wrapper.appendChild(element);
       return wrapper;
     }
+    if(value.control?.kind==="dialog") {
+      const portalHost=document.body || document.documentElement;
+      if(!portalHost)return element;
+      const dialog=value.control;
+      const trigger=context.dialogTriggers?.get(dialog.trigger_interaction_id);
+      const overlay=document.createElement("div");
+      overlay.className="native-dialog-portal-overlay";
+      overlay.setAttribute("role","presentation");
+      overlay.setAttribute("data-open",String(dialog.open));
+      overlay.hidden=!dialog.open;
+      overlay.style.position="fixed";
+      overlay.style.zIndex="2147483000";
+      overlay.style.boxSizing="border-box";
+      if(dialog.modal){
+        overlay.style.inset="0";
+        overlay.style.display=dialog.open?"flex":"none";
+        overlay.style.alignItems="center";
+        overlay.style.justifyContent="center";
+        overlay.style.padding="16px";
+        overlay.style.backgroundColor="rgba(0,0,0,0.28)";
+      } else {
+        overlay.style.top="16px";
+        overlay.style.right="16px";
+        overlay.style.display=dialog.open?"block":"none";
+        overlay.style.pointerEvents="none";
+        element.style.pointerEvents="auto";
+      }
+      overlay.appendChild(element);
+      portalHost.appendChild(overlay);
+      nativeDialogPortals.set(overlay,{
+        host:context.host,trigger,triggerId:dialog.trigger_interaction_id,
+        sourceId:dialog.source_id,open:dialog.open,
+      });
+      if(dialog.open)element.focus?.();
+      else if(context.previouslyOpenDialogSourceIds?.has(dialog.source_id))trigger?.focus?.();
+      if(dialog.modal)overlay.addEventListener("click",event=>{
+        if(event.target!==overlay || !trigger || trigger.disabled)return;
+        trigger.click?.();
+        trigger.focus?.();
+      });
+      const placeholder=document.createElement("span");
+      placeholder.className="native-dialog-portal-placeholder";
+      placeholder.hidden=true;
+      placeholder.setAttribute("aria-hidden","true");
+      return placeholder;
+    }
     return element;
   }
   function hasLocalOnlyControls(root,onInteraction=null) {
@@ -2284,7 +2354,9 @@
   }
   function renderNativeSnapshot(host,snapshot,sourceReferences=[],onInteraction=null,options=null) {
     if (!host || !validateSnapshot(snapshot)) return false;
+    const previouslyOpenDialogSourceIds=clearNativeDialogPortalsForHost(host);
     pruneSourceChipPopovers();
+    pruneNativeDialogPortals();
     try {
       const state = document.createElement("div");
       state.className = "native-delivery-state";
@@ -2293,7 +2365,7 @@
       const references = normalizeSourceReferences(sourceReferences);
       const inlineReferenceUrls=new Set();
       const root = document.createElement("div"); root.className = "native-rich-root";
-      root.appendChild(createNode(snapshot.root,snapshot,0,{references,inlineReferenceUrls,layouts:classifyLayout(snapshot.root),replyPalette:snapshot.root.tag==="div" && !snapshot.root.control && !snapshot.root.interaction_id ? snapshot.root.style : null,radioGroups:new Map(),radioSelection:new Map(),radioMembers:new Map(),pendingRadioGroups:new Set(),radioIndex:0,tabSelection:new Map(),pendingTabGroups:new Set(),listboxSelection:new Map(),pendingListboxGroups:new Set(),dialogTriggers:new Map(),prefix:"native-"+(++renderSequence),onInteraction,revision:snapshot.revision}));
+      root.appendChild(createNode(snapshot.root,snapshot,0,{references,inlineReferenceUrls,layouts:classifyLayout(snapshot.root),replyPalette:snapshot.root.tag==="div" && !snapshot.root.control && !snapshot.root.interaction_id ? snapshot.root.style : null,radioGroups:new Map(),radioSelection:new Map(),radioMembers:new Map(),pendingRadioGroups:new Set(),radioIndex:0,tabSelection:new Map(),pendingTabGroups:new Set(),listboxSelection:new Map(),pendingListboxGroups:new Set(),dialogTriggers:new Map(),host,previouslyOpenDialogSourceIds,prefix:"native-"+(++renderSequence),onInteraction,revision:snapshot.revision}));
       const files = document.createElement("div"); files.className = "native-generated-files";
       for (const item of snapshot.files) {
         if (!item || typeof item !== "object" || typeof item.filename !== "string") continue;
@@ -2358,7 +2430,7 @@
         host.appendChild(section);
       }
       return true;
-    } catch (_) { return false; }
+    } catch (_) { clearNativeDialogPortalsForHost(host); return false; }
   }
   window.Chat2APINativeRendererV1 = Object.freeze({validateSnapshot,renderNativeSnapshot,safeMediaUrl,safeGeneratedFileUrl,safeExternalLinkUrl,highlightCodeElement,normalizeCodeLanguage,detectCodeLanguage,flushPlaybackWithin});
 })();

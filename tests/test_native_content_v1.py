@@ -1648,7 +1648,8 @@ def test_native_external_dialog_portal_requires_a_unique_verified_trigger():
             }},
             {"tag": "div", "control": {
                 "kind": "dialog", "label": "Export options", "modal": True,
-                "open": True, "trigger_interaction_id": "nc_31_1",
+                "open": True, "source_id": "portal-export-dialog",
+                "trigger_interaction_id": "nc_31_1",
             }, "children": [
                 {"tag": "button", "interaction_id": "nc_31_2", "control": {
                     "kind": "action", "label": "Confirm export", "disabled": False,

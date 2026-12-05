@@ -1877,7 +1877,7 @@
         nodes+=1;
         children.push({tag:"div",style:safeStyle(panel),children:dialogChildren,
           control:{kind:"dialog",label,modal:panel.getAttribute?.("aria-modal")==="true",
-            open:owner.open,trigger_interaction_id:triggerTarget[0]}});
+            open:owner.open,source_id:panel.getAttribute?.("id"),trigger_interaction_id:triggerTarget[0]}});
       }
       if (children.length && !truncated) {
         nodes += 1;

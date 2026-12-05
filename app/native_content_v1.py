@@ -454,10 +454,12 @@ def _validate_native_control(tag: str, control: object) -> dict:
                     or not re.fullmatch(r"tgr_[1-9][0-9]{0,3}",control["group"])):
                 raise ValueError("Invalid native ARIA treegrid")
         elif kind == "dialog":
-            required={"kind","label","modal","open","trigger_interaction_id"}
+            required={"kind","label","modal","open","source_id","trigger_interaction_id"}
             if (set(control)!=required or not _control_text(control.get("label"),160)
                     or not control["label"].strip() or type(control.get("modal")) is not bool
                     or type(control.get("open")) is not bool
+                    or not isinstance(control.get("source_id"),str)
+                    or not re.fullmatch(r"[A-Za-z0-9_:-]{1,128}",control["source_id"])
                     or not isinstance(control.get("trigger_interaction_id"),str)
                     or not re.fullmatch(r"nc_[1-9][0-9]{0,6}_[1-9][0-9]{0,3}",control["trigger_interaction_id"])):
                 raise ValueError("Invalid native dialog portal")
