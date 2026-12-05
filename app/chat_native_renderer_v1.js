@@ -11,19 +11,19 @@
     document.addEventListener("pointerdown", event => {
       const target = event?.target || null;
       if (!target) return;
-      for (const [wrapper, close] of [...activeSourceChipPopovers]) {
+      for (const [wrapper, entry] of [...activeSourceChipPopovers]) {
         if (wrapper.isConnected === false) {
-          activeSourceChipPopovers.delete(wrapper);
+          entry?.close?.();
           continue;
         }
-        if (wrapper.contains(target)) continue;
-        close(false);
+        if (wrapper.contains(target) || entry?.portal?.contains?.(target)) continue;
+        entry?.close?.();
       }
     }, true);
   }
   function pruneSourceChipPopovers() {
-    for (const [wrapper] of activeSourceChipPopovers) {
-      if (wrapper.isConnected === false) activeSourceChipPopovers.delete(wrapper);
+    for (const [wrapper, entry] of [...activeSourceChipPopovers]) {
+      if (wrapper.isConnected === false) entry?.close?.();
     }
   }
   const HTML_TAGS = new Set(["div","p","span","strong","em","h1","h2","h3","h4","ul","ol","li","blockquote","pre","code","table","thead","tbody","tr","td","th","figure","figcaption","img","hr","br","a","details","summary","input","select","option","button"]);
@@ -231,8 +231,6 @@
     const references=Array.isArray(info.indices)
       ? info.indices.map(index=>context.references[index]).filter(Boolean)
       : (context.references||[]).slice(info.index,info.index+info.count);
-    // A source pill is the canonical grouped view; keep every reference here
-    // even when one of its URLs is also linked elsewhere in the message.
     const fresh=references;
     if(!fresh.length)return element;
     const wrapper=document.createElement("span");
@@ -252,6 +250,7 @@
     const links=document.createElement("span");
     links.className="native-source-chip-links";
     links.id="native-source-chip-links-"+(++sourceChipPopoverSequence);
+    links.setAttribute("data-open","false");
     trigger.setAttribute("aria-controls",links.id);
     links.setAttribute("role","group");
     links.setAttribute("aria-label","来源列表");
@@ -282,45 +281,78 @@
       links.appendChild(link);
       context.inlineReferenceUrls?.add(reference.url);
     }
-    if(links.childNodes.length)wrapper.appendChild(links);
+    const portalHost=document.body || document.documentElement || wrapper;
+    let positioningBound=false;
+    let clickPinned=false;
     const placePopover=()=>{
       const rect=wrapper.getBoundingClientRect?.();
       const viewportWidth=Number(window.innerWidth);
-      if(!rect || !Number.isFinite(viewportWidth) || viewportWidth<=0)return;
-      const estimatedWidth=Math.min(360,Math.max(0,viewportWidth-24));
-      const alignRight=rect.left+estimatedWidth>viewportWidth-12;
-      links.style.left=alignRight?"auto":"0";
-      links.style.right=alignRight?"0":"auto";
       const viewportHeight=Number(window.innerHeight);
-      if(Number.isFinite(viewportHeight) && viewportHeight>0){
-        const top=Number(rect.top);
-        const height=Number(rect.height)||0;
-        const bottom=Number.isFinite(Number(rect.bottom))?Number(rect.bottom):top+height;
-        const estimatedHeight=Math.min(360,Math.max(0,viewportHeight*0.55));
-        const spaceAbove=Math.max(0,top-8);
-        const spaceBelow=Math.max(0,viewportHeight-bottom-8);
-        const placeBelow=spaceBelow>=estimatedHeight ||
-          (spaceAbove<estimatedHeight && spaceBelow>=spaceAbove);
-        links.style.top=placeBelow?"calc(100% + 8px)":"auto";
-        links.style.bottom=placeBelow?"auto":"calc(100% + 8px)";
-      }
+      if(!rect || !Number.isFinite(viewportWidth) || viewportWidth<=0 ||
+          !Number.isFinite(viewportHeight) || viewportHeight<=0)return;
+      const right=Number.isFinite(Number(rect.right))?Number(rect.right):Number(rect.left)+Number(rect.width||0);
+      const bottom=Number.isFinite(Number(rect.bottom))?Number(rect.bottom):Number(rect.top)+Number(rect.height||0);
+      const width=Math.max(0,Math.min(360,viewportWidth-24));
+      const preferredLeft=Number(rect.left)+width>viewportWidth-12?right-width:Number(rect.left);
+      const left=Math.max(12,Math.min(preferredLeft,Math.max(12,viewportWidth-width-12)));
+      links.style.width=width+"px";
+      links.style.left=left+"px";
+      links.style.right="auto";
+      links.style.bottom="auto";
+      const above=Math.max(0,Number(rect.top)-8);
+      const below=Math.max(0,viewportHeight-bottom-8);
+      const measuredHeight=Number(links.getBoundingClientRect?.().height) ||
+        Math.min(360,Math.max(96,fresh.length*80+16));
+      const placeBelow=below>=measuredHeight || (above<measuredHeight && below>=above);
+      const available=placeBelow?below:above;
+      const maxHeight=Math.max(0,Math.min(360,viewportHeight-16,available));
+      links.style.maxHeight=maxHeight+"px";
+      const height=Math.min(measuredHeight,maxHeight);
+      const preferredTop=placeBelow?bottom:Number(rect.top)-height;
+      const top=Math.max(8,Math.min(preferredTop,Math.max(8,viewportHeight-height-8)));
+      links.style.top=top+"px";
     };
-    let clickPinned=false;
+    const bindPositioning=()=>{
+      if(positioningBound)return;
+      window.addEventListener?.("scroll",placePopover,true);
+      window.addEventListener?.("resize",placePopover);
+      positioningBound=true;
+    };
+    const unbindPositioning=()=>{
+      if(!positioningBound)return;
+      window.removeEventListener?.("scroll",placePopover,true);
+      window.removeEventListener?.("resize",placePopover);
+      positioningBound=false;
+    };
+    const closePopover=()=>{
+      clickPinned=false;
+      setExpanded(false);
+    };
     const setExpanded=expanded=>{
       const open=expanded===true && links.childNodes.length>0;
       trigger.setAttribute("aria-expanded",open?"true":"false");
       if(open) {
         wrapper.classList.remove("native-source-chip-dismissed");
+        if(links.parentElement!==portalHost)portalHost.appendChild(links);
+        links.setAttribute("data-open","true");
         ensureSourceChipPopoverDismissal();
-        activeSourceChipPopovers.set(wrapper,closePopover);
+        activeSourceChipPopovers.set(wrapper,{close:closePopover,portal:links});
+        bindPositioning();
         placePopover();
       } else {
+        links.setAttribute("data-open","false");
+        links.remove?.();
         activeSourceChipPopovers.delete(wrapper);
+        unbindPositioning();
       }
     };
-    const closePopover=()=>{
-      clickPinned=false;
-      setExpanded(false);
+    const insidePopover=node=>Boolean(node && (wrapper.contains(node)||links.contains(node)));
+    const dismissOnEscape=event=>{
+      if(event.key!=="Escape")return;
+      event.preventDefault();
+      const restoreFocus=insidePopover(document.activeElement);
+      closePopover();
+      if(restoreFocus)trigger.focus?.();
     };
     trigger.addEventListener("click",event=>{
       event.preventDefault();
@@ -338,28 +370,30 @@
     wrapper.addEventListener("mouseenter",()=>{
       if(!wrapper.classList.contains("native-source-chip-dismissed"))setExpanded(true);
     });
-    wrapper.addEventListener("mouseleave",()=>{
-      wrapper.classList.remove("native-source-chip-dismissed");
-      if(!clickPinned && !wrapper.contains(document.activeElement))setExpanded(false);
+    wrapper.addEventListener("mouseleave",event=>{
+      if(clickPinned || links.contains(event?.relatedTarget))return;
+      if(!links.contains(document.activeElement))setExpanded(false);
+    });
+    links.addEventListener("mouseleave",event=>{
+      if(clickPinned || wrapper.contains(event?.relatedTarget))return;
+      if(!insidePopover(document.activeElement))setExpanded(false);
     });
     wrapper.addEventListener("focusin",()=>{
       wrapper.classList.remove("native-source-chip-dismissed");
       setExpanded(true);
     });
     wrapper.addEventListener("focusout",event=>{
-      if(!clickPinned && !wrapper.contains(event.relatedTarget) && !wrapper.matches(":hover"))setExpanded(false);
+      if(!clickPinned && !insidePopover(event?.relatedTarget) &&
+          !wrapper.matches?.(":hover") && !links.matches?.(":hover"))setExpanded(false);
     });
-    wrapper.addEventListener("keydown",event=>{
-      if(event.key!=="Escape")return;
-      event.preventDefault();
-      wrapper.classList.add("native-source-chip-dismissed");
-      const active=document.activeElement;
-      if(active && wrapper.contains(active))active.blur();
-      closePopover();
+    links.addEventListener("focusout",event=>{
+      if(!clickPinned && !insidePopover(event?.relatedTarget) &&
+          !wrapper.matches?.(":hover") && !links.matches?.(":hover"))setExpanded(false);
     });
+    wrapper.addEventListener("keydown",dismissOnEscape);
+    links.addEventListener("keydown",dismissOnEscape);
     return wrapper;
   }
-
   function decorateReference(link,reference,index) {
     const host=new URL(reference.url).hostname;
     const preview=[reference.title,host,reference.snippet].filter(Boolean).join("\n");
