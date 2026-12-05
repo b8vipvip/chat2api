@@ -940,7 +940,7 @@ def test_native_modal_dialog_portal_focus_and_cleanup_across_browser_engines() -
                 page.set_content("<!doctype html><html><head></head><body><main><div id='native-host'></div></main></body></html>")
                 page.add_script_tag(path=str(renderer))
                 result = page.evaluate(
-                    """(snapshot) => {
+                    """async (snapshot) => {
                       const renderer=window.Chat2APINativeRendererV1;
                       const host=document.querySelector('#native-host');
                       const calls=[];
@@ -1014,9 +1014,14 @@ def test_native_modal_dialog_portal_focus_and_cleanup_across_browser_engines() -
                         calls[1].interaction_id==='nc_63_1' &&
                         calls[1].action==='set_pressed' && calls[1].value===false;
                       const backdropFocus=document.activeElement===host.querySelector('.native-toggle-control');
+                      const overlayInitiallyInBody=overlay.parentElement===document.body;
+                      overlay.remove();
+                      await new Promise(resolve=>setTimeout(resolve,0));
+                      const overlayRecovered=overlay.parentElement===document.body && overlay.isConnected && host.isConnected;
                       return {
-                        rendered,overlayInBody:overlay.parentElement===document.body,
+                        rendered,overlayInBody:overlayInitiallyInBody,overlayRecovered,
                         overlayParentTag:overlay.parentElement?.tagName || null,bodyPresent:Boolean(document.body),
+                        hostConnected:host.isConnected,overlayConnected:overlay.isConnected,
                         triggerControls:trigger.getAttribute('aria-controls')===dialog.id,
                         focusInitially,tabTrapped,shiftTabTrapped,escapeClosed,
                         closedRendered,restoredFocus,oldPortalRemoved,closedHidden,
@@ -1026,7 +1031,8 @@ def test_native_modal_dialog_portal_focus_and_cleanup_across_browser_engines() -
                     snapshot,
                 )
                 assert result["rendered"] is True, browser_type.name
-                assert result["overlayInBody"] is True, f"{browser_type.name}: parent={result['overlayParentTag']}, body={result['bodyPresent']}"
+                assert result["overlayInBody"] is True, f"{browser_type.name}: parent={result['overlayParentTag']}, body={result['bodyPresent']}, host={result['hostConnected']}, overlay={result['overlayConnected']}"
+                assert result["overlayRecovered"] is True, f"{browser_type.name}: portal was not restored while owner host remained connected"
                 assert result["triggerControls"] is True, browser_type.name
                 assert result["focusInitially"] is True, browser_type.name
                 assert result["tabTrapped"] is True, browser_type.name
