@@ -110,6 +110,35 @@ def _is_github_asset_analysis_request(user_text):
 
 
 
+def _github_repository_overview_target(user_text):
+    """Recognize a request to explain one named repository without guessing its owner."""
+    if not isinstance(user_text, str) or not re.search(
+        r"(?i)(?:做什么|是什么|介绍|简介|用途|功能|readme|overview|describe|purpose|what.{0,35}(?:do|does|is))",
+        user_text,
+    ):
+        return None
+    explicit = [repo for repo in _REPO.findall(user_text) if _REPO_EXACT.fullmatch(repo)]
+    if explicit:
+        repository = explicit[-1]
+        return {"repository": repository, "name": repository.rsplit("/", 1)[-1]}
+    patterns = (
+        r"(?i)(?:@github\s*)?(?:我|我的)?([A-Za-z0-9][A-Za-z0-9_.-]{1,99})\s*(?:这个)?(?:仓库|项目|repo(?:sitory)?)",
+        r"(?i)(?:仓库|项目|repo(?:sitory)?)\s*[:：]?\s*([A-Za-z0-9][A-Za-z0-9_.-]{1,99})",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, user_text)
+        if not match:
+            continue
+        name = match.group(1).strip()
+        if name.lower() not in {"github", "repository", "repositories", "repo", "repos", "project", "projects"}:
+            return {"repository": None, "name": name}
+    return None
+
+
+def _is_github_repository_overview_request(user_text):
+    return _github_repository_overview_target(user_text) is not None
+
+
 def _plugin_recovery_failure_text(stage, error, journal):
     """Return a useful user-facing reason without exposing provider credentials or raw payloads."""
     status = getattr(error, "status_code", None)
@@ -181,6 +210,124 @@ def _next_account_repo_pages(journal, user_text):
         if isinstance(pagination, dict) and pagination.get("has_more") is True and type(page) is int and 1 <= page < 100:
             calls.append({"name": tool, "arguments": {"page": page + 1}})
     return calls
+
+
+def _next_github_repository_overview_calls(journal, user_text):
+    """Resolve a named repository from the connected account, then read its root README."""
+    target = _github_repository_overview_target(user_text)
+    if target is None:
+        return []
+    repository = target.get("repository")
+    metadata = None
+
+    def entries(tool):
+        return [row for row in journal if isinstance(row, dict) and row.get("tool") == tool]
+
+    def body(row):
+        result = row.get("result") if isinstance(row, dict) else None
+        value = result.get("body") if isinstance(result, dict) else None
+        return value if isinstance(value, dict) else {}
+
+    def page_number(row):
+        pagination = body(row).get("pagination")
+        pagination = pagination if isinstance(pagination, dict) else {}
+        args = row.get("arguments") if isinstance(row.get("arguments"), dict) else {}
+        value = pagination.get("page", args.get("page", 1))
+        return value if type(value) is int and value >= 1 else 1
+
+    if repository:
+        repository_rows = entries("github.get_repository")
+        if not repository_rows:
+            return [{"name": "github.get_repository", "arguments": {"repository": repository}}]
+        successful = next((row for row in reversed(repository_rows)
+                           if row.get("result", {}).get("status") == 200), None)
+        if successful is None:
+            return []
+        data = body(successful).get("data")
+        metadata = data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else {}
+    else:
+        inventory_rows = entries("github.list_user_repositories")
+        if not inventory_rows:
+            return [{"name": "github.list_user_repositories", "arguments": {}}]
+        successful = [row for row in inventory_rows if row.get("result", {}).get("status") == 200]
+        if not successful:
+            return []
+        matches = []
+        for row in successful:
+            data = body(row).get("data")
+            for item in data if isinstance(data, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                full_name = str(item.get("full_name") or "")
+                if _REPO_EXACT.fullmatch(full_name) and full_name.rsplit("/", 1)[-1].casefold() == target["name"].casefold():
+                    matches.append(item)
+        unique = {str(item.get("full_name")): item for item in matches}
+        if len(unique) > 1:
+            return []
+        if not unique:
+            latest = max(successful, key=page_number)
+            pagination = body(latest).get("pagination")
+            if isinstance(pagination, dict) and pagination.get("has_more") is True:
+                page = page_number(latest)
+                if page < 100:
+                    return [{"name": "github.list_user_repositories", "arguments": {"page": page + 1}}]
+            return []
+        repository, metadata = next(iter(unique.items()))
+
+    if not repository:
+        return []
+    default_branch = str(metadata.get("default_branch") or "").strip()
+    directory_rows = [
+        row for row in entries("github.list_directory")
+        if row.get("arguments", {}).get("repository") == repository
+        and row.get("arguments", {}).get("path", "") == ""
+    ]
+    directory_success = [row for row in directory_rows if row.get("result", {}).get("status") == 200]
+    if not directory_rows:
+        args = {"repository": repository, "path": ""}
+        if default_branch:
+            args["ref"] = default_branch
+        return [{"name": "github.list_directory", "arguments": args}]
+    if not directory_success:
+        return []
+    readme = None
+    for row in directory_success:
+        data = body(row).get("data")
+        for item in data if isinstance(data, list) else []:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or str(item.get("path") or "").rsplit("/", 1)[-1])
+            if name.casefold() == "readme.md" and item.get("type") == "file":
+                readme = item
+                break
+        if readme:
+            break
+    if readme:
+        readme_path = str(readme.get("path") or "")
+        readme_ref = str(readme.get("ref") or default_branch or "").strip()
+        file_rows = [
+            row for row in entries("github.get_file_contents")
+            if row.get("arguments", {}).get("repository") == repository
+            and row.get("arguments", {}).get("path") == readme_path
+        ]
+        if file_rows:
+            return []
+        args = {"repository": repository, "path": readme_path}
+        if readme_ref:
+            args["ref"] = readme_ref
+        return [{"name": "github.get_file_contents", "arguments": args}]
+
+    latest = max(directory_success, key=page_number)
+    pagination = body(latest).get("pagination")
+    if isinstance(pagination, dict) and pagination.get("has_more") is True:
+        page = page_number(latest)
+        if page < 100:
+            args = {"repository": repository, "path": "", "page": page + 1}
+            ref = str(latest.get("arguments", {}).get("ref") or default_branch or "").strip()
+            if ref:
+                args["ref"] = ref
+            return [{"name": "github.list_directory", "arguments": args}]
+    return []
 
 
 def _github_inventory_failure_answer(journal, user_text):
@@ -377,6 +524,156 @@ def _github_tool_progress_summary(tool, args, result):
     }
     return labels.get(tool, f"已完成 GitHub {tool.split('.', 1)[-1]} 查询，返回 {count} 条记录。")
 
+def _github_repository_overview_answer(journal, user_text):
+    """Build a deterministic, evidence-only answer for a single repository overview."""
+    target = _github_repository_overview_target(user_text)
+    if target is None:
+        return None
+
+    def entries(tool):
+        return [row for row in journal if isinstance(row, dict) and row.get("tool") == tool]
+
+    def body(row):
+        result = row.get("result") if isinstance(row, dict) else None
+        value = result.get("body") if isinstance(result, dict) else None
+        return value if isinstance(value, dict) else {}
+
+    def page_number(row):
+        pagination = body(row).get("pagination")
+        pagination = pagination if isinstance(pagination, dict) else {}
+        args = row.get("arguments") if isinstance(row.get("arguments"), dict) else {}
+        value = pagination.get("page", args.get("page", 1))
+        return value if type(value) is int and value >= 1 else 1
+
+    repository = target.get("repository")
+    metadata = None
+    if repository:
+        repository_rows = [row for row in entries("github.get_repository")
+                           if row.get("arguments", {}).get("repository") == repository]
+        if not repository_rows:
+            return None
+        successful = next((row for row in reversed(repository_rows)
+                           if row.get("result", {}).get("status") == 200), None)
+        if successful is None:
+            status = repository_rows[-1].get("result", {}).get("status", "未知")
+            return (f"读取 GitHub 仓库 {repository} 失败（HTTP {status}）；未取得项目资料。", False)
+        data = body(successful).get("data")
+        metadata = data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else {}
+    else:
+        inventory_rows = entries("github.list_user_repositories")
+        if not inventory_rows:
+            return None
+        successful = [row for row in inventory_rows if row.get("result", {}).get("status") == 200]
+        if not successful:
+            status = inventory_rows[-1].get("result", {}).get("status", "未知")
+            return (f"读取当前授权 GitHub 账户的仓库清单失败（HTTP {status}），无法确认 {target['name']} 是否属于该账户。", False)
+        matches = []
+        for row in successful:
+            data = body(row).get("data")
+            for item in data if isinstance(data, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                full_name = str(item.get("full_name") or "")
+                if _REPO_EXACT.fullmatch(full_name) and full_name.rsplit("/", 1)[-1].casefold() == target["name"].casefold():
+                    matches.append(item)
+        unique = {str(item.get("full_name")): item for item in matches}
+        if len(unique) > 1:
+            candidates = "、".join(f"**{name}**" for name in sorted(unique)[:8])
+            return (f"当前授权账户中存在多个名为 {target['name']} 的仓库：{candidates}。请明确指定 owner/repository，避免读取错误项目。", False)
+        if not unique:
+            latest = max(successful, key=page_number)
+            pagination = body(latest).get("pagination")
+            if isinstance(pagination, dict) and pagination.get("has_more") is True:
+                return None
+            summary = body(successful[0]).get("summary")
+            public_only = isinstance(summary, dict) and summary.get("visibility_scope") == "public_only"
+            note = " 当前 GitHub 授权只允许读取 Public 仓库；如果它是 Private 仓库，需要启用私有仓库访问并重新授权。" if public_only else ""
+            return (f"在当前授权 GitHub 账户可见的仓库中没有找到 {target['name']}。没有猜测其他账户的同名仓库。{note}", False)
+        repository, metadata = next(iter(unique.items()))
+
+    directory_rows = [
+        row for row in entries("github.list_directory")
+        if row.get("arguments", {}).get("repository") == repository
+        and row.get("arguments", {}).get("path", "") == ""
+    ]
+    if not directory_rows:
+        return None
+    directory_success = [row for row in directory_rows if row.get("result", {}).get("status") == 200]
+    if not directory_success:
+        status = directory_rows[-1].get("result", {}).get("status", "未知")
+        directory_note = f"根目录读取失败（HTTP {status}），因此没有 README 证据。"
+        readme = None
+    else:
+        directory_items = []
+        for row in directory_success:
+            data = body(row).get("data")
+            if isinstance(data, list):
+                directory_items.extend(item for item in data if isinstance(item, dict))
+        readme_items = [
+            item for item in directory_items
+            if str(item.get("name") or str(item.get("path") or "").rsplit("/", 1)[-1]).casefold() == "readme.md"
+            and item.get("type") == "file"
+        ]
+        readme = readme_items[0] if readme_items else None
+        if not readme:
+            latest = max(directory_success, key=page_number)
+            pagination = body(latest).get("pagination")
+            if isinstance(pagination, dict) and pagination.get("has_more") is True:
+                return None
+            directory_note = "仓库根目录没有找到 README.md；以下仅依据 GitHub 仓库元数据说明。"
+        else:
+            directory_note = ""
+
+    description = str(metadata.get("description") or "").strip()
+    language = str(metadata.get("language") or "").strip()
+    default_branch = str(metadata.get("default_branch") or "").strip()
+    lines = [f"已读取 GitHub 仓库 **{repository}**。"]
+    lines.append(f"- 仓库简介：{description or '仓库未填写 Description。'}")
+    if language:
+        lines.append(f"- 主要语言：{language}")
+    if default_branch:
+        lines.append(f"- 默认分支：{default_branch}")
+    if type(metadata.get("stars")) is int:
+        lines.append(f"- Stars：{metadata['stars']}")
+    if type(metadata.get("forks")) is int:
+        lines.append(f"- Forks：{metadata['forks']}")
+    if type(metadata.get("open_issues")) is int:
+        lines.append(f"- Open Issues：{metadata['open_issues']}")
+    if directory_note:
+        lines.append(f"- README：{directory_note}")
+        return ("\n".join(lines), True)
+
+    readme_path = str(readme.get("path") or "")
+    file_rows = [
+        row for row in entries("github.get_file_contents")
+        if row.get("arguments", {}).get("repository") == repository
+        and row.get("arguments", {}).get("path") == readme_path
+    ]
+    if not file_rows:
+        return None
+    readme_result = next((row for row in reversed(file_rows)
+                          if row.get("result", {}).get("status") == 200), None)
+    if readme_result is None:
+        status = file_rows[-1].get("result", {}).get("status", "未知")
+        lines.append(f"- README：读取失败（HTTP {status}）。")
+        return ("\n".join(lines), True)
+    data = body(readme_result).get("data")
+    readme_data = data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else {}
+    readme_text = str(readme_data.get("content") or "").strip()
+    excerpt_lines = [
+        line.rstrip() for line in readme_text.splitlines()
+        if line.strip() and not line.lstrip().startswith(("![", "<!--"))
+    ]
+    excerpt = "\n".join(excerpt_lines[:24])[:1800]
+    if excerpt:
+        lines.extend(["", "**README 原文节选：**", "", excerpt])
+    else:
+        lines.append("- README 文件已读取，但没有可显示的文本内容。")
+    if readme_data.get("truncated") is True:
+        lines.append("\nREADME 超过单次读取长度，以上仅为前段内容。")
+    return ("\n".join(lines), True)
+
+
 def _github_repository_inventory_answer(journal, user_text, *, incomplete=False):
     """Answer simple account-inventory questions from verified OAuth results.
 
@@ -509,7 +806,7 @@ def _planner_prompt(bindings):
         "如果原始用户消息明确包含 @GitHub、@Gmail 或对应插件名称，且该插件在可用绑定中，视为用户明确指定：请求涉及该插件的数据时必须优先调用对应工具。"
         "即使没有 @mention，只要问题涉及已连接账户中的实时或私有数据，例如 GitHub 仓库、代码、Issue、PR、提交、Actions，或 Gmail 邮件、发件人、账单和收据，也要主动判断并按需调用；不能要求用户每次手动选择插件。"
         "普通常识、纯写作或与插件数据无关的问题不要调用工具；工具数据不会实质改善答案时返回空 tool_calls。"
-        "如果用户询问当前授权 GitHub 账户自己的仓库数量、Public/Private 数量、仓库清单或仓库信息（包括能否读取、查看、有哪些仓库），必须调用 github.list_user_repositories；不得用 search_repositories 替代。第 1 页后只在 pagination.has_more=true 时继续 page+1。若用户要求项目资产清单、技术栈、项目类型、依赖或项目关联，必须调用 github.analyze_user_repositories，并持续读取后续页直到 has_more=false 或工具预算用尽；未读完不得声称完整。"
+        "如果用户询问当前授权 GitHub 账户自己的仓库数量、Public/Private 数量、仓库清单或仓库信息（包括能否读取、查看、有哪些仓库），必须调用 github.list_user_repositories；不得用 search_repositories 替代。第 1 页后只在 pagination.has_more=true 时继续 page+1。若用户只提供仓库简称并询问项目用途、介绍或 README，必须先调用 github.list_user_repositories，在授权账户结果中按仓库 basename 精确匹配；只有唯一匹配后才能继续读取该仓库，多个同名仓库必须要求用户指定 owner/repository，不得猜测 owner。项目简介应读取根目录 README.md；README 不存在时明确说明仅有元数据。若用户要求项目资产清单、技术栈、项目类型、依赖或项目关联，必须调用 github.analyze_user_repositories，并持续读取后续页直到 has_more=false 或工具预算用尽；未读完不得声称完整。"
         "首轮可搜索；后续只能选择已发现或用户明确提供的资源，不得猜测标识符。读取文件先查目录或代码；分页必须沿用上一页参数并有 has_more；评论游标必须使用原始返回值。GitHub Actions 日志必须先从 list_workflow_jobs 获取精确 job ID/step number，再读取对应 job 或 step 日志；Artifacts 必须先从 list_workflow_runs 获取 run_id。PR 深度审查应读取 PR 元数据、所有文件页及每个文件 patch、关联 Issue、Reviews、评论和未解决 Review Threads；文件 patch 的 offset 只能沿用上一段返回的 next_offset。Commit 对比的 base/head 必须来自用户明确内容或已发现的 branch/tag/commit。禁止将其他插件数据放入搜索词。仅输出 JSON："
         '{"tool_calls":[{"name":"provider.tool","arguments":{}}]}，无需更多工具则返回空数组。'
         "可用工具与参数：" + json.dumps(planner_tools, ensure_ascii=False)
@@ -1554,6 +1851,14 @@ async def recover_one(app, key):
                     store.finish_plugin_recovery,*key,holder,inventory_failure,
                     success=False,events=events,
                 )
+            overview = _github_repository_overview_answer(journal,current_user_text)
+            if overview is not None:
+                overview_text, overview_success = overview
+                stage = "conversation_finalization"
+                return await asyncio.to_thread(
+                    store.finish_plugin_recovery,*key,holder,overview_text,
+                    success=overview_success,events=events,
+                )
             previous_calls = calls
             calls = max(calls,plan["start_tool_calls"]+len(planned))
             if calls != previous_calls:
@@ -1587,6 +1892,8 @@ async def recover_one(app, key):
             check_bindings()
             next_round=rounds+1
             continuation_calls = _next_account_repo_pages(history_journal + journal, current_user_text)
+            if not continuation_calls and _is_github_repository_overview_request(current_user_text):
+                continuation_calls = _next_github_repository_overview_calls(journal,current_user_text)
             if not continuation_calls:
                 continuation_calls = _next_github_pagination_calls(journal, current_user_text)
             direct_calls = []
@@ -1598,6 +1905,12 @@ async def recover_one(app, key):
                     ]
                 elif _is_github_inventory_request(current_user_text):
                     direct_calls = [{"name":"github.list_user_repositories","arguments":{}}]
+                elif _is_github_repository_overview_request(current_user_text):
+                    target = _github_repository_overview_target(current_user_text)
+                    if target and target.get("repository"):
+                        direct_calls = [{"name":"github.get_repository","arguments":{"repository":target["repository"]}}]
+                    else:
+                        direct_calls = [{"name":"github.list_user_repositories","arguments":{}}]
             if continuation_calls:
                 stage = "pagination_continuation"
                 # Pagination is provenance-backed and deterministic; do not
@@ -1656,6 +1969,14 @@ async def recover_one(app, key):
             return await asyncio.to_thread(
                 store.finish_plugin_recovery,*key,holder,inventory_failure,
                 success=False,events=events,
+            )
+        overview = _github_repository_overview_answer(journal,current_user_text)
+        if overview is not None:
+            overview_text, overview_success = overview
+            stage = "conversation_finalization"
+            return await asyncio.to_thread(
+                store.finish_plugin_recovery,*key,holder,overview_text,
+                success=overview_success,events=events,
             )
         # Simple account inventory/name/count questions can be answered exactly
         # from the already-verified GitHub result. Do not spend another Worker
