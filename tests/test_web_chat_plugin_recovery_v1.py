@@ -1281,3 +1281,136 @@ def test_current_turn_pr_results_take_priority_over_stale_cross_turn_locators():
     assert "src/current-35.py" in messages[-1]["content"]
     assert all("OLD_PRIVATE_DIFF_" not in message["content"] for message in messages[:12])
     assert all('"freshness":"current_turn"' in message["content"] for message in messages[12:])
+
+
+def _verified_abort_planner_row(request_id, candidate, *, owner_key_id="owner-key"):
+    size=len(candidate)
+    return {
+        "request_id":request_id,
+        "api_key_id":owner_key_id,
+        "web_chat_mode":True,
+        "execution_mode":"mode1",
+        "status":"error",
+        "response_text":"",
+        "response_text_available":False,
+        "response_text_provisional":candidate,
+        "response_text_provisional_unverified":True,
+        "model_response_ok":True,
+        "model_response_status":200,
+        "model_authority_violation":False,
+        "error":"ChatGPT network stream ended without a verified assistant completion",
+        "diagnostics":{
+            "native_snapshot_server_committed":True,
+            "native_boundary_scope_bound":True,
+            "native_boundary_gate_reason":"verified",
+            "native_boundary_message_identity_reason":"verified-native-message-id",
+            "native_boundary_message_candidate_count":1,
+            "response_recovery_part_set_complete":True,
+            "response_recovery_roleless_verified":True,
+            "response_recovery_serializer_chars":size,
+            "response_recovery_expected_chars":size,
+            "response_recovery_candidate_chars":size,
+            "native_snapshot_received_revision":1,
+            "network_stream_phase":"error",
+            "network_stream_error_name":"AbortError",
+            "network_stream_native_signal_abort_observed":True,
+            "network_stream_terminal_marker_seen":True,
+            "network_stream_stale_relative_to_request":False,
+            "network_stream_http_status":200,
+        },
+    }
+
+
+def test_verified_native_planner_candidate_is_owner_bound_and_not_a_final_answer():
+    request_id="req_plugin_plan_native_abort_1234567890"
+    candidate=json.dumps({"tool_calls":[{
+        "name":"github.search_repositories","arguments":{"query":"test-git","page":1},
+    }]},separators=(",",":"))
+    row=_verified_abort_planner_row(request_id,candidate)
+    assert recovery._verified_planner_candidate(row,request_id,"owner-key")==candidate
+    assert recovery._verified_planner_candidate(row,"another-request","owner-key") is None
+    assert recovery._verified_planner_candidate(row,request_id,"another-key") is None
+
+    for field,value in (
+        ("native_snapshot_server_committed",False),
+        ("native_boundary_scope_bound",False),
+        ("native_boundary_message_identity_reason","unverified"),
+        ("response_recovery_part_set_complete",False),
+        ("response_recovery_roleless_verified",False),
+        ("network_stream_stale_relative_to_request",True),
+        ("network_stream_terminal_marker_seen",False),
+        ("network_stream_native_signal_abort_observed",False),
+    ):
+        invalid={**row,"diagnostics":{**row["diagnostics"],field:value}}
+        assert recovery._verified_planner_candidate(invalid,request_id,"owner-key") is None
+
+    wrong_request={**row,"request_id":"different-request"}
+    assert recovery._verified_planner_candidate(wrong_request,request_id,"owner-key") is None
+    malformed={**row,"response_text_provisional":'{"tool_calls":[{"name":"not-allowlisted","arguments":{}}]}'}
+    assert recovery._verified_planner_candidate(malformed,request_id,"owner-key") is None
+    assert recovery._verified_planner_candidate(row,request_id,"owner-key") is not None
+    # A candidate is only returned to _model when planner=True; no Broker or
+    # normal assistant finality is changed by this forensic recovery path.
+
+
+def test_aborterror_planner_snapshot_recovers_github_search_and_finalizes_tool_turn(tmp_path,monkeypatch):
+    _,key,store,binding=_fixture(
+        tmp_path,monkeypatch,initial=True,
+        user_text="@GitHub test-git仓库这个项目是做什么的？",
+    )
+    provider_calls=[]
+    adapter_calls=[]
+    telemetry_rows={}
+    candidate=json.dumps({"tool_calls":[{
+        "name":"github.search_repositories","arguments":{"query":"test-git","page":1},
+    }]},ensure_ascii=False,separators=(",",":"))
+    async def provider(user,provider_name,tool,args):
+        provider_calls.append((provider_name,tool,args))
+        assert provider_name=="github" and tool=="search_repositories"
+        assert args=={"query":"test-git","page":1}
+        return JSONResponse({
+            "provider":"github","tool":tool,
+            "data":[{
+                "full_name":"wikia2/test-git",
+                "description":"A GitHub repository used for the project lookup regression.",
+                "url":"https://github.com/wikia2/test-git",
+                "default_branch":"main",
+            }],
+            "pagination":{"page":1,"per_page":10,"has_more":False,"total_count":1},
+        })
+    class Telemetry:
+        def get(self,rid):
+            return telemetry_rows.get(rid)
+        def get_many_persisted(self,ids):
+            return {rid:telemetry_rows[rid] for rid in ids if rid in telemetry_rows}
+    telemetry=Telemetry()
+    async def adapter(body,request,client,rid,principal):
+        adapter_calls.append(rid)
+        if rid.startswith("req_plugin_plan_"):
+            if sum(item.startswith("req_plugin_plan_") for item in adapter_calls)==1:
+                telemetry_rows[rid]=_verified_abort_planner_row(rid,candidate)
+                return JSONResponse({"detail":"network stream ended after native planner snapshot"},status_code=502)
+            return JSONResponse({"choices":[{"message":{"content":'{"tool_calls":[]}'}}]})
+        if rid.startswith("req_plugin_final_"):
+            return JSONResponse({"choices":[{"message":{"content":"test-git 是一个用于项目查找回归的 GitHub 仓库；已读取仓库描述和默认分支。"}}]})
+        raise AssertionError(f"unexpected plugin model request: {rid}")
+
+    state=SimpleNamespace(
+        web_chat_conversations=store,plugin_oauth_store=object(),
+        execute_plugin_provider_tool=provider,chat_completions_adapter=adapter,
+        telemetry=telemetry,
+    )
+    app=SimpleNamespace(state=state)
+    assert store.expired_plugin_candidates()==[key]
+    assert asyncio.run(recovery.recover_one(app,key)) is True
+    assert provider_calls==[("github","search_repositories",{"query":"test-git","page":1})]
+    assert sum(rid.startswith("req_plugin_plan_") for rid in adapter_calls)==2
+    assert sum(rid.startswith("req_plugin_final_") for rid in adapter_calls)==1
+
+    saved=store.get_for_user(*key[:2])
+    answer=saved["messages"][-1]
+    assert answer["pending"] is False and answer["recoveryStatus"]=="completed"
+    assert "test-git" in answer["content"]
+    assert len(answer["toolEvents"])==1
+    assert answer["toolEvents"][0]["status"]=="completed"
+    assert "wikia2/test-git" in answer["toolEvents"][0]["resultPreview"]
