@@ -19,7 +19,10 @@ class FakeElement {
   remove() { if(this.parentElement){const parent=this.parentElement;parent.childNodes=parent.childNodes.filter(child=>child!==this);this.parentElement=null;} }
   get isConnected() { if(typeof this._isConnected==="boolean")return this._isConnected; for(let node=this;node;node=node.parentElement)if(node===document.body)return true; return false; }
   set isConnected(value) { this._isConnected=Boolean(value); }
-  matches(selector) { return selector!==":hover"; }
+  matches(selector) {
+    if(selector===":disabled")return this.disabled===true || this.getAttribute("disabled")!==null;
+    return selector!==":hover";
+  }
   replaceChildren(...nodes) { this.childNodes=[]; this.append(...nodes); }
   setAttribute(name,value) { this.attributes[name]=value; }
   getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attributes,name)?this.attributes[name]:null; }
