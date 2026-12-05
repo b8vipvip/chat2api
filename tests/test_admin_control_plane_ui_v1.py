@@ -266,3 +266,18 @@ def test_user_admin_default_is_the_consolidated_user_management_view():
     source = Path(__file__).resolve().parents[1] / "app" / "admin.py"
     admin_source = source.read_text(encoding="utf-8")
     assert "user_admin:'admin-users'" in admin_source
+
+
+def test_request_history_exposes_live_status_filters_and_request_controls():
+    html = admin_response("requests").body.decode("utf-8")
+    for status in (
+        "queued", "running", "paused", "recovering", "completed",
+        "error", "cancelled", "stalled", "timeout",
+    ):
+        assert f'<option value="{status}">{status}</option>' in html
+    assert "<th>操作</th>" in html
+    assert 'data-request-action' in html
+    assert "available_actions" in html
+    assert "/api/admin/requests/" in html and "/control" in html
+    assert "确定停止该请求？停止后无法恢复。" in html
+    assert "if(event.target?.closest?.('[data-request-action]'))return;" in html
