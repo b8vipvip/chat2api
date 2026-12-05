@@ -134,9 +134,11 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                       );
                       if (!rendered) throw new Error("native renderer rejected MathML snapshot");
                       const sourceTrigger=host.querySelector(".native-source-chip-trigger");
-                      const sourceLinks=host.querySelector(".native-source-chip-links");
-                      if(!sourceTrigger || !sourceLinks)throw new Error("grouped source chip was not rendered");
+                      if(!sourceTrigger)throw new Error("grouped source trigger was not rendered");
                       sourceTrigger.focus();
+                      const sourceLinks=document.querySelector(".native-source-chip-links");
+                      if(!sourceLinks)throw new Error("body-level grouped source portal was not rendered");
+                      const sourcePortalOutsideHost=!host.contains(sourceLinks)&&sourceLinks.parentElement===document.body;
                       const sourceExpandedOnFocus=sourceTrigger.getAttribute("aria-expanded")==="true";
                       const sourceControlsMatch=sourceTrigger.getAttribute("aria-controls")===sourceLinks.id;
                       const sourceVisibleOnFocus=getComputedStyle(sourceLinks).display==="grid";
@@ -167,6 +169,7 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                         sourceCollapsedOnEscape,
                         sourceHiddenOnEscape,
                         sourceReopensOnFocus,
+                        sourcePortalOutsideHost,
                         katexPresent: Boolean(katex),
                         katexWidth: katexBox?.width || 0,
                         katexHeight: katexBox?.height || 0,
@@ -189,6 +192,7 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                     assert result["sourceExpandedOnFocus"] is True, f"{engine_name}: source popover did not expose expanded state"
                     assert result["sourceControlsMatch"] is True, f"{engine_name}: source trigger is not linked to its popover"
                     assert result["sourceVisibleOnFocus"] is True, f"{engine_name}: source links did not open on focus"
+                    assert result["sourcePortalOutsideHost"] is True, f"{engine_name}: citation popover was not portaled to document.body"
                     assert result["sourceLinkHref"] == "https://docs.example.org/native-source"
                     assert result["sourceLinkUnderlined"] is True, f"{engine_name}: source hyperlink is not visibly underlined"
                     assert result["sourceCollapsedOnEscape"] is True, f"{engine_name}: Escape did not close source links"
