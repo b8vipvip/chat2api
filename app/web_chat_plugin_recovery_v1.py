@@ -1898,14 +1898,8 @@ async def recover_one(app, key):
                     store.finish_plugin_recovery,*key,holder,overview_inventory_failure,
                     success=False,events=events,
                 )
-            overview = _github_repository_overview_answer(journal,current_user_text)
-            if overview is not None:
-                overview_text, overview_success = overview
-                stage = "conversation_finalization"
-                return await asyncio.to_thread(
-                    store.finish_plugin_recovery,*key,holder,overview_text,
-                    success=overview_success,events=events,
-                )
+            # Successful repository reads must be returned to Mode 1 for the
+            # user-facing answer. Do not finalize a hand-written overview here.
             previous_calls = calls
             calls = max(calls,plan["start_tool_calls"]+len(planned))
             if calls != previous_calls:
@@ -2032,22 +2026,9 @@ async def recover_one(app, key):
                 store.finish_plugin_recovery,*key,holder,overview_text,
                 success=overview_success,events=events,
             )
-        # Simple account inventory/name/count questions can be answered exactly
-        # from the already-verified GitHub result. Do not spend another Worker
-        # model request on deterministic structured data.
-        if (_is_github_inventory_request(current_user_text)
-                and not _is_github_asset_analysis_request(current_user_text)):
-            direct_answer = _github_repository_inventory_answer(
-                journal, current_user_text, incomplete=incomplete,
-            )
-            if direct_answer:
-                add_progress(f"已完成 {len(events)} 项 GitHub 查询，正在整理账户仓库结果。")
-                await persist_progress()
-                stage = "conversation_finalization"
-                return await asyncio.to_thread(
-                    store.finish_plugin_recovery, *key, holder, direct_answer,
-                    success=True, events=events,
-                )
+        # Every successful GitHub inventory result also goes through the
+        # Mode 1 final model. Keep the verified evidence in tool messages so
+        # the answer is contextual, cited, and consistent with other plugin turns.
 
         # Every successful provider result returns to the model as a tool
         # message. The model produces the user-facing answer; the client gets
