@@ -34,7 +34,7 @@ def test_python_package_versions_are_aligned():
 def test_chrome_bridge_contract_matches_manifest_bundle():
     manifest = json.loads((ROOT / "chrome_extension" / "manifest.json").read_text(encoding="utf-8"))
     assert RELEASE_VERSION == SERVER_RUNTIME_VERSION == CHROME_BRIDGE_VERSION == CHROME_BRIDGE_BUNDLE_VERSION
-    assert RELEASE_VERSION == "0.22.310"
+    assert RELEASE_VERSION == "0.22.311"
     assert manifest["version"] == RELEASE_VERSION
 
 
@@ -90,6 +90,18 @@ def test_native_content_compatibility_hotfix_features_are_advertised():
     assert "native-control-budget-v1" in payload["chrome_bridge"]["build_revision"]
 
 
+def test_v0_22_311_request_recovery_and_request_history_features_are_advertised():
+    from app.runtime_contract import RUNTIME_FEATURE_REVISION
+    assert SERVER_RUNTIME_VERSION == RELEASE_VERSION == "0.22.311"
+    assert "request-aborted-sse-native-id-v291" in RUNTIME_FEATURE_REVISION
+    assert "image-intent-clause-boundary-v1" in RUNTIME_FEATURE_REVISION
+    assert "admin-request-history-no-operation-column-v99" in RUNTIME_FEATURE_REVISION
+    payload = version_contract_payload(FastAPI(version=SERVER_RUNTIME_VERSION))
+    assert payload["features"]["aborted_sse_native_identity_recovery_v291"] is True
+    assert payload["features"]["image_intent_clause_boundary_v1"] is True
+    assert payload["features"]["request_history_no_operation_column_v99"] is True
+
+
 def test_realtime_protocol_contract_matches_live_bridge():
     assert LIVE_PROTOCOL_VERSION == "chat2api-live-v1"
 
@@ -97,7 +109,7 @@ def test_realtime_protocol_contract_matches_live_bridge():
 def test_v148_release_contract_keeps_broker_terminal_authority():
     from pathlib import Path
     from app.runtime_contract import RELEASE_VERSION, CHROME_BRIDGE_BUNDLE_VERSION
-    assert RELEASE_VERSION == "0.22.310"
+    assert RELEASE_VERSION == "0.22.311"
     assert CHROME_BRIDGE_BUNDLE_VERSION == RELEASE_VERSION
     root = Path(__file__).resolve().parents[1]
     watchdog = (root / "app/request_stall_patch.py").read_text(encoding="utf-8")
@@ -175,7 +187,7 @@ def test_runtime_contract_is_final_admin_version_owner():
     client = TestClient(runtime)
     html = client.get("/admin").text
     assert f'<script src="{ADMIN_VERSION_ASSET}"></script>' in html
-    assert f'<script src="{ADMIN_EXTENSION_COLUMNS_ASSET}?v=0.22.310"></script>' in html
+    assert f'<script src="{ADMIN_EXTENSION_COLUMNS_ASSET}?v=0.22.311"></script>' in html
     assert html.index('/assets/historical.js') < html.index(ADMIN_VERSION_ASSET) < html.index(ADMIN_EXTENSION_COLUMNS_ASSET)
 
     developers_html = client.get("/developers").text
@@ -839,8 +851,8 @@ def test_windows_platform_os_normalization_is_advertised():
     assert payload["features"]["windows_worker_platform_os_normalization_v1"] is True
 
 
-def test_v0_22_302_release_contract_preserves_live_video_features():
-    assert SERVER_RUNTIME_VERSION == RELEASE_VERSION == "0.22.310"
+def test_v0_22_311_release_contract_preserves_live_video_features():
+    assert SERVER_RUNTIME_VERSION == RELEASE_VERSION == "0.22.311"
     assert "web-chat-shared-api-key-v1" in RUNTIME_FEATURE_REVISION
     assert "webchat-live-video-track-v1" in RUNTIME_FEATURE_REVISION
     assert "live-video-frame-budget-v1" in RUNTIME_FEATURE_REVISION
