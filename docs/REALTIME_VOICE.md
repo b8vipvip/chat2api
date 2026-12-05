@@ -204,6 +204,8 @@ Web Chat 启动 GPT-Live 时，会在打开 ChatGPT Voice UI 之前，先向该�
 
 **仍然存在的边界：** 这不是 30/60 FPS 的原始摄像头轨道直通，也不接受 MP4/任意视频文件。采样上限仍为 5 FPS，实际清晰度与实时性受文件上传延迟影响；定时采集 fallback 的同步精度低于手动 requestFrame 模式。上游 PeerConnection 是否持续保留该 sender、服务端重启后的活动通话恢复，以及真实浏览器中的端到端 A/V 偏差仍需 staging/实机验收。
 
+**原通话恢复边界：** 扩展后台 Worker 或 Broker 重连时，只有原 ChatGPT 标签页仍存活、原始 WebRTC `RTCPeerConnection` 仍然存在，并且设备、请求 ID、Voice Session ID、认证 WebSocket 与租约全部重新匹配，才允许恢复原通话。页面刷新或整个浏览器进程重启会销毁原页面的 PeerConnection；当前实现不能恢复同一条媒体会话，也不得伪造恢复成功或自动重放不确定的音视频事件。此时必须将旧通话标记为不可恢复，并由用户显式发起新通话。
+
 补充：ChatGPT 页面自身发起的 `getUserMedia({audio, video})` 仍由 MAIN-world Voice Hook 保留真实视频约束和原生 camera track；麦克风替换只替换音频轨道，不应丢弃视频轨道。`tests/voice_camera_track_passthrough_v1.mjs` 对此边界做了独立回归。它不代表 Web Chat API 已自动采集摄像头，也不把 `input_video.frame` 采样帧协议描述成 WebRTC 视频轨道。
 ### 测试场
 
