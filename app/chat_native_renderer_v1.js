@@ -284,6 +284,7 @@
     const portalHost=document.body || document.documentElement || wrapper;
     let positioningBound=false;
     let clickPinned=false;
+    let suppressFocusReopen=false;
     const placePopover=()=>{
       const rect=wrapper.getBoundingClientRect?.();
       const viewportWidth=Number(window.innerWidth);
@@ -351,8 +352,13 @@
       if(event.key!=="Escape")return;
       event.preventDefault();
       const restoreFocus=insidePopover(document.activeElement);
+      wrapper.classList.add("native-source-chip-dismissed");
       closePopover();
-      if(restoreFocus)trigger.focus?.();
+      if(restoreFocus) {
+        suppressFocusReopen=true;
+        trigger.focus?.();
+        suppressFocusReopen=false;
+      }
     };
     trigger.addEventListener("click",event=>{
       event.preventDefault();
@@ -380,6 +386,7 @@
       if(!insidePopover(document.activeElement))setExpanded(false);
     });
     wrapper.addEventListener("focusin",()=>{
+      if(suppressFocusReopen)return;
       wrapper.classList.remove("native-source-chip-dismissed");
       setExpanded(true);
     });
