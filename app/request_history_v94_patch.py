@@ -14,7 +14,7 @@ from .playground_request_evidence_v207 import request_test_index, playground_lin
 
 PATCH_ID = "admin-request-single-owner-v94"
 CONVERSATION_PATCH_ID = "admin-request-conversation-v97"
-ASSET_COMPILER_REVISION = "request-history-served-asset-single-owner-v98"
+ASSET_COMPILER_REVISION = "request-history-served-asset-no-operation-column-v99"
 
 # Request History has one browser-side renderer. Historical admin assets are
 # compiled once on the server before delivery so they can keep unrelated
@@ -29,7 +29,7 @@ _BASE_HEADER = (
 _FINAL_HEADER = (
     '<thead><tr><th>时间（北京时间）</th><th>请求ID</th><th>类型</th><th>状态</th><th>Key</th>'
     '<th>模式</th><th>设备标识</th><th>模型</th><th>附件</th><th>首包</th><th>总耗时</th><th>Token</th>'
-    '<th>操作</th><th>对话</th><th>日志</th></tr></thead><tbody id="rqBody"></tbody>'
+    '<th>对话</th><th>日志</th></tr></thead><tbody id="rqBody"></tbody>'
 )
 
 _BASE_REQUEST_VIEW_OPEN = '<section class="view" id="view-requests"><div class="split">'
@@ -94,43 +94,6 @@ function requestHistoryButton(tr,label,title,handler,enabled=true){
     td.appendChild(button);
   }else td.textContent='-';
   tr.appendChild(td);return td;
-}
-function requestHistoryActionCell(tr,requestId,actions=[]){
-  const td=document.createElement('td');
-  const allowed=Array.isArray(actions)?actions.filter(action=>['stop','pause','start'].includes(action)):[];
-  if(!requestId||!allowed.length){td.textContent='-';tr.appendChild(td);return td;}
-  const select=document.createElement('select');
-  select.setAttribute('aria-label','请求 '+requestId+' 的操作');
-  select.title='按请求当前状态选择操作';
-  select.style.cssText='min-width:76px;max-width:92px;padding:6px 7px;font-size:12px';
-  const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='操作';
-  select.appendChild(placeholder);
-  const labels={pause:'暂停',start:'启动',stop:'停止'};
-  for(const action of allowed){
-    const option=document.createElement('option');option.value=action;option.textContent=labels[action];
-    if(action==='pause')option.title='暂停 API 输出交付；Worker 仍继续生成并缓存事件';
-    if(action==='start')option.title='继续交付已缓存的请求事件';
-    if(action==='stop')option.title='取消 Worker 请求并终止服务端请求';
-    select.appendChild(option);
-  }
-  select.addEventListener('change',async()=>{
-    const action=select.value;select.value='';
-    if(!action)return;
-    if(action==='stop'&&!window.confirm('确定停止该请求？停止后不能恢复。'))return;
-    select.disabled=true;
-    try{
-      const result=await api('/api/admin/requests/'+encodeURIComponent(requestId)+'/control',{
-        method:'POST',body:{action}
-      });
-      status(result?.message||'请求操作已完成','ok');
-      await loadRequests();
-    }catch(error){
-      status('请求操作失败：'+String(error?.message||error),'bad');
-      select.disabled=false;
-      await loadRequests();
-    }
-  });
-  td.appendChild(select);tr.appendChild(td);return td;
 }
 let requestHistoryCopyMenu=null;
 async function requestHistoryCopyFullId(requestId,label='完整请求 ID'){
@@ -779,7 +742,7 @@ async function loadRequests(){
   qs.set('limit','100');
   body.replaceChildren();
   const loading=document.createElement('tr'),loadingCell=document.createElement('td');
-  loadingCell.colSpan=15;loadingCell.className='muted';loadingCell.textContent='正在读取请求记录…';
+  loadingCell.colSpan=14;loadingCell.className='muted';loadingCell.textContent='正在读取请求记录…';
   loading.appendChild(loadingCell);body.appendChild(loading);
   try{
     const d=await api('/api/admin/requests?'+qs);
@@ -867,7 +830,6 @@ async function loadRequests(){
       requestHistoryCell(tr,fmtMs(r?.timings?.first_token_ms??r?.first_token_ms));
       requestHistoryCell(tr,fmtMs(r?.timings?.total_ms??r?.total_ms));
       requestHistoryCell(tr,r?.usage?.total_tokens??r?.total_tokens??r?.token_estimate??0);
-      requestHistoryActionCell(tr,requestId,r?.available_actions||[]);
       requestHistoryButton(tr,'查看对话','查看本次请求的提示词和生成回复',()=>requestHistoryShowConversation(requestId),Boolean(requestId));
       requestHistoryButton(tr,'下载日志','下载该请求的脱敏诊断日志',async()=>{
         try{status(`正在导出 ${requestId} 的日志…`);await requestHistoryDownload(`/api/admin/requests/${encodeURIComponent(requestId)}/log`,`chat2api-request-${requestId}.json`);status('请求日志已下载','ok');}
@@ -879,7 +841,7 @@ async function loadRequests(){
     if(rows.length)body.appendChild(fragment);
     else{
       const empty=document.createElement('tr'),cell=document.createElement('td');
-      cell.colSpan=15;cell.className='muted';cell.textContent='当前筛选条件下没有请求记录。';
+      cell.colSpan=14;cell.className='muted';cell.textContent='当前筛选条件下没有请求记录。';
       empty.appendChild(cell);body.appendChild(empty);
     }
     return true;
@@ -889,7 +851,7 @@ async function loadRequests(){
     requestHistoryAppliedFilterTotal=0;
     body.replaceChildren();
     const failed=document.createElement('tr'),cell=document.createElement('td');
-    cell.colSpan=15;cell.className='bad';cell.textContent=`请求记录加载失败：${String(error?.message||error)}`;
+    cell.colSpan=14;cell.className='bad';cell.textContent=`请求记录加载失败：${String(error?.message||error)}`;
     failed.appendChild(cell);body.appendChild(failed);
     return false;
   }
