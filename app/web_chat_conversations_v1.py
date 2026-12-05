@@ -884,7 +884,7 @@ class WebChatConversationStoreV1:
                 "SELECT payload FROM web_chat_plugin_checkpoints WHERE user_id=? AND conversation_id=? AND message_id=?",
                 key).fetchone()
             if (not task or task["holder"] != holder or task["state"] != "running"
-                    or task["expires_at"] <= now or not conversation or conversation["deleted"]
+                    or task["expires_at"] <= now or (conversation and conversation["deleted"])
                     or not checkpoint):
                 conn.rollback()
                 return {"released": False}
