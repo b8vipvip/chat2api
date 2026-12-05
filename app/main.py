@@ -1537,100 +1537,105 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         state = broker.requests.get(request_id)
         if state is None:
             raise HTTPException(status_code=409, detail="This request is no longer active and cannot be controlled")
-        request_type = str(row.get("request_type") or row.get("type") or "").strip().lower()
-        if request_type not in {"text", "responses", "multimodal", "responses-repair", "image_generation"}:
-            raise HTTPException(status_code=409, detail="This request type does not support administrator controls")
-        image_request = request_type == "image_generation"
-        cancel_type = "image.cancel" if image_request else "chat.cancel"
-        terminal_cancel_type = "image.cancelled" if image_request else "chat.cancelled"
-        row_status = str(row.get("status") or "").strip().lower()
-        terminal_statuses = {"completed", "error", "cancelled", "stalled", "timeout"}
-        terminal = (
-            state.terminal_event_type is not None
-            or state.completed_mono is not None
-            or row_status in terminal_statuses
-        )
 
-        if action == "pause":
-            if terminal or state.delivery_paused or str(row.get("status") or "") != "running":
-                raise HTTPException(status_code=409, detail="Only a running request can be paused")
-            if not state.pause_delivery():
-                raise HTTPException(status_code=409, detail="Request is already terminal or paused")
-            diagnostics = dict(row.get("diagnostics") or {})
-            diagnostics.update({
-                "admin_paused": True,
-                "admin_paused_total_seconds": round(state.delivery_paused_total_seconds, 3),
-                "admin_control_action": "pause",
-            })
-            await telemetry.upsert({
-                "request_id": request_id, "status": "paused",
-                "diagnostics": diagnostics, "error": None,
-            })
-            return {
-                "success": True, "status": "paused",
-                "message": "请求输出已暂停；Worker 仍会继续生成并缓存事件",
-            }
+        async with state.worker_event_lock:
+            if broker.requests.get(request_id) is not state:
+                raise HTTPException(status_code=409, detail="This request is no longer active and cannot be controlled")
+            row = telemetry.get(request_id) or row
+            request_type = str(row.get("request_type") or row.get("type") or "").strip().lower()
+            if request_type not in {"text", "responses", "multimodal", "responses-repair", "image_generation"}:
+                raise HTTPException(status_code=409, detail="This request type does not support administrator controls")
+            image_request = request_type == "image_generation"
+            cancel_type = "image.cancel" if image_request else "chat.cancel"
+            terminal_cancel_type = "image.cancelled" if image_request else "chat.cancelled"
+            row_status = str(row.get("status") or "").strip().lower()
+            terminal_statuses = {"completed", "error", "cancelled", "stalled", "timeout"}
+            terminal = (
+                state.terminal_event_type is not None
+                or state.completed_mono is not None
+                or row_status in terminal_statuses
+            )
 
-        if action == "start":
-            if terminal or row_status != "paused" or not state.delivery_paused:
-                raise HTTPException(status_code=409, detail="Only a paused active request can be resumed")
-            state.resume_delivery()
+            if action == "pause":
+                if terminal or state.delivery_paused or row_status != "running":
+                    raise HTTPException(status_code=409, detail="Only a running request can be paused")
+                if not state.pause_delivery():
+                    raise HTTPException(status_code=409, detail="Request is already terminal or paused")
+                diagnostics = dict(row.get("diagnostics") or {})
+                diagnostics.update({
+                    "admin_paused": True,
+                    "admin_paused_total_seconds": round(state.delivery_paused_total_seconds, 3),
+                    "admin_control_action": "pause",
+                })
+                await telemetry.upsert({
+                    "request_id": request_id, "status": "paused",
+                    "diagnostics": diagnostics, "error": None,
+                })
+                return {
+                    "success": True, "status": "paused",
+                    "message": "请求输出已暂停；Worker 仍会继续生成并缓存事件",
+                }
+
+            if action == "start":
+                if terminal or row_status != "paused" or not state.delivery_paused:
+                    raise HTTPException(status_code=409, detail="Only a paused active request can be resumed")
+                state.resume_delivery()
+                latest = telemetry.get(request_id) or row
+                diagnostics = dict(latest.get("diagnostics") or {})
+                diagnostics.update({
+                    "admin_paused": False,
+                    "admin_paused_total_seconds": round(state.delivery_paused_total_seconds, 3),
+                    "admin_control_action": "start",
+                })
+                saved = await telemetry.upsert({
+                    "request_id": request_id, "status": "running",
+                    "diagnostics": diagnostics, "error": None,
+                })
+                return {
+                    "success": True, "status": saved.get("status") or "running",
+                    "message": "请求输出已恢复，继续交付已缓存事件",
+                }
+
+            if terminal or row_status not in {"running", "paused"}:
+                raise HTTPException(status_code=409, detail="Only an active request can be stopped")
+            if state.delivery_paused:
+                state.resume_delivery()
+            worker_cancel_sent = False
+            worker_cancel_error = ""
+            try:
+                await registry.send(state.client_id, {
+                    "type": cancel_type, "request_id": request_id,
+                })
+                worker_cancel_sent = True
+            except Exception as error:
+                worker_cancel_error = type(error).__name__
+                state.diagnostics["admin_stop_worker_cancel_error"] = worker_cancel_error
+
+            state.diagnostics["admin_stopped"] = True
+            accepted = await broker.publish(request_id, {
+                "type": terminal_cancel_type,
+                "request_id": request_id,
+                "reason": "Stopped by administrator",
+            })
+            if not accepted and state.terminal_event_type != terminal_cancel_type:
+                raise HTTPException(status_code=409, detail="Request became terminal before the stop action was accepted")
             latest = telemetry.get(request_id) or row
             diagnostics = dict(latest.get("diagnostics") or {})
             diagnostics.update({
-                "admin_paused": False,
-                "admin_paused_total_seconds": round(state.delivery_paused_total_seconds, 3),
-                "admin_control_action": "start",
+                "admin_stopped": True,
+                "admin_control_action": "stop",
+                "admin_stop_worker_cancel_sent": worker_cancel_sent,
             })
-            saved = await telemetry.upsert({
-                "request_id": request_id, "status": "running",
-                "diagnostics": diagnostics, "error": None,
+            if worker_cancel_error:
+                diagnostics["admin_stop_worker_cancel_error"] = worker_cancel_error
+            await telemetry.upsert({
+                "request_id": request_id, "status": "cancelled",
+                "error": "Stopped by administrator", "diagnostics": diagnostics,
             })
             return {
-                "success": True, "status": saved.get("status") or "running",
-                "message": "请求输出已恢复，继续交付已缓存事件",
+                "success": True, "status": "cancelled",
+                "message": "服务端请求已停止，Worker 取消指令已发送" if worker_cancel_sent else "服务端请求已停止，但 Worker 取消指令未确认",
             }
-
-        if terminal or row_status not in {"running", "paused"}:
-            raise HTTPException(status_code=409, detail="Only an active request can be stopped")
-        if state.delivery_paused:
-            state.resume_delivery()
-        worker_cancel_sent = False
-        worker_cancel_error = ""
-        try:
-            await registry.send(state.client_id, {
-                "type": cancel_type, "request_id": request_id,
-            })
-            worker_cancel_sent = True
-        except Exception as error:
-            worker_cancel_error = type(error).__name__
-            state.diagnostics["admin_stop_worker_cancel_error"] = worker_cancel_error
-
-        state.diagnostics["admin_stopped"] = True
-        accepted = await broker.publish(request_id, {
-            "type": terminal_cancel_type,
-            "request_id": request_id,
-            "reason": "Stopped by administrator",
-        })
-        if not accepted and state.terminal_event_type != terminal_cancel_type:
-            raise HTTPException(status_code=409, detail="Request became terminal before the stop action was accepted")
-        latest = telemetry.get(request_id) or row
-        diagnostics = dict(latest.get("diagnostics") or {})
-        diagnostics.update({
-            "admin_stopped": True,
-            "admin_control_action": "stop",
-            "admin_stop_worker_cancel_sent": worker_cancel_sent,
-        })
-        if worker_cancel_error:
-            diagnostics["admin_stop_worker_cancel_error"] = worker_cancel_error
-        await telemetry.upsert({
-            "request_id": request_id, "status": "cancelled",
-            "error": "Stopped by administrator", "diagnostics": diagnostics,
-        })
-        return {
-            "success": True, "status": "cancelled",
-            "message": "服务端请求已停止，Worker 取消指令已发送" if worker_cancel_sent else "服务端请求已停止，但 Worker 取消指令未确认",
-        }
 
     @app.get("/api/admin/requests/{request_id}", dependencies=[Depends(require_admin_key)])
     async def admin_request_detail(request_id: str) -> dict[str, object]:

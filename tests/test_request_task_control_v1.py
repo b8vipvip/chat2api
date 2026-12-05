@@ -227,3 +227,61 @@ def test_terminal_paused_request_cannot_be_resumed_or_offered_actions(tmp_path) 
         assert state.delivery_paused is True
 
     asyncio.run(scenario())
+
+
+def test_admin_pause_and_timeout_are_serialized_by_request_event_lock(tmp_path) -> None:
+    async def scenario() -> None:
+        async def run_race(name: str, *, pause_first: bool) -> None:
+            app = create_app(Settings(CHAT2API_DATA_DIR=tmp_path / name))
+            request_id = "req_control_race_" + name.replace("_", "")
+            old = datetime.now(timezone.utc) - timedelta(minutes=30)
+            await app.state.telemetry.upsert({
+                "request_id": request_id,
+                "request_type": "text",
+                "status": "running",
+                "recorded_at": old.isoformat(),
+            })
+            state = await app.state.broker.create(request_id, "ext_control_race")
+            control_call = next(
+                route.dependant.call for route in app.routes
+                if isinstance(route, APIRoute)
+                and route.path == "/api/admin/requests/{request_id}/control"
+            )
+            await state.worker_event_lock.acquire()
+            if pause_first:
+                pause_task = asyncio.create_task(
+                    control_call(request_id=request_id, payload={"action": "pause"})
+                )
+                await asyncio.sleep(0)
+                timeout_task = asyncio.create_task(expire_stale_running_requests(
+                    app.state.telemetry, app.state.broker, FakeRegistry(),
+                    now=datetime.now(timezone.utc),
+                ))
+            else:
+                timeout_task = asyncio.create_task(expire_stale_running_requests(
+                    app.state.telemetry, app.state.broker, FakeRegistry(),
+                    now=datetime.now(timezone.utc),
+                ))
+                await asyncio.sleep(0)
+                pause_task = asyncio.create_task(
+                    control_call(request_id=request_id, payload={"action": "pause"})
+                )
+            await asyncio.sleep(0)
+            state.worker_event_lock.release()
+
+            if pause_first:
+                paused = await pause_task
+                assert paused["status"] == "paused"
+                assert await timeout_task == 0
+                assert app.state.telemetry.get(request_id)["status"] == "paused"
+                assert state.delivery_paused is True
+            else:
+                assert await timeout_task == 1
+                with pytest.raises(HTTPException) as error:
+                    await pause_task
+                assert error.value.status_code == 409
+                assert app.state.telemetry.get(request_id)["status"] == "timeout"
+                assert state.terminal_event_type == "chat.error"
+        await run_race("pause_first", pause_first=True)
+        await run_race("timeout_first", pause_first=False)
+    asyncio.run(scenario())
