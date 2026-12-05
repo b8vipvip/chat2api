@@ -278,6 +278,65 @@ def test_detached_plugin_turn_reads_authenticated_repository_inventory_without_f
     assert event["summary"]["private_count"]==1
 
 
+def test_detached_plugin_turn_reads_named_repository_readme_without_planner(tmp_path,monkeypatch):
+    prompt="@GitHub test-git仓库这个项目是做什么的？"
+    _,key,store,binding=_fixture(tmp_path,monkeypatch,initial=True,user_text=prompt)
+    provider_calls=[]
+    async def provider(user,provider_name,tool,args):
+        provider_calls.append((provider_name,tool,args))
+        assert provider_name=="github"
+        if tool=="list_user_repositories":
+            assert args=={}
+            return JSONResponse({"provider":"github","tool":tool,
+                "summary":{"account_login":"wikia2","visibility_scope":"public_and_private"},
+                "data":[{"full_name":"wikia2/test-git","description":"Test Git project for integration checks",
+                    "default_branch":"main","language":"Python","stars":2,"forks":1,
+                    "open_issues":0,"private":False,"url":"https://github.com/wikia2/test-git"}],
+                "pagination":{"page":1,"per_page":50,"has_more":False,"total_count":1}})
+        if tool=="list_directory":
+            assert args=={"repository":"wikia2/test-git","path":"","ref":"main"}
+            return JSONResponse({"provider":"github","tool":tool,"data":[{
+                "repository":"wikia2/test-git","path":"README.md","name":"README.md",
+                "type":"file","sha":"a"*40,"size":180,
+                "url":"https://github.com/wikia2/test-git/blob/main/README.md","ref":"main",
+            }],"pagination":{"page":1,"per_page":20,"has_more":False,"total_count":1}})
+        if tool=="get_file_contents":
+            assert args=={"repository":"wikia2/test-git","path":"README.md","ref":"main"}
+            return JSONResponse({"provider":"github","tool":tool,"data":[{
+                "repository":"wikia2/test-git","path":"README.md",
+                "url":"https://github.com/wikia2/test-git/blob/main/README.md",
+                "sha":"b"*40,"size":180,
+                "content":"# Test Git\\n\\nThis project validates Git workflows and repository metadata.",
+                "truncated":False,
+            }]})
+        raise AssertionError(f"unexpected GitHub tool: {tool}")
+
+    async def adapter(*args):
+        raise AssertionError("a verified repository overview must not require planner or final-model calls")
+
+    state=SimpleNamespace(web_chat_conversations=store,plugin_oauth_store=object(),
+        execute_plugin_provider_tool=provider,chat_completions_adapter=adapter,
+        telemetry=SimpleNamespace(get=lambda rid:None,get_many_persisted=lambda ids:{}))
+    app=SimpleNamespace(state=state)
+    assert store.expired_plugin_candidates()==[key]
+    assert asyncio.run(recovery.recover_one(app,key)) is True
+    assert provider_calls==[
+        ("github","list_user_repositories",{}),
+        ("github","list_directory",{"repository":"wikia2/test-git","path":"","ref":"main"}),
+        ("github","get_file_contents",{"repository":"wikia2/test-git","path":"README.md","ref":"main"}),
+    ]
+    answer=store.get_for_user(*key[:2])["messages"][-1]
+    assert answer["pending"] is False and answer["recoveryStatus"]=="completed"
+    assert "wikia2/test-git" in answer["content"]
+    assert "Test Git project for integration checks" in answer["content"]
+    assert "主要语言：Python" in answer["content"]
+    assert "This project validates Git workflows" in answer["content"]
+    assert [event["toolName"] for event in answer["toolEvents"]]==[
+        "github.list_user_repositories","github.list_directory","github.get_file_contents",
+    ]
+
+
+
 def test_github_repository_name_question_skips_planner_and_returns_verified_repository_name(tmp_path,monkeypatch):
     _,key,store,_=_fixture(
         tmp_path,monkeypatch,initial=True,tool_event_limit=36,
@@ -1363,7 +1422,7 @@ def test_verified_native_planner_candidate_is_owner_bound_and_not_a_final_answer
 def test_aborterror_planner_snapshot_recovers_github_search_and_finalizes_tool_turn(tmp_path,monkeypatch):
     _,key,store,binding=_fixture(
         tmp_path,monkeypatch,initial=True,
-        user_text="@GitHub test-git仓库这个项目是做什么的？",
+        user_text="@GitHub 请搜索 GitHub 上名称包含 test-git 的仓库。",
     )
     provider_calls=[]
     adapter_calls=[]
