@@ -4,6 +4,7 @@ Set-Location $repoRoot
 python -m pip install --upgrade pyinstaller pillow pyautogui
 python -m PyInstaller --noconfirm --clean --onefile --console `
   --name Chat2API-Dot-LocalClient `
+  --version-file scripts/dot_local_client_version.txt `
   --collect-all PIL --collect-all pyautogui `
   scripts/dot_local_client.py
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed with exit code $LASTEXITCODE" }
