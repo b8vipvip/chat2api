@@ -257,7 +257,7 @@ assert.equal(jpegState.sequence,2);
   const end=source.indexOf("  async function startNativeVideoStream(",start);
   assert.ok(start>=0 && end>start,"the JPEG video-element fallback must have an independent recovery helper");
   const choose=vm.runInNewContext(
-    source.slice(start,end)+"\\n nativeVideoFrameSource",
+    source.slice(start,end)+"\n nativeVideoFrameSource",
     {},
   );
   const sourceCanvas={kind:"verified-source-canvas"};
