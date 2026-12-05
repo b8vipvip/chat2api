@@ -94,6 +94,21 @@ def test_web_chat_conversations_sync_between_two_browser_profiles(tmp_path: Path
                 assert device_a.request.get(base_url + "/api/user/keys").json()["data"] == []
                 assert device_b.request.get(base_url + "/api/user/keys").json()["data"] == []
 
+                # A short desktop viewport must keep both the account footer
+                # and the composer/input inside the visible browser viewport.
+                page_a.locator("#sidebarAccount").wait_for(state="visible", timeout=10000)
+                page_a.set_viewport_size({"width": 1440, "height": 480})
+                for selector in ("#sidebarAccount", "#composerArea", "#messageInput"):
+                    element = page_a.locator(selector)
+                    element.wait_for(state="visible", timeout=10000)
+                    bounds = element.bounding_box()
+                    assert bounds is not None, f"{selector} has no visible layout box"
+                    assert bounds["y"] >= 0, f"{selector} starts above the viewport: {bounds}"
+                    assert bounds["y"] + bounds["height"] <= 481, (
+                        f"{selector} is clipped below a 480px viewport: {bounds}"
+                    )
+                page_a.set_viewport_size({"width": 1280, "height": 720})
+
                 # New Chat creates an in-memory draft only. Repeatedly opening
                 # and abandoning drafts must not create durable server history.
                 page_a.locator("#newChatButton").click()
