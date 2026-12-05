@@ -39,14 +39,14 @@ GET /version
   "contract_version": 1,
   "server": {
     "package_version": "0.7.3",
-    "runtime_version": "0.22.311",
-    "expected_runtime_version": "0.22.311",
+    "runtime_version": "0.22.312",
+    "expected_runtime_version": "0.22.312",
     "entrypoint": "app.entry:app",
     "runtime_aligned": true
   },
   "chrome_bridge": {
-    "version": "0.22.311",
-    "bundle_version": "0.22.311",
+    "version": "0.22.312",
+    "bundle_version": "0.22.312",
     "multimodal_revision": 85
   },
   "protocols": {
@@ -84,7 +84,7 @@ GET /version
 - Restrict image-generation intent to the clause containing the creation verb and direct image object, preventing ordinary customer-service prompts that mention `[图片]` later from activating the 180-second media grace period.
 - Remove the request-history operation column while retaining conversation viewing and log download.
 - Add cross-origin iframe safe-fallback regression coverage: never read iframe documents/windows, and never expose credential-bearing, query/fragment-bearing, or non-HTTPS iframe URLs.
-- Server runtime, Bridge, and Chrome Worker Bundle advance together to `0.22.312`; Python package `0.7.3` and the Voice wire protocol remain unchanged.
+- Server runtime, Bridge, and Chrome Worker Bundle advance together to `0.22.311`; Python package `0.7.3` and the Voice wire protocol remain unchanged.
 
 ## v0.22.310
 
