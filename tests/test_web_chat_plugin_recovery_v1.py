@@ -45,8 +45,25 @@ def _fixture(tmp_path, monkeypatch, *, initial=False, tool_event_limit=6, user_t
     monkeypatch.setattr(recovery,"resolve_owned_web_chat_principal",identity)
     monkeypatch.setattr(recovery,"web_chat_model_decision",lambda *a:{"allowed":True})
     monkeypatch.setattr(recovery,"plugin_connection_binding",lambda *a:binding)
-    monkeypatch.setattr(recovery,"_request",lambda *a:None)
+    monkeypatch.setattr(
+        recovery,"_request",
+        lambda app,user_id: SimpleNamespace(scope={
+            "chat2api_mode1_web_chat":True,
+            "chat2api_web_chat_user_id":user_id,
+        }),
+    )
     return clock,key,store,binding
+
+
+def _assert_mode1_final_call(model_calls, user_id):
+    assert len(model_calls)==1
+    body,request,_client,_request_id,principal=model_calls[0]
+    assert body.stream is False
+    assert request.scope.get("chat2api_mode1_web_chat") is True
+    assert request.scope.get("chat2api_web_chat_user_id")==user_id
+    assert principal.key_id=="owner-key"
+    tool_messages=[message for message in body.messages if message.get("role")=="tool"]
+    return body,"\n".join(str(message.get("content")) for message in tool_messages)
 
 
 def test_planner_prompt_supports_explicit_mentions_and_autonomous_relevance():
@@ -149,7 +166,7 @@ def test_github_inventory_intent_requires_account_scope_and_count_or_list_langua
     assert not recovery._is_github_asset_analysis_request("@GitHub 分析 openai/repo 的技术栈")
 
 
-def test_github_count_request_uses_verified_summary_without_second_model_request(tmp_path,monkeypatch):
+def test_github_count_request_uses_verified_summary_through_mode1_final_model(tmp_path,monkeypatch):
     _,key,store,binding = _fixture(
         tmp_path,monkeypatch,initial=True,tool_event_limit=36,
         user_text="@github 你能否看到我的github仓库有几个项目？",
@@ -161,6 +178,7 @@ def test_github_count_request_uses_verified_summary_without_second_model_request
         "public_count":45,"private_count":22,"private_access_available":True,
         "public_count_complete":True,"private_count_complete":True,"count_complete":True,
     }
+    model_answer="GitHub 账户 @wikia2 共有 67 个仓库：Public 45 个，Private 22 个。"
     async def provider(user,provider_name,tool,args):
         provider_calls.append((provider_name,tool,args))
         return JSONResponse({"provider":"github","tool":tool,"summary":summary,"data":[
@@ -170,7 +188,7 @@ def test_github_count_request_uses_verified_summary_without_second_model_request
         ],"pagination":{"page":1,"per_page":50,"has_more":True,"pages_read":2,"total_count":67}})
     async def adapter(*args):
         model_calls.append(args)
-        raise AssertionError("count-only account inventory must not require a second model request")
+        return JSONResponse({"choices":[{"message":{"content":model_answer}}]})
     state=SimpleNamespace(web_chat_conversations=store,plugin_oauth_store=object(),
         execute_plugin_provider_tool=provider,chat_completions_adapter=adapter,
         telemetry=SimpleNamespace(get=lambda rid:None,get_many_persisted=lambda ids:{}))
@@ -178,10 +196,12 @@ def test_github_count_request_uses_verified_summary_without_second_model_request
     assert store.expired_plugin_candidates()==[key]
     assert asyncio.run(recovery.recover_one(app,key))
     assert provider_calls==[("github","list_user_repositories",{})]
-    assert model_calls==[]
+    _body,tool_context=_assert_mode1_final_call(model_calls,key[0])
+    assert '"visible_count":67' in tool_context
+    assert '"public_count":45' in tool_context
     saved=store.get_for_user(*key[:2])
     answer=saved["messages"][-1]
-    assert answer["content"]=="GitHub 账户 @wikia2 共有 67 个仓库：Public 45 个，Private 22 个。"
+    assert answer["content"]==model_answer
     assert answer["recoveryStatus"]=="completed" and answer["pending"] is False
     assert answer["toolEvents"][0]["status"]=="completed"
     assert json.loads(answer["toolEvents"][0]["resultPreview"])["summary"]==summary
@@ -237,7 +257,7 @@ def test_current_account_repository_inventory_requires_an_original_empty_argumen
 
 
 
-def test_detached_plugin_turn_reads_authenticated_repository_inventory_without_final_model(tmp_path,monkeypatch):
+def test_detached_plugin_turn_reads_authenticated_repository_inventory_through_mode1_final_model(tmp_path,monkeypatch):
     _,key,store,binding=_fixture(
         tmp_path,monkeypatch,initial=True,user_text="@GitHub 你能否读取我的github仓库信息？",
     )
@@ -247,6 +267,7 @@ def test_detached_plugin_turn_reads_authenticated_repository_inventory_without_f
         "public_count":2,"private_count":1,"private_access_available":True,
         "public_count_complete":True,"private_count_complete":True,"count_complete":True,
     }
+    model_answer="当前连接的 GitHub 账户是 wikia2，共有 3 个仓库：wikia2/public-one、wikia2/private-one、wikia2/public-two。"
     async def provider(user,provider,tool,args):
         provider_calls.append((provider,tool,args))
         return JSONResponse({"provider":"github","tool":tool,"summary":summary,"data":[
@@ -256,7 +277,7 @@ def test_detached_plugin_turn_reads_authenticated_repository_inventory_without_f
         ],"pagination":{"page":1,"per_page":50,"has_more":False,"total_count":3}})
     async def adapter(*args):
         model_calls.append(args)
-        raise AssertionError("simple account inventory must not require a second model request")
+        return JSONResponse({"choices":[{"message":{"content":model_answer}}]})
     state=SimpleNamespace(web_chat_conversations=store,plugin_oauth_store=object(),
         execute_plugin_provider_tool=provider,chat_completions_adapter=adapter,
         telemetry=SimpleNamespace(get=lambda rid:None,get_many_persisted=lambda ids:{}))
@@ -264,19 +285,17 @@ def test_detached_plugin_turn_reads_authenticated_repository_inventory_without_f
     assert store.expired_plugin_candidates()==[key]
     assert asyncio.run(recovery.recover_one(app,key))
     assert provider_calls==[("github","list_user_repositories",{})]
-    assert model_calls==[]
+    _body,tool_context=_assert_mode1_final_call(model_calls,key[0])
+    assert "wikia2/public-one" in tool_context
+    assert "wikia2/private-one" in tool_context
+    assert '"total_count":3' in tool_context
     saved=store.get_for_user(*key[:2])
     answer=saved["messages"][-1]
     assert not answer["pending"] and answer["recoveryStatus"]=="completed"
-    assert "当前连接的 GitHub 账户是 **wikia2**" in answer["content"]
-    assert "共有 **3** 个仓库" in answer["content"]
-    assert "wikia2/public-one" in answer["content"]
-    assert "wikia2/private-one" in answer["content"]
-    assert "wikia2/public-two" in answer["content"]
+    assert answer["content"]==model_answer
     event=json.loads(answer["toolEvents"][0]["resultPreview"])
     assert event["summary"]["total_count"]==3
     assert event["summary"]["private_count"]==1
-
 
 def test_detached_plugin_turn_reads_named_repository_readme_through_mode1_final_model(tmp_path,monkeypatch):
     prompt="@GitHub test-git仓库这个项目是做什么的？"
@@ -346,12 +365,14 @@ def test_detached_plugin_turn_reads_named_repository_readme_through_mode1_final_
 
 
 
-def test_github_repository_name_question_skips_planner_and_returns_verified_repository_name(tmp_path,monkeypatch):
+def test_github_repository_name_question_skips_planner_and_uses_mode1_final_model(tmp_path,monkeypatch):
     _,key,store,_=_fixture(
         tmp_path,monkeypatch,initial=True,tool_event_limit=36,
         user_text="@github 我的github仓库名叫什么",
     )
     provider_calls=[]
+    model_calls=[]
+    model_answer="你连接的 GitHub 账户是 wikia2，仓库名称为 wikia2/test-git。"
     async def provider(user,provider_name,tool,args):
         provider_calls.append((provider_name,tool,args))
         return JSONResponse({"provider":"github","tool":tool,
@@ -362,7 +383,8 @@ def test_github_repository_name_question_skips_planner_and_returns_verified_repo
                 "url":"https://github.com/wikia2/test-git","language":""}],
             "pagination":{"page":1,"per_page":50,"has_more":False,"total_count":1}})
     async def adapter(*args):
-        raise AssertionError("repository names must be answered directly from the verified list")
+        model_calls.append(args)
+        return JSONResponse({"choices":[{"message":{"content":model_answer}}]})
     state=SimpleNamespace(web_chat_conversations=store,plugin_oauth_store=object(),
         execute_plugin_provider_tool=provider,chat_completions_adapter=adapter,
         telemetry=SimpleNamespace(get=lambda rid:None,get_many_persisted=lambda ids:{}))
@@ -370,10 +392,11 @@ def test_github_repository_name_question_skips_planner_and_returns_verified_repo
     assert recovery._is_github_inventory_request("@github 我的github仓库名叫什么")
     assert asyncio.run(recovery.recover_one(app,key))
     assert provider_calls==[("github","list_user_repositories",{})]
+    _body,tool_context=_assert_mode1_final_call(model_calls,key[0])
+    assert "wikia2/test-git" in tool_context
     answer=store.get_for_user(*key[:2])["messages"][-1]
     assert answer["recoveryStatus"]=="completed" and answer["pending"] is False
-    assert "wikia2/test-git" in answer["content"]
-    assert "https://github.com/wikia2/test-git" in answer["content"]
+    assert answer["content"]==model_answer
     assert answer["toolEvents"][0]["toolName"]=="github.list_user_repositories"
     assert answer["toolEvents"][0]["status"]=="completed"
 
@@ -966,7 +989,7 @@ def test_recovery_failure_text_preserves_completed_data_and_redacts_credentials(
     )
 
 
-def test_github_inventory_http_failure_is_returned_without_fallback_planner_call(
+def test_github_inventory_http_failure_is_returned_without_fallback_model_call(
     tmp_path, monkeypatch,
 ):
     _,key,store,_ = _fixture(
@@ -978,9 +1001,9 @@ def test_github_inventory_http_failure_is_returned_without_fallback_planner_call
     async def provider(user,provider_name,tool,args):
         provider_calls.append((provider_name,tool,args))
         raise HTTPException(401,"GitHub token expired")
-    def model_adapter(*args):
+    async def model_adapter(*args):
         model_calls.append(args)
-        return JSONResponse({"choices":[{"message":{"content":"错误的模型兜底"}}]})
+        raise AssertionError("an OAuth failure must not be hidden by a model fallback")
     state=SimpleNamespace(
         web_chat_conversations=store,plugin_oauth_store=object(),
         execute_plugin_provider_tool=provider,
@@ -989,17 +1012,14 @@ def test_github_inventory_http_failure_is_returned_without_fallback_planner_call
     )
     app=SimpleNamespace(state=state)
     assert asyncio.run(recovery.recover_one(app,key)) is True
-    assert provider_calls == [("github","list_user_repositories",{})]
-    assert len(model_calls) == 1
-    model_request = model_calls[0][0]
-    assert model_request.stream is False
-    assert any(message.get("role") == "tool" and "This project validates Git workflows" in str(message.get("content")) for message in model_request.messages)
+    assert provider_calls==[("github","list_user_repositories",{})]
+    assert model_calls==[]
     answer=store.get_for_user(*key[:2])["messages"][-1]
-    assert answer["recoveryStatus"] == "error"
+    assert answer["recoveryStatus"]=="error"
+    assert answer["pending"] is False
     assert "重新连接 GitHub" in answer["content"]
-    assert answer["toolEvents"][0]["toolName"] == "github.list_user_repositories"
-    assert answer["toolEvents"][0]["status"] == "failed"
-
+    assert answer["toolEvents"][0]["toolName"]=="github.list_user_repositories"
+    assert answer["toolEvents"][0]["status"]=="failed"
 
 def test_planner_accepts_plain_and_json_fenced_plans_but_rejects_extra_prose():
     user_text="@github 列出我的 GitHub 仓库"
