@@ -601,10 +601,23 @@ def test_direct_reference_roots_are_not_starved_by_deep_search_result_payloads()
             "href": "https://docs.example.org/late-root",
             "ref_id": "turnLateRoot",
         }],
+        "web_search_results": [{
+            "source_title": "Web search citation",
+            "link_url": "https://search.example.org/web-result",
+            "source_ref": "turnWebResult",
+        }],
     }
-    assert extract_tool_references(metadata) == [{
-        "url": "https://docs.example.org/late-root",
-        "title": "Late citation root",
-        "snippet": "",
-        "id": "turnLateRoot",
-    }]
+    assert extract_tool_references(metadata) == [
+        {
+            "url": "https://docs.example.org/late-root",
+            "title": "Late citation root",
+            "snippet": "",
+            "id": "turnLateRoot",
+        },
+        {
+            "url": "https://search.example.org/web-result",
+            "title": "Web search citation",
+            "snippet": "",
+            "id": "turnWebResult",
+        },
+    ]

@@ -184,8 +184,15 @@ const lateRootReferences=await emitFinalReferences({
       href:"https://docs.example.org/late-root",
       ref_id:"turnLateRoot",
     }],
+    web_search_results:[{
+      source_title:"Web search citation",
+      link_url:"https://search.example.org/web-result",
+      source_ref:"turnWebResult",
+    }],
   },
 },"req-citation-1",{extractOnly:true});
-assert.equal(lateRootReferences.length,1);
+assert.equal(lateRootReferences.length,2);
 assert.equal(lateRootReferences[0].id,"turnLateRoot");
 assert.equal(lateRootReferences[0].url,"https://docs.example.org/late-root");
+assert.equal(lateRootReferences[1].id,"turnWebResult");
+assert.equal(lateRootReferences[1].url,"https://search.example.org/web-result");
