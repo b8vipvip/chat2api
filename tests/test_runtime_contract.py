@@ -160,6 +160,7 @@ def test_runtime_contract_payload_names_each_version_surface():
     assert payload["server"]["runtime_aligned"] is True
     payload = version_contract_payload(FastAPI(version=SERVER_RUNTIME_VERSION))
     assert payload["features"]["web_chat_github_planner_native_snapshot_recovery_v1"] is True
+    assert payload["features"]["web_chat_github_planner_aborterror_only_v1"] is True
     assert payload["features"]["web_chat_viewport_safe_composer_v1"] is True
     assert payload["server"]["entrypoint"] == PRODUCTION_ENTRYPOINT
     assert payload["chrome_bridge"]["version"] == CHROME_BRIDGE_VERSION
