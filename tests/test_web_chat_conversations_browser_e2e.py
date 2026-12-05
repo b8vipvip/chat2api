@@ -1139,3 +1139,83 @@ def test_native_source_chip_renders_all_32_reference_cards_across_browser_engine
                 assert result["closed"] is True, browser_type.name
             finally:
                 browser.close()
+
+
+def test_web_chat_composer_and_account_footer_stay_inside_resized_viewport() -> None:
+    css = (Path(__file__).resolve().parents[1] / "app" / "chat_client_v1.css").read_text(encoding="utf-8")
+    history = "".join(
+        f'<button class="conversation-item"><span class="conversation-title">历史会话 {index}</span></button>'
+        for index in range(24)
+    )
+    html = f"""<!doctype html>
+    <html><head><meta charset="utf-8"><style>{css}</style></head>
+    <body><div class="app-shell">
+      <aside class="sidebar">
+        <div class="sidebar-top"><a class="brand" href="#">ChatGPT</a></div>
+        <nav class="sidebar-tools">
+          <button class="sidebar-nav-button">新对话</button>
+          <button class="sidebar-nav-button">我的 Dot</button>
+          <button class="sidebar-nav-button">插件</button>
+          <button class="sidebar-nav-button">资料库</button>
+        </nav>
+        <div class="history-label">最近</div>
+        <nav class="conversation-list">{history}</nav>
+        <div class="sidebar-spacer"></div>
+        <div class="sidebar-account"><div class="account-row">
+          <button class="account-menu-trigger"><span class="avatar">A</span>
+            <span class="account-meta"><span class="account-name">admin</span>
+              <span class="account-subtitle">admin@example.org</span></span>
+          </button>
+        </div></div>
+      </aside>
+      <main class="main-panel">
+        <header class="topbar"><div class="topbar-left">
+          <button class="icon-button sidebar-collapse">☰</button><span>ChatGPT</span>
+        </div><div class="topbar-theme-control">主题</div></header>
+        <section class="chat-screen"><div class="messages">
+          <article class="message assistant"><div class="message-content">
+            <div class="message-body">响应式布局回归内容</div>
+          </div></article>
+        </div></section>
+        <footer class="composer-area"><div class="composer-wrap">
+          <div class="composer"><textarea aria-label="询问 ChatGPT"></textarea>
+            <div class="composer-bottom"><span class="composer-hint">Enter 发送</span>
+              <div class="composer-controls"><button class="send-button">↑</button></div>
+            </div>
+          </div><div class="composer-disclaimer">使用说明</div>
+        </div></footer>
+      </main>
+    </div></body></html>"""
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True, args=["--no-sandbox"])
+        page = browser.new_page(viewport={"width": 1366, "height": 768})
+        try:
+            page.set_content(html, wait_until="domcontentloaded")
+            for width, height in ((1366, 768), (900, 560), (700, 500), (390, 480)):
+                page.set_viewport_size({"width": width, "height": height})
+                page.wait_for_timeout(40)
+                metrics = page.evaluate("""() => {
+                  const composer = document.querySelector('.composer-area').getBoundingClientRect();
+                  const chat = document.querySelector('.chat-screen').getBoundingClientRect();
+                  const account = document.querySelector('.sidebar-account').getBoundingClientRect();
+                  return {
+                    viewportHeight: window.innerHeight,
+                    composerTop: composer.top,
+                    composerBottom: composer.bottom,
+                    composerHeight: composer.height,
+                    chatHeight: chat.height,
+                    accountBottom: account.bottom,
+                    documentHeight: document.documentElement.scrollHeight,
+                    bodyHeight: document.body.scrollHeight,
+                  };
+                }""")
+                assert metrics["composerHeight"] > 0, (width, height, metrics)
+                assert metrics["composerTop"] >= 0, (width, height, metrics)
+                assert metrics["composerBottom"] <= height + 1, (width, height, metrics)
+                assert metrics["chatHeight"] > 0, (width, height, metrics)
+                assert metrics["documentHeight"] <= height + 1, (width, height, metrics)
+                assert metrics["bodyHeight"] <= height + 1, (width, height, metrics)
+                if width > 760:
+                    assert metrics["accountBottom"] <= height + 1, (width, height, metrics)
+        finally:
+            browser.close()
