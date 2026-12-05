@@ -264,7 +264,6 @@
     trigger.setAttribute("aria-controls",links.id);
     links.setAttribute("role","group");
     links.setAttribute("aria-label","来源列表");
-    sourceChipPopoverPortals.set(wrapper,links);
     for(const reference of fresh) {
       const index=context.references.findIndex(item=>item.url===reference.url);
       if(index<0)continue;
@@ -345,6 +344,7 @@
       trigger.setAttribute("aria-expanded",open?"true":"false");
       if(open) {
         wrapper.classList.remove("native-source-chip-dismissed");
+        sourceChipPopoverPortals.set(wrapper,links);
         if(links.parentElement!==portalHost)portalHost.appendChild(links);
         links.setAttribute("data-open","true");
         ensureSourceChipPopoverDismissal();
