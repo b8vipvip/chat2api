@@ -1968,6 +1968,11 @@ async def recover_one(app, key):
                 rid = "req_plugin_direct_" + hashlib.sha256(
                     json.dumps([*key,next_round],separators=(",",":")).encode()
                 ).hexdigest()[:32]
+            elif next_round > 1 and _is_github_repository_overview_request(current_user_text):
+                # The deterministic overview chain has no more verified reads.
+                # Skip an unnecessary planner round and send all evidence to the
+                # Mode 1 final model below.
+                break
             else:
                 add_progress("正在根据已读取的 GitHub 证据确定下一步检查。")
                 await persist_progress()
@@ -2018,14 +2023,9 @@ async def recover_one(app, key):
                 store.finish_plugin_recovery,*key,holder,overview_inventory_failure,
                 success=False,events=events,
             )
-        overview = _github_repository_overview_answer(journal,current_user_text)
-        if overview is not None:
-            overview_text, overview_success = overview
-            stage = "conversation_finalization"
-            return await asyncio.to_thread(
-                store.finish_plugin_recovery,*key,holder,overview_text,
-                success=overview_success,events=events,
-            )
+        # Successful repository reads must always be summarized by the Mode 1
+        # final model. The deterministic overview helper is intentionally not
+        # used to finalize a user-visible answer.
         # Every successful GitHub inventory result also goes through the
         # Mode 1 final model. Keep the verified evidence in tool messages so
         # the answer is contextual, cited, and consistent with other plugin turns.
@@ -2043,7 +2043,9 @@ async def recover_one(app, key):
                      "对 GitHub PR 深度审查，必须综合所有工具消息，覆盖 PR 元数据、变更文件与已读取 patch、关联 Issue、Reviews、评论和 Review Threads；明确区分已读取、未读取、分页未完成和结果截断，不能只依据首批工具结果宣称完整审查。"
                      "Actions Artifacts 和 Commit 对比必须区分运行分页、文件偏移分页和提交分页；卡片中已显示的结果与最终结论必须使用同一份已保存证据。"
                      "对 github.list_user_repositories，必须按 summary.count_complete、public_count_complete 和 private_count_complete 解释统计；private_count 为 null 代表未授权或未知，不是 0；只有 count_complete=true 时，visible_count/total_count 才能作为账户完整总数。"
-                     "对 github.analyze_user_repositories，只能把根目录 README、依赖清单和 Languages API 当作分析证据；未递归读取的 monorepo 子目录必须明确标注，直接依赖匹配和共同依赖不得夸大成已证实的运行时调用关系。")
+                     "对 github.analyze_user_repositories，只能把根目录 README、依赖清单和 Languages API 当作分析证据；未递归读取的 monorepo 子目录必须明确标注，直接依赖匹配和共同依赖不得夸大成已证实的运行时调用关系。"
+                     "对单仓库用途介绍，必须把仓库元数据、根目录清单和 README 工具结果作为证据；短名称匹配多个仓库时必须列出候选并要求用户指定 owner/repository，不得猜测。"
+                     "如果 list_directory 的 summary.empty_repository 或 pagination.empty_repository 为 true，明确说明仓库当前为空、没有可读取的文件或 README；不得仅凭仓库名称推断项目用途。")
         if incomplete:
             instruction += _NO_MORE
         stage = "final_model"

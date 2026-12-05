@@ -744,7 +744,7 @@ body.sidebar-collapsed .sidebar{display:none}
 /* Viewport-safe chat layout: keep the composer in normal flex flow so it
    cannot be clipped below the viewport when browser zoom or window size changes. */
 html,body{width:100%;height:100%;min-height:0;overflow:hidden}
-.app-shell{height:100vh;height:100dvh;min-height:0;overflow:hidden}
+.app-shell{height:100vh;height:100dvh;min-height:0;grid-template-rows:minmax(0,1fr);overflow:hidden}
 .sidebar,.main-panel{height:100%;min-height:0}
 .conversation-list{flex:1 1 0;min-height:0}
 .main-panel{overflow:hidden}
@@ -764,8 +764,8 @@ html,body{width:100%;height:100%;min-height:0;overflow:hidden}
 .main-panel{min-height:0;min-width:0}
 .topbar{flex:0 0 58px}
 .chat-screen{flex:1 1 0;min-height:0}
-.composer-area{flex:0 0 auto;min-height:max-content;max-height:45dvh;overflow-y:auto;padding-bottom:max(12px,env(safe-area-inset-bottom))}
-@media(max-height:620px){
+.composer-area{flex:0 0 auto;min-height:0;max-height:45dvh;overflow-y:auto;padding-bottom:max(8px,env(safe-area-inset-bottom))}
+@media(max-height:720px){
   .sidebar{gap:7px;padding:8px 9px 6px}
   .sidebar-top{padding-bottom:2px}
   .sidebar-account{padding-top:6px}
@@ -774,7 +774,21 @@ html,body{width:100%;height:100%;min-height:0;overflow:hidden}
   .topbar{height:48px;flex-basis:48px}
   .composer-area{padding-top:7px;padding-bottom:max(7px,env(safe-area-inset-bottom))}
   .composer-disclaimer{display:none}
-  .messages{padding-top:12px;padding-bottom:90px}
+  .messages{padding-top:12px;padding-bottom:80px}
+}
+@media(max-height:520px){
+  .sidebar{gap:4px;padding:5px 7px 4px}
+  .sidebar-top{padding:0 5px}
+  .sidebar-nav-button{min-height:32px}
+  .sidebar-account{padding-top:4px}
+  .account-menu-trigger{min-height:32px}
+  .key-picker{padding-bottom:2px}
+  .topbar{height:42px;flex-basis:42px}
+  .composer-area{padding-top:4px;padding-bottom:max(4px,env(safe-area-inset-bottom))}
+  .composer{padding-top:5px;padding-bottom:5px}
+  .composer-top-row{min-height:34px}
+  .composer-top-row textarea#messageInput{min-height:26px;max-height:72px}
+  .composer-hint{display:none}
 }
 @media(max-width:760px) and (max-height:620px){
   .composer-area{padding-left:8px;padding-right:8px}

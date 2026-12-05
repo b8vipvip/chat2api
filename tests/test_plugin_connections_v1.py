@@ -1405,6 +1405,70 @@ def test_github_extended_read_tools_are_bounded_and_use_connected_user(tmp_path:
         assert len(calls) == len(cases)
 
 
+def test_github_list_directory_treats_empty_repository_as_success(tmp_path: Path, monkeypatch):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider("github", enabled=True, client_id="gh-client",
+                        client_secret="gh-secret", private_repos=False)
+    calls = []
+
+    class FakeResponse:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self.payload = payload
+            self.headers = {}
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                request = httpx.Request("GET", "https://api.github.com/repos/wikia2/test-git/contents")
+                response = httpx.Response(self.status_code, json=self.payload, request=request)
+                raise httpx.HTTPStatusError("GitHub API error", request=request, response=response)
+
+        def json(self):
+            return self.payload
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, **kwargs):
+            calls.append((url, kwargs.get("params")))
+            assert url == "https://api.github.com/repos/wikia2/test-git/contents"
+            assert kwargs.get("params") == {"ref": "main"}
+            return FakeResponse(404, {"message": "This repository is empty."})
+
+    with TestClient(app) as client:
+        user = register(client, "github-empty-repository@example.com")
+        store.save_connection(user["user_id"], "github", "42", "wikia2",
+                              "empty-repository-token", "", ["read:user"], None)
+        login = client.post("/api/user/login", json={
+            "email": "github-empty-repository@example.com", "password": PASSWORD,
+        }, headers=ORIGIN)
+        assert login.status_code == 200
+        monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+        response = client.post(
+            "/api/user/plugins/github/tools/list_directory",
+            headers=ORIGIN,
+            json={"repository": "wikia2/test-git", "path": "", "ref": "main"},
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["data"] == []
+        assert body["pagination"] == {
+            "page": 1, "per_page": 20, "has_more": False, "total_count": 0,
+            "incomplete_results": False, "empty_repository": True,
+        }
+        assert body["summary"]["empty_repository"] is True
+        assert "no commits or files" in body["summary"]["note"]
+        assert calls == [("https://api.github.com/repos/wikia2/test-git/contents", {"ref": "main"})]
+
+
 def test_github_actions_releases_tags_issue_search_and_review_threads(tmp_path: Path, monkeypatch):
     app = make_app(tmp_path)
     store = app.state.plugin_oauth_store

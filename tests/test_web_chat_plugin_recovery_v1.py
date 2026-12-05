@@ -278,10 +278,12 @@ def test_detached_plugin_turn_reads_authenticated_repository_inventory_without_f
     assert event["summary"]["private_count"]==1
 
 
-def test_detached_plugin_turn_reads_named_repository_readme_without_planner(tmp_path,monkeypatch):
+def test_detached_plugin_turn_reads_named_repository_readme_through_mode1_final_model(tmp_path,monkeypatch):
     prompt="@GitHub test-git仓库这个项目是做什么的？"
     _,key,store,binding=_fixture(tmp_path,monkeypatch,initial=True,user_text=prompt)
-    provider_calls=[]
+    provider_calls,model_calls=[],[]
+    model_answer="基于 README 原文，wikia2/test-git 是用于验证 Git 工作流和仓库元数据的 Python 项目。"
+
     async def provider(user,provider_name,tool,args):
         provider_calls.append((provider_name,tool,args))
         assert provider_name=="github"
@@ -306,13 +308,14 @@ def test_detached_plugin_turn_reads_named_repository_readme_without_planner(tmp_
                 "repository":"wikia2/test-git","path":"README.md",
                 "url":"https://github.com/wikia2/test-git/blob/main/README.md",
                 "sha":"b"*40,"size":180,
-                "content":"# Test Git\\n\\nThis project validates Git workflows and repository metadata.",
+                "content":"# Test Git" + chr(10) + chr(10) + "This project validates Git workflows and repository metadata.",
                 "truncated":False,
             }]})
         raise AssertionError(f"unexpected GitHub tool: {tool}")
 
     async def adapter(*args):
-        raise AssertionError("a verified repository overview must not require planner or final-model calls")
+        model_calls.append(args)
+        return JSONResponse({"choices":[{"message":{"content":model_answer}}]})
 
     state=SimpleNamespace(web_chat_conversations=store,plugin_oauth_store=object(),
         execute_plugin_provider_tool=provider,chat_completions_adapter=adapter,
@@ -325,12 +328,18 @@ def test_detached_plugin_turn_reads_named_repository_readme_without_planner(tmp_
         ("github","list_directory",{"repository":"wikia2/test-git","path":"","ref":"main"}),
         ("github","get_file_contents",{"repository":"wikia2/test-git","path":"README.md","ref":"main"}),
     ]
+    assert len(model_calls)==1
+    model_request,mode1_request=model_calls[0][0],model_calls[0][1]
+    assert model_request.stream is False
+    assert mode1_request.scope.get("chat2api_mode1_web_chat") is True
+    assert mode1_request.scope.get("chat2api_web_chat_user_id")==key[0]
+    tool_messages=[message for message in model_request.messages if message.get("role")=="tool"]
+    tool_context=chr(10).join(str(message.get("content")) for message in tool_messages)
+    assert "Test Git project for integration checks" in tool_context
+    assert "This project validates Git workflows" in tool_context
     answer=store.get_for_user(*key[:2])["messages"][-1]
     assert answer["pending"] is False and answer["recoveryStatus"]=="completed"
-    assert "wikia2/test-git" in answer["content"]
-    assert "Test Git project for integration checks" in answer["content"]
-    assert "主要语言：Python" in answer["content"]
-    assert "This project validates Git workflows" in answer["content"]
+    assert answer["content"]==model_answer
     assert [event["toolName"] for event in answer["toolEvents"]]==[
         "github.list_user_repositories","github.list_directory","github.get_file_contents",
     ]
@@ -1758,7 +1767,13 @@ def test_detached_named_repository_overview_returns_saved_evidence_to_mode1_fina
         ("github","list_directory",{"repository":"wikia2/test-git","path":"","ref":"main"}),
         ("github","get_file_contents",{"repository":"wikia2/test-git","path":"README.md","ref":"main"}),
     ]
-    assert model_calls == []
+    assert len(model_calls) == 1
+    model_request,mode1_request=model_calls[0][0],model_calls[0][1]
+    assert model_request.stream is False
+    assert mode1_request.scope.get("chat2api_mode1_web_chat") is True
+    assert mode1_request.scope.get("chat2api_web_chat_user_id") == key[0]
+    tool_messages=[message for message in model_request.messages if message.get("role")=="tool"]
+    assert any("This project validates Git workflows" in str(message.get("content")) for message in tool_messages)
     answer=store.get_for_user(*key[:2])["messages"][-1]
     assert answer["pending"] is False and answer["recoveryStatus"] == "completed"
     assert "wikia2/test-git" in answer["content"]
@@ -1767,3 +1782,53 @@ def test_detached_named_repository_overview_returns_saved_evidence_to_mode1_fina
     assert [event["toolName"] for event in answer["toolEvents"]] == [
         "github.list_user_repositories","github.list_directory","github.get_file_contents",
     ]
+
+
+
+def test_detached_empty_repository_overview_is_sent_to_mode1_final_model(tmp_path,monkeypatch):
+    prompt="@github 我test-git仓库这个项目是做什么的？"
+    _,key,store,_=_fixture(tmp_path,monkeypatch,initial=True,tool_event_limit=36,user_text=prompt)
+    provider_calls,model_calls=[],[]
+    model_answer="GitHub 显示 wikia2/test-git 当前为空，没有可读取的文件或 README，因此暂时无法判断项目实际用途。"
+
+    async def provider(user,provider_name,tool,args):
+        provider_calls.append((provider_name,tool,args))
+        if tool=="list_user_repositories":
+            return JSONResponse({"provider":"github","tool":tool,
+                "summary":{"account_login":"wikia2","visibility_scope":"public_and_private"},
+                "data":[{"full_name":"wikia2/test-git","description":"","default_branch":"main",
+                    "language":None,"stars":0,"forks":0,"open_issues":0,"private":False,
+                    "url":"https://github.com/wikia2/test-git"}],
+                "pagination":{"page":1,"per_page":50,"has_more":False,"total_count":1}})
+        if tool=="list_directory":
+            assert args=={"repository":"wikia2/test-git","path":"","ref":"main"}
+            return JSONResponse({"provider":"github","tool":tool,"data":[],
+                "summary":{"empty_repository":True,"note":"GitHub reports that this repository has no commits or files."},
+                "pagination":{"page":1,"per_page":20,"has_more":False,"total_count":0,
+                    "incomplete_results":False,"empty_repository":True}})
+        raise AssertionError(f"unexpected GitHub tool: {tool}")
+
+    async def adapter(*args):
+        model_calls.append(args)
+        return JSONResponse({"choices":[{"message":{"content":model_answer}}]})
+
+    state=SimpleNamespace(web_chat_conversations=store,plugin_oauth_store=object(),
+        execute_plugin_provider_tool=provider,chat_completions_adapter=adapter,
+        telemetry=SimpleNamespace(get=lambda rid:None,get_many_persisted=lambda ids:{}))
+    app=SimpleNamespace(state=state)
+    assert asyncio.run(recovery.recover_one(app,key)) is True
+    assert provider_calls==[
+        ("github","list_user_repositories",{}),
+        ("github","list_directory",{"repository":"wikia2/test-git","path":"","ref":"main"}),
+    ]
+    assert len(model_calls)==1
+    model_request,mode1_request=model_calls[0][0],model_calls[0][1]
+    assert model_request.stream is False
+    assert mode1_request.scope.get("chat2api_mode1_web_chat") is True
+    tool_messages=[message for message in model_request.messages if message.get("role")=="tool"]
+    tool_context=chr(10).join(str(message.get("content")) for message in tool_messages)
+    assert "empty_repository" in tool_context
+    assert "no commits or files" in tool_context
+    answer=store.get_for_user(*key[:2])["messages"][-1]
+    assert answer["pending"] is False and answer["recoveryStatus"]=="completed"
+    assert answer["content"]==model_answer

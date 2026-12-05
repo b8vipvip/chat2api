@@ -2497,12 +2497,30 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             directory, encoded_path = _github_file_path(path_value)
                         ref = _github_ref(payload.get("ref"))
                         page = _github_page(payload.get("page"))
-                        response = await github_request("GET", 
+                        response = await github_request("GET",
                             "https://api.github.com/repos/" + repository + "/contents" + ("/" + encoded_path if encoded_path else ""),
                             params={"ref": ref} if ref else None, headers=github_headers,
                         )
-                        response.raise_for_status()
-                        raw = response.json()
+                        empty_repository = False
+                        if response.status_code == 404:
+                            try:
+                                provider_error = response.json()
+                            except (ValueError, AttributeError):
+                                provider_error = {}
+                            empty_repository = (
+                                not directory
+                                and isinstance(provider_error, dict)
+                                and str(provider_error.get("message") or "").strip().casefold()
+                                    == "this repository is empty."
+                            )
+                            if empty_repository:
+                                raw = []
+                            else:
+                                response.raise_for_status()
+                                raw = response.json()
+                        else:
+                            response.raise_for_status()
+                            raw = response.json()
                         if not isinstance(raw, list):
                             raise HTTPException(422, "path must identify a repository directory", headers=_PRIVATE_HEADERS)
                         offset = (page - 1) * 20
@@ -2517,6 +2535,12 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             "page": page, "per_page": 20, "has_more": offset + 20 < len(raw),
                             "total_count": len(raw), "incomplete_results": len(raw) >= 1000,
                         }
+                        if empty_repository:
+                            pagination["empty_repository"] = True
+                            summary = {
+                                "empty_repository": True,
+                                "note": "GitHub reports that this repository has no commits or files.",
+                            }
                     elif tool_name == "search_issues":
                         query = payload.get("query")
                         query = query.strip() if isinstance(query, str) else ""
