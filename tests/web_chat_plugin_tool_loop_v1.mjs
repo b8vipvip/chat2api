@@ -220,6 +220,12 @@ test("plugin planner explicitly forbids Worker-native GitHub and connected apps"
   assert.ok(prompt.includes("不能要求用户每次手动选择"));
 });
 
+test("named GitHub repository overview gets durable pagination budget", () => {
+  assert.ok(source.includes("githubRepositoryOverviewRequested"));
+  assert.ok(source.includes("deepGithubInventoryRequested || githubRepositoryOverviewRequested"));
+  assert.ok(source.includes("仓库简称"));
+});
+
 test("model autonomously chooses GitHub search, receives tool results, then stops", async () => {
   const h = makeHarness({
     selectedPlugins:["github"],
