@@ -863,6 +863,56 @@ class WebChatConversationStoreV1:
             conn.commit()
             return {"state": "completed", "result": result}
 
+    def release_plugin_result(self, user_id: str, conversation_id: str, message_id: str,
+                              holder: str, round_number: int, tool: str,
+                              arguments: dict) -> dict:
+        """Release a transient failed read-only tool attempt so the same lease can retry it."""
+        key = (user_id, conversation_id, message_id)
+        args = json.dumps(arguments, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        if type(round_number) is not int or not 1 <= round_number <= 36 or len(args.encode("utf-8")) > 8192:
+            raise ValueError("invalid plugin result key")
+        call = (*key, round_number, tool, args)
+        with self.lock, closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            now = time.time()
+            task = conn.execute(
+                "SELECT holder,state,expires_at FROM web_chat_plugin_tasks WHERE user_id=? AND conversation_id=? AND message_id=?",
+                key).fetchone()
+            conversation = conn.execute(
+                "SELECT deleted FROM web_chat_conversations WHERE user_id=? AND conversation_id=?", key[:2]).fetchone()
+            checkpoint = conn.execute(
+                "SELECT payload FROM web_chat_plugin_checkpoints WHERE user_id=? AND conversation_id=? AND message_id=?",
+                key).fetchone()
+            if (not task or task["holder"] != holder or task["state"] != "running"
+                    or task["expires_at"] <= now or not conversation or conversation["deleted"]
+                    or not checkpoint):
+                conn.rollback()
+                return {"released": False}
+            progress = json.loads(checkpoint["payload"])
+            extended = progress.get("tool_event_limit") == 36
+            if round_number > (36 if extended else 3):
+                conn.rollback()
+                return {"released": False}
+            plan = progress.get("plan") or {}
+            if progress.get("rounds") != round_number or not any(
+                item["name"] == tool and json.dumps(item["arguments"], sort_keys=True,
+                    ensure_ascii=False, separators=(",", ":")) == args for item in plan.get("calls", [])
+            ):
+                conn.rollback()
+                return {"released": False}
+            prior = conn.execute(
+                "SELECT holder,state FROM web_chat_plugin_results WHERE user_id=? AND conversation_id=? AND message_id=? AND round=? AND tool=? AND arguments=?",
+                call).fetchone()
+            if not prior or prior["holder"] != holder or prior["state"] != "running":
+                conn.rollback()
+                return {"released": False}
+            conn.execute(
+                "DELETE FROM web_chat_plugin_results WHERE user_id=? AND conversation_id=? AND message_id=? AND round=? AND tool=? AND arguments=?",
+                call,
+            )
+            conn.commit()
+            return {"released": True}
+
     def expired_plugin_candidates(self, limit: int = 8) -> list[tuple[str, str, str]]:
         with self.lock, closing(self._connect()) as conn:
             rows = conn.execute("""

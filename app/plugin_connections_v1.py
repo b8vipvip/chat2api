@@ -1416,6 +1416,16 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
             if retry_headers:
                 result["headers"] = retry_headers
         except HTTPException as exc:
+            if exc.status_code in {408, 425, 429, 500, 502, 503, 504}:
+                if not binding or plugin_connection_binding(store,user_id,provider_id) != binding:
+                    raise HTTPException(409, "插件账户已改变；请重新发起查询", headers=_PRIVATE_HEADERS) from exc
+                released = await asyncio.to_thread(conversations.release_plugin_result, *key)
+                if not released.get("released"):
+                    raise HTTPException(409, "Plugin retry lease was superseded", headers=_PRIVATE_HEADERS) from exc
+                raise HTTPException(
+                    exc.status_code, str(exc.detail)[:1000],
+                    headers={**_PRIVATE_HEADERS, **_safe_retry_after_header(exc.headers)},
+                ) from exc
             result = {"status": exc.status_code, "body": {"detail": str(exc.detail)[:1000]}}
             retry_headers = _safe_retry_after_header(exc.headers)
             if retry_headers:

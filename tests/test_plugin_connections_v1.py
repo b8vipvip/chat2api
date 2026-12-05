@@ -1640,7 +1640,7 @@ def test_leased_plugin_tool_response_is_committed_before_http_ack(tmp_path: Path
 
 
 
-def test_leased_plugin_tool_preserves_retry_after_header_across_durable_replay(tmp_path: Path, monkeypatch):
+def test_leased_plugin_tool_retries_transient_rate_limit_without_caching_failure(tmp_path: Path, monkeypatch):
     from app.web_chat_conversations_v1 import install_web_chat_conversations_v1
 
     app = make_app(tmp_path)
@@ -1669,6 +1669,20 @@ def test_leased_plugin_tool_preserves_retry_after_header_across_durable_replay(t
                 "secondary rate limit", request=request, response=response,
             )
 
+    class SuccessResponse:
+        status_code = 200
+        headers = {}
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"items": [{
+                "full_name": "acme/project",
+                "html_url": "https://github.com/acme/project",
+                "description": "recovered after rate limit",
+            }]}
+
     class FakeClient:
         def __init__(self, *args, **kwargs):
             pass
@@ -1681,7 +1695,7 @@ def test_leased_plugin_tool_preserves_retry_after_header_across_durable_replay(t
 
         async def get(self, url, **kwargs):
             calls.append(url)
-            return RateLimitedResponse(url)
+            return RateLimitedResponse(url) if len(calls) == 1 else SuccessResponse()
 
     monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeClient)
     with TestClient(app) as client:
@@ -1717,18 +1731,24 @@ def test_leased_plugin_tool_preserves_retry_after_header_across_durable_replay(t
         }
         url = "/api/user/plugins/github/tools/search_repositories"
 
-        response = client.post(url, json=args, headers=headers)
-        assert response.status_code == 429, response.text
-        assert response.headers.get("Retry-After") == "17"
-        assert "17 秒" in response.json()["detail"]
-        saved = store.plugin_result(uid, cid, mid, holder, 36, "github.search_repositories", args)["result"]
-        assert saved["headers"] == {"Retry-After": "17"}
-
-        replay = client.post(url, json=args, headers=headers)
-        assert replay.status_code == 429
-        assert replay.headers.get("Retry-After") == "17"
-        assert replay.json() == response.json()
+        limited = client.post(url, json=args, headers=headers)
+        assert limited.status_code == 429, limited.text
+        assert limited.headers.get("Retry-After") == "17"
+        assert "17 秒" in limited.json()["detail"]
         assert len(calls) == 1
+
+        retried = client.post(url, json=args, headers=headers)
+        assert retried.status_code == 200, retried.text
+        assert retried.json()["data"][0]["full_name"] == "acme/project"
+        assert len(calls) == 2
+
+        saved = store.plugin_result(uid, cid, mid, holder, 36, "github.search_repositories", args)["result"]
+        assert saved["status"] == 200
+        assert saved["body"] == retried.json()
+        replay = client.post(url, json=args, headers=headers)
+        assert replay.status_code == 200
+        assert replay.json() == retried.json()
+        assert len(calls) == 2
 
 
 def test_slack_user_oauth_and_read_only_message_tools(tmp_path: Path, monkeypatch):
