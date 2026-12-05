@@ -1414,3 +1414,60 @@ def test_aborterror_planner_snapshot_recovers_github_search_and_finalizes_tool_t
     assert len(answer["toolEvents"])==1
     assert answer["toolEvents"][0]["status"]=="completed"
     assert "wikia2/test-git" in answer["toolEvents"][0]["resultPreview"]
+
+
+def test_preexisting_aborterror_planner_row_recovers_after_restart_without_redispatch(monkeypatch):
+    request_id="req_plugin_plan_native_abort_restart_123456"
+    candidate=json.dumps({"tool_calls":[{
+        "name":"github.search_repositories","arguments":{"query":"test-git","page":1},
+    }]},separators=(",",":"))
+    row=_verified_abort_planner_row(request_id,candidate)
+    class Telemetry:
+        def get(self,rid):
+            return row if rid==request_id else None
+        def get_many_persisted(self,ids):
+            return {}
+    async def identity(app,user,key_id=None):
+        assert key_id=="owner-key"
+        return user,SimpleNamespace(key_id="owner-key")
+    monkeypatch.setattr(recovery,"_account",lambda app,user_id:{"user_id":user_id,"enabled":True})
+    monkeypatch.setattr(recovery,"resolve_owned_web_chat_principal",identity)
+    monkeypatch.setattr(recovery,"web_chat_model_decision",lambda *args:{"allowed":True})
+    def prohibited(*args):
+        raise AssertionError("an existing terminal planner request must never be redispatched")
+    state=SimpleNamespace(telemetry=Telemetry(),chat_completions_adapter=prohibited)
+    app=SimpleNamespace(state=state)
+    text,rid=asyncio.run(recovery._model(
+        app,"alice",{"apiKeyId":"owner-key"},"gpt-6",
+        {"request_id":request_id,"new":False},[],planner=True,
+    ))
+    assert rid==request_id and text==candidate
+
+
+def test_aborterror_planner_candidate_is_never_reused_as_final_assistant_answer(monkeypatch):
+    request_id="req_plugin_plan_native_abort_not_final_123456"
+    candidate=json.dumps({"tool_calls":[{
+        "name":"github.search_repositories","arguments":{"query":"test-git","page":1},
+    }]},separators=(",",":"))
+    row=_verified_abort_planner_row(request_id,candidate)
+    class Telemetry:
+        def get(self,rid):
+            return row if rid==request_id else None
+        def get_many_persisted(self,ids):
+            return {}
+    async def identity(app,user,key_id=None):
+        return user,SimpleNamespace(key_id="owner-key")
+    monkeypatch.setattr(recovery,"_account",lambda app,user_id:{"user_id":user_id,"enabled":True})
+    monkeypatch.setattr(recovery,"resolve_owned_web_chat_principal",identity)
+    monkeypatch.setattr(recovery,"web_chat_model_decision",lambda *args:{"allowed":True})
+    state=SimpleNamespace(telemetry=Telemetry())
+    app=SimpleNamespace(state=state)
+    try:
+        asyncio.run(recovery._model(
+            app,"alice",{"apiKeyId":"owner-key"},"gpt-6",
+            {"request_id":request_id,"new":False},[],planner=False,
+        ))
+    except RuntimeError as error:
+        assert str(error)=="original request failed"
+    else:
+        raise AssertionError("unverified planner JSON must never become a user-visible final answer")
