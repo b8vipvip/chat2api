@@ -63,8 +63,9 @@ function requestHistoryCell(tr,value,className=''){
 function requestHistoryStatusCell(tr,value,stage='',diagnostics={}){
   const td=document.createElement('td'),span=document.createElement('span');
   const text=requestHistoryText(value);
-  span.className='pill '+(text==='completed'?'ok':(['error','timeout','stalled','cancelled'].includes(text)?'bad':(['running','queued','paused'].includes(text)?'warn':'')));
-  span.textContent=text==='queued'?'排队中':text==='paused'?'已暂停':text==='timeout'?'超时':text;
+  span.className='pill '+(text==='completed'?'ok':(['error','timeout','stalled','cancelled'].includes(text)?'bad':(['running','queued','paused','recovering'].includes(text)?'warn':'')));
+  const labels={queued:'排队中',running:'运行中',paused:'已暂停',recovering:'恢复中',completed:'已完成',error:'失败',cancelled:'已取消',stalled:'停滞',timeout:'超时'};
+  span.textContent=labels[text]||text;
   if(text==='paused')span.title='API 输出交付已暂停；Worker 仍会继续生成并缓存事件';
   if(text==='timeout'&&diagnostics?.admin_request_timeout===true)span.title='请求连续运行超过15分钟，系统已自动取消并标记为超时';
   if(text==='queued')span.title=stage==='waiting-capacity'?'已选中 Worker，正在等待容量释放':'正在选择可用 Worker';
@@ -760,7 +761,7 @@ async function loadRequests(){
   // Queue and operator-controlled states are persisted and filterable.
   const statusFilter=$('rqStatus');
   if(statusFilter){
-    for(const [value,label] of [['queued','排队中'],['running','运行中'],['paused','已暂停'],['timeout','超时']]){
+    for(const [value,label] of [['queued','排队中'],['running','运行中'],['paused','已暂停'],['recovering','恢复中'],['completed','已完成'],['error','失败'],['cancelled','已取消'],['stalled','停滞'],['timeout','超时']]){
       if(!Array.from(statusFilter.options).some(option=>option.value===value)){
         const option=document.createElement('option');option.value=value;option.textContent=label;
         statusFilter.appendChild(option);
