@@ -61,6 +61,7 @@ def test_planner_prompt_supports_explicit_mentions_and_autonomous_relevance():
     assert "github.list_user_repositories" in github_only
     assert "仓库数量" in prompt and "不得用 search_repositories 替代" in prompt
     assert "github.analyze_user_repositories" in github_only
+    assert "仓库简称" in github_only and "不得猜测 owner" in github_only
     assert "gmail.search_messages" not in github_only
 
 
@@ -1477,3 +1478,158 @@ def test_aborterror_planner_candidate_is_never_reused_as_final_assistant_answer(
         assert str(error)=="original request failed"
     else:
         raise AssertionError("unverified planner JSON must never become a user-visible final answer")
+
+
+
+def test_github_repository_overview_resolves_owned_short_name_and_reads_root_readme():
+    prompt = "@github 我test-git仓库这个项目是做什么的?"
+    assert recovery._is_github_repository_overview_request(prompt)
+    assert recovery._github_repository_overview_target(prompt) == {
+        "repository": None, "name": "test-git",
+    }
+    assert not recovery._is_github_repository_overview_request("@github 列出我的仓库")
+    assert recovery._github_repository_overview_target(
+        "@github owner/test-git 这个项目是做什么的?"
+    )["repository"] == "owner/test-git"
+
+    assert recovery._next_github_repository_overview_calls([], prompt) == [
+        {"name": "github.list_user_repositories", "arguments": {}},
+    ]
+    inventory = {
+        "tool": "github.list_user_repositories", "arguments": {},
+        "result": {"status": 200, "connection_binding": "a" * 64, "body": {
+            "data": [{
+                "full_name": "wikia2/test-git",
+                "description": "Test Git project for integration checks",
+                "default_branch": "main", "language": "Python",
+                "stars": 2, "forks": 1, "open_issues": 0,
+                "url": "https://github.com/wikia2/test-git",
+            }],
+            "pagination": {"page": 1, "has_more": False},
+            "summary": {"visibility_scope": "public_and_private"},
+        }},
+    }
+    assert recovery._next_github_repository_overview_calls([inventory], prompt) == [
+        {"name": "github.list_directory", "arguments": {
+            "repository": "wikia2/test-git", "path": "", "ref": "main",
+        }},
+    ]
+    directory = {
+        "tool": "github.list_directory",
+        "arguments": {"repository": "wikia2/test-git", "path": "", "ref": "main"},
+        "result": {"status": 200, "connection_binding": "a" * 64, "body": {
+            "data": [{
+                "repository": "wikia2/test-git", "name": "README.md",
+                "path": "README.md", "type": "file", "ref": "main",
+            }],
+            "pagination": {"page": 1, "has_more": False},
+        }},
+    }
+    assert recovery._next_github_repository_overview_calls([inventory, directory], prompt) == [
+        {"name": "github.get_file_contents", "arguments": {
+            "repository": "wikia2/test-git", "path": "README.md", "ref": "main",
+        }},
+    ]
+    assert recovery._github_repository_overview_answer([inventory, directory], prompt) is None
+    readme = {
+        "tool": "github.get_file_contents",
+        "arguments": {"repository": "wikia2/test-git", "path": "README.md", "ref": "main"},
+        "result": {"status": 200, "connection_binding": "a" * 64, "body": {
+            "data": [{
+                "repository": "wikia2/test-git", "path": "README.md",
+                "content": "# Test Git\n\nThis project validates Git workflows and repository metadata.",
+                "truncated": False,
+            }],
+        }},
+    }
+    answer, success = recovery._github_repository_overview_answer(
+        [inventory, directory, readme], prompt,
+    )
+    assert success is True
+    assert "wikia2/test-git" in answer
+    assert "Test Git project for integration checks" in answer
+    assert "主要语言：Python" in answer
+    assert "This project validates Git workflows" in answer
+
+
+def test_github_repository_overview_paginates_and_rejects_ambiguous_short_names():
+    prompt = "@github test-git 仓库介绍"
+    first_page = {
+        "tool": "github.list_user_repositories", "arguments": {},
+        "result": {"status": 200, "body": {
+            "data": [{"full_name": "wikia2/other", "default_branch": "main"}],
+            "pagination": {"page": 1, "has_more": True},
+        }},
+    }
+    assert recovery._next_github_repository_overview_calls([first_page], prompt) == [
+        {"name": "github.list_user_repositories", "arguments": {"page": 2}},
+    ]
+    ambiguous = {
+        "tool": "github.list_user_repositories", "arguments": {},
+        "result": {"status": 200, "body": {
+            "data": [
+                {"full_name": "owner-a/test-git", "description": "first"},
+                {"full_name": "owner-b/test-git", "description": "second"},
+            ],
+            "pagination": {"page": 1, "has_more": False},
+        }},
+    }
+    assert recovery._next_github_repository_overview_calls([ambiguous], prompt) == []
+    answer, success = recovery._github_repository_overview_answer([ambiguous], prompt)
+    assert success is False
+    assert "多个名为 test-git 的仓库" in answer
+    assert "owner-a/test-git" in answer and "owner-b/test-git" in answer
+
+
+def test_detached_named_repository_overview_avoids_planner_and_returns_readme(tmp_path,monkeypatch):
+    prompt = "@github 我test-git仓库这个项目是做什么的?"
+    _,key,store,binding = _fixture(
+        tmp_path,monkeypatch,initial=True,tool_event_limit=36,user_text=prompt,
+    )
+    provider_calls,model_calls = [],[]
+    async def provider(user,provider_name,tool,args):
+        provider_calls.append((provider_name,tool,args))
+        if tool == "list_user_repositories":
+            payload = {"data":[{
+                "full_name":"wikia2/test-git",
+                "description":"Test Git project for integration checks",
+                "default_branch":"main","language":"Python",
+                "stars":2,"forks":1,"open_issues":0,
+                "url":"https://github.com/wikia2/test-git",
+            }],"pagination":{"page":1,"has_more":False}}
+        elif tool == "list_directory":
+            payload = {"data":[{
+                "repository":"wikia2/test-git","name":"README.md",
+                "path":"README.md","type":"file","ref":"main",
+            }],"pagination":{"page":1,"has_more":False}}
+        elif tool == "get_file_contents":
+            payload = {"data":[{
+                "repository":"wikia2/test-git","path":"README.md",
+                "content":"# Test Git\n\nThis project validates Git workflows and repository metadata.",
+                "truncated":False,
+            }]}
+        else:
+            raise AssertionError(f"unexpected GitHub tool: {tool}")
+        return JSONResponse({"provider":"github","tool":tool,**payload})
+    async def adapter(*args):
+        model_calls.append(args)
+        raise AssertionError("repository overview must not depend on a planner or final model request")
+    state=SimpleNamespace(web_chat_conversations=store,plugin_oauth_store=object(),
+        execute_plugin_provider_tool=provider,chat_completions_adapter=adapter,
+        telemetry=SimpleNamespace(get=lambda rid:None,get_many_persisted=lambda ids:{}))
+    app=SimpleNamespace(state=state)
+    assert asyncio.run(recovery.recover_one(app,key))
+    assert provider_calls == [
+        ("github","list_user_repositories",{}),
+        ("github","list_directory",{"repository":"wikia2/test-git","path":"","ref":"main"}),
+        ("github","get_file_contents",{"repository":"wikia2/test-git","path":"README.md","ref":"main"}),
+    ]
+    assert model_calls == []
+    answer=store.get_for_user(*key[:2])["messages"][-1]
+    assert answer["pending"] is False and answer["recoveryStatus"] == "completed"
+    assert "wikia2/test-git" in answer["content"]
+    assert "Test Git project for integration checks" in answer["content"]
+    assert "This project validates Git workflows" in answer["content"]
+    assert [event["toolName"] for event in answer["toolEvents"]] == [
+        "github.list_user_repositories","github.list_directory","github.get_file_contents",
+    ]
