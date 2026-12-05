@@ -1251,6 +1251,70 @@ assert.equal(unsafeCitationSends.length,1);
 assert.equal(unsafeCitationSends[0].event.snapshot.root.children[0].href,undefined);
 
 
+// Cross-origin iframe content is never read. Only a visible, token-free HTTPS
+// URL may be exposed as an explicit open-in-new-tab fallback.
+const iframeCtx={...ctx};
+delete iframeCtx.__CHAT2API_NATIVE_CONTENT_V1__;
+runInNewContext(code,iframeCtx);
+const safeIframe=new Element("IFRAME",[],{
+  title:"External chart",src:"https://charts.example.org/embed/weekly",
+});
+safeIframe.ownerDocument={baseURI:"https://chatgpt.com/c/12345678-1234-1234-1234-123456789012"};
+Object.defineProperty(safeIframe,"contentDocument",{get(){throw new Error("cross-origin document must never be read");}});
+Object.defineProperty(safeIframe,"contentWindow",{get(){throw new Error("cross-origin window must never be read");}});
+const iframeRoot=new Element("DIV",[safeIframe]);
+const iframeSnapshot=iframeCtx.__CHAT2API_NATIVE_CONTENT_V1__.snapshot({
+  requestId:"req_native_iframe_safe123",submitStartedAt:Date.now(),lastCandidateNode:iframeRoot,
+});
+assert.ok(iframeSnapshot,"a visible iframe should degrade to a safe fallback card");
+const iframeCard=iframeSnapshot.root.children[0];
+assert.equal(iframeCard.tag,"div");
+assert.equal(iframeCard.children[0].text,"External chart");
+assert.ok(iframeCard.children.some(node=>node.tag==="a" &&
+  node.href==="https://charts.example.org/embed/weekly"),
+  "a token-free HTTPS iframe URL may be opened explicitly");
+assert.ok(!JSON.stringify(iframeSnapshot).includes("contentDocument"));
+assert.ok(!JSON.stringify(iframeSnapshot).includes("contentWindow"));
+
+const privateIframe=new Element("IFRAME",[],{
+  title:"Private chart",src:"https://embed.example.org/chart?token=secret-value#session",
+});
+privateIframe.ownerDocument=safeIframe.ownerDocument;
+Object.defineProperty(privateIframe,"contentDocument",{get(){throw new Error("private iframe document must never be read");}});
+const privateRoot=new Element("DIV",[privateIframe]);
+const privateSnapshot=iframeCtx.__CHAT2API_NATIVE_CONTENT_V1__.snapshot({
+  requestId:"req_native_iframe_private1",submitStartedAt:Date.now(),lastCandidateNode:privateRoot,
+});
+assert.ok(privateSnapshot,"private embeds still receive a visible explanatory fallback");
+assert.ok(!JSON.stringify(privateSnapshot).includes("secret-value"));
+assert.ok(!JSON.stringify(privateSnapshot).includes("?token="));
+assert.ok(!privateSnapshot.root.children[0].children.some(node=>node.tag==="a"),
+  "query/fragment-bearing iframe URLs must not be persisted or exposed");
+
+const credentialIframe=new Element("IFRAME",[],{
+  title:"Credential URL",src:"https://user:password@example.org/private",
+});
+credentialIframe.ownerDocument=safeIframe.ownerDocument;
+const credentialSnapshot=iframeCtx.__CHAT2API_NATIVE_CONTENT_V1__.snapshot({
+  requestId:"req_native_iframe_credentials",submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[credentialIframe]),
+});
+assert.ok(credentialSnapshot);
+assert.ok(!credentialSnapshot.root.children[0].children.some(node=>node.tag==="a"),
+  "credential-bearing iframe URLs must not be exposed");
+
+const unsafeSchemeIframe=new Element("IFRAME",[],{
+  title:"Unsafe scheme",src:"javascript:alert(1)",
+});
+unsafeSchemeIframe.ownerDocument=safeIframe.ownerDocument;
+const unsafeSchemeSnapshot=iframeCtx.__CHAT2API_NATIVE_CONTENT_V1__.snapshot({
+  requestId:"req_native_iframe_scheme123",submitStartedAt:Date.now(),
+  lastCandidateNode:new Element("DIV",[unsafeSchemeIframe]),
+});
+assert.ok(unsafeSchemeSnapshot);
+assert.ok(!unsafeSchemeSnapshot.root.children[0].children.some(node=>node.tag==="a"),
+  "non-HTTPS iframe URLs must remain non-clickable text");
+
 // Safe declarative controls: disclosure state, bounded choices, local sliders,
 // and code-copy actions are captured without carrying upstream event handlers.
 const interactiveSent=[];
