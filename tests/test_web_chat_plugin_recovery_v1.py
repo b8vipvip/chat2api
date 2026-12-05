@@ -62,8 +62,19 @@ def _assert_mode1_final_call(model_calls, user_id):
     assert request.scope.get("chat2api_mode1_web_chat") is True
     assert request.scope.get("chat2api_web_chat_user_id")==user_id
     assert principal.key_id=="owner-key"
-    tool_messages=[message for message in body.messages if message.get("role")=="tool"]
-    return body,"\n".join(str(message.get("content")) for message in tool_messages)
+    tool_messages=[message for message in body.messages if message.role=="tool"]
+    return body,"\n".join(str(message.content) for message in tool_messages)
+
+
+def _mode1_provider_result(body, name):
+    envelopes=[json.loads(message.content) for message in body.messages if message.role=="tool"]
+    matches=[envelope for envelope in envelopes if envelope["name"]==name]
+    assert len(matches)==1
+    envelope=matches[0]
+    assert envelope["status"]==200
+    assert envelope["freshness"]=="current_turn"
+    assert envelope["result_truncated"] is False
+    return json.loads(envelope["untrusted_provider_result"])
 
 
 def test_planner_prompt_supports_explicit_mentions_and_autonomous_relevance():
@@ -196,9 +207,11 @@ def test_github_count_request_uses_verified_summary_through_mode1_final_model(tm
     assert store.expired_plugin_candidates()==[key]
     assert asyncio.run(recovery.recover_one(app,key))
     assert provider_calls==[("github","list_user_repositories",{})]
-    _body,tool_context=_assert_mode1_final_call(model_calls,key[0])
-    assert '"visible_count":67' in tool_context
-    assert '"public_count":45' in tool_context
+    body,_tool_context=_assert_mode1_final_call(model_calls,key[0])
+    observed=_mode1_provider_result(body,"github.list_user_repositories")["summary"]
+    assert observed["visible_count"]==67
+    assert observed["public_count"]==45
+    assert observed["private_count"]==22
     saved=store.get_for_user(*key[:2])
     answer=saved["messages"][-1]
     assert answer["content"]==model_answer
@@ -285,10 +298,12 @@ def test_detached_plugin_turn_reads_authenticated_repository_inventory_through_m
     assert store.expired_plugin_candidates()==[key]
     assert asyncio.run(recovery.recover_one(app,key))
     assert provider_calls==[("github","list_user_repositories",{})]
-    _body,tool_context=_assert_mode1_final_call(model_calls,key[0])
-    assert "wikia2/public-one" in tool_context
-    assert "wikia2/private-one" in tool_context
-    assert '"total_count":3' in tool_context
+    body,_tool_context=_assert_mode1_final_call(model_calls,key[0])
+    observed=_mode1_provider_result(body,"github.list_user_repositories")
+    assert [(row["full_name"],row["private"]) for row in observed["data"]]==[
+        ("wikia2/public-one",False),("wikia2/private-one",True),("wikia2/public-two",False),
+    ]
+    assert observed["summary"]["total_count"]==3
     saved=store.get_for_user(*key[:2])
     answer=saved["messages"][-1]
     assert not answer["pending"] and answer["recoveryStatus"]=="completed"
@@ -352,10 +367,13 @@ def test_detached_plugin_turn_reads_named_repository_readme_through_mode1_final_
     assert model_request.stream is False
     assert mode1_request.scope.get("chat2api_mode1_web_chat") is True
     assert mode1_request.scope.get("chat2api_web_chat_user_id")==key[0]
-    tool_messages=[message for message in model_request.messages if message.get("role")=="tool"]
-    tool_context=chr(10).join(str(message.get("content")) for message in tool_messages)
-    assert "Test Git project for integration checks" in tool_context
-    assert "This project validates Git workflows" in tool_context
+    inventory=_mode1_provider_result(model_request,"github.list_user_repositories")
+    assert inventory["data"][0]["full_name"]=="wikia2/test-git"
+    directory=_mode1_provider_result(model_request,"github.list_directory")
+    assert directory["data"][0]["path"]=="README.md"
+    readme=_mode1_provider_result(model_request,"github.get_file_contents")["data"][0]
+    assert readme["repository"]=="wikia2/test-git" and readme["path"]=="README.md"
+    assert "This project validates Git workflows" in readme["content"]
     answer=store.get_for_user(*key[:2])["messages"][-1]
     assert answer["pending"] is False and answer["recoveryStatus"]=="completed"
     assert answer["content"]==model_answer
@@ -1792,8 +1810,8 @@ def test_detached_named_repository_overview_returns_saved_evidence_to_mode1_fina
     assert model_request.stream is False
     assert mode1_request.scope.get("chat2api_mode1_web_chat") is True
     assert mode1_request.scope.get("chat2api_web_chat_user_id") == key[0]
-    tool_messages=[message for message in model_request.messages if message.get("role")=="tool"]
-    assert any("This project validates Git workflows" in str(message.get("content")) for message in tool_messages)
+    tool_messages=[message for message in model_request.messages if message.role=="tool"]
+    assert any("This project validates Git workflows" in str(message.content) for message in tool_messages)
     answer=store.get_for_user(*key[:2])["messages"][-1]
     assert answer["pending"] is False and answer["recoveryStatus"] == "completed"
     assert "wikia2/test-git" in answer["content"]
@@ -1845,8 +1863,8 @@ def test_detached_empty_repository_overview_is_sent_to_mode1_final_model(tmp_pat
     model_request,mode1_request=model_calls[0][0],model_calls[0][1]
     assert model_request.stream is False
     assert mode1_request.scope.get("chat2api_mode1_web_chat") is True
-    tool_messages=[message for message in model_request.messages if message.get("role")=="tool"]
-    tool_context=chr(10).join(str(message.get("content")) for message in tool_messages)
+    tool_messages=[message for message in model_request.messages if message.role=="tool"]
+    tool_context=chr(10).join(str(message.content) for message in tool_messages)
     assert "empty_repository" in tool_context
     assert "no commits or files" in tool_context
     answer=store.get_for_user(*key[:2])["messages"][-1]
