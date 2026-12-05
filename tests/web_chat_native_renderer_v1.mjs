@@ -509,8 +509,16 @@ assert.equal(documentListeners.has("pointerdown"),true,
 documentListeners.get("pointerdown")({target:googlePlaySourceHost});
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false",
   "clicking outside a citation popover must close it");
+assert.equal(sourceChipLinks.parentElement,document.body,
+  "closing a citation popover keeps its hidden portal attached while the reply is mounted");
+assert.equal(sourceChipLinks.getAttribute("data-open"),"false");
+sourceChipWrapper.remove();
+assert(renderer.renderNativeSnapshot(googlePlaySourceHost,{
+  version:1,revision:15,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",text:"replacement reply"}
+},[]));
 assert.equal(sourceChipLinks.parentElement,null,
-  "closing a citation popover must remove the body-level portal");
+  "removing the owning reply must remove its hidden body-level portal on the next render");
 sourceChipTrigger.click();
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true");
 sourceChipWrapper.events.keydown({key:"Escape",preventDefault(){}});
