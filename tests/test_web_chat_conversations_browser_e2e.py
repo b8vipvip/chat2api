@@ -937,7 +937,7 @@ def test_native_modal_dialog_portal_focus_and_cleanup_across_browser_engines() -
             )
             try:
                 page = browser.new_page()
-                page.set_content("<main><div id='native-host'></div></main>")
+                page.set_content("<!doctype html><html><head></head><body><main><div id='native-host'></div></main></body></html>")
                 page.add_script_tag(path=str(renderer))
                 result = page.evaluate(
                     """(snapshot) => {
@@ -1016,6 +1016,7 @@ def test_native_modal_dialog_portal_focus_and_cleanup_across_browser_engines() -
                       const backdropFocus=document.activeElement===host.querySelector('.native-toggle-control');
                       return {
                         rendered,overlayInBody:overlay.parentElement===document.body,
+                        overlayParentTag:overlay.parentElement?.tagName || null,bodyPresent:Boolean(document.body),
                         triggerControls:trigger.getAttribute('aria-controls')===dialog.id,
                         focusInitially,tabTrapped,shiftTabTrapped,escapeClosed,
                         closedRendered,restoredFocus,oldPortalRemoved,closedHidden,
@@ -1025,7 +1026,7 @@ def test_native_modal_dialog_portal_focus_and_cleanup_across_browser_engines() -
                     snapshot,
                 )
                 assert result["rendered"] is True, browser_type.name
-                assert result["overlayInBody"] is True, browser_type.name
+                assert result["overlayInBody"] is True, f"{browser_type.name}: parent={result['overlayParentTag']}, body={result['bodyPresent']}"
                 assert result["triggerControls"] is True, browser_type.name
                 assert result["focusInitially"] is True, browser_type.name
                 assert result["tabTrapped"] is True, browser_type.name
