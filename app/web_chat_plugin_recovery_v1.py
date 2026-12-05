@@ -1293,7 +1293,9 @@ def _verified_planner_candidate(row, request_id, owner_key_id):
         if not isinstance(call, dict) or set(call) != {"name", "arguments"}:
             return None
         name = call.get("name")
-        if not isinstance(name, str) or name not in _TOOLS or not isinstance(call.get("arguments"), dict):
+        arguments = call.get("arguments")
+        if (not isinstance(name, str) or name not in _TOOLS
+                or not isinstance(arguments, dict) or set(arguments) - _TOOLS[name]):
             return None
     return candidate
 
