@@ -39,15 +39,26 @@
       const node=pending.shift();
       if(!node || typeof node!=="object")continue;
       const tag=String(node.tagName||"").toLowerCase();
-      const hidden=node.hidden===true || node.getAttribute?.("aria-hidden")==="true";
+      const hidden=node.hidden===true || node.getAttribute?.("aria-hidden")==="true" ||
+        Boolean(node.closest?.("[hidden],[inert],[aria-hidden='true']"));
+      const inert=node.inert===true || node.getAttribute?.("inert")!==null && node.getAttribute?.("inert")!==undefined;
       const disabled=node.disabled===true || node.getAttribute?.("aria-disabled")==="true";
       const href=node.getAttribute?.("href");
       const tabIndex=node.getAttribute?.("tabindex");
       const nativeFocusable=["button","input","select","textarea"].includes(tag) ||
         tag==="a" && href!==null;
-      const tabFocusable=tabIndex!==null && Number(tabIndex)>=0;
-      if(!hidden && !disabled && node.isConnected!==false && (nativeFocusable || tabFocusable))
+      const numericTabIndex=tabIndex===null || tabIndex===undefined ? null : Number(tabIndex);
+      const negativeTabIndex=numericTabIndex!==null && Number.isFinite(numericTabIndex) && numericTabIndex<0;
+      const tabFocusable=numericTabIndex!==null && Number.isFinite(numericTabIndex) && numericTabIndex>=0;
+      let styleHidden=false;
+      try {
+        const style=typeof getComputedStyle==="function" ? getComputedStyle(node) : node.style;
+        styleHidden=style?.display==="none" || style?.visibility==="hidden" || style?.visibility==="collapse";
+      } catch(_) {}
+      if(!hidden && !inert && !styleHidden && !disabled && !negativeTabIndex &&
+          node.isConnected!==false && (nativeFocusable || tabFocusable))
         focusable.push(node);
+      if(hidden || inert || styleHidden)continue;
       pending.push(...Array.from(node.childNodes || []).filter(child=>child && typeof child==="object"));
     }
     return focusable;
