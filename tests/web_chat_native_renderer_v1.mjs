@@ -1589,3 +1589,65 @@ assert.equal(localTreeGridCells[0].disabled,true);
 await localTreeGridCells[0].click();
 assert.equal(treeGridCalls.length,1,"local preview must not dispatch TreeGrid interactions");
 console.log("native-renderer-aria-treegrid-actions-passed");
+
+
+
+const externalDialogSnapshot={
+  version:1,revision:61,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:[
+    {tag:"button",interaction_id:"nc_61_1",control:{
+      kind:"toggle",label:"More actions",disabled:false,pressed:true,
+      role:"disclosure",popup_kind:"dialog",
+    }},
+    {tag:"div",control:{
+      kind:"dialog",label:"Export options",modal:true,open:true,
+      trigger_interaction_id:"nc_61_1",
+    },children:[
+      {tag:"button",interaction_id:"nc_61_2",control:{
+        kind:"action",label:"Confirm export",disabled:false,
+      }},
+    ]},
+  ]},
+};
+assert.equal(interactiveRenderer.validateSnapshot(externalDialogSnapshot),true);
+const orphanDialogSnapshot=structuredClone(externalDialogSnapshot);
+orphanDialogSnapshot.root.children[1].control.trigger_interaction_id="nc_61_9";
+assert.equal(interactiveRenderer.validateSnapshot(orphanDialogSnapshot),false);
+const duplicateDialogSnapshot=structuredClone(externalDialogSnapshot);
+duplicateDialogSnapshot.root.children.push(structuredClone(duplicateDialogSnapshot.root.children[1]));
+assert.equal(interactiveRenderer.validateSnapshot(duplicateDialogSnapshot),false);
+const externalDialogHost=new FakeElement("host");
+const externalDialogCalls=[];
+assert.equal(interactiveRenderer.renderNativeSnapshot(externalDialogHost,externalDialogSnapshot,[],async payload=>{
+  externalDialogCalls.push(payload);return {ok:true,revision:payload.revision+1,persisted:true};
+}),true);
+const renderedDialogTrigger=findAll(externalDialogHost,node=>node.className==="native-toggle-control")[0];
+const renderedPortalDialog=findAll(externalDialogHost,node=>node.className==="native-dialog-portal")[0];
+assert.ok(renderedDialogTrigger && renderedPortalDialog);
+assert.equal(renderedDialogTrigger.getAttribute("aria-haspopup"),"dialog");
+assert.equal(renderedDialogTrigger.getAttribute("aria-controls"),renderedPortalDialog.getAttribute("id"));
+assert.equal(renderedPortalDialog.getAttribute("role"),"dialog");
+assert.equal(renderedPortalDialog.getAttribute("aria-label"),"Export options");
+assert.equal(renderedPortalDialog.getAttribute("aria-modal"),"true");
+await renderedPortalDialog.dispatchEvent({
+  type:"keydown",key:"Escape",preventDefault(){},stopPropagation(){},
+});
+await Promise.resolve();await Promise.resolve();
+assert.deepEqual(externalDialogCalls.map(call=>[
+  call.interaction_id,call.action,call.value,call.revision,
+]),[["nc_61_1","set_pressed",false,61]]);
+assert.equal(document.activeElement,renderedDialogTrigger,
+  "Escape closes through the verified trigger and restores focus");
+const closedExternalDialog={...structuredClone(externalDialogSnapshot),revision:62,
+  root:{tag:"div",children:[
+    {...structuredClone(externalDialogSnapshot.root.children[0]),interaction_id:"nc_62_1",
+      control:{...structuredClone(externalDialogSnapshot.root.children[0].control),pressed:false}},
+    {tag:"div",control:{...structuredClone(externalDialogSnapshot.root.children[1].control),
+      open:false,trigger_interaction_id:"nc_62_1"},children:[]},
+  ]},
+};
+assert.equal(interactiveRenderer.validateSnapshot(closedExternalDialog),true);
+const closedExternalDialogHost=new FakeElement("host");
+assert.equal(interactiveRenderer.renderNativeSnapshot(closedExternalDialogHost,closedExternalDialog),true);
+assert.equal(findClass(closedExternalDialogHost,"native-dialog-portal").hidden,true);
+console.log("native-renderer-external-dialog-portal-passed");

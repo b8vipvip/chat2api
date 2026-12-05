@@ -12,6 +12,7 @@ class Element {
     this.isConnected=true; this.parentElement=null;
     for(const c of children) if(c instanceof Element)c.parentElement=this;
   }
+  getRootNode(){return this.ownerDocument || (this.parentElement?.getRootNode?.() || this);}
   getAttribute(name){return Object.prototype.hasOwnProperty.call(this.attributes,name)?this.attributes[name]:null;}
   dispatchEvent(event){(this.dispatchedEvents??=[]).push(event.type);return true;}
   setAttribute(name,value){this.attributes[name]=String(value);}
@@ -2866,3 +2867,107 @@ function captureDialogAction(requestId) {
     "a replacement node with the same aria-controls ID must not inherit the captured popup lease");
   assert.equal(trigger.dispatchedEvents.includes("click"),false);
 }
+
+
+
+// A dialog rendered by React into document.body is accepted only when one
+// verified assistant-reply button explicitly controls its unique portal ID.
+let portalInteractionListener=null;
+const portalTrigger=new Element("BUTTON",[],{
+  type:"button","aria-label":"More actions","aria-haspopup":"dialog",
+  "aria-controls":"portal-export-dialog","aria-expanded":"true",
+});
+portalTrigger.type="button";portalTrigger.disabled=false;
+const portalReplyRoot=new Element("DIV",[portalTrigger]);
+const portalDialogButton=new Element("BUTTON",[],{type:"button","aria-label":"Confirm export"});
+portalDialogButton.type="button";portalDialogButton.disabled=false;
+const portalDialog=new Element("DIV",[portalDialogButton],{
+  id:"portal-export-dialog",role:"dialog","aria-label":"Export options","aria-modal":"true",
+});
+const portalBody=new Element("BODY",[portalReplyRoot,portalDialog]);
+const portalDocument={
+  nodeType:9,body:portalBody,
+  getElementById(id){
+    const stack=[this.body];
+    while(stack.length){const node=stack.pop();if(!(node instanceof Element))continue;
+      if(node.getAttribute("id")===id)return node;
+      stack.push(...node.childNodes.filter(child=>child instanceof Element));
+    }
+    return null;
+  },
+  querySelectorAll(selector){
+    if(selector!=="[id]")return [];
+    const out=[],stack=[this.body];
+    while(stack.length){const node=stack.pop();if(!(node instanceof Element))continue;
+      if(node.getAttribute("id")!==null)out.push(node);
+      stack.push(...node.childNodes.filter(child=>child instanceof Element));
+    }
+    return out;
+  },
+};
+const attachPortalDocument=(node,parent=null)=>{
+  node.parentElement=parent;node.ownerDocument=portalDocument;
+  for(const child of node.childNodes||[])if(child instanceof Element)attachPortalDocument(child,node);
+};
+attachPortalDocument(portalBody);
+const portalCtx={
+  ...ctx,document:portalDocument,
+  HTMLInputElement:class HTMLInputElement {},
+  HTMLSelectElement:class HTMLSelectElement {},
+  Event:class Event {constructor(type,options={}){this.type=type;Object.assign(this,options);}},
+  __CHAT2API_NATIVE_DOM_EVIDENCE_V1__:{
+    replyRoots:()=>({scope:"verified_reply_container",roots:[portalReplyRoot],
+      boundary:"same_request_verified_finish_action"}),
+  },
+  chrome:{runtime:{
+    sendMessage:async message=>({ok:true,committed:true}),
+    onMessage:{addListener:listener=>{portalInteractionListener=listener;}},
+  }},
+};
+delete portalCtx.__CHAT2API_NATIVE_CONTENT_V1__;
+runInNewContext(code,portalCtx);
+const portalApi=portalCtx.__CHAT2API_NATIVE_CONTENT_V1__;
+const portalRequestId="req_native_external_dialog123";
+const portalSnapshot=portalApi.snapshot({
+  requestId:portalRequestId,submitStartedAt:Date.now(),lastCandidateNode:portalReplyRoot,
+});
+assert.ok(portalSnapshot,"a verified external dialog portal should be captured");
+const portalTriggerNode=portalSnapshot.root.children[0].children[0];
+const portalDialogNode=portalSnapshot.root.children[1];
+assert.equal(portalTriggerNode.control.popup_kind,"dialog");
+assert.equal(portalDialogNode.control.kind,"dialog");
+assert.equal(portalDialogNode.control.open,true);
+assert.equal(portalDialogNode.control.trigger_interaction_id,portalTriggerNode.interaction_id);
+assert.equal(portalDialogNode.children[0].control.kind,"action");
+const dispatchPortalAction=(action,interactionId,value,actionId="e".repeat(32))=>{
+  let response=null;
+  portalInteractionListener({
+    type:"chat2api.native.interaction",request_id:portalRequestId,
+    action_id:actionId,revision:portalSnapshot.revision,
+    interaction_id:interactionId,action,value,
+  },{},result=>{response=result;});
+  return response===null?null:JSON.parse(JSON.stringify(response));
+};
+portalBody.childNodes=portalBody.childNodes.filter(node=>node!==portalDialog);
+portalDialog.parentElement=null;
+assert.equal(dispatchPortalAction("activate",portalDialogNode.children[0].interaction_id,null).ok,false,
+  "a portal dialog moved outside document.body must lose its interaction lease");
+portalBody.childNodes.push(portalDialog);
+portalDialog.parentElement=portalBody;
+portalTrigger.setAttribute("aria-controls","replaced-dialog-id");
+assert.equal(dispatchPortalAction("activate",portalDialogNode.children[0].interaction_id,null).ok,false,
+  "a portal trigger whose aria-controls target changes must lose its interaction lease");
+portalTrigger.setAttribute("aria-controls","portal-export-dialog");
+assert.equal(dispatchPortalAction("activate",portalDialogNode.children[0].interaction_id,null).ok,true);
+assert.ok(portalDialogButton.dispatchedEvents.includes("click"));
+
+const duplicatePortalNode=new Element("DIV",[],{id:"portal-export-dialog",role:"dialog"});
+portalBody.childNodes.push(duplicatePortalNode);duplicatePortalNode.parentElement=portalBody;
+attachPortalDocument(duplicatePortalNode,portalBody);
+const duplicatePortalSnapshot=portalApi.snapshot({
+  requestId:"req_native_external_dialog_duplicate",submitStartedAt:Date.now(),
+  lastCandidateNode:portalReplyRoot,
+});
+assert.ok(duplicatePortalSnapshot);
+assert.equal(duplicatePortalSnapshot.root.children[0].children.length,0,
+  "duplicate portal IDs must not be trusted as a dialog association");

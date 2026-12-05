@@ -406,15 +406,63 @@
     return panel;
   }
 
-  function nativeMenuDialogPopup(element, roots) {
+  function nativeDialogPortalSafe(element,panel,roots) {
+    const id=element?.getAttribute?.("aria-controls");
+    const rootNode=element?.getRootNode?.();
+    const doc=element?.ownerDocument || (rootNode?.nodeType===9 ? rootNode : null);
+    if (element?.getAttribute?.("aria-haspopup")!=="dialog" ||
+        typeof id!=="string" || !/^[A-Za-z0-9_:-]{1,128}$/.test(id) ||
+        !doc || rootNode!==doc || panel?.getRootNode?.()!==doc ||
+        doc.getElementById?.(id)!==panel || !doc.body?.contains?.(panel) ||
+        !roots?.some(root=>root?.isConnected && (root===element || root.contains?.(element))) ||
+        roots.some(root=>root?.isConnected && (root===panel || root.contains?.(panel))) ||
+        panel.closest?.("form,nav,aside,header,footer,[role='menu'],[data-message-author-role='user'],[contenteditable='true']"))
+      return false;
+    const ancestorDialog=panel.parentElement?.closest?.("dialog,[role='dialog'],[role='alertdialog']");
+    if (ancestorDialog && ancestorDialog!==panel) return false;
+    const idNodes=doc.querySelectorAll?.("[id]");
+    if (idNodes && idNodes.length) {
+      let matches=0;
+      for (const node of idNodes) if (node.getAttribute?.("id")===id) matches++;
+      if (matches!==1) return false;
+    }
+    return true;
+  }
+
+  function nativeDialogPortalOwnerForPanel(panel,roots) {
+    const id=panel?.getAttribute?.("id");
+    if (typeof id!=="string" || !id) return null;
+    const owners=[];
+    for (const root of roots || []) {
+      if (!root?.isConnected) continue;
+      owners.push(...composedFind(root,node=>
+        node.getAttribute?.("aria-haspopup")==="dialog" &&
+        node.getAttribute?.("aria-controls")===id,4));
+      if (owners.length>1) return null;
+    }
+    return owners.length===1 ? owners[0] : null;
+  }
+
+  function nativeDialogPanelScopeIsCurrent(panel,roots) {
+    const baseRoots=(roots || []).filter(root=>root && root!==panel);
+    if (baseRoots.some(root=>root.isConnected && root.contains?.(panel))) return true;
+    const owner=nativeDialogPortalOwnerForPanel(panel,baseRoots);
+    return Boolean(owner && owner.getAttribute?.("aria-expanded")==="true" &&
+      nativeDialogPortalSafe(owner,panel,baseRoots) && nativeDialogIsOpen(panel));
+  }
+
+  function nativeMenuDialogPopup(element, roots, allowExternalDialogPortal=false) {
     const popup=element.getAttribute?.("aria-haspopup");
     const id=element.getAttribute?.("aria-controls");
     if (!["menu","dialog"].includes(popup) ||
         typeof id!=="string" || !/^[A-Za-z0-9_:-]{1,128}$/.test(id)) return null;
     const panel=element.getRootNode?.().getElementById?.(id);
+    const inRoots=roots?.some(root=>root?.isConnected && (root===panel || root.contains?.(panel)));
+    const externalDialog=popup==="dialog" && allowExternalDialogPortal &&
+      nativeDialogPortalSafe(element,panel,roots);
     if (!(panel instanceof Element) || panel===element || !panel.isConnected ||
         panel.getAttribute?.("id")!==id || panel.contains?.(element) ||
-        !roots?.some(root=>root?.isConnected && (root===panel || root.contains?.(panel))) ||
+        (!inRoots && !externalDialog) ||
         panel.closest?.("form,nav,aside,header,footer,[data-message-author-role='user'],[contenteditable='true']"))
       return null;
     const tag=String(panel.tagName||"").toLowerCase();
@@ -659,7 +707,10 @@
           !(popupKind==="menu" && semanticRole==="menuitem" && element.closest?.("[role='menu']"))) {
         const roots=scopedRoots?.length?scopedRoots:[reply];
         const expanded=element.getAttribute?.("aria-expanded");
-        const panel=nativeMenuDialogPopup(element,roots);
+        const panel=nativeMenuDialogPopup(element,roots,Boolean(baseScopedRoots?.length));
+        const externalDialog=Boolean(panel && popupKind==="dialog" &&
+          !roots.some(root=>root===panel || root.contains?.(panel)));
+        if (externalDialog && !portalDialogOwners.has(panel)) return null;
         const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
         const computed=getComputedStyle(element),rect=element.getBoundingClientRect?.();
         if (tag!=="button" || element.getAttribute?.("type")!=="button" ||
@@ -685,11 +736,14 @@
         const disabled=Boolean(element.disabled || element.matches?.(":disabled") ||
           element.getAttribute?.("aria-disabled")==="true" ||
           panel.getAttribute?.("aria-disabled")==="true");
-        const interactionId=bindControl(element,"popup-trigger",panel,[...roots],false,
+        const targetRoots=roots.some(root=>root===panel || root.contains?.(panel))
+          ? [...roots] : [...roots,panel];
+        const interactionId=bindControl(element,"popup-trigger",panel,targetRoots,false,
           {popupKind,popupId:panel.getAttribute("id")});
         if(!interactionId)return null;
-        return {tag:"button",interaction_id:interactionId,style:safeStyle(element),
-          control:{kind:"toggle",label,disabled,pressed:expanded==="true",role:"disclosure"}};
+        const control={kind:"toggle",label,disabled,pressed:expanded==="true",role:"disclosure"};
+        if(externalDialog)control.popup_kind="dialog";
+        return {tag:"button",interaction_id:interactionId,style:safeStyle(element),control};
       }
       if(element.getAttribute?.("aria-expanded")!==null && element.getAttribute?.("aria-expanded")!==undefined &&
           (tag==="button" && (!semanticRole || ["button","combobox"].includes(semanticRole)) ||
@@ -1748,7 +1802,7 @@
         ? "reply-scope-unverified" : "reply-boundary-unavailable";
       return null;
     }
-    const scopedRoots = (replyRegion?.scope === "roleless_reply_siblings"
+    let scopedRoots = (replyRegion?.scope === "roleless_reply_siblings"
       || (replyRegion?.scope === "verified_reply_container"
           || replyRegion?.scope === "verified_native_assistant_selection"))
       ? replyRegion.roots : null;
@@ -1758,13 +1812,72 @@
       active.nativeStructuralFailure = "reply-scope-roots-invalid";
       return null;
     }
+    const baseScopedRoots=scopedRoots?.length ? [...scopedRoots] : null;
+    const portalDialogOwners=new Map();
+    const duplicatePortalPanels=new Set();
+    if (baseScopedRoots?.length) {
+      for (const scopeNode of baseScopedRoots) {
+        const triggers=composedFind(scopeNode,node=>
+          node.tagName?.toLowerCase()==="button" &&
+          node.getAttribute?.("aria-haspopup")==="dialog" &&
+          ["true","false"].includes(node.getAttribute?.("aria-expanded")),33);
+        for (const trigger of triggers) {
+          const panel=nativeMenuDialogPopup(trigger,baseScopedRoots,true);
+          if (!panel || baseScopedRoots.some(root=>root===panel || root.contains?.(panel))) continue;
+          const open=trigger.getAttribute?.("aria-expanded")==="true";
+          if (open!==nativeDialogIsOpen(panel) || duplicatePortalPanels.has(panel)) continue;
+          if (portalDialogOwners.has(panel)) {
+            portalDialogOwners.delete(panel);
+            duplicatePortalPanels.add(panel);
+            continue;
+          }
+          if (portalDialogOwners.size<4) portalDialogOwners.set(panel,{trigger,open});
+        }
+      }
+    }
     let root = null;
+    const captureRootsForContext=baseScopedRoots ? [...baseScopedRoots] : [];
     if (scopedRoots?.length) {
       const children = [];
-      for (const scopeNode of scopedRoots) {
+      const baseRoots=[...scopedRoots];
+      for (const scopeNode of baseRoots) {
         const mapped = build(scopeNode, 1);
         if (mapped) children.push(mapped);
         if (truncated) break;
+      }
+      if (!truncated) for (const [panel,owner] of portalDialogOwners) {
+        const triggerTarget=[...controlTargets.entries()].find(([,target])=>
+          target.kind==="popup-trigger" && target.element===owner.trigger && target.group===panel);
+        if (!triggerTarget) continue;
+        let dialogChildren=[];
+        if (owner.open) {
+          const previousRoots=scopedRoots;
+          scopedRoots=[...baseRoots,panel];
+          for (const child of composedChildren(panel)) {
+            const mapped=build(child,2);
+            if (mapped) dialogChildren.push(mapped);
+            if (truncated) break;
+          }
+          scopedRoots=previousRoots;
+          if (truncated) break;
+          if (!dialogChildren.length) {
+            active.nativeStructuralFailure="interactive-dialog-portal-empty";
+            return null;
+          }
+          captureRootsForContext.push(panel);
+        }
+        let label=controlLabel(panel);
+        if (!label || label.length>160) label="对话框";
+        if (chars+label.length>textBudget) {
+          active.nativeStructuralFailure="interactive-dialog-portal-label-budget";
+          truncated=true;
+          break;
+        }
+        chars+=label.length;
+        nodes+=1;
+        children.push({tag:"div",style:safeStyle(panel),children:dialogChildren,
+          control:{kind:"dialog",label,modal:panel.getAttribute?.("aria-modal")==="true",
+            open:owner.open,trigger_interaction_id:triggerTarget[0]}});
       }
       if (children.length && !truncated) {
         nodes += 1;
@@ -1787,7 +1900,7 @@
     nativeControlTargetsByRequest.set(active.requestId, revisions);
     nativeControlLatestRevision.set(active.requestId, revision);
     if (scopedRoots?.length && (controlTargets.size || canvasRasters) && !active.nativeGraphicsUnsupported) {
-      nativeControlCaptureContexts.set(active.requestId,{active,revision,roots:[...scopedRoots],root,canvasRasters,imageCount:images,canvasElements:[...canvasElements],controlCount:controlTargets.size});
+      nativeControlCaptureContexts.set(active.requestId,{active,revision,roots:[...captureRootsForContext],root,canvasRasters,imageCount:images,canvasElements:[...canvasElements],controlCount:controlTargets.size});
     } else nativeControlCaptureContexts.delete(active.requestId);
     while (nativeControlTargetsByRequest.size > 24) {
       const oldest = nativeControlTargetsByRequest.keys().next().value;
@@ -2422,6 +2535,7 @@
             ![null,"false"].includes(target.group.getAttribute?.("aria-disabled")) ||
             !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group))) ||
             !target.roots?.some(root=>root.isConnected && (root===element || root.contains?.(element))) ||
+            nativeMenuDialogPopup(element,target.roots?.filter(root=>root!==target.group),true)!==target.group ||
             (target.identity.popupKind==="menu" &&
               (target.group.getAttribute?.("role")!=="menu" ||
                 (target.group.getAttribute?.("aria-disabled")!==null &&
@@ -2457,6 +2571,7 @@
             element.getAttribute?.("aria-controls")!==null ||
             element.getAttribute?.("aria-expanded")!==null ||
             !nativeDialogIsOpen(target.group) ||
+            !nativeDialogPanelScopeIsCurrent(target.group,target.roots) ||
             !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group))) ||
             !target.roots?.some(root=>root.isConnected && (root===element || root.contains?.(element)))))
         || (target.kind==="menu-action" && (!["button","div","span"].includes(tag) ||

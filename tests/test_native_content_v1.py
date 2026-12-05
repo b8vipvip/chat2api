@@ -1635,3 +1635,44 @@ def test_native_aria_grid_schema_positions_and_selection_invariants():
         entry["control"]["multiselectable"]=True
     multi["root"]["children"][0]["children"][1]["control"]["selected"]=True
     assert validate_native_snapshot(multi)==multi
+
+
+
+def test_native_external_dialog_portal_requires_a_unique_verified_trigger():
+    payload = {
+        "version": 1, "revision": 31,
+        "root": {"tag": "div", "children": [
+            {"tag": "button", "interaction_id": "nc_31_1", "control": {
+                "kind": "toggle", "label": "More actions", "disabled": False,
+                "pressed": True, "role": "disclosure", "popup_kind": "dialog",
+            }},
+            {"tag": "div", "control": {
+                "kind": "dialog", "label": "Export options", "modal": True,
+                "open": True, "trigger_interaction_id": "nc_31_1",
+            }, "children": [
+                {"tag": "button", "interaction_id": "nc_31_2", "control": {
+                    "kind": "action", "label": "Confirm export", "disabled": False,
+                }},
+            ]},
+        ]},
+    }
+    validated = validate_native_snapshot(payload)
+    dialog = validated["root"]["children"][1]
+    assert dialog["control"]["trigger_interaction_id"] == "nc_31_1"
+    assert dialog["children"][0]["control"]["label"] == "Confirm export"
+
+    orphan = json.loads(json.dumps(payload))
+    orphan["root"]["children"][1]["control"]["trigger_interaction_id"] = "nc_31_9"
+    with pytest.raises(ValueError, match="popup trigger"):
+        validate_native_snapshot(orphan)
+
+    duplicate = json.loads(json.dumps(payload))
+    duplicate["root"]["children"].append(json.loads(json.dumps(duplicate["root"]["children"][1])))
+    duplicate["root"]["children"][2]["control"]["trigger_interaction_id"] = "nc_31_1"
+    with pytest.raises(ValueError, match="referenced more than once"):
+        validate_native_snapshot(duplicate)
+
+    invalid_popup = json.loads(json.dumps(payload))
+    invalid_popup["root"]["children"][0]["control"]["popup_kind"] = "menu"
+    with pytest.raises(ValueError, match="toggle control"):
+        validate_native_snapshot(invalid_popup)

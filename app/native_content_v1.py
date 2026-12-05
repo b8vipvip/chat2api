@@ -453,6 +453,14 @@ def _validate_native_control(tag: str, control: object) -> dict:
                     or not isinstance(control.get("group"),str)
                     or not re.fullmatch(r"tgr_[1-9][0-9]{0,3}",control["group"])):
                 raise ValueError("Invalid native ARIA treegrid")
+        elif kind == "dialog":
+            required={"kind","label","modal","open","trigger_interaction_id"}
+            if (set(control)!=required or not _control_text(control.get("label"),160)
+                    or not control["label"].strip() or type(control.get("modal")) is not bool
+                    or type(control.get("open")) is not bool
+                    or not isinstance(control.get("trigger_interaction_id"),str)
+                    or not re.fullmatch(r"nc_[1-9][0-9]{0,6}_[1-9][0-9]{0,3}",control["trigger_interaction_id"])):
+                raise ValueError("Invalid native dialog portal")
         elif kind == "treegridrow":
             required={"kind","group","rowindex","level","expanded","expandable","selected","disabled","colcount"}
             if (set(control)!=required or not isinstance(control.get("group"),str)
@@ -487,12 +495,16 @@ def _validate_native_control(tag: str, control: object) -> dict:
             allowed = {"kind", "label", "disabled", "pressed"}
             if "role" in control:
                 allowed.add("role")
+            if "popup_kind" in control:
+                allowed.add("popup_kind")
             if set(control) != allowed:
                 raise ValueError("Unsupported toggle action")
             if (not _control_text(control.get("label"), 160) or not control["label"].strip()
                     or type(control.get("disabled")) is not bool
                     or type(control.get("pressed")) is not bool
-                    or ("role" in control and control["role"] not in {"checkbox", "switch", "disclosure"})):
+                    or ("role" in control and control["role"] not in {"checkbox", "switch", "disclosure"})
+                    or ("popup_kind" in control and
+                        (control["popup_kind"] != "dialog" or control.get("role") != "disclosure"))):
                 raise ValueError("Invalid native toggle control")
         elif kind == "listbox_option":
             required={"kind", "label", "disabled", "selected", "group"}
@@ -626,6 +638,8 @@ def validate_native_snapshot(payload: object) -> dict:
         raise ValueError("Invalid revision")
     count, chars, raster_count, raster_pixels = 0, 0, 0, 0
     interaction_ids: set[str] = set()
+    dialog_trigger_ids: set[str] = set()
+    dialog_trigger_refs: set[str] = set()
     tablist_groups: set[str] = set()
     tab_control_groups: set[str] = set()
     selected_tabs: dict[str, int] = {}
@@ -782,6 +796,16 @@ def validate_native_snapshot(payload: object) -> dict:
                 if control["group"] in selected_aria_radios:
                     raise ValueError("Native ARIA radio group has multiple selected options")
                 selected_aria_radios.add(control["group"])
+            if tag == "button" and control.get("kind") == "toggle" and control.get("popup_kind") == "dialog":
+                interaction_id=result.get("interaction_id")
+                if not interaction_id or interaction_id in dialog_trigger_ids:
+                    raise ValueError("Native dialog portal requires a unique popup trigger")
+                dialog_trigger_ids.add(interaction_id)
+            if tag == "div" and control.get("kind") == "dialog":
+                trigger_id=control["trigger_interaction_id"]
+                if trigger_id in dialog_trigger_refs:
+                    raise ValueError("Native dialog portal trigger is referenced more than once")
+                dialog_trigger_refs.add(trigger_id)
             if tag == "div" and control.get("kind") == "tablist":
                 group = control["group"]
                 if group in tablist_groups:
@@ -936,7 +960,7 @@ def validate_native_snapshot(payload: object) -> dict:
                                        "intrinsic_height", "source_sha256")):
             raise ValueError("Image reference on non-image element")
         if (tag in {"details", "select"} or
-                tag=="div" and (value.get("control") or {}).get("kind") in {"listbox","tree","grid","treegrid","treegridrow"}) and "children" not in value:
+                tag=="div" and (value.get("control") or {}).get("kind") in {"dialog","listbox","tree","grid","treegrid","treegridrow"}) and "children" not in value:
             raise ValueError("Interactive container requires children")
         if tag in {"input", "select", "button"} and "text" in value:
             raise ValueError("Interactive control cannot carry arbitrary text")
@@ -1107,6 +1131,8 @@ def validate_native_snapshot(payload: object) -> dict:
         return result
 
     root = node(payload["root"], 0)
+    if dialog_trigger_ids != dialog_trigger_refs:
+        raise ValueError("Native dialog portal must reference exactly one captured popup trigger")
     if tab_control_groups != tablist_groups:
         raise ValueError("Native tabs must belong to a captured tablist")
     if any(selected_tabs.get(group, 0) != 1 for group in tablist_groups):

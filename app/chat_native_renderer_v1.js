@@ -811,6 +811,11 @@
       control.kind==="option" && safeControlText(control.value,128) &&
       typeof control.disabled==="boolean" && typeof control.selected==="boolean";
     if (tag==="div") {
+      if(control.kind==="dialog") return exact(["kind","label","modal","open","trigger_interaction_id"]) &&
+        safeControlText(control.label,160) && control.label.trim().length>0 &&
+        typeof control.modal==="boolean" && typeof control.open==="boolean" &&
+        typeof control.trigger_interaction_id==="string" &&
+        /^nc_[1-9][0-9]{0,6}_[1-9][0-9]{0,3}$/.test(control.trigger_interaction_id);
       if(control.kind==="tablist") return exact(["kind","group"]) &&
         typeof control.group==="string" && /^tg_[1-9][0-9]{0,3}$/.test(control.group);
       if(control.kind==="tree") return exact(["kind","label","disabled","group","multiselectable"]) &&
@@ -854,11 +859,14 @@
         typeof control.disabled==="boolean" && typeof control.selected==="boolean" &&
         typeof control.group==="string" && /^tg_[1-9][0-9]{0,3}$/.test(control.group);
       if (control.kind==="toggle") {
-        const allowed=control.role===undefined
-          ? ["kind","label","disabled","pressed"] : ["kind","label","disabled","pressed","role"];
+        const allowed=["kind","label","disabled","pressed"];
+        if(control.role!==undefined)allowed.push("role");
+        if(control.popup_kind!==undefined)allowed.push("popup_kind");
         return exact(allowed) && safeControlText(control.label,160) && control.label.trim().length>0 &&
           typeof control.disabled==="boolean" && typeof control.pressed==="boolean" &&
-          (control.role===undefined || ["checkbox","switch","disclosure"].includes(control.role));
+          (control.role===undefined || ["checkbox","switch","disclosure"].includes(control.role)) &&
+          (control.popup_kind===undefined ||
+            control.popup_kind==="dialog" && control.role==="disclosure");
       }
       if(control.kind==="listbox_option") {
         const base=["kind","label","disabled","selected","group"];
@@ -940,7 +948,7 @@
     if (controlRequired && value.control === undefined) return false;
     if (value.control !== undefined && !validControl(tag,value.control)) return false;
     if (value.control !== undefined && !controlRequired
-        && !(tag==="div" && ["tablist","listbox","tree","grid","treegrid","treegridrow"].includes(value.control.kind))) return false;
+        && !(tag==="div" && ["dialog","tablist","listbox","tree","grid","treegrid","treegridrow"].includes(value.control.kind))) return false;
     if (value.interaction_id !== undefined) {
       if (!(counts.interactionIds instanceof Set) || counts.interactionIds.has(value.interaction_id)) return false;
       counts.interactionIds.add(value.interaction_id);
@@ -963,6 +971,14 @@
       if(tag==="input" && value.control.kind==="radio" && value.control.group.startsWith("aria:") && value.control.checked){
         if(counts.selectedAriaRadios.has(value.control.group))return false;
         counts.selectedAriaRadios.add(value.control.group);
+      }
+      if(tag==="button" && value.control.kind==="toggle" && value.control.popup_kind==="dialog"){
+        if(value.interaction_id===undefined || counts.dialogTriggerIds.has(value.interaction_id))return false;
+        counts.dialogTriggerIds.add(value.interaction_id);
+      } else if(tag==="div" && value.control.kind==="dialog"){
+        const triggerId=value.control.trigger_interaction_id;
+        if(counts.dialogTriggerRefs.has(triggerId))return false;
+        counts.dialogTriggerRefs.add(triggerId);
       }
       if (tag==="div" && value.control.kind==="tablist") {
         const group=value.control.group;
@@ -1040,7 +1056,7 @@
         counts.tabSelected.set(group,selected);
       }
     }
-    if ((["details","select"].includes(tag) || tag==="div" && ["listbox","tree","grid","treegrid","treegridrow"].includes(value.control?.kind))
+    if ((["details","select"].includes(tag) || tag==="div" && ["dialog","listbox","tree","grid","treegrid","treegridrow"].includes(value.control?.kind))
         && !Array.isArray(value.children)) return false;
     if (["input","select","button"].includes(tag) && value.text !== undefined) return false;
     if (["input","option","button"].includes(tag) && value.children !== undefined) return false;
@@ -1167,6 +1183,7 @@
         !Array.isArray(snapshot.files) || snapshot.files.length > 10) return false;
     const counts={
       nodes:0,chars:0,interactionIds:new Set(),surfaceIds:new Set(),
+      dialogTriggerIds:new Set(),dialogTriggerRefs:new Set(),
       tablistGroups:new Set(),tabControlGroups:new Set(),tabSelected:new Map(),selectedAriaRadios:new Set(),
       listboxGroups:new Set(),listboxOptionGroups:new Set(),listboxSelected:new Map(),listboxMultiselectable:new Map(),
       treeGroups:new Set(),treeItemGroups:new Set(),treeItemCounts:new Map(),treeChildCounts:new Map(),
@@ -1196,7 +1213,9 @@
       && [...counts.treegridGroups].every(group=>counts.treegridRowGroups.has(group)
         && counts.treegridCellGroups.has(group)
         && counts.treegridRootRowCounts.get(group)===counts.treegridRowCounts.get(group)
-        && counts.treegridRootCellCounts.get(group)===counts.treegridCellCounts.get(group));
+        && counts.treegridRootCellCounts.get(group)===counts.treegridCellCounts.get(group))
+      && counts.dialogTriggerIds.size===counts.dialogTriggerRefs.size
+      && [...counts.dialogTriggerRefs].every(id=>counts.dialogTriggerIds.has(id));
   }
   function bindNativeInteraction(element,value,context,eventName,action,readValue,restoreValue,onAccepted=null) {
     const interactionId = String(value?.interaction_id || "");
@@ -1924,6 +1943,10 @@
         element.setAttribute("aria-pressed",String(value.control.pressed));
       }
       element.setAttribute("aria-disabled",String(value.control.disabled));
+      if(value.control.popup_kind==="dialog"){
+        element.setAttribute("aria-haspopup","dialog");
+        context.dialogTriggers?.set(value.interaction_id,element);
+      }
       applyCapturedStyle(element,value,depth,context);
       bindToggleInteraction(element,value,context);
       return element;
@@ -2003,6 +2026,41 @@
         applyMathPresentationStyle(element,key,item);
       }
     });
+    if (value.control?.kind==="dialog") {
+      const dialog=value.control;
+      element.className="native-dialog-portal";
+      element.setAttribute("role","dialog");
+      element.setAttribute("aria-label",dialog.label);
+      element.setAttribute("aria-modal",String(dialog.modal));
+      element.setAttribute("data-native-dialog-open",String(dialog.open));
+      const dialogId=context.prefix+"-dialog-"+dialog.trigger_interaction_id;
+      element.setAttribute("id",dialogId);
+      const trigger=context.dialogTriggers?.get(dialog.trigger_interaction_id);
+      if(trigger)trigger.setAttribute("aria-controls",dialogId);
+      element.hidden=!dialog.open;
+      if(dialog.open){
+        element.tabIndex=-1;
+        element.style.boxSizing="border-box";
+        element.style.maxWidth="100%";
+        element.style.maxHeight="min(70vh, 720px)";
+        element.style.overflow="auto";
+        element.style.margin="12px 0";
+        element.style.padding=value.style?.padding || "12px";
+        element.style.border=value.style?.border || "1px solid rgba(127,127,127,0.28)";
+        element.style.borderRadius=value.style?.borderRadius || "12px";
+        if(!value.style?.backgroundColor)element.style.backgroundColor="rgba(127,127,127,0.08)";
+        element.addEventListener("keydown",event=>{
+          if(event.key!=="Escape")return;
+          event.preventDefault?.();
+          event.stopPropagation?.();
+          const owner=context.dialogTriggers?.get(dialog.trigger_interaction_id);
+          if(owner && !owner.disabled && owner.getAttribute?.("aria-busy")!=="true"){
+            owner.click?.();
+            owner.focus?.();
+          }
+        });
+      }
+    }
     if (value.control?.kind==="disclosure") element.open=value.control.open;
     if (value.control?.kind==="tablist") element.setAttribute("role","tablist");
     if(value.control?.kind==="tree"){
@@ -2235,7 +2293,7 @@
       const references = normalizeSourceReferences(sourceReferences);
       const inlineReferenceUrls=new Set();
       const root = document.createElement("div"); root.className = "native-rich-root";
-      root.appendChild(createNode(snapshot.root,snapshot,0,{references,inlineReferenceUrls,layouts:classifyLayout(snapshot.root),replyPalette:snapshot.root.tag==="div" && !snapshot.root.control && !snapshot.root.interaction_id ? snapshot.root.style : null,radioGroups:new Map(),radioSelection:new Map(),radioMembers:new Map(),pendingRadioGroups:new Set(),radioIndex:0,tabSelection:new Map(),pendingTabGroups:new Set(),listboxSelection:new Map(),pendingListboxGroups:new Set(),prefix:"native-"+(++renderSequence),onInteraction,revision:snapshot.revision}));
+      root.appendChild(createNode(snapshot.root,snapshot,0,{references,inlineReferenceUrls,layouts:classifyLayout(snapshot.root),replyPalette:snapshot.root.tag==="div" && !snapshot.root.control && !snapshot.root.interaction_id ? snapshot.root.style : null,radioGroups:new Map(),radioSelection:new Map(),radioMembers:new Map(),pendingRadioGroups:new Set(),radioIndex:0,tabSelection:new Map(),pendingTabGroups:new Set(),listboxSelection:new Map(),pendingListboxGroups:new Set(),dialogTriggers:new Map(),prefix:"native-"+(++renderSequence),onInteraction,revision:snapshot.revision}));
       const files = document.createElement("div"); files.className = "native-generated-files";
       for (const item of snapshot.files) {
         if (!item || typeof item !== "object" || typeof item.filename !== "string") continue;
