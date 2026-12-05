@@ -118,7 +118,7 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                               {tag: "mi", text: "a"},
                               {tag: "mi", text: "b"}
                             ]},
-                            {tag: "annotation", math_attrs: {encoding: "application/x-tex"}, text: "\\frac{a}{b}"}
+                            {tag: "annotation", math_attrs: {encoding: "application/x-tex"}, text: "\\\\frac{a}{b}"}
                           ]}]}
                         ]}
                       };
