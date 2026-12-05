@@ -19,10 +19,21 @@
   }
 
   function pruneNativeDialogPortals() {
+    const portalHost=document.body || document.documentElement;
     for(const [overlay,entry] of [...nativeDialogPortals]) {
-      if(overlay?.isConnected===false || entry?.host?.isConnected===false) {
+      // The reply host owns the portal lifetime. A portal can be detached
+      // transiently while the host is still live (for example, during a
+      // document/body replacement or an external DOM reconciliation). Do not
+      // discard its ownership record in that case: restore it to the active
+      // document portal root. A genuinely detached reply host is the only
+      // condition that retires the portal.
+      if(entry?.host?.isConnected===false) {
         overlay?.remove?.();
         nativeDialogPortals.delete(overlay);
+        continue;
+      }
+      if(overlay?.isConnected===false && portalHost && overlay) {
+        portalHost.appendChild(overlay);
       }
     }
   }
