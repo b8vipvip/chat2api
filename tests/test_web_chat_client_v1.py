@@ -356,6 +356,9 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert ".composer-top-row" in stylesheet.text
         assert ".composer-tools-menu" in stylesheet.text
         assert ".composer.has-draft" in stylesheet.text
+        assert ".app-shell{height:100vh;height:100dvh;min-height:0;overflow:hidden}" in stylesheet.text
+        assert ".composer-area{position:relative;left:auto;right:auto;bottom:auto;flex:0 0 auto" in stylesheet.text
+        assert "max-height:45dvh;overflow-y:auto" in stylesheet.text
 
         # CI and production images vendor the exact pinned distribution. A plain
         # source checkout may omit generated assets and then keeps text fallback.
