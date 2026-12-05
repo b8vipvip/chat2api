@@ -191,7 +191,8 @@ with `--runtime=runsc`, `--network=none`, a read-only root filesystem,
 dropped capabilities, an unprivileged UID, bounded memory/PIDs/CPU and a
 private writable `/tmp` tmpfs. Each container must prove that its effective
 capability mask is zero, the root mount is read-only, the temporary filesystem
-is writable, and a direct public-network connection fails. It uses no host
+is writable, public DNS resolution fails, and a direct public-network connection
+fails. It uses no host
 bind mounts or Docker socket inside the test containers.
 
 A passing probe is evidence that the configured images execute under the
