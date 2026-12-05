@@ -562,3 +562,24 @@ def test_native_tool_stream_bridge_keeps_references_from_oversized_metadata() ->
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "native-tool-stream-bounded-citations-passed" in result.stdout
+
+
+
+def test_extracts_and_preserves_more_than_eight_citations_in_source_order():
+    metadata = {
+        "content_references": [
+            {
+                "ref_id": f"turnSource{index}",
+                "title": f"Source {index + 1}",
+                "snippet": f"Description {index + 1}",
+                "url": f"https://source-{index:02d}.example.org/reference/{index}",
+            }
+            for index in range(32)
+        ],
+    }
+    references = extract_tool_references(metadata)
+    assert len(references) == 32
+    assert references[0]["id"] == "turnSource0"
+    assert references[7]["id"] == "turnSource7"
+    assert references[-1]["id"] == "turnSource31"
+    assert len(normalize_tool_references(references + references[:4])) == 32

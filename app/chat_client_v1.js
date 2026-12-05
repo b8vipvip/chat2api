@@ -901,7 +901,7 @@
       positions.set(identity, rows.length);
       rows.push(reference);
     });
-    return rows.slice(0,8);
+    return rows.slice(0,32);
   }
 
   function toolReferencesEqual(left, right) {
@@ -4096,7 +4096,7 @@
       }
       if (references.length) {
         event.references = references;
-        assistant.references = [...(assistant.references || []),...references].filter((ref,index,all) => all.findIndex(other => other.url === ref.url) === index).slice(0,8);
+        assistant.references = [...(assistant.references || []),...references].filter((ref,index,all) => all.findIndex(other => other.url === ref.url) === index).slice(0,32);
       }
       result = {
         ok:true,tool:rawName,arguments:args,

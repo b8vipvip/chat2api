@@ -1651,3 +1651,33 @@ const closedExternalDialogHost=new FakeElement("host");
 assert.equal(interactiveRenderer.renderNativeSnapshot(closedExternalDialogHost,closedExternalDialog),true);
 assert.equal(findClass(closedExternalDialogHost,"native-dialog-portal").hidden,true);
 console.log("native-renderer-external-dialog-portal-passed");
+
+
+
+// Source chips with more than eight citations must retain the full bounded set.
+const manySourceReferences=Array.from({length:12},(_,index)=>({
+  id:"turnMany"+index,
+  url:"https://source-"+String(index).padStart(2,"0")+".example.org/reference/"+index,
+  title:"Source "+(index+1),
+  snippet:"Description for source "+(index+1),
+}));
+const manySourceSnapshot={
+  version:1,revision:71,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:[
+    {tag:"button",interaction_id:"nc_71_1",control:{
+      kind:"action",label:"Sources+11",disabled:false,
+    }},
+  ]},
+};
+const manySourceHost=new FakeElement("host");
+assert.equal(interactiveRenderer.validateSnapshot(manySourceSnapshot),true);
+assert.equal(interactiveRenderer.renderNativeSnapshot(manySourceHost,manySourceSnapshot,manySourceReferences),true);
+const manySourceWrapper=findAll(manySourceHost,node=>node.className==="native-source-chip-with-links")[0];
+const manySourceTrigger=findAll(manySourceHost,node=>node.className==="native-source-chip-trigger")[0];
+assert.ok(manySourceWrapper && manySourceTrigger);
+manySourceTrigger.click();
+const manySourceLinks=findAll(document.body,node=>
+  node.className==="native-inline-reference" && String(node.href||"").includes("source-"));
+assert.equal(manySourceLinks.length,12,
+  "a Sources+11 pill must expose all twelve source cards instead of truncating at eight");
+manySourceTrigger.click();

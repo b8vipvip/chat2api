@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from .native_content_v1 import _safe_external_link
 
 
-MAX_TOOL_REFERENCES = 8
+MAX_TOOL_REFERENCES = 32
 _MAX_METADATA_NODES = 2048
 _MAX_METADATA_DEPTH = 6
 _ROOT_KEYS = (
