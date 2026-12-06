@@ -38,6 +38,19 @@ def test_chrome_bridge_contract_matches_manifest_bundle():
     assert manifest["version"] == RELEASE_VERSION
 
 
+def test_v313_worker_bundle_markers_and_preflight_share_the_release_contract():
+    manifest = json.loads((ROOT / "chrome_extension" / "manifest.json").read_text(encoding="utf-8"))
+    marker = (ROOT / "chrome_extension" / "content_bundle_marker_v48.js").read_text(encoding="utf-8")
+    contract = (ROOT / "chrome_extension" / "content_runtime_contract_v48.js").read_text(encoding="utf-8")
+    contract_v71 = (ROOT / "chrome_extension" / "content_runtime_contract_v71.js").read_text(encoding="utf-8")
+    preflight = (ROOT / "chrome_extension" / "background_runtime_preflight_v48.js").read_text(encoding="utf-8")
+    assert manifest["version"] == SERVER_RUNTIME_VERSION == CHROME_BRIDGE_BUNDLE_VERSION == "0.22.313"
+    assert 'bundle: "0.22.313"' in marker
+    assert 'REQUIRED_BUNDLE = "0.22.313"' in contract
+    assert 'REQUIRED_BUNDLE = "0.22.313"' in contract_v71
+    assert 'REQUIRED_BUNDLE = "0.22.313"' in preflight
+
+
 def test_v144_model_evidence_runtime_owners_are_in_manifest():
     manifest = json.loads((ROOT / "chrome_extension" / "manifest.json").read_text(encoding="utf-8"))
     main_scripts = manifest["content_scripts"][0]["js"]

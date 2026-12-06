@@ -2,7 +2,7 @@
   const KEY = "__CHAT2API_BACKGROUND_RUNTIME_PREFLIGHT_V71__";
   if (globalThis[KEY]) return;
 
-  // Worker bundle 0.22.312 keeps the mature bounded v71 preflight lifecycle.
+  // Worker bundle 0.22.313 keeps the mature bounded v71 preflight lifecycle.
   // request-v6 is the sole response terminal owner; network v55 supplies evidence only.
   const REQUIRED_BUNDLE = "0.22.313";
   const REQUIRED_REVISION = 71;

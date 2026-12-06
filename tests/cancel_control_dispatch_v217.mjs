@@ -26,7 +26,10 @@ const ctx = {
   console, Date, Map, Set, Promise,
   chrome: {
     runtime: { onMessage: { addListener() {} } },
-    tabs: { async get(id) {
+    tabs: { async sendMessage(_id,message) {
+      if(message?.type==="chat2api.page.visibility")return {visibility_state:"visible"};
+      return {ok:true};
+    }, async get(id) {
       if (id === 42 && tabExists) return { id: 42, windowId: 41 };
       if (id === 99) return { id: 99, windowId: 98 };
       throw new Error("No tab with id: " + id);

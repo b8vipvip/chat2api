@@ -17,6 +17,7 @@ const context={
     tabs:{
       get:async id=>id===tab.id?tab:null,
       sendMessage:async (id,message)=>{
+        if(message?.type==="chat2api.page.visibility")return {visibility_state:"visible"};
         sent.push({id,message});
         return {ok:true,revision:Number(message.revision)+1};
       },
@@ -68,6 +69,7 @@ const restartedContext={
     tabs:{
       get:async id=>id===tab.id?tab:null,
       sendMessage:async (id,message)=>{
+        if(message?.type==="chat2api.page.visibility")return {visibility_state:"visible"};
         sentAfterRestart.push({id,message});
         return {ok:true,revision:Number(message.revision)+1};
       },
