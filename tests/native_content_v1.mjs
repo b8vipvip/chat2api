@@ -3089,6 +3089,7 @@ assert.equal(duplicatePortalSnapshot,null,
     element.ownerDocument=dialogDocument;
     element.getRootNode=()=>dialogDocument;
   }
+  delete dialogTextCtx.__CHAT2API_NATIVE_CONTENT_V1__;
   runInNewContext(code,dialogTextCtx);
   const dialogApi=dialogTextCtx.__CHAT2API_NATIVE_CONTENT_V1__;
   const dialogRequestId="req_dialog_text_entry_123";
