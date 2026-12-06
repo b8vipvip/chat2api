@@ -3114,7 +3114,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         if tool_name == "create_file":
                             path, encoded_path = _github_file_path(payload.get("path"))
                             content = payload.get("content")
-                            if not isinstance(content, str) or len(content.encode("utf-8")) > 512 * 1024 or " " in content:
+                            if not isinstance(content, str) or len(content.encode("utf-8")) > 512 * 1024 or "\x00" in content:
                                 raise HTTPException(422, "content must be UTF-8 text up to 512 KiB", headers=_PRIVATE_HEADERS)
                             message = _github_commit_message(payload.get("message"))
                             body = {
@@ -3145,7 +3145,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         elif tool_name == "update_file":
                             path, encoded_path = _github_file_path(payload.get("path"))
                             content = payload.get("content")
-                            if not isinstance(content, str) or len(content.encode("utf-8")) > 512 * 1024 or " " in content:
+                            if not isinstance(content, str) or len(content.encode("utf-8")) > 512 * 1024 or "\x00" in content:
                                 raise HTTPException(422, "content must be UTF-8 text up to 512 KiB", headers=_PRIVATE_HEADERS)
                             message = _github_commit_message(payload.get("message"))
                             sha = _github_blob_sha(payload.get("sha"))
