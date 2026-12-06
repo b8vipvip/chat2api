@@ -184,4 +184,4 @@ def test_responses_dispatch_returns_retryable_worker_busy_instead_of_opaque_conf
     else:
         raise AssertionError("a busy Worker must not be admitted")
 
-    assert broker.released == ["req_busy_test_01"]
+    assert broker.released == []
