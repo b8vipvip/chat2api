@@ -48,5 +48,5 @@ def test_worker_list_uses_window_count_and_current_window_labels():
     assert "Worker 需要保持打开的窗口总数，包含正在执行请求的窗口" in columns
     assert "窗口数量=Worker 需要保持打开的窗口总数，包含正在执行请求的窗口" in worker_settings
     assert "并发设置" not in columns
-    assert "备用窗口" not in columns
+    assert '{key: "worker_settings", label: "窗口数量"}' in columns
     assert "备用窗口" not in worker_settings
