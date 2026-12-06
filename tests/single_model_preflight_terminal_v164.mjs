@@ -72,9 +72,11 @@ assert.equal(terminals.length,0,"no synthetic terminal for unrecognized effort c
 assert.equal(submitted.length,1,"the browser receives one real request");
 assert.equal(submitted[0].options.reasoning_level,undefined);
 assert.equal(submitted[0].options.effective_reasoning,null);
-assert.equal(eventLog.filter(event=>event.type==="chat.diagnostics").length,1);
-assert.equal(eventLog.find(event=>event.type==="chat.diagnostics").diagnostics.reasoning_default_unverified,true);
-assert.equal(eventLog.find(event=>event.type==="chat.diagnostics").diagnostics.model_selection_confirmation_method,
+const reasoningDiagnostics=eventLog.filter(event=>event.type==="chat.diagnostics"
+  && event.diagnostics?.reasoning_default_unverified===true);
+assert.equal(reasoningDiagnostics.length,1,
+  "the reasoning-control diagnostic remains unique even when routing emits visibility diagnostics");
+assert.equal(reasoningDiagnostics[0].diagnostics.model_selection_confirmation_method,
   "pre-send-live-menu-selected-row-v304");
 const beforeExtraHigh = eventLog.length;
 await ctx.handleServerMessage({
