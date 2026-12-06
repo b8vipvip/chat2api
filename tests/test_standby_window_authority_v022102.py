@@ -16,8 +16,8 @@ def test_worker_list_has_one_final_renderer_without_old_flash_passes() -> None:
     behavior = text("app/admin_worker_limits_clipboard_v121.js")
     legacy = text("app/admin_worker_presentation_v66.js")
 
-    assert '{key: "worker_settings", label: "并发设置"}' in canonical
-    assert '{key: "occupancy", label: "请求 / 备用窗口"}' in canonical
+    assert '{key: "worker_settings", label: "窗口数量"}' in canonical
+    assert '{key: "occupancy", label: "请求 / 当前窗口"}' in canonical
     assert 'table.style.visibility = "hidden"' in canonical
     assert 'Promise.all([' in canonical
     assert 'api("/api/admin/window-manager")' in canonical
@@ -26,7 +26,7 @@ def test_worker_list_has_one_final_renderer_without_old_flash_passes() -> None:
     assert 'jsonRequest("/api/admin/extensions")' not in behavior
     assert "installWorkerHooks" not in behavior
     assert "setTimeout(() => { installWorkerHooks" not in behavior
-    assert 'renderer: "canonical-worker-list-v152"' in behavior
+    assert 'renderer: "canonical-worker-list-v153"' in behavior
 
     assert 'retired_renderer: true' in legacy
     assert "setTimeout(() => refresh(true)" not in legacy
@@ -37,12 +37,12 @@ def test_standby_target_excludes_active_and_five_minute_route_leases() -> None:
     pool = text("chrome_extension/conversation_persistent_pool_v132.js")
     router = text("chrome_extension/conversation_routing.js")
 
-    assert 'const STANDBY_SEMANTICS_REVISION = 152' in pool
+    assert 'const STANDBY_SEMANTICS_REVISION = 153' in pool
     assert 'function standbyRows(rows, value)' in pool
     assert '!assigned.has(row.window_id)' in pool
     assert '!busy.has(row.window_id)' in pool
     assert 'while (rows.length < requiredTotal && rows.length < MAX_PHYSICAL_WINDOWS)' in pool
-    assert 'post-admission-standby-refill-v152' in pool
+    assert 'post-admission-window-count-v153' in pool
     assert 'route.window_owned = true' in pool
     assert 'markPooledRoute' not in pool
     assert 'reassign-idle-persistent-route' not in pool
@@ -65,6 +65,8 @@ def test_live_window_truth_distinguishes_standby_in_use_and_leased() -> None:
     assert 'standby_count:' in observer
     assert 'leased_count:' in observer
     assert 'standby_window_count' in server
+    assert 'current_window_count' in server
+    assert 'current_window_count' in server
     assert 'api_key_name' in server
     assert 'return "CHAT2API_API_KEY"' in server
     assert 'return `正在接待${name || "API请求"}`' in admin

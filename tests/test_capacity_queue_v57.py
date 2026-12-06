@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 import tempfile
 import time
@@ -71,7 +72,7 @@ def test_v57_remains_historical_but_v58_is_final_entry_owner() -> None:
     assert 'PATCH_ID = "worker-key-capacity-queue-v57"' in old
     assert "install_capacity_queue_v57_patch" not in hook
     assert "install_capacity_scheduler_v58" in hook
-    assert 'PATCH_ID = "server-single-authority-scheduler-v58"' in new
+    assert 'PATCH_ID = "server-single-authority-window-count-v59"' in new
     assert 'broker.create = create' in new
     assert 'broker.release = release' in new
     assert '"api_key_capacity_limit": None' in new
@@ -160,27 +161,39 @@ def test_v58_even_one_verified_spare_cannot_overrun_single_request_cap() -> None
 
 
 
-def test_v58_serializes_requests_for_a_foreground_only_chatgpt_page() -> None:
+def test_v59_legacy_focus_flag_does_not_reduce_configured_window_count() -> None:
     async def scenario() -> None:
         with tempfile.TemporaryDirectory() as tmp:
+            # Existing max_concurrency=5 is migrated to the new total window_count.
+            (Path(tmp) / "capacity_v57.json").write_text(json.dumps({
+                "version": 58,
+                "workers": {"ext_test": {"max_concurrency": 5}},
+            }), encoding="utf-8")
             _app, registry, broker = build_v58(tmp)
+            # Older Workers may retain this metadata until their next status update.
             registry.clients["ext_test"].metadata["worker_page_focus_required"] = True
-            first = await broker.create("focus_req_1", "ext_test")
-            second_task = asyncio.create_task(broker.create("focus_req_2", "ext_test"))
-            await asyncio.sleep(0.06)
+            states = [await broker.create(f"focus_req_{i}", "ext_test") for i in range(1, 6)]
             snapshot = broker.capacity_snapshot("ext_test")
-            assert snapshot["limit_units"] == 1
-            assert snapshot["configured_limit_units"] == 3
-            assert snapshot["worker_page_focus_required"] is True
-            assert snapshot["limit_source"] == "foreground-page-focus-serialization-v1"
-            assert not second_task.done()
-            await registry.send("ext_test", {"type": "chat.request", "request_id": first.request_id})
+            assert snapshot["limit_units"] == 5
+            assert snapshot["configured_limit_units"] == 5
+            assert snapshot["window_count"] == 5
+            assert snapshot["limit_source"] == "configured-window-count-v59"
+            assert "worker_page_focus_required" not in snapshot
+            assert snapshot["active_requests"] == 5
+
+            sixth_task = asyncio.create_task(broker.create("focus_req_6", "ext_test"))
+            await asyncio.sleep(0.06)
+            assert not sixth_task.done()
+            await registry.send("ext_test", {"type": "chat.request", "request_id": states[0].request_id})
             routing = registry.sent[-1][1]["routing"]
-            assert routing["worker_limit"] == 1
-            assert routing["worker_focus_serialization_required"] is True
-            await broker.release(first.request_id)
-            second = await asyncio.wait_for(second_task, timeout=1.6)
-            await broker.release(second.request_id)
+            assert routing["worker_limit"] == 5
+            assert routing["window_count"] == 5
+            assert routing["worker_page_focus_required"] is False
+            assert routing["worker_focus_serialization_required"] is False
+            await broker.release(states[0].request_id)
+            sixth = await asyncio.wait_for(sixth_task, timeout=1.6)
+            for state in (*states[1:], sixth):
+                await broker.release(state.request_id)
 
     asyncio.run(scenario())
 
@@ -214,12 +227,12 @@ def test_release_contract_is_v02275_and_worker_bundle_0831() -> None:
     marker = read("chrome_extension/content_bundle_marker_v48.js")
     preflight = read("chrome_extension/background_runtime_preflight_v48.js")
     contract = read("chrome_extension/content_runtime_contract_v48.js")
-    assert 'SERVER_RUNTIME_VERSION = "0.22.315"' in runtime
-    assert 'CHROME_BRIDGE_BUNDLE_VERSION = "0.22.315"' in runtime
-    assert '"version": "0.22.315"' in manifest
-    assert 'bundle: "0.22.315"' in marker
-    assert 'REQUIRED_BUNDLE = "0.22.315"' in preflight
-    assert 'REQUIRED_BUNDLE = "0.22.315"' in contract
+    assert 'SERVER_RUNTIME_VERSION = "0.22.316"' in runtime
+    assert 'CHROME_BRIDGE_BUNDLE_VERSION = "0.22.316"' in runtime
+    assert '"version": "0.22.316"' in manifest
+    assert 'bundle: "0.22.316"' in marker
+    assert 'REQUIRED_BUNDLE = "0.22.316"' in preflight
+    assert 'REQUIRED_BUNDLE = "0.22.316"' in contract
     assert '"capacity_scheduler_v58": True' in runtime
     assert '"worker_single_route_authority_v30": True' in runtime
     assert '"window_observer_v90": True' in runtime

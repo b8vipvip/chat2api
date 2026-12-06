@@ -183,7 +183,7 @@
     const leased = Math.max(0, Number(truth.leased_route_windows || 0));
     const inUse = Math.max(0, Number(truth.in_use_windows || 0));
     const currentWindows = Math.max(0, Number(truth.current_windows ?? (standby + leased + inUse)));
-    if (Number(state.truth_revision || 0) < 89) {
+    if (Number(state.truth_revision || 0) < 90) {
       box.className = "warnText";
       box.textContent = "当前服务端尚未启用实时物理窗口核验。";
       return;

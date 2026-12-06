@@ -6,17 +6,16 @@ from fastapi import FastAPI, Header, HTTPException
 
 
 PATCH_VERSION = "0.21.13"
-# The historical reserve-window fields remain zero because the speculative
-# reserve pool is retired. The configured Worker window target is now an
-# explicit persistent/prewarmed physical pool owned by v132, while the legacy
-# five-minute value describes logical route compatibility only and never closes
-# physical pooled windows.
+# Historical reserve-window fields remain zero. The configured Worker window_count
+# is the complete persistent physical-window total, including active windows.
+# The legacy five-minute value describes logical route compatibility only and
+# never closes physical pooled windows.
 ROUTE_IDLE_CLOSE_SECONDS = 5 * 60
 PERSISTENT_WINDOW_IDLE_CLOSE_SECONDS = 0
 MAX_RESERVE_WINDOW_TARGET = 0
 MIN_WINDOW_TARGET = 1
 MAX_WINDOW_TARGET = 32
-PERSISTENT_WINDOW_POLICY = "persistent-prewarmed-total-window-pool-v132"
+PERSISTENT_WINDOW_POLICY = "persistent-prewarmed-window-count-v153"
 WINDOW_DECISION_AUTHORITY = "persistent-window-pool-v132"
 LOGICAL_ROUTE_AUTHORITY = "conversation-routing-v30"
 ROUTE_WINDOW_AUTHORITY = "conversation-routing-v30+persistent-pool-v132"
@@ -80,11 +79,11 @@ def install_v21_13_patch(app: FastAPI) -> FastAPI:
             persistent_target = _window_target(configured, configured)
         if callable(window_source_for):
             try:
-                persistent_source = str(window_source_for(client_id) or "concurrency")[:40]
+                persistent_source = str(window_source_for(client_id) or "window_count")[:40]
             except Exception:
-                persistent_source = "concurrency"
+                persistent_source = "window_count"
         else:
-            persistent_source = "concurrency"
+            persistent_source = "window_count"
 
         return {
             # Legacy speculative-reserve compatibility fields. The v132 pool is
@@ -96,7 +95,8 @@ def install_v21_13_patch(app: FastAPI) -> FastAPI:
             "max_reserve_window_target": MAX_RESERVE_WINDOW_TARGET,
             "speculative_worker_windows": False,
 
-            "worker_concurrency": configured,
+            "worker_window_count": persistent_target,
+            "worker_concurrency": configured,  # compatibility alias
             "persistent_worker_windows": True,
             "prewarmed_worker_windows": True,
             "persistent_window_pool": True,
@@ -108,7 +108,7 @@ def install_v21_13_patch(app: FastAPI) -> FastAPI:
             "window_decision_authority": WINDOW_DECISION_AUTHORITY,
             "logical_route_authority": LOGICAL_ROUTE_AUTHORITY,
             "route_window_authority": ROUTE_WINDOW_AUTHORITY,
-            "server_scheduler_authority": "server-single-authority-scheduler-v58",
+            "server_scheduler_authority": "server-single-authority-window-count-v59",
             "version": PATCH_VERSION,
         }
 

@@ -544,15 +544,15 @@
       deferred, skipped: false, reason };
   }
 
-  function requiredWindowTotal(target, routed, occupied, compact = false) {
+  function requiredWindowTotal(target, unavailable, occupied, compact = false) {
     const baseline = normalizeTarget(target) || 0;
     if (!baseline) return 0;
     if (compact) return Math.min(1, baseline);
-    // N is the complete physical window total, including active and route-owned windows.
-    // Never add an overflow standby when all N windows are occupied.
-    const routedCount = Math.max(0, Number(routed) || 0);
+    // N is the complete physical window total, including active and route-leased windows.
+    // Count the union of route-owned and reserved physical windows; never add N+1.
+    const unavailableCount = Math.max(0, Number(unavailable) || 0);
     const occupiedCount = Math.max(0, Number(occupied) || 0);
-    return Math.max(baseline, routedCount, occupiedCount);
+    return Math.max(baseline, unavailableCount, occupiedCount);
   }
 
   function snapshotFrom(rows, value, auth, isDisabled) {
@@ -563,20 +563,25 @@
     const busy = busyWindowIds(value);
     const physicalIds = new Set(rows.map(row => row.window_id));
     // Ignore stale reservation/route IDs that no longer identify an open physical window.
-    const physicalBusyCount = [...busy].filter(id => physicalIds.has(id)).length;
+    const physicalBusyIds = new Set([...busy].filter(id => physicalIds.has(id)));
+    const physicalBusyCount = physicalBusyIds.size;
     const routableRows = rows.filter(row => row.routable);
     const unroutableRows = rows.filter(row => !row.routable);
     const runtimeReadyRows = routableRows.filter(row => row.runtime_ready === true);
     const routedRows = routableRows.filter(row => assigned.has(row.window_id));
+    // Route-owned idle windows and active reservations are both unavailable to
+    // another request; use their physical union rather than counting either alone.
+    const unavailableIds = new Set([...routedRows.map(row => row.window_id), ...physicalBusyIds]);
+    const unavailableCount = unavailableIds.size;
     const standby = standbyRows(rows, value);
     const inUse = routedRows.filter(row => busy.has(row.window_id)).length;
     const leased = routedRows.filter(row => !busy.has(row.window_id)).length;
     const compactStandby = isDisabled || explicitLogout;
     // target is the complete current-window total, including active requests.
     // No N+1 overflow window is created; on release, reconcile back to N.
-    const effective = requiredWindowTotal(target, routedRows.length, physicalBusyCount, compactStandby);
+    const effective = requiredWindowTotal(target, unavailableCount, physicalBusyCount, compactStandby);
     const expectedReady = target && !compactStandby
-      ? Math.max(0, effective - routedRows.length) : 0;
+      ? Math.max(0, effective - unavailableCount) : 0;
     return {
       version: 132,
       revision: 132,
@@ -590,6 +595,8 @@
       baseline_total: target,
       required_total: effective,
       required_idle: expectedReady,
+      unavailable_physical_total: unavailableCount,
+      busy_physical_total: physicalBusyCount,
       total: rows.length,
       routable_total: routableRows.length,
       unroutable_total: unroutableRows.length,
@@ -721,12 +728,16 @@
     // windows. Number(null) becomes 0 in legacy route maps, which must NOT
     // count as an occupied window and accidentally shrink a healthy spare.
     const physicalIds = new Set(rows.map(row => row.window_id));
-    const busyCount = [...busyWindowIds(value)].filter(id => physicalIds.has(id)).length;
-    const routedCount = [...routeByWindow(value).keys()].filter(id => physicalIds.has(id)).length;
-    const requiredTotal = requiredWindowTotal(target, routedCount, busyCount, compactStandby);
+    const physicalBusyIds = new Set([...busyWindowIds(value)].filter(id => physicalIds.has(id)));
+    const routedIds = new Set([...routeByWindow(value).keys()].filter(id => physicalIds.has(id)));
+    const unavailableIds = new Set([...routedIds, ...physicalBusyIds]);
+    const busyCount = physicalBusyIds.size;
+    const routedCount = routedIds.size;
+    const unavailableCount = unavailableIds.size;
+    const requiredTotal = requiredWindowTotal(target, unavailableCount, busyCount, compactStandby);
     // Only unused, unassigned windows may be shrunk. Routes and active work
     // belong to the conversation router; a pool reconciliation never kills them.
-    const idleTarget = Math.max(0, requiredTotal - routedCount);
+    const idleTarget = Math.max(0, requiredTotal - unavailableCount);
     const standbyTarget = compactStandby ? Math.min(1, target) : idleTarget;
     const reduced = await shrinkStandby(value, rows, standbyTarget, reason);
     rows = reduced.rows;

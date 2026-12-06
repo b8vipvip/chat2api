@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = "0.22.102-capacity-v152";
+  const VERSION = "0.22.102-capacity-v153";
   const MIN_LIMIT = 1;
   const MAX_LIMIT = 32;
   let keyRenderInFlight = false;
@@ -38,14 +38,14 @@
   globalThis.chat2apiActionToast = showActionResult;
 
   // v0.22.102: Worker settings/list rendering has one structural owner only:
-  // app/admin_extension_columns.js (canonical-worker-list-v152).  The former
+  // app/admin_extension_columns.js (canonical-worker-list-v153).  The former
   // v59 renderer is deliberately retired instead of being kept as a hidden or
   // delayed fallback, because it caused the old table to flash on every refresh.
   globalThis.__CHAT2API_WORKER_SETTINGS_RENDER_OWNER_V59__ = Object.freeze({
     retired: true,
     structural_owner: false,
-    delegated_to: "admin_extension_columns-v152",
-    renderer: "canonical-worker-list-v152",
+    delegated_to: "admin_extension_columns-v153",
+    renderer: "canonical-worker-list-v153",
   });
 
   // API Key concurrency editor retired. Only real Worker capacity is bounded.

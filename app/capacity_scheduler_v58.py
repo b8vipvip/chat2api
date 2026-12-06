@@ -443,8 +443,8 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
                 "worker_limit": worker_limit(client_id),
                 "window_count": worker_window_count(client_id),
                 "max_concurrency": worker_window_count(client_id),
-                "worker_page_focus_required": worker_page_focus_required(client_id),
-                "worker_focus_serialization_required": worker_page_focus_required(client_id),
+                "worker_page_focus_required": False,
+                "worker_focus_serialization_required": False,
                 "window_baseline_total": worker_baseline_total(client_id),
                 # A v132-verified physical standby is reserved exactly once at
                 # admission. Carry its identity through to the actual Chrome

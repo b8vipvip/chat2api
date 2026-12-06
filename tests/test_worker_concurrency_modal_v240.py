@@ -25,6 +25,6 @@ def test_v240_admin_script_urls_refresh_after_old_browser_cache():
     limits = (ROOT / "app/worker_limits_clipboard_v121_patch.py").read_text(encoding="utf-8")
     unified = (ROOT / "app/worker_auto_login_v153_patch.py").read_text(encoding="utf-8")
     assert 'f"?v={CHROME_BRIDGE_BUNDLE_VERSION}"' in runtime
-    assert 'ASSET_RELEASE = "0.22.292"' in limits
-    assert '?v=0.22.292' in unified
+    assert 'ASSET_RELEASE = "0.22.316"' in limits
+    assert '?v=0.22.316' in unified
     assert "data-v121-windows" not in (ROOT / "app/admin_extension_columns.js").read_text(encoding="utf-8")

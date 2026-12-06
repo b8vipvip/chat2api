@@ -148,15 +148,16 @@ def test_runtime_config_retires_speculative_reserve_but_advertises_persistent_po
     assert payload["reserve_window_target"] == 0
     assert payload["max_reserve_window_target"] == 0
     assert payload["worker_concurrency"] == 5
+    assert payload["worker_window_count"] == 5
     assert payload["route_idle_close_seconds"] == 300
     assert payload["route_idle_close_applies_to_physical_pool"] is False
     assert payload["speculative_worker_windows"] is False
     assert payload["persistent_worker_windows"] is True
     assert payload["prewarmed_worker_windows"] is True
-    assert payload["persistent_window_policy"] == "persistent-prewarmed-total-window-pool-v132"
+    assert payload["persistent_window_policy"] == "persistent-prewarmed-window-count-v153"
     assert payload["window_decision_authority"] == "persistent-window-pool-v132"
     assert payload["route_window_authority"] == "conversation-routing-v30+persistent-pool-v132"
-    assert payload["server_scheduler_authority"] == "server-single-authority-scheduler-v58"
+    assert payload["server_scheduler_authority"] == "server-single-authority-window-count-v59"
 
 
 def test_console_and_bridge_expose_server_capacity_and_persistent_window_controls() -> None:
@@ -172,13 +173,13 @@ def test_console_and_bridge_expose_server_capacity_and_persistent_window_control
     assert "data-v121-concurrency" not in canonical
     assert "data-v121-windows" not in canonical
     assert "data-v121-save-limits" in behavior
-    assert '{key: "worker_settings", label: "并发设置"}' in canonical
+    assert '{key: "worker_settings", label: "窗口数量"}' in canonical
     assert '/api/admin/extensions/${encodeURIComponent(clientId)}/capacity-v57' in behavior
     assert '/api/admin/extensions/${encodeURIComponent(clientId)}/capacity/apply' not in behavior
     assert '/api/admin/extensions/${encodeURIComponent(clientId)}/windows/limit' not in behavior
-    assert 'renderer: "canonical-worker-list-v152"' in behavior
+    assert 'renderer: "canonical-worker-list-v153"' in behavior
     assert "data-worker-window-editor" not in legacy
-    assert 'delegated_to: "admin_extension_columns-v152"' in legacy
+    assert 'delegated_to: "admin_extension_columns-v153"' in legacy
 
     assert '"background_capacity_control_v35.js"' in entry
     assert '"background_capacity_control_v36.js"' in entry
@@ -189,7 +190,7 @@ def test_console_and_bridge_expose_server_capacity_and_persistent_window_control
     assert 'action === "windows.limit"' in control
     assert "__CHAT2API_WINDOW_OBSERVER_V90__" in control
     assert "__CHAT2API_PERSISTENT_WINDOW_POOL_V132__" in control
-    assert "persistent-prewarmed-total-window-pool-v132" in control
+    assert "persistent-prewarmed-window-count-v153" in control
     assert "__CHAT2API_RESERVE_POOL_V29__" not in control
     assert "__CHAT2API_TAB_SUPERVISOR_V32__" not in control
     assert "chrome.windows.create" not in control

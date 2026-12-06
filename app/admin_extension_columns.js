@@ -141,7 +141,7 @@
   function canonicalHeaderHtml() {
     return COLUMNS.map(({key, label}) => {
       const health = key === "network" || key === "chatgpt" ? ` data-chat2api-health-column="${key}"` : "";
-      const owner = key === "worker_settings" ? ' data-chat2api-structural-owner="worker-settings-v152"' : "";
+      const owner = key === "worker_settings" ? ' data-chat2api-structural-owner="worker-settings-v153"' : "";
       const title = key === "worker_settings"
         ? ' title="Worker 需要保持打开的窗口总数，包含正在执行请求的窗口"'
         : key === "occupancy" ? ' title="正在执行的请求数 / 当前打开的物理窗口总数（包含执行中的窗口）"' : "";
@@ -290,7 +290,7 @@
       <td data-chat2api-column-key="device_id"><code>${esc(row.device_id || row.metadata?.device_id || "-")}</code></td>
             <td data-chat2api-column-key="account_type">${accountPill(row)}</td>
       <td data-chat2api-column-key="status">${statusPill(row)}</td>
-      <td data-chat2api-column-key="worker_settings" data-chat2api-structural-owner="worker-settings-v152">${limitEditor(row)}</td>
+      <td data-chat2api-column-key="worker_settings" data-chat2api-structural-owner="worker-settings-v153">${limitEditor(row)}</td>
       <td data-chat2api-column-key="last_seen">${typeof fmtTime === "function" ? fmtTime(row.last_seen_at) : esc(row.last_seen_at || "-")}</td>
             <td data-chat2api-column-key="chatgpt" data-chat2api-health-cell="chatgpt" class="${login.cls}">${esc(login.text)}</td>
       <td data-chat2api-column-key="actions">${workerActions(row)}</td>

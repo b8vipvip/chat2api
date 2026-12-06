@@ -21,6 +21,12 @@ def test_configured_window_count_is_the_request_admission_ceiling():
     assert '"available_units": max(0, limit - used)' in scheduler
     assert '"current_window_count_includes_active": True' in scheduler
     assert '"reserve_window_target": 0' in scheduler
+    assert 'metadata.get("worker_page_focus_required")' not in scheduler
+    assert 'foreground-page-focus-serialization-v1' not in scheduler
+    background = src("chrome_extension/background.js")
+    model = src("chrome_extension/background_model_library_v145.js")
+    assert "worker_page_focus_required: false" in background
+    assert "worker_page_focus_required: false" in model
 
 
 def test_window_manager_displays_physical_state_without_false_unavailable_standby():

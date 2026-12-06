@@ -22,7 +22,7 @@ def test_persistent_pool_is_active_routing_layer() -> None:
     assert router < limiter < pool < restore < dispatch
 
     source = text("chrome_extension/conversation_persistent_pool_v132.js")
-    assert 'policy: "persistent-prewarmed-total-window-pool-v132"' in source
+    assert 'policy: "persistent-prewarmed-window-count-v153"' in source
     assert 'const target = normalizeTarget(state.target)' in source
     assert 'row.runtime_ready === true' in source
     assert 'validateIdleRuntime' in source
@@ -31,14 +31,18 @@ def test_persistent_pool_is_active_routing_layer() -> None:
     assert '!busy.has(row.window_id)' in source
     assert 'standby.length >= expectedReady' in source
     assert 'standby_semantics_revision: STANDBY_SEMANTICS_REVISION' in source
-    assert 'const STANDBY_SEMANTICS_REVISION = 152' in source
+    assert 'const STANDBY_SEMANTICS_REVISION = 153' in source
     assert 'await createStandby(reason)' in source
+    assert 'const MAX_PHYSICAL_WINDOWS = MAX_TARGET;' in source
+    assert 'physicalBusyIds = new Set([...busy].filter(id => physicalIds.has(id)))' in source
     assert 'while (rows.length < requiredTotal && rows.length < MAX_PHYSICAL_WINDOWS)' in source
+    assert 'createStandby("request-admission")' not in source
+    assert 'unavailableIds = new Set([...routedRows.map(row => row.window_id), ...physicalBusyIds])' in source
     assert 'const DOCUMENT_SETTLE_MS = 4000' in source
     assert 'const RUNTIME_RETRY_COOLDOWN_MS = 15000' in source
     assert 'runtime_loading_total:' in source
     assert 'route.window_owned = true' in source
-    assert 'post-admission-standby-refill-v152' in source
+    assert 'post-admission-window-count-v153' in source
     assert 'worker_persistent_window_pool_exhausted' in source
     assert 'if (!await loginReady().catch(() => false)) return null;' in source
 
@@ -50,7 +54,11 @@ def test_persistent_pool_is_active_routing_layer() -> None:
 def test_persistent_pool_keeps_configured_unassigned_standby_cardinality() -> None:
     source = text("chrome_extension/conversation_persistent_pool_v132.js")
     assert 'let rows = await physicalWindows();' in source
+    assert 'const MAX_PHYSICAL_WINDOWS = MAX_TARGET;' in source
+    assert 'physicalBusyIds = new Set([...busy].filter(id => physicalIds.has(id)))' in source
     assert 'while (rows.length < requiredTotal && rows.length < MAX_PHYSICAL_WINDOWS)' in source
+    assert 'createStandby("request-admission")' not in source
+    assert 'unavailableIds = new Set([...routedRows.map(row => row.window_id), ...physicalBusyIds])' in source
     assert 'const compactStandby = isDisabled || auth.explicit_logout === true;' in source
     assert 'const standbyTarget = compactStandby ? Math.min(1, target) : idleTarget;' in source
     assert 'Math.max(0, rows.length - effective)' in source
@@ -144,7 +152,7 @@ def test_capacity_control_uses_persistent_pool_as_window_authority() -> None:
     source = text("chrome_extension/background_capacity_control_v35.js")
     assert '__CHAT2API_PERSISTENT_WINDOW_POOL_V132__' in source
     assert 'pool.setTarget(target, cleanSource)' in source
-    assert 'persistent-prewarmed-total-window-pool-v132' in source
+    assert 'persistent-prewarmed-window-count-v153' in source
     assert 'const standby = Number(snapshot.idle || snapshot.standby || 0);' in source
     assert 'snapshot.target_reached === true' in source
     assert 'window_decision_authority: "persistent-window-pool-v132"' in source
@@ -155,14 +163,14 @@ def test_admin_copy_describes_persistent_windows_without_legacy_helper_copy() ->
     behavior = text("app/admin_worker_limits_clipboard_v121.js")
     canonical = text("app/admin_extension_columns.js")
     identity = text("app/admin_worker_identity_v131.js")
-    assert "满载时自动增加的备用窗口不增加并发名额" in behavior
-    assert "最大并发请求数 N；满载时额外保留一个不参与调度的备用窗口" in canonical
+    assert "窗口数量=Worker 需要保持打开的窗口总数，包含正在执行请求的窗口" in behavior
+    assert 'title="Worker 需要保持打开的窗口总数，包含正在执行请求的窗口"' in canonical
     assert "extensionDeviceBody" not in identity
 
 
 def test_worker_extension_bundle_advertises_pool_contract() -> None:
     manifest = json.loads(text("chrome_extension/manifest.json"))
-    assert manifest["version"] == "0.22.315"
+    assert manifest["version"] == "0.22.316"
     assert "persistent prewarmed" in manifest["description"]
 
 

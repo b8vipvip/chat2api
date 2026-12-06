@@ -55,5 +55,5 @@ def test_v0836_bundle_requires_new_worker_installation_epoch() -> None:
 def test_v02285_keeps_physical_pool_idle_close_disabled() -> None:
     runtime = read("app/v21_13_patch.py")
     assert "PERSISTENT_WINDOW_IDLE_CLOSE_SECONDS = 0" in runtime
-    assert 'PERSISTENT_WINDOW_POLICY = "persistent-prewarmed-total-window-pool-v132"' in runtime
+    assert 'PERSISTENT_WINDOW_POLICY = "persistent-prewarmed-window-count-v153"' in runtime
     assert 'WINDOW_DECISION_AUTHORITY = "persistent-window-pool-v132"' in runtime

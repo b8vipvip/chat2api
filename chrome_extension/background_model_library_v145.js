@@ -132,7 +132,7 @@
       type: "extension.status",
       metadata: {
         extension_version: chrome.runtime.getManifest().version,
-        worker_page_focus_required: true,
+        worker_page_focus_required: false
         tab_count: tabs.length,
         bound_tab_id: bound?.id || null,
         bound_url: bound?.url || "",

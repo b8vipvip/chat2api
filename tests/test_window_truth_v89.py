@@ -58,7 +58,7 @@ def test_legacy_v89_refresh_source_remains_inspectable_but_v90_observer_owns_rep
 
 def test_server_never_promotes_cached_active_rows_without_fresh_proof() -> None:
     source = text("app/window_manager_v88_patch.py")
-    assert "LIVE_TRUTH_REVISION = 89" in source
+    assert "LIVE_TRUTH_REVISION = 90" in source
     assert "LIVE_TRUTH_MIN_BUNDLE = (0, 8, 27)" in source
     assert '"type": "window.manager.refresh"' in source
     assert "_snapshot_updated_at(row) > before.get(client_id, 0)" in source
@@ -78,12 +78,12 @@ def test_admin_surfaces_verified_standby_and_suppressed_history_state() -> None:
     assert "wmTruthStatus" in ui
     assert "实时物理核验" in ui
     assert "历史缓存" in ui
-    assert "备用窗口" in ui
+    assert "当前窗口数" in ui
     assert "已完成待关闭" in ui
-    assert '{key: "occupancy", label: "请求 / 备用窗口"}' in worker_ui
+    assert '{key: "occupancy", label: "请求 / 当前窗口"}' in worker_ui
     assert 'api("/api/admin/window-manager")' in worker_ui
     assert "function truthByClient(payload)" in worker_ui
-    assert "standby_window_count" in worker_ui
+    assert "current_window_count" in worker_ui
     assert 'retired_renderer: true' in retired
 
 

@@ -38,8 +38,8 @@ def test_extension_console_uses_canonical_worker_settings_column():
 
     assert 'retired: true' in retired
     assert 'structural_owner: false' in retired
-    assert 'delegated_to: "admin_extension_columns-v152"' in retired
-    assert 'renderer: "canonical-worker-list-v152"' in retired
+    assert 'delegated_to: "admin_extension_columns-v153"' in retired
+    assert 'renderer: "canonical-worker-list-v153"' in retired
     assert "data-worker-window-editor" not in retired
     assert "data-worker-max" not in retired
     assert "data-worker-reserve" not in retired
@@ -52,9 +52,9 @@ def test_extension_console_uses_canonical_worker_settings_column():
     assert "showActionResult" in retired
     assert "setInterval(" not in retired
 
-    assert '{key: "worker_settings", label: "并发设置"}' in canonical
-    assert '{key: "occupancy", label: "请求 / 备用窗口"}' in canonical
-    assert 'data-chat2api-structural-owner="worker-settings-v152"' in canonical
+    assert '{key: "worker_settings", label: "窗口数量"}' in canonical
+    assert '{key: "occupancy", label: "请求 / 当前窗口"}' in canonical
+    assert 'data-chat2api-structural-owner="worker-settings-v153"' in canonical
     assert "data-v121-concurrency" not in canonical
     assert "data-v121-inline-input" in behavior
     assert "data-v121-windows" not in canonical
@@ -69,7 +69,7 @@ def test_extension_console_uses_canonical_worker_settings_column():
     assert '/api/admin/extensions/${encodeURIComponent(clientId)}/windows/limit' not in behavior
     assert "method:'PUT'" in behavior
     assert 'method:"POST"' in behavior
-    assert 'renderer: "canonical-worker-list-v152"' in behavior
+    assert 'renderer: "canonical-worker-list-v153"' in behavior
 
 
 def test_live_concurrency_summary_uses_runtime_limit_for_each_client():

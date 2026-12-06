@@ -50,14 +50,14 @@ def test_window_limit_guard_remains_compatibility_admission_layer_for_persistent
 
     assert "chrome.windows.create" in pool
     assert "chrome.windows.remove" in pool
-    assert "persistent-prewarmed-total-window-pool-v132" in pool
+    assert "persistent-prewarmed-window-count-v153" in pool
     assert 'standby_excludes_routed_windows: true' in pool
     assert 'route.window_owned = true' in pool
-    assert 'post-admission-standby-refill-v152' in pool
+    assert 'post-admission-window-count-v153' in pool
     assert 'action === "windows.limit"' in control
     assert 'window_decision_authority: "persistent-window-pool-v132"' in control
     assert 'routing["worker_window_limit"] = window_limit_for(client_id)' in server
-    assert 'return concurrency_for(client_id)' in server
+    assert 'return window_count_for(client_id)' in server
     assert 'status_code=409' in server
 
 
@@ -135,7 +135,7 @@ def test_worker_settings_ui_has_one_hard_concurrency_field_and_no_standby_overri
     patch = (ROOT / "app" / "worker_limits_clipboard_v121_patch.py").read_text(encoding="utf-8")
     identity = (ROOT / "app" / "admin_worker_identity_v131.js").read_text(encoding="utf-8")
 
-    assert '{key: "worker_settings", label: "并发设置"}' in canonical
+    assert '{key: "worker_settings", label: "窗口数量"}' in canonical
     assert '/capacity-v57`' in behavior
     assert '/windows/limit`' not in behavior
     assert '[data-v121-windows]' not in behavior
@@ -150,7 +150,7 @@ def test_worker_settings_ui_has_one_hard_concurrency_field_and_no_standby_overri
     assert 'install_worker_limits_clipboard_v121_patch(app)' in entry
     assert 'install_worker_limits_clipboard_v121_patch(app)' not in presentation
     assert '?v={ASSET_RELEASE}' in patch
-    assert "满载时自动增加的备用窗口不增加并发名额" in behavior
+    assert "窗口数量=Worker 需要保持打开的窗口总数，包含正在执行请求的窗口" in behavior
     assert "data-v121-limit-note" in behavior
     assert "data-v121-save-limits" in behavior
     assert "data-v121-inline-input" in behavior
@@ -158,7 +158,7 @@ def test_worker_settings_ui_has_one_hard_concurrency_field_and_no_standby_overri
     assert "extensionDeviceBody" not in identity
 
     # v121 no longer owns rows, fetches extension data, or adds delayed passes.
-    assert 'renderer: "canonical-worker-list-v152"' in behavior
+    assert 'renderer: "canonical-worker-list-v153"' in behavior
     assert 'jsonRequest("/api/admin/extensions")' not in behavior
     assert "installWorkerHooks" not in behavior
     assert "setTimeout(() => { installWorkerHooks" not in behavior

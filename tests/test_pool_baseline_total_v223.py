@@ -1,5 +1,6 @@
-"""Physical standby is one canonical routable state; N is normal TOTAL count."""
+"""Worker window_count is the complete physical total, including active windows."""
 from pathlib import Path
+import json
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -9,7 +10,7 @@ def source(path):
     return (ROOT / path).read_text(encoding="utf-8")
 
 
-def test_window_policy_busy_zero_one_two_three_then_release():
+def test_window_policy_keeps_total_count_fixed_while_requests_are_busy():
     result = subprocess.run(
         ["node", str(ROOT / "tests/pool_baseline_total_v223.mjs")],
         capture_output=True, text=True, timeout=20,
@@ -17,41 +18,50 @@ def test_window_policy_busy_zero_one_two_three_then_release():
     assert result.returncode == 0, result.stderr + result.stdout
 
 
-def test_worker_admission_is_fixed_at_configured_n_despite_extra_window():
+def test_legacy_max_concurrency_setting_migrates_to_window_count(tmp_path):
+    from app.capacity_scheduler_v58 import _load_worker_limits, _save_worker_limits
+
+    config_path = tmp_path / "capacity_v57.json"
+    config_path.write_text(json.dumps({
+        "version": 58,
+        "default_worker_concurrency": 3,
+        "workers": {"ext_GwSBmU9MGQTc": {"max_concurrency": 5, "reserve_windows": 0}},
+    }), encoding="utf-8")
+
+    config = _load_worker_limits(config_path)
+    assert config["default_window_count"] == 3
+    assert config["workers"]["ext_GwSBmU9MGQTc"]["window_count"] == 5
+
+    _save_worker_limits(config_path, config)
+    saved = json.loads(config_path.read_text(encoding="utf-8"))
+    assert saved["version"] == 59
+    assert saved["workers"]["ext_GwSBmU9MGQTc"]["window_count"] == 5
+    assert saved["workers"]["ext_GwSBmU9MGQTc"]["max_concurrency"] == 5
+
+
+def test_worker_admission_uses_window_count_and_has_no_hidden_focus_cap():
     server = source("app/capacity_scheduler_v58.py")
-    assert 'def worker_baseline_total(client_id: str) -> int:' in server
-    assert 'def worker_limit(client_id: str) -> int:' in server
-    assert 'worker_pool_ready_window_ids' in server
-    assert 'pool_window_claims' in server
-    assert 'held.pop(str(request_id), None)' in server
-    assert 'metadata.get("worker_page_focus_required") is True' in server
-    assert 'return min(configured, 1) if worker_page_focus_required(client_id) else configured' in server
+    assert 'PATCH_ID = "server-single-authority-window-count-v59"' in server
+    assert 'def worker_window_count(client_id: str) -> int:' in server
+    assert 'return worker_window_count(client_id)' in server
+    assert '"window_count": worker_window_count(client_id)' in server
+    assert '"current_window_count_includes_active": True' in server
+    assert 'body.get("window_count", body.get("max_concurrency"))' in server
+    assert 'metadata.get("worker_page_focus_required")' not in server
+    assert 'foreground-page-focus-serialization-v1' not in server
+    assert 'return min(configured, 1)' not in server
     assert '"standby_admission_permits": 0' in server
-    assert '"baseline_total_window_target"' in server
     assert 'broker.create = create' in server
     assert 'broker.capacity_snapshot = capacity_snapshot' in server
-    assert 'asyncio.wait_for(condition.wait(), timeout=1.0)' in server
 
 
-def test_standby_ready_cannot_be_displayed_as_unavailable():
+def test_ready_physical_windows_are_not_marked_as_unavailable_reserves():
     ui = source("app/admin_window_manager_v88.js")
     server = source("app/window_manager_v88_patch.py")
     assert 'if (value === "ready") return "可接待";' in ui
-    assert "待机（调度容量已满）" not in ui
-    assert "server_admission_available" not in server
-    assert '"scheduler_baseline_total"' in server
-    assert '常态窗口' in ui
-    assert '5秒关闭' in ui
-
-
-def test_window_router_alone_closes_completed_tabs():
-    routing = source("chrome_extension/conversation_routing.js")
-    manager = source("chrome_extension/background_window_manager_v88.js")
-    pool = source("chrome_extension/conversation_persistent_pool_v132.js")
-    assert "const IDLE_CLOSE_MS = 5 * 1000;" in routing
-    assert "const SUCCESS_LEASE_MS = 5 * 1000;" in manager
-    assert "route_idle_lease_ms: 5 * 1000" in pool
-    assert 'if (busyWindowIds(router).has(Number(windowId))' in pool
-    assert 'routeByWindow(router).has(Number(windowId))' in pool
-    assert "max(0, requiredTotal - routedCount)" in pool
-    assert "await shrinkStandby(value, rows, standbyTarget, reason)" in pool
+    assert "备用（并发已满，暂不可调用）" not in ui
+    assert "worker_capacity_full" not in ui
+    assert '"current_window_count": len(cached_active)' in server
+    assert '"current_windows": sum(int(row.get("current_window_count") or 0) for row in workers)' in server
+    assert "窗口数量 N 是当前打开窗口的总数" in ui
+    assert "第 N+1 个窗口" in ui
