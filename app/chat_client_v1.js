@@ -2907,6 +2907,11 @@
     // fetch times out. The server waits up to 10s per retry; keep polling within
     // the renewable 180s planning lease instead of failing after only 3 polls.
     const maxAttempts = 8;
+    // Honor provider Retry-After values up to a bounded budget. The surrounding
+    // plugin-planning lease renews every 30s; longer waits are surfaced instead
+    // of pinning a durable task indefinitely.
+    const retryWaitBudgetMs = 150000;
+    let totalRetryWaitMs = 0;
     let lastError = null;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (parentSignal?.aborted) {
@@ -2953,10 +2958,12 @@
             if (Number.isFinite(retryAt)) requestedMs = Math.max(0,retryAt - Date.now());
           }
           if (requestedMs !== null) {
-            if (requestedMs > 30000) throw failure;
+            if (requestedMs > retryWaitBudgetMs - totalRetryWaitMs) throw failure;
             delayMs = Math.max(100,requestedMs);
           }
         }
+        if (delayMs > retryWaitBudgetMs - totalRetryWaitMs) throw failure;
+        totalRetryWaitMs += delayMs;
         recordClientDiagnostic("plugin.tool.retry",{
           provider:String(providerId).slice(0,40),tool:String(toolName).slice(0,80),
           attempt:attempt + 1,http_status:status || 0,retry_delay_ms:delayMs,

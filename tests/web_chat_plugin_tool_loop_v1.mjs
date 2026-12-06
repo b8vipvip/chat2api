@@ -166,6 +166,114 @@ test("durable GitHub tool retries keep polling beyond three pending result waits
 });
 
 
+test("durable GitHub retries honor Retry-After beyond 30 seconds within a bounded lease budget", async () => {
+  let attempts = 0;
+  const waits = [];
+  const diagnostics = [];
+  const controller = new AbortController();
+  const state = {
+    user:{user_id:"test-user-1"},
+    abortController:controller,
+    pluginPlanningLease:{durableToolHeaders:() => ({
+      "X-Chat2API-Plugin-Conversation":"conversation-1",
+      "X-Chat2API-Plugin-Message":"assistant-1",
+      "X-Chat2API-Plugin-Holder":"holder-1",
+      "X-Chat2API-Plugin-Round":"2",
+    })},
+  };
+  let timerId = 0;
+  const context = {
+    state,
+    AbortController,
+    window:{
+      setTimeout(callback, delay) {
+        const id = ++timerId;
+        if (delay !== 35000) {
+          waits.push(delay);
+          callback();
+        }
+        return id;
+      },
+      clearTimeout() {},
+    },
+    recordClientDiagnostic:(...args) => diagnostics.push(args),
+    apiJson:async (path, options) => {
+      attempts += 1;
+      assert.equal(path,"/api/user/plugins/github/tools/search_repositories");
+      assert.equal(options.method,"POST");
+      assert.equal(options.headers["X-Chat2API-Plugin-Holder"],"holder-1");
+      if (attempts === 1) {
+        const error = new Error("GitHub API 触发请求限流，请稍后重试");
+        error.status = 429;
+        error.retryAfter = "60";
+        throw error;
+      }
+      return {data:[{full_name:"acme/project",url:"https://github.com/acme/project"}]};
+    },
+  };
+  const api = vm.runInNewContext(
+    "(() => { " + callToolSource + "\nreturn {callPluginTool}; })()",
+    context,
+  );
+  const result = await api.callPluginTool("github","search_repositories",{query:"chat2api"});
+  assert.equal(attempts,2);
+  assert.deepEqual(waits,[60000]);
+  assert.equal(result.data[0].full_name,"acme/project");
+  assert.equal(diagnostics.find(row=>row[0]==="plugin.tool.retry")[1].retry_delay_ms,60000);
+});
+
+
+test("durable GitHub retries do not exceed the bounded Retry-After wait budget", async () => {
+  let attempts = 0;
+  const waits = [];
+  const controller = new AbortController();
+  const state = {
+    user:{user_id:"test-user-1"},
+    abortController:controller,
+    pluginPlanningLease:{durableToolHeaders:() => ({
+      "X-Chat2API-Plugin-Conversation":"conversation-1",
+      "X-Chat2API-Plugin-Message":"assistant-1",
+      "X-Chat2API-Plugin-Holder":"holder-1",
+      "X-Chat2API-Plugin-Round":"2",
+    })},
+  };
+  let timerId = 0;
+  const context = {
+    state,
+    AbortController,
+    window:{
+      setTimeout(callback, delay) {
+        const id = ++timerId;
+        if (delay !== 35000) {
+          waits.push(delay);
+          callback();
+        }
+        return id;
+      },
+      clearTimeout() {},
+    },
+    recordClientDiagnostic() {},
+    apiJson:async () => {
+      attempts += 1;
+      const error = new Error("GitHub API 触发请求限流，请稍后重试");
+      error.status = 429;
+      error.retryAfter = "180";
+      throw error;
+    },
+  };
+  const api = vm.runInNewContext(
+    "(() => { " + callToolSource + "\nreturn {callPluginTool}; })()",
+    context,
+  );
+  await assert.rejects(
+    api.callPluginTool("github","search_repositories",{query:"chat2api"}),
+    error => error.status === 429,
+  );
+  assert.equal(attempts,1);
+  assert.deepEqual(waits,[]);
+});
+
+
 test("completed GitHub query cards stay internal while live progress remains visible", () => {
   const h = makeHarness({selectedPlugins:["github"]});
   const events = [
