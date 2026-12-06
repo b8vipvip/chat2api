@@ -1472,10 +1472,12 @@ def _provider_result_is_incomplete(result, event=None):
             return any(terminal_patch_gap(item) for item in value)
         return False
 
-    # GitHub can return HTTP 200 while omitting a binary/oversized file patch,
-    # or while our bounded reconstruction has hit its source cap. These are
-    # terminal evidence gaps, not pagination that another offset can repair.
-    if terminal_patch_gap(body):
+    # The file-list endpoint's missing/truncated preview can still be repaired
+    # by get_pull_request_file_patch (including text reconstruction at base/head).
+    # Only treat terminal gaps reported by that detailed patch tool as final.
+    if (isinstance(event, dict)
+            and event.get("toolName") == "github.get_pull_request_file_patch"
+            and terminal_patch_gap(body)):
         return True
     preview_text = event.get("resultPreview") if isinstance(event, dict) else ""
     if isinstance(preview_text, str) and preview_text:

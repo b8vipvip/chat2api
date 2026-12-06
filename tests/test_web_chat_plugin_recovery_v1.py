@@ -1253,6 +1253,20 @@ def test_pr_patch_source_cap_and_unavailable_patch_are_terminal_incomplete_evide
     },complete)
     assert recovery._provider_result_is_incomplete(complete,event) is False
 
+    # A file-list preview can omit its inline patch; the detailed patch tool
+    # may still reconstruct the text from the PR base/head commits.
+    listing_preview={
+        "status":200,
+        "body":{"data":[{
+            "repository":"owner/repo","number":12,"filename":"src/recoverable.py",
+            "patch_available":False,"patch_truncated":True,
+        }]},
+    }
+    listing_event=recovery._server_tool_event(1,"github.get_pull_request_files",{
+        "repository":"owner/repo","pull_number":12,"page":1,
+    },listing_preview)
+    assert recovery._provider_result_is_incomplete(listing_preview,listing_event) is False
+
 
 def test_final_model_tool_context_marks_current_result_truncation_as_incomplete():
     current=[{"role":"tool","content":json.dumps({

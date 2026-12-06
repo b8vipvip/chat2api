@@ -43,7 +43,8 @@ test("33K Unicode prompt is sent as bounded native transactions, never DOM assig
   assert.ok(result.chunks>10);
   assert.ok(h.writes.every(v=>v.length<=2048));
   assert.equal(h.writes.join(""),prompt);
-  assert.equal(h.diagnostics[0].prompt_batched_native_verified,true);
+  assert.equal(h.diagnostics.at(-1).prompt_batched_native_verified,true);
+  assert.ok(h.diagnostics.length>=2,"progress diagnostics must precede the final verified diagnostic");
 });
 test("an unsuccessful native chunk fails closed; a partial draft is never sent",async()=>{
   const h=harness({failAt:3}), prompt="长".repeat(33000);
