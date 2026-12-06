@@ -24,7 +24,8 @@ def test_worker_admission_is_fixed_at_configured_n_despite_extra_window():
     assert 'worker_pool_ready_window_ids' in server
     assert 'pool_window_claims' in server
     assert 'held.pop(str(request_id), None)' in server
-    assert 'return worker_baseline_total(client_id)' in server
+    assert 'metadata.get("worker_page_focus_required") is True' in server
+    assert 'return min(configured, 1) if worker_page_focus_required(client_id) else configured' in server
     assert '"standby_admission_permits": 0' in server
     assert '"baseline_total_window_target"' in server
     assert 'broker.create = create' in server
