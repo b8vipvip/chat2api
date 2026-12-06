@@ -1214,6 +1214,46 @@ def test_deep_review_automatically_continues_pr_linked_issues_and_review_thread_
     }]
 
 
+def test_pr_patch_source_cap_and_unavailable_patch_are_terminal_incomplete_evidence():
+    args={"repository":"owner/repo","pull_number":12,"path":"src/large.py","offset":0}
+    source_capped={
+        "status":200,
+        "body":{"data":[{
+            "repository":"owner/repo","pull_number":12,"filename":"src/large.py",
+            "patch_source":"github","patch_available":True,"source_truncated":True,
+            "patch_truncated":True,"has_more":False,"next_offset":None,
+        }]},
+    }
+    event=recovery._server_tool_event(1,"github.get_pull_request_file_patch",args,source_capped)
+    assert recovery._provider_result_is_incomplete(source_capped,event) is True
+
+    unavailable={
+        "status":200,
+        "body":{"data":[{
+            "repository":"owner/repo","pull_number":12,"filename":"assets/blob.bin",
+            "patch_source":"unavailable","patch_available":False,
+            "source_truncated":False,"patch_truncated":False,"has_more":False,
+        }]},
+    }
+    event=recovery._server_tool_event(1,"github.get_pull_request_file_patch",{
+        **args,"path":"assets/blob.bin",
+    },unavailable)
+    assert recovery._provider_result_is_incomplete(unavailable,event) is True
+
+    complete={
+        "status":200,
+        "body":{"data":[{
+            "repository":"owner/repo","pull_number":12,"filename":"src/small.py",
+            "patch_source":"github","patch_available":True,"source_truncated":False,
+            "patch_truncated":False,"has_more":False,"next_offset":None,
+        }]},
+    }
+    event=recovery._server_tool_event(1,"github.get_pull_request_file_patch",{
+        **args,"path":"src/small.py",
+    },complete)
+    assert recovery._provider_result_is_incomplete(complete,event) is False
+
+
 def test_final_model_tool_context_marks_current_result_truncation_as_incomplete():
     current=[{"role":"tool","content":json.dumps({
         "name":"github.get_pull_request_file_patch","freshness":"current_turn","result_truncated":True,
