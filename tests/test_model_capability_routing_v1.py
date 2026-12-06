@@ -59,21 +59,27 @@ def test_paid_model_never_reuses_free_sticky_route() -> None:
 def test_paid_model_fails_fast_when_only_free_worker_is_online() -> None:
     app, _ = _app({"ext_free": ("free", ["gpt-5.5-mini"])})
     with TestClient(app) as client: response = client.post("/v1/chat/completions", json={"model": "gpt-5.6-sol", "messages": [{"role": "user", "content": "hi"}]})
-    assert response.status_code == 503
-    assert "No online Worker advertises requested model gpt-5.6-sol" in response.json()["error"]
-    assert "ext_free[account=free, models=gpt-5.5-mini]" in response.json()["error"]
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "model_not_available"
+    assert response.json()["detail"]["model"] == "gpt-5.6-sol"
+    assert "No online Worker advertises requested model gpt-5.6-sol" in response.json()["detail"]["message"]
+    assert "ext_free[account=free, models=gpt-5.5-mini]" in response.json()["detail"]["message"]
 
 
 def test_paid_worker_must_advertise_requested_family_when_catalog_is_present() -> None:
     app, _ = _app({"ext_paid": ("paid", ["gpt-5.5"])})
     with TestClient(app) as client: response = client.post("/v1/chat/completions", json={"model": "gpt-5.6-sol", "messages": [{"role": "user", "content": "hi"}]})
-    assert response.status_code == 503 and "models=gpt-5.5" in response.json()["error"]
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "model_not_available"
+    assert "models=gpt-5.5" in response.json()["detail"]["message"]
 
 
 def test_explicit_free_worker_is_rejected_for_unadvertised_model() -> None:
     app, _ = _app({"ext_free": ("free", ["gpt-5.5-mini"])})
     with TestClient(app) as client: response = client.post("/v1/chat/completions?client_id=ext_free", json={"model": "gpt-5.6-sol", "messages": [{"role": "user", "content": "hi"}]})
-    assert response.status_code == 503 and "not compatible with gpt-5.6-sol" in response.json()["error"]
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "worker_model_incompatible"
+    assert "not compatible with gpt-5.6-sol" in response.json()["detail"]["message"]
 
 
 def test_mini_keeps_existing_free_preference_and_context_reaches_base_resolver() -> None:

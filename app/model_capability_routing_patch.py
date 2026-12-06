@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Awaitable, Callable
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 
 from . import mini_multimodal_quota_patch as mini_quota
 from . import v13_patch
@@ -278,7 +278,14 @@ def install_model_capability_routing_patch(app: FastAPI) -> FastAPI:
         if requested:
             selected = base_resolve_client(requested)
             if not _compatible(registry, selected, model):
-                raise LookupError(f"Requested Worker is not compatible with {model}: {_description(registry, selected)}")
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "code": "worker_model_incompatible",
+                        "model": model,
+                        "message": f"Requested Worker is not compatible with {model}: {_description(registry, selected)}",
+                    },
+                )
             if model == MINI_MODEL and bool(target.get("needs_multimodal")):
                 if _account_type(registry, selected) == "free" and not mini_quota._multimodal_available(registry, selected):
                     until_ms = mini_quota._cooldown_until_ms(registry, selected)
@@ -289,15 +296,29 @@ def install_model_capability_routing_patch(app: FastAPI) -> FastAPI:
             return selected
         if model == MINI_MODEL:
             return _select_mini(registry, needs_multimodal=bool(target.get("needs_multimodal")))
-        eligible = _idle_compatible(registry, model, needs_multimodal=bool(target.get("needs_multimodal")))
+        try:
+            eligible = _idle_compatible(registry, model, needs_multimodal=bool(target.get("needs_multimodal")))
+        except ConnectionError as error:
+            # No compatible model is a stable client-side mismatch; do not let
+            # SDKs retry the same unsupported model as a transient 503.
+            if str(error).startswith("No online Worker advertises requested model "):
+                raise HTTPException(
+                    status_code=400,
+                    detail={"code": "model_not_available", "model": model, "message": str(error)},
+                ) from error
+            raise
         if not eligible:
             if model == "default":
                 raise ConnectionError("No ChatGPT-ready Chrome extension is available for the current page model.")
             online_idle = [client_id for client_id in registry.online_client_ids() if client_id not in registry.busy_clients]
             available = "; ".join(_description(registry, client_id) for client_id in online_idle)
-            raise ConnectionError(
+            message = (
                 f"No online Worker advertises requested model {model}. Available: {available or 'none'}. "
                 "Refresh/login the Worker so its live ChatGPT model catalog is reported."
+            )
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "model_not_available", "model": model, "message": message},
             )
         key_id = registry.routing_key_context.get()
         if key_id:

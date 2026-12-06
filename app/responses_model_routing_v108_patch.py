@@ -278,6 +278,13 @@ async def _record_telemetry(
     output_text = str((response or {}).get("output_text") or "")
     response_status = str((response or {}).get("status") or "")
     error_value = (response or {}).get("error")
+    detail_text = ""
+    if not error_value and isinstance(response, dict):
+        detail = response.get("detail")
+        if isinstance(detail, dict):
+            error_value = detail
+        elif isinstance(detail, str):
+            detail_text = detail.lower()
     error_text = ""
     if isinstance(error_value, dict):
         error_text = str(error_value.get("message") or error_value.get("code") or "")
@@ -294,6 +301,22 @@ async def _record_telemetry(
         error_code = str(error_value.get("code") or "")[:80]
         error_param = str(error_value.get("param") or "")[:80]
         error_type = str(error_value.get("type") or "")[:80]
+    elif detail_text:
+        if "no online worker advertises requested model" in detail_text:
+            error_code = "model_not_available"
+            error_type = "invalid_request_error"
+        elif "requested worker is not compatible with" in detail_text:
+            error_code = "worker_model_incompatible"
+            error_type = "invalid_request_error"
+        elif "no chrome extension is online" in detail_text:
+            error_code = "worker_offline"
+            error_type = "server_error"
+        elif "all compatible chatgpt workers" in detail_text and "rate limited" in detail_text:
+            error_code = "worker_rate_limited"
+            error_type = "server_error"
+        else:
+            error_code = "http_error"
+            error_type = "server_error" if http_status >= 500 else "invalid_request_error"
     error_reason = error_code or (
         "invalid-request" if http_status == 400 and error_type == "invalid_request_error"
         else "response-body-unavailable" if http_status >= 400 and not response
@@ -417,7 +440,7 @@ async def _record_telemetry(
                 "worker_request_id": trace.get("worker_request_id") or observed.get("worker_request_id"),
                 "worker_attempt_ids": trace.get("worker_attempt_ids") or observed.get("worker_attempt_ids") or [],
             },
-            "error": error_text or (
+            "error": (
                 f"HTTP {http_status} ({error_reason})" if http_status >= 400
                 else f"Responses stream ended: {terminal_reason}" if status != "completed" and stream
                 else None
@@ -496,12 +519,14 @@ class _ResponsesModelContextMiddleware:
         started_mono = time.perf_counter()
         status_code = 500
         response_chunks: list[bytes] = []
+        error_response_chunks: list[bytes] = []
+        error_response_bytes = 0
         observer = _SSEStreamObserver() if bool(payload.get("stream", False)) else None
         trace: dict[str, Any] = {"worker_attempt_ids": [], "started_mono": started_mono}
         scope["chat2api.responses_trace"] = trace
 
         async def observed_send(message):
-            nonlocal status_code
+            nonlocal status_code, error_response_bytes
             try:
                 await send(message)
             except OSError:
@@ -513,6 +538,11 @@ class _ResponsesModelContextMiddleware:
                 chunk = bytes(message.get("body") or b"")
                 if observer is not None:
                     observer.feed(chunk)
+                    if status_code >= 400 and error_response_bytes < 65536:
+                        sample = chunk[:65536 - error_response_bytes]
+                        if sample:
+                            error_response_chunks.append(sample)
+                            error_response_bytes += len(sample)
                 else:
                     response_chunks.append(chunk)
                 if not message.get("more_body", False):
@@ -536,6 +566,12 @@ class _ResponsesModelContextMiddleware:
                     if observer is not None
                     else _response_payload(b"".join(response_chunks), False)
                 )
+                if observer is not None and status_code >= 400 and error_response_chunks:
+                    # HTTP error responses are JSON, not SSE frames. Keep a
+                    # bounded copy so model-routing failures remain diagnosable.
+                    response = _response_payload(b"".join(error_response_chunks), False) or response
+                    trace["error_body_captured"] = response is not None
+                    trace["error_body_bytes"] = error_response_bytes
                 if observer is not None:
                     trace.update({
                         "last_sse_event": observer.last_event,

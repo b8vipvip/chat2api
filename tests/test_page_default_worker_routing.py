@@ -62,8 +62,9 @@ async def exercise_page_default():
             assert authority["default_page_route"] and not authority["strict"]
             assert authority["transport_model"] is None
         reply = await client.post("/v1/chat/completions", json={**chat, "model": "gpt-6-astra"})
-        assert reply.status_code == 503, reply.text
-        assert "advertises requested model gpt-6-astra" in reply.text
+        assert reply.status_code == 400, reply.text
+        assert reply.json()["detail"]["code"] == "model_not_available"
+        assert "advertises requested model gpt-6-astra" in reply.json()["detail"]["message"]
 
         await registry.touch(client_id, {"chatgpt_login_composer_ready": False}, websocket=socket)
         reply = await client.post("/v1/chat/completions", json={**chat, "client_id": client_id})

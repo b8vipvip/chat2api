@@ -114,6 +114,73 @@ def test_responses_validation_400_keeps_safe_error_reason_in_request_diagnostic(
     assert "do not echo" not in str(row["diagnostics"])
 
 
+ 
+def test_responses_streaming_http_error_body_is_preserved_for_safe_telemetry() -> None:
+    import json
+    from app.responses_model_routing_v108_patch import _ResponsesModelContextMiddleware
+
+    class Telemetry:
+        def __init__(self) -> None:
+            self.rows = []
+        async def upsert(self, row):
+            self.rows.append(dict(row))
+
+    class ApiKeys:
+        async def authenticate(self, token):
+            assert token == "test-key"
+            return ApiPrincipal(key_id="key_user", name="codex", kind="managed", scopes=("chat",))
+
+    telemetry = Telemetry()
+    principal = ApiPrincipal(key_id="key_user", name="codex", kind="managed", scopes=("chat",))
+    server = SimpleNamespace(state=SimpleNamespace(
+        settings=SimpleNamespace(api_key=""),
+        api_keys=ApiKeys(),
+        telemetry=telemetry,
+    ))
+
+    async def upstream(scope, receive, send):
+        body = json.dumps({
+            "detail": {
+                "code": "model_not_available",
+                "model": "gpt-6-luna",
+                "message": "No online Worker advertises requested model gpt-6-luna",
+            }
+        }).encode()
+        await send({"type": "http.response.start", "status": 400,
+                    "headers": [(b"content-type", b"application/json")]})
+        await send({"type": "http.response.body", "body": body, "more_body": False})
+
+    middleware = _ResponsesModelContextMiddleware(upstream, server)
+    payload = json.dumps({"model": "gpt-6-luna", "stream": True, "input": "test"}).encode()
+    sent = []
+    received = False
+
+    async def receive():
+        nonlocal received
+        if not received:
+            received = True
+            return {"type": "http.request", "body": payload, "more_body": False}
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http", "method": "POST", "path": "/v1/responses",
+        "headers": [(b"authorization", b"Bearer test-key")],
+        "query_string": b"", "state": {},
+    }
+    asyncio.run(middleware(scope, receive, send))
+    row = telemetry.rows[-1]
+    assert row["diagnostics"]["response_http_status"] == 400
+    assert row["diagnostics"]["response_error_code"] == "model_not_available"
+    assert row["diagnostics"]["response_error_reason"] == "model_not_available"
+    assert row["diagnostics"]["error_body_captured"] is True
+    assert row["error"] == "HTTP 400 (model_not_available)"
+    assert "No online Worker" not in str(row["diagnostics"])
+    assert sent[0]["status"] == 400
+
+
 def test_responses_empty_error_body_is_not_misreported_as_worker_failure() -> None:
     class Telemetry:
         def __init__(self) -> None:
