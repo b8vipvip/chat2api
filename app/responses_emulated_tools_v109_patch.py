@@ -226,6 +226,38 @@ def _stored_context(app: FastAPI, body: dict[str, Any]) -> str:
     return "PREVIOUS RESPONSE OUTPUT:\n" + json.dumps(output, ensure_ascii=False, separators=(",", ":"))
 
 
+def _prompt_tool_catalog(catalog: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep the Codex functions.exec tool discoverable without inlining ALL_TOOLS.
+
+    Codex embeds the complete nested tool registry in this one custom-tool
+    description. Forwarding it verbatim can add tens of thousands of characters
+    to every browser prompt, even when the current turn needs no tool. The
+    caller-owned exec tool can inspect ALL_TOOLS at execution time, so its
+    description only needs the stable invocation contract. Keep the original
+    catalog untouched for tool-call validation and round-trip execution.
+    """
+    compact: list[dict[str, Any]] = []
+    for raw in catalog:
+        item = dict(raw)
+        if (
+            str(item.get("type") or "") == "custom"
+            and str(item.get("namespace") or "") == "functions"
+            and str(item.get("name") or "") == "exec"
+            and len(str(item.get("description") or "")) > 1600
+        ):
+            item["description"] = (
+                "Execute raw JavaScript source in a fresh V8 isolate to orchestrate "
+                "nested tools. Discover available tools and their exact schemas with "
+                "ALL_TOOLS; invoke a discovered tool as await tools.<normalized_name>(args). "
+                "Nested tools accept a string or object and return an object or string. "
+                "Use text(value) to emit relevant results. No Node.js, filesystem, "
+                "network access, or console. Await every operation; unawaited promises "
+                "are discarded. Input must be JavaScript source, not JSON or Markdown."
+            )
+        compact.append(item)
+    return compact
+
+
 def _bridge_prompt(app: FastAPI, body: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
     catalog = _catalog(body, app)
     if not catalog:
@@ -237,7 +269,7 @@ def _bridge_prompt(app: FastAPI, body: dict[str, Any]) -> tuple[str, list[dict[s
         "bridge": JSON_BRIDGE_PROTOCOL,
         "tool_choice": choice,
         "parallel_tool_calls": bool(body.get("parallel_tool_calls", True)),
-        "tools": catalog,
+        "tools": _prompt_tool_catalog(catalog),
     }
     protocol = f"""You are operating behind a strict OpenAI Responses tool-call transport adapter.
 Do not pretend that you executed any listed tool. The caller, not you, executes tools.
