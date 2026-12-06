@@ -4,9 +4,150 @@
 
   const baseHandleServerMessage = handleServerMessage;
   const baseResolveTargetTab = resolveTargetTab;
-  const state = { currentTab: null, chain: Promise.resolve(), requestTabs: new Map(), nativeRequestTabs: new Map(), nativeRequestTabsHydrated: false };
+  const state = {
+    currentTab: null, chain: Promise.resolve(), requestTabs: new Map(),
+    nativeRequestTabs: new Map(), nativeRequestTabsHydrated: false,
+    visibilityFocusLeases: new Map(), visibilityFocusLeasesHydrated: false,
+  };
   globalThis[KEY] = state;
   const NATIVE_ROUTE_TTL_MS = 1800000;
+  const VISIBILITY_FOCUS_LEASE_STORAGE_KEY = "workerVisibilityFocusLeasesV1";
+
+  async function hydrateVisibilityFocusLeases() {
+    if (state.visibilityFocusLeasesHydrated) return;
+    state.visibilityFocusLeasesHydrated = true;
+    try {
+      const stored = await chrome.storage.local.get(VISIBILITY_FOCUS_LEASE_STORAGE_KEY);
+      const rows = stored?.[VISIBILITY_FOCUS_LEASE_STORAGE_KEY];
+      if (!Array.isArray(rows)) return;
+      for (const row of rows) {
+        if (!Array.isArray(row) || row.length !== 2) continue;
+        const [requestId, lease] = row;
+        if (!/^[A-Za-z0-9_-]{8,160}$/.test(String(requestId || ""))
+            || !lease || !Number.isInteger(lease.workerWindowId)
+            || !Number.isFinite(lease.acquiredAt)) continue;
+        state.visibilityFocusLeases.set(String(requestId), {
+          workerWindowId: lease.workerWindowId,
+          previousWindowId: Number.isInteger(lease.previousWindowId) ? lease.previousWindowId : null,
+          acquiredAt: lease.acquiredAt,
+        });
+      }
+    } catch (_) {}
+  }
+
+  async function persistVisibilityFocusLeases() {
+    try {
+      await chrome.storage.local.set({
+        [VISIBILITY_FOCUS_LEASE_STORAGE_KEY]: [...state.visibilityFocusLeases.entries()],
+      });
+    } catch (_) {}
+  }
+
+  async function readWorkerPageVisibility(tabId) {
+    try {
+      const result = await chrome.tabs.sendMessage(tabId, { type: "chat2api.page.visibility" });
+      return typeof result?.visibility_state === "string" ? result.visibility_state : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function restoreVisibilityFocusLease(requestId) {
+    await hydrateVisibilityFocusLeases();
+    const lease = state.visibilityFocusLeases.get(requestId);
+    if (!lease) return false;
+    state.visibilityFocusLeases.delete(requestId);
+    await persistVisibilityFocusLeases();
+    const focused = await chrome.windows.getLastFocused({ populate: false }).catch(() => null);
+    // Never steal focus back if the user deliberately switched windows while
+    // the Worker was generating. Restore only if the leased Worker window is
+    // still the foreground window.
+    if (focused?.id === lease.workerWindowId
+        && Number.isInteger(lease.previousWindowId)
+        && lease.previousWindowId !== lease.workerWindowId) {
+      const previous = await chrome.windows.get(lease.previousWindowId).catch(() => null);
+      if (previous && previous.state !== "minimized") {
+        await chrome.windows.update(previous.id, { focused: true }).catch(() => {});
+      }
+    }
+    return true;
+  }
+
+  async function ensureVisibleRoutedTab(tab, requestId, message) {
+    let before = await readWorkerPageVisibility(tab.id);
+    if (before === "visible") {
+      message.__chat2api_worker_page_visibility_before_dispatch = "visible";
+      return;
+    }
+    if (before !== "hidden") {
+      const window = await chrome.windows.get(tab.windowId).catch(() => null);
+      if (window?.state === "minimized" || window?.focused !== true) before = "hidden";
+      else {
+        const error = new Error("Worker ChatGPT page visibility could not be verified before dispatch");
+        error.code = "worker_visibility_unverified";
+        error.stage = "route-readiness";
+        error.routingDiagnostics = {
+          worker_page_visibility_before_dispatch: "unavailable",
+          worker_visibility_focus_attempted: false,
+        };
+        throw error;
+      }
+    }
+
+    const lastFocused = await chrome.windows.getLastFocused({ populate: false }).catch(() => null);
+    const previousWindowId = Number.isInteger(lastFocused?.id) && lastFocused.id !== tab.windowId
+      ? lastFocused.id : null;
+    await hydrateVisibilityFocusLeases();
+    state.visibilityFocusLeases.set(requestId, {
+      workerWindowId: tab.windowId,
+      previousWindowId,
+      acquiredAt: Date.now(),
+    });
+    await persistVisibilityFocusLeases();
+    try {
+      // Persistent Worker windows are intentionally created unfocused. ChatGPT
+      // aborts its native fetch when the page is hidden, so make the exact
+      // routed tab visible for the request and restore the user's prior window
+      // after a terminal event.
+      await chrome.windows.update(tab.windowId, { state: "normal", focused: true });
+      await chrome.tabs.update(tab.id, { active: true });
+    } catch (cause) {
+      await restoreVisibilityFocusLease(requestId);
+      const error = new Error("Worker ChatGPT window could not be brought to the foreground");
+      error.code = "worker_visibility_focus_failed";
+      error.stage = "route-readiness";
+      error.routingDiagnostics = {
+        worker_page_visibility_before_dispatch: before,
+        worker_visibility_focus_attempted: true,
+      };
+      error.cause = cause;
+      throw error;
+    }
+
+    let after = "hidden";
+    const deadline = Date.now() + 2500;
+    while (Date.now() < deadline) {
+      after = await readWorkerPageVisibility(tab.id);
+      if (after === "visible") {
+        message.__chat2api_worker_page_visibility_before_dispatch = before;
+        message.__chat2api_worker_page_visibility_after_focus = after;
+        message.__chat2api_worker_visibility_focus_acquired = true;
+        message.__chat2api_worker_visibility_restore_pending = Number.isInteger(previousWindowId);
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    await restoreVisibilityFocusLease(requestId);
+    const error = new Error("Worker ChatGPT tab remained hidden after foreground activation; request was not submitted");
+    error.code = "worker_tab_visibility_unavailable";
+    error.stage = "route-readiness";
+    error.routingDiagnostics = {
+      worker_page_visibility_before_dispatch: before,
+      worker_page_visibility_after_focus: after || "unavailable",
+      worker_visibility_focus_attempted: true,
+    };
+    throw error;
+  }
   const monotonicNow = () => globalThis.performance?.now?.() ?? Date.now();
   const elapsedMs = started => Math.max(0, Math.round((monotonicNow() - started) * 10) / 10);
   const timingValue = value => typeof value === "number" && Number.isFinite(value) && value >= 0
@@ -49,6 +190,7 @@
         if (!tab?.id) throw new Error("Per-key conversation router returned no usable ChatGPT tab");
         const live = await chrome.tabs.get(tab.id).catch(() => null);
         if (live?.id && live.windowId === tab.windowId) {
+          await ensureVisibleRoutedTab(live, requestId || "route-no-request-id", message);
           if (requestId) {
             state.requestTabs.set(requestId, { tabId: live.id, windowId: live.windowId });
             if (message?.type === "chat.request") {
@@ -159,6 +301,7 @@
     const routeRetired = typeof router?.failRequest === "function"
       ? await router.failRequest(requestId, `dispatch-failure:${String(error?.code || "unknown")}`).catch(() => false)
       : false;
+    await restoreVisibilityFocusLease(requestId);
 
     const event = {
       type: terminalTypeFor(message),
@@ -197,6 +340,18 @@
       tab = await resolveRoutedTab(message);
     } finally {
       message.__chat2api_worker_route_resolve_ms = elapsedMs(routeStarted);
+    }
+    if (message.__chat2api_worker_visibility_focus_acquired) {
+      await trySendSocket({
+        type: "chat.diagnostics",
+        request_id: String(message?.request_id || ""),
+        diagnostics: {
+          worker_page_visibility_before_dispatch: message.__chat2api_worker_page_visibility_before_dispatch,
+          worker_page_visibility_after_focus: message.__chat2api_worker_page_visibility_after_focus,
+          worker_visibility_focus_acquired: true,
+          worker_visibility_restore_pending: message.__chat2api_worker_visibility_restore_pending === true,
+        },
+      }).catch(() => false);
     }
     try {
       return await withCurrentTab(tab, () => baseHandleServerMessage(message));
@@ -254,6 +409,7 @@
         retired = await router.failRequest(requestId, "server-cancel-control-v136").catch(() => false);
       }
       state.requestTabs.delete(requestId);
+      await restoreVisibilityFocusLease(requestId);
       state.lastCancelHandoff = {
         request_id: requestId,
         target_tab_id: target?.tabId ?? null,
@@ -442,7 +598,10 @@
     const event = message.event || {};
     if (!["chat.completed", "chat.error", "chat.cancelled", "image.completed", "image.error", "image.cancelled", "voice.error", "voice.cancelled"].includes(event.type)) return false;
     const requestId = String(event.request_id || "");
-    if (requestId) state.requestTabs.delete(requestId);
+    if (requestId) {
+      state.requestTabs.delete(requestId);
+      restoreVisibilityFocusLease(requestId).catch(() => {});
+    }
     if (requestId && event.type !== "chat.completed") {
       state.nativeRequestTabs.delete(requestId);
       persistNativeRequestTabs();

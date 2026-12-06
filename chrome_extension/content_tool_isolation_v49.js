@@ -266,6 +266,14 @@
       sendResponse({ ok: true, ...state });
       return true;
     }
+    if (message?.type === "chat2api.page.visibility") {
+      sendResponse({
+        ok: true,
+        visibility_state: String(document.visibilityState || "unknown"),
+        has_focus: document.hasFocus() === true,
+      });
+      return true;
+    }
     return false;
   });
 

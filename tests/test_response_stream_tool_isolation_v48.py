@@ -106,6 +106,13 @@ def test_worker_native_connected_app_isolation_is_fail_closed_and_audited():
     assert "native_external_tool_abort_requested: true" in bridge
     assert "native_external_tool_prevented_before_execution: false" in bridge
     assert 'String(active.cancelReason || "Cancelled by API client")' in request
+    assert 'message?.type === "chat2api.page.visibility"' in content
+    assert 'visibility_state: String(document.visibilityState || "unknown")' in content
+    dispatch = (ROOT / "chrome_extension" / "conversation_dispatch.js").read_text(encoding="utf-8")
+    assert "ensureVisibleRoutedTab(live, requestId" in dispatch
+    assert 'chrome.windows.update(tab.windowId, { state: "normal", focused: true })' in dispatch
+    assert "restoreVisibilityFocusLease(requestId)" in dispatch
+    assert "worker_page_visibility_before_dispatch" in dispatch
 
 
 def test_network_stream_recovery_is_evidence_only():
