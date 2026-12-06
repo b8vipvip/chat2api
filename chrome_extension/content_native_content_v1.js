@@ -99,7 +99,7 @@
     if(key==="font-weight")return ["normal","bold","400","500","600","700"].includes(v)?v:"";
     return svgNumber.test(v)?v:"";
   }
-  const banned = "button,script,style,form,nav,header,footer,aside,textarea,iframe,canvas,[contenteditable='true']";
+  const banned = "button,script,style,nav,header,footer,aside,textarea,iframe,canvas,[contenteditable='true']";
   const styleKeys = {
     display: ["block","inline","inline-block","flex","inline-flex","grid","block math","inline math"],
     flexDirection: ["row","row-reverse","column","column-reverse"],
@@ -1173,7 +1173,19 @@
         return null;
       }
       if (ignore(element)) return null;
-      if (element.closest?.("form")) return null;
+      const formAncestor=tag==="form"?element:element.closest?.("form");
+      if(formAncestor){
+        const dialog=element.closest?.("dialog,[role='dialog'],[role='alertdialog']");
+        const owner=dialog?portalDialogOwners.get(dialog):null;
+        const roots=scopedRoots?.length?scopedRoots:[reply];
+        const supportedTextInput=tag==="input" &&
+          ["text","search","email","url","tel"].includes(
+            String(element.type || element.getAttribute?.("type") || "text").toLowerCase());
+        if(!dialog || !owner?.open || !nativeDialogIsOpen(dialog) ||
+            !nativeDialogPanelScopeIsCurrent(dialog,roots) ||
+            (tag!=="form" && ["button","input","select","details"].includes(tag) && !supportedTextInput))
+          return null;
+      }
       const controlStyle=getComputedStyle(element);
       if(controlStyle.display==="none" || controlStyle.visibility==="hidden") return null;
       if(semanticRole==="treegrid"){
@@ -1544,6 +1556,38 @@
         }
         chars+=label.length;
         const disabled=Boolean(element.disabled || element.matches?.(":disabled"));
+        if(["text","search","email","url","tel"].includes(kind)){
+          const dialog=element.closest?.("dialog,[role='dialog'],[role='alertdialog']");
+          const owner=dialog?portalDialogOwners.get(dialog):null;
+          const roots=scopedRoots?.length?scopedRoots:[reply];
+          const dialogSourceId=dialog?.getAttribute?.("id");
+          const autocomplete=String(element.getAttribute?.("autocomplete") || "").toLowerCase();
+          const declaredMaxLength=Number(element.maxLength);
+          const maxLength=Number.isInteger(declaredMaxLength) && declaredMaxLength>0
+            ? Math.min(512,declaredMaxLength) : 512;
+          const value=String(element.value ?? "");
+          if(!dialog || !owner?.open || !nativeDialogIsOpen(dialog) ||
+              !nativeDialogPanelScopeIsCurrent(dialog,roots) ||
+              typeof dialogSourceId!=="string" || !/^[A-Za-z0-9_:-]{1,128}$/.test(dialogSourceId) ||
+              element.readOnly || element.getAttribute?.("readonly")!==null ||
+              /password|one-time-code|cc-|credit-card|token|secret/.test(autocomplete) ||
+              !safeOptionText(value,maxLength)) return null;
+          if(chars+value.length>textBudget){
+            active.nativeStructuralFailure="interactive-input-value-budget";
+            truncated=true;
+            return null;
+          }
+          chars+=value.length;
+          nodes+=1;
+          const interactionId=bindControl(element,"dialog-text",dialog,roots,false,{
+            inputType:kind,maxLength,dialogSourceId,form:element.form || null,
+          });
+          if(!interactionId)return null;
+          return {tag:"input",interaction_id:interactionId,style:safeStyle(element),control:{
+            kind:"text",label,disabled,input_type:kind,value,max_length:maxLength,
+            dialog_source_id:dialogSourceId,
+          }};
+        }
         let control=null;
         if(kind==="checkbox") control={kind,label,disabled,checked:Boolean(element.checked)};
         else if(kind==="radio") {
@@ -2473,6 +2517,9 @@
     const menuSubmenuTrigger=target.kind==="menu-submenu";
     const dialogAction=target.kind==="dialog-action";
     const popupTrigger=target.kind==="popup-trigger";
+    const dialogText=target.kind==="dialog-text";
+    const dialogTextMaxLength=Number.isInteger(Number(element.maxLength)) && Number(element.maxLength)>0
+      ? Math.min(512,Number(element.maxLength)) : 512;
     if ((menuAction || menuSubmenuTrigger || dialogAction || popupTrigger) && !nativeElementVisible(element))
       return {ok:false,error:"native-control-hidden"};
     const unsafeScope=popupTrigger
@@ -2483,8 +2530,25 @@
           ? element.closest?.("form,nav,aside,header,footer,[role='menu'],[data-message-author-role='user'],[contenteditable='true']")
           : menuSubmenuTrigger
             ? element.closest?.("form,nav,aside,header,footer,[role='dialog'],[role='alertdialog'],[data-message-author-role='user'],[contenteditable='true']")
-            : element.closest?.("form,nav,aside,header,footer,[role='menu'],[role='dialog'],[data-message-author-role='user'],[contenteditable='true']");
-    if (element.form || unsafeScope ||
+            : dialogText
+              ? element.closest?.("nav,aside,header,footer,[role='menu'],[data-message-author-role='user'],[contenteditable='true']")
+              : element.closest?.("form,nav,aside,header,footer,[role='menu'],[role='dialog'],[data-message-author-role='user'],[contenteditable='true']");
+    if ((element.form && !dialogText) || unsafeScope ||
+        (dialogText && (
+          tag!=="input" || !["text","search","email","url","tel"].includes(liveType) ||
+          element.closest?.("dialog,[role='dialog'],[role='alertdialog']")!==target.group ||
+          target.group?.getAttribute?.("id")!==target.identity?.dialogSourceId ||
+          !nativeDialogIsOpen(target.group) ||
+          !nativeDialogPanelScopeIsCurrent(target.group,target.roots) ||
+          !nativeElementVisible(element) ||
+          !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group))) ||
+          !target.roots?.some(root=>root.isConnected && (root===element || root.contains?.(element))) ||
+          element.form!==(target.identity?.form || null) ||
+          element.readOnly || element.getAttribute?.("readonly")!==null ||
+          /password|one-time-code|cc-|credit-card|token|secret/.test(
+            String(element.getAttribute?.("autocomplete") || "").toLowerCase()) ||
+          dialogTextMaxLength!==target.identity?.maxLength
+        )) ||
         (dialogAction && (element.closest?.("dialog,[role='dialog'],[role='alertdialog']")!==target.group ||
           !nativeDialogIsOpen(target.group) ||
           !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group))) ||
@@ -2514,7 +2578,8 @@
         )) ||
         element.parentElement?.closest?.("a[href],button,[role='button'],[role='link']"))
       return {ok:false,error:"native-control-no-longer-in-safe-scope"};
-    if ((["checkbox","radio","range"].includes(target.kind) && (tag!=="input" || liveType!==target.kind))
+    if ((["checkbox","radio","range"].includes(target.kind) && (tag!=="input" || liveType!==target.kind)) ||
+        (dialogText && (tag!=="input" || liveType!==target.identity?.inputType))
         || (target.kind==="aria-radio" && (!["button","div","span"].includes(tag)
             || element.getAttribute?.("role")!=="radio" || element.closest?.("[role='radiogroup']")!==target.group
             || !target.group?.isConnected
@@ -2621,7 +2686,17 @@
             ![null,"true","false"].includes(element.getAttribute?.("aria-selected")))))
       return {ok:false,error:"native-control-kind-changed"};
     try {
-      if (target.kind === "disclosure" && action === "set_open" && typeof value === "boolean") {
+      if (dialogText && action==="set_value" && typeof value==="string") {
+        const maxLength=target.identity?.maxLength;
+        if(!Number.isInteger(maxLength) || maxLength<1 || maxLength>512 ||
+            dialogTextMaxLength!==maxLength || !safeOptionText(value,maxLength))
+          return {ok:false,error:"native-dialog-text-value-out-of-bounds"};
+        const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")?.set;
+        if(setter)setter.call(element,value);
+        else element.value=value;
+        element.dispatchEvent(new Event("input",{bubbles:true,composed:true}));
+        element.dispatchEvent(new Event("change",{bubbles:true,composed:true}));
+      } else if (target.kind === "disclosure" && action === "set_open" && typeof value === "boolean") {
         element.open = value;
       } else if (target.kind === "checkbox" && action === "set_checked" && typeof value === "boolean") {
         if (Boolean(element.checked) !== value) element.click();

@@ -1724,3 +1724,58 @@ const manySourceLinks=findAll(document.body,node=>
 assert.equal(manySourceLinks.length,12,
   "a Sources+11 pill must expose all twelve source cards instead of truncating at eight");
 manySourceTrigger.click();
+
+
+// Bounded text-entry fields are rendered only inside their matching verified dialog portal.
+const dialogTextSnapshot={
+  version:1,revision:63,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:[
+    {tag:"button",interaction_id:"nc_63_1",control:{
+      kind:"toggle",label:"Open search",disabled:false,pressed:true,
+      role:"disclosure",popup_kind:"dialog",
+    }},
+    {tag:"div",control:{
+      kind:"dialog",label:"Search",modal:true,open:true,
+      source_id:"portal-search-dialog",trigger_interaction_id:"nc_63_1",
+    },children:[
+      {tag:"div",children:[
+        {tag:"input",interaction_id:"nc_63_2",control:{
+          kind:"text",label:"Search terms",disabled:false,input_type:"text",
+          value:"seed",max_length:64,dialog_source_id:"portal-search-dialog",
+        }},
+      ]},
+    ]},
+  ]},
+};
+assert.equal(interactiveRenderer.validateSnapshot(dialogTextSnapshot),true);
+const wrongDialogText=structuredClone(dialogTextSnapshot);
+wrongDialogText.root.children[1].children[0].children[0].control.dialog_source_id="other-dialog";
+assert.equal(interactiveRenderer.validateSnapshot(wrongDialogText),false);
+const unscopedDialogText=structuredClone(dialogTextSnapshot);
+const unscopedDialogNode=unscopedDialogText.root.children[1];
+const unscopedInput=structuredClone(unscopedDialogNode.children[0].children[0]);
+unscopedDialogNode.children=[];
+unscopedDialogText.root.children.push(unscopedInput);
+assert.equal(interactiveRenderer.validateSnapshot(unscopedDialogText),false);
+const unsafeDialogText=structuredClone(dialogTextSnapshot);
+unsafeDialogText.root.children[1].children[0].children[0].control.input_type="password";
+assert.equal(interactiveRenderer.validateSnapshot(unsafeDialogText),false);
+const dialogTextHost=new FakeElement("host");
+document.body.appendChild(dialogTextHost);
+const dialogTextCalls=[];
+assert.equal(interactiveRenderer.renderNativeSnapshot(dialogTextHost,dialogTextSnapshot,[],async payload=>{
+  dialogTextCalls.push(payload);return {ok:true,revision:payload.revision+1,persisted:true};
+}),true);
+const renderedDialogText=findAll(document.body,node=>node.tagName==="input" &&
+  node.getAttribute("aria-label")==="Search terms")[0];
+assert.ok(renderedDialogText);
+assert.equal(renderedDialogText.type,"text");
+assert.equal(renderedDialogText.value,"seed");
+assert.equal(renderedDialogText.maxLength,64);
+renderedDialogText.value="new search";
+await renderedDialogText.events.change();
+assert.deepEqual(dialogTextCalls.map(call=>[
+  call.interaction_id,call.action,call.value,call.revision,
+]),[["nc_63_2","set_value","new search",63]]);
+dialogTextHost.remove();
+console.log("native-renderer-bounded-dialog-text-input-passed");

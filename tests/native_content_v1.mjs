@@ -3046,3 +3046,81 @@ const duplicatePortalSnapshot=portalApi.snapshot({
 });
 assert.equal(duplicatePortalSnapshot,null,
   "with duplicate portal IDs and no other safe reply content, the native snapshot must be rejected");
+
+
+// A verified external dialog may contain a simple text-entry form. The form
+// itself is rendered inertly; only bounded text inputs are user-editable.
+{
+  let dialogTextListener=null;
+  const dialogTextCtx={
+    ...ctx,
+    __CHAT2API_NATIVE_DOM_EVIDENCE_V1__:{
+      replyRoots:active=>({scope:"verified_reply_container",roots:[active.lastCandidateNode]}),
+    },
+    HTMLInputElement:class HTMLInputElement {},
+    HTMLSelectElement:class HTMLSelectElement {},
+    Event:class Event {constructor(type,options={}){this.type=type;Object.assign(this,options);}},
+    chrome:{runtime:{
+      sendMessage:async()=>({ok:true,committed:true}),
+      onMessage:{addListener:listener=>{dialogTextListener=listener;}},
+    }},
+  };
+  const dialogTrigger=new Element("BUTTON",[],{
+    type:"button","aria-label":"Open search","aria-haspopup":"dialog",
+    "aria-controls":"assistant-search-dialog","aria-expanded":"true",
+  });
+  dialogTrigger.type="button";dialogTrigger.disabled=false;
+  const dialogInput=new Element("INPUT",[],{"aria-label":"Search terms"});
+  dialogInput.type="text";dialogInput.value="seed";dialogInput.maxLength=64;
+  dialogInput.disabled=false;dialogInput.readOnly=false;
+  const dialogForm=new Element("FORM",[dialogInput]);
+  dialogInput.form=dialogForm;
+  const dialogPanel=new Element("DIV",[dialogForm],{
+    id:"assistant-search-dialog",role:"dialog","aria-modal":"true","aria-label":"Search",
+  });
+  const dialogReplyRoot=new Element("DIV",[dialogTrigger]);
+  const dialogBody=new Element("BODY",[dialogReplyRoot,dialogPanel]);
+  const dialogDocument={
+    nodeType:9,body:dialogBody,
+    getElementById:id=>id==="assistant-search-dialog"?dialogPanel:null,
+    querySelectorAll:selector=>selector==="[id]"?[dialogPanel]:[],
+  };
+  for(const element of [dialogBody,dialogReplyRoot,dialogTrigger,dialogPanel,dialogForm,dialogInput]){
+    element.ownerDocument=dialogDocument;
+    element.getRootNode=()=>dialogDocument;
+  }
+  runInNewContext(code,dialogTextCtx);
+  const dialogApi=dialogTextCtx.__CHAT2API_NATIVE_CONTENT_V1__;
+  const dialogRequestId="req_dialog_text_entry_123";
+  const dialogSnapshot=dialogApi.snapshot({
+    requestId:dialogRequestId,submitStartedAt:Date.now(),lastCandidateNode:dialogReplyRoot,
+  });
+  assert.ok(dialogSnapshot,"verified portal dialog should remain serializable");
+  const dialogNode=dialogSnapshot.root.children[1];
+  assert.equal(dialogNode.control.kind,"dialog");
+  const capturedTextInput=dialogNode.children[0].children[0];
+  assert.equal(capturedTextInput.control.kind,"text");
+  assert.equal(capturedTextInput.control.value,"seed");
+  assert.equal(capturedTextInput.control.dialog_source_id,"assistant-search-dialog");
+  assert.ok(capturedTextInput.interaction_id);
+
+  const dialogActionResponse=await new Promise(resolve=>{
+    dialogTextListener({
+      type:"chat2api.native.interaction",request_id:dialogRequestId,
+      action_id:"b".repeat(32),revision:dialogSnapshot.revision,
+      interaction_id:capturedTextInput.interaction_id,action:"set_value",value:"updated query",
+    },{},resolve);
+  });
+  assert.equal(dialogActionResponse?.ok,true);
+  assert.equal(dialogInput.value,"updated query");
+  assert.ok(dialogInput.dispatchedEvents.includes("input"));
+  assert.ok(dialogInput.dispatchedEvents.includes("change"));
+
+  const ordinaryTextInput=new Element("INPUT",[],{"aria-label":"Not in a dialog"});
+  ordinaryTextInput.type="text";ordinaryTextInput.value="private";
+  const ordinarySnapshot=dialogApi.snapshot({
+    requestId:"req_dialog_text_outside_123",submitStartedAt:Date.now(),
+    lastCandidateNode:new Element("DIV",[ordinaryTextInput]),
+  });
+  assert.equal(ordinarySnapshot,null,"text inputs outside a verified dialog must not be captured");
+}

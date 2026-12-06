@@ -860,6 +860,11 @@
         [control.min,control.max,control.step,control.value].every(value=>Math.abs(value)<=1000000) &&
         control.min<control.max && control.step>0 &&
         control.value>=control.min && control.value<=control.max;
+      if (control.kind==="text") return exact(["kind","label","disabled","input_type","value","max_length","dialog_source_id"]) &&
+        ["text","search","email","url","tel"].includes(control.input_type) &&
+        Number.isInteger(control.max_length) && control.max_length>=1 && control.max_length<=512 &&
+        safeControlText(control.value,control.max_length) &&
+        typeof control.dialog_source_id==="string" && /^[A-Za-z0-9_:-]{1,128}$/.test(control.dialog_source_id);
       return false;
     }
     if (tag==="select") return exact(["kind","label","disabled","selected"]) &&
@@ -967,7 +972,7 @@
     return false;
   }
   let renderSequence=0;
-  function validateNode(value,depth,parentTag,counts,parentTabGroup=null,parentListboxGroup=null,parentListboxDisabled=false,parentListboxMultiselectable=false) {
+  function validateNode(value,depth,parentTag,counts,parentTabGroup=null,parentListboxGroup=null,parentListboxDisabled=false,parentListboxMultiselectable=false,parentDialogSourceId=null) {
     if (!value || typeof value !== "object" || Array.isArray(value) || depth > 64 || counts.nodes >= MAX_NODES) return false;
     counts.nodes += 1;
     const tag = value.tag;
@@ -1016,7 +1021,8 @@
           || typeof value.interaction_id !== "string"
           || !/^nc_[1-9][0-9]{0,6}_[1-9][0-9]{0,3}$/.test(value.interaction_id)) return false;
       if (tag==="details" && value.control?.kind!=="disclosure") return false;
-      if (tag==="input" && !["checkbox","radio","range"].includes(value.control?.kind)) return false;
+      if (tag==="input" && !["checkbox","radio","range","text"].includes(value.control?.kind)) return false;
+      if (tag==="input" && value.control?.kind==="text" && value.interaction_id===undefined) return false;
       if (tag==="select" && value.control?.kind!=="select") return false;
       if (tag==="button" && !["tab","toggle","action","listbox_option","treeitem","gridcell","treegridcell"].includes(value.control?.kind)) return false;
     }
@@ -1024,9 +1030,14 @@
     let childListboxGroup=parentListboxGroup;
     let childListboxDisabled=parentListboxDisabled;
     let childListboxMultiselectable=parentListboxMultiselectable;
+    let childDialogSourceId=parentDialogSourceId;
     if (value.control !== undefined) {
       // Copy text is the same adjacent code block already counted in the tree.
       counts.chars += (value.control.label || "").length;
+      if(tag==="input" && value.control.kind==="text"){
+        if(parentDialogSourceId!==value.control.dialog_source_id)return false;
+        counts.chars += value.control.value.length;
+      }
       if (counts.chars > MAX_TEXT) return false;
       if(tag==="input" && value.control.kind==="radio" && value.control.group.startsWith("aria:") && value.control.checked){
         if(counts.selectedAriaRadios.has(value.control.group))return false;
@@ -1039,6 +1050,7 @@
         const triggerId=value.control.trigger_interaction_id;
         if(counts.dialogTriggerRefs.has(triggerId))return false;
         counts.dialogTriggerRefs.add(triggerId);
+        childDialogSourceId=value.control.source_id;
       }
       if (tag==="div" && value.control.kind==="tablist") {
         const group=value.control.group;
@@ -1172,7 +1184,7 @@
           (!value.children.length || value.children.length>256 ||
             value.children.some(child=>child?.tag!=="button" || child?.control?.kind!=="treegridcell")))return false;
       if (tag==="details" && (value.children.filter(child=>child?.tag==="summary").length>1 || (value.children.some(child=>child?.tag==="summary") && value.children[0]?.tag!=="summary"))) return false;
-      for (const child of value.children) if (!validateNode(child,depth+1,tag,counts,childTabGroup,childListboxGroup,childListboxDisabled,childListboxMultiselectable)) return false;
+      for (const child of value.children) if (!validateNode(child,depth+1,tag,counts,childTabGroup,childListboxGroup,childListboxDisabled,childListboxMultiselectable,childDialogSourceId)) return false;
       if(tag==="div" && value.control?.kind==="tree"){
         const group=value.control.group;
         let selected=0;
@@ -2012,7 +2024,7 @@
       return element;
     } else if (tag==="input") {
       element=document.createElement("input");
-      element.type=value.control.kind;
+      element.type=value.control.kind==="text"?value.control.input_type:value.control.kind;
       element.disabled=value.control.disabled;
       element.setAttribute("aria-label",value.control.label);
       if (value.control.kind==="range") {
@@ -2020,6 +2032,9 @@
         element.max=String(value.control.max);
         element.step=String(value.control.step);
         element.value=String(value.control.value);
+      } else if(value.control.kind==="text") {
+        element.value=value.control.value;
+        element.maxLength=value.control.max_length;
       } else {
         element.checked=value.control.checked;
         if (value.control.kind==="radio") {
@@ -2041,6 +2056,9 @@
       if (value.control.kind==="range") {
         bindNativeInteraction(element,value,context,"change","set_value",
           ()=>Number(element.value),previous=>{element.value=String(previous);});
+      } else if(value.control.kind==="text") {
+        bindNativeInteraction(element,value,context,"change","set_value",
+          ()=>String(element.value),previous=>{element.value=String(previous);});
       } else if (value.control.kind==="radio") {
         bindRadioInteraction(element,value,context);
       } else {

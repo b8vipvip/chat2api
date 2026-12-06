@@ -390,6 +390,20 @@ def _validate_native_control(tag: str, control: object) -> dict:
             minimum, maximum, step, current = values
             if minimum >= maximum or step <= 0 or current < minimum or current > maximum:
                 raise ValueError("Invalid range value")
+        elif kind == "text":
+            required = common | {"input_type", "value", "max_length", "dialog_source_id"}
+            if set(control) != required:
+                raise ValueError("Invalid dialog text input")
+            if control.get("input_type") not in {"text", "search", "email", "url", "tel"}:
+                raise ValueError("Unsupported dialog text input type")
+            max_length = control.get("max_length")
+            if type(max_length) is not int or not 1 <= max_length <= 512:
+                raise ValueError("Invalid dialog text input length")
+            if not _control_text(control.get("value"), max_length):
+                raise ValueError("Invalid dialog text input value")
+            if (not isinstance(control.get("dialog_source_id"), str)
+                    or not re.fullmatch(r"[A-Za-z0-9_:-]{1,128}", control["dialog_source_id"])):
+                raise ValueError("Invalid dialog text input source")
         else:
             raise ValueError("Unsupported input type")
         if not _control_text(control.get("label"), 160) or not control["label"].strip():
@@ -678,7 +692,8 @@ def validate_native_snapshot(payload: object) -> dict:
              parent_tab_group: str | None = None,
              parent_listbox_group: str | None = None,
              parent_listbox_disabled: bool = False,
-             parent_listbox_multiselectable: bool = False) -> dict:
+             parent_listbox_multiselectable: bool = False,
+             parent_dialog_source_id: str | None = None) -> dict:
         nonlocal count, chars, raster_count, raster_pixels
         if depth > MAX_DEPTH or count >= MAX_NODES or not isinstance(value, dict):
             raise ValueError("Native tree exceeds limit")
@@ -787,6 +802,7 @@ def validate_native_snapshot(payload: object) -> dict:
         child_listbox_group = parent_listbox_group
         child_listbox_disabled = parent_listbox_disabled
         child_listbox_multiselectable = parent_listbox_multiselectable
+        child_dialog_source_id = parent_dialog_source_id
         if "control" in value:
             result["control"] = _validate_native_control(tag, value["control"])
             control = result["control"]
@@ -808,6 +824,13 @@ def validate_native_snapshot(payload: object) -> dict:
                 if trigger_id in dialog_trigger_refs:
                     raise ValueError("Native dialog portal trigger is referenced more than once")
                 dialog_trigger_refs.add(trigger_id)
+                child_dialog_source_id = control["source_id"]
+            if tag == "input" and control.get("kind") == "text":
+                if parent_dialog_source_id != control["dialog_source_id"]:
+                    raise ValueError("Native dialog text input is outside its verified dialog")
+                chars += len(control["value"])
+                if chars > MAX_TEXT:
+                    raise ValueError("Native dialog text input exceeds the text budget")
             if tag == "div" and control.get("kind") == "tablist":
                 group = control["group"]
                 if group in tablist_groups:
@@ -1057,7 +1080,8 @@ def validate_native_snapshot(payload: object) -> dict:
                     or child.get("tag") not in SVG_TAGS for child in children):
                 raise ValueError("Invalid SVG children")
             result["children"] = [node(child, depth + 1, tag, child_tab_group, child_listbox_group,
-                                     child_listbox_disabled, child_listbox_multiselectable) for child in children]
+                                     child_listbox_disabled, child_listbox_multiselectable,
+                                     child_dialog_source_id) for child in children]
             if tag=="div" and (result.get("control") or {}).get("kind")=="tree":
                 control=result["control"]
                 group=control["group"]

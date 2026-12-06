@@ -63,3 +63,10 @@ Remaining Issue #854 work is specifically:
 4. Further component-by-component parity review; the allowlist intentionally does not execute arbitrary app code.
 
 Do not label already implemented citation, MathML/KaTeX, archive playback, sampled camera-frame relay or local typed-control rendering as absent. Equally, do not label the above remaining boundaries complete without implementation and evidence.
+
+
+### Bounded text entry in verified dialog portals (2026-12-06)
+
+The native renderer supports bounded text, search, email, url and tel inputs only inside a verified, open assistant dialog portal. Form wrappers are projected as inert containers. Input changes are tied to the captured request/revision, dialog ID, original input element and original form association; stale or moved controls fail closed.
+
+This does **not** enable arbitrary form submission. Submit buttons, password/one-time-code fields, file inputs, textareas, cross-origin frames and arbitrary page/React handlers remain unsupported. The Worker applies only explicit user-initiated set_value actions and recaptures the resulting state.

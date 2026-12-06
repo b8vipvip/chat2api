@@ -1679,3 +1679,58 @@ def test_native_external_dialog_portal_requires_a_unique_verified_trigger():
     invalid_popup["root"]["children"][0]["control"]["popup_kind"] = "menu"
     with pytest.raises(ValueError, match="toggle control"):
         validate_native_snapshot(invalid_popup)
+
+
+def test_native_dialog_text_input_is_bounded_and_scoped_to_verified_portal():
+    from app.native_content_v1 import native_public_v1_tree
+
+    trigger_id = "nc_72_1"
+    dialog_id = "portal-search-dialog"
+    text_input = {
+        "tag": "input", "interaction_id": "nc_72_2",
+        "control": {
+            "kind": "text", "label": "Search terms", "disabled": False,
+            "input_type": "text", "value": "quarterly revenue", "max_length": 64,
+            "dialog_source_id": dialog_id,
+        },
+    }
+    payload = {
+        "version": 1, "revision": 72,
+        "root": {"tag": "div", "children": [
+            {"tag": "button", "interaction_id": trigger_id, "control": {
+                "kind": "toggle", "label": "Open search", "disabled": False,
+                "pressed": True, "role": "disclosure", "popup_kind": "dialog",
+            }},
+            {"tag": "div", "control": {
+                "kind": "dialog", "label": "Search", "modal": True, "open": True,
+                "source_id": dialog_id, "trigger_interaction_id": trigger_id,
+            }, "children": [
+                {"tag": "div", "children": [text_input]},
+            ]},
+        ]},
+    }
+    validated = validate_native_snapshot(payload)
+    public = native_public_v1_tree(validated["root"])
+    assert "quarterly revenue" not in json.dumps(public)
+    assert public["children"][1]["children"][0]["children"][0]["text"] == "Search terms"
+
+    orphan = json.loads(json.dumps(payload))
+    orphan["root"]["children"][1]["children"][0]["children"][0]["control"]["dialog_source_id"] = "other-dialog"
+    with pytest.raises(ValueError, match="outside its verified dialog"):
+        validate_native_snapshot(orphan)
+
+    too_long = json.loads(json.dumps(payload))
+    too_long["root"]["children"][1]["children"][0]["children"][0]["control"]["value"] = "x" * 65
+    with pytest.raises(ValueError, match="dialog text input value"):
+        validate_native_snapshot(too_long)
+
+    password = json.loads(json.dumps(payload))
+    password["root"]["children"][1]["children"][0]["children"][0]["control"]["input_type"] = "password"
+    with pytest.raises(ValueError, match="Unsupported dialog text input type"):
+        validate_native_snapshot(password)
+
+    outside = json.loads(json.dumps(payload))
+    outside["root"]["children"][1]["children"][0]["children"] = []
+    outside["root"]["children"].append(text_input)
+    with pytest.raises(ValueError, match="outside its verified dialog"):
+        validate_native_snapshot(outside)
