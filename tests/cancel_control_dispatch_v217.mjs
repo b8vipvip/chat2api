@@ -27,7 +27,7 @@ const ctx = {
   chrome: {
     runtime: { onMessage: { addListener() {} } },
     tabs: { async sendMessage(_id,message) {
-      if(message?.type==="chat2api.page.visibility")return {visibility_state:"visible"};
+      if(message?.type==="chat2api.page.visibility")return {visibility_state:"visible",has_focus:true};
       return {ok:true};
     }, async get(id) {
       if (id === 42 && tabExists) return { id: 42, windowId: 41 };
