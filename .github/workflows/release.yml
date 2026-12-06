@@ -49,17 +49,25 @@ jobs:
           fi
 
           main_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq '.sha')"
-          compare="$(gh api "repos/$GITHUB_REPOSITORY/compare/$sha...$main_sha")"
-          status="$(jq -r '.status' <<<"$compare")"
-          if [[ "$status" != "ahead" && "$status" != "identical" ]]; then
-            echo "Release candidate $sha is not an ancestor of current main $main_sha (status=$status)." >&2
-            exit 1
+          if [[ "$sha" != "$main_sha" ]]; then
+            compare="$(gh api "repos/$GITHUB_REPOSITORY/compare/$sha...$main_sha")"
+            status="$(jq -r '.status' <<<"$compare")"
+            if [[ "$status" != "ahead" ]]; then
+              echo "Release candidate $sha is not an ancestor of current main $main_sha (status=$status)." >&2
+              exit 1
+            fi
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+            echo "superseded=true" >> "$GITHUB_OUTPUT"
+            echo "Release candidate $sha was superseded by newer main $main_sha; skipping stale release."
+            exit 0
           fi
 
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "Release candidate: $sha"
+          echo "superseded=false" >> "$GITHUB_OUTPUT"
+          echo "Release candidate is the exact current main commit: $sha"
 
       - name: Verify both post-merge validations
+        if: steps.candidate.outputs.superseded != 'true'
         id: gate
         env:
           GH_TOKEN: ${{ github.token }}
@@ -147,14 +155,14 @@ jobs:
           fi
 
       - name: Checkout validated source
-        if: steps.gate.outputs.ready == 'true'
+        if: steps.gate.outputs.ready == 'true' && steps.candidate.outputs.superseded != 'true'
         uses: actions/checkout@v7
         with:
           ref: ${{ steps.candidate.outputs.sha }}
           fetch-depth: 0
 
       - name: Resolve and validate release versions
-        if: steps.gate.outputs.ready == 'true'
+        if: steps.gate.outputs.ready == 'true' && steps.candidate.outputs.superseded != 'true'
         id: version
         shell: bash
         run: |
@@ -198,7 +206,7 @@ jobs:
           PY
 
       - name: Check whether release already exists
-        if: steps.gate.outputs.ready == 'true'
+        if: steps.gate.outputs.ready == 'true' && steps.candidate.outputs.superseded != 'true'
         id: existing
         env:
           GH_TOKEN: ${{ github.token }}
@@ -230,7 +238,7 @@ jobs:
           fi
 
       - name: Create GitHub Release
-        if: steps.gate.outputs.ready == 'true' && steps.existing.outputs.exists != 'true'
+        if: steps.gate.outputs.ready == 'true' && steps.existing.outputs.exists != 'true' && steps.candidate.outputs.superseded != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
@@ -262,9 +270,9 @@ jobs:
             --generate-notes
 
       - name: Release already exists
-        if: steps.gate.outputs.ready == 'true' && steps.existing.outputs.exists == 'true'
+        if: steps.gate.outputs.ready == 'true' && steps.existing.outputs.exists == 'true' && steps.candidate.outputs.superseded != 'true'
         run: echo "${{ steps.version.outputs.tag }} already exists; no duplicate release created."
 
       - name: Peer validation still pending
-        if: steps.gate.outputs.ready != 'true'
+        if: steps.gate.outputs.ready != 'true' && steps.candidate.outputs.superseded != 'true'
         run: echo "No runner polling is needed; the peer workflow completion will trigger Release again."
