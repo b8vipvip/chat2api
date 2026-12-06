@@ -168,9 +168,9 @@ jobs:
           package = Path("app/__init__.py").read_text(encoding="utf-8")
           project = Path("pyproject.toml").read_text(encoding="utf-8")
           manifest = json.loads(Path("chrome_extension/manifest.json").read_text(encoding="utf-8"))
-          marker = Path("chrome_extension/content_bundle_marker_v48.js").read_text(encoding="utf-8")
+          marker = Path("chrome_extension/content_bundle_marker_v71.js").read_text(encoding="utf-8")
           preflight = Path("chrome_extension/background_runtime_preflight_v48.js").read_text(encoding="utf-8")
-          contract = Path("chrome_extension/content_runtime_contract_v48.js").read_text(encoding="utf-8")
+          contract = Path("chrome_extension/content_runtime_contract_v71.js").read_text(encoding="utf-8")
 
           def one(pattern: str, text: str, label: str) -> str:
               match = re.search(pattern, text)
