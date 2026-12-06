@@ -10,21 +10,30 @@ const listeners=[];
 const sent=[];
 const socketEvents=[];
 const removed=[];
+const focusOps=[];
 const storageData={};
+let focusedWindowId=99;
+let forceHiddenVisibility=false;
 const tab={id:17,windowId:4,url:"https://chatgpt.com/"};
 const context={
   chrome:{
     tabs:{
       get:async id=>id===tab.id?tab:null,
+      update:async(id,details)=>{focusOps.push({kind:"tab.update",id,details});return {...tab,...details};},
       sendMessage:async (id,message)=>{
-        if(message?.type==="chat2api.page.visibility")return {visibility_state:"visible"};
+        if(message?.type==="chat2api.page.visibility")return {visibility_state:forceHiddenVisibility&&focusedWindowId!==tab.windowId?"hidden":"visible"};
         sent.push({id,message});
         return {ok:true,revision:Number(message.revision)+1};
       },
       onRemoved:{addListener:fn=>removed.push(fn)},
     },
+    windows:{
+      getLastFocused:async()=>({id:focusedWindowId}),
+      get:async id=>({id,state:"normal"}),
+      update:async(id,details)=>{focusOps.push({kind:"window.update",id,details});if(details?.focused)focusedWindowId=id;return {id,state:details?.state||"normal",focused:details?.focused===true};},
+    },
     runtime:{onMessage:{addListener:fn=>listeners.push(fn)}},
-    storage:{local:{set:async value=>Object.assign(storageData,value),get:async()=>({nativeRequestTabsV1:storageData.nativeRequestTabsV1})}},
+    storage:{local:{set:async value=>Object.assign(storageData,value),get:async()=>({nativeRequestTabsV1:storageData.nativeRequestTabsV1,chat2apiVisibilityFocusLeasesV1:storageData.chat2apiVisibilityFocusLeasesV1})}},
   },
   isChatGptUrl:url=>String(url).startsWith("https://chatgpt.com/"),
   trySendSocket:async event=>{socketEvents.push(event);return true;},
@@ -57,6 +66,39 @@ assert.equal(state.nativeRequestTabs.has(requestId),true,
 assert.ok(state.nativeRequestTabs.get(requestId).expiresAt>Date.now()+1700000,
   "a long generation gets a full interaction lease on completion");
 assert.ok(Array.isArray(storageData.nativeRequestTabsV1));
+
+// Hidden persistent Worker windows must be foregrounded only for the exact
+// request. The previous user window is restored after terminal completion.
+const hiddenRequestId="req_visibility_focus_12345";
+forceHiddenVisibility=true;
+focusedWindowId=99;
+focusOps.length=0;
+const hiddenDispatch=await context.handleServerMessage({
+  type:"chat.request",request_id:hiddenRequestId,routing:{api_key_id:"user-key"},
+});
+assert.equal(hiddenDispatch.handled,true);
+assert.equal(focusedWindowId,tab.windowId);
+assert.ok(focusOps.some(x=>x.kind==="window.update"&&x.id===tab.windowId&&x.details.focused===true));
+assert.ok(focusOps.some(x=>x.kind==="tab.update"&&x.id===tab.id&&x.details.active===true));
+assert.equal(state.visibilityFocusLeases.get(hiddenRequestId).previousWindowId,99);
+listeners[0]({type:"chat2api.event",event:{type:"chat.completed",request_id:hiddenRequestId}});
+await new Promise(resolve=>setTimeout(resolve,0));
+assert.equal(focusedWindowId,99,"terminal event restores the user's previous window");
+assert.equal(state.visibilityFocusLeases.has(hiddenRequestId),false);
+
+// If the user deliberately changes windows during generation, terminal cleanup
+// must not steal focus back from the user's newly selected window.
+const switchedRequestId="req_visibility_focus_switch_12345";
+focusedWindowId=99;
+await context.handleServerMessage({
+  type:"chat.request",request_id:switchedRequestId,routing:{api_key_id:"user-key"},
+});
+assert.equal(focusedWindowId,tab.windowId);
+focusedWindowId=101;
+listeners[0]({type:"chat2api.event",event:{type:"chat.completed",request_id:switchedRequestId}});
+await new Promise(resolve=>setTimeout(resolve,0));
+assert.equal(focusedWindowId,101,"terminal cleanup must respect a user-initiated window switch");
+forceHiddenVisibility=false;
 assert.equal(storageData.nativeRequestTabsV1[0][0],requestId);
 
 // Simulate an MV3 service-worker restart: the new background context has no
