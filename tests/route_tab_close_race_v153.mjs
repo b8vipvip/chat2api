@@ -17,8 +17,14 @@ const retirement=section(routerSource,"  async function retireRoute(key, route, 
 // reallocation. Measure the router retirement plus the second resolution,
 // not just the later tabs.sendMessage recovery path.
 const routeHelpers=section(dispatchSource,"  function recordRouteReallocation(message, started) {","  function enqueueDispatch(taskFactory) {");
-let readinessClock=0,readinessAllocations=0,readinessRetires=0,readinessPersists=0;
+let readinessClock=0,readinessAllocations=0,readinessRetires=0,readinessPersists=0,visibilityChecks=0;
 const readinessContext={
+  ensureVisibleRoutedTab:async(tab,requestId)=>{
+    visibilityChecks++;
+    assert.equal(tab.windowId,77);
+    assert.equal(requestId,"readiness-reallocation",
+      "visibility focus must be bound to the exact routed request");
+  },
   globalThis:{
     resolveTargetTabForRequest:async()=>({id:++readinessAllocations,windowId:77}),
     __CHAT2API_CONVERSATION_ROUTING_V1__:{failRequest:async()=>{readinessRetires++;return true;}},
@@ -44,6 +50,7 @@ assert.equal(readinessTab.id,2);
 assert.equal(readinessAllocations,2);
 assert.equal(readinessRetires,1);
 assert.equal(readinessPersists,1,"routed tab resolution must persist its native action route");
+assert.equal(visibilityChecks,2,"each routed tab allocation must pass through the visibility lease guard");
 assert.equal(readinessMessage.__chat2api_worker_route_reallocation_ms,1,
   "pre-dispatch tab-readiness retry must expose its own duration");
 
