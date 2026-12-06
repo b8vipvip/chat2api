@@ -240,9 +240,12 @@ def test_generated_file_staging_storage_is_private_and_rejects_linked_bytes(tmp_
 
     sidecar_target = tmp_path / "outside-staging-wal"
     sidecar_target.write_text("must remain untouched", encoding="utf-8")
-    sidecar = Path(str(staging.db_path) + "-wal")
+    # WAL sidecars may be removed by SQLite during connection teardown;
+    # use the rollback-journal path, which WAL-mode initialization never owns.
+    sidecar = Path(str(staging.db_path) + "-journal")
     sidecar.unlink(missing_ok=True)
     sidecar.symlink_to(sidecar_target)
+    assert sidecar.is_symlink()
     with pytest.raises(RuntimeError, match="symbolic link"):
         GeneratedFileStaging(tmp_path)
     assert sidecar_target.read_text(encoding="utf-8") == "must remain untouched"
