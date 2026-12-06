@@ -113,7 +113,8 @@ def test_worker_native_connected_app_isolation_is_fail_closed_and_audited():
     assert 'page_visibility_state: String(result?.page_visibility_state || "unavailable")' in preflight
     dispatch = (ROOT / "chrome_extension" / "conversation_dispatch.js").read_text(encoding="utf-8")
     assert "ensureVisibleRoutedTab(live, requestId" in dispatch
-    assert 'chrome.windows.update(tab.windowId, { state: "normal", focused: true })' in dispatch
+    assert 'chrome.windows.update(tab.windowId,{state:"normal",focused:true})' in dispatch
+    assert 'chrome.tabs.update(tab.id,{active:true})' in dispatch
     assert "restoreVisibilityFocusLease(requestId)" in dispatch
     assert "worker_page_visibility_before_dispatch" in dispatch
 
