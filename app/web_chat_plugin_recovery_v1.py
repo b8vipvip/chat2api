@@ -1459,6 +1459,24 @@ def _provider_result_is_incomplete(result, event=None):
         for key in ("preview_truncated", "results_truncated", "single_result_truncated", "truncated")
     ):
         return True
+
+    def terminal_patch_gap(value):
+        if isinstance(value, dict):
+            if (value.get("source_truncated") is True
+                    or value.get("patch_available") is False
+                    or value.get("patch_source") == "unavailable"):
+                return True
+            return any(terminal_patch_gap(item) for item in value.values()
+                       if isinstance(item, (dict, list)))
+        if isinstance(value, list):
+            return any(terminal_patch_gap(item) for item in value)
+        return False
+
+    # GitHub can return HTTP 200 while omitting a binary/oversized file patch,
+    # or while our bounded reconstruction has hit its source cap. These are
+    # terminal evidence gaps, not pagination that another offset can repair.
+    if terminal_patch_gap(body):
+        return True
     preview_text = event.get("resultPreview") if isinstance(event, dict) else ""
     if isinstance(preview_text, str) and preview_text:
         try:
