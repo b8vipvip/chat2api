@@ -250,6 +250,8 @@
         external_account_tools_policy: "deny",
         native_github_tool_policy: "deny",
         native_account_authorization_state: "not-inspected-by-worker-ui",
+        page_visibility_state: String(document.visibilityState || "unknown"),
+        page_has_focus: document.hasFocus() === true,
         blocked,
         removed_app_chips: state.removed_app_chips,
         ...surfaces,

@@ -108,6 +108,9 @@ def test_worker_native_connected_app_isolation_is_fail_closed_and_audited():
     assert 'String(active.cancelReason || "Cancelled by API client")' in request
     assert 'message?.type === "chat2api.page.visibility"' in content
     assert 'visibility_state: String(document.visibilityState || "unknown")' in content
+    assert 'page_visibility_state: String(document.visibilityState || "unknown")' in content
+    preflight = (ROOT / "chrome_extension" / "background_runtime_preflight_v48.js").read_text(encoding="utf-8")
+    assert 'page_visibility_state: String(result?.page_visibility_state || "unavailable")' in preflight
     dispatch = (ROOT / "chrome_extension" / "conversation_dispatch.js").read_text(encoding="utf-8")
     assert "ensureVisibleRoutedTab(live, requestId" in dispatch
     assert 'chrome.windows.update(tab.windowId, { state: "normal", focused: true })' in dispatch

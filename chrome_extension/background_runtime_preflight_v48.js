@@ -134,6 +134,8 @@
         external_account_tools_policy: String(result?.external_account_tools_policy || ""),
         native_github_tool_policy: String(result?.native_github_tool_policy || ""),
         native_account_authorization_state: String(result?.native_account_authorization_state || "unknown"),
+        page_visibility_state: String(result?.page_visibility_state || "unavailable"),
+        page_has_focus: result?.page_has_focus === true,
         safe_to_dispatch: result?.safe_to_dispatch === true,
         selected_app_controls: Number(result?.selected_app_controls || 0),
         unresolved_connection_dialogs: Number(result?.unresolved_connection_dialogs || 0),
