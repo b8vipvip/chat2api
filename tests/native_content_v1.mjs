@@ -3114,7 +3114,7 @@ assert.equal(duplicatePortalSnapshot,null,
       interaction_id:capturedTextInput.interaction_id,action:"set_value",value:"updated query",
     },{},resolve);
   });
-  assert.equal(dialogActionResponse?.ok,true);
+  assert.equal(dialogActionResponse?.ok,true,JSON.stringify(dialogActionResponse));
   assert.equal(dialogInput.value,"updated query");
   assert.ok(dialogInput.dispatchedEvents.includes("input"));
   assert.ok(dialogInput.dispatchedEvents.includes("change"));
