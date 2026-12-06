@@ -14,7 +14,9 @@ def test_scheduler_remains_single_authority_and_exposes_explicit_limit_source():
     assert 'broker.create = create' in scheduler
     assert 'broker.capacity_snapshot = capacity_snapshot' in scheduler
     assert '"configured-max-concurrency-v239"' in scheduler
-    assert 'return worker_baseline_total(client_id)' in scheduler
+    assert 'metadata.get("worker_page_focus_required") is True' in scheduler
+    assert 'return min(configured, 1) if worker_page_focus_required(client_id) else configured' in scheduler
+    assert '"foreground-page-focus-serialization-v1"' in scheduler
     assert '"standby_admission_permits": 0' in scheduler
     assert "worker_baseline_total" in scheduler
     assert '"worker_explicit_limit"' in scheduler
@@ -24,6 +26,7 @@ def test_scheduler_remains_single_authority_and_exposes_explicit_limit_source():
     # Physical windows cannot silently override the administrator's cap.
     assert 'row.get("max_concurrency")' in scheduler
     assert 'worker_limit(client_id)' in scheduler
+    assert 'worker_page_focus_required: true' in src("chrome_extension/background_model_library_v145.js")
 
 
 def test_window_manager_reads_broker_snapshot_and_does_not_claim_requests():

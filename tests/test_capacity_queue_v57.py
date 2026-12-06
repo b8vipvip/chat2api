@@ -159,6 +159,31 @@ def test_v58_even_one_verified_spare_cannot_overrun_single_request_cap() -> None
     asyncio.run(scenario())
 
 
+
+def test_v58_serializes_requests_for_a_foreground_only_chatgpt_page() -> None:
+    async def scenario() -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _app, registry, broker = build_v58(tmp)
+            registry.clients["ext_test"].metadata["worker_page_focus_required"] = True
+            first = await broker.create("focus_req_1", "ext_test")
+            second_task = asyncio.create_task(broker.create("focus_req_2", "ext_test"))
+            await asyncio.sleep(0.06)
+            snapshot = broker.capacity_snapshot("ext_test")
+            assert snapshot["limit_units"] == 1
+            assert snapshot["configured_limit_units"] == 3
+            assert snapshot["worker_page_focus_required"] is True
+            assert snapshot["limit_source"] == "foreground-page-focus-serialization-v1"
+            assert not second_task.done()
+            await registry.send("ext_test", {"type": "chat.request", "request_id": first.request_id})
+            routing = registry.sent[-1][1]["routing"]
+            assert routing["worker_limit"] == 1
+            assert routing["worker_focus_serialization_required"] is True
+            await broker.release(first.request_id)
+            second = await asyncio.wait_for(second_task, timeout=1.6)
+            await broker.release(second.request_id)
+
+    asyncio.run(scenario())
+
 def test_v58_retains_worker_window_limits_without_per_key_limit() -> None:
     source = read("app/capacity_scheduler_v58.py")
     assert '"default_reserve_windows": 0' in source

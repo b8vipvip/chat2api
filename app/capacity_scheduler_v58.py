@@ -197,11 +197,19 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
             "unclaimed_ready_windows": spare,
         }
 
+    def worker_page_focus_required(client_id: str) -> bool:
+        client = getattr(registry, "clients", {}).get(str(client_id))
+        metadata = getattr(client, "metadata", None) if client else None
+        return isinstance(metadata, dict) and metadata.get("worker_page_focus_required") is True
+
     def worker_limit(client_id: str) -> int:
-        # The configured N is a hard simultaneous-request ceiling.
-        # The persistent browser pool may open N+1 windows while N are busy,
-        # but the extra standby never grants an additional admission permit.
-        return worker_baseline_total(client_id)
+        # One Chrome process can focus only one native ChatGPT page at a time.
+        # If the Worker reports that ChatGPT aborts native fetches when its page
+        # is hidden, serialize requests for that Worker instead of letting
+        # concurrent windows steal focus from one another. Other Worker
+        # processes still provide parallel capacity.
+        configured = worker_baseline_total(client_id)
+        return min(configured, 1) if worker_page_focus_required(client_id) else configured
 
     def logical_key() -> str:
         return str(registry.routing_key_context.get() or "master")
@@ -238,7 +246,12 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
             "active_requests": used,
             "request_weights": dict(broker.client_active_requests.get(str(client_id), {}) or {}),
             "queued_requests": queue_depth(client_id),
-            "limit_source": "configured-max-concurrency-v239",
+            "limit_source": (
+                "foreground-page-focus-serialization-v1"
+                if worker_page_focus_required(client_id)
+                else "configured-max-concurrency-v239"
+            ),
+            "worker_page_focus_required": worker_page_focus_required(client_id),
             "worker_explicit_limit": str(client_id) in config["workers"],
             "account_generation_limit": limit,
             "account_generation_queue": True,
@@ -423,6 +436,8 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
                 "worker_index": 1,
                 "worker_limit": worker_limit(client_id),
                 "max_concurrency": worker_baseline_total(client_id),
+                "worker_page_focus_required": worker_page_focus_required(client_id),
+                "worker_focus_serialization_required": worker_page_focus_required(client_id),
                 "window_baseline_total": worker_baseline_total(client_id),
                 # A v132-verified physical standby is reserved exactly once at
                 # admission. Carry its identity through to the actual Chrome

@@ -125,13 +125,14 @@
     const currentModel = fresh ? settings.currentModel : null;
     const capabilities = [
       "text", "vision", "file-understanding", "image-generation", "model-selection",
-      "reasoning-selection", "worker-model-validation-v145", "diagnostics", "estimated-token-usage",
+      "reasoning-selection", "worker-model-validation-v145", "foreground-page-focus", "diagnostics", "estimated-token-usage",
       "extension-runtime-log",
     ];
     return trySendSocket({
       type: "extension.status",
       metadata: {
         extension_version: chrome.runtime.getManifest().version,
+        worker_page_focus_required: true,
         tab_count: tabs.length,
         bound_tab_id: bound?.id || null,
         bound_url: bound?.url || "",
