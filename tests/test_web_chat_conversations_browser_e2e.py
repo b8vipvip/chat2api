@@ -107,6 +107,34 @@ def test_web_chat_conversations_sync_between_two_browser_profiles(tmp_path: Path
                     assert bounds["y"] + bounds["height"] <= 481, (
                         f"{selector} is clipped below a 480px viewport: {bounds}"
                     )
+                # The plus menu must escape the footer's overflow-y:auto
+                # scrollport; otherwise every menu row is clipped above it.
+                page_a.route(
+                    "**/api/user/plugins",
+                    lambda route: route.fulfill(
+                        status=200,
+                        content_type="application/json",
+                        body='{"data":[{"id":"github","name":"GitHub","enabled":true,"configured":true,"connected":true,"reauthorization_required":false}]}',
+                    ),
+                )
+                page_a.locator("#composerPlusButton").click()
+                tools_menu = page_a.locator("#composerToolsMenu")
+                tools_menu.wait_for(state="visible", timeout=10000)
+                assert tools_menu.evaluate("(element) => element.parentElement === document.body")
+                assert tools_menu.locator("#composerAddImageMenuItem").is_visible()
+                assert tools_menu.locator("#composerAddFileMenuItem").is_visible()
+                github_item = page_a.get_by_role("menuitem", name="使用 GitHub")
+                github_item.wait_for(state="visible", timeout=10000)
+                menu_bounds = tools_menu.bounding_box()
+                assert menu_bounds is not None
+                assert menu_bounds["y"] >= 0, f"composer tools menu starts above viewport: {menu_bounds}"
+                assert menu_bounds["y"] + menu_bounds["height"] <= 481, (
+                    f"composer tools menu is clipped outside the short viewport: {menu_bounds}"
+                )
+                github_item.click()
+                assert "@github" in page_a.locator("#messageInput").input_value()
+                assert tools_menu.is_hidden()
+
                 page_a.set_viewport_size({"width": 1280, "height": 720})
 
                 # New Chat creates an in-memory draft only. Repeatedly opening

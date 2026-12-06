@@ -8885,16 +8885,49 @@
     input.focus();
   }
 
-  function setComposerToolsMenuOpen(open, returnFocus = false) {
-    if (open) {
-      setPluginMentionMenuOpen(false);
-      renderComposerConnectedPlugins();
+  function positionComposerToolsMenu() {
+    const menu = $("composerToolsMenu");
+    const trigger = $("composerPlusButton");
+    if (!menu || !trigger || menu.classList.contains("hidden")) return;
+    const rect = trigger.getBoundingClientRect();
+    const viewportWidth = Math.max(240, window.innerWidth || document.documentElement.clientWidth || 1024);
+    const viewportHeight = Math.max(240, window.innerHeight || document.documentElement.clientHeight || 768);
+    const margin = 12;
+    const gap = 10;
+    const width = Math.max(220, Math.min(430, viewportWidth - margin * 2));
+    const left = Math.max(margin, Math.min(rect.left, viewportWidth - width - margin));
+    const roomAbove = Math.max(0, rect.top - margin - gap);
+    const roomBelow = Math.max(0, viewportHeight - rect.bottom - margin - gap);
+    const openAbove = roomAbove >= roomBelow || roomAbove >= 220;
+    const availableHeight = openAbove ? roomAbove : roomBelow;
+    menu.style.position = "fixed";
+    menu.style.left = Math.round(left) + "px";
+    menu.style.right = "auto";
+    menu.style.width = Math.round(width) + "px";
+    menu.style.maxHeight = Math.max(96, Math.min(520, Math.floor(availableHeight))) + "px";
+    if (openAbove) {
+      menu.style.top = "auto";
+      menu.style.bottom = Math.max(0, Math.round(viewportHeight - rect.top + gap)) + "px";
+    } else {
+      menu.style.bottom = "auto";
+      menu.style.top = Math.max(margin, Math.round(rect.bottom + gap)) + "px";
     }
+  }
+
+  function setComposerToolsMenuOpen(open, returnFocus = false) {
     const menu = $("composerToolsMenu");
     const trigger = $("composerPlusButton");
     if (!menu || !trigger) return;
+    if (open) {
+      setPluginMentionMenuOpen(false);
+      // The footer is a vertical scroll container. A menu positioned above the
+      // composer is clipped unless it is portaled outside that scroll container.
+      if (menu.parentElement !== document.body) document.body.appendChild(menu);
+      renderComposerConnectedPlugins();
+    }
     menu.classList.toggle("hidden", !open);
     trigger.setAttribute("aria-expanded", String(Boolean(open)));
+    if (open) positionComposerToolsMenu();
     if (returnFocus) trigger.focus();
   }
   $("composerPlusButton").addEventListener("click", (event) => {
@@ -8920,6 +8953,8 @@
       setComposerToolsMenuOpen(false, true);
     }
   });
+  window.addEventListener("resize", positionComposerToolsMenu);
+  document.addEventListener("scroll", positionComposerToolsMenu, true);
   $("composerAddImageMenuItem").addEventListener("click", () => {
     setComposerToolsMenuOpen(false);
     $("attachButton").click();

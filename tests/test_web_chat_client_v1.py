@@ -151,6 +151,9 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         script = client.get("/assets/chat2api-chat-client-v1.js")
         assert script.status_code == 200
         assert "function setComposerToolsMenuOpen(open, returnFocus = false)" in script.text
+        assert "function positionComposerToolsMenu()" in script.text
+        assert "document.body.appendChild(menu)" in script.text
+        assert "document.addEventListener("scroll", positionComposerToolsMenu, true)" in script.text
         assert "function updatePluginMentionMenu()" in script.text
         assert "function resolvePluginMentions(text)" in script.text
         assert "movePluginMentionSelection" in script.text
@@ -354,7 +357,7 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert ".conversation-list{gap:2px;padding:0 2px}" in stylesheet.text
         assert ".topbar-actions,.connection-state{display:none!important}" in stylesheet.text
         assert ".composer-top-row" in stylesheet.text
-        assert ".composer-tools-menu" in stylesheet.text
+        assert ".composer-tools-menu{position:fixed;" in stylesheet.text
         assert ".composer.has-draft" in stylesheet.text
         assert ".app-shell{height:100vh;height:100dvh;min-height:0;grid-template-rows:minmax(0,1fr);overflow:hidden}" in stylesheet.text
         assert ".composer-area{position:relative;left:auto;right:auto;bottom:auto;flex:0 0 auto" in stylesheet.text
