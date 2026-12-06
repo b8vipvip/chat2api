@@ -1,6 +1,6 @@
 (() => {
-  const VERSION = "0.22.261-worker-list-v157";
-  const COLUMN_SCHEMA_REVISION = 152;
+  const VERSION = "0.22.316-worker-list-v158";
+  const COLUMN_SCHEMA_REVISION = 153;
   const STORAGE_KEY = "chat2api.extensionColumns.v3";
   const LEGACY_STORAGE_KEY = "chat2api.extensionColumns.v2";
   const COLUMNS = [
@@ -8,12 +8,12 @@
     {key: "device_id", label: "设备标识"},
     {key: "account_type", label: "账户类型"},
     {key: "status", label: "状态"},
-    {key: "worker_settings", label: "并发设置"},
+    {key: "worker_settings", label: "窗口数量"},
     {key: "last_seen", label: "最后在线"},
     {key: "chatgpt", label: "ChatGPT"},
     {key: "actions", label: "操作"},
     {key: "device_name", label: "设备名称"},
-    {key: "occupancy", label: "请求 / 备用窗口"},
+    {key: "occupancy", label: "请求 / 当前窗口"},
   ];
   const KNOWN_KEYS = new Set(COLUMNS.map(item => item.key));
   const DEFAULT_ORDER = COLUMNS.map(item => item.key);
@@ -26,10 +26,10 @@
   let renderInFlight = null;
   let extensionSnapshot = null;
   let truthSnapshot = null;
-  // Last *verified* physical standby observations, never configured max_windows.
+  // Last *verified* total physical window observations, including active and leased windows.
   // A timed-out probe must not erase valid truth, and cached truth is labeled stale.
-  const verifiedStandby = new Map();
-  const STANDBY_GRACE_MS = 45000;
+  const verifiedCurrentWindows = new Map();
+  const WINDOW_TRUTH_GRACE_MS = 45000;
   let canonicalizing = false;
   let repairQueued = false;
 
@@ -143,8 +143,8 @@
       const health = key === "network" || key === "chatgpt" ? ` data-chat2api-health-column="${key}"` : "";
       const owner = key === "worker_settings" ? ' data-chat2api-structural-owner="worker-settings-v152"' : "";
       const title = key === "worker_settings"
-        ? ' title="最大并发请求数 N；满载时额外保留一个不参与调度的备用窗口"'
-        : key === "occupancy" ? ' title="正在执行请求 / 实时核验的未分配备用窗口"' : "";
+        ? ' title="Worker 需要保持打开的窗口总数，包含正在执行请求的窗口"'
+        : key === "occupancy" ? ' title="正在执行的请求数 / 当前打开的物理窗口总数（包含执行中的窗口）"' : "";
       return `<th data-chat2api-column-key="${key}"${health}${owner}${title}>${label}</th>`;
     }).join("");
   }
@@ -193,59 +193,57 @@
 
   function limitEditor(row) {
     const id = String(row?.client_id || "");
-    const concurrency = Math.max(1, Math.min(32, Number(row?.configured_max_concurrency || row?.max_concurrency || row?.capacity?.configured_limit_units || 3)));
+    const windowCount = Math.max(1, Math.min(32, Number(row?.configured_window_count || row?.window_count || row?.configured_max_concurrency || row?.max_concurrency || row?.capacity?.configured_window_count || 3)));
     // Only an edit trigger lives in the scrolling table. The form is a body-level
     // native dialog, otherwise the table clips its Save and Cancel buttons.
     return `<div data-v121-worker-limits="${esc(id)}" style="display:inline-flex;align-items:center;gap:7px;white-space:nowrap;min-width:78px">
-      <strong data-v121-limit-summary style="font-variant-numeric:tabular-nums">${concurrency}</strong>
-      <button class="action" type="button" data-v121-edit-limits title="编辑最大并发数" aria-label="编辑最大并发数" style="padding:4px 7px;min-width:30px">✎</button>
+      <strong data-v121-limit-summary style="font-variant-numeric:tabular-nums">${windowCount}</strong>
+      <button class="action" type="button" data-v121-edit-limits title="编辑窗口数量" aria-label="编辑窗口数量" style="padding:4px 7px;min-width:30px">✎</button>
     </div>`;
   }
   function truthByClient(payload) {
     const result = new Map();
     const now = Date.now();
-    const authoritative = Number(payload?.truth_revision || 0) >= 89;
-    const reportedIds = new Set();
+    const authoritative = Number(payload?.truth_revision || 0) >= 90;
     for (const worker of Array.isArray(payload?.workers) ? payload.workers : []) {
       const id = String(worker?.client_id || "");
       if (!id) continue;
-      reportedIds.add(id);
       const status = String(worker?.truth_status || "unverified");
-      const countRaw = worker?.standby_window_count;
+      const countRaw = worker?.current_window_count;
       const liveVerified = authoritative && worker?.live_verified === true
         && worker?.chatgpt_routing_ready === true
         && countRaw !== null && countRaw !== undefined
         && Number.isFinite(Number(countRaw)) && Number(countRaw) >= 0;
       if (liveVerified) {
-        const standby = Math.max(0, Number(countRaw));
-        const previous = verifiedStandby.get(id);
+        const currentWindows = Math.max(0, Number(countRaw));
+        const previous = verifiedCurrentWindows.get(id);
         const snapshotAt = Number(worker?.snapshot_updated_at_ms || 0);
         // Ignore an out-of-order response with an older physical snapshot.
         if (previous && snapshotAt > 0 && previous.snapshotAt > snapshotAt) {
-          result.set(id, {liveVerified:false, standby:previous.standby, status:"last-verified"});
+          result.set(id, {liveVerified:false, currentWindows:previous.currentWindows, status:"last-verified"});
         } else {
-          verifiedStandby.set(id, {standby, at:now, snapshotAt});
-          result.set(id, {liveVerified:true, standby, status:"verified"});
+          verifiedCurrentWindows.set(id, {currentWindows, at:now, snapshotAt});
+          result.set(id, {liveVerified:true, currentWindows, status:"verified"});
         }
       } else if (status === "refresh-timeout" || status === "unverified") {
         // A timeout does not establish zero (or any new count).
-        const previous = verifiedStandby.get(id);
-        if (previous && now - previous.at <= STANDBY_GRACE_MS)
-          result.set(id, {liveVerified:false, standby:previous.standby, status:"last-verified"});
+        const previous = verifiedCurrentWindows.get(id);
+        if (previous && now - previous.at <= WINDOW_TRUTH_GRACE_MS)
+          result.set(id, {liveVerified:false, currentWindows:previous.currentWindows, status:"last-verified"});
       } else {
         // Offline, revoked, login-required or unsupported: never reuse cached truth.
-        verifiedStandby.delete(id);
+        verifiedCurrentWindows.delete(id);
       }
     }
     if (!payload) {
       // Transport/API error: the extension list still decides whether a Worker is online.
-      for (const [id, previous] of verifiedStandby) {
-        if (now - previous.at <= STANDBY_GRACE_MS)
-          result.set(id, {liveVerified:false, standby:previous.standby, status:"last-verified"});
+      for (const [id, previous] of verifiedCurrentWindows) {
+        if (now - previous.at <= WINDOW_TRUTH_GRACE_MS)
+          result.set(id, {liveVerified:false, currentWindows:previous.currentWindows, status:"last-verified"});
       }
     }
-    for (const [id, previous] of verifiedStandby) {
-      if (now - previous.at > STANDBY_GRACE_MS) verifiedStandby.delete(id);
+    for (const [id, previous] of verifiedCurrentWindows) {
+      if (now - previous.at > WINDOW_TRUTH_GRACE_MS) verifiedCurrentWindows.delete(id);
     }
     return result;
   }
@@ -257,16 +255,16 @@
     const used = Number.isFinite(Number(usedRaw)) ? Math.max(0, Number(usedRaw)) : 0;
     const queued = Number.isFinite(Number(queueRaw)) ? Math.max(0, Number(queueRaw)) : 0;
     const enabled = row?.connection_enabled !== false && row?.online === true;
-    const standbyKnown = enabled && info?.liveVerified === true
-      && info?.standby != null && Number.isFinite(Number(info.standby));
-    const lastVerified = enabled && !standbyKnown && info?.status === "last-verified"
-      && info?.standby != null && Number.isFinite(Number(info.standby));
-    const standbyText = standbyKnown || lastVerified ? String(Math.max(0, Number(info.standby))) : "?";
-    const color = standbyKnown ? "#22c55e" : "#f59e0b";
-    const label = lastVerified ? ' <small data-chat2api-standby-stale="1" style="font-size:11px">上次核验</small>' : "";
+    const currentKnown = enabled && info?.liveVerified === true
+      && info?.currentWindows != null && Number.isFinite(Number(info.currentWindows));
+    const lastVerified = enabled && !currentKnown && info?.status === "last-verified"
+      && info?.currentWindows != null && Number.isFinite(Number(info.currentWindows));
+    const currentText = currentKnown || lastVerified ? String(Math.max(0, Number(info.currentWindows))) : "?";
+    const color = currentKnown ? "#22c55e" : "#f59e0b";
+    const label = lastVerified ? ' <small data-chat2api-current-window-stale="1" style="font-size:11px">上次核验</small>' : "";
     return {
-      html: `${used} / <span data-chat2api-live-standby-count="1" data-chat2api-standby-source="${standbyKnown ? "live" : lastVerified ? "cached" : "unknown"}" style="color:${color};font-weight:700">${standbyText}</span>${label}${queued > 0 ? ` · 排队 ${queued}` : ""}`,
-      title: `正在执行请求 ${used}；备用窗口 ${standbyText}${standbyKnown ? "（实时物理核验，已排除正在接待及5分钟租约窗口）" : lastVerified ? "（上次核验成功的数量，本次尚未获得实时数据；此值不可用于实时调度判断）" : "（尚未实时核验）"}${queued > 0 ? `；排队 ${queued}` : ""}`,
+      html: `${used} / <span data-chat2api-live-current-window-count="1" data-chat2api-current-window-source="${currentKnown ? "live" : lastVerified ? "cached" : "unknown"}" style="color:${color};font-weight:700">${currentText}</span>${label}${queued > 0 ? ` · 排队 ${queued}` : ""}`,
+      title: `正在执行请求 ${used}；当前打开窗口 ${currentText}（包含正在执行请求的窗口）${currentKnown ? "（实时物理核验）" : lastVerified ? "（上次核验成功，本次尚未获得实时数据）" : "（尚未实时核验）"}${queued > 0 ? `；排队 ${queued}` : ""}`,
       cls: used > 0 ? "warnText" : "muted",
     };
   }
@@ -625,8 +623,8 @@
       columns:[...DEFAULT_ORDER],
       removed_columns:["concurrency", "reserve_windows", "platform", "bound_api_keys", "occupied_windows"],
       structural_owner:"admin_extension_columns",
-      worker_settings_owner:"canonical-v152",
-      window_truth_owner:"canonical-v152",
+      worker_settings_owner:"window-count-v153",
+      window_truth_owner:"current-window-count-v153",
       legacy_renderers_bypassed:true,
       single_renderer:true,
       reload:loadCanonicalExtensions,

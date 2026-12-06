@@ -91,16 +91,15 @@
 
   async function resizeWorkers(requestedTarget) {
     const target = targetValue(requestedTarget);
-    // Concurrency remains an independent server scheduler setting. The physical
-    // persistent-window target is changed only by windows.limit; the server keeps
-    // the invariant window_target >= concurrency before sending either control.
+    // Compatibility action only: the configured window count is the total physical
+    // target and also the maximum number of requests that can occupy those windows.
     const snapshot = await windowSnapshot();
     return {
       target,
       target_reached: true,
       pending_reason: "",
       rounds: 0,
-      window_policy: "persistent-window-target-independent-v132",
+      window_policy: "configured-window-count-total-v153",
       window_snapshot: snapshot,
     };
   }
@@ -109,7 +108,7 @@
     const target = targetValue(requestedTarget);
     const cleanSource = String(source || "explicit");
     // v121 retains only a compatibility setting. v132 exclusively owns
-    // physical allocation; N is baseline TOTAL, never N additional standbys.
+    // physical allocation; N is the complete total, including active windows.
     const limiter = windowLimiter();
     const pool = persistentPool();
     const [limitApplied, poolApplied] = await Promise.all([
@@ -128,7 +127,7 @@
       target,
       target_reached: reached,
       pending_reason: pendingReason,
-      window_policy: "baseline-total-plus-one-ready-if-saturated-v223",
+      window_policy: "configured-window-count-total-v153",
       window_limit: limitApplied,
       persistent_pool: poolApplied,
       window_snapshot: snapshot,

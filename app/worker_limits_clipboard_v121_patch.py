@@ -16,7 +16,7 @@ from .admin_auth import SESSION_COOKIE
 
 
 PATCH_REVISION = 121
-ASSET_RELEASE = "0.22.292"
+ASSET_RELEASE = "0.22.316"
 ASSET_PATH = f"/assets/chat2api-worker-limits-clipboard-v121.js?v={ASSET_RELEASE}"
 ASSET_ROUTE = "/assets/chat2api-worker-limits-clipboard-v121.js"
 WINDOW_CONFIG_FILENAME = "worker_window_limits.json"
@@ -26,7 +26,7 @@ MAX_CLIPBOARD_CHARS = 16_384
 ROUTED_REQUEST_TYPES = {"chat.request", "image.request", "voice.request", "voice.live.start"}
 LOGIN_TICKET_HEADER = "x-chat2api-login-ticket"
 CONTROL_RESULT_KEY = "extension_control_result"
-PERSISTENT_WINDOW_POLICY = "persistent-prewarmed-total-window-pool-v132"
+PERSISTENT_WINDOW_POLICY = "persistent-prewarmed-window-count-v153"
 WINDOW_DECISION_AUTHORITY = "persistent-window-pool-v132"
 ROUTE_WINDOW_AUTHORITY = "conversation-routing-v30+persistent-pool-v132"
 
@@ -116,8 +116,8 @@ def install_worker_limits_clipboard_v121_patch(app: FastAPI) -> FastAPI:
             raise HTTPException(status_code=404, detail="Unknown extension ID")
         return clean
 
-    def concurrency_for(client_id: str) -> int:
-        # v58 owns the persisted per-Worker concurrency, not legacy v21.
+    def window_count_for(client_id: str) -> int:
+        # v59 owns the persisted per-Worker total window count; migrate old names.
         configured_for = getattr(getattr(app.state, "broker", None), "account_generation_configured_limit_for", None)
         if callable(configured_for):
             return _normalize_limit(configured_for(client_id), 3)
@@ -127,27 +127,30 @@ def install_worker_limits_clipboard_v121_patch(app: FastAPI) -> FastAPI:
             return _normalize_limit(resolver(client_id), 1)
         item = registry.clients.get(str(client_id or ""))
         metadata = item.metadata if item and isinstance(getattr(item, "metadata", None), dict) else {}
-        fallback = metadata.get("max_concurrency") if isinstance(metadata, dict) else 1
+        fallback = metadata.get("window_count", metadata.get("max_concurrency")) if isinstance(metadata, dict) else 1
         return _normalize_limit(fallback, 1)
 
     def window_limit_for(client_id: str) -> int:
-        # Retire independently persisted worker_window_limits.json overrides.
-        # N is both the hard FIFO cap and normal total-window target.
-        return concurrency_for(client_id)
+        # The setting is the complete current-window target, including active windows.
+        return window_count_for(client_id)
 
     def window_source_for(client_id: str) -> str:
-        return "concurrency"
+        return "window_count"
 
     def window_payload(client_id: str) -> dict[str, Any]:
         client_id = ensure_client(client_id)
-        concurrency = concurrency_for(client_id)
+        window_count = window_count_for(client_id)
         effective = window_limit_for(client_id)
         return {
             "client_id": client_id,
-            "max_concurrency": concurrency,
+            "window_count": window_count,
+            "configured_window_count": effective,
+            "max_concurrency": window_count,
             "max_windows": effective,
             "configured_max_windows": None,
             "source": window_source_for(client_id),
+            "includes_active_windows": True,
+            "inherits_window_count": True,
             "inherits_concurrency": True,
             "min": MIN_LIMIT,
             "max": MAX_LIMIT,
@@ -211,10 +214,10 @@ def install_worker_limits_clipboard_v121_patch(app: FastAPI) -> FastAPI:
         return {"ok": False, "pending": True, "reason": "extension_control_timeout", "control_id": control_id}
 
     async def sync_online_window_target(client_id: str) -> dict[str, Any]:
-        # Push the current server-owned standby target once per WebSocket generation.
+        # Push the current server-owned total window count once per WebSocket generation.
         # This function transports configuration only. It never creates, closes, or
-        # counts browser windows; persistent-window-pool-v132 remains the sole
-        # physical lifecycle authority on both Windows and Linux Chrome Workers.
+        # counts browser windows; the persistent pool remains the sole physical
+        # lifecycle authority on both Windows and Linux Chrome Workers.
         # It deliberately does not wait for control confirmation because this helper
         # is called from the WebSocket receive loop that must consume that result.
         client_id = str(client_id or "").strip()
@@ -271,12 +274,16 @@ def install_worker_limits_clipboard_v121_patch(app: FastAPI) -> FastAPI:
                 client_id = str(row.get("client_id") or "")
                 if not client_id:
                     continue
-                row["max_windows"] = window_limit_for(client_id)
+                row["window_count"] = window_limit_for(client_id)
+                row["configured_window_count"] = window_limit_for(client_id)
+                row["max_windows"] = row["window_count"]
                 row["configured_max_windows"] = None
                 row["window_limit_source"] = window_source_for(client_id)
                 capacity = row.get("capacity") if isinstance(row.get("capacity"), dict) else {}
                 if isinstance(capacity, dict):
-                    capacity["window_limit"] = row["max_windows"]
+                    capacity["window_count"] = row["window_count"]
+                    capacity["configured_window_count"] = row["configured_window_count"]
+                    capacity["window_limit"] = row["window_count"]
                     capacity["window_limit_source"] = row["window_limit_source"]
                     capacity["window_policy"] = PERSISTENT_WINDOW_POLICY
                     capacity["window_decision_authority"] = WINDOW_DECISION_AUTHORITY
@@ -295,6 +302,7 @@ def install_worker_limits_clipboard_v121_patch(app: FastAPI) -> FastAPI:
             value = dict(payload or {})
             if str(value.get("type") or "") in ROUTED_REQUEST_TYPES:
                 routing = dict(value.get("routing") or {})
+                routing["window_count"] = window_limit_for(client_id)
                 routing["worker_window_limit"] = window_limit_for(client_id)
                 routing["worker_window_limit_source"] = window_source_for(client_id)
                 value["routing"] = routing

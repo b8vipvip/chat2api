@@ -2,10 +2,10 @@
   const KEY = "__CHAT2API_WORKER_LIMITS_CLIPBOARD_V121__";
   if (globalThis[KEY]) return;
 
-  const SETTINGS_HELP = "并发=Worker 同时执行请求的硬上限；满载时自动增加的备用窗口不增加并发名额。";
+  const SETTINGS_HELP = "窗口数量=Worker 需要保持打开的窗口总数，包含正在执行请求的窗口；所有窗口均被占用时，新请求进入队列。";
   const state = {
-    version: 241,
-    renderer: "canonical-worker-list-v152",
+    version: 242,
+    renderer: "canonical-worker-list-v153",
     login: {workerId:"", ticket:"", sourceWidth:1920, sourceHeight:1080},
     dragging: false,
     lastMoveAt: 0,
@@ -75,7 +75,7 @@
     input.min = '1'; input.max = '32'; input.step = '1';
     input.value = String(Number.isInteger(value) && value >= 1 && value <= 32 ? value : 3);
     input.dataset.v121InlineInput = '1';
-    input.setAttribute('aria-label', '最大并发请求数');
+    input.setAttribute('aria-label', '窗口数量');
     input.style.cssText = 'width:65px;box-sizing:border-box;padding:5px 6px;border:1px solid #475569;border-radius:6px;background:#0b1220;color:inherit';
     const save = document.createElement('button');
     save.type = 'button';
@@ -104,25 +104,25 @@
     const raw = String(editor.querySelector('[data-v121-inline-input]')?.value || '').trim();
     const note = editor.querySelector('[data-v121-limit-note]');
     if (!clientId || !/^(?:[1-9]|[12][0-9]|3[0-2])$/.test(raw)) {
-      if (note) note.textContent = '输入 1～32 的整数';
+      if (note) note.textContent = '窗口数量请输入 1～32 的整数';
       return;
     }
-    const concurrency = Number(raw);
+    const windowCount = Number(raw);
     button.disabled = true;
     button.textContent = '保存中…';
     if (note) note.textContent = '';
     try {
       const saved = await jsonRequest(`/api/admin/extensions/${encodeURIComponent(clientId)}/capacity-v57`, {
-        method:'PUT', body:{max_concurrency:concurrency},
+        method:'PUT', body:{window_count:windowCount},
       });
-      if (saved?.ok !== true || Number(saved?.max_concurrency) !== concurrency)
+      if (saved?.ok !== true || Number(saved?.window_count ?? saved?.max_concurrency) !== windowCount)
         throw new Error('服务端未确认保存值');
       // Update both the hidden source row and visible unified row. No false
       // success on errors; only the single v58 scheduler owns this setting.
       document.querySelectorAll('[data-v121-worker-limits]').forEach(row => {
         if (row.dataset.v121WorkerLimits !== clientId) return;
         const summary = row.querySelector('[data-v121-limit-summary]');
-        if (summary) summary.textContent = String(concurrency);
+        if (summary) summary.textContent = String(windowCount);
         if (row.dataset.v121InlineEditing === '1') restoreLimitEditor(row);
       });
       const reload = globalThis.chat2apiReloadCanonicalWorkerListV59;

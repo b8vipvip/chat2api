@@ -12,8 +12,8 @@ from .admin_auth import SESSION_COOKIE
 from .login_readiness import login_readiness
 
 
-PATCH_REVISION = 88
-LIVE_TRUTH_REVISION = 89
+PATCH_REVISION = 89
+LIVE_TRUTH_REVISION = 90
 LIVE_TRUTH_MIN_BUNDLE = (0, 8, 27)
 LIVE_TRUTH_TIMEOUT_SECONDS = 1.2
 ADMIN_ASSET = "/assets/chat2api-window-manager-v88.js"
@@ -217,6 +217,9 @@ def install_window_manager_v88_patch(app: FastAPI) -> FastAPI:
                 "window_selection_policy": metadata.get("window_selection_policy"),
                 "snapshot_updated_at_ms": snapshot.get("updated_at_ms"),
                 "cached_active_count": len(cached_active),
+                # Current window count includes ready, in-use, and route-leased physical windows.
+                "current_window_count": len(cached_active) if live_verified and login_ready else None,
+                "window_count": int(scheduler.get("window_count") or scheduler.get("baseline_total_window_target") or scheduler_limit),
                 "standby_window_count": standby_count if live_verified and login_ready else None,
                 "leased_route_window_count": leased_count if live_verified and login_ready else None,
                 "in_use_window_count": in_use_count if live_verified and login_ready else None,
@@ -226,7 +229,7 @@ def install_window_manager_v88_patch(app: FastAPI) -> FastAPI:
                 "chatgpt_routing_ready": login_ready,
                 "reception_ready": bool(online and live_verified and login_ready),
                 "scheduler_limit_units": scheduler_limit,
-                "scheduler_baseline_total": int(scheduler.get("baseline_total_window_target") or scheduler_limit),
+                "scheduler_baseline_total": int(scheduler.get("window_count") or scheduler.get("baseline_total_window_target") or scheduler_limit),
                 "scheduler_used_units": scheduler_used,
                 "scheduler_available_units": scheduler_available,
                 "scheduler_queued_requests": scheduler_queued,
@@ -275,7 +278,7 @@ def install_window_manager_v88_patch(app: FastAPI) -> FastAPI:
             "revision": PATCH_REVISION,
             "truth_revision": LIVE_TRUTH_REVISION,
             "standby_semantics_revision": 152,
-            "policy": "unassigned-standby-plus-five-minute-route-lease-v152",
+            "policy": "current-window-count-includes-active-v153",
             "active": active,
             "closed": closed,
             "workers": workers,
@@ -297,6 +300,7 @@ def install_window_manager_v88_patch(app: FastAPI) -> FastAPI:
                     or int(w.get("scheduler_queued_requests") or 0) > 0
                 )),
                 "verified_workers": sum(1 for row in workers if row.get("live_verified")),
+                "current_windows": sum(int(row.get("current_window_count") or 0) for row in workers),
                 "online_workers": sum(1 for row in workers if row.get("online")),
                 "unverified_workers": len(unverified),
                 "reception_ready_workers": len(reception_ready),

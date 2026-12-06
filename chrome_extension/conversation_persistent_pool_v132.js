@@ -25,8 +25,8 @@
   const NEW_CHAT_URL = "https://chatgpt.com/";
   const MIN_TARGET = 1;
   const MAX_TARGET = 32;
-  const MAX_PHYSICAL_WINDOWS = MAX_TARGET + 1; // one non-admissible overflow standby
-  const STANDBY_SEMANTICS_REVISION = 152;
+  const MAX_PHYSICAL_WINDOWS = MAX_TARGET; // configured window count is the complete physical total
+  const STANDBY_SEMANTICS_REVISION = 153;
   const TERMINAL_TYPES = new Set([
     "chat.completed", "chat.error", "chat.cancelled",
     "image.completed", "image.error", "image.cancelled",
@@ -36,7 +36,7 @@
   const state = {
     version: 132,
     revision: 132,
-    policy: "persistent-prewarmed-total-window-pool-v132",
+    policy: "persistent-prewarmed-window-count-v153",
     target: null,
     source: "unset",
     loaded: false,
@@ -548,9 +548,11 @@
     const baseline = normalizeTarget(target) || 0;
     if (!baseline) return 0;
     if (compact) return Math.min(1, baseline);
-    // The configured N is the normal TOTAL, not the spare count.
-    // N=3, busy=0/1/2 => 3; busy=3 => 4; after close => 3.
-    return Math.min(MAX_PHYSICAL_WINDOWS, Math.max(baseline, routed + 1, occupied + 1));
+    // N is the complete physical window total, including active and route-owned windows.
+    // Never add an overflow standby when all N windows are occupied.
+    const routedCount = Math.max(0, Number(routed) || 0);
+    const occupiedCount = Math.max(0, Number(occupied) || 0);
+    return Math.max(baseline, routedCount, occupiedCount);
   }
 
   function snapshotFrom(rows, value, auth, isDisabled) {
@@ -559,6 +561,9 @@
     const explicitLogout = auth?.explicit_logout === true;
     const assigned = routeByWindow(value);
     const busy = busyWindowIds(value);
+    const physicalIds = new Set(rows.map(row => row.window_id));
+    // Ignore stale reservation/route IDs that no longer identify an open physical window.
+    const physicalBusyCount = [...busy].filter(id => physicalIds.has(id)).length;
     const routableRows = rows.filter(row => row.routable);
     const unroutableRows = rows.filter(row => !row.routable);
     const runtimeReadyRows = routableRows.filter(row => row.runtime_ready === true);
@@ -567,10 +572,9 @@
     const inUse = routedRows.filter(row => busy.has(row.window_id)).length;
     const leased = routedRows.filter(row => !busy.has(row.window_id)).length;
     const compactStandby = isDisabled || explicitLogout;
-    // target is the NORMAL TOTAL count, not the number of spare windows.
-    // N=3: 0/1/2 active => three total; 3 active => four total
-    // (one verified unassigned standby). On release, shrink toward N.
-    const effective = requiredWindowTotal(target, routedRows.length, busy.size, compactStandby);
+    // target is the complete current-window total, including active requests.
+    // No N+1 overflow window is created; on release, reconcile back to N.
+    const effective = requiredWindowTotal(target, routedRows.length, physicalBusyCount, compactStandby);
     const expectedReady = target && !compactStandby
       ? Math.max(0, effective - routedRows.length) : 0;
     return {
@@ -1037,12 +1041,10 @@
         throw pending;
       }
       if (!slot) {
-        slot = await createStandby("request-admission");
-        rows.push(slot);
-        strategy = "warm-on-admission-v152";
-      }
-      if (!slot) {
-        const error = new Error(`Persistent standby window pool exhausted (target=${target})`);
+        // Request admission may only claim one of the configured N physical windows.
+        // Reconciliation owns creation; admission must never create an N+1 overflow window.
+        scheduleReconcile("request-window-not-ready-v153", 0);
+        const error = new Error(`No ready window within configured total (target=${target})`);
         error.code = "worker_persistent_window_pool_exhausted";
         error.retry_after_ms = 350;
         throw error;
@@ -1071,9 +1073,9 @@
         return await baseResolver(message);
       } finally {
         if (assignment?.key) state.reservations.delete(assignment.key);
-        // Reconcile the minimum TOTAL and one ready spare when saturated.
-        // Never manufacture N additional idle windows alongside N busy ones.
-        scheduleReconcile("post-admission-standby-refill-v152", 250);
+        // Reconcile the configured total, counting active and route-owned windows.
+        // Never manufacture an extra spare outside the configured window count.
+        scheduleReconcile("post-admission-window-count-v153", 250);
       }
     };
     wrappedResolver.__chat2apiPersistentPoolV132 = true;

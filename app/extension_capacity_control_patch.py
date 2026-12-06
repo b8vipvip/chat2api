@@ -268,7 +268,7 @@ def install_extension_capacity_control_patch(app: FastAPI) -> FastAPI:
             )
             raise HTTPException(
                 status_code=409,
-                detail=f"Concurrency configuration changed before apply (configured={configured}, requested={body.target})",
+                detail=f"Worker window-count configuration changed before apply (configured={configured}, requested={body.target})",
             )
 
         control = await _request_extension_control(

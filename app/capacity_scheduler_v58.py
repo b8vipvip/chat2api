@@ -16,9 +16,10 @@ from .admin_auth import SESSION_COOKIE
 from .broker import RequestState
 
 
-PATCH_ID = "server-single-authority-scheduler-v58"
-CONFIG_FILENAME = "capacity_v57.json"  # reuse persisted Worker concurrency settings
-DEFAULT_WORKER_CONCURRENCY = 3
+PATCH_ID = "server-single-authority-window-count-v59"
+CONFIG_FILENAME = "capacity_v57.json"  # keep path; migrate legacy max_concurrency values
+DEFAULT_WINDOW_COUNT = 3
+DEFAULT_WORKER_CONCURRENCY = DEFAULT_WINDOW_COUNT  # compatibility alias
 MIN_LIMIT = 1
 MAX_LIMIT = 32
 RATE_LIMIT_DEFAULT_SECONDS = 300
@@ -45,7 +46,8 @@ def _limit(value: Any, default: int = DEFAULT_WORKER_CONCURRENCY) -> int:
 
 def _load_worker_limits(path: Path) -> dict[str, Any]:
     result: dict[str, Any] = {
-        "default_worker_concurrency": DEFAULT_WORKER_CONCURRENCY,
+        "default_window_count": DEFAULT_WINDOW_COUNT,
+        "default_worker_concurrency": DEFAULT_WINDOW_COUNT,
         "workers": {},
     }
     if not path.exists():
@@ -56,16 +58,20 @@ def _load_worker_limits(path: Path) -> dict[str, Any]:
         return result
     if not isinstance(raw, dict):
         return result
-    result["default_worker_concurrency"] = _limit(
-        raw.get("default_worker_concurrency"), DEFAULT_WORKER_CONCURRENCY
+    default_count = _limit(
+        raw.get("default_window_count", raw.get("default_worker_concurrency")),
+        DEFAULT_WINDOW_COUNT,
     )
+    result["default_window_count"] = default_count
+    result["default_worker_concurrency"] = default_count
     workers: dict[str, dict[str, int]] = {}
     for client_id, row in (raw.get("workers") or {}).items():
         if not isinstance(row, dict):
             continue
         workers[str(client_id)] = {
-            "max_concurrency": _limit(
-                row.get("max_concurrency"), result["default_worker_concurrency"]
+            "window_count": _limit(
+                row.get("window_count", row.get("max_concurrency")),
+                default_count,
             )
         }
     result["workers"] = workers
@@ -73,21 +79,25 @@ def _load_worker_limits(path: Path) -> dict[str, Any]:
 
 
 def _save_worker_limits(path: Path, config: dict[str, Any]) -> None:
-    """Persist only the surviving server scheduling knob.
+    """Persist one Worker window-count setting, migrating old concurrency names.
 
-    Historical per-API-key limits are retired. Physical Worker capacity remains
-    controlled by its actual window/generation capacity.
+    The configured count is the complete physical total, including windows
+    currently executing requests. Legacy max_concurrency aliases are written
+    during migration so an older rollback image can still read the setting.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
+    default_count = int(config.get("default_window_count", config.get("default_worker_concurrency", DEFAULT_WINDOW_COUNT)))
     payload = {
-        "version": 58,
+        "version": 59,
         "scheduler_authority": PATCH_ID,
-        "default_worker_concurrency": int(config["default_worker_concurrency"]),
+        "default_window_count": default_count,
+        "default_worker_concurrency": default_count,
         "default_reserve_windows": 0,
         "workers": {
             str(client_id): {
-                "max_concurrency": int(row["max_concurrency"]),
+                "window_count": int(row.get("window_count", row.get("max_concurrency", default_count))),
+                "max_concurrency": int(row.get("window_count", row.get("max_concurrency", default_count))),
                 "reserve_windows": 0,
             }
             for client_id, row in sorted(config["workers"].items())
@@ -140,9 +150,16 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
     base_send = registry.send
     base_summaries = registry.summaries
 
-    def worker_baseline_total(client_id: str) -> int:
+    def worker_window_count(client_id: str) -> int:
         row = config["workers"].get(str(client_id)) or {}
-        return _limit(row.get("max_concurrency"), config["default_worker_concurrency"])
+        return _limit(
+            row.get("window_count", row.get("max_concurrency")),
+            config["default_window_count"],
+        )
+
+    # Compatibility alias used by existing diagnostics and Worker control payloads.
+    def worker_baseline_total(client_id: str) -> int:
+        return worker_window_count(client_id)
 
     def verified_window_capacity(client_id: str) -> dict[str, Any]:
         """Observe verified standby IDs for a physical lease; never grant extra capacity."""
@@ -197,19 +214,11 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
             "unclaimed_ready_windows": spare,
         }
 
-    def worker_page_focus_required(client_id: str) -> bool:
-        client = getattr(registry, "clients", {}).get(str(client_id))
-        metadata = getattr(client, "metadata", None) if client else None
-        return isinstance(metadata, dict) and metadata.get("worker_page_focus_required") is True
-
     def worker_limit(client_id: str) -> int:
-        # One Chrome process can focus only one native ChatGPT page at a time.
-        # If the Worker reports that ChatGPT aborts native fetches when its page
-        # is hidden, serialize requests for that Worker instead of letting
-        # concurrent windows steal focus from one another. Other Worker
-        # processes still provide parallel capacity.
-        configured = worker_baseline_total(client_id)
-        return min(configured, 1) if worker_page_focus_required(client_id) else configured
+        # One configured window can own one request. The configured window count
+        # therefore remains the request-admission ceiling; idle windows are usable
+        # until all N physical windows are occupied.
+        return worker_window_count(client_id)
 
     def logical_key() -> str:
         return str(registry.routing_key_context.get() or "master")
@@ -236,8 +245,10 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
         return {
             "verified_pool_capacity": evidence,
             "limit_units": limit,
-            "configured_limit_units": worker_baseline_total(client_id),
-            "baseline_total_window_target": worker_baseline_total(client_id),
+            "configured_limit_units": worker_window_count(client_id),
+            "window_count": worker_window_count(client_id),
+            "configured_window_count": worker_window_count(client_id),
+            "baseline_total_window_target": worker_window_count(client_id),
             "dynamic_window_buffer": 0,
             "standby_admission_permits": 0,
             "verified_ready_required_when_fresh": True,
@@ -246,18 +257,13 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
             "active_requests": used,
             "request_weights": dict(broker.client_active_requests.get(str(client_id), {}) or {}),
             "queued_requests": queue_depth(client_id),
-            "limit_source": (
-                "foreground-page-focus-serialization-v1"
-                if worker_page_focus_required(client_id)
-                else "configured-max-concurrency-v239"
-            ),
-            "worker_page_focus_required": worker_page_focus_required(client_id),
+            "limit_source": "configured-window-count-v59",
             "worker_explicit_limit": str(client_id) in config["workers"],
             "account_generation_limit": limit,
             "account_generation_queue": True,
             "account_generation_queue_wait_seconds": None,
             "reserve_window_target": 0,
-            "standby_window_not_admissible_at_limit": True,
+            "current_window_count_includes_active": True,
             "speculative_window_pool": False,
             "scheduler_authority": PATCH_ID,
             "rate_limit_cooldown_active": remaining > 0,
@@ -435,7 +441,8 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
                 "server_api_fifo_revision": 58,
                 "worker_index": 1,
                 "worker_limit": worker_limit(client_id),
-                "max_concurrency": worker_baseline_total(client_id),
+                "window_count": worker_window_count(client_id),
+                "max_concurrency": worker_window_count(client_id),
                 "worker_page_focus_required": worker_page_focus_required(client_id),
                 "worker_focus_serialization_required": worker_page_focus_required(client_id),
                 "window_baseline_total": worker_baseline_total(client_id),
@@ -460,28 +467,34 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
             snapshot = capacity_snapshot(client_id)
             row["busy"] = snapshot["used_units"] >= snapshot["limit_units"]
             row["capacity"] = snapshot
-            row["max_concurrency"] = snapshot["baseline_total_window_target"]
-            row["configured_max_concurrency"] = snapshot["baseline_total_window_target"]
+            row["window_count"] = snapshot["window_count"]
+            row["configured_window_count"] = snapshot["configured_window_count"]
+            # Compatibility aliases for older admin clients and persisted diagnostics.
+            row["max_concurrency"] = snapshot["window_count"]
+            row["configured_max_concurrency"] = snapshot["window_count"]
             row["concurrency_limit_source"] = snapshot["limit_source"]
             row["account_generation_limit"] = snapshot["limit_units"]
             row["worker_window_settings"] = {
-                "max_concurrency": snapshot["baseline_total_window_target"],
+                "window_count": snapshot["window_count"],
+                "max_concurrency": snapshot["window_count"],
                 "reserve_windows": 0,
-                "baseline_total_window_target": snapshot["baseline_total_window_target"],
+                "baseline_total_window_target": snapshot["window_count"],
             }
         return rows
 
     @app.get("/api/admin/capacity-v57")
     async def capacity_admin_state() -> dict[str, Any]:
         return {
-            "version": 58,
+            "version": 59,
             "scheduler_authority": PATCH_ID,
             "defaults": {
-                "worker_max_concurrency": int(config["default_worker_concurrency"]),
+                "window_count": int(config["default_window_count"]),
+                "worker_max_concurrency": int(config["default_window_count"]),
                 "reserve_windows": 0,
             },
             "workers": {
                 str(client_id): {
+                    "window_count": worker_window_count(client_id),
                     "max_concurrency": worker_limit(client_id),
                     "reserve_windows": 0,
                     "active": used_units(client_id),
@@ -505,12 +518,12 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
         client_id = str(client_id or "").strip()
         if client_id not in registry.clients:
             raise HTTPException(status_code=404, detail="Unknown client_id")
-        requested = body.get("max_concurrency")
+        requested = body.get("window_count", body.get("max_concurrency"))
         if type(requested) is not int or not MIN_LIMIT <= requested <= MAX_LIMIT:
-            raise HTTPException(status_code=422, detail="max_concurrency must be an integer between 1 and 32")
+            raise HTTPException(status_code=422, detail="window_count must be an integer between 1 and 32")
         maximum = requested
         previous = config["workers"].get(client_id)
-        config["workers"][client_id] = {"max_concurrency": maximum}
+        config["workers"][client_id] = {"window_count": maximum}
         try:
             _save_worker_limits(config_path, config)
         except OSError:
@@ -521,8 +534,8 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
             raise
         async with condition:
             condition.notify_all()
-        # One authority: N request permits, N baseline physical windows.
-        # The Worker pool independently keeps its N+1th non-admissible buffer.
+        # One authority: N request permits and N total physical windows, including active ones.
+        # No N+1 overflow or non-admissible spare window is maintained.
         window_runtime = getattr(app.state, "worker_window_limits", {})
         sync = window_runtime.get("sync_online") if isinstance(window_runtime, dict) else None
         target_sync = {"sent": False, "pending": True, "reason": "window_sync_unavailable"}
@@ -534,6 +547,7 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
         return {
             "ok": True,
             "client_id": client_id,
+            "window_count": maximum,
             "max_concurrency": maximum,
             "reserve_windows": 0,
             "window_baseline_total": maximum,
