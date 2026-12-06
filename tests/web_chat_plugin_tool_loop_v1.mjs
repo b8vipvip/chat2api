@@ -1869,6 +1869,55 @@ test("PR Review Threads render unresolved state, comment evidence and both pagin
   assert.ok(h.sent.some(prompt=>prompt.includes("pagination.next_cursor")));
 });
 
+test("PR file cards expose truncated patches and never label terminal gaps as read complete", async () => {
+  const h = githubCardHarness();
+  const fileList = new GithubCardNode("section");
+  h.api.renderGithubToolPreview(fileList,"github.get_pull_request_files",JSON.stringify({
+    results:[{
+      repository:"acme/project",number:12,filename:"src/large.py",
+      status:"modified",additions:120,deletions:18,changes:138,
+      patch_available:true,patch_truncated:true,
+    }],
+    pagination:{page:1,per_page:30,has_more:false},
+  }),{arguments:JSON.stringify({repository:"acme/project",pull_number:12,page:1})});
+  assert.match(fileList.textContent,/Patch 预览已截断/);
+  const readPatch=findGithubCardNode(fileList,node=>node.className==="message-tool-github-action");
+  assert.ok(readPatch,"truncated file previews must offer a direct full-patch read");
+  await readPatch.listeners.click();
+  assert.match(h.sent[0],/src\/large\.py/);
+  assert.match(h.sent[0],/offset 0/);
+
+  const sourceCapped = new GithubCardNode("section");
+  h.api.renderGithubToolPreview(sourceCapped,"github.get_pull_request_file_patch",JSON.stringify({
+    results:[{
+      repository:"acme/project",pull_number:12,filename:"src/large.py",
+      patch_source:"github",patch_available:true,source_truncated:true,
+      patch_truncated:true,patch_offset:0,patch_length:300000,
+      patch:"@@ -1 +1 @@\n+bounded content",has_more:false,next_offset:null,
+    }],
+    pagination:{offset:0,has_more:false,next_offset:null},
+  }),{arguments:JSON.stringify({repository:"acme/project",pull_number:12,path:"src/large.py",offset:0})});
+  assert.match(sourceCapped.textContent,/源内容达到安全上限/);
+  assert.match(sourceCapped.textContent,/差异不完整/);
+  assert.doesNotMatch(sourceCapped.textContent,/已读完/);
+  assert.doesNotMatch(sourceCapped.textContent,/Patch 已完整读取/);
+
+  const unavailable = new GithubCardNode("section");
+  h.api.renderGithubToolPreview(unavailable,"github.get_pull_request_file_patch",JSON.stringify({
+    results:[{
+      repository:"acme/project",pull_number:12,filename:"assets/blob.bin",
+      patch_source:"unavailable",patch_available:false,source_truncated:false,
+      patch_truncated:false,patch_offset:0,patch_length:0,patch:"",
+      has_more:false,next_offset:null,
+    }],
+    pagination:{offset:0,has_more:false,next_offset:null},
+  }),{arguments:JSON.stringify({repository:"acme/project",pull_number:12,path:"assets/blob.bin",offset:0})});
+  assert.match(unavailable.textContent,/没有可用的文本 Patch/);
+  assert.match(unavailable.textContent,/差异不完整/);
+  assert.doesNotMatch(unavailable.textContent,/Patch 已完整读取/);
+});
+
+
 test("Commit compare renders file stats and exposes independent file-offset and commit-page actions", async () => {
   const h = githubCardHarness();
   const parent = new GithubCardNode("section");

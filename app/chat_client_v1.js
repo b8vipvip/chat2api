@@ -6266,13 +6266,32 @@
         const card = cardFor(title,String(row.status || "变更") + " · +" + String(row.additions || 0) + " / -" + String(row.deletions || 0) +
           " · " + String(row.changes || 0) + " 行变更",prUrl);
         pill(card,String(row.status || "modified"),row.status === "added" ? "success" : row.status === "removed" ? "danger" : "neutral");
+        if (row.patch_truncated === true || row.patch_available === false) {
+          pill(card,row.patch_available === false ? "Patch 未提供" : "Patch 预览已截断","warning");
+          if (validRepository && Number.isSafeInteger(pullNumber) && pullNumber > 0) {
+            action(card,"读取完整文件差异",followUp(
+              "读取仓库 " + repository + " PR #" + pullNumber + " 文件 " + title +
+              " 的完整 Patch，从 offset 0 开始；如果源文件无法提供 Patch，请明确标记为不完整"
+            ));
+          }
+        }
       });
       pageAction("加载更多变更文件","请继续读取仓库 " + repository + " PR #" + pullNumber + " 的下一页变更文件清单（第 " + nextPage + " 页）");
     } else if (toolName === "github.get_pull_request_file_patch") {
       rows.slice(0,1).forEach(row => {
+        const terminalGap = row.source_truncated === true
+          || row.patch_available === false || row.patch_source === "unavailable";
+        const statusText = row.source_truncated === true
+          ? "源内容达到安全上限 · 差异不完整"
+          : row.patch_available === false || row.patch_source === "unavailable"
+            ? "没有可用的文本 Patch · 差异不完整"
+            : row.has_more === true ? "尚有后续分块" : "当前 Patch 分块已读取";
         const card = cardFor(String(row.filename || "文件差异"),
           String(row.patch_source || "GitHub Patch") + " · " + String(row.patch_offset || 0) + "/" + String(row.patch_length || 0) +
-          (row.has_more ? " · 尚有后续分块" : " · 已读完"),row.url || prUrl);
+          " · " + statusText,row.url || prUrl);
+        if (terminalGap) pill(card,"差异不完整","warning");
+        else if (row.has_more === true) pill(card,"待继续读取","warning");
+        else pill(card,"Patch 已完整读取","success");
         if (row.patch_available) diff(card,row.patch);
         else card.appendChild(githubPreviewNode("div","message-tool-github-card-meta","当前文件没有可用的文本 Patch"));
         if (row.has_more && Number.isSafeInteger(Number(row.next_offset)) && validRepository) {
