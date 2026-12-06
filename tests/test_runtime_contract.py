@@ -180,6 +180,8 @@ def test_runtime_contract_payload_names_each_version_surface():
     assert payload["features"]["web_chat_github_planner_argument_allowlist_v1"] is True
     assert payload["features"]["web_chat_github_planner_native_identity_bound_v1"] is True
     assert payload["features"]["web_chat_viewport_safe_composer_v1"] is True
+    assert payload["features"]["web_chat_composer_tools_menu_portal_v1"] is True
+    assert "webchat-composer-tools-menu-portal-v1" in payload["server"]["feature_revision"]
     assert payload["server"]["entrypoint"] == PRODUCTION_ENTRYPOINT
     assert payload["chrome_bridge"]["version"] == CHROME_BRIDGE_VERSION
     assert payload["chrome_bridge"]["bundle_version"] == CHROME_BRIDGE_BUNDLE_VERSION
