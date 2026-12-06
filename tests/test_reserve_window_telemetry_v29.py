@@ -54,7 +54,7 @@ def test_extension_runtime_config_advertises_server_capacity_without_speculative
     assert payload["persistent_window_policy"] == "persistent-prewarmed-window-count-v153"
     assert payload["window_decision_authority"] == "persistent-window-pool-v132"
     assert payload["route_window_authority"] == "conversation-routing-v30+persistent-pool-v132"
-    assert payload["server_scheduler_authority"] == "server-single-authority-scheduler-v58"
+    assert payload["server_scheduler_authority"] == "server-single-authority-window-count-v59"
     assert payload["route_idle_close_seconds"] == ROUTE_IDLE_CLOSE_SECONDS == 300
     assert payload["route_idle_close_applies_to_physical_pool"] is False
     assert payload["max_reserve_window_target"] == MAX_RESERVE_WINDOW_TARGET == 0

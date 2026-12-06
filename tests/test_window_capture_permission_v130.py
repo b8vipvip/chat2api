@@ -25,12 +25,12 @@ def test_worker_window_setting_is_a_persistent_prewarmed_pool_target() -> None:
     routed_limit = text("chrome_extension/background_window_limit_v121.js")
     pool = text("chrome_extension/conversation_persistent_pool_v132.js")
 
-    assert "persistent-prewarmed-total-window-pool-v132" in server
+    assert "persistent-prewarmed-window-count-v153" in server
     assert "persistent-window-pool-v132" in server
-    assert '{key: "worker_settings", label: "并发设置"}' in canonical
+    assert '{key: "worker_settings", label: "窗口数量"}' in canonical
     assert "包含正在执行请求的窗口" in canonical
     assert "data-v121-limit-summary" in canonical
-    assert 'renderer: "canonical-worker-list-v152"' in behavior
+    assert 'renderer: "canonical-worker-list-v153"' in behavior
     assert "extensionDeviceBody" not in identity
     assert "空闲窗口常驻并预热" not in canonical
     assert "常驻窗口池跟随并发" not in canonical
@@ -40,7 +40,7 @@ def test_worker_window_setting_is_a_persistent_prewarmed_pool_target() -> None:
     assert "!assigned.has(row.window_id)" in pool
     assert "!busy.has(row.window_id)" in pool
     assert "while (rows.length < requiredTotal && rows.length < MAX_PHYSICAL_WINDOWS)" in pool
-    assert "const STANDBY_SEMANTICS_REVISION = 152" in pool
+    assert "const STANDBY_SEMANTICS_REVISION = 153" in pool
     assert "standby_semantics_revision: STANDBY_SEMANTICS_REVISION" in pool
     assert "runtime_ready_standby: true" in pool
     assert "await createStandby(reason)" in pool

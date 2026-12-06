@@ -63,7 +63,7 @@ def test_worker_bundle_and_runtime_are_v02275_and_0831() -> None:
     assert payload["features"]["worker_strict_api_fifo_v29"] is False
     assert "release-v02275" in payload["server"]["feature_revision"]
     assert "linux-device-worker-console-v122" in payload["server"]["feature_revision"]
-    assert SCHEDULER_PATCH_ID == "server-single-authority-scheduler-v58"
+    assert SCHEDULER_PATCH_ID == "server-single-authority-window-count-v59"
 
 
 def test_background_entry_has_one_request_route_authority_and_no_browser_fifo() -> None:

@@ -20,7 +20,7 @@ def test_worker_occupancy_prefers_fresh_verified_standby_windows() -> None:
     assert "function truthByClient(payload)" in source
     assert "current_window_count" in source
     assert "liveVerified" in source
-    assert 'data-chat2api-live-standby-count="1"' in source
+    assert 'data-chat2api-live-current-window-count="1"' in source
     assert "standby_window_count" in server
     assert "live_verified" in server
     assert "reserve_window_total" not in source

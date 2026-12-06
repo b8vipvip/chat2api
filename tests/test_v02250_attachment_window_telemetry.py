@@ -43,7 +43,7 @@ def test_worker_window_denominator_never_falls_back_to_concurrency_limit() -> No
     assert "function truthByClient(payload)" in source
     assert "current_window_count" in source
     assert "liveVerified" in source
-    assert 'data-chat2api-live-standby-count="1"' in source
+    assert 'data-chat2api-live-current-window-count="1"' in source
     occupancy = source.split("function occupancy(row, info = null)", 1)[1].split("function workerActions", 1)[0]
     assert "limit_units" not in occupancy
     assert "max_concurrency" not in occupancy

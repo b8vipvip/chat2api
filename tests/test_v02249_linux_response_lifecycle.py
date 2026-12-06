@@ -39,7 +39,7 @@ def test_worker_occupancy_can_show_live_standby_window_count():
     source = text("app/admin_extension_columns.js")
     assert "function truthByClient(payload)" in source
     assert "current_window_count" in source
-    assert "data-chat2api-live-standby-count" in source
+    assert "data-chat2api-live-current-window-count" in source
     assert '{key: "occupancy", label: "请求 / 当前窗口"}' in source
     assert "已排除正在接待及5分钟租约窗口" in source
 

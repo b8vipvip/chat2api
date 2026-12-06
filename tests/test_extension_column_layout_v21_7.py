@@ -79,7 +79,7 @@ def test_canonical_header_and_rows_have_the_same_column_keys_and_final_content()
     assert 'row?.device_name' in text
     assert 'data-v121-limit-summary' in text
     assert 'data-v121-edit-limits' in text
-    assert 'data-chat2api-live-standby-count' in text
+    assert 'data-chat2api-live-current-window-count' in text
 
 
 def test_worker_view_has_one_renderer_and_fetches_truth_before_first_paint():
