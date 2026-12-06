@@ -19,6 +19,8 @@ on:
       - tests/test_response_epoch_rich_v69.py
       - tests/test_worker_runtime_refresh_v71.py
       - tests/runtime_preflight_refresh_v71.mjs
+      - tests/native_editor_batches_v252.mjs
+      - tests/test_native_editor_batches_v252.py
       - scripts/check_contract_migration.py
       - .github/workflows/contract-migration-guard.yml
   pull_request:
@@ -38,6 +40,8 @@ on:
       - tests/test_response_epoch_rich_v69.py
       - tests/test_worker_runtime_refresh_v71.py
       - tests/runtime_preflight_refresh_v71.mjs
+      - tests/native_editor_batches_v252.mjs
+      - tests/test_native_editor_batches_v252.py
       - scripts/check_contract_migration.py
       - .github/workflows/contract-migration-guard.yml
   workflow_dispatch:
