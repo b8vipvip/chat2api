@@ -175,7 +175,8 @@ def test_responses_streaming_http_error_body_is_preserved_for_safe_telemetry() -
     assert row["diagnostics"]["response_http_status"] == 400
     assert row["diagnostics"]["response_error_code"] == "model_not_available"
     assert row["diagnostics"]["response_error_reason"] == "model_not_available"
-    assert row["diagnostics"]["error_body_captured"] is True
+    assert row["diagnostics"]["response_error_body_captured"] is True
+    assert row["diagnostics"]["response_error_body_bytes"] > 0
     assert row["error"] == "HTTP 400 (model_not_available)"
     assert "No online Worker" not in str(row["diagnostics"])
     assert sent[0]["status"] == 400

@@ -419,6 +419,8 @@ async def _record_telemetry(
                 "response_error_param": error_param or None,
                 "response_error_type": error_type or None,
                 "response_error_reason": error_reason or None,
+                "response_error_body_captured": bool(trace.get("error_body_captured")),
+                "response_error_body_bytes": int(trace.get("error_body_bytes") or 0),
                 "response_object_created": bool(response_id),
                 "response_stream_terminal_revision": 156,
                 "response_stream_termination_reason": terminal_reason,
