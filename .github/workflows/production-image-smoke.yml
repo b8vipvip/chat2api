@@ -165,12 +165,12 @@ jobs:
           assert "server-cancel-control-v136" in recovery
           assert "await readiness.snapshot()" in persistent_pool
           assert "await readiness.readyForPrewarm()" not in persistent_pool
-          assert "const STANDBY_SEMANTICS_REVISION = 152" in persistent_pool
+          assert "const STANDBY_SEMANTICS_REVISION = 153" in persistent_pool
           assert "standby_semantics_revision: STANDBY_SEMANTICS_REVISION" in persistent_pool
           assert "function standbyRows(rows, value)" in persistent_pool
           assert "!assigned.has(row.window_id)" in persistent_pool
           assert "!busy.has(row.window_id)" in persistent_pool
-          assert "post-admission-standby-refill-v152" in persistent_pool
+          assert "post-admission-window-count-v153" in persistent_pool
           assert "markPooledRoute" not in persistent_pool
           assert "reassign-idle-persistent-route" not in persistent_pool
           assert "const IDLE_CLOSE_MS = 5 * 1000" in router
