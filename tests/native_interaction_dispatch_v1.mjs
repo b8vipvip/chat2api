@@ -14,14 +14,15 @@ const focusOps=[];
 const storageData={};
 let focusedWindowId=99;
 let forceHiddenVisibility=false;
+let forceTabInactive=false;
 const tab={id:17,windowId:4,url:"https://chatgpt.com/"};
 const context={
   chrome:{
     tabs:{
       get:async id=>id===tab.id?tab:null,
-      update:async(id,details)=>{focusOps.push({kind:"tab.update",id,details});return {...tab,...details};},
+      update:async(id,details)=>{focusOps.push({kind:"tab.update",id,details});if(details?.active)forceTabInactive=false;return {...tab,...details};},
       sendMessage:async (id,message)=>{
-        if(message?.type==="chat2api.page.visibility")return {visibility_state:forceHiddenVisibility&&focusedWindowId!==tab.windowId?"hidden":"visible"};
+        if(message?.type==="chat2api.page.visibility"){const hidden=forceTabInactive||(forceHiddenVisibility&&focusedWindowId!==tab.windowId);return {visibility_state:hidden?"hidden":"visible",has_focus:!hidden};}
         sent.push({id,message});
         return {ok:true,revision:Number(message.revision)+1};
       },
@@ -81,6 +82,20 @@ assert.equal(focusedWindowId,tab.windowId);
 assert.ok(focusOps.some(x=>x.kind==="window.update"&&x.id===tab.windowId&&x.details.focused===true));
 assert.ok(focusOps.some(x=>x.kind==="tab.update"&&x.id===tab.id&&x.details.active===true));
 assert.equal(state.visibilityFocusLeases.get(hiddenRequestId).previousWindowId,99);
+// A request tab that becomes inactive inside the still-foreground Worker
+// window is safely reactivated without stealing focus from another window.
+forceTabInactive=true;
+const visibilityRecovery = await new Promise(resolve => {
+  const keepAlive = listeners[0](
+    {type:"chat2api.page.visibility.recover",requestId:hiddenRequestId},
+    {tab:{id:tab.id}},
+    resolve,
+  );
+  assert.equal(keepAlive,true);
+});
+assert.equal(visibilityRecovery.ok,true);
+assert.equal(visibilityRecovery.reason,"worker-tab-reactivated-in-foreground-window");
+assert.equal(forceTabInactive,false);
 listeners[0]({type:"chat2api.event",event:{type:"chat.completed",request_id:hiddenRequestId}});
 await new Promise(resolve=>setTimeout(resolve,0));
 assert.equal(focusedWindowId,99,"terminal event restores the user's previous window");
@@ -111,7 +126,7 @@ const restartedContext={
     tabs:{
       get:async id=>id===tab.id?tab:null,
       sendMessage:async (id,message)=>{
-        if(message?.type==="chat2api.page.visibility")return {visibility_state:"visible"};
+        if(message?.type==="chat2api.page.visibility")return {visibility_state:"visible",has_focus:true};
         sentAfterRestart.push({id,message});
         return {ok:true,revision:Number(message.revision)+1};
       },
