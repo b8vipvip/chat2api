@@ -834,5 +834,33 @@ class ResponsesEmulatedToolsMiddleware:
             await self.app(scope, replay_receive, send)
             return
         request = Request(scope, replay_receive)
-        response = await _handle(self.server_app, request, body)
+        try:
+            response = await _handle(self.server_app, request, body)
+        except HTTPException as error:
+            # This middleware is outside FastAPI's ExceptionMiddleware. Letting
+            # an HTTPException escape here makes ServerErrorMiddleware turn
+            # intentional 401/402/409/429/503 admission failures into an
+            # opaque HTTP 500 with no response body or usable request evidence.
+            detail = error.detail
+            if isinstance(detail, dict):
+                message = str(
+                    detail.get("message")
+                    or detail.get("detail")
+                    or detail.get("code")
+                    or "Request rejected"
+                )
+                code = str(detail.get("code") or "") or None
+                param = str(detail.get("param") or "") or None
+            else:
+                message = str(detail or "Request rejected")
+                code = None
+                param = None
+            response = _error(
+                message,
+                status_code=int(error.status_code or 500),
+                code=code,
+                param=param,
+            )
+            if error.headers:
+                response.headers.update(error.headers)
         await response(scope, replay_receive, send)
