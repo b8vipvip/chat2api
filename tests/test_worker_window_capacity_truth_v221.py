@@ -27,6 +27,7 @@ def test_scheduler_remains_single_authority_and_exposes_explicit_limit_source():
     assert 'row.get("max_concurrency")' in scheduler
     assert 'worker_limit(client_id)' in scheduler
     assert 'worker_page_focus_required: true' in src("chrome_extension/background_model_library_v145.js")
+    assert 'worker_page_focus_required: true' in src("chrome_extension/background.js")
 
 
 def test_window_manager_reads_broker_snapshot_and_does_not_claim_requests():

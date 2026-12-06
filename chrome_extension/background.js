@@ -526,6 +526,7 @@ async function sendExtensionStatus(forceModelDiscovery = false) {
     type: "extension.status",
     metadata: {
       extension_version: chrome.runtime.getManifest().version,
+      worker_page_focus_required: true,
       tab_count: tabs.length,
       bound_tab_id: bound?.id || null,
       bound_url: bound?.url || "",
@@ -719,6 +720,7 @@ async function connectSocket() {
         type: "extension.hello",
         metadata: {
           extension_version: chrome.runtime.getManifest().version,
+          worker_page_focus_required: true,
           runtime_id: chrome.runtime.id,
           transport_runtime_epoch: WORKER_RUNTIME_EPOCH,
           windows_native_page_diagnostic_version:globalThis.__CHAT2API_WINDOWS_NATIVE_PAGE_DIAG_V1__?.version || "",
