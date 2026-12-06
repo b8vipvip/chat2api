@@ -2344,20 +2344,50 @@
     while (attempts < 3 && !active.cancelled) {
       attempts += 1;
       const readyStarted = performance.now();
+      let readyElement = null;
+      let readyButton = null;
+      let readyFingerprint = "";
+      let readySamples = 0;
       const probe = () => {
         const current = composerHoldingPrompt(active) || active.promptComposer || findComposer();
         const button = sendButton(current);
-        if (!current || !promptMatchesComposer(current, active) || !buttonReady(button)) return null;
+        const pageVisibilityState = String(document.visibilityState || "unknown");
+        const pageHasFocus = document.hasFocus?.() === true;
+        if (pageVisibilityState !== "visible" || !pageHasFocus
+            || !current || !promptMatchesComposer(current, active) || !buttonReady(button)) {
+          readyElement = null;
+          readyButton = null;
+          readyFingerprint = "";
+          readySamples = 0;
+          return null;
+        }
         const renderedMatch = promptMatchEvidence(composerText(current), active);
         // Lexical may expose correct draft text only through textContent.
         // Preserve the exact pre-click verification source for diagnostics;
         // click() may synchronously clear the editor.
         const contentMatch = renderedMatch !== "none" ? "none"
           : promptMatchEvidence(normalize(current.textContent || ""), active);
+        const promptMatch = renderedMatch !== "none" ? renderedMatch : contentMatch;
+        const fingerprint = [
+          String(composerText(current).length),promptMatch,
+          String(button.disabled===true),String(button.getAttribute?.("aria-disabled")||""),
+          pageVisibilityState,String(pageHasFocus),
+        ].join("|");
+        if (readyElement===current && readyButton===button && readyFingerprint===fingerprint) {
+          readySamples += 1;
+        } else {
+          readyElement=current;
+          readyButton=button;
+          readyFingerprint=fingerprint;
+          readySamples=1;
+        }
+        // Two identical enabled foreground snapshots prevent a long Lexical
+        // draft from racing its final hydration or a transient Send state.
+        if (readySamples<2) return null;
         return {
-          current, button,
-          promptMatch: renderedMatch !== "none" ? renderedMatch : contentMatch,
-          promptMatchSource: renderedMatch !== "none" ? "rendered-composer" : "editor-text-content",
+          current,button,promptMatch,
+          promptMatchSource:renderedMatch!=="none"?"rendered-composer":"editor-text-content",
+          pageVisibilityState,pageHasFocus,readySamples,
         };
       };
       let ready = await waitFor(probe, 2400, 120);
@@ -2421,6 +2451,8 @@
           send_composer_original: current === active.promptComposer,
           send_button_type: String(button?.type || ""),
           send_button_aria_label: String(button?.getAttribute?.("aria-label") || "").slice(0, 72),
+          send_page_visibility_state: String(document.visibilityState || "unknown"),
+          send_page_has_focus: document.hasFocus?.() === true,
           send_prompt_repair_attempts: promptRepairAttempts,
           send_long_prompt_rewrite_blocked: active.prompt.length >= 8192,
           send_original_editor_connected: active.promptComposer?.isConnected !== false,
@@ -2429,6 +2461,9 @@
           prompt_native_editor_required: active.prompt.length >= 2048,
           send_readiness_wait_ms: Math.round((performance.now() - readyStarted) * 10) / 10,
         });
+        if (String(document.visibilityState || "unknown") !== "visible" || document.hasFocus?.() !== true) {
+          throw new Error("Worker ChatGPT page lost foreground before submission; the prompt was kept unsent");
+        }
         throw new Error("ChatGPT send button did not become ready for the current editor state");
       }
 
@@ -2441,6 +2476,9 @@
         send_prompt_match: ready.promptMatch,
         send_prompt_match_source: ready.promptMatchSource,
         send_attempts: attempts,
+        submit_page_visibility_state: ready.pageVisibilityState,
+        submit_page_has_focus: ready.pageHasFocus,
+        submit_ready_stable_samples: ready.readySamples,
         submit_wait_ms: Math.round((performance.now() - readyStarted) * 10) / 10,
         request_v6_dispatch_submit_click_elapsed_ms:
           Number.isFinite(Number(active.dispatchTimingStartedAt))
@@ -4010,6 +4048,8 @@
       attachmentCount: Array.isArray(message.attachments) ? message.attachments.length : 0,
       cancelled: false,
       completed: false,
+      visibilityRecoveryAttempts: 0,
+      visibilityRecoveryInFlight: false,
       responseStarted: false,
       baselineCount: 0,
       baselineIdentity: "",
@@ -4054,6 +4094,34 @@
     };
     state.active = active;
     if (v5) v5.active = active;
+    const recoverPageVisibility = () => {
+      if (document.visibilityState !== "hidden" && document.hasFocus?.() === true) return;
+      if (active.cancelled || active.completed || active.visibilityRecoveryInFlight
+          || active.visibilityRecoveryAttempts >= 1) return;
+      active.visibilityRecoveryAttempts += 1;
+      active.visibilityRecoveryInFlight = true;
+      void diagnostic(active,"page-visibility-hidden-during-request",{
+        page_visibility_state:String(document.visibilityState||"unknown"),
+        page_has_focus:document.hasFocus?.()===true,
+        visibility_recovery_attempt:active.visibilityRecoveryAttempts,
+        visibility_recovery_policy:"same-foreground-window-only",
+      }).catch(()=>{});
+      Promise.resolve()
+        .then(()=>chrome.runtime.sendMessage({
+          type:"chat2api.page.visibility.recover",requestId:active.requestId,
+        }))
+        .then(result=>diagnostic(active,"page-visibility-recovery",{
+          ...(result&&typeof result==="object"?result:{}),
+          visibility_recovery_attempt:active.visibilityRecoveryAttempts,
+        }))
+        .catch(error=>diagnostic(active,"page-visibility-recovery",{
+          ok:false,reason:"runtime-message-failed",error:String(error?.message||error),
+          visibility_recovery_attempt:active.visibilityRecoveryAttempts,
+        }))
+        .finally(()=>{active.visibilityRecoveryInFlight=false;});
+    };
+    document.addEventListener("visibilitychange",recoverPageVisibility);
+    window.addEventListener("blur",recoverPageVisibility);
     const probeSupervisor = globalThis.__CHAT2API_PROBE_SUPERVISOR_V1__;
     try { probeSupervisor?.begin?.(active); } catch (_) {}
 
@@ -4120,6 +4188,8 @@
         },
       });
     } finally {
+      document.removeEventListener("visibilitychange",recoverPageVisibility);
+      window.removeEventListener("blur",recoverPageVisibility);
       if (state.active === active) {
         // Release the page-world model rewrite only when this request-v6
         // lifecycle is terminal. A native /conversation SSE EOF may be an

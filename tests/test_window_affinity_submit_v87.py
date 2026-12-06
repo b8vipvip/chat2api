@@ -99,6 +99,21 @@ def test_v87_runtime_preflight_uses_whole_path_wall_clock_budgets() -> None:
     assert 'error.code = "chatgpt_runtime_preflight_budget"' in source
 
 
+def test_chat_request_visibility_lease_checks_focus_and_recovers_only_in_the_foreground_worker_window() -> None:
+    dispatch = text("chrome_extension/conversation_dispatch.js")
+    request = text("chrome_extension/content_request_v6.js")
+    assert "async function readWorkerPageState(tabId)" in dispatch
+    assert 'before === "visible" && beforeState?.has_focus === true' in dispatch
+    assert "async function recoverRequestPageVisibility(requestId, senderTabId)" in dispatch
+    assert 'message?.type === "chat2api.page.visibility.recover"' in dispatch
+    assert 'worker-window-no-longer-foreground' in dispatch
+    assert 'worker-window-minimized-or-unavailable' in dispatch
+    assert "page-visibility-hidden-during-request" in request
+    assert 'type:"chat2api.page.visibility.recover"' in request
+    assert "readySamples<2" in request
+    assert "submit_page_visibility_state: ready.pageVisibilityState" in request
+
+
 def test_v87_javascript_assets_parse() -> None:
     for path in [
         "chrome_extension/background_standby_storage_lease_v87.js",
@@ -106,6 +121,7 @@ def test_v87_javascript_assets_parse() -> None:
         "chrome_extension/background_orphan_route_cleanup_v87.js",
         "chrome_extension/background_runtime_preflight_v48.js",
         "chrome_extension/content_request_v6.js",
+        "chrome_extension/conversation_dispatch.js",
         "app/admin_prompt_config_v75.js",
     ]:
         result = subprocess.run(

@@ -21,6 +21,7 @@ const button = {
 };
 const ctx = {
   globalThis:{}, Date, Math, String, Number, Boolean, performance:{now:()=>123},
+  document:{visibilityState:"visible",hasFocus:()=>true},
   composerHoldingPrompt:()=>editor, findComposer:()=>editor,
   sendButton:()=>button,
   buttonReady:()=>true,
@@ -31,7 +32,14 @@ const ctx = {
   normalize:value=>String(value || "").trim(),
   refreshAssistantBaseline:active=>{active.baselineCount=0;},
   diagnostic:async (_active, stage, details)=>{traces.push({stage, details});},
-  waitFor:async predicate=>predicate(),
+  waitFor:async predicate=>{
+    let result=null;
+    for(let i=0;i<3;i+=1) {
+      result=predicate();
+      if(result) return result;
+    }
+    return result;
+  },
   isGenerating:()=>false,
   composerCandidates:()=>[editor],
   rewriteDriftedDraft:async()=>false,
@@ -52,6 +60,9 @@ assert.ok(clicked);
 assert.equal(clicked.details.send_prompt_match, "exact",
   "post-click editor clear must not overwrite pre-click evidence with none");
 assert.equal(clicked.details.send_prompt_match_source, "rendered-composer");
+assert.equal(clicked.details.submit_page_visibility_state, "visible");
+assert.equal(clicked.details.submit_page_has_focus, true);
+assert.equal(clicked.details.submit_ready_stable_samples, 2);
 assert.equal(traces.filter(item=>item.stage==="confirmed").length, 1);
 
 // A prompt that never matches is not allowed to click merely because Send is
@@ -60,4 +71,15 @@ text="mutated prompt";editor.textContent=text;traces.length=0;
 await assert.rejects(ctx.globalThis.submit({...active,requestId:"req_mismatch"}), /ChatGPT send button did not become ready/);
 assert.equal(clickCount, 1);
 assert.ok(traces.some(item=>item.stage==="send-readiness-failed"));
-console.log("v6 pre-click prompt verification survives synchronous editor clear and refuses altered drafts");
+
+// A hidden or blurred Worker page must not click Send, even when the prompt
+// matches and the button appears enabled.
+text="exact prompt";editor.textContent=text;traces.length=0;
+ctx.document.visibilityState="hidden";
+ctx.document.hasFocus=()=>false;
+await assert.rejects(ctx.globalThis.submit({...active,requestId:"req_hidden"}),
+  /Worker ChatGPT page lost foreground before submission/);
+assert.equal(clickCount, 1);
+assert.ok(traces.some(item=>item.stage==="send-readiness-failed"
+  && item.details.send_page_visibility_state==="hidden"));
+console.log("v6 submitter verifies stable editor/button state and refuses hidden-page sends");

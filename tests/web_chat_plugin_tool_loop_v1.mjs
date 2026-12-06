@@ -11,7 +11,13 @@ const toolNameStart = source.indexOf("  function githubToolNameFromEvent(value) 
 const toolNameEnd = source.indexOf("\n  function githubPreviewNode(", toolNameStart);
 assert.ok(toolNameStart >= 0 && toolNameEnd > toolNameStart,
   "GitHub tool event name normalization must be available to the isolated planner harness");
-const helperSource = source.slice(start, end) + "\n" + source.slice(toolNameStart, toolNameEnd);
+const activityStart = source.indexOf("  function visibleToolActivityEvents(message) {");
+const activityEnd = source.indexOf("\n  function renderToolActivity(", activityStart);
+assert.ok(activityStart >= 0 && activityEnd > activityStart,
+  "completed GitHub tool activity visibility filter must be available");
+const activitySource = source.slice(activityStart, activityEnd);
+const helperSource = source.slice(start, end) + "\n" + source.slice(toolNameStart, toolNameEnd)
+  + "\n" + activitySource;
 const selectionStart = source.indexOf("  function pluginSelectionStorageKey() {");
 const selectionEnd = source.indexOf("  function setPluginSelected(providerId, checked) {", selectionStart);
 assert.ok(selectionStart >= 0 && selectionEnd > selectionStart, "plugin preference source anchors must exist");
@@ -95,7 +101,7 @@ function makeHarness({selectedPlugins = ["github"], catalog = null, planner = []
   const api = vm.runInNewContext(
     "(() => { " + helperSource + "\nreturn {" +
       "selectedPluginToolDefinitions,parsePluginToolPlan,validatePluginToolArguments," +
-      "executePluginToolCall,runAutonomousPluginToolLoop,buildPluginPlannerPrompt}; })()",
+      "executePluginToolCall,runAutonomousPluginToolLoop,buildPluginPlannerPrompt,visibleToolActivityEvents}; })()",
     context,
   );
   const selectionApi = vm.runInNewContext(
@@ -109,6 +115,26 @@ function makeHarness({selectedPlugins = ["github"], catalog = null, planner = []
     recoveryApi:{createRequestId:() => "req-plan-" + (++nextRequest)},
   };
 }
+
+
+test("completed GitHub query cards stay internal while live progress remains visible", () => {
+  const h = makeHarness({selectedPlugins:["github"]});
+  const events = [
+    {toolName:"github.list_user_repositories",status:"completed",resultPreview:"{}"},
+    {toolName:"github.list_directory",status:"completed",resultPreview:"{}"},
+    {toolName:"gmail.search_messages",status:"completed"},
+  ];
+  const finalEvents = h.api.visibleToolActivityEvents({pending:false,toolEvents:events});
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(finalEvents.map(item => item.toolName))),
+    ["gmail.search_messages"],
+    "completed GitHub inventories and source cards must not be printed after the final answer",
+  );
+  assert.equal(h.api.visibleToolActivityEvents({pending:true,toolEvents:events}).length,3,
+    "live tool progress can remain visible while the assistant is working");
+  assert.equal(events.length,3,
+    "filtering is presentation-only and must not delete persisted tool evidence");
+});
 
 test("connected plugins are not auto-enabled until the user opts in", () => {
   const h = makeHarness({selectedPlugins:[]});

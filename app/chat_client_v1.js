@@ -6436,9 +6436,18 @@
     parent.appendChild(panel);
   }
 
-  function renderToolActivity(body, message) {
+  function visibleToolActivityEvents(message) {
     const eventLimit = message?.toolEventLimit === 36 ? 36 : 6;
     const events = Array.isArray(message?.toolEvents) ? message.toolEvents.slice(-eventLimit) : [];
+    // Completed GitHub tool payloads remain persisted for future turns and
+    // recovery, but they are internal model context, not part of the final
+    // assistant transcript. Keep live progress visible while a turn is pending.
+    if (message?.pending === true) return events;
+    return events.filter(item => !githubToolNameFromEvent(item?.toolName));
+  }
+
+  function renderToolActivity(body, message) {
+    const events = visibleToolActivityEvents(message);
     if (!events.length) return;
     const section = document.createElement("section");
     section.className = "message-tool-events";
