@@ -51,10 +51,15 @@ test("an unsuccessful native chunk fails closed; a partial draft is never sent",
   assert.ok(h.editor.textContent.length<prompt.length);
   assert.equal(h.diagnostics.length,0);
 });
-test("native editor over 90 seconds fails closed, rather than waiting until the 900s lease",async()=>{
-  const h=harness({advance:50000}),prompt="长".repeat(16000);
-  await assert.rejects(()=>h.write({promptNormalized:prompt},h.editor,prompt),/90-second insertion budget/);
-  assert.equal(h.diagnostics.length,0);
+test("native editor over 180 seconds fails closed with exact progress, rather than waiting until the 900s lease",async()=>{
+  const h=harness({advance:25000}),prompt="长".repeat(16384);
+  await assert.rejects(()=>h.write({promptNormalized:prompt},h.editor,prompt),/180-second insertion budget/);
+  assert.equal(h.diagnostics.length,1);
+  assert.equal(h.diagnostics[0].prompt_batched_native_chunks,8);
+  assert.equal(h.diagnostics[0].prompt_batched_native_chars,16384);
+  assert.equal(h.diagnostics[0].prompt_batched_native_total_chars,16384);
+  assert.equal(h.diagnostics[0].prompt_batched_native_budget_ms,180000);
+  assert.equal(h.diagnostics[0].prompt_batched_native_verified,false);
 });
 test("short prompts remain under the original input controller",async()=>{
   const h=harness(),prompt="hello";
@@ -62,4 +67,14 @@ test("short prompts remain under the original input controller",async()=>{
   assert.equal(result.method,"single-native");
   assert.deepEqual(h.writes,["legacy"]);
   assert.equal(h.editor.textContent,prompt);
+});
+
+test("native editor accepts a measured 120-second long prompt within the request lease",async()=>{
+  const h=harness({advance:15000}),prompt="长".repeat(16384);
+  const result=await h.write({promptNormalized:prompt},h.editor,prompt);
+  assert.equal(h.editor.textContent,prompt);
+  assert.equal(result.chunks,8);
+  assert.ok(result.elapsed_ms<=180000);
+  assert.equal(h.diagnostics.at(-1).prompt_batched_native_verified,true);
+  assert.equal(h.diagnostics.at(-1).prompt_batched_native_budget_ms,180000);
 });

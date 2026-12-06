@@ -2027,6 +2027,7 @@
     }
     const started=performance.now();
     const chunkSize=2048;
+    const insertionBudgetMs=180000;
     const selection=window.getSelection();
     const range=document.createRange();
     element.focus();
@@ -2049,18 +2050,55 @@
       // Permit Lexical to finish a bounded transaction before the next one.
       // No additional synthetic input: execCommand is the native input owner.
       if(offset<text.length) await delay(0);
-      if(performance.now()-started>90000)
-        throw new Error("ChatGPT native editor long prompt exceeded 90-second insertion budget");
+      const elapsed=performance.now()-started;
+      // Long Codex tool catalogs can exceed 100K characters. The previous
+      // 90s ceiling rejected real 115K prompts that completed in ~138s on
+      // slower Worker windows, even though the enclosing request lease is 300s.
+      // Emit bounded progress so a genuine timeout identifies the exact
+      // completed chunk/character offset without exposing prompt contents.
+      if(chunks%8===0 || offset===text.length) {
+        const progress={
+          prompt_batched_native_revision:252,
+          prompt_batched_native_method:"bounded-native-insertText",
+          prompt_batched_native_chunks:chunks,
+          prompt_batched_native_chars:offset,
+          prompt_batched_native_total_chars:text.length,
+          prompt_batched_native_ms:Math.round(elapsed*10)/10,
+          prompt_batched_native_budget_ms:insertionBudgetMs,
+          prompt_batched_native_verified:false,
+        };
+        await diagnostic(active,"prompt-native-batch-progress",progress);
+        if(elapsed>insertionBudgetMs) {
+          const error=new Error("ChatGPT native editor long prompt exceeded 180-second insertion budget");
+          error.diagnostics=progress;
+          throw error;
+        }
+      } else if(elapsed>insertionBudgetMs) {
+        const error=new Error("ChatGPT native editor long prompt exceeded 180-second insertion budget");
+        error.diagnostics={
+          prompt_batched_native_revision:252,
+          prompt_batched_native_method:"bounded-native-insertText",
+          prompt_batched_native_chunks:chunks,
+          prompt_batched_native_chars:offset,
+          prompt_batched_native_total_chars:text.length,
+          prompt_batched_native_ms:Math.round(elapsed*10)/10,
+          prompt_batched_native_budget_ms:insertionBudgetMs,
+          prompt_batched_native_verified:false,
+        };
+        throw error;
+      }
     }
     if(!promptMatchesText(composerText(element),active))
       throw new Error("ChatGPT native editor batch failed exact prompt verification");
     const elapsed=Math.round((performance.now()-started)*10)/10;
     await diagnostic(active,"prompt-native-batches-ready",{
-      prompt_batched_native_revision:251,
+      prompt_batched_native_revision:252,
       prompt_batched_native_method:"bounded-native-insertText",
       prompt_batched_native_chunks:chunks,
       prompt_batched_native_chars:text.length,
+      prompt_batched_native_total_chars:text.length,
       prompt_batched_native_ms:elapsed,
+      prompt_batched_native_budget_ms:insertionBudgetMs,
       prompt_batched_native_verified:true,
     });
     return {method:"bounded-native-insertText",chunks,elapsed_ms:elapsed};
