@@ -286,7 +286,14 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
     try:
         client_id = registry.resolve_client(requested)
     except (KeyError, ConnectionError) as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "worker_unavailable",
+                "message": "No eligible Worker is currently available for this API key; retry shortly.",
+            },
+            headers={"Retry-After": "2"},
+        ) from error
     raw_id = str(request_id_override or request.headers.get("x-chat2api-request-id") or "").strip()
     request_id = raw_id if re.fullmatch(r"[A-Za-z0-9_-]{6,120}", raw_id) else "resp_req_" + uuid.uuid4().hex
     internal_repair = bool(request_id_override and request_id.startswith("resp_repair_"))

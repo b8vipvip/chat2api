@@ -185,3 +185,44 @@ def test_responses_dispatch_returns_retryable_worker_busy_instead_of_opaque_conf
         raise AssertionError("a busy Worker must not be admitted")
 
     assert broker.released == []
+
+
+def test_responses_dispatch_returns_retryable_worker_unavailable_error():
+    class Registry:
+        def set_routing_key(self, _key):
+            return None
+
+        def resolve_client(self, _requested):
+            raise ConnectionError("internal registry detail must not leak")
+
+    app = SimpleNamespace(state=SimpleNamespace(
+        registry=Registry(),
+        broker=SimpleNamespace(),
+        telemetry=SimpleNamespace(get=lambda _request_id: None),
+    ))
+    request = Request({
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/responses",
+        "headers": [(b"x-chat2api-request-id", b"req_worker_unavailable_01")],
+        "query_string": b"",
+        "server": ("localhost", 80),
+        "scheme": "http",
+    })
+    principal = SimpleNamespace(key_id="managed-key", kind="managed", name="codex")
+
+    try:
+        asyncio.run(_dispatch(
+            app, request,
+            {"model": "gpt-5.6-sol", "stream": True},
+            principal, "codex prompt", [],
+        ))
+    except HTTPException as error:
+        assert error.status_code == 503
+        assert error.detail == {
+            "code": "worker_unavailable",
+            "message": "No eligible Worker is currently available for this API key; retry shortly.",
+        }
+        assert error.headers["Retry-After"] == "2"
+    else:
+        raise AssertionError("a missing Worker must not be admitted")
