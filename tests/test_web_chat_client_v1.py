@@ -153,7 +153,7 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert "function setComposerToolsMenuOpen(open, returnFocus = false)" in script.text
         assert "function positionComposerToolsMenu()" in script.text
         assert "document.body.appendChild(menu)" in script.text
-        assert "document.addEventListener("scroll", positionComposerToolsMenu, true)" in script.text
+        assert 'document.addEventListener("scroll", positionComposerToolsMenu, true)' in script.text
         assert "function updatePluginMentionMenu()" in script.text
         assert "function resolvePluginMentions(text)" in script.text
         assert "movePluginMentionSelection" in script.text
