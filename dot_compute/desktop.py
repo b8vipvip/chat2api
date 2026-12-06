@@ -88,6 +88,7 @@ class Desktop:
         self.home.mkdir(mode=0o700,exist_ok=True)
         os.environ["HOME"]=str(self.home)
         self.user_folders_ready=False
+        self.user_folder_restore_state={"directories":[],"user_dirs_file":False}
         self.config=root/".config"
         self.config.mkdir(mode=0o700,exist_ok=True)
         os.environ["XDG_CONFIG_HOME"]=str(self.config)
@@ -367,40 +368,123 @@ class Desktop:
                 except OSError:
                     pass
             raise
+        return created
+
+    def rollback_workspace_entries(self,created):
+        errors=[]
+        for name,is_directory in reversed(list(created or [])):
+            parent=None
+            try:
+                parts=name.split("/")
+                parent=os.dup(self.workspace_fd)
+                for part in parts[:-1]:
+                    next_parent=os.open(
+                        part,os.O_RDONLY|os.O_DIRECTORY|getattr(os,"O_NOFOLLOW",0),dir_fd=parent)
+                    old_parent=parent
+                    parent=next_parent
+                    os.close(old_parent)
+                if is_directory:
+                    os.rmdir(parts[-1],dir_fd=parent)
+                else:
+                    os.unlink(parts[-1],dir_fd=parent)
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                errors.append((name,error))
+            finally:
+                if parent is not None:
+                    os.close(parent)
+        if errors:
+            name,error=errors[0]
+            raise RuntimeError(f"Could not roll back desktop workspace entry: {name}") from error
 
     def ensure_user_folders(self):
-        """Create conventional XDG data folders directly inside persistent HOME.
-
-        Runtime, cache, XDG config, credentials and shell startup files remain
-        outside the restored user tree. Legacy files occupying a folder name
-        are retained and that XDG location safely falls back to HOME.
-        """
         if self.user_folders_ready:
             return
-        aliases={}
-        for variable,name in USER_FOLDERS.items():
-            try:
-                os.mkdir(name,0o700,dir_fd=self.workspace_fd)
-            except FileExistsError:
-                pass
-            info=os.stat(name,dir_fd=self.workspace_fd,follow_symlinks=False)
-            if stat.S_ISDIR(info.st_mode):
-                target=name
-            elif stat.S_ISREG(info.st_mode) and info.st_nlink==1:
-                target=""
-            else:
-                raise ValueError("Unsafe desktop user folder")
-            aliases[variable]=target
-        config_fd=os.open(self.config,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        created_directories=[]
+        created_user_dirs_file=False
+        config_fd=None
         try:
-            fd=os.open("user-dirs.dirs",os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=config_fd)
-            with os.fdopen(fd,"w",encoding="utf-8") as stream:
-                for variable,target in aliases.items():
-                    suffix="/"+target if target else ""
-                    stream.write('XDG_'+variable+'_DIR="$HOME'+suffix+'"\n')
+            aliases=[]
+            for variable,name in USER_FOLDERS.items():
+                try:
+                    os.mkdir(name,0o700,dir_fd=self.workspace_fd)
+                    created_directories.append(name)
+                except FileExistsError:
+                    pass
+                try:
+                    info=os.stat(name,dir_fd=self.workspace_fd,follow_symlinks=False)
+                    if stat.S_ISDIR(info.st_mode) and not stat.S_ISLNK(info.st_mode):
+                        aliases.append(f'XDG_{variable}_DIR="$HOME/{name}"')
+                    else:
+                        aliases.append(f'XDG_{variable}_DIR="$HOME"')
+                except FileNotFoundError:
+                    aliases.append(f'XDG_{variable}_DIR="$HOME"')
+            config_fd=os.open(self.config,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            try:
+                fd=os.open("user-dirs.dirs",os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
+                           0o600,dir_fd=config_fd)
+            except FileExistsError:
+                info=os.stat("user-dirs.dirs",dir_fd=config_fd,follow_symlinks=False)
+                if not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
+                    raise ValueError("Unsafe existing XDG user directories configuration")
+            else:
+                created_user_dirs_file=True
+                with os.fdopen(fd,"w",encoding="utf-8") as stream:
+                    stream.write("\n".join(aliases)+"\n")
+        except BaseException as error:
+            try:
+                self._rollback_user_folder_creation(created_directories,created_user_dirs_file)
+            except BaseException as cleanup_error:
+                raise RuntimeError(
+                    "Desktop user-folder initialization failed and rollback was incomplete: "
+                    + str(cleanup_error)
+                ) from error
+            raise
         finally:
-            os.close(config_fd)
+            if config_fd is not None:
+                os.close(config_fd)
+        self.user_folder_restore_state={
+            "directories":created_directories,
+            "user_dirs_file":created_user_dirs_file,
+        }
         self.user_folders_ready=True
+
+    def _rollback_user_folder_creation(self,directories,user_dirs_file):
+        errors=[]
+        if user_dirs_file:
+            config_fd=None
+            try:
+                config_fd=os.open(self.config,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+                try:
+                    os.unlink("user-dirs.dirs",dir_fd=config_fd)
+                except FileNotFoundError:
+                    pass
+                except OSError as error:
+                    errors.append(error)
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                errors.append(error)
+            finally:
+                if config_fd is not None:
+                    os.close(config_fd)
+        for name in reversed(list(directories or [])):
+            try:
+                os.rmdir(name,dir_fd=self.workspace_fd)
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                errors.append(error)
+        if errors:
+            raise RuntimeError("Unable to roll back desktop user folders") from errors[0]
+
+    def rollback_user_folders(self):
+        state=getattr(self,"user_folder_restore_state",None) or {}
+        self._rollback_user_folder_creation(
+            state.get("directories",[]),bool(state.get("user_dirs_file",False)))
+        self.user_folder_restore_state={"directories":[],"user_dirs_file":False}
+        self.user_folders_ready=False
 
     def open_app(self,app):
         self.apps=[p for p in self.apps if p.poll() is None]
@@ -676,10 +760,29 @@ class Desktop:
             workspace=self.export_workspace()
             environment=self.export_environment()
         elif action=="restore_workspace" and set(args) in ({"files"},{"files","environment"}):
-            self.import_workspace(args["files"])
-            self.ensure_user_folders()
-            if "environment" in args:
-                self.import_environment(args["environment"])
+            created=[]
+            folders_were_ready=bool(getattr(self,"user_folders_ready",False))
+            try:
+                created=self.import_workspace(args["files"])
+                self.ensure_user_folders()
+                if "environment" in args:
+                    self.import_environment(args["environment"])
+            except BaseException as restore_error:
+                cleanup_errors=[]
+                try:
+                    self.rollback_workspace_entries(created)
+                except BaseException as cleanup_error:
+                    cleanup_errors.append(cleanup_error)
+                if not folders_were_ready:
+                    try:
+                        self.rollback_user_folders()
+                    except BaseException as cleanup_error:
+                        cleanup_errors.append(cleanup_error)
+                if cleanup_errors:
+                    raise RuntimeError(
+                        "Desktop restore failed and rollback was incomplete: "+str(cleanup_errors[0])
+                    ) from restore_error
+                raise
         elif action in {"start","observe","frame"} and not args:
             if action=="start":
                 self.ensure_user_folders()

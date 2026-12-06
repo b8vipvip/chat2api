@@ -2674,3 +2674,86 @@ def test_orphan_desktop_checkpoint_temps_are_reaped_safely_on_next_transaction(t
     assert unrelated.exists(),"unrecognized temporary names must be left untouched"
     assert stale_symlink.is_symlink(),"symlink candidates must never be followed or deleted as regular temp files"
     assert victim.read_text()=="keep"
+
+
+def test_desktop_restore_workspace_rolls_back_partial_workspace_and_user_folders(tmp_path):
+    import base64
+    import os
+    from dot_compute.desktop import Desktop, WIDTH, HEIGHT
+
+    workspace = tmp_path / "workspace"
+    config = tmp_path / "config"
+    workspace.mkdir()
+    config.mkdir()
+    workspace_fd = os.open(
+        workspace, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
+    )
+    desktop = Desktop.__new__(Desktop)
+    desktop.workspace = workspace
+    desktop.workspace_fd = workspace_fd
+    desktop.config = config
+    desktop.user_folders_ready = False
+    desktop.user_folder_restore_state = {"directories": [], "user_dirs_file": False}
+    desktop.children = []
+    desktop.apps = []
+    desktop.app_names = {}
+    files = [{
+        "name": "checkpoint.txt",
+        "data": base64.b64encode(b"checkpoint contents").decode("ascii"),
+    }]
+    environment = {
+        "apps": ["unsupported-app"],
+        "config": [],
+        "display": {"width": WIDTH, "height": HEIGHT},
+        "windows": [],
+        "active_app": "",
+    }
+    try:
+        with pytest.raises(ValueError, match="Invalid saved applications"):
+            desktop.command({
+                "action": "restore_workspace",
+                "args": {"files": files, "environment": environment},
+            })
+        assert list(workspace.iterdir()) == []
+        assert list(config.iterdir()) == []
+        assert desktop.user_folders_ready is False
+        assert desktop.user_folder_restore_state == {
+            "directories": [], "user_dirs_file": False,
+        }
+    finally:
+        os.close(workspace_fd)
+
+
+def test_desktop_user_folder_creation_rolls_back_on_partial_failure(tmp_path, monkeypatch):
+    import os
+    from dot_compute.desktop import Desktop
+
+    workspace = tmp_path / "workspace"
+    config = tmp_path / "config"
+    workspace.mkdir()
+    config.mkdir()
+    workspace_fd = os.open(
+        workspace, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
+    )
+    desktop = Desktop.__new__(Desktop)
+    desktop.workspace = workspace
+    desktop.workspace_fd = workspace_fd
+    desktop.config = config
+    desktop.user_folders_ready = False
+    desktop.user_folder_restore_state = {"directories": [], "user_dirs_file": False}
+    original_mkdir = os.mkdir
+
+    def fail_on_downloads(name, mode=0o777, *, dir_fd=None):
+        if name == "Downloads":
+            raise OSError("injected user-folder creation failure")
+        return original_mkdir(name, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "mkdir", fail_on_downloads)
+    try:
+        with pytest.raises(OSError, match="injected user-folder creation failure"):
+            desktop.ensure_user_folders()
+        assert list(workspace.iterdir()) == []
+        assert list(config.iterdir()) == []
+        assert desktop.user_folders_ready is False
+    finally:
+        os.close(workspace_fd)
