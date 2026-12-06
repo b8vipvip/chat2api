@@ -298,7 +298,25 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
     try:
         state = await app.state.chat_request_service.reserve(request_id, client_id)
     except RuntimeError as error:
-        raise HTTPException(status_code=409, detail=str(error)) from error
+        reason = str(error)
+        if "selected extension is busy with another request" in reason.casefold():
+            raise HTTPException(
+                status_code=429,
+                detail={
+                    "code": "worker_busy",
+                    "message": "The selected Worker is processing another request; retry shortly.",
+                },
+                headers={"Retry-After": "2"},
+            ) from error
+        if "request id is already active" in reason.casefold():
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "request_id_conflict", "message": "request_id already exists"},
+            ) from error
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "request_admission_conflict", "message": "The request could not be admitted."},
+        ) from error
     # Responses is metered by the outer Responses middleware, which writes the
     # authoritative terminal usage row under this same request_id. Reserve
     # before Worker dispatch so the shared TelemetryStore hook can commit or

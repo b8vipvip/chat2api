@@ -3,6 +3,12 @@ import json
 from types import SimpleNamespace
 
 from fastapi import HTTPException
+import asyncio
+from types import SimpleNamespace
+
+from starlette.requests import Request
+
+from app.responses_v108_patch import _dispatch
 from fastapi.responses import JSONResponse
 
 import app.responses_emulated_tools_v109_patch as bridge
@@ -118,3 +124,64 @@ def test_emulated_middleware_preserves_structured_request_conflict() -> None:
             "code": "request_id_conflict",
         }
     }
+
+
+def test_responses_dispatch_returns_retryable_worker_busy_instead_of_opaque_conflict():
+    class Registry:
+        def set_routing_key(self, _key):
+            return None
+
+        def resolve_client(self, _requested):
+            return "extension-busy"
+
+    class Broker:
+        def __init__(self):
+            self.released = []
+
+        async def release(self, request_id):
+            self.released.append(request_id)
+
+    class Telemetry:
+        def get(self, _request_id):
+            return None
+
+    class Service:
+        async def reserve(self, _request_id, _client_id):
+            raise RuntimeError("The selected extension is busy with another request")
+
+    broker = Broker()
+    app = SimpleNamespace(state=SimpleNamespace(
+        registry=Registry(),
+        broker=broker,
+        telemetry=Telemetry(),
+        chat_request_service=Service(),
+        settings=SimpleNamespace(request_timeout_seconds=300),
+    ))
+    request = Request({
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/responses",
+        "headers": [(b"x-chat2api-request-id", b"req_busy_test_01")],
+        "query_string": b"",
+        "server": ("localhost", 80),
+        "scheme": "http",
+    })
+    principal = SimpleNamespace(key_id="managed-key", kind="managed", name="codex")
+
+    try:
+        asyncio.run(_dispatch(
+            app, request,
+            {"model": "gpt-5.6-sol", "stream": True},
+            principal, "codex prompt", [],
+        ))
+    except HTTPException as error:
+        assert error.status_code == 429
+        assert error.detail == {
+            "code": "worker_busy",
+            "message": "The selected Worker is processing another request; retry shortly.",
+        }
+        assert error.headers["Retry-After"] == "2"
+    else:
+        raise AssertionError("a busy Worker must not be admitted")
+
+    assert broker.released == ["req_busy_test_01"]
