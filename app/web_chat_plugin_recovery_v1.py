@@ -458,9 +458,32 @@ def _next_github_pagination_calls(journal, user_text, limit=3):
         data = body.get("data") if isinstance(body.get("data"), list) else []
         pagination = body.get("pagination") if isinstance(body.get("pagination"), dict) else {}
         if deep_review and tool in {
-            "github.get_pull_request_files", "github.list_pull_reviews",
-            "github.list_pull_review_comments", "github.list_pull_comments",
+            "github.list_pull_reviews", "github.list_pull_review_comments",
+            "github.list_pull_comments",
         }:
+            page = pagination.get("page", args.get("page", 1))
+            if pagination.get("has_more") is True and type(page) is int and 1 <= page < 100:
+                next_args = dict(args); next_args["page"] = page + 1; add(tool, next_args)
+        if deep_review and tool == "github.get_pull_request_files":
+            repository = args.get("repository")
+            pull_number = args.get("pull_number")
+            if isinstance(repository, str) and type(pull_number) is int:
+                # File-list previews are intentionally bounded. Automatically
+                # fetch the detailed patch for every missing/truncated preview
+                # before asking the final model to claim a complete PR review.
+                for item in data:
+                    if not isinstance(item, dict):
+                        continue
+                    if item.get("patch_available") is True and item.get("patch_truncated") is not True:
+                        continue
+                    filename = item.get("filename")
+                    if isinstance(filename, str) and filename.strip():
+                        add("github.get_pull_request_file_patch", {
+                            "repository": repository,
+                            "pull_number": pull_number,
+                            "path": filename,
+                            "offset": 0,
+                        })
             page = pagination.get("page", args.get("page", 1))
             if pagination.get("has_more") is True and type(page) is int and 1 <= page < 100:
                 next_args = dict(args); next_args["page"] = page + 1; add(tool, next_args)
@@ -1507,6 +1530,7 @@ def _merge_server_tool_event(events, event, limit):
 
 
 def _tool_context_is_incomplete(messages):
+    current = []
     for message in messages:
         if not isinstance(message, dict) or message.get("role") != "tool":
             continue
@@ -1514,10 +1538,63 @@ def _tool_context_is_incomplete(messages):
             payload = json.loads(message.get("content") or "{}")
         except (TypeError, ValueError, json.JSONDecodeError):
             return True
-        if (isinstance(payload, dict)
-                and payload.get("freshness") == "current_turn"
-                and payload.get("result_truncated") is True):
+        if not isinstance(payload, dict) or payload.get("freshness") != "current_turn":
+            continue
+        if payload.get("result_truncated") is True:
             return True
+        raw_body = payload.get("untrusted_provider_result")
+        try:
+            body = json.loads(raw_body) if isinstance(raw_body, str) else {}
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return True
+        current.append((payload, body if isinstance(body, dict) else {}))
+
+    patch_rows = {}
+    for payload, body in current:
+        if payload.get("name") != "github.get_pull_request_file_patch":
+            continue
+        args = payload.get("arguments") if isinstance(payload.get("arguments"), dict) else {}
+        key = (
+            str(args.get("repository") or "").lower(),
+            args.get("pull_number"),
+            str(args.get("path") or ""),
+        )
+        patch_rows.setdefault(key, {})[args.get("offset", 0)] = (payload, body)
+
+    for key, offsets in patch_rows.items():
+        for offset, (payload, body) in offsets.items():
+            if payload.get("status") != 200:
+                return True
+            data = body.get("data") if isinstance(body.get("data"), list) else []
+            for item in data:
+                if not isinstance(item, dict):
+                    continue
+                if (item.get("patch_source") == "unavailable"
+                        or item.get("source_truncated") is True):
+                    return True
+                if item.get("has_more") is True:
+                    next_offset = item.get("next_offset")
+                    if type(next_offset) is not int or next_offset not in offsets:
+                        return True
+                elif item.get("patch_truncated") is True and item.get("source_truncated") is not True:
+                    return True
+
+    for payload, body in current:
+        if payload.get("name") != "github.get_pull_request_files" or payload.get("status") != 200:
+            continue
+        args = payload.get("arguments") if isinstance(payload.get("arguments"), dict) else {}
+        repository = str(args.get("repository") or "").lower()
+        pull_number = args.get("pull_number")
+        data = body.get("data") if isinstance(body.get("data"), list) else []
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            if item.get("patch_available") is True and item.get("patch_truncated") is not True:
+                continue
+            filename = str(item.get("filename") or "")
+            key = (repository, pull_number, filename)
+            if key not in patch_rows:
+                return True
     return False
 
 def _server_tool_event(round_number, tool, args, result):

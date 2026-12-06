@@ -1164,6 +1164,80 @@ def test_github_deep_review_artifacts_and_compare_pagination_are_deterministic()
 
 
 
+def test_deep_review_fetches_detailed_patches_for_missing_and_truncated_file_previews():
+    prompt="请对 owner/repo PR #12 进行深度审查"
+    journal=[{
+        "tool":"github.get_pull_request_files",
+        "arguments":{"repository":"owner/repo","pull_number":12,"page":1},
+        "result":{"status":200,"body":{
+            "data":[
+                {"filename":"src/no-inline.py","patch_available":False,"patch_truncated":True},
+                {"filename":"src/truncated.py","patch_available":True,"patch_truncated":True},
+                {"filename":"src/complete.py","patch_available":True,"patch_truncated":False},
+            ],
+            "pagination":{"page":1,"per_page":30,"has_more":True},
+        }},
+    }]
+    assert recovery._next_github_pagination_calls(journal,prompt)==[
+        {"name":"github.get_pull_request_file_patch","arguments":{
+            "repository":"owner/repo","pull_number":12,"path":"src/no-inline.py","offset":0}},
+        {"name":"github.get_pull_request_file_patch","arguments":{
+            "repository":"owner/repo","pull_number":12,"path":"src/truncated.py","offset":0}},
+        {"name":"github.get_pull_request_files","arguments":{
+            "repository":"owner/repo","pull_number":12,"page":2}},
+    ]
+
+    journal.append({
+        "tool":"github.get_pull_request_file_patch",
+        "arguments":{"repository":"owner/repo","pull_number":12,"path":"src/no-inline.py","offset":0},
+        "result":{"status":200,"body":{"data":[{
+            "filename":"src/no-inline.py","patch_source":"github",
+            "patch_available":True,"source_truncated":False,
+            "patch_truncated":True,"has_more":True,"next_offset":4000,
+        }]}},
+    })
+    calls=recovery._next_github_pagination_calls(journal,prompt)
+    assert {"name":"github.get_pull_request_file_patch","arguments":{
+        "repository":"owner/repo","pull_number":12,"path":"src/no-inline.py","offset":4000}} in calls
+
+
+def test_final_tool_context_requires_repairable_pr_patch_gaps_to_be_resolved():
+    def tool(name,args,body,status=200):
+        return {"role":"tool","content":json.dumps({
+            "name":name,"arguments":args,"status":status,
+            "untrusted_provider_result":json.dumps(body),
+            "freshness":"current_turn","result_truncated":False,
+        })}
+
+    files=tool("github.get_pull_request_files",{
+        "repository":"owner/repo","pull_number":12,"page":1,
+    },{"data":[{"filename":"src/a.py","patch_available":False,"patch_truncated":True}]})
+    assert recovery._tool_context_is_incomplete([files]) is True
+
+    patch=tool("github.get_pull_request_file_patch",{
+        "repository":"owner/repo","pull_number":12,"path":"src/a.py","offset":0,
+    },{"data":[{"filename":"src/a.py","patch_source":"github","patch_available":True,
+        "source_truncated":False,"patch_truncated":False,"has_more":False}]})
+    assert recovery._tool_context_is_incomplete([files,patch]) is False
+
+    first_page=tool("github.get_pull_request_file_patch",{
+        "repository":"owner/repo","pull_number":12,"path":"src/a.py","offset":0,
+    },{"data":[{"filename":"src/a.py","patch_source":"github","patch_available":True,
+        "source_truncated":False,"patch_truncated":True,"has_more":True,"next_offset":4000}]})
+    assert recovery._tool_context_is_incomplete([files,first_page]) is True
+    second_page=tool("github.get_pull_request_file_patch",{
+        "repository":"owner/repo","pull_number":12,"path":"src/a.py","offset":4000,
+    },{"data":[{"filename":"src/a.py","patch_source":"github","patch_available":True,
+        "source_truncated":False,"patch_truncated":False,"has_more":False,"next_offset":None}]})
+    assert recovery._tool_context_is_incomplete([files,first_page,second_page]) is False
+
+    unavailable=tool("github.get_pull_request_file_patch",{
+        "repository":"owner/repo","pull_number":12,"path":"src/a.py","offset":0,
+    },{"data":[{"filename":"src/a.py","patch_source":"unavailable","patch_available":False,
+        "source_truncated":False,"patch_truncated":False,"has_more":False}]})
+    assert recovery._tool_context_is_incomplete([files,unavailable]) is True
+
+
 def test_deep_review_automatically_continues_pr_linked_issues_and_review_thread_comments():
     prompt="请对 owner/repo PR #12 进行深度审查"
     pull_result=[{
