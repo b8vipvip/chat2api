@@ -201,3 +201,30 @@ def test_responses_empty_error_body_is_not_misreported_as_worker_failure() -> No
     row = telemetry.rows[-1]
     assert row["diagnostics"]["response_error_reason"] == "response-body-unavailable"
     assert row["error"] == "HTTP 400 (response-body-unavailable)"
+
+
+def test_stream_failure_identifies_unsent_worker_draft_without_logging_freeform_errors() -> None:
+    rows = []
+
+    async def upsert(row):
+        rows.append(row)
+
+    server = SimpleNamespace(state=SimpleNamespace(telemetry=SimpleNamespace(upsert=upsert)))
+    principal = ApiPrincipal(key_id="key_test", name="test", kind="managed", scopes=("chat",))
+    for message, reason, summary in [
+        ("Worker ChatGPT page lost foreground before submission; the prompt was kept unsent",
+         "worker_foreground_lost_before_submit", "worker_foreground_lost_before_submit"),
+        ("private upstream content", "tool_bridge_error", "response_failed"),
+    ]:
+        asyncio.run(_record_telemetry(
+            server, request_id="req_visibility", principal=principal,
+            payload={"stream": True}, prompt="", http_status=200, started_mono=0.0,
+            response={"id": "resp_visibility", "status": "failed",
+                      "error": {"code": "tool_bridge_error", "message": message}},
+        ))
+        row = rows[-1]
+        assert row["diagnostics"]["response_error_code"] == "tool_bridge_error"
+        assert row["diagnostics"]["response_error_reason"] == reason
+        assert row["diagnostics"]["response_stream_termination_reason"] == "response_failed"
+        assert row["error"] == f"Responses stream ended: {summary}"
+        assert message not in str(row)

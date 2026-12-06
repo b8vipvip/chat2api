@@ -6,7 +6,7 @@ import vm from "node:vm";
 // React clears the editor synchronously in button.click(): diagnostics must
 // retain the match that authorized that click, never read an empty draft after.
 const source = readFileSync("chrome_extension/content_request_v6.js", "utf8");
-const begin = source.indexOf("  async function submitAndConfirm(active) {");
+const begin = source.indexOf("  async function recoverPageVisibility(active, trigger) {");
 const end = source.indexOf("  async function updateCapturedText(active, text, previous) {", begin);
 assert.ok(begin >= 0 && end > begin);
 const controller = source.slice(begin, end);
@@ -20,7 +20,7 @@ const button = {
   click() { clickCount++; text = ""; editor.textContent = ""; },
 };
 const ctx = {
-  globalThis:{}, Date, Math, String, Number, Boolean, performance:{now:()=>123},
+  globalThis:{}, state:{active:null}, Date, Math, String, Number, Boolean, performance:{now:()=>123},
   document:{visibilityState:"visible",hasFocus:()=>true},
   composerHoldingPrompt:()=>editor, findComposer:()=>editor,
   sendButton:()=>button,
@@ -35,6 +35,7 @@ const ctx = {
   waitFor:async predicate=>{
     let result=null;
     for(let i=0;i<3;i+=1) {
+      await Promise.resolve();
       result=predicate();
       if(result) return result;
     }
@@ -46,7 +47,7 @@ const ctx = {
   waitAfterSend:async()=>({reason:"current-user-turn-visible"}),
   delay:async()=>{},
 };
-vm.runInNewContext(controller + "\nglobalThis.submit = submitAndConfirm;", ctx);
+vm.runInNewContext(controller + "\nglobalThis.submit = submitAndConfirm; globalThis.recover = recoverPageVisibility;", ctx);
 const active = {
   cancelled:false, options:{timeout_seconds:60}, prompt:"exact prompt",
   promptNormalized:"exact prompt", promptComposer:editor,
@@ -82,4 +83,52 @@ await assert.rejects(ctx.globalThis.submit({...active,requestId:"req_hidden"}),
 assert.equal(clickCount, 1);
 assert.ok(traces.some(item=>item.stage==="send-readiness-failed"
   && item.details.send_page_visibility_state==="hidden"));
+// Exercise the real draft matcher with the logged length and four inserted
+// layout spaces. A missed page event and an unsuccessful early recovery must
+// both still permit one guarded recovery at the point of submission.
+const matcher = source.slice(source.indexOf("  function editorLayoutWhitespaceEvidence("),
+  source.indexOf("  function promptMatchesComposer("));
+vm.runInNewContext(matcher,ctx);
+ctx.promptMatchesComposer = (_editor, active) => ctx.promptMatchesText(text,active);
+const prompt = "a".repeat(57029) + "b".repeat(54568);
+const draft = prompt.slice(0,57029) + "    " + prompt.slice(57029);
+for (const missedEvent of [true,false]) {
+  const request = {...active, submitStartedAt:0, prompt, promptNormalized:prompt,
+    visibilityRecoveryTriggers:new Set(), requestId:"req_foreground"};
+  ctx.state.active=request;
+  ctx.document.visibilityState="hidden";
+  ctx.document.hasFocus=()=>true;
+  text=draft;editor.textContent=text;traces.length=0;
+  let recoveryCalls=0;
+  ctx.chrome={runtime:{sendMessage:async message=>{
+    assert.equal(message.requestId, request.requestId);
+    recoveryCalls++;
+    if (!missedEvent && recoveryCalls===1) return {ok:false,reason:"request-tab-visibility-not-restored"};
+    ctx.document.visibilityState="visible";
+    return {ok:true};
+  }}};
+  if (!missedEvent) await ctx.globalThis.recover(request,"page-event");
+  const before=clickCount;
+  await ctx.globalThis.submit(request);
+  assert.equal(clickCount,before+1);
+  assert.equal(recoveryCalls,missedEvent?1:2);
+  const sent=traces.find(item=>item.stage==="clicked").details;
+  assert.equal(sent.send_prompt_match,"rich-editor-whitespace");
+  assert.equal(sent.submit_ready_stable_samples,2);
+}
+const refused = {...active, prompt, promptNormalized:prompt, submitStartedAt:0,
+  requestId:"req_other_window", visibilityRecoveryTriggers:new Set()};
+ctx.state.active=refused;
+ctx.document.visibilityState="hidden";
+text=draft;editor.textContent=text;
+let refusals=0;
+ctx.chrome.runtime.sendMessage=async () => {
+  refusals++;
+  return {ok:false, reason:"worker-window-no-longer-foreground"};
+};
+const priorClicks=clickCount;
+await assert.rejects(ctx.globalThis.submit(refused), /lost foreground before submission/);
+assert.equal(refusals,1);
+assert.equal(clickCount,priorClicks);
+assert.equal(text,draft);
 console.log("v6 submitter verifies stable editor/button state and refuses hidden-page sends");

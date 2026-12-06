@@ -15,6 +15,8 @@ const storageData={};
 let focusedWindowId=99;
 let forceHiddenVisibility=false;
 let forceTabInactive=false;
+let coveredWhileFocused=false;
+let chromeHasFocus=true;
 const tab={id:17,windowId:4,url:"https://chatgpt.com/"};
 const context={
   chrome:{
@@ -22,16 +24,16 @@ const context={
       get:async id=>id===tab.id?tab:null,
       update:async(id,details)=>{focusOps.push({kind:"tab.update",id,details});if(details?.active)forceTabInactive=false;return {...tab,...details};},
       sendMessage:async (id,message)=>{
-        if(message?.type==="chat2api.page.visibility"){const hidden=forceTabInactive||(forceHiddenVisibility&&focusedWindowId!==tab.windowId);return {visibility_state:hidden?"hidden":"visible",has_focus:!hidden};}
+        if(message?.type==="chat2api.page.visibility"){const hidden=forceTabInactive||(forceHiddenVisibility&&focusedWindowId!==tab.windowId);return {visibility_state:hidden||coveredWhileFocused?"hidden":"visible",has_focus:!hidden};}
         sent.push({id,message});
         return {ok:true,revision:Number(message.revision)+1};
       },
       onRemoved:{addListener:fn=>removed.push(fn)},
     },
     windows:{
-      getLastFocused:async()=>({id:focusedWindowId}),
-      get:async id=>({id,state:"normal"}),
-      update:async(id,details)=>{focusOps.push({kind:"window.update",id,details});if(details?.focused)focusedWindowId=id;return {id,state:details?.state||"normal",focused:details?.focused===true};},
+      getLastFocused:async()=>({id:focusedWindowId,focused:chromeHasFocus,state:"normal"}),
+      get:async id=>({id,state:"normal",focused:id===focusedWindowId && chromeHasFocus}),
+      update:async(id,details)=>{focusOps.push({kind:"window.update",id,details});if(details?.focused){focusedWindowId=id;coveredWhileFocused=false;}return {id,state:details?.state||"normal",focused:details?.focused===true};},
     },
     runtime:{onMessage:{addListener:fn=>listeners.push(fn)}},
     storage:{local:{set:async value=>Object.assign(storageData,value),get:async()=>({nativeRequestTabsV1:storageData.nativeRequestTabsV1,chat2apiVisibilityFocusLeasesV1:storageData.chat2apiVisibilityFocusLeasesV1})}},
@@ -96,6 +98,20 @@ const visibilityRecovery = await new Promise(resolve => {
 assert.equal(visibilityRecovery.ok,true);
 assert.equal(visibilityRecovery.reason,"worker-tab-reactivated-in-foreground-window");
 assert.equal(forceTabInactive,false);
+// The six failed sends reported hidden + hasFocus even with the tab active.
+const recover = () => new Promise(resolve => listeners[0](
+  {type:"chat2api.page.visibility.recover",requestId:hiddenRequestId}, {tab:{id:tab.id}}, resolve,
+));
+coveredWhileFocused=true;
+focusOps.length=0;
+assert.equal((await recover()).ok,true);
+assert.deepEqual(focusOps.map(op => [op.kind,op.id]), [["tab.update",tab.id],["window.update",tab.windowId]]);
+assert.equal(coveredWhileFocused,false);
+chromeHasFocus=false;
+focusOps.length=0;
+assert.equal((await recover()).reason,"worker-window-no-longer-foreground");
+assert.equal(focusOps.length,0);
+chromeHasFocus=true;
 listeners[0]({type:"chat2api.event",event:{type:"chat.completed",request_id:hiddenRequestId}});
 await new Promise(resolve=>setTimeout(resolve,0));
 assert.equal(focusedWindowId,99,"terminal event restores the user's previous window");

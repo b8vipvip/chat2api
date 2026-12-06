@@ -2333,6 +2333,37 @@
     return Boolean(await waitFor(() => promptMatchesComposer(editor, active), 2400, 100));
   }
 
+  async function recoverPageVisibility(active, trigger) {
+    // A page event can occur before the editor is ready, or never arrive.
+    // Reserve an independent attempt for the actual pre-click check.
+    if (state.active !== active || active.cancelled || active.completed
+        || active.visibilityRecoveryInFlight || active.visibilityRecoveryTriggers.has(trigger)
+        || (document.visibilityState === "visible" && document.hasFocus?.() === true)) return;
+    active.visibilityRecoveryTriggers.add(trigger);
+    active.visibilityRecoveryInFlight = true;
+    const evidence = {
+      visibility_recovery_attempt: active.visibilityRecoveryTriggers.size,
+      visibility_recovery_trigger: trigger,
+      visibility_recovery_policy: "same-foreground-window-only",
+    };
+    void diagnostic(active, "page-visibility-hidden-during-request", {
+      ...evidence, page_visibility_state: document.visibilityState, page_has_focus: document.hasFocus?.() === true,
+    }).catch(() => {});
+    let result;
+    try {
+      result = await chrome.runtime.sendMessage({
+        type:"chat2api.page.visibility.recover", requestId: active.requestId,
+      });
+    } catch (_) {
+      result = {ok: false, reason: "runtime-message-failed"};
+    } finally {
+      active.visibilityRecoveryInFlight = false;
+    }
+    if (state.active === active && !active.cancelled && !active.completed) {
+      void diagnostic(active, "page-visibility-recovery", {...result, ...evidence}).catch(() => {});
+    }
+  }
+
   async function submitAndConfirm(active) {
     const totalStarted = performance.now();
     const requestTimeoutMs = Math.max(15000, Number(active.options.timeout_seconds || 300) * 1000);
@@ -2349,12 +2380,14 @@
       let readyFingerprint = "";
       let readySamples = 0;
       const probe = () => {
+        if (active.cancelled) return null;
         const current = composerHoldingPrompt(active) || active.promptComposer || findComposer();
         const button = sendButton(current);
         const pageVisibilityState = String(document.visibilityState || "unknown");
         const pageHasFocus = document.hasFocus?.() === true;
-        if (pageVisibilityState !== "visible" || !pageHasFocus
-            || !current || !promptMatchesComposer(current, active) || !buttonReady(button)) {
+        const needsForeground = pageVisibilityState !== "visible" || !pageHasFocus;
+        if (needsForeground && !active.submitStartedAt) void recoverPageVisibility(active, "before-submit");
+        if (needsForeground || !current || !promptMatchesComposer(current, active) || !buttonReady(button)) {
           readyElement = null;
           readyButton = null;
           readyFingerprint = "";
@@ -4048,7 +4081,7 @@
       attachmentCount: Array.isArray(message.attachments) ? message.attachments.length : 0,
       cancelled: false,
       completed: false,
-      visibilityRecoveryAttempts: 0,
+      visibilityRecoveryTriggers: new Set(),
       visibilityRecoveryInFlight: false,
       responseStarted: false,
       baselineCount: 0,
@@ -4094,34 +4127,9 @@
     };
     state.active = active;
     if (v5) v5.active = active;
-    const recoverPageVisibility = () => {
-      if (document.visibilityState !== "hidden" && document.hasFocus?.() === true) return;
-      if (active.cancelled || active.completed || active.visibilityRecoveryInFlight
-          || active.visibilityRecoveryAttempts >= 1) return;
-      active.visibilityRecoveryAttempts += 1;
-      active.visibilityRecoveryInFlight = true;
-      void diagnostic(active,"page-visibility-hidden-during-request",{
-        page_visibility_state:String(document.visibilityState||"unknown"),
-        page_has_focus:document.hasFocus?.()===true,
-        visibility_recovery_attempt:active.visibilityRecoveryAttempts,
-        visibility_recovery_policy:"same-foreground-window-only",
-      }).catch(()=>{});
-      Promise.resolve()
-        .then(()=>chrome.runtime.sendMessage({
-          type:"chat2api.page.visibility.recover",requestId:active.requestId,
-        }))
-        .then(result=>diagnostic(active,"page-visibility-recovery",{
-          ...(result&&typeof result==="object"?result:{}),
-          visibility_recovery_attempt:active.visibilityRecoveryAttempts,
-        }))
-        .catch(error=>diagnostic(active,"page-visibility-recovery",{
-          ok:false,reason:"runtime-message-failed",error:String(error?.message||error),
-          visibility_recovery_attempt:active.visibilityRecoveryAttempts,
-        }))
-        .finally(()=>{active.visibilityRecoveryInFlight=false;});
-    };
-    document.addEventListener("visibilitychange",recoverPageVisibility);
-    window.addEventListener("blur",recoverPageVisibility);
+    const onVisibilityChange = () => recoverPageVisibility(active, "page-event");
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("blur", onVisibilityChange);
     const probeSupervisor = globalThis.__CHAT2API_PROBE_SUPERVISOR_V1__;
     try { probeSupervisor?.begin?.(active); } catch (_) {}
 
@@ -4188,8 +4196,8 @@
         },
       });
     } finally {
-      document.removeEventListener("visibilitychange",recoverPageVisibility);
-      window.removeEventListener("blur",recoverPageVisibility);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("blur", onVisibilityChange);
       if (state.active === active) {
         // Release the page-world model rewrite only when this request-v6
         // lifecycle is terminal. A native /conversation SSE EOF may be an

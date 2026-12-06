@@ -183,20 +183,33 @@
     if (!target || target.tabId!==senderTabId || !lease || lease.workerWindowId!==target.windowId) {
       return {ok:false,reason:"request-route-or-visibility-lease-not-owned"};
     }
-    const otherLease = [...state.visibilityFocusLeases.entries()]
-      .find(([otherRequestId])=>otherRequestId!==requestId && state.requestTabs.has(otherRequestId));
-    if (otherLease) return {ok:false,reason:"another-request-holds-worker-visibility-lease"};
-    const focused = await chrome.windows.getLastFocused({populate:false}).catch(()=>null);
-    if (focused?.id!==lease.workerWindowId) {
+    const ownsRoute = () => state.requestTabs.get(requestId) === target
+      && state.visibilityFocusLeases.get(requestId) === lease;
+    const competingLease = () => [...state.requestTabs.keys()]
+      .some(id => id !== requestId && state.visibilityFocusLeases.has(id));
+    if (competingLease()) return {ok:false,reason:"another-request-holds-worker-visibility-lease"};
+    const [focused, liveTab] = await Promise.all([
+      chrome.windows.getLastFocused({populate:false}).catch(() => null),
+      chrome.tabs.get(target.tabId).catch(() => null),
+    ]);
+    if (!focused || focused.state === "minimized") return {ok:false,reason:"worker-window-minimized-or-unavailable"};
+    // getLastFocused still returns a Chrome window when another application
+    // owns focus. Never raise a window in that case.
+    if (focused.id !== lease.workerWindowId || focused.focused !== true) {
       return {ok:false,reason:"worker-window-no-longer-foreground"};
     }
-    const workerWindow = await chrome.windows.get(lease.workerWindowId).catch(()=>null);
-    if (!workerWindow || workerWindow.state==="minimized") {
-      return {ok:false,reason:"worker-window-minimized-or-unavailable"};
+    if (liveTab?.windowId !== target.windowId || !ownsRoute() || competingLease()) {
+      return {ok:false,reason:"request-route-or-visibility-lease-not-owned"};
     }
-    // Reactivate only this request's tab inside the already-foreground Worker
-    // window; never steal focus from the user or another active Worker request.
-    await chrome.tabs.update(target.tabId,{active:true});
+    await chrome.tabs.update(target.tabId, {active:true});
+    // Reselecting an already-active tab can leave a covered page hidden.
+    // Recheck focus and ownership immediately before raising its window.
+    const currentWindow = await chrome.windows.get(target.windowId).catch(() => null);
+    if (currentWindow?.focused !== true || currentWindow.state === "minimized") {
+      return {ok:false,reason:"worker-window-no-longer-foreground"};
+    }
+    if (!ownsRoute() || competingLease()) return {ok:false,reason:"request-no-longer-owns-foreground"};
+    await chrome.windows.update(target.windowId, {focused:true});
     const deadline=Date.now()+1500;
     let afterState=null;
     while (Date.now()<deadline) {

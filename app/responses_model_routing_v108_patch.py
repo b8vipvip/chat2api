@@ -333,6 +333,12 @@ async def _record_telemetry(
         http_status=http_status, response_status=response_status,
         error_code=error_code, stream=stream, trace=trace,
     )
+    # The tool bridge wraps Worker failures. Keep its wire code and surface
+    # the known pre-submit failure without persisting arbitrary error text.
+    stream_error = terminal_reason
+    if (terminal_reason == "response_failed"
+            and error_text == "Worker ChatGPT page lost foreground before submission; the prompt was kept unsent"):
+        stream_error = error_reason = "worker_foreground_lost_before_submit"
     tools = _request_tools(payload)
     tool_types = [str(item.get("type") or "") for item in tools if isinstance(item, dict) and item.get("type")]
     terminal_items = (response or {}).get("output")
@@ -444,7 +450,7 @@ async def _record_telemetry(
             },
             "error": (
                 f"HTTP {http_status} ({error_reason})" if http_status >= 400
-                else f"Responses stream ended: {terminal_reason}" if status != "completed" and stream
+                else f"Responses stream ended: {stream_error}" if status != "completed" and stream
                 else None
             ),
         }
