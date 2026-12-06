@@ -2903,7 +2903,10 @@
     const path = "/api/user/plugins/" + encodeURIComponent(providerId) + "/tools/" + encodeURIComponent(toolName);
     const parentSignal = state.abortController?.signal;
     const durableHeaders = options.durable === false ? {} : (state.pluginPlanningLease?.durableToolHeaders?.() || {});
-    const maxAttempts = 3;
+    // A durable server tool call can still be running after the browser's first
+    // fetch times out. The server waits up to 10s per retry; keep polling within
+    // the renewable 180s planning lease instead of failing after only 3 polls.
+    const maxAttempts = 8;
     let lastError = null;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (parentSignal?.aborted) {

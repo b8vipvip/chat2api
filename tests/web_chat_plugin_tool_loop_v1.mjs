@@ -18,6 +18,11 @@ assert.ok(activityStart >= 0 && activityEnd > activityStart,
 const activitySource = source.slice(activityStart, activityEnd);
 const helperSource = source.slice(start, end) + "\n" + source.slice(toolNameStart, toolNameEnd)
   + "\n" + activitySource;
+const callToolStart = source.indexOf("  async function callPluginTool(");
+const callToolEnd = source.indexOf("\n\n  function pluginContextRows(", callToolStart);
+assert.ok(callToolStart >= 0 && callToolEnd > callToolStart,
+  "durable plugin retry source anchors must exist");
+const callToolSource = source.slice(callToolStart, callToolEnd);
 const selectionStart = source.indexOf("  function pluginSelectionStorageKey() {");
 const selectionEnd = source.indexOf("  function setPluginSelected(providerId, checked) {", selectionStart);
 assert.ok(selectionStart >= 0 && selectionEnd > selectionStart, "plugin preference source anchors must exist");
@@ -115,6 +120,50 @@ function makeHarness({selectedPlugins = ["github"], catalog = null, planner = []
     recoveryApi:{createRequestId:() => "req-plan-" + (++nextRequest)},
   };
 }
+
+
+test("durable GitHub tool retries keep polling beyond three pending result waits", async () => {
+  let attempts = 0;
+  const diagnostics = [];
+  const controller = new AbortController();
+  const state = {
+    user:{user_id:"test-user-1"},
+    abortController:controller,
+    pluginPlanningLease:{durableToolHeaders:() => ({
+      "X-Chat2API-Plugin-Conversation":"conversation-1",
+      "X-Chat2API-Plugin-Message":"assistant-1",
+      "X-Chat2API-Plugin-Holder":"holder-1",
+      "X-Chat2API-Plugin-Round":"2",
+    })},
+  };
+  const context = {
+    state,
+    AbortController,
+    window:{setTimeout,clearTimeout},
+    recordClientDiagnostic:(...args) => diagnostics.push(args),
+    apiJson:async (path,options) => {
+      attempts += 1;
+      assert.equal(path,"/api/user/plugins/github/tools/search_repositories");
+      assert.equal(options.method,"POST");
+      assert.equal(options.headers["X-Chat2API-Plugin-Holder"],"holder-1");
+      if (attempts <= 5) {
+        const error = new Error("插件查询仍在执行，稍后重试将复用同一结果");
+        error.status = 503;
+        error.retryAfter = "0";
+        throw error;
+      }
+      return {data:[{full_name:"acme/project",url:"https://github.com/acme/project"}]};
+    },
+  };
+  const api = vm.runInNewContext(
+    "(() => { " + callToolSource + "\nreturn {callPluginTool}; })()",
+    context,
+  );
+  const result = await api.callPluginTool("github","search_repositories",{query:"chat2api"});
+  assert.equal(attempts,6);
+  assert.equal(result.data[0].full_name,"acme/project");
+  assert.equal(diagnostics.filter(row=>row[0]==="plugin.tool.retry").length,5);
+});
 
 
 test("completed GitHub query cards stay internal while live progress remains visible", () => {
