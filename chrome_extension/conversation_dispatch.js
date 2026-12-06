@@ -59,13 +59,15 @@
     if (!lease) return false;
     state.visibilityFocusLeases.delete(requestId);
     await persistVisibilityFocusLeases();
+    // No previous window means this request did not move foreground focus;
+    // release its lease without requiring the windows API at all.
+    if (!Number.isInteger(lease.previousWindowId)
+        || lease.previousWindowId === lease.workerWindowId) return true;
     const focused = await chrome.windows.getLastFocused({ populate: false }).catch(() => null);
     // Never steal focus back if the user deliberately switched windows while
     // the Worker was generating. Restore only if the leased Worker window is
     // still the foreground window.
-    if (focused?.id === lease.workerWindowId
-        && Number.isInteger(lease.previousWindowId)
-        && lease.previousWindowId !== lease.workerWindowId) {
+    if (focused?.id === lease.workerWindowId) {
       const previous = await chrome.windows.get(lease.previousWindowId).catch(() => null);
       if (previous && previous.state !== "minimized") {
         await chrome.windows.update(previous.id, { focused: true }).catch(() => {});
