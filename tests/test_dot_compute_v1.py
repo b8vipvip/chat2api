@@ -2712,7 +2712,8 @@ def test_desktop_restore_workspace_rolls_back_partial_workspace_and_user_folders
         with pytest.raises(ValueError, match="Invalid saved applications"):
             desktop.command({
                 "action": "restore_workspace",
-                "args": {"files": files, "environment": environment},
+                "files": files,
+                "environment": environment,
             })
         assert list(workspace.iterdir()) == []
         assert list(config.iterdir()) == []
