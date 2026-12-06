@@ -34,7 +34,7 @@ const ctx = {
       if (id === 99) return { id: 99, windowId: 98 };
       throw new Error("No tab with id: " + id);
     } },
-    storage: { local: { async set() {} } },
+    storage: { local: { async get() { return {}; }, async set() {} } },
   },
   async ensureContent() {},
   async trySendSocket(event) { events.push(["socket", event.type]); return true; },
