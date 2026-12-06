@@ -64,7 +64,8 @@ def test_request_v6_submit_and_visibility_recovery_are_request_scoped():
     request = read("chrome_extension/content_request_v6.js")
     dispatch = read("chrome_extension/conversation_dispatch.js")
     assert "readySamples<2" in request
-    assert 'document.visibilityState !== "visible"' in request
+    assert 'const pageVisibilityState = String(document.visibilityState || "unknown")' in request
+    assert 'pageVisibilityState !== "visible" || !pageHasFocus' in request
     assert "submit_page_visibility_state: ready.pageVisibilityState" in request
     assert 'type:"chat2api.page.visibility.recover"' in request
     assert "async function recoverRequestPageVisibility(requestId, senderTabId)" in dispatch
