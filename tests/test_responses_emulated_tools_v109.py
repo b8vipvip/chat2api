@@ -182,3 +182,77 @@ def test_v141_tool_continuation_without_repeated_tools_recovers_catalog():
     assert prompt_catalog[0]["name"] == "lookup_order"
     assert "order found" in prompt
     assert "lookup_order" in prompt
+
+
+
+def test_emulated_tool_middleware_normalizes_starlette_http_exceptions(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException as FastAPIHTTPException
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+
+    from app import responses_emulated_tools_v109_patch as bridge
+
+    raw = json.dumps({
+        "model": "gpt-5.6-sol",
+        "input": [{"role": "user", "content": "inspect the repository"}],
+        "tools": [{
+            "type": "namespace",
+            "name": "functions",
+            "tools": [{"type": "function", "name": "exec_command", "parameters": {"type": "object"}}],
+        }],
+    }).encode("utf-8")
+
+    async def inner_app(scope, receive, send):
+        raise AssertionError("emulated namespace requests must not bypass the bridge middleware")
+
+    for exception_type in (FastAPIHTTPException, StarletteHTTPException):
+        async def fail_handle(*_args, **_kwargs):
+            raise exception_type(
+                status_code=503,
+                detail={"code": "worker_unavailable", "message": "No eligible Worker is available"},
+                headers={"Retry-After": "2"},
+            )
+
+        monkeypatch.setattr(bridge, "_handle", fail_handle)
+        middleware = bridge.ResponsesEmulatedToolsMiddleware(
+            inner_app, SimpleNamespace(state=SimpleNamespace())
+        )
+        sent = []
+        received = False
+
+        async def receive():
+            nonlocal received
+            if not received:
+                received = True
+                return {"type": "http.request", "body": raw, "more_body": False}
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            sent.append(message)
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "https",
+            "path": "/v1/responses",
+            "raw_path": b"/v1/responses",
+            "query_string": b"",
+            "headers": [(b"content-type", b"application/json")],
+            "server": ("example.test", 443),
+            "client": ("127.0.0.1", 12345),
+        }
+        asyncio.run(middleware(scope, receive, send))
+        start = next(message for message in sent if message["type"] == "http.response.start")
+        body = b"".join(
+            message.get("body", b"")
+            for message in sent if message["type"] == "http.response.body"
+        )
+        payload = json.loads(body.decode("utf-8"))
+        assert start["status"] == 503
+        assert dict(start.get("headers", [])).get(b"retry-after") == b"2"
+        assert payload["error"]["code"] == "worker_unavailable"
+        assert payload["error"]["type"] == "server_error"

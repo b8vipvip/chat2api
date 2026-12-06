@@ -7,7 +7,8 @@ import uuid
 from collections import OrderedDict
 from typing import Any, AsyncIterator, Awaitable, Callable
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from .responses_multimodal_input_v183 import needs_multimodal
@@ -745,7 +746,7 @@ async def _handle(app: FastAPI, request: Request, body: dict[str, Any]):
     created_at = int(time.time())
     try:
         state, request_id, client_id, timeout = await _dispatch(app, request, body, principal, prompt, [])
-    except HTTPException:
+    except StarletteHTTPException:
         raise
     except Exception as error:
         return _error(str(error), status_code=503, code="browser_dispatch_failed")
@@ -836,7 +837,7 @@ class ResponsesEmulatedToolsMiddleware:
         request = Request(scope, replay_receive)
         try:
             response = await _handle(self.server_app, request, body)
-        except HTTPException as error:
+        except StarletteHTTPException as error:
             # This middleware is outside FastAPI's ExceptionMiddleware. Letting
             # an HTTPException escape here makes ServerErrorMiddleware turn
             # intentional 401/402/409/429/503 admission failures into an
