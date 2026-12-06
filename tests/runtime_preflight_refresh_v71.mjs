@@ -3,6 +3,8 @@ import fs from "node:fs";
 import vm from "node:vm";
 
 const source = fs.readFileSync(new URL("../chrome_extension/background_runtime_preflight_v48.js", import.meta.url), "utf8");
+const requiredBundle = source.match(/const REQUIRED_BUNDLE = "([^"]+)"/)?.[1];
+assert.ok(requiredBundle, "preflight must declare its required Worker bundle");
 
 function currentContract(nativeGate = true, nativeIdentity = true) {
   return {
@@ -13,7 +15,7 @@ function currentContract(nativeGate = true, nativeIdentity = true) {
     terminal_prompt_revision: 88,
     conversation_quota_failover_revision: 95,
     ui_hygiene_revision: 101,
-    marker: { bundle: "0.22.313", revision: 71 },
+    marker: { bundle: requiredBundle, revision: 71 },
     modules: {
       request_v6: true,
       native_scope_gate_v287: nativeGate,
