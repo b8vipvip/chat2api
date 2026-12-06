@@ -60,6 +60,19 @@ def test_routed_dispatch_failure_delegates_lifecycle_to_v30_router_authority():
 
 
 
+def test_request_v6_submit_and_visibility_recovery_are_request_scoped():
+    request = read("chrome_extension/content_request_v6.js")
+    dispatch = read("chrome_extension/conversation_dispatch.js")
+    assert "readySamples<2" in request
+    assert 'document.visibilityState !== "visible"' in request
+    assert "submit_page_visibility_state: ready.pageVisibilityState" in request
+    assert 'type:"chat2api.page.visibility.recover"' in request
+    assert "async function recoverRequestPageVisibility(requestId, senderTabId)" in dispatch
+    assert "another-request-holds-worker-visibility-lease" in dispatch
+    assert "worker-window-no-longer-foreground" in dispatch
+    assert "worker-window-minimized-or-unavailable" in dispatch
+
+
 def test_responses_terminal_reconciliation_remains_inside_request_v6_authority():
     request = read("chrome_extension/content_request_v6.js")
     network = read("chrome_extension/content_network_stream_recovery_v55.js")
