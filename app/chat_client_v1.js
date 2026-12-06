@@ -8894,17 +8894,19 @@
     const viewportHeight = Math.max(240, window.innerHeight || document.documentElement.clientHeight || 768);
     const margin = 12;
     const gap = 10;
-    const width = Math.max(220, Math.min(430, viewportWidth - margin * 2));
+    const width = Math.max(1, Math.min(430, viewportWidth - margin * 2));
     const left = Math.max(margin, Math.min(rect.left, viewportWidth - width - margin));
     const roomAbove = Math.max(0, rect.top - margin - gap);
     const roomBelow = Math.max(0, viewportHeight - rect.bottom - margin - gap);
     const openAbove = roomAbove >= roomBelow || roomAbove >= 220;
-    const availableHeight = openAbove ? roomAbove : roomBelow;
+    const availableHeight = Math.max(1, openAbove ? roomAbove : roomBelow);
     menu.style.position = "fixed";
     menu.style.left = Math.round(left) + "px";
     menu.style.right = "auto";
     menu.style.width = Math.round(width) + "px";
-    menu.style.maxHeight = Math.max(96, Math.min(520, Math.floor(availableHeight))) + "px";
+    // Do not force a minimum popover height larger than the space left in a
+    // very short browser viewport; the menu itself becomes the scroll region.
+    menu.style.maxHeight = Math.min(520, Math.floor(availableHeight)) + "px";
     if (openAbove) {
       menu.style.top = "auto";
       menu.style.bottom = Math.max(0, Math.round(viewportHeight - rect.top + gap)) + "px";
