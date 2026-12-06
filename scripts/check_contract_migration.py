@@ -29,6 +29,8 @@ CONTRACT_TESTS = {
     "tests/test_worker_runtime_refresh_v71.py",
     "tests/test_worker_attachment_request_id_contract_c03b.py",
     "tests/runtime_preflight_refresh_v71.mjs",
+    "tests/native_editor_batches_v252.mjs",
+    "tests/test_native_editor_batches_v252.py",
 }
 
 READ_PATTERNS = (
