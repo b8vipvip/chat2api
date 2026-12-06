@@ -94,6 +94,16 @@
       }
     }
 
+    if (!requestId) {
+      const error = new Error("Worker visibility focus lease requires an exact request ID");
+      error.code = "worker_visibility_request_id_missing";
+      error.stage = "route-readiness";
+      error.routingDiagnostics = {
+        worker_page_visibility_before_dispatch: before,
+        worker_visibility_focus_attempted: false,
+      };
+      throw error;
+    }
     const lastFocused = await chrome.windows.getLastFocused({ populate: false }).catch(() => null);
     const previousWindowId = Number.isInteger(lastFocused?.id) && lastFocused.id !== tab.windowId
       ? lastFocused.id : null;
@@ -190,7 +200,7 @@
         if (!tab?.id) throw new Error("Per-key conversation router returned no usable ChatGPT tab");
         const live = await chrome.tabs.get(tab.id).catch(() => null);
         if (live?.id && live.windowId === tab.windowId) {
-          await ensureVisibleRoutedTab(live, requestId || "route-no-request-id", message);
+          await ensureVisibleRoutedTab(live, requestId, message);
           if (requestId) {
             state.requestTabs.set(requestId, { tabId: live.id, windowId: live.windowId });
             if (message?.type === "chat.request") {
