@@ -47,7 +47,7 @@ def test_worker_window_denominator_never_falls_back_to_concurrency_limit() -> No
     occupancy = source.split("function occupancy(row, info = null)", 1)[1].split("function workerActions", 1)[0]
     assert "limit_units" not in occupancy
     assert "max_concurrency" not in occupancy
-    assert "standbyKnown" in occupancy
+    assert "currentKnown" in occupancy
     assert "#22c55e" in occupancy
 
 

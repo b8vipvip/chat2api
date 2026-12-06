@@ -41,7 +41,7 @@ def test_worker_occupancy_can_show_live_standby_window_count():
     assert "current_window_count" in source
     assert "data-chat2api-live-current-window-count" in source
     assert '{key: "occupancy", label: "请求 / 当前窗口"}' in source
-    assert "已排除正在接待及5分钟租约窗口" in source
+    assert "including active and leased windows" in source
 
 def test_historical_v212_does_not_stamp_runtime_identity():
     assert 'payload["server_version"] = PATCH_VERSION' not in text("app/v21_2_patch.py")
