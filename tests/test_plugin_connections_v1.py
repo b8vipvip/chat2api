@@ -189,7 +189,7 @@ def test_gmail_body_decoder_prefers_plain_text_and_ignores_attachments():
     assert _gmail_body_text(html_only) == "HTML fallback"
 
 
-def test_github_plugin_tool_is_read_only_and_scoped_to_the_connected_user(tmp_path: Path, monkeypatch):
+def test_github_read_tool_is_scoped_to_the_connected_user(tmp_path: Path, monkeypatch):
     app = make_app(tmp_path)
     store: PluginOAuthStore = app.state.plugin_oauth_store
     store.save_provider(
@@ -3012,3 +3012,462 @@ def test_github_analyze_user_repositories_extracts_stack_dependencies_and_relati
         assert "asset-analysis-token" not in response.text
 
 
+
+
+def test_github_public_write_authorization_is_explicit_and_scope_limited(tmp_path: Path):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider(
+        "github", enabled=True, client_id="gh-client",
+        client_secret="gh-secret", private_repos=False,
+    )
+    with TestClient(app) as client:
+        user = register(client, "github-public-write-oauth@example.com")
+        store.save_connection(
+            user["user_id"], "github", "42", "octocat",
+            "read-only-token", "", ["read:user"], None,
+        )
+        login = client.post(
+            "/api/user/login",
+            json={"email": "github-public-write-oauth@example.com", "password": PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+
+        catalog = client.get("/api/user/plugins")
+        github = next(row for row in catalog.json()["data"] if row["id"] == "github")
+        assert github["write_authorization_required"] is True
+        assert github["write_authorization_mode"] == "public_repo"
+        assert github["write_authorization_url"].endswith("?access=write")
+
+        read_only_start = client.get(
+            "/api/user/plugins/oauth/github/start", headers=ORIGIN, follow_redirects=False,
+        )
+        assert read_only_start.status_code == 303
+        read_only_scope = set(parse_qs(urlsplit(read_only_start.headers["location"]).query)["scope"][0].split())
+        assert read_only_scope == {"read:user"}
+
+        write_start = client.get(
+            "/api/user/plugins/oauth/github/start?access=write",
+            headers=ORIGIN, follow_redirects=False,
+        )
+        assert write_start.status_code == 303
+        write_scope = set(parse_qs(urlsplit(write_start.headers["location"]).query)["scope"][0].split())
+        assert write_scope == {"read:user", "public_repo"}
+        assert "repo" not in write_scope
+
+        store.save_provider(
+            "github", enabled=True, client_id="gh-client",
+            client_secret="gh-secret", private_repos=True,
+        )
+        private_write_start = client.get(
+            "/api/user/plugins/oauth/github/start?access=write",
+            headers=ORIGIN, follow_redirects=False,
+        )
+        assert private_write_start.status_code == 303
+        private_scope = set(parse_qs(urlsplit(private_write_start.headers["location"]).query)["scope"][0].split())
+        assert private_scope == {"read:user", "repo"}
+        assert "public_repo" not in private_scope
+
+
+def test_github_create_file_uses_bound_public_write_grant_and_checks_push_permission(tmp_path: Path, monkeypatch):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider(
+        "github", enabled=True, client_id="gh-client",
+        client_secret="gh-secret", private_repos=False,
+    )
+    calls = []
+    class FakeResponse:
+        status_code = 200
+        headers = {}
+        def __init__(self, payload):
+            self.payload = payload
+        def json(self):
+            return self.payload
+        def raise_for_status(self):
+            return None
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def get(self, url, **kwargs):
+            calls.append(("GET", url, kwargs))
+            assert kwargs["headers"]["Authorization"] == "Bearer user-a-public-write-token"
+            if url == "https://api.github.com/user":
+                return FakeResponse({"id": 42, "login": "octocat"})
+            if url == "https://api.github.com/repos/acme/project":
+                return FakeResponse({
+                    "private": False, "archived": False, "default_branch": "main",
+                    "permissions": {"push": True},
+                })
+            raise AssertionError("Unexpected GitHub GET: " + url)
+        async def put(self, url, **kwargs):
+            calls.append(("PUT", url, kwargs))
+            assert url == "https://api.github.com/repos/acme/project/contents/src/hello.py"
+            assert base64.b64decode(kwargs["json"]["content"]).decode("utf-8") == "print('hello')\n"
+            assert kwargs["json"]["message"] == "Add hello script"
+            assert kwargs["headers"]["Authorization"] == "Bearer user-a-public-write-token"
+            return FakeResponse({
+                "content": {"sha": "a" * 40},
+                "commit": {"sha": "b" * 40},
+            })
+
+    monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+    with TestClient(app) as client:
+        user_a = register(client, "github-public-write-a@example.com")
+        register(client, "github-public-write-b@example.com")
+        store.save_connection(
+            user_a["user_id"], "github", "42", "octocat",
+            "user-a-public-write-token", "", ["read:user", "public_repo"], None,
+        )
+        login_a = client.post(
+            "/api/user/login",
+            json={"email": "github-public-write-a@example.com", "password": PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login_a.status_code == 200
+        written = client.post(
+            "/api/user/plugins/github/tools/create_file",
+            headers=ORIGIN,
+            json={
+                "repository": "acme/project", "path": "src/hello.py",
+                "content": "print('hello')\n", "message": "Add hello script",
+            },
+        )
+        assert written.status_code == 200, written.text
+        row = written.json()["data"][0]
+        assert row["operation"] == "created"
+        assert row["repository"] == "acme/project"
+        assert row["path"] == "src/hello.py"
+        assert row["branch"] == "main"
+        assert row["commit_sha"] == "b" * 40
+        assert "user-a-public-write-token" not in written.text
+        assert [call[0] for call in calls] == ["GET", "GET", "PUT"]
+
+        login_b = client.post(
+            "/api/user/login",
+            json={"email": "github-public-write-b@example.com", "password": PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login_b.status_code == 200
+        denied = client.post(
+            "/api/user/plugins/github/tools/create_file",
+            headers=ORIGIN,
+            json={
+                "repository": "acme/project", "path": "src/other.py",
+                "content": "print('other')", "message": "Add other script",
+            },
+        )
+        assert denied.status_code == 409
+        assert len(calls) == 3
+
+
+@pytest.mark.parametrize(
+    ("private_repo", "push_permission", "expected_detail"),
+    [
+        (False, False, "没有 push 权限"),
+        (True, True, "不包含该私有仓库"),
+    ],
+)
+def test_github_write_fails_closed_for_private_scope_or_missing_push_permission(
+    tmp_path: Path, monkeypatch, private_repo: bool, push_permission: bool, expected_detail: str,
+):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider(
+        "github", enabled=True, client_id="gh-client",
+        client_secret="gh-secret", private_repos=False,
+    )
+    calls = []
+    class FakeResponse:
+        status_code = 200
+        headers = {}
+        def __init__(self, payload):
+            self.payload = payload
+        def json(self):
+            return self.payload
+        def raise_for_status(self):
+            return None
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def get(self, url, **kwargs):
+            calls.append(("GET", url))
+            if url == "https://api.github.com/user":
+                return FakeResponse({"id": 42, "login": "octocat"})
+            if url == "https://api.github.com/repos/acme/project":
+                return FakeResponse({
+                    "private": private_repo, "archived": False, "default_branch": "main",
+                    "permissions": {"push": push_permission},
+                })
+            raise AssertionError("Unexpected GitHub GET: " + url)
+        async def put(self, url, **kwargs):
+            calls.append(("PUT", url))
+            raise AssertionError("Write must not reach GitHub when authorization is insufficient")
+    monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+    with TestClient(app) as client:
+        user = register(client, "github-write-denied@example.com")
+        store.save_connection(
+            user["user_id"], "github", "42", "octocat",
+            "public-only-token", "", ["read:user", "public_repo"], None,
+        )
+        login = client.post(
+            "/api/user/login",
+            json={"email": "github-write-denied@example.com", "password": PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+        response = client.post(
+            "/api/user/plugins/github/tools/create_file",
+            headers=ORIGIN,
+            json={
+                "repository": "acme/project", "path": "new.py",
+                "content": "print('x')", "message": "Add file",
+            },
+        )
+        assert response.status_code == 403
+        assert expected_detail in response.json()["detail"]
+        assert all(method == "GET" for method, _url in calls)
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "payload", "expected_method", "expected_suffix"),
+    [
+        (
+            "update_file",
+            {"repository": "acme/project", "path": "src/app.py", "content": "print('updated')",
+             "message": "Update app", "sha": "a" * 40},
+            "PUT", "/contents/src/app.py",
+        ),
+        (
+            "delete_file",
+            {"repository": "acme/project", "path": "src/app.py",
+             "message": "Remove app", "sha": "a" * 40},
+            "DELETE", "/contents/src/app.py",
+        ),
+    ],
+)
+def test_github_update_and_delete_file_use_optimistic_blob_sha(
+    tmp_path: Path, monkeypatch, tool_name: str, payload: dict, expected_method: str, expected_suffix: str,
+):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider(
+        "github", enabled=True, client_id="gh-client",
+        client_secret="gh-secret", private_repos=False,
+    )
+    write_calls = []
+    class FakeResponse:
+        status_code = 200
+        headers = {}
+        def __init__(self, payload):
+            self.payload = payload
+        def json(self):
+            return self.payload
+        def raise_for_status(self):
+            return None
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def get(self, url, **kwargs):
+            if url == "https://api.github.com/user":
+                return FakeResponse({"id": 42, "login": "octocat"})
+            if url == "https://api.github.com/repos/acme/project":
+                return FakeResponse({
+                    "private": False, "archived": False, "default_branch": "main",
+                    "permissions": {"push": True},
+                })
+            raise AssertionError("Unexpected GET: " + url)
+        async def put(self, url, **kwargs):
+            write_calls.append(("PUT", url, kwargs["json"]))
+            return FakeResponse({"content": {"sha": "c" * 40}, "commit": {"sha": "d" * 40}})
+        async def delete(self, url, **kwargs):
+            write_calls.append(("DELETE", url, kwargs["json"]))
+            return FakeResponse({"commit": {"sha": "d" * 40}})
+    monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+    with TestClient(app) as client:
+        user = register(client, "github-update-delete@example.com")
+        store.save_connection(
+            user["user_id"], "github", "42", "octocat",
+            "write-token", "", ["read:user", "public_repo"], None,
+        )
+        login = client.post(
+            "/api/user/login",
+            json={"email": "github-update-delete@example.com", "password": PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+        response = client.post(
+            f"/api/user/plugins/github/tools/{tool_name}",
+            headers=ORIGIN, json=payload,
+        )
+        assert response.status_code == 200, response.text
+        assert write_calls[0][0] == expected_method
+        assert write_calls[0][1].endswith(expected_suffix)
+        assert write_calls[0][2]["sha"] == "a" * 40
+        assert response.json()["data"][0]["commit_sha"] == "d" * 40
+
+
+@pytest.mark.parametrize("tool_name", ["create_branch", "create_pull_request", "merge_pull_request"])
+def test_github_branch_and_pull_request_write_tools_call_scoped_api_endpoints(
+    tmp_path: Path, monkeypatch, tool_name: str,
+):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider(
+        "github", enabled=True, client_id="gh-client",
+        client_secret="gh-secret", private_repos=False,
+    )
+    writes = []
+    class FakeResponse:
+        status_code = 200
+        headers = {}
+        def __init__(self, payload):
+            self.payload = payload
+        def json(self):
+            return self.payload
+        def raise_for_status(self):
+            return None
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def get(self, url, **kwargs):
+            if url == "https://api.github.com/user":
+                return FakeResponse({"id": 42, "login": "octocat"})
+            if url == "https://api.github.com/repos/acme/project":
+                return FakeResponse({
+                    "private": False, "archived": False, "default_branch": "main",
+                    "permissions": {"push": True},
+                })
+            if url == "https://api.github.com/repos/acme/project/git/ref/heads/main":
+                return FakeResponse({"object": {"sha": "c" * 40}})
+            if url == "https://api.github.com/repos/acme/project/pulls/12":
+                return FakeResponse({"state": "open", "merged": False, "mergeable": True})
+            raise AssertionError("Unexpected GET: " + url)
+        async def post(self, url, **kwargs):
+            writes.append(("POST", url, kwargs["json"]))
+            if url.endswith("/git/refs"):
+                return FakeResponse({"ref": "refs/heads/feature/demo"})
+            if url.endswith("/pulls"):
+                return FakeResponse({
+                    "number": 12, "html_url": "https://github.com/acme/project/pull/12",
+                    "title": "Feature", "state": "open", "draft": False,
+                })
+            raise AssertionError("Unexpected POST: " + url)
+        async def put(self, url, **kwargs):
+            writes.append(("PUT", url, kwargs["json"]))
+            return FakeResponse({"merged": True, "sha": "e" * 40, "message": "Pull Request successfully merged"})
+    monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+    with TestClient(app) as client:
+        user = register(client, "github-branch-pr-write@example.com")
+        store.save_connection(
+            user["user_id"], "github", "42", "octocat",
+            "write-token", "", ["read:user", "public_repo"], None,
+        )
+        login = client.post(
+            "/api/user/login",
+            json={"email": "github-branch-pr-write@example.com", "password": PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+        payloads = {
+            "create_branch": {"repository": "acme/project", "branch": "feature/demo"},
+            "create_pull_request": {
+                "repository": "acme/project", "title": "Feature",
+                "head": "feature/demo", "base": "main", "body": "Implements feature",
+            },
+            "merge_pull_request": {"repository": "acme/project", "pull_number": 12, "merge_method": "squash"},
+        }
+        response = client.post(
+            f"/api/user/plugins/github/tools/{tool_name}",
+            headers=ORIGIN, json=payloads[tool_name],
+        )
+        assert response.status_code == 200, response.text
+        if tool_name == "create_branch":
+            assert writes[0][0] == "POST" and writes[0][1].endswith("/git/refs")
+            assert response.json()["data"][0]["branch"] == "feature/demo"
+        elif tool_name == "create_pull_request":
+            assert writes[0][0] == "POST" and writes[0][1].endswith("/pulls")
+            assert response.json()["data"][0]["number"] == 12
+        else:
+            assert writes[0][0] == "PUT" and writes[0][1].endswith("/pulls/12/merge")
+            assert response.json()["data"][0]["merge_commit_sha"] == "e" * 40
+
+
+def test_github_ambiguous_write_transport_failure_is_not_automatically_retried(tmp_path: Path, monkeypatch):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider(
+        "github", enabled=True, client_id="gh-client",
+        client_secret="gh-secret", private_repos=False,
+    )
+    write_attempts = []
+    class FakeResponse:
+        status_code = 200
+        headers = {}
+        def __init__(self, payload):
+            self.payload = payload
+        def json(self):
+            return self.payload
+        def raise_for_status(self):
+            return None
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def get(self, url, **kwargs):
+            if url == "https://api.github.com/user":
+                return FakeResponse({"id": 42, "login": "octocat"})
+            if url == "https://api.github.com/repos/acme/project":
+                return FakeResponse({
+                    "private": False, "archived": False, "default_branch": "main",
+                    "permissions": {"push": True},
+                })
+            raise AssertionError("Unexpected GET: " + url)
+        async def put(self, url, **kwargs):
+            write_attempts.append(url)
+            raise httpx.ReadTimeout("response lost after write")
+    monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+    with TestClient(app) as client:
+        user = register(client, "github-write-timeout@example.com")
+        store.save_connection(
+            user["user_id"], "github", "42", "octocat",
+            "write-token", "", ["read:user", "public_repo"], None,
+        )
+        login = client.post(
+            "/api/user/login",
+            json={"email": "github-write-timeout@example.com", "password": PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+        response = client.post(
+            "/api/user/plugins/github/tools/create_file",
+            headers=ORIGIN,
+            json={
+                "repository": "acme/project", "path": "new.py",
+                "content": "print('x')", "message": "Add file",
+            },
+        )
+        assert response.status_code == 409
+        assert "结果暂不确定" in response.json()["detail"]
+        assert len(write_attempts) == 1

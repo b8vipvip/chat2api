@@ -376,7 +376,7 @@ test("only selected and connected plugins are exposed to the model", () => {
   assert.deepEqual(names,[
     "github.list_user_repositories","github.analyze_user_repositories","github.search_repositories","github.get_repository","github.list_issues",
     "github.get_issue","github.list_pull_requests","github.get_pull_request",
-    "github.list_pull_request_linked_issues","github.get_pull_request_files","github.get_pull_request_file_patch","github.list_commits","github.compare_commits","github.search_code","github.get_file_contents",
+    "github.list_pull_request_linked_issues","github.get_pull_request_files","github.get_pull_request_file_patch","github.list_commits","github.compare_commits","github.search_code","github.get_file_contents","github.create_file","github.update_file","github.delete_file","github.create_branch","github.create_pull_request","github.merge_pull_request",
     "github.list_issue_comments","github.list_pull_reviews","github.list_pull_review_comments","github.list_pull_comments","github.list_branches","github.get_commit","github.list_directory",
     "github.search_issues","github.list_releases","github.list_tags","github.list_workflow_runs","github.list_workflow_jobs","github.list_workflow_run_artifacts",
     "github.get_workflow_job_logs","github.get_workflow_step_logs",
@@ -393,7 +393,7 @@ test("plugin planner explicitly forbids Worker-native GitHub and connected apps"
   assert.ok(prompt.includes("所有 GitHub/Gmail 访问必须且只能通过本轮明确列出的 chat2api 工具"));
   assert.ok(prompt.includes("可用工具定义"));
   assert.ok(prompt.includes("[chat2api Web Chat plugin-planner system instruction]"));
-  assert.ok(prompt.includes("chat2api read-only tool allowlist (JSON schemas)"));
+  assert.ok(prompt.includes("chat2api authorized read/write tool allowlist (JSON schemas)"));
   assert.ok(prompt.includes("@GitHub"));
   assert.ok(prompt.includes("github.list_user_repositories"));
   assert.ok(prompt.includes("仓库简称"));
@@ -2238,3 +2238,57 @@ test("GitHub project asset cards render stack, dependency evidence and relations
 });
 
 
+
+
+test("GitHub write tools are exposed with strict file SHA and branch validation", () => {
+  const h = makeHarness({selectedPlugins:["github"]});
+  const definitions = h.api.selectedPluginToolDefinitions();
+  const byName = new Map(definitions.map(item => [item.name,item]));
+  for (const name of [
+    "github.create_file","github.update_file","github.delete_file",
+    "github.create_branch","github.create_pull_request","github.merge_pull_request",
+  ]) assert.ok(byName.has(name), "missing " + name);
+
+  const created = h.api.validatePluginToolArguments(byName.get("github.create_file"),{
+    repository:"acme/project",path:"src/new.py",content:"print('hello')",message:"Add file",
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(created)),{
+    repository:"acme/project",path:"src/new.py",message:"Add file",content:"print('hello')",
+  });
+  const updated = h.api.validatePluginToolArguments(byName.get("github.update_file"),{
+    repository:"acme/project",path:"src/app.py",content:"print('updated')",
+    message:"Update app",sha:"a".repeat(40),branch:"main",
+  });
+  assert.equal(updated.sha,"a".repeat(40));
+  assert.equal(updated.branch,"main");
+  assert.throws(() => h.api.validatePluginToolArguments(byName.get("github.update_file"),{
+    repository:"acme/project",path:"src/app.py",content:"x",message:"Update",sha:"bad",
+  }),/完整 blob sha/);
+  assert.throws(() => h.api.validatePluginToolArguments(byName.get("github.create_file"),{
+    repository:"acme/project",path:"../secret",content:"x",message:"Add",
+  }),/安全的相对路径/);
+  const branch = h.api.validatePluginToolArguments(byName.get("github.create_branch"),{
+    repository:"acme/project",branch:"feature/demo",base_ref:"main",
+  });
+  assert.equal(branch.branch,"feature/demo");
+  const pr = h.api.validatePluginToolArguments(byName.get("github.create_pull_request"),{
+    repository:"acme/project",title:"Feature",head:"feature/demo",base:"main",
+  });
+  assert.equal(pr.draft,false);
+  const merge = h.api.validatePluginToolArguments(byName.get("github.merge_pull_request"),{
+    repository:"acme/project",pull_number:12,merge_method:"squash",
+  });
+  assert.equal(merge.merge_method,"squash");
+});
+
+
+test("GitHub planner distinguishes explicit write intent and keeps repository permission boundaries", () => {
+  const h = makeHarness({selectedPlugins:["github"]});
+  const prompt = h.api.buildPluginPlannerPrompt(h.api.selectedPluginToolDefinitions(),1,0);
+  assert.ok(prompt.includes("必须由用户在当前对话中明确提出"));
+  assert.ok(prompt.includes("public_repo"));
+  assert.ok(prompt.includes("分支保护和 GitHub Rulesets"));
+  assert.ok(prompt.includes("chat2api authorized read/write tool allowlist"));
+  assert.match(source,/write_authorization_required/);
+  assert.match(source,/授权公开仓库写入/);
+});
