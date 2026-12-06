@@ -159,6 +159,40 @@ def _github_ref(value: Any) -> str | None:
     return value.strip()
 
 
+_GITHUB_WRITE_TOOLS = frozenset({
+    "create_file", "update_file", "delete_file", "create_branch",
+    "create_pull_request", "merge_pull_request",
+})
+
+
+def _github_branch_name(value: Any, field: str = "branch") -> str:
+    branch = value.strip() if isinstance(value, str) else ""
+    parts = branch.split("/")
+    if (
+        not branch or len(branch) > 240 or branch.startswith("/") or branch.endswith("/")
+        or "//" in branch or ".." in branch or "@{" in branch
+        or branch.endswith(".")
+        or any(char.isspace() or char in "~^:?*[]\\" or ord(char) < 32 or ord(char) == 127 for char in branch)
+        or any(not part or part.startswith(".") or part.endswith(".lock") for part in parts)
+    ):
+        raise HTTPException(422, f"{field} must be a valid Git branch name", headers=_PRIVATE_HEADERS)
+    return branch
+
+
+def _github_blob_sha(value: Any, field: str = "sha") -> str:
+    sha = value.strip().lower() if isinstance(value, str) else ""
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise HTTPException(422, f"{field} must be a full 40-character Git object SHA", headers=_PRIVATE_HEADERS)
+    return sha
+
+
+def _github_commit_message(value: Any) -> str:
+    message = value.strip() if isinstance(value, str) else ""
+    if not message or len(message) > 200 or any(ord(char) < 32 and char not in "\t" for char in message):
+        raise HTTPException(422, "message must contain 1-200 printable characters", headers=_PRIVATE_HEADERS)
+    return message
+
+
 def _github_download_url(value: Any, base_url: str) -> str:
     if not isinstance(value, str) or not value or len(value) > 8192:
         raise HTTPException(502, "GitHub 日志下载地址无效", headers=_PRIVATE_HEADERS)
@@ -458,7 +492,7 @@ def _github_has_more(response: Any) -> bool:
 PROVIDERS: dict[str, dict[str, Any]] = {
     "github": {
         "name": "GitHub",
-        "description": "读取当前授权账户的仓库清单与 Public/Private 统计，搜索仓库与 Issues、读取 Pull Requests 和 Review Threads、分支、提交、目录、文件、GitHub Actions 运行记录、Release 与 Tag。仅开放读取操作。",
+        "description": "读取当前授权账户可访问的仓库、Issues、Pull Requests、Review Threads、分支、提交、文件与 Actions；在用户明确授权写入且目标仓库授予 push 权限时，可创建/更新/删除文件、创建分支与 PR、合并 PR。所有写入均受 OAuth scope、仓库权限、分支保护和 GitHub Rulesets 限制。",
         "authorize_url": "https://github.com/login/oauth/authorize",
         "token_url": "https://github.com/login/oauth/access_token",
         "api_base": "https://api.github.com",
@@ -500,12 +534,18 @@ def _scope_list(value: Any) -> list[str]:
 
 def _github_scope_mismatch(private_repos: bool, granted_scopes: Any) -> str:
     """Return the required OAuth scope transition, if the saved grant is stale."""
-    has_private_repo_scope = "repo" in set(_scope_list(granted_scopes))
+    scopes = set(_scope_list(granted_scopes))
+    has_private_repo_scope = "repo" in scopes
     if private_repos and not has_private_repo_scope:
         return "upgrade"
     if not private_repos and has_private_repo_scope:
         return "downgrade"
     return ""
+
+
+def _github_write_scope_available(private_repos: bool, granted_scopes: Any) -> bool:
+    scopes = set(_scope_list(granted_scopes))
+    return "repo" in scopes if private_repos else "public_repo" in scopes
 
 
 class PluginOAuthStore:
@@ -993,6 +1033,20 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                 "管理员已关闭私有仓库访问，需要撤销旧授权并重新连接"
                 if scope_transition == "downgrade" else ""
             )
+            if provider_id == "github":
+                public["write_authorization_required"] = bool(
+                    connection and not scope_transition
+                    and not _github_write_scope_available(
+                        bool(public.get("private_repos")), connection.get("scopes"),
+                    )
+                )
+                public["write_authorization_mode"] = (
+                    "repo" if public.get("private_repos") else "public_repo"
+                )
+                public["write_authorization_url"] = (
+                    "/api/user/plugins/oauth/github/start?access=write"
+                    if public["write_authorization_required"] else ""
+                )
             rows.append(public)
         return JSONResponse({"data": rows}, headers=_PRIVATE_HEADERS)
 
@@ -1012,7 +1066,17 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
         state = store.create_state(provider_id, str(user["user_id"]), verifier)
         spec = PROVIDERS[provider_id]
         if provider_id == "github":
-            scopes = ["read:user", "repo"] if config.get("private_repos") else ["read:user"]
+            requested_access = str(request.query_params.get("access") or "").strip().lower()
+            if requested_access not in {"", "write"}:
+                raise HTTPException(422, "Unsupported GitHub OAuth access mode", headers=_PRIVATE_HEADERS)
+            if config.get("private_repos"):
+                scopes = ["read:user", "repo"]
+            elif requested_access == "write":
+                # Explicit user action: public_repo enables writes to public
+                # repositories only; it never grants private repository access.
+                scopes = ["read:user", "public_repo"]
+            else:
+                scopes = ["read:user"]
         elif provider_id == "slack":
             scopes = list(_SLACK_USER_SCOPES)
         else:
@@ -1522,6 +1586,83 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 request_headers["Authorization"] = "Bearer " + token
                             response = await _github_request_with_retry(client, method, url, **kwargs)
                         return response
+
+                    async def github_write_request(method: str, url: str, **kwargs: Any) -> Any:
+                        """Send one non-idempotent GitHub write; never auto-retry ambiguous outcomes."""
+                        nonlocal token
+                        method = method.upper()
+                        if method not in {"POST", "PUT", "DELETE"}:
+                            raise ValueError("unsupported GitHub write method")
+                        request_method = getattr(client, method.lower(), None)
+                        if not callable(request_method):
+                            raise ValueError("GitHub write method is unavailable")
+                        try:
+                            response = await request_method(url, **kwargs)
+                        except (httpx.TimeoutException, httpx.TransportError) as exc:
+                            raise HTTPException(
+                                409, "GitHub 写入请求发生网络中断，提交结果暂不确定；请先重新读取文件、分支或 PR 状态，确认未写入后再重试",
+                                headers=_PRIVATE_HEADERS,
+                            ) from exc
+                        if response.status_code == 401:
+                            token = await access_token_for(
+                                user_id, provider_id, force_refresh=True, rejected_access_token=token,
+                            )
+                            request_headers = kwargs.get("headers")
+                            if isinstance(request_headers, dict):
+                                request_headers["Authorization"] = "Bearer " + token
+                            try:
+                                response = await request_method(url, **kwargs)
+                            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                                raise HTTPException(
+                                    409, "GitHub 刷新授权后的写入结果暂不确定；请先读取仓库确认状态后再重试",
+                                    headers=_PRIVATE_HEADERS,
+                                ) from exc
+                        return response
+
+                    async def github_write_context(repository: str) -> dict[str, Any]:
+                        scopes = set(_scope_list(connection.get("scopes") if connection else []))
+                        if config.get("private_repos"):
+                            if "repo" not in scopes:
+                                raise HTTPException(
+                                    409, "当前 GitHub 授权尚未包含 repo 权限；请重新连接并明确授予私有仓库访问权限",
+                                    headers=_PRIVATE_HEADERS,
+                                )
+                        elif "public_repo" not in scopes:
+                            raise HTTPException(
+                                409, "当前 GitHub 授权只有读取权限。请在 Web Chat 插件管理中点击「授权公开仓库写入」，明确授予 public_repo 后重试；此权限不包含私有仓库",
+                                headers=_PRIVATE_HEADERS,
+                            )
+                        if not connection:
+                            raise HTTPException(409, "GitHub 账户尚未连接，请先完成 OAuth 授权", headers=_PRIVATE_HEADERS)
+                        profile_response = await github_request(
+                            "GET", "https://api.github.com/user", headers=github_headers,
+                        )
+                        profile_response.raise_for_status()
+                        profile = profile_response.json()
+                        subject = str(profile.get("id") or "") if isinstance(profile, dict) else ""
+                        login = str(profile.get("login") or "") if isinstance(profile, dict) else ""
+                        expected_subject = str(connection.get("provider_subject") or "")
+                        if not subject or subject != expected_subject or not login:
+                            raise HTTPException(409, "GitHub 授权账户身份校验失败，请重新连接账户", headers=_PRIVATE_HEADERS)
+                        repository_response = await github_request(
+                            "GET", "https://api.github.com/repos/" + repository,
+                            headers=github_headers,
+                        )
+                        repository_response.raise_for_status()
+                        metadata = repository_response.json()
+                        if not isinstance(metadata, dict) or type(metadata.get("private")) is not bool:
+                            raise HTTPException(502, "GitHub 仓库权限信息格式无效，已拒绝写入", headers=_PRIVATE_HEADERS)
+                        if metadata.get("private") is True and (
+                            not config.get("private_repos") or "repo" not in scopes
+                        ):
+                            raise HTTPException(403, "当前 OAuth 授权不包含该私有仓库的访问范围，已拒绝写入", headers=_PRIVATE_HEADERS)
+                        if metadata.get("archived") is True:
+                            raise HTTPException(409, "目标仓库已归档，GitHub 插件不会向归档仓库写入", headers=_PRIVATE_HEADERS)
+                        permissions = metadata.get("permissions")
+                        if not isinstance(permissions, dict) or permissions.get("push") is not True:
+                            raise HTTPException(403, "当前 GitHub 账户对该仓库没有 push 权限，已拒绝写入", headers=_PRIVATE_HEADERS)
+                        return metadata
+
                     if tool_name == "list_user_repositories":
                         if set(payload) - {"page"}:
                             raise HTTPException(422, "list_user_repositories only accepts an optional page", headers=_PRIVATE_HEADERS)
@@ -2959,6 +3100,194 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             "size": size, "content": text_content[:24000],
                             "truncated": len(text_content) > 24000,
                         }]
+                    elif tool_name in _GITHUB_WRITE_TOOLS:
+                        repository = _github_repo_name(payload.get("repository"))
+                        metadata = await github_write_context(repository)
+                        default_branch = metadata.get("default_branch")
+                        if default_branch:
+                            default_branch = _github_branch_name(default_branch, "default_branch")
+                        branch = (
+                            _github_branch_name(payload.get("branch"))
+                            if payload.get("branch") is not None else None
+                        )
+                        write_url = "https://api.github.com/repos/" + repository
+                        if tool_name == "create_file":
+                            path, encoded_path = _github_file_path(payload.get("path"))
+                            content = payload.get("content")
+                            if not isinstance(content, str) or len(content.encode("utf-8")) > 512 * 1024 or " " in content:
+                                raise HTTPException(422, "content must be UTF-8 text up to 512 KiB", headers=_PRIVATE_HEADERS)
+                            message = _github_commit_message(payload.get("message"))
+                            body = {
+                                "message": message,
+                                "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
+                            }
+                            if branch:
+                                body["branch"] = branch
+                            response = await github_write_request(
+                                "PUT", write_url + "/contents/" + encoded_path,
+                                json=body, headers=github_headers,
+                            )
+                            response.raise_for_status()
+                            raw = response.json()
+                            commit = raw.get("commit") if isinstance(raw, dict) else {}
+                            file_row = raw.get("content") if isinstance(raw, dict) else {}
+                            commit_sha = str((commit or {}).get("sha") or "")
+                            content_sha = str((file_row or {}).get("sha") or "")
+                            if not re.fullmatch(r"[0-9a-fA-F]{40}", commit_sha) or not re.fullmatch(r"[0-9a-fA-F]{40}", content_sha):
+                                raise HTTPException(502, "GitHub 未返回可验证的文件提交 SHA", headers=_PRIVATE_HEADERS)
+                            target_branch = branch or default_branch or ""
+                            data = [{
+                                "operation": "created", "repository": repository, "path": path,
+                                "branch": target_branch, "commit_sha": commit_sha,
+                                "content_sha": content_sha,
+                                "url": "https://github.com/" + repository + "/blob/" + quote(target_branch, safe="/") + "/" + encoded_path if target_branch else "https://github.com/" + repository,
+                            }]
+                        elif tool_name == "update_file":
+                            path, encoded_path = _github_file_path(payload.get("path"))
+                            content = payload.get("content")
+                            if not isinstance(content, str) or len(content.encode("utf-8")) > 512 * 1024 or " " in content:
+                                raise HTTPException(422, "content must be UTF-8 text up to 512 KiB", headers=_PRIVATE_HEADERS)
+                            message = _github_commit_message(payload.get("message"))
+                            sha = _github_blob_sha(payload.get("sha"))
+                            body = {
+                                "message": message, "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
+                                "sha": sha,
+                            }
+                            if branch:
+                                body["branch"] = branch
+                            response = await github_write_request(
+                                "PUT", write_url + "/contents/" + encoded_path,
+                                json=body, headers=github_headers,
+                            )
+                            response.raise_for_status()
+                            raw = response.json()
+                            commit = raw.get("commit") if isinstance(raw, dict) else {}
+                            file_row = raw.get("content") if isinstance(raw, dict) else {}
+                            commit_sha = str((commit or {}).get("sha") or "")
+                            content_sha = str((file_row or {}).get("sha") or "")
+                            if not re.fullmatch(r"[0-9a-fA-F]{40}", commit_sha) or not re.fullmatch(r"[0-9a-fA-F]{40}", content_sha):
+                                raise HTTPException(502, "GitHub 未返回可验证的文件提交 SHA", headers=_PRIVATE_HEADERS)
+                            target_branch = branch or default_branch or ""
+                            data = [{
+                                "operation": "updated", "repository": repository, "path": path,
+                                "branch": target_branch, "commit_sha": commit_sha,
+                                "content_sha": content_sha,
+                                "url": "https://github.com/" + repository + "/blob/" + quote(target_branch, safe="/") + "/" + encoded_path if target_branch else "https://github.com/" + repository,
+                            }]
+                        elif tool_name == "delete_file":
+                            path, encoded_path = _github_file_path(payload.get("path"))
+                            message = _github_commit_message(payload.get("message"))
+                            sha = _github_blob_sha(payload.get("sha"))
+                            body = {"message": message, "sha": sha}
+                            if branch:
+                                body["branch"] = branch
+                            response = await github_write_request(
+                                "DELETE", write_url + "/contents/" + encoded_path,
+                                json=body, headers=github_headers,
+                            )
+                            response.raise_for_status()
+                            raw = response.json()
+                            commit = raw.get("commit") if isinstance(raw, dict) else {}
+                            commit_sha = str((commit or {}).get("sha") or "")
+                            if not re.fullmatch(r"[0-9a-fA-F]{40}", commit_sha):
+                                raise HTTPException(502, "GitHub 未返回可验证的删除提交 SHA", headers=_PRIVATE_HEADERS)
+                            data = [{
+                                "operation": "deleted", "repository": repository, "path": path,
+                                "branch": branch or default_branch or "", "commit_sha": commit_sha,
+                                "content_sha": "", "url": "https://github.com/" + repository,
+                            }]
+                        elif tool_name == "create_branch":
+                            new_branch = _github_branch_name(payload.get("branch"))
+                            base_ref = _github_branch_name(payload.get("base_ref") or default_branch, "base_ref")
+                            ref_url = write_url + "/git/ref/heads/" + quote(base_ref, safe="/")
+                            base_response = await github_request("GET", ref_url, headers=github_headers)
+                            base_response.raise_for_status()
+                            base_row = base_response.json()
+                            base_sha = str(((base_row.get("object") or {}).get("sha")) if isinstance(base_row, dict) else "")
+                            if not re.fullmatch(r"[0-9a-fA-F]{40}", base_sha):
+                                raise HTTPException(502, "GitHub 基础分支未返回有效 Commit SHA", headers=_PRIVATE_HEADERS)
+                            response = await github_write_request(
+                                "POST", write_url + "/git/refs",
+                                json={"ref": "refs/heads/" + new_branch, "sha": base_sha},
+                                headers=github_headers,
+                            )
+                            response.raise_for_status()
+                            raw = response.json()
+                            created_ref = str(raw.get("ref") or "") if isinstance(raw, dict) else ""
+                            if created_ref != "refs/heads/" + new_branch:
+                                raise HTTPException(502, "GitHub 未确认创建目标分支", headers=_PRIVATE_HEADERS)
+                            data = [{
+                                "operation": "created_branch", "repository": repository,
+                                "branch": new_branch, "base_ref": base_ref, "base_sha": base_sha,
+                                "url": "https://github.com/" + repository + "/tree/" + quote(new_branch, safe="/"),
+                            }]
+                        elif tool_name == "create_pull_request":
+                            title = payload.get("title")
+                            head = _github_branch_name(payload.get("head"), "head")
+                            base = _github_branch_name(payload.get("base"), "base")
+                            body_text = payload.get("body", "")
+                            draft = payload.get("draft", False)
+                            if not isinstance(title, str) or not title.strip() or len(title.strip()) > 256:
+                                raise HTTPException(422, "title must contain 1-256 characters", headers=_PRIVATE_HEADERS)
+                            if not isinstance(body_text, str) or len(body_text) > 20000 or type(draft) is not bool:
+                                raise HTTPException(422, "body or draft value is invalid", headers=_PRIVATE_HEADERS)
+                            response = await github_write_request(
+                                "POST", write_url + "/pulls",
+                                json={"title": title.strip(), "head": head, "base": base, "body": body_text, "draft": draft},
+                                headers=github_headers,
+                            )
+                            response.raise_for_status()
+                            raw = response.json()
+                            number = raw.get("number") if isinstance(raw, dict) else None
+                            url = raw.get("html_url") if isinstance(raw, dict) else None
+                            if type(number) is not int or number < 1 or not isinstance(url, str) or not url.startswith("https://github.com/"):
+                                raise HTTPException(502, "GitHub 未返回可验证的 Pull Request", headers=_PRIVATE_HEADERS)
+                            data = [{
+                                "operation": "created_pull_request", "repository": repository,
+                                "number": number, "title": str(raw.get("title") or title.strip())[:256],
+                                "state": str(raw.get("state") or ""), "draft": raw.get("draft") is True,
+                                "head": head, "base": base, "url": url,
+                            }]
+                        elif tool_name == "merge_pull_request":
+                            pull_number = _github_resource_number(payload.get("pull_number"))
+                            merge_method = payload.get("merge_method", "merge")
+                            commit_title = payload.get("commit_title")
+                            commit_message = payload.get("commit_message")
+                            if merge_method not in {"merge", "squash", "rebase"}:
+                                raise HTTPException(422, "merge_method must be merge, squash or rebase", headers=_PRIVATE_HEADERS)
+                            if commit_title is not None and (not isinstance(commit_title, str) or len(commit_title) > 256):
+                                raise HTTPException(422, "commit_title is invalid", headers=_PRIVATE_HEADERS)
+                            if commit_message is not None and (not isinstance(commit_message, str) or len(commit_message) > 20000):
+                                raise HTTPException(422, "commit_message is invalid", headers=_PRIVATE_HEADERS)
+                            pull_response = await github_request(
+                                "GET", write_url + "/pulls/" + str(pull_number), headers=github_headers,
+                            )
+                            pull_response.raise_for_status()
+                            pull_row = pull_response.json()
+                            if not isinstance(pull_row, dict) or pull_row.get("state") != "open" or pull_row.get("merged") is True:
+                                raise HTTPException(409, "Pull Request 已关闭或已经合并，拒绝重复合并", headers=_PRIVATE_HEADERS)
+                            if pull_row.get("mergeable") is False:
+                                raise HTTPException(409, "Pull Request 当前存在合并冲突，GitHub 拒绝合并", headers=_PRIVATE_HEADERS)
+                            merge_body = {"merge_method": merge_method}
+                            if commit_title is not None:
+                                merge_body["commit_title"] = commit_title
+                            if commit_message is not None:
+                                merge_body["commit_message"] = commit_message
+                            response = await github_write_request(
+                                "PUT", write_url + "/pulls/" + str(pull_number) + "/merge",
+                                json=merge_body, headers=github_headers,
+                            )
+                            response.raise_for_status()
+                            raw = response.json()
+                            if not isinstance(raw, dict) or raw.get("merged") is not True:
+                                raise HTTPException(409, "GitHub 未确认 Pull Request 已合并", headers=_PRIVATE_HEADERS)
+                            data = [{
+                                "operation": "merged_pull_request", "repository": repository,
+                                "pull_number": pull_number, "merge_method": merge_method,
+                                "merge_commit_sha": str(raw.get("sha") or ""),
+                                "message": str(raw.get("message") or "")[:500],
+                                "url": "https://github.com/" + repository + "/pull/" + str(pull_number),
+                            }]
                     else:
                         raise HTTPException(404, "Unsupported GitHub tool", headers=_PRIVATE_HEADERS)
                 elif provider_id == "gmail" and tool_name == "search_messages":
@@ -3133,7 +3462,21 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             detail += f"（建议等待 {wait_seconds} 秒）"
                         raise HTTPException(429, detail, headers={**_PRIVATE_HEADERS, **({"Retry-After": str(wait_seconds)} if wait_seconds is not None else {})}) from exc
                 if status == 403:
-                    raise HTTPException(403, "GitHub 拒绝了此操作，请检查账户权限或 OAuth 授权范围", headers=_PRIVATE_HEADERS) from exc
+                    raise HTTPException(403, "GitHub 拒绝了此操作，请检查账户权限、仓库 push 权限或 OAuth 授权范围", headers=_PRIVATE_HEADERS) from exc
+                if status == 401:
+                    raise HTTPException(409, "GitHub 授权已失效，请重新连接账户", headers=_PRIVATE_HEADERS) from exc
+                if tool_name in _GITHUB_WRITE_TOOLS and status in {500, 502, 503, 504}:
+                    raise HTTPException(
+                        409, "GitHub 返回服务端错误，写入是否提交暂不能确认；请先重新读取文件、分支或 PR 状态，再决定是否重试",
+                        headers=_PRIVATE_HEADERS,
+                    ) from exc
+                if status == 404:
+                    raise HTTPException(404, "GitHub 仓库、文件、分支或 PR 不存在，或当前授权账户无权访问", headers=_PRIVATE_HEADERS) from exc
+                if tool_name in _GITHUB_WRITE_TOOLS and status in {409, 422}:
+                    raise HTTPException(
+                        409, "GitHub 拒绝了本次写入：目标文件可能已变化、分支已存在或仓库规则阻止操作。请重新读取最新状态后再决定如何处理",
+                        headers=_PRIVATE_HEADERS,
+                    ) from exc
             elif provider_id == "gmail" and exc.response.status_code == 401:
                 store.disconnect(str(user["user_id"]), provider_id)
                 raise HTTPException(409, "Gmail 授权已失效，请重新连接账户", headers=_PRIVATE_HEADERS) from exc

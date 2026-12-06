@@ -230,7 +230,7 @@ ADMIN_HTML = r'''<!doctype html>
               <h3 id="pluginGithubTitle">GitHub</h3>
               <span id="cPluginGithubStatus" class="plugin-provider-status muted" role="status" aria-live="polite">正在读取配置…</span>
             </div>
-            <p>连接 GitHub 账户，供 Web Chat / Dot 搜索仓库、Issues、PR、提交记录和 Actions。</p>
+            <p>连接 GitHub 账户，供 Web Chat / Dot 读取仓库、修改代码、创建分支与 PR，并检查 Actions。</p>
           </div>
         </header>
         <div class="plugin-provider-content">
@@ -253,7 +253,7 @@ ADMIN_HTML = r'''<!doctype html>
             </label>
             <label class="plugin-option plugin-option-warning">
               <input id="cPluginGithubPrivateRepos" type="checkbox">
-              <span><strong>允许访问私有仓库</strong><small>会额外申请 GitHub <code>repo</code> scope，权限范围较宽。仅在确实需要读取私有仓库时开启；应用当前仍只调用读取接口。</small></span>
+              <span><strong>允许访问私有仓库</strong><small>会申请 GitHub <code>repo</code> scope，可读写用户本身具有 push 权限的私有仓库。权限范围较宽；默认关闭。公开仓库写入由用户在 Web Chat 中单独授权 <code>public_repo</code>，不会自动扩大到私有仓库。</small></span>
             </label>
           </div>
           <div class="plugin-callback-box">
