@@ -3570,9 +3570,9 @@
         sendResponse({ok:false,error:"native-interaction-reply-scope-changed"});
         return false;
       }
-      // A portal is not a reply root. Permit only its captured dialog action,
+      // A portal is not a reply root. Permit only captured dialog controls,
       // while the original trigger still uniquely owns that exact open panel.
-      const panel=binding.kind==="dialog-action" ? binding.group : null;
+      const panel=["dialog-action","dialog-text"].includes(binding.kind) ? binding.group : null;
       const owner=panel && context.openPortalOwners?.get(panel);
       const inCapturedPortal=Boolean(owner && panel.contains?.(target) &&
         nativeDialogPortalOwnerForPanel(panel,current.roots)===owner &&
