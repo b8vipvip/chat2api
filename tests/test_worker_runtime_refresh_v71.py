@@ -63,6 +63,10 @@ def test_runtime_preflight_hot_heals_before_reload() -> None:
     assert "content_network_stream_recovery_v55.js" in preflight
     assert "content_response_stream_recovery_v69.js" not in preflight
     assert "content_request_terminal_prompt_v88.js" in preflight
+    assert 'page_visibility_state: String(result?.page_visibility_state || "unavailable")' in preflight
+    isolation = (EXT / "content_tool_isolation_v49.js").read_text(encoding="utf-8")
+    assert 'page_visibility_state: String(document.visibilityState || "unknown")' in isolation
+    assert 'message?.type === "chat2api.page.visibility"' in isolation
     assert "result?.modules?.multimodal_v78" in preflight
     assert "result?.modules?.multimodal_main_v78" in preflight
     assert "result?.modules?.terminal_prompt_v88" in preflight
