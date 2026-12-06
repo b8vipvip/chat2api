@@ -245,8 +245,8 @@ def test_runtime_contract_is_final_admin_version_owner():
     assert "MutationObserver" in script
 
     columns_script = client.get(ADMIN_EXTENSION_COLUMNS_ASSET).text
-    assert 'const VERSION = "0.22.261-worker-list-v157"' in columns_script
-    assert 'const COLUMN_SCHEMA_REVISION = 152' in columns_script
+    assert 'const VERSION = "0.22.316-worker-list-v158"' in columns_script
+    assert 'const COLUMN_SCHEMA_REVISION = 153' in columns_script
     assert 'const STORAGE_KEY = "chat2api.extensionColumns.v3"' in columns_script
     assert 'const LEGACY_STORAGE_KEY = "chat2api.extensionColumns.v2"' in columns_script
     assert '{key: "bound_api_keys", label: "绑定 API Key 数"}' not in columns_script

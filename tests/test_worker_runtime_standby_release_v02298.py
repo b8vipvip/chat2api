@@ -46,7 +46,7 @@ def test_v02298_standby_is_routable_idle_capacity() -> None:
     assert "function standbyRows(rows, value)" in pool
     assert "!assigned.has(row.window_id)" in pool
     assert "!busy.has(row.window_id)" in pool
-    assert "const STANDBY_SEMANTICS_REVISION = 152" in pool
+    assert "const STANDBY_SEMANTICS_REVISION = 153" in pool
     assert "standby_semantics_revision: STANDBY_SEMANTICS_REVISION" in pool
     assert "runtime_ready_standby: true" in pool
     assert "validateIdleRuntime" in pool

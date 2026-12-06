@@ -33,7 +33,7 @@ const pool = {
     windowTarget = Number(target);
     windowSource = String(source || 'explicit');
     const activeCount = () => activeRows.filter(row => row.status === 'in_use').length;
-    const requiredTotal = Math.max(windowTarget, activeCount() + 1);
+    const requiredTotal = Math.max(windowTarget, activeCount());
     while (activeRows.length < requiredTotal) {
       const maxId = activeRows.reduce((value, row) => Math.max(value, Number(row.window_id || 0)), 100);
       const n = maxId + 1;
@@ -52,11 +52,11 @@ const pool = {
     return {
       version: 132,
       revision: 132,
-      policy: 'persistent-prewarmed-total-window-pool-v132',
+      policy: 'persistent-prewarmed-window-count-v153',
       target: windowTarget,
       configured_target: windowTarget,
-      effective_target: Math.max(windowTarget, active + 1),
-      target_reached: activeRows.length >= Math.max(windowTarget, active + 1) && standby >= 1,
+      effective_target: Math.max(windowTarget, active),
+      target_reached: activeRows.length >= Math.max(windowTarget, active),
       total: activeRows.length,
       routable_total: activeRows.length,
       unroutable_total: 0,
@@ -69,7 +69,7 @@ const pool = {
       standby,
       routed: active,
       all_chatgpt_windows: activeRows.length,
-      standby_semantics_revision: 146,
+      standby_semantics_revision: 153,
       login_ready: true,
       worker_disabled: false,
       speculative_windows: false,
@@ -118,7 +118,7 @@ assert.equal(result.metadata.reserve_window_routable_total, 3);
 assert.equal(result.metadata.reserve_window_unroutable_total, 0);
 assert.equal(result.metadata.reserve_window_runtime_ready_total, 3);
 assert.equal(result.metadata.reserve_window_runtime_stale_total, 0);
-assert.equal(result.metadata.reserve_window_standby_semantics_revision, 146);
+assert.equal(result.metadata.reserve_window_standby_semantics_revision, 153);
 assert.equal(result.metadata.window_decision_authority, 'persistent-window-pool-v132');
 assert.equal(result.metadata.prewarmed_windows, true);
 assert.equal(result.metadata.speculative_windows, false);
@@ -132,7 +132,7 @@ assert.equal(result.ok, true);
 assert.equal(result.data.target, 7, 'server concurrency target should be acknowledged');
 assert.equal(result.data.target_reached, true);
 assert.equal(result.data.rounds, 0);
-assert.equal(result.data.window_policy, 'persistent-window-target-independent-v132');
+assert.equal(result.data.window_policy, 'configured-window-count-total-v153');
 assert.equal(result.data.window_snapshot.total, 3, 'concurrency resize must not resize physical windows directly');
 assert.equal(result.data.window_snapshot.target, 3);
 
@@ -143,12 +143,29 @@ result = sent.at(-1);
 assert.equal(result.ok, true);
 assert.equal(result.data.target, 5);
 assert.equal(result.data.target_reached, true);
-assert.equal(result.data.window_policy, 'baseline-total-plus-one-ready-if-saturated-v223');
+assert.equal(result.data.window_policy, 'configured-window-count-total-v153');
 assert.equal(result.data.window_snapshot.total, 5, 'one busy plus four idle preserves baseline total five');
 assert.equal(result.data.window_snapshot.active, 1);
 assert.equal(result.data.window_snapshot.idle, 4);
 assert.equal(result.data.window_snapshot.target, 5);
 assert.equal(result.data.window_snapshot.window_decision_authority, 'persistent-window-pool-v132');
+
+// Saturation is still exactly N physical windows: five active windows must not
+// manufacture a sixth idle/standby window beyond the configured total.
+activeRows = Array.from({length:5}, (_, index) => ({
+  window_id: 201 + index, tab_id: 301 + index, status: 'in_use',
+}));
+await globalThis.handleServerMessage({
+  type: 'extension.control', control_id: 'ctl_windows_saturated',
+  action: 'windows.limit', payload: { target: 5, source: 'explicit' },
+});
+result = sent.at(-1);
+assert.equal(result.ok, true);
+assert.equal(result.data.target_reached, true);
+assert.equal(result.data.window_snapshot.total, 5);
+assert.equal(result.data.window_snapshot.active, 5);
+assert.equal(result.data.window_snapshot.idle, 0);
+
 
 assert.equal(source.includes('__CHAT2API_RESERVE_POOL_V29__'), false);
 assert.equal(source.includes('__CHAT2API_TAB_SUPERVISOR_V32__'), false);

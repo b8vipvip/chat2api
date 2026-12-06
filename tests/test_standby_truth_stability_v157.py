@@ -19,13 +19,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_v157_console_does_not_confuse_unknown_with_zero_and_marks_last_verified():
     source = (ROOT / "app/admin_extension_columns.js").read_text(encoding="utf-8")
-    assert "const STANDBY_GRACE_MS = 45000" in source
+    assert "const WINDOW_TRUTH_GRACE_MS = 45000" in source
     assert 'status:"last-verified"' in source
-    assert 'data-chat2api-standby-source=' in source
+    assert 'data-chat2api-current-window-source=' in source
     assert "上次核验" in source
     assert "if (renderInFlight) return renderInFlight" in source
     assert "countRaw !== null && countRaw !== undefined" in source
-    assert "Number(worker?.standby_window_count)" not in source
+    assert "Number(worker?.current_window_count)" not in source
     assert 'api("/api/admin/window-manager")' in source
 
 
@@ -89,6 +89,7 @@ def test_concurrent_administrative_refreshes_share_one_real_probe():
             for result in (a.json(), b.json()):
                 item = result["workers"][0]
                 assert item["live_verified"] is True
+                assert item["current_window_count"] == 3
                 assert item["standby_window_count"] == 3
                 assert item["truth_status"] == "verified"
             # No stale proof is accepted on a later independent refresh.
@@ -98,6 +99,7 @@ def test_concurrent_administrative_refreshes_share_one_real_probe():
             item = response.json()["workers"][0]
             assert item["live_verified"] is False
             assert item["truth_status"] == "refresh-timeout"
+            assert item["current_window_count"] is None
             assert item["standby_window_count"] is None
             assert registry.sent == 2
     asyncio.run(scenario())

@@ -20,7 +20,7 @@ def test_v146_standby_requires_current_worker_runtime() -> None:
     assert "!busy.has(row.window_id)" in pool
     assert "runtime_ready_total: runtimeReadyRows.length" in pool
     assert "runtime_stale_total:" in pool
-    assert "const STANDBY_SEMANTICS_REVISION = 152" in pool
+    assert "const STANDBY_SEMANTICS_REVISION = 153" in pool
     assert "standby_semantics_revision: STANDBY_SEMANTICS_REVISION" in pool
     assert "runtime_ready_standby: true" in pool
 
@@ -42,7 +42,7 @@ def test_v146_request_admission_filters_stale_standby() -> None:
     assert "const readySlots = standbyRows(rows, value);" in claim
     assert "readySlots.find(row => row.window_id === claimedId)" in claim
     assert "worker_verified_window_claim_stale" in claim
-    assert 'scheduleReconcile("post-admission-standby-refill-v152", 250)' in claim
+    assert 'scheduleReconcile("post-admission-window-count-v153", 250)' in claim
 
 
 def test_v146_runtime_contract_and_capacity_telemetry_are_published() -> None:

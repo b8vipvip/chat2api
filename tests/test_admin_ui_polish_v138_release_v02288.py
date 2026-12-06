@@ -16,8 +16,8 @@ def read(path: str) -> str:
 
 def test_v02288_server_only_release_contract() -> None:
     payload = version_contract_payload(FastAPI(version=SERVER_RUNTIME_VERSION))
-    assert SERVER_RUNTIME_VERSION == "0.22.315"
-    assert CHROME_BRIDGE_BUNDLE_VERSION == "0.22.315"
+    assert SERVER_RUNTIME_VERSION == "0.22.316"
+    assert CHROME_BRIDGE_BUNDLE_VERSION == "0.22.316"
     assert payload["server"]["runtime_aligned"] is True
     assert payload["features"]["admin_worker_manager_layout_v138"] is True
     assert payload["features"]["window_identity_v138"] is True
@@ -50,7 +50,7 @@ def test_worker_limit_cell_uses_compact_summary_with_single_popover_editor() -> 
     assert "data-v121-refresh-limits" not in canonical
     assert "窗口跟随并发" not in canonical
     assert "窗口独立设置" not in canonical
-    assert 'renderer: "canonical-worker-list-v152"' in behavior
+    assert 'renderer: "canonical-worker-list-v153"' in behavior
     assert 'jsonRequest("/api/admin/extensions")' not in behavior
 
 

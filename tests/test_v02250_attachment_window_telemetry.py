@@ -41,7 +41,7 @@ def test_extension_download_route_is_replaced_by_v82_boundary() -> None:
 def test_worker_window_denominator_never_falls_back_to_concurrency_limit() -> None:
     source = text("app/admin_extension_columns.js")
     assert "function truthByClient(payload)" in source
-    assert "standby_window_count" in source
+    assert "current_window_count" in source
     assert "liveVerified" in source
     assert 'data-chat2api-live-standby-count="1"' in source
     occupancy = source.split("function occupancy(row, info = null)", 1)[1].split("function workerActions", 1)[0]
@@ -53,7 +53,7 @@ def test_worker_window_denominator_never_falls_back_to_concurrency_limit() -> No
 
 def test_runtime_identity_and_v82_features_are_current() -> None:
     assert SERVER_RUNTIME_VERSION
-    assert CHROME_BRIDGE_BUNDLE_VERSION == "0.22.315"
+    assert CHROME_BRIDGE_BUNDLE_VERSION == "0.22.316"
     payload = version_contract_payload(FastAPI(version=SERVER_RUNTIME_VERSION))
     assert payload["server"]["runtime_version"] == SERVER_RUNTIME_VERSION
     assert payload["features"]["unicode_attachment_download_v82"] is True

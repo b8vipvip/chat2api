@@ -54,7 +54,7 @@ def test_v121_window_target_metadata_matches_persistent_pool(tmp_path) -> None:
     assert payload["max_concurrency"] == 3
     assert payload["max_windows"] == 3
     assert payload["inherits_concurrency"] is True
-    assert payload["policy"] == "persistent-prewarmed-total-window-pool-v132"
+    assert payload["policy"] == "persistent-prewarmed-window-count-v153"
     assert payload["window_decision_authority"] == "persistent-window-pool-v132"
     assert payload["route_window_authority"] == "conversation-routing-v30+persistent-pool-v132"
     assert payload["prewarmed_windows"] is True
@@ -62,7 +62,7 @@ def test_v121_window_target_metadata_matches_persistent_pool(tmp_path) -> None:
 
     summary = app.state.registry.summaries()[0]
     assert summary["max_windows"] == 3
-    assert summary["capacity"]["window_policy"] == "persistent-prewarmed-total-window-pool-v132"
+    assert summary["capacity"]["window_policy"] == "persistent-prewarmed-window-count-v153"
     assert summary["capacity"]["window_decision_authority"] == "persistent-window-pool-v132"
     assert summary["capacity"]["prewarmed_windows"] is True
     assert summary["capacity"]["speculative_windows"] is False
@@ -73,4 +73,4 @@ def test_v121_source_no_longer_advertises_on_demand_hard_cap() -> None:
 
     source = (Path(__file__).resolve().parents[1] / "app" / "worker_limits_clipboard_v121_patch.py").read_text(encoding="utf-8")
     assert "on-demand-hard-cap-no-warm-pool" not in source
-    assert "persistent-prewarmed-total-window-pool-v132" in source
+    assert "persistent-prewarmed-window-count-v153" in source

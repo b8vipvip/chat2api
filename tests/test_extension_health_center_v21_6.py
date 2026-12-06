@@ -107,7 +107,7 @@ def test_health_center_and_worker_settings_support_reordered_columns():
 
     assert 'data-worker-window-editor' not in legacy
     assert 'ensureWorkerSettingsStructure' not in legacy
-    assert 'delegated_to: "admin_extension_columns-v152"' in legacy
+    assert 'delegated_to: "admin_extension_columns-v153"' in legacy
 
     assert 'columnCell(tr, "client_id", 0)' in health
     assert 'columnCell(tr, "version", 2)' in health
@@ -116,8 +116,8 @@ def test_health_center_and_worker_settings_support_reordered_columns():
     assert "insertCell" not in health
     assert "insertBefore(cell" not in health
 
-    assert '{key: "worker_settings", label: "并发设置"}' in columns
-    assert '{key: "occupancy", label: "请求 / 备用窗口"}' in columns
+    assert '{key: "worker_settings", label: "窗口数量"}' in columns
+    assert '{key: "occupancy", label: "请求 / 当前窗口"}' in columns
     assert '{key: "bound_api_keys", label: "绑定 API Key 数"}' not in columns
     assert 'data-chat2api-health-column="${key}"' in columns
     assert 'data-chat2api-health-cell="network"' not in columns

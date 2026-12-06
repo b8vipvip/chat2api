@@ -26,7 +26,7 @@ def test_v02285_v0836_release_contract_publishes_persistent_pool() -> None:
     assert SERVER_RUNTIME_VERSION == "0.22.316"
     assert CHROME_BRIDGE_BUNDLE_VERSION == "0.22.316"
     assert manifest["version"] == "0.22.316"
-    assert "persistent prewarmed per-Worker window pool" in manifest["description"]
+    assert "persistent prewarmed pool whose total includes active windows" in manifest["description"]
     assert payload["server"]["runtime_aligned"] is True
     assert "release-v02285" in payload["server"]["feature_revision"]
     assert payload["chrome_bridge"]["persistent_window_pool_revision"] == 132

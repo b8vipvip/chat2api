@@ -12,12 +12,12 @@ def read(relative: str) -> str:
 def test_effective_columns_are_registered_once_in_canonical_settings_schema():
     canonical = read("app/admin_extension_columns.js")
     assert canonical.count('{key: "device_name", label: "设备名称"}') == 1
-    assert canonical.count('{key: "occupancy", label: "请求 / 备用窗口"}') == 1
-    assert canonical.count('{key: "worker_settings", label: "并发设置"}') == 1
+    assert canonical.count('{key: "occupancy", label: "请求 / 当前窗口"}') == 1
+    assert canonical.count('{key: "worker_settings", label: "窗口数量"}') == 1
     assert '{key: "occupied_windows",' not in canonical
     assert 'data-chat2api-column-key="device_name"' in canonical
     assert 'data-chat2api-column-key="occupancy"' in canonical
-    assert 'const COLUMN_SCHEMA_REVISION = 152' in canonical
+    assert 'const COLUMN_SCHEMA_REVISION = 153' in canonical
 
 
 def test_legacy_plain_occupied_windows_column_is_retired_without_polling():

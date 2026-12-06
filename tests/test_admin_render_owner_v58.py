@@ -16,8 +16,8 @@ def test_worker_settings_has_one_structural_owner() -> None:
     health = read("app/admin_v21_6.js")
     columns = read("app/admin_extension_columns.js")
 
-    assert '{key: "worker_settings", label: "并发设置"}' in columns
-    assert 'data-chat2api-structural-owner="worker-settings-v152"' in columns
+    assert '{key: "worker_settings", label: "窗口数量"}' in columns
+    assert 'data-chat2api-structural-owner="worker-settings-v153"' in columns
     assert 'data-v121-limit-summary' in columns
     assert 'data-v121-edit-limits' in columns
     assert '{key: "bound_api_keys", label: "绑定 API Key 数"}' not in columns
@@ -26,8 +26,8 @@ def test_worker_settings_has_one_structural_owner() -> None:
     assert '{key: "platform"' not in columns
 
     assert 'retired: true' in legacy
-    assert 'delegated_to: "admin_extension_columns-v152"' in legacy
-    assert 'renderer: "canonical-worker-list-v152"' in legacy
+    assert 'delegated_to: "admin_extension_columns-v153"' in legacy
+    assert 'renderer: "canonical-worker-list-v153"' in legacy
     assert 'data-worker-window-editor' not in legacy
     assert 'ensureWorkerSettingsStructure' not in legacy
     assert 'refreshWorkerSettings' not in legacy
@@ -69,7 +69,7 @@ def test_canonical_worker_list_retires_legacy_multi_stage_rendering() -> None:
 
     assert 'jsonRequest("/api/admin/extensions")' not in behavior
     assert 'installWorkerHooks' not in behavior
-    assert 'renderer: "canonical-worker-list-v152"' in behavior
+    assert 'renderer: "canonical-worker-list-v153"' in behavior
     assert 'retired_renderer: true' in presentation
     assert 'callApi("/api/admin/extensions")' not in presentation
     assert 'setTimeout(() => refresh(true)' not in presentation

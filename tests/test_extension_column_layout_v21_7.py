@@ -11,8 +11,8 @@ def source() -> str:
 
 def test_column_layout_supports_visibility_order_and_v2_to_v3_persistence():
     text = source()
-    assert 'const VERSION = "0.22.261-worker-list-v157"' in text
-    assert 'const COLUMN_SCHEMA_REVISION = 152' in text
+    assert 'const VERSION = "0.22.316-worker-list-v158"' in text
+    assert 'const COLUMN_SCHEMA_REVISION = 153' in text
     assert 'const STORAGE_KEY = "chat2api.extensionColumns.v3"' in text
     assert 'const LEGACY_STORAGE_KEY = "chat2api.extensionColumns.v2"' in text
     assert "localStorage.getItem(STORAGE_KEY)" in text
@@ -36,12 +36,12 @@ def test_column_layout_uses_one_canonical_semantic_schema():
         ("device_id", "设备标识"),
         ("account_type", "账户类型"),
         ("status", "状态"),
-        ("worker_settings", "并发设置"),
+        ("worker_settings", "窗口数量"),
         ("last_seen", "最后在线"),
         ("chatgpt", "ChatGPT"),
         ("actions", "操作"),
         ("device_name", "设备名称"),
-        ("occupancy", "请求 / 备用窗口"),
+        ("occupancy", "请求 / 当前窗口"),
     )
     for key, label in expected:
         assert f'{{key: "{key}", label: "{label}"}}' in text
@@ -100,7 +100,7 @@ def test_worker_view_has_one_renderer_and_fetches_truth_before_first_paint():
     assert 'jsonRequest("/api/admin/extensions")' not in behavior
     assert "installWorkerHooks" not in behavior
     assert "setTimeout(() => { installWorkerHooks" not in behavior
-    assert 'renderer: "canonical-worker-list-v152"' in behavior
+    assert 'renderer: "canonical-worker-list-v153"' in behavior
 
     assert 'retired_renderer: true' in presentation
     assert "setTimeout(() => refresh(true)" not in presentation
@@ -139,9 +139,9 @@ def test_column_settings_modal_exposes_every_effective_worker_column():
         'event.key === "Escape"',
         'document.body.style.overflow = "hidden"',
         'document.body.style.overflow = bodyOverflowBeforeModal',
-        '旧并发列、旧备用窗口列与绑定 API Key 数列已永久移除',
+        'worker_settings_owner:"window-count-v153"',
         '{key: "device_name", label: "设备名称"}',
-        '{key: "occupancy", label: "请求 / 备用窗口"}',
+        '{key: "occupancy", label: "请求 / 当前窗口"}',
     ):
         assert token in text
 

@@ -47,7 +47,7 @@ const document={
  }};
 const ctx={document,encodeURIComponent,globalThis:{chat2apiReloadCanonicalWorkerListV59:async()=>{reloads++;}},
  jsonRequest:async(url,opt)=>{count++;requests.push({url,opt});if(fail)throw Error("HTTP 503");
-  return {ok:true,max_concurrency:opt.body.max_concurrency};}};
+  return {ok:true,window_count:opt.body.window_count};}};
 vm.runInNewContext(behavior.slice(start,end)+"\nthis.openInline=toggleLimitPopover;this.saveInline=saveLimits;this.undoInline=restoreLimitEditor;",ctx);
 ctx.openInline(first.button);
 assert.equal(first.row.dataset.v121InlineEditing,"1");
@@ -65,7 +65,7 @@ await ctx.saveInline(first.nodes.save);
 assert.equal(count,1);
 assert.equal(requests[0].url,"/api/admin/extensions/ext_demo/capacity-v57");
 assert.equal(requests[0].opt.method,"PUT");
-assert.equal(requests[0].opt.body.max_concurrency,5);
+assert.equal(requests[0].opt.body.window_count,5);
 assert.equal(first.summary.textContent,"5");
 assert.equal(second.summary.textContent,"5");
 assert.equal(first.summary.hidden,false);

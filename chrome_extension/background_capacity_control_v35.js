@@ -180,7 +180,7 @@
       reserve_window_runtime_stale_total: Number(snapshot?.runtime_stale_total || 0),
       reserve_window_standby_semantics_revision: Number(snapshot?.standby_semantics_revision || 146),
       persistent_window_pool_revision: 132,
-      persistent_window_pool_policy: "persistent-prewarmed-total-window-pool-v132",
+      persistent_window_pool_policy: "persistent-prewarmed-window-count-v153",
       persistent_window_pool_warm: Number(snapshot?.warm || 0),
       persistent_window_pool_login_ready: snapshot?.login_ready === true,
       routed_window_limit: Number(snapshot?.routed_window_limit || 0) || null,

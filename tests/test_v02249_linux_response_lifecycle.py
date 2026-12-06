@@ -38,9 +38,9 @@ def test_playground_messages_have_time_and_copy_actions():
 def test_worker_occupancy_can_show_live_standby_window_count():
     source = text("app/admin_extension_columns.js")
     assert "function truthByClient(payload)" in source
-    assert "standby_window_count" in source
+    assert "current_window_count" in source
     assert "data-chat2api-live-standby-count" in source
-    assert '{key: "occupancy", label: "请求 / 备用窗口"}' in source
+    assert '{key: "occupancy", label: "请求 / 当前窗口"}' in source
     assert "已排除正在接待及5分钟租约窗口" in source
 
 def test_historical_v212_does_not_stamp_runtime_identity():
@@ -49,6 +49,6 @@ def test_historical_v212_does_not_stamp_runtime_identity():
 def test_release_versions():
     runtime = text("app/runtime_contract.py")
     manifest = text("chrome_extension/manifest.json")
-    assert 'SERVER_RUNTIME_VERSION = "0.22.315"' in runtime
-    assert 'CHROME_BRIDGE_BUNDLE_VERSION = "0.22.315"' in runtime
-    assert '"version": "0.22.315"' in manifest
+    assert 'SERVER_RUNTIME_VERSION = "0.22.316"' in runtime
+    assert 'CHROME_BRIDGE_BUNDLE_VERSION = "0.22.316"' in runtime
+    assert '"version": "0.22.316"' in manifest
