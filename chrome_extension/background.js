@@ -526,7 +526,7 @@ async function sendExtensionStatus(forceModelDiscovery = false) {
     type: "extension.status",
     metadata: {
       extension_version: chrome.runtime.getManifest().version,
-      worker_page_focus_required: false
+      worker_page_focus_required: false,
       tab_count: tabs.length,
       bound_tab_id: bound?.id || null,
       bound_url: bound?.url || "",
