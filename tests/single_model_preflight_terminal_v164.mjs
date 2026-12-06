@@ -22,7 +22,7 @@ const chrome = {
   tabs: {
     get: async id => ({id, windowId:100, url:"https://chatgpt.com/", status:"complete"}),
     sendMessage: async (id, req) => {
-      if (req.type === "chat2api.page.visibility") return {visibility_state:"visible"};
+      if (req.type === "chat2api.page.visibility") return {visibility_state:"visible",has_focus:true};
       if (req.type === "chat2api.request.preflight") return {ok:true,data:{}};
       if (req.type === "chat2api.request") {submitted.push(req);return {ok:true};}
       if (req.type === "chat2api.reasoning.prepare.v7") return {
