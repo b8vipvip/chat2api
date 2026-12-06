@@ -85,6 +85,16 @@ def test_web_chat_conversations_sync_between_two_browser_profiles(tmp_path: Path
 
                 page_a = device_a.new_page()
                 page_b = device_b.new_page()
+                # Install the mock before page startup because the app may load
+                # the plugin catalog during bootstrap, before the plus menu opens.
+                page_a.route(
+                    "**/api/user/plugins",
+                    lambda route: route.fulfill(
+                        status=200,
+                        content_type="application/json",
+                        body='{"data":[{"id":"github","name":"GitHub","enabled":true,"configured":true,"connected":true,"reauthorization_required":false}]}',
+                    ),
+                )
                 page_a.goto(base_url + "/chat", wait_until="domcontentloaded")
                 page_b.goto(base_url + "/chat", wait_until="domcontentloaded")
                 for page in (page_a, page_b):
@@ -109,14 +119,6 @@ def test_web_chat_conversations_sync_between_two_browser_profiles(tmp_path: Path
                     )
                 # The plus menu must escape the footer's overflow-y:auto
                 # scrollport; otherwise every menu row is clipped above it.
-                page_a.route(
-                    "**/api/user/plugins",
-                    lambda route: route.fulfill(
-                        status=200,
-                        content_type="application/json",
-                        body='{"data":[{"id":"github","name":"GitHub","enabled":true,"configured":true,"connected":true,"reauthorization_required":false}]}',
-                    ),
-                )
                 page_a.locator("#composerPlusButton").click()
                 tools_menu = page_a.locator("#composerToolsMenu")
                 tools_menu.wait_for(state="visible", timeout=10000)
