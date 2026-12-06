@@ -757,7 +757,7 @@ def test_github_plugin_ui_prompts_for_oauth_scope_reauthorization() -> None:
     assert "file_offset" in source and "next_file_offset" in source
     assert "Read up to 30 changed-file names" in source
     assert "async function callPluginTool" in source
-    assert "const maxAttempts = 3" in source
+    assert "const maxAttempts = 8" in source
     assert "[408,425,429,500,502,503,504]" in source
     assert 'recordClientDiagnostic("plugin.tool.retry"' in source
     assert 'response.headers?.get("Retry-After")' in source
