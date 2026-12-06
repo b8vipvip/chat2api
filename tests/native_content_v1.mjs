@@ -3092,10 +3092,12 @@ assert.equal(duplicatePortalSnapshot,null,
   runInNewContext(code,dialogTextCtx);
   const dialogApi=dialogTextCtx.__CHAT2API_NATIVE_CONTENT_V1__;
   const dialogRequestId="req_dialog_text_entry_123";
-  const dialogSnapshot=dialogApi.snapshot({
+  const dialogActive={
     requestId:dialogRequestId,submitStartedAt:Date.now(),lastCandidateNode:dialogReplyRoot,
-  });
-  assert.ok(dialogSnapshot,"verified portal dialog should remain serializable");
+  };
+  const dialogSnapshot=dialogApi.snapshot(dialogActive);
+  assert.ok(dialogSnapshot,
+    `verified portal dialog should remain serializable: ${dialogActive.nativeStructuralFailure}`);
   const dialogNode=dialogSnapshot.root.children[1];
   assert.equal(dialogNode.control.kind,"dialog");
   const capturedTextInput=dialogNode.children[0].children[0];

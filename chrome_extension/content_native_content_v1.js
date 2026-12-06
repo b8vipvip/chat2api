@@ -2543,7 +2543,7 @@
           !nativeElementVisible(element) ||
           !target.roots?.some(root=>root.isConnected && (root===target.group || root.contains?.(target.group))) ||
           !target.roots?.some(root=>root.isConnected && (root===element || root.contains?.(element))) ||
-          element.form!==(target.identity?.form || null) ||
+          (element.form || null)!==(target.identity?.form || null) ||
           element.readOnly || element.getAttribute?.("readonly")!==null ||
           /password|one-time-code|cc-|credit-card|token|secret/.test(
             String(element.getAttribute?.("autocomplete") || "").toLowerCase()) ||
