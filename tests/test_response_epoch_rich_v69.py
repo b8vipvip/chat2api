@@ -233,7 +233,8 @@ def test_tx03_short_rich_editor_drift_uses_existing_v6_single_send_terminal_owne
     assert "send_prompt_layout_allowed" in source
     assert 'send_prompt_match: ready.promptMatch' in source
     assert 'send_prompt_match_source: ready.promptMatchSource' in source
-    assert 'promptMatch: renderedMatch !== "none" ? renderedMatch : contentMatch' in source
+    assert 'const promptMatch = renderedMatch !== "none" ? renderedMatch : contentMatch' in source
+    assert 'promptMatchSource:renderedMatch!=="none"?"rendered-composer":"editor-text-content"' in source
     # The existing v6 request still owns the sole native rewrite, click and
     # chat.error completion. Telemetry and media origin remain read-only.
     assert source.count("ready.button.click()") == 1
