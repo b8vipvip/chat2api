@@ -343,6 +343,7 @@ service_container_ids() {
 replace_chat2api_container() {
   local phase="$1"
   local ids=""
+  local renderer_ids=""
   local renderer_id=""
   local renderer_running=""
   local orphan_renderer_ids=""
@@ -381,9 +382,23 @@ replace_chat2api_container() {
 
   # Reconcile the isolated renderer at the same exact source SHA as the API.
   if docker compose config --services 2>/dev/null | grep -qx "video-renderer"; then
-    log "$phase: starting/updating isolated video-renderer service"
-    timeout --signal=TERM --kill-after=10s "$COMPOSE_UP_COMMAND_SECONDS"s \
-      docker compose up -d --no-deps --no-build video-renderer || true
+    log "$phase: stopping the previous isolated video-renderer before replacement"
+    renderer_ids="$(docker compose ps -aq video-renderer 2>/dev/null || true)"
+    if [[ -n "$renderer_ids" ]]; then
+      timeout --signal=TERM --kill-after=5s "$CONTAINER_STOP_COMMAND_SECONDS"s \
+        docker stop --timeout "$CONTAINER_STOP_SECONDS" $renderer_ids >/dev/null 2>&1 || true
+      if ! timeout --signal=TERM --kill-after=5s "$CONTAINER_REMOVE_COMMAND_SECONDS"s \
+        docker rm -f $renderer_ids >/dev/null; then
+        log "$phase: failed to remove previous video-renderer container"
+        return 1
+      fi
+    fi
+    log "$phase: starting isolated video-renderer from the already-built exact-SHA image"
+    if ! timeout --signal=TERM --kill-after=10s "$COMPOSE_UP_COMMAND_SECONDS"s \
+      docker compose up -d --no-deps --no-build video-renderer; then
+      log "$phase: video-renderer compose up failed or timed out"
+      return 1
+    fi
     renderer_id="$(docker compose ps -q video-renderer 2>/dev/null | head -n 1)"
     if [[ -z "$renderer_id" ]]; then
       log "$phase: video-renderer container id is unavailable after compose up"
@@ -403,8 +418,7 @@ replace_chat2api_container() {
     fi
   fi
   return 0
-}
-rollback() {
+}rollback() {
   [[ "$CODE_SWITCHED" == "true" ]] || return 0
   ROLLBACK_COMMIT="${ROLLBACK_SOURCE_COMMIT:-$FROM_COMMIT}"
 
