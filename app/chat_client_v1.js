@@ -1050,7 +1050,10 @@
     const priority = [...conversations].sort((a,b) => {
       const activeA = a.id === state.activeConversationId ? 1 : 0;
       const activeB = b.id === state.activeConversationId ? 1 : 0;
-      return activeB-activeA || String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
+      const streamingA = a.id === state.streamingConversationId ? 1 : 0;
+      const streamingB = b.id === state.streamingConversationId ? 1 : 0;
+      return (activeB + streamingB) - (activeA + streamingA) ||
+        String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
     });
     let remaining = MAX_LOCAL_HISTORY_CHARS;
     const messagesByConversation = new Map();
@@ -1139,14 +1142,15 @@
       .filter(row => row && typeof row.id === "string")
       .sort((a,b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
     const active = ordered.find(row => row.id === activeId) || null;
-    const activePersistable = Boolean(active && hasPersistableConversation(active));
-    const selected = activePersistable
-      ? [active, ...ordered.filter(row => row.id !== activeId && hasPersistableConversation(row))
-        .slice(0, MAX_CONVERSATIONS - 1)]
-      : ordered.filter(hasPersistableConversation).slice(0, MAX_CONVERSATIONS);
+    const streaming = ordered.find(row => row.id === state.streamingConversationId) || null;
+    const pinned = [active, streaming].filter((row,index,all) => row && all.indexOf(row) === index);
+    const selected = [
+      ...pinned.filter(hasPersistableConversation),
+      ...ordered.filter(row => !pinned.includes(row) && hasPersistableConversation(row)),
+    ].slice(0, MAX_CONVERSATIONS);
     const selectedIds = new Set(selected.map(row => row.id));
     return [
-      ...(active && !activePersistable ? [active] : []),
+      ...pinned.filter(row => !hasPersistableConversation(row)),
       ...ordered.filter(row => selectedIds.has(row.id)),
     ];
   }

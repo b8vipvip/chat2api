@@ -161,6 +161,8 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert "function updatePluginMentionMenu()" in script.text
         assert 'streamingConversationId: ""' in script.text
         assert 'state.streamingConversationId = conversation.id;' in script.text
+        assert 'const streaming = ordered.find(row => row.id === state.streamingConversationId) || null;' in script.text
+        assert 'const streamingA = a.id === state.streamingConversationId ? 1 : 0;' in script.text
         assert 'const generationConversation = state.conversations.find(row => row.id === state.streamingConversationId);' in script.text
         assert '$("newChatButton").disabled = state.voiceActive;' in script.text
         create_conversation = script.text.split("function createConversation()", 1)[1].split("\n  function setActiveConversation(", 1)[0]
