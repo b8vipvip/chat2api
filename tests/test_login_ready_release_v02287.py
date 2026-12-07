@@ -7,8 +7,8 @@ from app.runtime_contract import CHROME_BRIDGE_BUNDLE_VERSION, SERVER_RUNTIME_VE
 
 def test_v02287_login_ready_release_contract() -> None:
     payload = version_contract_payload(FastAPI(version=SERVER_RUNTIME_VERSION))
-    assert SERVER_RUNTIME_VERSION == "0.22.322"
-    assert CHROME_BRIDGE_BUNDLE_VERSION == "0.22.322"
+    assert SERVER_RUNTIME_VERSION == "0.22.323"
+    assert CHROME_BRIDGE_BUNDLE_VERSION == "0.22.323"
     assert payload["server"]["runtime_aligned"] is True
     assert "chatgpt-login-ready-admission-v137" in payload["server"]["feature_revision"]
     assert "window-manager-filter-v137" in payload["server"]["feature_revision"]
@@ -17,7 +17,7 @@ def test_v02287_login_ready_release_contract() -> None:
     assert payload["features"]["window_manager_login_ready_filter_v137"] is True
 
 
-def test_v02287_is_server_only_and_keeps_worker_bundle_0837() -> None:
+def test_v02287_keeps_worker_build_revision_0837() -> None:
     payload = version_contract_payload(FastAPI(version=SERVER_RUNTIME_VERSION))
-    assert payload["chrome_bridge"]["bundle_version"] == "0.22.322"
+    assert payload["chrome_bridge"]["bundle_version"] == "0.22.323"
     assert "release-v0837" in payload["chrome_bridge"]["build_revision"]

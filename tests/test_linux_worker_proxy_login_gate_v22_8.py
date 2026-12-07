@@ -129,7 +129,7 @@ def test_admin_disables_login_until_proxy_is_recorded_and_preflights_before_moda
     assert block.index("await request(") < block.index("loginDialog.showModal()")
 
 
-def test_runtime_bumped_without_chrome_bridge_bump():
+def test_runtime_and_chrome_bridge_versions_are_aligned():
     runtime = (ROOT / "app" / "runtime_contract.py").read_text(encoding="utf-8")
     assert _runtime_version(runtime) >= (0, 22, 8)
-    assert 'CHROME_BRIDGE_VERSION = "0.22.322"' in runtime
+    assert 'CHROME_BRIDGE_VERSION = "0.22.323"' in runtime
