@@ -799,7 +799,7 @@ class WebChatConversationStoreV1:
 
     def plugin_result(self, user_id: str, conversation_id: str, message_id: str,
                       holder: str, round_number: int, tool: str, arguments: dict,
-                      result: dict | None = None) -> dict:
+                      result: dict | None = None, *, non_idempotent: bool = False) -> dict:
         """Lease-fenced journal of actual server provider responses, not client previews."""
         key = (user_id, conversation_id, message_id)
         args = json.dumps(arguments, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
@@ -835,11 +835,34 @@ class WebChatConversationStoreV1:
                 return {"state": "denied"}
             prior = conn.execute(
                 "SELECT holder,state,payload FROM web_chat_plugin_results WHERE user_id=? AND conversation_id=? AND message_id=? AND round=? AND tool=? AND arguments=?", call).fetchone()
-            if prior and prior["state"] == "completed":
-                return {"state": "completed", "result": json.loads(prior["payload"])}
+            if prior and prior["state"] in {"completed", "uncertain"}:
+                return {"state": prior["state"], "result": json.loads(prior["payload"])}
             if result is None:
                 if prior and prior["holder"] == holder:
                     return {"state": "running"}
+                if prior and prior["state"] == "running" and non_idempotent:
+                    # The previous lease may have reached GitHub before the
+                    # process died, even if its response was never journaled.
+                    # A mutation must never be replayed from this ambiguous state.
+                    uncertain_result = {
+                        "status": 409,
+                        "write_outcome": "unknown",
+                        "body": {
+                            "detail": (
+                                "GitHub 写入请求可能已经执行，但上一次服务进程未能保存回读结果。"
+                                "为避免重复提交，系统不会再次执行这项写入。"
+                                "请先重新读取目标文件、分支或 PR 状态，确认实际结果后再决定是否重试。"
+                            ),
+                        },
+                    }
+                    payload = json.dumps(uncertain_result, ensure_ascii=False, separators=(",", ":"))
+                    conn.execute(
+                        "UPDATE web_chat_plugin_results SET holder=?,state='uncertain',payload=?,updated_at=? "
+                        "WHERE user_id=? AND conversation_id=? AND message_id=? AND round=? AND tool=? AND arguments=?",
+                        (holder, payload, now, *call),
+                    )
+                    conn.commit()
+                    return {"state": "uncertain", "result": uncertain_result}
                 if not prior and conn.execute(
                     "SELECT COUNT(*) FROM web_chat_plugin_results WHERE user_id=? AND conversation_id=? AND message_id=?", key
                 ).fetchone()[0] >= result_limit:
