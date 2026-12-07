@@ -151,9 +151,10 @@ def test_video_api_task_planning_cancel_and_cross_user_isolation(tmp_path):
     hidden = client.get(f"/api/user/video/tasks/{task_id}")
     assert hidden.status_code == 404
 
+    identity.update(user_id="user-a", key_id="key-a")
     cancelled = client.post(f"/api/user/video/tasks/{task_id}/cancel")
     assert cancelled.status_code == 200
     assert cancelled.json()["status"] == "cancelled"
 
     not_ready = client.get(f"/api/user/video/tasks/{task_id}/download")
-    assert not_ready.status_code == 404
+    assert not_ready.status_code == 409
