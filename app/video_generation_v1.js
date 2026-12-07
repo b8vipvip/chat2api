@@ -193,11 +193,11 @@
       "顶层结构：version=1,title,summary,environment,objects,shots,lights,audio。",
       "environment 可包含 background RGB、ground_color RGB、ground 字符串、star_count 整数。",
       "objects 为 1 到 80 项，每项含唯一 id、type、position、scale、rotation、material，可选 motion。允许 type：sphere,cube,cylinder,cone,torus,plane,rock,astronaut,habitat,planet,tree,robot,vehicle,solar_panel,text。",
-      "material 只能含 color RGB(0..1)、metallic(0..1)、roughness(0..1)、emission(0..20)。motion 为最多 120 个关键帧，每项只含 frame、position、rotation、scale。",
+      "material 只能含 color RGB(0..1)、metallic(0..1)、roughness(0..1)、emission(0..20)，可选 image_reference 整数索引（仅当用户上传了参考图时，索引从 0 开始）。motion 为最多 120 个关键帧，每项只含 frame、position、rotation、scale。",
       "shots 为 1 到 8 项，每项含 id、start_frame、end_frame、camera；camera 含 position、target、focal_length(18..120)。镜头必须在时间线上连续合理。",
       "lights 最多 12 项，type 只能 area、point、sun；含 position、color、energy、size。audio 只含 enabled、mood、base_frequency。",
       "总帧数必须严格为 "+frames+"，帧率 "+p.fps+"，时长 "+p.duration_seconds+" 秒，分辨率 "+p.resolution+"，比例 "+p.aspect_ratio+"，风格 "+p.style+"，镜头运动 "+p.camera_motion+"。",
-      "不要输出 schema 以外字段，不要把提示词、图片 URL、文件名或用户隐私写入 scene_spec。"
+      "如果用户要求把参考图实际显示在画面中，可将 image_reference 放在对应物体的 material 中，并创建 plane 物体；否则只把参考图作为视觉风格参考。不要输出 schema 以外字段，不要把提示词、图片 URL、文件名或用户隐私写入 scene_spec。"
     ].join("\n");
   }
   function parseScene(raw){
