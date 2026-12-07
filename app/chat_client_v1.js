@@ -9018,6 +9018,10 @@
     await loadModels();
     selectAvailableTextModel(currentConversation());
     renderAll();
+    const requestedView = new URLSearchParams(window.location.search).get("view");
+    if (["plugins", "library"].includes(requestedView) && state.user && !state.user.is_guest) {
+      openSidebarPage(requestedView);
+    }
   }
 
   if (window.Chat2APIImageDropV1) {
