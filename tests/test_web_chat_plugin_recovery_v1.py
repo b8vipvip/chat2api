@@ -2313,7 +2313,13 @@ def test_plugin_mode2_uses_dedicated_user_key_and_mode1_final_uses_webchat_ident
     )
     app = SimpleNamespace(state=state)
 
-    assert asyncio.run(recovery.recover_one(app, key)) is True
+    async def run_recovery_and_reuse_key():
+        completed = await recovery.recover_one(app, key)
+        plugin_identity, raw_plugin_token = await api_keys.ensure_web_chat_plugin_key("alice")
+        return completed, plugin_identity, raw_plugin_token
+
+    completed, _plugin_identity, raw_plugin_token = asyncio.run(run_recovery_and_reuse_key())
+    assert completed is True
     plugin_key_id = api_keys.web_chat_plugin_keys["alice"]
     assert plugin_key_id != "owner-key"
     public_key = api_keys.get_public(plugin_key_id)
@@ -2346,5 +2352,4 @@ def test_plugin_mode2_uses_dedicated_user_key_and_mode1_final_uses_webchat_ident
     assert assistant["pending"] is False
     assert store.plugin_task(*key, "status")["state"] == "completed"
 
-    _plugin_identity, raw_plugin_token = asyncio.run(api_keys.ensure_web_chat_plugin_key("alice"))
     assert raw_plugin_token not in json.dumps(conversation, ensure_ascii=False)
