@@ -2267,6 +2267,12 @@ test("GitHub write tools are exposed with strict file SHA and branch validation"
   assert.throws(() => h.api.validatePluginToolArguments(byName.get("github.create_file"),{
     repository:"acme/project",path:"../secret",content:"x",message:"Add",
   }),/安全的相对路径/);
+  assert.throws(() => h.api.validatePluginToolArguments(byName.get("github.create_file"),{
+    repository:"acme/project",path:"src/nul.py",content:"bad\\u0000content",message:"Add",
+  }),/UTF-8 文本/);
+  assert.throws(() => h.api.validatePluginToolArguments(byName.get("github.create_branch"),{
+    repository:"acme/project",branch:"bad branch",
+  }),/有效分支名/);
   const branch = h.api.validatePluginToolArguments(byName.get("github.create_branch"),{
     repository:"acme/project",branch:"feature/demo",base_ref:"main",
   });

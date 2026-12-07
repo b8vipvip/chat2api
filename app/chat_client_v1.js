@@ -3834,7 +3834,7 @@
       const message = commitMessageValue(args.message);
       const result = {repository,path,message};
       if (definition.name !== "github.delete_file") {
-        if (typeof args.content !== "string" || args.content.length > 524288 || args.content.includes("\\u0000")) {
+        if (typeof args.content !== "string" || args.content.length > 524288 || args.content.includes("\u0000")) {
           throw new Error("GitHub 文件内容必须为不超过 512 KiB 的 UTF-8 文本");
         }
         result.content = args.content;
@@ -4024,7 +4024,7 @@
         "github.create_branch","github.create_pull_request","github.merge_pull_request",
       ]);
       if (githubWriteTools.has(definition.name)
-          && !/(写入|修改|新增|创建|删除|合并|修复|实现|提交|推送|push|commit|write|edit|add|delete|merge|fix|create|update)/i.test(userPromptText)) {
+          && !/(写入|修改|改成|更改|调整|完善|重构|优化|新增|新建|创建|删除|合并|修复|实现|提交|推送|push|commit|write|edit|add|delete|merge|fix|create|update)/i.test(userPromptText)) {
         throw new Error("GitHub 写入工具只能在用户明确要求写入或修改仓库时调用。");
       }
       if (definition.name === "github.delete_file"
@@ -4157,6 +4157,11 @@
           && !knownGithubRefs.has(args.repository + ":" + args.base_ref)
           && !userPromptText.includes(args.base_ref)) {
         throw new Error("创建分支的 base_ref 必须来自用户明确内容或 GitHub 分支结果。");
+      }
+      if (definition.name === "github.create_file" && args.branch
+          && !knownGithubRefs.has(args.repository + ":" + args.branch)
+          && !userPromptText.includes(args.branch)) {
+        throw new Error("创建文件的目标 branch 必须来自用户明确内容或 GitHub 分支结果。");
       }
       if (definition.name === "github.create_pull_request") {
         for (const ref of [args.head,args.base]) {

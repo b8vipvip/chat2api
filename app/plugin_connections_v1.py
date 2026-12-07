@@ -1,4 +1,4 @@
-"""Per-user OAuth connections and bounded read-only tools for Web Chat plugins.
+"""Per-user OAuth connections and bounded read/write tools for Web Chat plugins.
 
 Provider endpoints are fixed in code. OAuth client secrets and user tokens are
 encrypted with the installation data secret and are never returned to browsers.
