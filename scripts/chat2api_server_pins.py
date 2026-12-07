@@ -59,7 +59,12 @@ def create_pin(worktree: Path,data_dir: Path,*,pin_id: str,commit_sha: str,versi
     fd,tmp_name=tempfile.mkstemp(prefix=f".{pin_id}.",suffix=".bundle.tmp",dir=directory); os.close(fd)
     temporary=Path(tmp_name)
     try:
-        _git(worktree,"bundle","create",str(temporary),commit_sha)
+        temporary_ref=f"refs/chat2api/server-pins/{pin_id}"
+        _git(worktree,"update-ref",temporary_ref,commit_sha,"0"*40)
+        try:
+            _git(worktree,"bundle","create",str(temporary),temporary_ref)
+        finally:
+            _git(worktree,"update-ref","-d",temporary_ref,commit_sha)
         _git(worktree,"bundle","verify",str(temporary))
         heads=_git(worktree,"bundle","list-heads",str(temporary)).splitlines()
         if not any(line.split() and line.split()[0]==commit_sha for line in heads): raise RuntimeError("Git bundle 未包含请求的精确 Commit SHA")
@@ -97,7 +102,7 @@ def verify_pin(worktree: Path,data_dir: Path,pin_id: str) -> dict[str,Any]:
     sha=str(entry.get("commit") or ""); expected_hash=str(entry.get("bundle_sha256") or "")
     if not SHA_RE.fullmatch(sha) or not re.fullmatch(r"[0-9a-f]{64}",expected_hash): raise ValueError("定版记录缺少有效的 SHA 或 SHA-256")
     bundle=directory/expected_file; meta=bundle.lstat()
-    if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1: raise RuntimeError("定版备份必须是单链接普通文件")
+    if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1: raise RuntimeError("定版备份必须是单链接普通文件（single-link regular file）")
     if meta.st_size<=0 or meta.st_size>MAX_BUNDLE_BYTES: raise ValueError("定版备份大小异常")
     digest=hashlib.sha256(); fd=open_private_file(bundle,os.O_RDONLY)
     with os.fdopen(fd,"rb") as handle:
