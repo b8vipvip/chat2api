@@ -41,17 +41,28 @@ def _fixture(tmp_path, monkeypatch, *, initial=False, tool_event_limit=6, user_t
     monkeypatch.setattr(recovery,"_account",lambda app,user_id: {"user_id":uid,"enabled":True} if user_id==uid else None)
     async def identity(app,user,key_id=None):
         assert user["user_id"]==uid and key_id=="owner-key"
-        return user,SimpleNamespace(key_id="owner-key")
+        return user,SimpleNamespace(
+            key_id="owner-key",name="Web Chat",kind="web_chat",
+            scopes=("chat","models"),auth_key_id="shared-key",
+        )
+    async def plugin_identity(app,user,web_principal):
+        assert user["user_id"]==uid and web_principal.key_id=="owner-key"
+        return SimpleNamespace(
+            key_id="owner-key",name="Web Chat plugin",kind="managed",
+            scopes=("chat","models"),auth_key_id="",
+        )
     monkeypatch.setattr(recovery,"resolve_owned_web_chat_principal",identity)
+    monkeypatch.setattr(recovery,"_plugin_execution_principal",plugin_identity)
     monkeypatch.setattr(recovery,"web_chat_model_decision",lambda *a:{"allowed":True})
     monkeypatch.setattr(recovery,"plugin_connection_binding",lambda *a:binding)
-    monkeypatch.setattr(
-        recovery,"_request",
-        lambda app,user_id: SimpleNamespace(scope={
-            "chat2api_mode1_web_chat":True,
-            "chat2api_web_chat_user_id":user_id,
-        }),
-    )
+    def fake_request(app,user_id,mode="mode1"):
+        scope={"chat2api_web_chat_user_id":user_id}
+        if mode=="mode1":
+            scope["chat2api_mode1_web_chat"]=True
+        else:
+            scope["chat2api_plugin_execution"]=True
+        return SimpleNamespace(scope=scope)
+    monkeypatch.setattr(recovery,"_request",fake_request)
     return clock,key,store,binding
 
 
@@ -80,7 +91,9 @@ def _mode1_provider_result(body, name):
 def test_planner_prompt_supports_explicit_mentions_and_autonomous_relevance():
     prompt = recovery._planner_prompt({"github": "binding", "gmail": "binding"})
     assert "[chat2api Web Chat plugin-planner system instruction]" in prompt
-    assert "chat2api read-only tool allowlist (JSON schemas)" in prompt
+    assert "chat2api provider tool allowlist" in prompt
+    assert "github.create_file" in prompt
+    assert "Mode 2 服务端插件任务规划阶段" in prompt
     assert "@GitHub" in prompt and "@Gmail" in prompt
     assert "不能要求用户每次手动选择插件" in prompt
     assert "GitHub 仓库" in prompt and "Gmail 邮件" in prompt
@@ -115,13 +128,18 @@ def test_server_plugin_start_persists_extended_budget_for_account_inventory(tmp_
 
 def test_detached_scheduler_resumes_results_plans_and_finishes_conversation(tmp_path,monkeypatch):
     clock,key,store,binding=_fixture(tmp_path,monkeypatch)
-    provider_calls,model_calls=[],[]
+    provider_calls,model_calls,model_modes=[],[],[]
     async def provider(user,provider,tool,args):
         provider_calls.append((provider,tool,args))
         return JSONResponse({"data":[{"number":12,"title":"Confirmed","body":"Full issue body"}]})
     async def adapter(body,request,client,rid,principal):
         assert principal.key_id=="owner-key"
         model_calls.append(rid)
+        model_modes.append((
+            request.scope.get("chat2api_mode1_web_chat") is True,
+            request.scope.get("chat2api_plugin_execution") is True,
+            principal.kind,
+        ))
         prompt=json.dumps(body.model_dump(),ensure_ascii=False)
         if "req_plugin_plan_" in rid:
             if len(model_calls)==1:
@@ -142,6 +160,9 @@ def test_detached_scheduler_resumes_results_plans_and_finishes_conversation(tmp_
     assert asyncio.run(recovery.recover_one(app,key))
     assert provider_calls==[("github","get_issue",{"repository":"owner/repo","issue_number":12})]
     assert len(model_calls)==3 and len(set(model_calls))==3
+    assert model_modes == [
+        (False,True,"managed"),(False,True,"managed"),(True,False,"web_chat"),
+    ]
     saved=store.get_for_user(*key[:2])
     answer=saved["messages"][-1]
     assert answer["content"]=="Verified issue #12." and not answer["pending"]
@@ -156,6 +177,57 @@ def test_detached_scheduler_resumes_results_plans_and_finishes_conversation(tmp_
     assert terminal_status["progress"]["tool_event_count"] == 2
     assert terminal_status["progress"]["last_tool_name"] == "github.get_issue"
     assert not asyncio.run(recovery.recover_one(app,key))
+
+
+
+
+def test_github_file_write_requires_explicit_intent_directory_read_and_absent_target():
+    user_text="@github 请把 Python 贪吃蛇写进 wikia2/test-git 仓库。"
+    repository="wikia2/test-git"
+    journal=[
+        {"tool":"github.get_repository","arguments":{"repository":repository},
+         "result":{"status":200,"body":{"data":[{"full_name":repository,"default_branch":"main"}]}}},
+        {"tool":"github.list_directory","arguments":{"repository":repository,"path":"","ref":"main"},
+         "result":{"status":200,"body":{"data":[{"path":"README.md","type":"file"}]}}},
+    ]
+    bindings={"github":"binding"}
+    args={"repository":repository,"path":"snake_game.py","content":"print('snake')",
+          "message":"Add Python snake game"}
+    assert recovery._allowed("github.create_file",args,user_text,journal,bindings)
+    assert not recovery._allowed("github.create_file",args,"@github 请查看仓库内容。",journal,bindings)
+    assert not recovery._allowed(
+        "github.create_file",args,user_text,journal,bindings,
+        write_intent_text="@github 不要写入任何文件，只查看仓库内容。",
+    )
+    existing={**args,"path":"README.md"}
+    assert not recovery._allowed("github.create_file",existing,user_text,journal,bindings)
+    without_directory=[journal[0]]
+    assert not recovery._allowed("github.create_file",args,user_text,without_directory,bindings)
+
+    created={
+        "tool":"github.create_file","arguments":args,
+        "result":{"status":200,"body":{"data":[{
+            "repository":repository,"path":"snake_game.py","branch":"main",
+            "readback_verified":True,"commit_sha":"c"*40,
+        }]}},
+    }
+    after_create=journal+[created]
+    read_args={"repository":repository,"path":"snake_game.py","ref":"main"}
+    assert recovery._allowed("github.get_file_contents",read_args,user_text,after_create,bindings)
+    file_sha="a"*40
+    readback={
+        "tool":"github.get_file_contents","arguments":read_args,
+        "result":{"status":200,"body":{"data":[{"sha":file_sha}]}},
+    }
+    update_args={
+        "repository":repository,"path":"snake_game.py","branch":"main","sha":file_sha,
+        "content":"print('snake v2')","message":"Update Python snake game",
+    }
+    assert recovery._allowed(
+        "github.update_file",update_args,"@github 请修改 wikia2/test-git/snake_game.py。",
+        after_create+[readback],bindings,
+    )
+
 
 
 def test_github_inventory_intent_requires_account_scope_and_count_or_list_language():
@@ -1521,13 +1593,13 @@ def test_current_turn_pr_results_take_priority_over_stale_cross_turn_locators():
     assert all('"freshness":"current_turn"' in message["content"] for message in messages[12:])
 
 
-def _verified_abort_planner_row(request_id, candidate, *, owner_key_id="owner-key"):
+def _verified_abort_planner_row(request_id, candidate, *, owner_key_id="owner-key", mode="mode2"):
     size=len(candidate)
     return {
         "request_id":request_id,
         "api_key_id":owner_key_id,
-        "web_chat_mode":True,
-        "execution_mode":"mode1",
+        "web_chat_mode":mode=="mode1",
+        "execution_mode":mode,
         "status":"error",
         "response_text":"",
         "response_text_available":False,
@@ -1673,9 +1745,15 @@ def test_preexisting_aborterror_planner_row_recovers_after_restart_without_redis
             return {}
     async def identity(app,user,key_id=None):
         assert key_id=="owner-key"
-        return user,SimpleNamespace(key_id="owner-key")
+        return user,SimpleNamespace(
+            key_id="owner-key",name="Web Chat",kind="web_chat",
+            scopes=("chat","models"),auth_key_id="shared-key",
+        )
     monkeypatch.setattr(recovery,"_account",lambda app,user_id:{"user_id":user_id,"enabled":True})
     monkeypatch.setattr(recovery,"resolve_owned_web_chat_principal",identity)
+    monkeypatch.setattr(recovery,"_plugin_execution_principal",lambda *args:SimpleNamespace(
+        key_id="owner-key",name="Web Chat plugin",kind="managed",scopes=("chat","models"),auth_key_id="",
+    ))
     monkeypatch.setattr(recovery,"web_chat_model_decision",lambda *args:{"allowed":True})
     def prohibited(*args):
         raise AssertionError("an existing terminal planner request must never be redispatched")
@@ -1700,7 +1778,10 @@ def test_aborterror_planner_candidate_is_never_reused_as_final_assistant_answer(
         def get_many_persisted(self,ids):
             return {}
     async def identity(app,user,key_id=None):
-        return user,SimpleNamespace(key_id="owner-key")
+        return user,SimpleNamespace(
+            key_id="owner-key",name="Web Chat",kind="web_chat",
+            scopes=("chat","models"),auth_key_id="shared-key",
+        )
     monkeypatch.setattr(recovery,"_account",lambda app,user_id:{"user_id":user_id,"enabled":True})
     monkeypatch.setattr(recovery,"resolve_owned_web_chat_principal",identity)
     monkeypatch.setattr(recovery,"web_chat_model_decision",lambda *args:{"allowed":True})
@@ -1711,10 +1792,10 @@ def test_aborterror_planner_candidate_is_never_reused_as_final_assistant_answer(
             app,"alice",{"apiKeyId":"owner-key"},"gpt-6",
             {"request_id":request_id,"new":False},[],planner=False,
         ))
-    except RuntimeError as error:
-        assert str(error)=="original request failed"
+    except PermissionError as error:
+        assert str(error)=="request owner or execution mode mismatch"
     else:
-        raise AssertionError("unverified planner JSON must never become a user-visible final answer")
+        raise AssertionError("a Mode 2 planner snapshot must never become a user-visible final answer")
 
 
 

@@ -94,6 +94,10 @@ class ManagedApiKey:
     charged_requests: dict[str, int] | None = None
     # Internal account-scoped identity; never exposed as a user-manageable API key.
     internal_owner_user_id: str | None = None
+    # A normal user-owned Mode 2 key reserved for server-side Web Chat plugin planning.
+    # Unlike internal_owner_user_id, this key is intentionally visible/manageable by its owner.
+    plugin_owner_user_id: str | None = None
+    plugin_purpose: str | None = None
     # Prevent automatic workspace rebinding after an administrator explicitly unbinds it.
     tenant_binding_initialized: bool = False
 
@@ -116,6 +120,7 @@ class ManagedApiKey:
             "expired": _expired(self.expires_at),
             "revoked_at": to_beijing_iso(self.revoked_at) if self.revoked_at else None,
             "scopes": scopes,
+            "purpose": self.plugin_purpose or None,
             "secret_recoverable": bool(self.token_ciphertext),
         }
 
@@ -283,6 +288,71 @@ class ApiKeyStore:
                 kind="web_chat",
                 scopes=tuple(item.scopes or ["chat", "models", "files", "images", "audio"]),
             )
+
+    async def ensure_web_chat_plugin_key(self, user_id: str) -> tuple[ApiPrincipal, str]:
+        """Create/reuse a user-owned Mode 2 key dedicated to Web Chat plugin tasks.
+
+        The encrypted token is returned only to trusted server code. It is never
+        sent to the browser, and the key remains visible/manageable by its owner.
+        """
+        owner = str(user_id or "").strip()
+        if not owner or len(owner) > 128:
+            raise ValueError("Invalid Web Chat plugin key owner")
+        if not self.cipher:
+            raise ValueError("Server data encryption key is unavailable")
+        async with self.lock:
+            matches = [
+                item for item in self.keys.values()
+                if item.plugin_owner_user_id == owner and item.plugin_purpose == "web_chat_plugin"
+            ]
+            if len(matches) > 1:
+                raise ValueError("Multiple Web Chat plugin API keys exist for this account")
+            if matches:
+                item = matches[0]
+                if (
+                    item.revoked_at or not item.enabled or _expired(item.expires_at)
+                    or (item.token_quota is not None and item.tokens_used >= item.token_quota)
+                ):
+                    raise ValueError("Web Chat plugin API Key is disabled, expired, or exhausted")
+                if not item.token_ciphertext:
+                    raise ValueError("Web Chat plugin API Key secret is not recoverable")
+                try:
+                    raw = self.cipher.decrypt(item.token_ciphertext.encode("ascii")).decode("utf-8")
+                except (InvalidToken, ValueError) as error:
+                    raise ValueError("Web Chat plugin API Key secret cannot be decrypted") from error
+                if token_hash(raw) != item.token_hash:
+                    raise ValueError("Web Chat plugin API Key secret failed integrity validation")
+                scopes = tuple(item.scopes or [])
+                if not {"chat", "models"}.issubset(set(scopes)):
+                    raise ValueError("Web Chat plugin API Key lacks chat/models permissions")
+                return ApiPrincipal(
+                    key_id=item.key_id, name=item.name, kind="managed", scopes=scopes,
+                ), raw
+
+            raw = "sk-chat2api-" + secrets.token_urlsafe(32)
+            key_id = ""
+            while not key_id or key_id in self.keys:
+                key_id = "key_" + secrets.token_urlsafe(9).replace("-", "").replace("_", "")
+            item = ManagedApiKey(
+                key_id=key_id,
+                name="Web Chat 插件调用专用",
+                token_hash=token_hash(raw),
+                prefix=raw[:20],
+                created_at=utc_now(),
+                scopes=["chat", "models"],
+                token_ciphertext=self.cipher.encrypt(raw.encode("utf-8")).decode("ascii"),
+                plugin_owner_user_id=owner,
+                plugin_purpose="web_chat_plugin",
+            )
+            self.keys[key_id] = item
+            try:
+                await self.save()
+            except Exception:
+                self.keys.pop(key_id, None)
+                raise
+            return ApiPrincipal(
+                key_id=key_id, name=item.name, kind="managed", scopes=("chat", "models"),
+            ), raw
 
     async def purge_web_chat_user_key(self, user_id: str) -> int:
         """Delete only internal Web Chat keys owned by an expired guest identity."""

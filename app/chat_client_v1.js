@@ -2867,6 +2867,13 @@
     return selfScope && repositoryScope && requestIntent;
   }
 
+  function isGithubWriteTaskRequest(text) {
+    const value = String(text || "");
+    const githubScope = /(?:@github|\bgithub\b)/i.test(value);
+    const writeIntent = /(?:写入|写进|写到|直接放入|提交(?:代码|文件)?|创建(?:一个|新)?文件|新增文件|添加文件|修改|更新|编辑|覆盖|替换|修复|改写|删除|移除|创建.{0,12}(?:分支|PR|pull\s*request)|新建.{0,12}(?:分支|PR|pull\s*request)|合并.{0,12}(?:PR|pull\s*request)|\bwrite\b|\bcreate\b|\bcommit\b|\bpush\b|\bmodify\b|\bupdate\b|\bedit\b|\bdelete\b|\bmerge\b)/i.test(value);
+    return githubScope && writeIntent;
+  }
+
   function setPluginSelected(providerId, checked) {
     if (state.streaming) {
       toast("当前回复完成后再修改插件选择。");
@@ -8355,7 +8362,7 @@
     const turnPluginProviders = resumeFrom ? [] : [...new Set([...(state.selectedPlugins || []), ...explicitPluginProviders])]
       .filter(provider => ["github","gmail"].includes(provider)).slice(0,2);
     const extendedGithubToolBudget = turnPluginProviders.includes("github")
-      && isGithubAccountRepositoryRequest(clean);
+      && (isGithubAccountRepositoryRequest(clean) || isGithubWriteTaskRequest(clean));
     const conversation = currentConversation() || createConversation();
     const resumedEvidence = resumeFrom ? buildPluginResumeEvidence(resumeFrom) : [];
     if (resumeFrom && (conversation.messages.at(-1) !== resumeFrom ||

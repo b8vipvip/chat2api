@@ -116,7 +116,7 @@ function makeHarness({selectedPlugins = ["github"], catalog = null, planner = []
   );
   const selectionApi = vm.runInNewContext(
     "(() => { " + selectionSource + "\nreturn {" +
-      "pluginAutoUseStorageKey,restorePluginSelection,normalizePluginMention,pluginMentionAliases,resolvePluginMentions,isGithubAccountRepositoryRequest}; })()",
+      "pluginAutoUseStorageKey,restorePluginSelection,normalizePluginMention,pluginMentionAliases,resolvePluginMentions,isGithubAccountRepositoryRequest,isGithubWriteTaskRequest}; })()",
     context,
   );
   return {
@@ -2446,4 +2446,15 @@ test("GitHub planner distinguishes explicit write intent and keeps repository pe
   assert.ok(prompt.includes("chat2api authorized read/write tool allowlist"));
   assert.match(source,/write_authorization_required/);
   assert.match(source,/授权公开仓库写入/);
+});
+
+
+
+test("explicit GitHub write requests receive the extended server multi-round budget", () => {
+  const {selectionApi} = makeHarness();
+  const writeRequest = "@github 请写一个 Python 贪吃蛇，直接写进 wikia2/test-git 仓库";
+  const readRequest = "@github 查看 wikia2/test-git 仓库有哪些文件";
+  assert.equal(selectionApi.isGithubWriteTaskRequest(writeRequest), true);
+  assert.equal(selectionApi.isGithubWriteTaskRequest(readRequest), false);
+  assert.match(source, /extendedGithubToolBudget\s*=\s*turnPluginProviders\.includes\("github"\)\s*&&\s*\(isGithubAccountRepositoryRequest\(clean\)\s*\|\|\s*isGithubWriteTaskRequest\(clean\)\)/);
 });

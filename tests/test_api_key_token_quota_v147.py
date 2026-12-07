@@ -100,3 +100,35 @@ def test_replayed_usage_retry_persists_ledger_after_interrupted_save(tmp_path):
         assert reloaded.keys[key_id].tokens_used == 17
 
     asyncio.run(scenario())
+
+
+
+def test_web_chat_plugin_key_is_user_owned_mode2_scoped_and_reused(tmp_path):
+    async def scenario():
+        store = ApiKeyStore(tmp_path, "plugin-key-secret")
+        first, token = await store.ensure_web_chat_plugin_key("user-plugin-1")
+        assert first.kind == "managed"
+        assert first.scopes == ("chat", "models")
+        assert store.keys[first.key_id].plugin_owner_user_id == "user-plugin-1"
+        assert store.keys[first.key_id].plugin_purpose == "web_chat_plugin"
+        assert store.keys[first.key_id].internal_owner_user_id is None
+        assert store.get_public(first.key_id)["purpose"] == "web_chat_plugin"
+        assert await store.authenticate(token) is not None
+
+        reloaded = ApiKeyStore(tmp_path, "plugin-key-secret")
+        await reloaded.load()
+        second, second_token = await reloaded.ensure_web_chat_plugin_key("user-plugin-1")
+        assert second.key_id == first.key_id
+        assert second_token == token
+        other, _ = await reloaded.ensure_web_chat_plugin_key("user-plugin-2")
+        assert other.key_id != first.key_id
+
+        await reloaded.update(first.key_id, enabled=False)
+        try:
+            await reloaded.ensure_web_chat_plugin_key("user-plugin-1")
+        except ValueError as error:
+            assert "disabled" in str(error)
+        else:
+            raise AssertionError("a disabled plugin key must not be silently recreated or re-enabled")
+
+    asyncio.run(scenario())
