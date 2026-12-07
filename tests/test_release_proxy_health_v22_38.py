@@ -54,8 +54,8 @@ def test_release_versions_are_explicit_and_consistent() -> None:
     assert 'REQUIRED_BUNDLE = "0.22.322"' in preflight
     assert 'REQUIRED_BUNDLE = "0.22.322"' in contract
     assert 'REQUIRED_BUNDLE = "0.22.322"' in contract71
-    assert '__version__ = "0.7.3"' in package
-    assert 'version = "0.7.3"' in project
+    assert '__version__ = "0.7.4"' in package
+    assert 'version = "0.7.4"' in project
 
     for token in (
         '"network_response_recovery": True',

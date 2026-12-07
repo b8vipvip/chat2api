@@ -109,6 +109,7 @@ def test_v0_22_311_request_recovery_and_request_history_features_are_advertised(
     assert "webchat-github-mutation-outcome-fence-v1" in RUNTIME_FEATURE_REVISION
     assert "github-commit-object-readback-v1" in RUNTIME_FEATURE_REVISION
     assert "mode1-citation-source-popover-interaction-v1" in RUNTIME_FEATURE_REVISION
+    assert "python-package-074-contract-v1" in RUNTIME_FEATURE_REVISION
     assert "github-pr-merge-head-sha-guard-v1" in RUNTIME_FEATURE_REVISION
     assert "request-aborted-sse-native-id-v291" in RUNTIME_FEATURE_REVISION
     assert "image-intent-clause-boundary-v1" in RUNTIME_FEATURE_REVISION
