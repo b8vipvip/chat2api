@@ -15,9 +15,10 @@ const productionLimit = vm.runInNewContext(source.slice(limitStart, limitEnd) + 
 });
 
 const intentStart = source.indexOf("  function isGithubAccountRepositoryRequest(");
-const intentEnd = source.indexOf("\n  function ", intentStart + 1);
+const intentEnd = source.indexOf("\n  function setPluginSelected(", intentStart + 1);
 assert.ok(intentStart >= 0 && intentEnd > intentStart);
 const intentHelper = source.slice(intentStart, intentEnd);
+assert.ok(intentHelper.includes("function isGithubWriteTaskRequest("));
 const start = source.indexOf("  function appendDelta(");
 const end = source.indexOf("  async function loadModels(", start);
 assert.ok(start >= 0 && end > start);
