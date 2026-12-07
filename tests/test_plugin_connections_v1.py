@@ -3105,6 +3105,12 @@ def test_github_create_file_uses_bound_public_write_grant_and_checks_push_permis
                     "private": False, "archived": False, "default_branch": "main",
                     "permissions": {"push": True},
                 })
+            if url == "https://api.github.com/repos/acme/project/contents/src/hello.py":
+                assert kwargs.get("params") == {"ref": "main"}
+                return FakeResponse({
+                    "type": "file", "sha": "a" * 40, "size": len("print('hello')\n"),
+                    "content": base64.b64encode(b"print('hello')\n").decode("ascii"),
+                })
             raise AssertionError("Unexpected GitHub GET: " + url)
         async def put(self, url, **kwargs):
             calls.append(("PUT", url, kwargs))
@@ -3146,8 +3152,9 @@ def test_github_create_file_uses_bound_public_write_grant_and_checks_push_permis
         assert row["path"] == "src/hello.py"
         assert row["branch"] == "main"
         assert row["commit_sha"] == "b" * 40
+        assert row["readback_verified"] is True
         assert "user-a-public-write-token" not in written.text
-        assert [call[0] for call in calls] == ["GET", "GET", "PUT"]
+        assert [call[0] for call in calls] == ["GET", "GET", "PUT", "GET"]
 
         login_b = client.post(
             "/api/user/login",
@@ -3164,7 +3171,79 @@ def test_github_create_file_uses_bound_public_write_grant_and_checks_push_permis
             },
         )
         assert denied.status_code == 409
-        assert len(calls) == 3
+        assert len(calls) == 4
+
+
+def test_github_file_write_does_not_report_success_when_readback_content_mismatches(tmp_path: Path, monkeypatch):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider(
+        "github", enabled=True, client_id="gh-client",
+        client_secret="gh-secret", private_repos=False,
+    )
+    writes = []
+    class FakeResponse:
+        status_code = 200
+        headers = {}
+        def __init__(self, payload):
+            self.payload = payload
+        def json(self):
+            return self.payload
+        def raise_for_status(self):
+            return None
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def get(self, url, **kwargs):
+            if url == "https://api.github.com/user":
+                return FakeResponse({"id": 42, "login": "octocat"})
+            if url == "https://api.github.com/repos/acme/project":
+                return FakeResponse({
+                    "private": False, "archived": False, "default_branch": "main",
+                    "permissions": {"push": True},
+                })
+            if url == "https://api.github.com/repos/acme/project/contents/new.py":
+                return FakeResponse({
+                    "type": "file", "sha": "c" * 40, "size": 5,
+                    "content": base64.b64encode(b"wrong").decode("ascii"),
+                })
+            raise AssertionError("Unexpected GitHub GET: " + url)
+        async def put(self, url, **kwargs):
+            writes.append(url)
+            return FakeResponse({
+                "content": {"sha": "a" * 40},
+                "commit": {"sha": "b" * 40},
+            })
+    monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+    with TestClient(app) as client:
+        user = register(client, "github-readback-mismatch@example.com")
+        store.save_connection(
+            user["user_id"], "github", "42", "octocat",
+            "write-token", "", ["read:user", "public_repo"], None,
+        )
+        login = client.post(
+            "/api/user/login",
+            json={"email": "github-readback-mismatch@example.com", "password": PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+        response = client.post(
+            "/api/user/plugins/github/tools/create_file",
+            headers=ORIGIN,
+            json={
+                "repository": "acme/project", "path": "new.py",
+                "content": "right", "message": "Add file",
+            },
+        )
+        assert response.status_code == 409
+        assert "回读内容或 Blob SHA 不一致" in response.json()["detail"]
+        assert len(writes) == 1
+
+
 
 
 @pytest.mark.parametrize(
@@ -3269,8 +3348,9 @@ def test_github_update_and_delete_file_use_optimistic_blob_sha(
     class FakeResponse:
         status_code = 200
         headers = {}
-        def __init__(self, payload):
+        def __init__(self, payload, status_code=200):
             self.payload = payload
+            self.status_code = status_code
         def json(self):
             return self.payload
         def raise_for_status(self):
@@ -3290,7 +3370,16 @@ def test_github_update_and_delete_file_use_optimistic_blob_sha(
                     "private": False, "archived": False, "default_branch": "main",
                     "permissions": {"push": True},
                 })
-            raise AssertionError("Unexpected GET: " + url)
+            if url == "https://api.github.com/repos/acme/project/contents/src/app.py":
+                assert kwargs.get("params") == {"ref": "main"}
+                if tool_name == "update_file":
+                    return FakeResponse({
+                        "type": "file", "sha": "c" * 40,
+                        "size": len("print('updated')"),
+                        "content": base64.b64encode(b"print('updated')").decode("ascii"),
+                    })
+                return FakeResponse({}, status_code=404)
+            raise AssertionError("Unexpected GitHub GET: " + url)
         async def put(self, url, **kwargs):
             write_calls.append(("PUT", url, kwargs["json"]))
             return FakeResponse({"content": {"sha": "c" * 40}, "commit": {"sha": "d" * 40}})
@@ -3319,6 +3408,7 @@ def test_github_update_and_delete_file_use_optimistic_blob_sha(
         assert write_calls[0][1].endswith(expected_suffix)
         assert write_calls[0][2]["sha"] == "a" * 40
         assert response.json()["data"][0]["commit_sha"] == "d" * 40
+        assert response.json()["data"][0]["readback_verified"] is True
 
 
 @pytest.mark.parametrize("tool_name", ["create_branch", "create_pull_request", "merge_pull_request"])
@@ -3332,6 +3422,7 @@ def test_github_branch_and_pull_request_write_tools_call_scoped_api_endpoints(
         client_secret="gh-secret", private_repos=False,
     )
     writes = []
+    merge_written = False
     class FakeResponse:
         status_code = 200
         headers = {}
@@ -3358,7 +3449,19 @@ def test_github_branch_and_pull_request_write_tools_call_scoped_api_endpoints(
                 })
             if url == "https://api.github.com/repos/acme/project/git/ref/heads/main":
                 return FakeResponse({"object": {"sha": "c" * 40}})
+            if url == "https://api.github.com/repos/acme/project/git/ref/heads/feature/demo":
+                return FakeResponse({"ref": "refs/heads/feature/demo", "object": {"sha": "c" * 40}})
             if url == "https://api.github.com/repos/acme/project/pulls/12":
+                if tool_name == "create_pull_request":
+                    return FakeResponse({
+                        "number": 12, "state": "open", "draft": False,
+                        "head": {"ref": "feature/demo"}, "base": {"ref": "main"},
+                    })
+                if merge_written:
+                    return FakeResponse({
+                        "state": "closed", "merged_at": "2026-12-07T01:00:00Z",
+                        "merge_commit_sha": "e" * 40,
+                    })
                 return FakeResponse({"state": "open", "merged": False, "mergeable": True, "head": {"sha": "f" * 40}})
             raise AssertionError("Unexpected GET: " + url)
         async def post(self, url, **kwargs):
@@ -3372,7 +3475,9 @@ def test_github_branch_and_pull_request_write_tools_call_scoped_api_endpoints(
                 })
             raise AssertionError("Unexpected POST: " + url)
         async def put(self, url, **kwargs):
+            nonlocal merge_written
             writes.append(("PUT", url, kwargs["json"]))
+            merge_written = True
             return FakeResponse({"merged": True, "sha": "e" * 40, "message": "Pull Request successfully merged"})
     monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
     with TestClient(app) as client:
@@ -3403,13 +3508,16 @@ def test_github_branch_and_pull_request_write_tools_call_scoped_api_endpoints(
         if tool_name == "create_branch":
             assert writes[0][0] == "POST" and writes[0][1].endswith("/git/refs")
             assert response.json()["data"][0]["branch"] == "feature/demo"
+            assert response.json()["data"][0]["readback_verified"] is True
         elif tool_name == "create_pull_request":
             assert writes[0][0] == "POST" and writes[0][1].endswith("/pulls")
             assert response.json()["data"][0]["number"] == 12
+            assert response.json()["data"][0]["readback_verified"] is True
         else:
             assert writes[0][0] == "PUT" and writes[0][1].endswith("/pulls/12/merge")
             assert writes[0][2]["sha"] == "f" * 40
             assert response.json()["data"][0]["merge_commit_sha"] == "e" * 40
+            assert response.json()["data"][0]["readback_verified"] is True
 
 
 @pytest.mark.parametrize(

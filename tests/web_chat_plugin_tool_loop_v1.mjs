@@ -4,6 +4,11 @@ import fs from "node:fs";
 import vm from "node:vm";
 
 const source = fs.readFileSync("app/chat_client_v1.js", "utf8");
+const contextRowsStart = source.indexOf("  function pluginContextRows(");
+const contextRowsEnd = source.indexOf("\n  function selectedPluginToolDefinitions(", contextRowsStart);
+assert.ok(contextRowsStart >= 0 && contextRowsEnd > contextRowsStart,
+  "GitHub tool result context shaping must be available to the isolated planner harness");
+const contextRowsSource = source.slice(contextRowsStart, contextRowsEnd);
 const start = source.indexOf("  function selectedPluginToolDefinitions(explicitProviders = []) {");
 const end = source.indexOf("  function renderPluginCatalog() {", start);
 assert.ok(start >= 0 && end > start, "plugin tool loop source anchors must exist");
@@ -16,7 +21,7 @@ const activityEnd = source.indexOf("\n  function renderToolActivity(", activityS
 assert.ok(activityStart >= 0 && activityEnd > activityStart,
   "completed GitHub tool activity visibility filter must be available");
 const activitySource = source.slice(activityStart, activityEnd);
-const helperSource = source.slice(start, end) + "\n" + source.slice(toolNameStart, toolNameEnd)
+const helperSource = contextRowsSource + "\n" + source.slice(start, end) + "\n" + source.slice(toolNameStart, toolNameEnd)
   + "\n" + activitySource;
 const callToolStart = source.indexOf("  async function callPluginTool(");
 const callToolEnd = source.indexOf("\n\n  function pluginContextRows(", callToolStart);
@@ -105,7 +110,7 @@ function makeHarness({selectedPlugins = ["github"], catalog = null, planner = []
   };
   const api = vm.runInNewContext(
     "(() => { " + helperSource + "\nreturn {" +
-      "selectedPluginToolDefinitions,parsePluginToolPlan,validatePluginToolArguments," +
+      "pluginContextRows,selectedPluginToolDefinitions,parsePluginToolPlan,validatePluginToolArguments," +
       "executePluginToolCall,runAutonomousPluginToolLoop,buildPluginPlannerPrompt,visibleToolActivityEvents}; })()",
     context,
   );
@@ -382,6 +387,65 @@ test("only selected and connected plugins are exposed to the model", () => {
     "github.get_workflow_job_logs","github.get_workflow_step_logs",
     "github.list_pull_review_threads","github.list_pull_review_thread_comments",
   ]);
+});
+
+
+test("GitHub write tool results preserve safe operation, SHA and readback metadata", () => {
+  const h = makeHarness({selectedPlugins:["github"]});
+  const sha = "b".repeat(40);
+  const rows = h.api.pluginContextRows("github","create_file",[{
+    operation:"created",repository:"acme/project",path:"src/hello.py",branch:"main",
+    commit_sha:sha,content_sha:"a".repeat(40),url:"https://github.com/acme/project/blob/main/src/hello.py",
+    readback_verified:true,content:"must not be forwarded",access_token:"must not be forwarded",
+  }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(rows)),[{
+    operation:"created",repository:"acme/project",path:"src/hello.py",branch:"main",
+    base_ref:"",base_sha:"",commit_sha:sha,content_sha:"a".repeat(40),
+    number:null,pull_number:null,title:"",state:"",draft:false,head:"",base:"",
+    merge_method:"",merge_commit_sha:"",message:"",
+    url:"https://github.com/acme/project/blob/main/src/hello.py",readback_verified:true,
+  }]);
+  assert.ok(!JSON.stringify(rows).includes("must not be forwarded"));
+});
+
+test("GitHub file write result and verified Commit SHA reach the next planner round", async () => {
+  const commitSha = "b".repeat(40);
+  const h = makeHarness({
+    selectedPlugins:["github"],
+    planner:[
+      JSON.stringify({tool_calls:[{
+        name:"github.create_file",
+        arguments:{
+          repository:"acme/project",path:"src/hello.py",
+          content:"print('hello')\\n",message:"Add hello script",
+        },
+      }]}),
+      '{"tool_calls":[]}',
+    ],
+    toolHandler:async (provider,tool,args) => {
+      assert.equal(provider,"github");
+      assert.equal(tool,"create_file");
+      assert.equal(args.repository,"acme/project");
+      return {data:[{
+        operation:"created",repository:"acme/project",path:"src/hello.py",branch:"main",
+        commit_sha:commitSha,content_sha:"a".repeat(40),
+        url:"https://github.com/acme/project/blob/main/src/hello.py",
+        readback_verified:true,
+      }]};
+    },
+  });
+  const messages=[{role:"user",content:"@GitHub 请在 acme/project 仓库创建 src/hello.py，写入示例脚本"}];
+  const result=await h.api.runAutonomousPluginToolLoop(
+    messages,h.assistant,"key-1",h.recoveryApi,"req-github-write-result",
+  );
+  assert.equal(result.toolCalls,1);
+  const toolMessage=messages.find(item=>item.role==="tool");
+  assert.ok(toolMessage);
+  assert.match(toolMessage.content,/commit_sha/);
+  assert.match(toolMessage.content,new RegExp(commitSha));
+  assert.match(toolMessage.content,/readback_verified/);
+  assert.match(h.assistant.toolEvents[0].output,/回读验证成功/);
+  assert.match(h.assistant.toolEvents[0].output,new RegExp(commitSha));
 });
 
 test("plugin planner explicitly forbids Worker-native GitHub and connected apps", () => {

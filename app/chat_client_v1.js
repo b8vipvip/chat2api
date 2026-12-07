@@ -3010,6 +3010,33 @@
       }));
     }
     if (providerId === "github") {
+      if ([
+        "create_file","update_file","delete_file",
+        "create_branch","create_pull_request","merge_pull_request",
+      ].includes(toolName)) {
+        return rows.slice(0,1).map(row => ({
+          operation:String(row.operation || "").slice(0,60),
+          repository:String(row.repository || "").slice(0,240),
+          path:String(row.path || "").slice(0,500),
+          branch:String(row.branch || "").slice(0,240),
+          base_ref:String(row.base_ref || "").slice(0,240),
+          base_sha:String(row.base_sha || "").slice(0,40),
+          commit_sha:String(row.commit_sha || "").slice(0,40),
+          content_sha:String(row.content_sha || "").slice(0,40),
+          number:Number.isSafeInteger(row.number) ? row.number : null,
+          pull_number:Number.isSafeInteger(row.pull_number) ? row.pull_number : null,
+          title:String(row.title || "").slice(0,256),
+          state:String(row.state || "").slice(0,40),
+          draft:row.draft === true,
+          head:String(row.head || "").slice(0,240),
+          base:String(row.base || "").slice(0,240),
+          merge_method:String(row.merge_method || "").slice(0,20),
+          merge_commit_sha:String(row.merge_commit_sha || "").slice(0,40),
+          message:String(row.message || "").slice(0,500),
+          url:String(row.url || "").slice(0,2048),
+          readback_verified:row.readback_verified === true,
+        }));
+      }
       if (toolName === "list_user_repositories") {
         return rows.slice(0,50).map(row => ({
           full_name:String(row.full_name || "").slice(0,240),
@@ -4253,6 +4280,26 @@
       } else if (rawName === "github.analyze_user_repositories") {
         event.output = "已分析当前授权 GitHub 账户第 " + String(pagination?.page || args.page || 1)
           + " 页，共 " + rows.length + " 个仓库；" + (pagination?.has_more ? "还有后续页面。" : "已到当前结果末页。");
+      } else if ([
+        "github.create_file","github.update_file","github.delete_file",
+        "github.create_branch","github.create_pull_request","github.merge_pull_request",
+      ].includes(rawName)) {
+        const writeResult = safeRows[0] || {};
+        const actionLabels = {
+          created:"创建文件",updated:"修改文件",deleted:"删除文件",
+          created_branch:"创建分支",created_pull_request:"创建 PR",
+          merged_pull_request:"合并 PR",
+        };
+        const action = actionLabels[writeResult.operation] || "写入操作";
+        const target = String(writeResult.repository || args.repository || "")
+          + (writeResult.path ? "/" + writeResult.path : "")
+          + (writeResult.branch ? "（" + writeResult.branch + "）" : "");
+        const sha = String(writeResult.commit_sha || writeResult.merge_commit_sha || writeResult.base_sha || "");
+        event.output = "GitHub " + action + "：" + target
+          + (sha ? "；SHA " + sha : "")
+          + (writeResult.readback_verified
+            ? "；回读验证成功。"
+            : "；回读验证未确认，请先核对仓库状态，不要盲目重试。");
       } else {
         event.output = "完成，返回 " + rows.length + " 条记录。"
           + (pagination ? " 第 " + pagination.page + " 页" + (pagination.has_more ? "，还有更多结果" : "，已到末页") : "");

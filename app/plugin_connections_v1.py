@@ -3129,6 +3129,72 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             if payload.get("branch") is not None else None
                         )
                         write_url = "https://api.github.com/repos/" + repository
+
+                        async def github_write_readback(
+                            url: str, *, params: dict[str, Any] | None = None,
+                            expected_status: int = 200,
+                        ) -> dict[str, Any] | None:
+                            """Confirm a successful write without replaying it on an uncertain readback."""
+                            try:
+                                response = await github_request(
+                                    "GET", url, params=params, headers=github_headers,
+                                )
+                            except (httpx.HTTPError, HTTPException, ValueError) as exc:
+                                raise HTTPException(
+                                    409,
+                                    "GitHub 已接受写入请求，但回读验证无法完成；请先重新读取目标状态，确认实际结果后再操作，禁止盲目重试",
+                                    headers=_PRIVATE_HEADERS,
+                                ) from exc
+                            status = getattr(response, "status_code", 0)
+                            if status != expected_status:
+                                raise HTTPException(
+                                    409,
+                                    f"GitHub 已接受写入请求，但回读验证未确认（HTTP {status}）；请先重新读取目标状态，确认实际结果后再操作，禁止盲目重试",
+                                    headers=_PRIVATE_HEADERS,
+                                )
+                            if expected_status == 404:
+                                return None
+                            try:
+                                row = response.json()
+                            except (ValueError, AttributeError) as exc:
+                                raise HTTPException(
+                                    409, "GitHub 已接受写入请求，但回读验证返回了无效数据；请先重新读取目标状态，不要盲目重试",
+                                    headers=_PRIVATE_HEADERS,
+                                ) from exc
+                            if not isinstance(row, dict):
+                                raise HTTPException(
+                                    409, "GitHub 已接受写入请求，但回读验证返回的数据格式无效；请先重新读取目标状态，不要盲目重试",
+                                    headers=_PRIVATE_HEADERS,
+                                )
+                            return row
+
+                        async def github_verify_file_contents(
+                            encoded_path: str, target_branch: str, expected_content: str, expected_sha: str,
+                        ) -> None:
+                            row = await github_write_readback(
+                                write_url + "/contents/" + encoded_path,
+                                params={"ref": target_branch},
+                            )
+                            encoded_content = row.get("content") if isinstance(row, dict) else None
+                            if row.get("type") != "file" or not isinstance(encoded_content, str):
+                                raise HTTPException(
+                                    409, "GitHub 已返回文件写入结果，但回读未取得目标文件；请先核对仓库状态，不要重复提交",
+                                    headers=_PRIVATE_HEADERS,
+                                )
+                            try:
+                                decoded_content = base64.b64decode("".join(encoded_content.split()), validate=True)
+                            except (ValueError, TypeError) as exc:
+                                raise HTTPException(
+                                    409, "GitHub 已返回文件写入结果，但回读内容无法解码；请先核对仓库状态，不要重复提交",
+                                    headers=_PRIVATE_HEADERS,
+                                ) from exc
+                            if (decoded_content != expected_content.encode("utf-8")
+                                    or str(row.get("sha") or "").lower() != expected_sha.lower()):
+                                raise HTTPException(
+                                    409, "GitHub 已返回文件写入结果，但回读内容或 Blob SHA 不一致；请先核对仓库状态，不要重复提交",
+                                    headers=_PRIVATE_HEADERS,
+                                )
+
                         if tool_name == "create_file":
                             path, encoded_path = _github_file_path(payload.get("path"))
                             content = payload.get("content")
@@ -3153,12 +3219,15 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             content_sha = str((file_row or {}).get("sha") or "")
                             if not re.fullmatch(r"[0-9a-fA-F]{40}", commit_sha) or not re.fullmatch(r"[0-9a-fA-F]{40}", content_sha):
                                 raise HTTPException(502, "GitHub 未返回可验证的文件提交 SHA", headers=_PRIVATE_HEADERS)
-                            target_branch = branch or default_branch or ""
+                            target_branch = branch or default_branch
+                            if not target_branch:
+                                raise HTTPException(409, "GitHub 未返回有效默认分支，无法验证文件写入目标", headers=_PRIVATE_HEADERS)
+                            await github_verify_file_contents(encoded_path, target_branch, content, content_sha)
                             data = [{
                                 "operation": "created", "repository": repository, "path": path,
                                 "branch": target_branch, "commit_sha": commit_sha,
-                                "content_sha": content_sha,
-                                "url": "https://github.com/" + repository + "/blob/" + quote(target_branch, safe="/") + "/" + encoded_path if target_branch else "https://github.com/" + repository,
+                                "content_sha": content_sha, "readback_verified": True,
+                                "url": "https://github.com/" + repository + "/blob/" + quote(target_branch, safe="/") + "/" + encoded_path,
                             }]
                         elif tool_name == "update_file":
                             path, encoded_path = _github_file_path(payload.get("path"))
@@ -3185,12 +3254,15 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             content_sha = str((file_row or {}).get("sha") or "")
                             if not re.fullmatch(r"[0-9a-fA-F]{40}", commit_sha) or not re.fullmatch(r"[0-9a-fA-F]{40}", content_sha):
                                 raise HTTPException(502, "GitHub 未返回可验证的文件提交 SHA", headers=_PRIVATE_HEADERS)
-                            target_branch = branch or default_branch or ""
+                            target_branch = branch or default_branch
+                            if not target_branch:
+                                raise HTTPException(409, "GitHub 未返回有效默认分支，无法验证文件写入目标", headers=_PRIVATE_HEADERS)
+                            await github_verify_file_contents(encoded_path, target_branch, content, content_sha)
                             data = [{
                                 "operation": "updated", "repository": repository, "path": path,
                                 "branch": target_branch, "commit_sha": commit_sha,
-                                "content_sha": content_sha,
-                                "url": "https://github.com/" + repository + "/blob/" + quote(target_branch, safe="/") + "/" + encoded_path if target_branch else "https://github.com/" + repository,
+                                "content_sha": content_sha, "readback_verified": True,
+                                "url": "https://github.com/" + repository + "/blob/" + quote(target_branch, safe="/") + "/" + encoded_path,
                             }]
                         elif tool_name == "delete_file":
                             path, encoded_path = _github_file_path(payload.get("path"))
@@ -3209,10 +3281,18 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             commit_sha = str((commit or {}).get("sha") or "")
                             if not re.fullmatch(r"[0-9a-fA-F]{40}", commit_sha):
                                 raise HTTPException(502, "GitHub 未返回可验证的删除提交 SHA", headers=_PRIVATE_HEADERS)
+                            target_branch = branch or default_branch
+                            if not target_branch:
+                                raise HTTPException(409, "GitHub 未返回有效默认分支，无法验证文件删除目标", headers=_PRIVATE_HEADERS)
+                            await github_write_readback(
+                                write_url + "/contents/" + encoded_path,
+                                params={"ref": target_branch}, expected_status=404,
+                            )
                             data = [{
                                 "operation": "deleted", "repository": repository, "path": path,
-                                "branch": branch or default_branch or "", "commit_sha": commit_sha,
-                                "content_sha": "", "url": "https://github.com/" + repository,
+                                "branch": target_branch, "commit_sha": commit_sha,
+                                "content_sha": "", "readback_verified": True,
+                                "url": "https://github.com/" + repository,
                             }]
                         elif tool_name == "create_branch":
                             new_branch = _github_branch_name(payload.get("branch"))
@@ -3234,9 +3314,20 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             created_ref = str(raw.get("ref") or "") if isinstance(raw, dict) else ""
                             if created_ref != "refs/heads/" + new_branch:
                                 raise HTTPException(502, "GitHub 未确认创建目标分支", headers=_PRIVATE_HEADERS)
+                            verified_ref = await github_write_readback(
+                                write_url + "/git/ref/heads/" + quote(new_branch, safe="/"),
+                            )
+                            verified_object = verified_ref.get("object") or {}
+                            verified_sha = str(verified_object.get("sha") or "") if isinstance(verified_object, dict) else ""
+                            if verified_ref.get("ref") != created_ref or verified_sha.lower() != base_sha.lower():
+                                raise HTTPException(
+                                    409, "GitHub 已返回分支创建结果，但回读分支 SHA 不一致；请先核对仓库状态，不要重复创建",
+                                    headers=_PRIVATE_HEADERS,
+                                )
                             data = [{
                                 "operation": "created_branch", "repository": repository,
                                 "branch": new_branch, "base_ref": base_ref, "base_sha": base_sha,
+                                "readback_verified": True,
                                 "url": "https://github.com/" + repository + "/tree/" + quote(new_branch, safe="/"),
                             }]
                         elif tool_name == "create_pull_request":
@@ -3260,11 +3351,22 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             url = raw.get("html_url") if isinstance(raw, dict) else None
                             if type(number) is not int or number < 1 or not isinstance(url, str) or not url.startswith("https://github.com/"):
                                 raise HTTPException(502, "GitHub 未返回可验证的 Pull Request", headers=_PRIVATE_HEADERS)
+                            verified_pr = await github_write_readback(write_url + "/pulls/" + str(number))
+                            verified_head = verified_pr.get("head") or {}
+                            verified_base = verified_pr.get("base") or {}
+                            if (verified_pr.get("state") != "open"
+                                    or not isinstance(verified_head, dict) or verified_head.get("ref") != head
+                                    or not isinstance(verified_base, dict) or verified_base.get("ref") != base
+                                    or verified_pr.get("draft") is not draft):
+                                raise HTTPException(
+                                    409, "GitHub 已返回 PR 创建结果，但回读的状态或分支信息不一致；请先核对仓库状态，不要重复创建",
+                                    headers=_PRIVATE_HEADERS,
+                                )
                             data = [{
                                 "operation": "created_pull_request", "repository": repository,
-                                "number": number, "title": str(raw.get("title") or title.strip())[:256],
-                                "state": str(raw.get("state") or ""), "draft": raw.get("draft") is True,
-                                "head": head, "base": base, "url": url,
+                                "number": number, "title": str(verified_pr.get("title") or title.strip())[:256],
+                                "state": str(verified_pr.get("state") or ""), "draft": verified_pr.get("draft") is True,
+                                "head": head, "base": base, "readback_verified": True, "url": url,
                             }]
                         elif tool_name == "merge_pull_request":
                             pull_number = _github_resource_number(payload.get("pull_number"))
@@ -3303,10 +3405,21 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             raw = response.json()
                             if not isinstance(raw, dict) or raw.get("merged") is not True:
                                 raise HTTPException(409, "GitHub 未确认 Pull Request 已合并", headers=_PRIVATE_HEADERS)
+                            merge_commit_sha = str(raw.get("sha") or "")
+                            if not re.fullmatch(r"[0-9a-fA-F]{40}", merge_commit_sha):
+                                raise HTTPException(409, "GitHub 已返回合并结果，但未提供有效 Merge Commit SHA；请先核对 PR 状态，不要重复合并", headers=_PRIVATE_HEADERS)
+                            verified_pr = await github_write_readback(write_url + "/pulls/" + str(pull_number))
+                            verified_merge_sha = str(verified_pr.get("merge_commit_sha") or "")
+                            if (verified_pr.get("state") != "closed" or not verified_pr.get("merged_at")
+                                    or verified_merge_sha.lower() != merge_commit_sha.lower()):
+                                raise HTTPException(
+                                    409, "GitHub 已返回 PR 合并结果，但回读状态或 Merge Commit SHA 不一致；请先核对仓库状态，不要重复合并",
+                                    headers=_PRIVATE_HEADERS,
+                                )
                             data = [{
                                 "operation": "merged_pull_request", "repository": repository,
                                 "pull_number": pull_number, "merge_method": merge_method,
-                                "merge_commit_sha": str(raw.get("sha") or ""),
+                                "merge_commit_sha": merge_commit_sha, "readback_verified": True,
                                 "message": str(raw.get("message") or "")[:500],
                                 "url": "https://github.com/" + repository + "/pull/" + str(pull_number),
                             }]
