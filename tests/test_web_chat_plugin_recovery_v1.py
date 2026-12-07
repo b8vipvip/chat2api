@@ -2918,7 +2918,7 @@ def test_model_recovers_complete_native_dom_planner_json_when_http_200_body_is_e
 
     recovered,recovered_id = asyncio.run(recovery._model(
         app,"alice",{"apiKeyId":"owner-key"},"gpt-6",
-        {"request_id":request_id,"new":True},[],planner=True,
+        {"request_id":request_id,"new":True},[{"role":"user","content":"@GitHub create snake.py"}],planner=True,
         plugin_principal=plugin,web_principal=web,
     ))
     assert recovered == candidate
@@ -2983,8 +2983,89 @@ def test_planner_transport_abort_keeps_saved_results_pending_for_auto_resume(tmp
     assistant = saved["messages"][-1]
     assert assistant["pending"] is True
     assert assistant["recoveryStatus"] == "tool_planning"
-    assert assistant["toolEvents"]
-    assert assistant["toolEvents"][-1]["status"] == "completed"
+    saved_events = (status.get("checkpoint") or {}).get("tool_events") or []
+    assert saved_events
+    assert saved_events[-1]["status"] == "completed"
 
     clock[0] += 5
     assert store.expired_plugin_candidates() == [key]
+
+
+
+def test_model_rejects_nonempty_unverified_http_200_planner_body_and_uses_native_dom(monkeypatch):
+    request_id = "req_plugin_native_dom_unverified_200_123456"
+    verified_candidate = json.dumps({"tool_calls":[{
+        "name":"github.create_file",
+        "arguments":{
+            "repository":"wikia2/test-git","branch":"main","path":"snake.py",
+            "message":"Add verified Python Snake game","content":"print('verified')",
+        },
+    }]},ensure_ascii=False,separators=(",",":"))
+    unverified_candidate = json.dumps({"tool_calls":[{
+        "name":"github.create_file",
+        "arguments":{
+            "repository":"wikia2/test-git","branch":"main","path":"snake.py",
+            "message":"Unverified partial plan","content":"print('partial')",
+        },
+    }]},ensure_ascii=False,separators=(",",":"))
+    row = _native_dom_abort_row(request_id,"plugin-key","mode2")
+    row["response_text_provisional"] = unverified_candidate
+    row["response_text_provisional_chars"] = len(unverified_candidate)
+    row["response_text_provisional_unverified"] = True
+    row["diagnostics"].update({
+        "response_recovery_serializer_chars":len(unverified_candidate),
+        "response_recovery_expected_chars":len(unverified_candidate),
+        "response_recovery_candidate_chars":len(unverified_candidate),
+    })
+    report = _native_dom_report(request_id,verified_candidate)
+
+    class Telemetry:
+        def __init__(self):
+            self.row = None
+        def get(self,rid):
+            return self.row if rid == request_id else None
+        def get_many_persisted(self,ids):
+            return {request_id:self.row} if self.row is not None and request_id in ids else {}
+
+    class NativeEvidence:
+        def __init__(self):
+            self.calls = []
+        def get(self,rid,owner):
+            self.calls.append((rid,owner))
+            return report if rid == request_id and owner == "plugin-key" else None
+
+    telemetry = Telemetry()
+    evidence = NativeEvidence()
+    async def adapter(*args):
+        telemetry.row = row
+        return JSONResponse(
+            {"choices":[{"message":{"content":unverified_candidate}}]},
+            status_code=200,
+        )
+
+    plugin = SimpleNamespace(
+        key_id="plugin-key",name="Web Chat plugin",kind="managed",
+        scopes=("chat","models"),auth_key_id="",
+    )
+    web = SimpleNamespace(
+        key_id="owner-key",name="Web Chat",kind="web_chat",
+        scopes=("chat","models"),auth_key_id="shared-key",
+    )
+    app = SimpleNamespace(state=SimpleNamespace(
+        telemetry=telemetry,native_dom_evidence=evidence,
+        chat_completions_adapter=adapter,
+    ))
+    monkeypatch.setattr(recovery,"_account",lambda app,uid:{"user_id":uid,"enabled":True})
+    monkeypatch.setattr(recovery,"web_chat_model_decision",lambda *args:{"allowed":True})
+    monkeypatch.setattr(recovery,"_request",lambda *args,**kwargs:SimpleNamespace(scope={}))
+
+    recovered,recovered_id = asyncio.run(recovery._model(
+        app,"alice",{"apiKeyId":"owner-key"},"gpt-6",
+        {"request_id":request_id,"new":True},
+        [{"role":"user","content":"@GitHub create snake.py"}],
+        planner=True,plugin_principal=plugin,web_principal=web,
+    ))
+    assert recovered == verified_candidate
+    assert recovered != unverified_candidate
+    assert recovered_id == request_id
+    assert evidence.calls == [(request_id,"plugin-key")]

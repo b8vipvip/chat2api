@@ -216,8 +216,8 @@ def _plugin_recovery_failure_text(stage, error, journal):
         )
         if stage == "planner_model":
             if has_saved_data:
-                return "GitHub 查询结果已保存，但下一轮工具规划请求未能完成。已保留已验证结果，请重试继续执行，无需重新授权。"
-            return "GitHub 工具规划请求未能完成，本轮工具尚未执行。请稍后重试，无需重新授权。"
+                return "GitHub 查询结果已保存，但下一轮 Mode 2 工具规划请求未能完成。当前任务已安全停止，已验证结果仍然保留。请重新发起继续指令，系统会优先复用已保存结果；无需重新授权。"
+            return "GitHub 工具规划请求未能完成，本轮工具尚未执行。当前任务已安全停止。请稍后重新发起任务，无需重新连接 GitHub。"
         if has_saved_data:
             return "GitHub 工具执行结果已保存，但最终回答生成失败。请重试生成最终回答，无需重新授权。"
         return "GitHub 插件最终回答服务暂时不可用。请稍后重试，无需重新授权。"
@@ -2364,6 +2364,27 @@ async def _model(
             )
             if candidate is not None:
                 logger.warning("Recovered complete owner-bound native DOM %s after stream abort: request_id=%s chars=%s",
+                               mode,rid,len(candidate))
+                return candidate,rid
+            raise RuntimeError("model failed")
+        # HTTP 200 is not sufficient proof of completion. The Worker can have
+        # received a successful upstream status while its cloned SSE reader
+        # ended with AbortError. If the authoritative request row is terminal
+        # error/stalled, ignore any non-empty provisional body and accept only
+        # the same request-bound verified recovery candidates used above.
+        terminal_row = await _request_telemetry_row(app,rid)
+        if isinstance(terminal_row,dict) and terminal_row.get("status") in {"error","stalled"}:
+            if planner:
+                candidate = _verified_planner_candidate(terminal_row,rid,principal.key_id)
+                if candidate is not None:
+                    logger.warning("Recovered verified planner candidate from terminal HTTP 200 response: request_id=%s chars=%s",
+                                   rid,len(candidate))
+                    return candidate,rid
+            candidate = await _verified_native_dom_abort_candidate(
+                app,terminal_row,rid,principal.key_id,planner=planner,
+            )
+            if candidate is not None:
+                logger.warning("Recovered complete owner-bound native DOM %s from terminal HTTP 200 response: request_id=%s chars=%s",
                                mode,rid,len(candidate))
                 return candidate,rid
             raise RuntimeError("model failed")
