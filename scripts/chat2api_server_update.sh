@@ -341,45 +341,69 @@ service_container_ids() {
 }
 
 replace_chat2api_container() {
-  local phase="${1:-deploy}"
+  local phase="$1"
   local ids=""
+  local renderer_id=""
+  local renderer_running=""
+  local orphan_renderer_ids=""
+  if [[ -z "$phase" ]]; then phase="deploy"; fi
   cd "$APP_DIR"
 
   ids="$(service_container_ids)"
   if [[ -n "$ids" ]]; then
-    log "${phase}: stopping existing ${COMPOSE_SERVICE} container(s): $(tr '\n' ' ' <<<"$ids")"
-    if ! timeout --signal=TERM --kill-after=5s "${CONTAINER_STOP_COMMAND_SECONDS}s" \
+    log "$phase: stopping existing $COMPOSE_SERVICE container(s): $(tr '\n' ' ' <<<"$ids")"
+    if ! timeout --signal=TERM --kill-after=5s "$CONTAINER_STOP_COMMAND_SECONDS"s \
       docker stop --timeout "$CONTAINER_STOP_SECONDS" $ids; then
-      log "${phase}: graceful stop timed out/failed; forcing old ${COMPOSE_SERVICE} container(s) down"
+      log "$phase: graceful stop timed out/failed; forcing old $COMPOSE_SERVICE container(s) down"
       timeout --signal=KILL 15s docker kill $ids >/dev/null 2>&1 || true
     fi
 
     # Never pass -v: /app/data is a host bind mount and update recovery must not
-    # remove any persistent data. Removing only the old service container also
-    # bypasses Compose v5 recreate-state hangs seen on some hosts.
-    if ! timeout --signal=TERM --kill-after=5s "${CONTAINER_REMOVE_COMMAND_SECONDS}s" \
+    # remove any persistent data. Remove only the old API service container.
+    if ! timeout --signal=TERM --kill-after=5s "$CONTAINER_REMOVE_COMMAND_SECONDS"s \
       docker rm -f $ids; then
-      log "${phase}: failed to remove old ${COMPOSE_SERVICE} container(s) within bounded timeout"
+      log "$phase: failed to remove old $COMPOSE_SERVICE container(s) within bounded timeout"
       return 1
     fi
   fi
 
-  log "${phase}: creating ${COMPOSE_SERVICE} from the already-built image"
-  if timeout --signal=TERM --kill-after=10s "${COMPOSE_UP_COMMAND_SECONDS}s" \
+  log "$phase: creating $COMPOSE_SERVICE from the already-built image"
+  if ! timeout --signal=TERM --kill-after=10s "$COMPOSE_UP_COMMAND_SECONDS"s \
     docker compose up -d --no-deps --no-build "$COMPOSE_SERVICE"; then
-    return 0
+    # A Compose CLI can time out after the engine has already started the new
+    # container. Accept that case only if the actual HTTP service is healthy.
+    log "$phase: docker compose up did not finish in time; checking service health before failing"
+    if ! wait_health "$(health_port)" 12; then
+      return 1
+    fi
+    log "$phase: service is healthy despite Compose CLI timeout; continuing"
   fi
 
-  # A Compose CLI can time out after the engine has already started the new
-  # container. Accept that case only if the actual HTTP service is healthy.
-  log "${phase}: docker compose up did not finish in time; checking service health before failing"
-  if wait_health "$(health_port)" 12; then
-    log "${phase}: service is healthy despite Compose CLI timeout; continuing"
-    return 0
+  # Reconcile the isolated renderer at the same exact source SHA as the API.
+  if docker compose config --services 2>/dev/null | grep -qx "video-renderer"; then
+    log "$phase: starting/updating isolated video-renderer service"
+    timeout --signal=TERM --kill-after=10s "$COMPOSE_UP_COMMAND_SECONDS"s \
+      docker compose up -d --no-deps --no-build video-renderer || true
+    renderer_id="$(docker compose ps -q video-renderer 2>/dev/null | head -n 1)"
+    if [[ -z "$renderer_id" ]]; then
+      log "$phase: video-renderer container id is unavailable after compose up"
+      return 1
+    fi
+    renderer_running="$(docker inspect --format '{{.State.Running}}' "$renderer_id" 2>/dev/null || true)"
+    if [[ "$renderer_running" != "true" ]]; then
+      log "$phase: video-renderer container is not running after compose up"
+      return 1
+    fi
+    log "$phase: isolated video-renderer is running"
+  else
+    orphan_renderer_ids="$(docker ps -aq --filter "label=com.docker.compose.service=video-renderer" --filter "label=com.docker.compose.project.working_dir=$APP_DIR")"
+    if [[ -n "$orphan_renderer_ids" ]]; then
+      log "$phase: removing video-renderer orphan from a release without video-generation support"
+      docker rm -f $orphan_renderer_ids >/dev/null
+    fi
   fi
-  return 1
+  return 0
 }
-
 rollback() {
   [[ "$CODE_SWITCHED" == "true" ]] || return 0
   ROLLBACK_COMMIT="${ROLLBACK_SOURCE_COMMIT:-$FROM_COMMIT}"
