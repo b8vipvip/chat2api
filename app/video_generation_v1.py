@@ -10,9 +10,7 @@ import json
 import math
 import os
 import re
-import secrets
 import sqlite3
-import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -121,7 +119,7 @@ def validate_scene_spec(value: Any, parameters: dict[str, Any]) -> dict[str, Any
     allowed_root = {"version", "title", "summary", "environment", "objects", "shots", "lights", "audio"}
     if set(root) - allowed_root:
         raise ValueError("scene_spec contains unsupported fields")
-    if root.get("version") != 1:
+    if type(root.get("version")) is not int or root.get("version") != 1:
         raise ValueError("scene_spec version must be 1")
     title = root.get("title")
     summary = root.get("summary", "")
@@ -154,7 +152,7 @@ def validate_scene_spec(value: Any, parameters: dict[str, Any]) -> dict[str, Any
         if object_id in seen_ids:
             raise ValueError("scene object ids must be unique")
         seen_ids.add(object_id)
-        if object_type not in _ALLOWED_OBJECT_TYPES:
+        if not isinstance(object_type, str) or object_type not in _ALLOWED_OBJECT_TYPES:
             raise ValueError("unsupported scene object type")
         position = _vector(obj.get("position", [0, 0, 0]), "object position")
         scale = _vector(obj.get("scale", [1, 1, 1]), "object scale", 0.01, 100.0)
@@ -227,7 +225,7 @@ def validate_scene_spec(value: Any, parameters: dict[str, Any]) -> dict[str, Any
         if set(light) - {"type", "position", "color", "energy", "size"}:
             raise ValueError("scene light contains unsupported fields")
         kind = light.get("type", "area")
-        if kind not in {"area", "point", "sun"}:
+        if not isinstance(kind, str) or kind not in {"area", "point", "sun"}:
             raise ValueError("unsupported scene light type")
         color = light.get("color", [1, 1, 1])
         if not isinstance(color, list) or len(color) != 3:
@@ -622,7 +620,9 @@ def install_video_generation_v1(
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error), headers=_PRIVATE_HEADERS) from None
         raw_refs = body.get("reference_file_ids", [])
-        if not isinstance(raw_refs, list) or len(raw_refs) > 4 or any(not isinstance(x, str) for x in raw_refs):
+        if body.get("reuse_last_reference", False) not in (True, False) or type(body.get("reuse_last_reference", False)) is not bool:
+            raise HTTPException(status_code=422, detail="reuse_last_reference must be boolean", headers=_PRIVATE_HEADERS)
+        if not isinstance(raw_refs, list) or len(raw_refs) > 4 or any(not isinstance(x, str) or not re.fullmatch(r"file_[A-Za-z0-9]{8,64}", x) for x in raw_refs):
             raise HTTPException(status_code=422, detail="最多支持 4 张参考图片", headers=_PRIVATE_HEADERS)
         reference_ids = list(dict.fromkeys(raw_refs))
         if body.get("reuse_last_reference") is True:
@@ -654,6 +654,8 @@ def install_video_generation_v1(
         user, principal = await identity(request, mutation=True)
         task_or_404(task_id, str(user["user_id"]), principal.key_id)
         try:
+            if int(request.headers.get("content-length") or 0) > 1024 * 1024:
+                raise HTTPException(status_code=413, detail="scene specification exceeds the 1 MiB request limit", headers=_PRIVATE_HEADERS)
             body = await request.json()
         except (ValueError, TypeError):
             raise HTTPException(status_code=400, detail="invalid scene body", headers=_PRIVATE_HEADERS)
@@ -682,6 +684,8 @@ def install_video_generation_v1(
         if "files" not in principal.scopes:
             raise HTTPException(status_code=403, detail="Web Chat shared API Key lacks files permission", headers=_PRIVATE_HEADERS)
         try:
+            if int(request.headers.get("content-length") or 0) > 14 * 1024 * 1024:
+                raise HTTPException(status_code=413, detail="reference image upload exceeds the 14 MiB request limit", headers=_PRIVATE_HEADERS)
             body = FileUploadRequest.model_validate(await request.json())
         except (ValueError, TypeError, ValidationError) as error:
             raise HTTPException(status_code=422, detail="invalid reference image upload", headers=_PRIVATE_HEADERS) from error
@@ -697,6 +701,13 @@ def install_video_generation_v1(
             if stored.size > _MAX_REFERENCE_BYTES:
                 raise ValueError("参考图片不能超过 10 MiB")
             reference = store.create_reference(str(user["user_id"]), principal.key_id, stored)
+        except HTTPException:
+            if "item" in locals():
+                try:
+                    await request.app.state.file_store.delete(item.file_id, principal.key_id)
+                except Exception:
+                    pass
+            raise
         except ValueError as error:
             if "item" in locals():
                 try:
