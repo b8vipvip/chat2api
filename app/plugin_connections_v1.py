@@ -3284,9 +3284,13 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             pull_row = pull_response.json()
                             if not isinstance(pull_row, dict) or pull_row.get("state") != "open" or pull_row.get("merged") is True:
                                 raise HTTPException(409, "Pull Request 已关闭或已经合并，拒绝重复合并", headers=_PRIVATE_HEADERS)
-                            if pull_row.get("mergeable") is False:
-                                raise HTTPException(409, "Pull Request 当前存在合并冲突，GitHub 拒绝合并", headers=_PRIVATE_HEADERS)
-                            merge_body = {"merge_method": merge_method}
+                            if pull_row.get("mergeable") is not True:
+                                raise HTTPException(409, "GitHub 尚未确认 Pull Request 可合并；请稍后重新读取状态后再试", headers=_PRIVATE_HEADERS)
+                            head_row = pull_row.get("head")
+                            head_sha = str(head_row.get("sha") or "") if isinstance(head_row, dict) else ""
+                            if not re.fullmatch(r"[0-9a-fA-F]{40}", head_sha):
+                                raise HTTPException(502, "GitHub 未返回有效的 Pull Request head SHA，已拒绝合并", headers=_PRIVATE_HEADERS)
+                            merge_body = {"merge_method": merge_method, "sha": head_sha}
                             if commit_title is not None:
                                 merge_body["commit_title"] = commit_title
                             if commit_message is not None:

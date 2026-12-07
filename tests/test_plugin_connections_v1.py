@@ -3359,7 +3359,7 @@ def test_github_branch_and_pull_request_write_tools_call_scoped_api_endpoints(
             if url == "https://api.github.com/repos/acme/project/git/ref/heads/main":
                 return FakeResponse({"object": {"sha": "c" * 40}})
             if url == "https://api.github.com/repos/acme/project/pulls/12":
-                return FakeResponse({"state": "open", "merged": False, "mergeable": True})
+                return FakeResponse({"state": "open", "merged": False, "mergeable": True, "head": {"sha": "f" * 40}})
             raise AssertionError("Unexpected GET: " + url)
         async def post(self, url, **kwargs):
             writes.append(("POST", url, kwargs["json"]))
@@ -3408,7 +3408,81 @@ def test_github_branch_and_pull_request_write_tools_call_scoped_api_endpoints(
             assert response.json()["data"][0]["number"] == 12
         else:
             assert writes[0][0] == "PUT" and writes[0][1].endswith("/pulls/12/merge")
+            assert writes[0][2]["sha"] == "f" * 40
             assert response.json()["data"][0]["merge_commit_sha"] == "e" * 40
+
+
+@pytest.mark.parametrize(
+    ("pull_payload", "expected_status", "expected_detail"),
+    [
+        ({"state": "open", "merged": False, "mergeable": None, "head": {"sha": "f" * 40}}, 409, "尚未确认"),
+        ({"state": "open", "merged": False, "mergeable": True, "head": {}}, 502, "head SHA"),
+    ],
+)
+def test_github_merge_fails_closed_without_current_merge_evidence(
+    tmp_path: Path, monkeypatch, pull_payload: dict, expected_status: int, expected_detail: str,
+):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider(
+        "github", enabled=True, client_id="gh-client",
+        client_secret="gh-secret", private_repos=False,
+    )
+    writes = []
+
+    class FakeResponse:
+        status_code = 200
+        headers = {}
+        def __init__(self, payload):
+            self.payload = payload
+        def json(self):
+            return self.payload
+        def raise_for_status(self):
+            return None
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def get(self, url, **kwargs):
+            if url == "https://api.github.com/user":
+                return FakeResponse({"id": 42, "login": "octocat"})
+            if url == "https://api.github.com/repos/acme/project":
+                return FakeResponse({
+                    "private": False, "archived": False, "default_branch": "main",
+                    "permissions": {"push": True},
+                })
+            if url == "https://api.github.com/repos/acme/project/pulls/12":
+                return FakeResponse(pull_payload)
+            raise AssertionError("Unexpected GitHub GET: " + url)
+        async def put(self, url, **kwargs):
+            writes.append((url, kwargs.get("json")))
+            raise AssertionError("Merge must not be sent without verified merge evidence")
+
+    monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+    with TestClient(app) as client:
+        user = register(client, "github-merge-evidence@example.com")
+        store.save_connection(
+            user["user_id"], "github", "42", "octocat",
+            "write-token", "", ["read:user", "public_repo"], None,
+        )
+        login = client.post(
+            "/api/user/login",
+            json={"email": "github-merge-evidence@example.com", "password": PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+        response = client.post(
+            "/api/user/plugins/github/tools/merge_pull_request",
+            headers=ORIGIN,
+            json={"repository": "acme/project", "pull_number": 12, "merge_method": "squash"},
+        )
+        assert response.status_code == expected_status
+        assert expected_detail in response.json()["detail"]
+        assert writes == []
 
 
 def test_github_ambiguous_write_transport_failure_is_not_automatically_retried(tmp_path: Path, monkeypatch):
