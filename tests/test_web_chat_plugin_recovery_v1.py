@@ -188,7 +188,8 @@ def test_github_file_write_requires_explicit_intent_directory_read_and_absent_ta
         {"tool":"github.get_repository","arguments":{"repository":repository},
          "result":{"status":200,"body":{"data":[{"full_name":repository,"default_branch":"main"}]}}},
         {"tool":"github.list_directory","arguments":{"repository":repository,"path":"","ref":"main"},
-         "result":{"status":200,"body":{"data":[{"path":"README.md","type":"file"}]}}},
+         "result":{"status":200,"body":{"data":[{"path":"README.md","type":"file"}],
+             "pagination":{"page":1,"has_more":False,"incomplete_results":False}}}},
     ]
     bindings={"github":"binding"}
     args={"repository":repository,"path":"snake_game.py","content":"print('snake')",
@@ -199,6 +200,30 @@ def test_github_file_write_requires_explicit_intent_directory_read_and_absent_ta
         "github.create_file",args,user_text,journal,bindings,
         write_intent_text="@github 不要写入任何文件，只查看仓库内容。",
     )
+    assert not recovery._allowed(
+        "github.create_file",args,user_text,journal,bindings,
+        write_intent_text="@github 你是否有权限写入 wikia2/test-git 仓库？",
+    )
+    assert not recovery._allowed(
+        "github.create_file",args,user_text,journal,bindings,
+        write_intent_text="@github 我想测试一下写入功能。",
+    )
+    partial_directory = [
+        journal[0],
+        {"tool":"github.list_directory","arguments":{"repository":repository,"path":"","ref":"main","page":1},
+         "result":{"status":200,"body":{"data":[{"path":"README.md","type":"file"}],
+             "pagination":{"page":1,"has_more":True,"incomplete_results":False}}}},
+    ]
+    assert not recovery._allowed("github.create_file",args,user_text,partial_directory,bindings)
+    complete_paged_directory = [
+        journal[0],
+        {"tool":"github.list_directory","arguments":{"repository":repository,"path":"","ref":"main","page":1},
+         "result":{"status":200,"body":{"data":[{"path":"README.md","type":"file"}],
+             "pagination":{"page":1,"has_more":True,"incomplete_results":False}}}},
+        {"tool":"github.list_directory","arguments":{"repository":repository,"path":"","ref":"main","page":2},
+         "result":{"status":200,"body":{"data":[],"pagination":{"page":2,"has_more":False,"incomplete_results":False}}}},
+    ]
+    assert recovery._allowed("github.create_file",args,user_text,complete_paged_directory,bindings)
     existing={**args,"path":"README.md"}
     assert not recovery._allowed("github.create_file",existing,user_text,journal,bindings)
     without_directory=[journal[0]]
@@ -214,6 +239,9 @@ def test_github_file_write_requires_explicit_intent_directory_read_and_absent_ta
     after_create=journal+[created]
     read_args={"repository":repository,"path":"snake_game.py","ref":"main"}
     assert recovery._allowed("github.get_file_contents",read_args,user_text,after_create,bindings)
+    assert recovery._allowed(
+        "github.get_file_contents",{"repository":repository,"path":"snake_game.py"},user_text,after_create,bindings
+    )
     file_sha="a"*40
     readback={
         "tool":"github.get_file_contents","arguments":read_args,
@@ -583,6 +611,10 @@ def test_full_catalog_enforces_pagination_path_ref_run_and_review_cursor_provena
     def allowed(name,params):
         return recovery._allowed(name,params,prompt,history,bindings)
     assert len(recovery._TOOLS)==41
+    assert {
+        "github.create_file","github.update_file","github.delete_file","github.create_branch",
+        "github.create_pull_request","github.update_pull_request","github.merge_pull_request",
+    }.issubset(recovery._TOOLS)
     assert recovery._TOOLS["github.list_user_repositories"]=={"page"}
     assert recovery._TOOLS["github.analyze_user_repositories"]=={"page"}
     assert recovery._TOOLS["github.list_pull_request_linked_issues"] == {"repository","pull_number","cursor"}
@@ -2092,14 +2124,13 @@ def test_plugin_execution_principal_preserves_explicit_tenant_unbind():
             key_id="plugin-key",name="Web Chat plugin",kind="managed",
             scopes=("chat","models"),auth_key_id="",
         )
-        key_record = SimpleNamespace(
-            plugin_owner_user_id=uid,tenant_binding_initialized=False,
-        )
+        key_record = SimpleNamespace(tenant_binding_initialized=False)
 
         class FakeApiKeys:
             def __init__(self):
                 self.lock = asyncio.Lock()
                 self.keys = {"plugin-key":key_record}
+                self.web_chat_plugin_keys = {uid:"plugin-key"}
                 self.saved = 0
 
             async def ensure_web_chat_plugin_key(self, user_id):
@@ -2165,3 +2196,21 @@ def test_plugin_execution_principal_preserves_explicit_tenant_unbind():
             raise AssertionError("plugin key workspace unbind must remain effective")
 
     asyncio.run(scenario())
+
+
+
+def test_internal_plugin_request_uses_mode2_v1_path_and_configured_public_origin():
+    app = SimpleNamespace(state=SimpleNamespace(
+        settings=SimpleNamespace(public_url="https://chat.example.test"),
+    ))
+    mode2 = recovery._request(app,"alice",mode="mode2")
+    assert mode2.url.hostname == "chat.example.test"
+    assert mode2.url.path == "/v1/chat/completions"
+    assert mode2.scope.get("chat2api_plugin_execution") is True
+    assert mode2.scope.get("chat2api_mode1_web_chat") is not True
+    mode1 = recovery._request(app,"alice",mode="mode1")
+    assert mode1.url.hostname == "chat.example.test"
+    assert mode1.url.path == "/api/user/chat/completions"
+    assert mode1.scope.get("chat2api_mode1_web_chat") is True
+
+

@@ -94,10 +94,6 @@ class ManagedApiKey:
     charged_requests: dict[str, int] | None = None
     # Internal account-scoped identity; never exposed as a user-manageable API key.
     internal_owner_user_id: str | None = None
-    # A normal user-owned Mode 2 key reserved for server-side Web Chat plugin planning.
-    # Unlike internal_owner_user_id, this key is intentionally visible/manageable by its owner.
-    plugin_owner_user_id: str | None = None
-    plugin_purpose: str | None = None
     # Prevent automatic workspace rebinding after an administrator explicitly unbinds it.
     tenant_binding_initialized: bool = False
 
@@ -120,7 +116,6 @@ class ManagedApiKey:
             "expired": _expired(self.expires_at),
             "revoked_at": to_beijing_iso(self.revoked_at) if self.revoked_at else None,
             "scopes": scopes,
-            "purpose": self.plugin_purpose or None,
             "secret_recoverable": bool(self.token_ciphertext),
         }
 
@@ -135,32 +130,84 @@ class ApiKeyStore:
 
     def __init__(self, data_dir: Path, data_secret: str = "") -> None:
         self.path = data_dir / "api_keys.json"
+        self.plugin_key_index_path = data_dir / "web_chat_plugin_keys.json"
         self.keys: dict[str, ManagedApiKey] = {}
+        # Separate metadata file: older releases ignore it and their save()
+        # cannot erase the mapping while rolling back the normal API key store.
+        self.web_chat_plugin_keys: dict[str, str] = {}
         self.lock = asyncio.Lock()
         self.cipher = _fernet(data_secret)
 
     async def load(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.keys = {}
+        self.web_chat_plugin_keys = {}
+        plugin_index = read_private_bytes(self.plugin_key_index_path)
+        if plugin_index is not None:
+            try:
+                index_payload = json.loads(plugin_index.decode("utf-8"))
+                users = index_payload.get("users") if isinstance(index_payload,dict) else None
+                if not isinstance(users,dict):
+                    raise ValueError("Invalid Web Chat plugin API key index")
+                for raw_owner, raw_key_id in users.items():
+                    owner = str(raw_owner or "").strip()
+                    if owner and isinstance(raw_key_id,str):
+                        self.web_chat_plugin_keys[owner] = raw_key_id.strip()
+            except (OSError,ValueError,TypeError) as error:
+                raise ValueError("Web Chat plugin API key index is corrupted") from error
         stored = read_private_bytes(self.path)
         if stored is None:
             return
+        migrated_legacy_plugin_fields = False
         try:
             payload = json.loads(stored.decode("utf-8"))
-            loaded: dict[str, ManagedApiKey] = {}
-            for raw in payload.get("keys", []):
-                if not isinstance(raw, dict):
+            if not isinstance(payload,dict):
+                raise ValueError("Invalid API key store")
+            loaded: dict[str,ManagedApiKey] = {}
+            valid_fields = set(ManagedApiKey.__dataclass_fields__)
+            for raw in payload.get("keys",[]):
+                if not isinstance(raw,dict):
                     continue
-                item = ManagedApiKey(**raw)
+                value = dict(raw)
+                legacy_owner = str(value.pop("plugin_owner_user_id","") or "").strip()
+                legacy_purpose = str(value.pop("plugin_purpose","") or "").strip()
+                if legacy_owner and legacy_purpose == "web_chat_plugin":
+                    legacy_key_id = str(value.get("key_id") or "").strip()
+                    if legacy_key_id:
+                        current = self.web_chat_plugin_keys.get(legacy_owner)
+                        self.web_chat_plugin_keys[legacy_owner] = (
+                            legacy_key_id if current in (None,legacy_key_id) else ""
+                        )
+                    migrated_legacy_plugin_fields = True
+                item = ManagedApiKey(**{
+                    key:field for key,field in value.items() if key in valid_fields
+                })
                 loaded[item.key_id] = item
             self.keys = loaded
-        except (OSError, ValueError, TypeError):
+        except (OSError,ValueError,TypeError):
             self.keys = {}
+            # Keep the independent owner index. If the key record is missing or
+            # unreadable, ensure_web_chat_plugin_key() must fail closed rather
+            # than silently minting a replacement key.
+            return
+        if migrated_legacy_plugin_fields:
+            # Strip fields added by the intermediate implementation from the
+            # normal API key records, then persist the mapping separately.
+            await self.save()
+            await self.save_web_chat_plugin_keys()
 
     async def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = {"keys": [asdict(item) for item in self.keys.values()]}
         serialized = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
         write_private_bytes_atomic(self.path, serialized)
+
+    async def save_web_chat_plugin_keys(self) -> None:
+        self.plugin_key_index_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"users": dict(self.web_chat_plugin_keys)}
+        serialized = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+        with private_file_lock(self.plugin_key_index_path.with_suffix(".lockfile")):
+            write_private_bytes_atomic(self.plugin_key_index_path, serialized)
 
     async def migrate_cipher_from(self, legacy_secret: str) -> int:
         """Re-encrypt legacy CHAT2API_API_KEY ciphertext with the data secret.
@@ -292,8 +339,8 @@ class ApiKeyStore:
     async def ensure_web_chat_plugin_key(self, user_id: str) -> tuple[ApiPrincipal, str]:
         """Create/reuse a user-owned Mode 2 key dedicated to Web Chat plugin tasks.
 
-        The encrypted token is returned only to trusted server code. It is never
-        sent to the browser, and the key remains visible/manageable by its owner.
+        Ownership metadata is stored separately from api_keys.json so an older
+        release can load, update and roll back the normal API key records safely.
         """
         owner = str(user_id or "").strip()
         if not owner or len(owner) > 128:
@@ -301,14 +348,13 @@ class ApiKeyStore:
         if not self.cipher:
             raise ValueError("Server data encryption key is unavailable")
         async with self.lock:
-            matches = [
-                item for item in self.keys.values()
-                if item.plugin_owner_user_id == owner and item.plugin_purpose == "web_chat_plugin"
-            ]
-            if len(matches) > 1:
-                raise ValueError("Multiple Web Chat plugin API keys exist for this account")
-            if matches:
-                item = matches[0]
+            existing_key_id = self.web_chat_plugin_keys.get(owner)
+            if existing_key_id is not None:
+                if not existing_key_id:
+                    raise ValueError("Multiple Web Chat plugin API keys exist for this account")
+                item = self.keys.get(existing_key_id)
+                if item is None or item.internal_owner_user_id:
+                    raise ValueError("Web Chat plugin API Key record is missing or not user-owned")
                 if (
                     item.revoked_at or not item.enabled or _expired(item.expires_at)
                     or (item.token_quota is not None and item.tokens_used >= item.token_quota)
@@ -318,40 +364,45 @@ class ApiKeyStore:
                     raise ValueError("Web Chat plugin API Key secret is not recoverable")
                 try:
                     raw = self.cipher.decrypt(item.token_ciphertext.encode("ascii")).decode("utf-8")
-                except (InvalidToken, ValueError) as error:
+                except (InvalidToken,ValueError) as error:
                     raise ValueError("Web Chat plugin API Key secret cannot be decrypted") from error
                 if token_hash(raw) != item.token_hash:
                     raise ValueError("Web Chat plugin API Key secret failed integrity validation")
                 scopes = tuple(item.scopes or [])
-                if set(scopes) != {"chat", "models"}:
+                if set(scopes) != {"chat","models"}:
                     raise ValueError("Web Chat plugin API Key must be limited to chat/models permissions")
                 return ApiPrincipal(
-                    key_id=item.key_id, name=item.name, kind="managed", scopes=scopes,
+                    key_id=item.key_id,name=item.name,kind="managed",scopes=scopes,
                 ), raw
 
             raw = "sk-chat2api-" + secrets.token_urlsafe(32)
             key_id = ""
             while not key_id or key_id in self.keys:
-                key_id = "key_" + secrets.token_urlsafe(9).replace("-", "").replace("_", "")
+                key_id = "key_" + secrets.token_urlsafe(9).replace("-","").replace("_","")
             item = ManagedApiKey(
                 key_id=key_id,
                 name="Web Chat 插件调用专用",
                 token_hash=token_hash(raw),
                 prefix=raw[:20],
                 created_at=utc_now(),
-                scopes=["chat", "models"],
+                scopes=["chat","models"],
                 token_ciphertext=self.cipher.encrypt(raw.encode("utf-8")).decode("ascii"),
-                plugin_owner_user_id=owner,
-                plugin_purpose="web_chat_plugin",
             )
             self.keys[key_id] = item
+            self.web_chat_plugin_keys[owner] = key_id
             try:
                 await self.save()
+                await self.save_web_chat_plugin_keys()
             except Exception:
-                self.keys.pop(key_id, None)
+                self.keys.pop(key_id,None)
+                self.web_chat_plugin_keys.pop(owner,None)
+                try:
+                    await self.save()
+                except Exception:
+                    pass
                 raise
             return ApiPrincipal(
-                key_id=key_id, name=item.name, kind="managed", scopes=("chat", "models"),
+                key_id=key_id,name=item.name,kind="managed",scopes=("chat","models"),
             ), raw
 
     async def purge_web_chat_user_key(self, user_id: str) -> int:
@@ -375,15 +426,21 @@ class ApiKeyStore:
                 raise
             return len(removed)
 
+    def _public_item(self, item: ManagedApiKey) -> dict[str, Any]:
+        value = item.public()
+        if item.key_id in set(self.web_chat_plugin_keys.values()):
+            value["purpose"] = "web_chat_plugin"
+        return value
+
     def list_public(self) -> list[dict[str, Any]]:
         return sorted(
-            (item.public() for item in self.keys.values() if not item.internal_owner_user_id),
+            (self._public_item(item) for item in self.keys.values() if not item.internal_owner_user_id),
             key=lambda row: row["created_at"], reverse=True,
         )
 
     def get_public(self, key_id: str) -> dict[str, Any] | None:
         item = self.keys.get(key_id)
-        return item.public() if item and not item.internal_owner_user_id else None
+        return self._public_item(item) if item and not item.internal_owner_user_id else None
 
     def reveal(self, key_id: str) -> str:
         item = self.keys.get(key_id)

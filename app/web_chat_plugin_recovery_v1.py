@@ -876,7 +876,7 @@ def _github_repository_inventory_answer(journal, user_text, *, incomplete=False)
     return answer
 
 def _github_write_authorized(tool, user_text):
-    """Require explicit, non-negated user intent for the exact GitHub mutation."""
+    """Require an explicit mutation request, not a capability or how-to question."""
     text = str(user_text or "")
     patterns = {
         "github.create_file": r"(?:写入|写进|写到|直接放入|提交(?:代码|文件)?|创建(?:一个|新)?文件|新增文件|添加文件|write\s+.{0,100}\b(?:to|into)\s+(?:the\s+)?(?:[\w.-]+/[\w.-]+|repo(?:sitory)?)|create\s+(?:a\s+)?file|create\s+(?:a\s+)?[\w./-]+\.[A-Za-z0-9]+|commit\s+(?:the\s+)?(?:code|file|changes)|push\s+(?:the\s+)?(?:code|file|changes))",
@@ -897,6 +897,28 @@ def _github_write_authorized(tool, user_text):
         "github.merge_pull_request": r"(?:不要|不必|无需|不需要|禁止|别|勿|do not|don't|never)\s*(?:再|去|执行|进行|做)?\s*(?:合并.{0,12}(?:PR|pull\s*request)|(?:PR|pull\s*request).{0,12}合并|merge.{0,12}(?:pull\s*request|pr)|(?:pull\s*request|pr).{0,12}merge)",
     }
     if re.search(negations.get(tool, r"(?!)"), text, re.I):
+        return False
+    question = re.search(
+        r"(?:是否|能否|能不能|可不可以|可以吗|能吗|支持吗|有没有权限|有没有能力|怎么|如何|怎样|how\s+to|how\s+can|can\s+you|could\s+you|is\s+it\s+possible|whether)",
+        text, re.I,
+    )
+    explicit_command = re.search(
+        r"(?:帮我(?:直接|把|将|写入|写进|写到|创建|修改|更新|编辑|删除|移除|合并|新建)"
+        r"|请(?!问)(?:直接|写入|写进|写到|创建|修改|更新|编辑|删除|移除|合并|新建)"
+        r"|直接(?:写入|写进|写到|创建|修改|更新|编辑|删除|移除|合并|新建)"
+        r"|(?:把|将).{0,60}(?:写入|写进|写到|创建|修改|更新|编辑|删除|移除|合并)"
+        r"|please\s+(?:write|create|commit|push|modify|update|edit|delete|remove|merge|open)"
+        r"|help\s+me\s+(?:write|create|commit|push|modify|update|edit|delete|remove|merge|open))",
+        text, re.I,
+    )
+    inspection_only = re.search(
+        r"(?:测试|试试|检查|确认|查看|了解|分析|评估|解释|说明|研究|咨询).{0,30}"
+        r"(?:是否|能否|能不能|可以|支持|权限|能力|写入|写进|修改|更新|编辑|删除|创建|合并)",
+        text, re.I,
+    )
+    if question and not explicit_command:
+        return False
+    if inspection_only and not explicit_command:
         return False
     pattern = patterns.get(tool)
     return bool(pattern and re.search(pattern, text, re.I))
@@ -952,7 +974,10 @@ async def _plugin_execution_principal(app, user, web_principal):
         plugin_tenant = memberships.tenant_for_key(identity.key_id)
         async with api_keys.lock:
             stored_plugin_key = api_keys.keys.get(identity.key_id)
-            if stored_plugin_key is None or stored_plugin_key.plugin_owner_user_id != uid:
+            if (
+                stored_plugin_key is None
+                or api_keys.web_chat_plugin_keys.get(uid) != identity.key_id
+            ):
                 raise PermissionError("plugin API key owner metadata mismatch")
             binding_initialized = bool(stored_plugin_key.tenant_binding_initialized)
         if base_tenant:
@@ -1062,7 +1087,7 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False, write
         return False
     repos = {repo for repo in _REPO.findall(user_text) if _REPO_EXACT.fullmatch(repo)}
     issues,pulls,mail,refs,files,dirs,commits,runs,jobs,steps,threads,pr_files,patch_offsets,artifacts,linked_issue_cursors,compare_file_offsets = set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set()
-    directory_reads, file_shas, default_branches = set(), set(), {}
+    directory_pages, file_shas, default_branches = {}, set(), {}
     for row in rows:
         body = row["result"].get("body",{})
         source,params = row["tool"],row["arguments"]
@@ -1078,10 +1103,19 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False, write
                 if isinstance(candidate_repo,str) and _REPO_EXACT.fullmatch(candidate_repo) and clean(default_branch,255):
                     default_branches[candidate_repo] = default_branch
         if source=="github.list_directory" and isinstance(hinted_repo,str) and _REPO_EXACT.fullmatch(hinted_repo):
-            directory_reads.add((
-                hinted_repo,params.get("ref") or default_branches.get(hinted_repo) or "",
-                params.get("path") or "",
-            ))
+            page_number = params.get("page",1)
+            pagination = body.get("pagination",{}) if isinstance(body,dict) else {}
+            if (
+                type(page_number) is int and page_number >= 1
+                and isinstance(pagination,dict)
+                and pagination.get("page") == page_number
+                and type(pagination.get("has_more")) is bool
+            ):
+                directory_key = (
+                    hinted_repo,params.get("ref") or default_branches.get(hinted_repo) or "",
+                    params.get("path") or "",
+                )
+                directory_pages.setdefault(directory_key,{})[page_number] = pagination
         if source=="github.get_file_contents" and isinstance(hinted_repo,str) and _REPO_EXACT.fullmatch(hinted_repo):
             file_path = params.get("path")
             file_ref = params.get("ref") or default_branches.get(hinted_repo) or ""
@@ -1184,7 +1218,7 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False, write
                     commits.add((repo,sha.lower()))
                     refs.add((repo,sha))
             if source in {"github.search_code","github.list_directory"} and isinstance(item.get("path"),str):
-                ref=item.get("ref") or params.get("ref") or ""
+                ref=item.get("ref") or params.get("ref") or default_branches.get(repo) or ""
                 if not isinstance(ref,str):
                     continue
                 path_key=(repo,ref,item["path"])
@@ -1232,6 +1266,17 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False, write
                 cursor=item.get("comments_next_cursor")
                 if item.get("comments_truncated") is True and clean(cursor,1024) and clean(item.get("thread_id"),200):
                     threads.add((repo,item.get("pull_number"),item["thread_id"],cursor))
+    directory_reads = set()
+    for directory_key, pages in directory_pages.items():
+        last_page = max(pages) if pages else 0
+        if (
+            last_page >= 1
+            and all(page_number in pages for page_number in range(1,last_page + 1))
+            and all(pages[page_number].get("has_more") is True for page_number in range(1,last_page))
+            and pages[last_page].get("has_more") is False
+            and all(pages[page_number].get("incomplete_results") is not True for page_number in pages)
+        ):
+            directory_reads.add(directory_key)
     if tool in {"github.list_user_repositories", "github.analyze_user_repositories"}:
         # Page > 1 is already guarded by the provenance check above, including
         # a page-1 result persisted in a previous user turn.
@@ -1272,7 +1317,7 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False, write
         return False
     if "branch" in args and tool!="github.create_branch" and (repository,args["branch"]) not in refs and args["branch"] not in user_text:
         return False
-    path_key=(repository,args.get("ref",""),args.get("path",""))
+    path_key=(repository,args.get("ref") or default_branches.get(repository) or "",args.get("path",""))
     if tool=="github.get_file_contents":
         return bool(args.get("path")) and path_key in files
     if tool=="github.list_directory" and args.get("path"):
@@ -1863,17 +1908,36 @@ def _server_tool_event(round_number, tool, args, result):
     return event
 
 def _request(app, uid, mode="mode1"):
-    configured = str(getattr(getattr(app.state,"control_plane",None),"public_client",lambda:{})().get("public_base_url") or "")
-    parsed = urlsplit(configured if configured.startswith(("http://","https://")) else "https://localhost")
-    host = parsed.netloc or "localhost"
+    control_plane = getattr(app.state,"control_plane",None)
+    try:
+        public_client = control_plane.public_client() if control_plane is not None else {}
+    except Exception:
+        public_client = {}
+    settings = getattr(app.state,"settings",None)
+    configured = str(
+        getattr(settings,"public_url","")
+        or (public_client.get("client_domain") if isinstance(public_client,dict) else "")
+        or ""
+    ).strip()
+    if configured and "://" not in configured:
+        configured = "https://" + configured
+    try:
+        parsed = urlsplit(configured or "https://localhost")
+        if parsed.scheme not in {"http","https"} or not parsed.hostname:
+            raise ValueError("invalid public Web Chat origin")
+        scheme = parsed.scheme
+        host = parsed.hostname
+        port = parsed.port or (443 if scheme == "https" else 80)
+        host_header = parsed.netloc or host
+    except (TypeError,ValueError):
+        scheme,host,port,host_header = "https","localhost",443,"localhost"
     mode1 = str(mode or "mode1").lower() == "mode1"
     path = "/api/user/chat/completions" if mode1 else "/v1/chat/completions"
     scope = {
         "type":"http","asgi":{"version":"3.0"},"http_version":"1.1","method":"POST",
-        "scheme":parsed.scheme or "https","path":path,"raw_path":path.encode(),
-        "query_string":b"","root_path":"","headers":[(b"host",host.encode())],
-        "server":(host.split(":")[0],443 if parsed.scheme=="https" else 80),
-        "client":("127.0.0.1",0),"app":app,
+        "scheme":scheme,"path":path,"raw_path":path.encode(),
+        "query_string":b"","root_path":"","headers":[(b"host",host_header.encode("ascii"))],
+        "server":(host,port),"client":("127.0.0.1",0),"app":app,
         "chat2api_web_chat_user_id":str(uid),
     }
     if mode1:

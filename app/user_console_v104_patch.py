@@ -248,7 +248,7 @@ def install_user_console_v104_patch(app: FastAPI) -> FastAPI:
             key: item.get(key)
             for key in (
                 "key_id", "name", "prefix", "created_at", "expires_at", "last_used_at",
-                "enabled", "configured_enabled", "expired", "revoked_at", "scopes", "secret_recoverable",
+                "enabled", "configured_enabled", "expired", "revoked_at", "scopes", "purpose", "secret_recoverable",
                 "token_quota", "tokens_used", "tokens_remaining", "quota_exhausted",
             )
         }

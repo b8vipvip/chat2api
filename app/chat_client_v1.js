@@ -2869,9 +2869,9 @@
 
   function isGithubWriteTaskRequest(text) {
     const value = String(text || "");
-    const githubScope = /(?:@github|\bgithub\b)/i.test(value);
-    const writeIntent = /(?:写入|写进|写到|直接放入|提交(?:代码|文件)?|创建(?:一个|新)?文件|新增文件|添加文件|修改|更新|编辑|覆盖|替换|修复|改写|删除|移除|创建.{0,12}(?:分支|PR|pull\s*request)|新建.{0,12}(?:分支|PR|pull\s*request)|合并.{0,12}(?:PR|pull\s*request)|\bwrite\b|\bcreate\b|\bcommit\b|\bpush\b|\bmodify\b|\bupdate\b|\bedit\b|\bdelete\b|\bmerge\b)/i.test(value);
-    return githubScope && writeIntent;
+    // The caller already knows GitHub is selected for this turn. A menu
+    // selection is equivalent to an explicit @github mention for task budget.
+    return /(?:写入|写进|写到|直接放入|提交(?:代码|文件)?|创建(?:一个|新)?文件|新增文件|添加文件|修改|更新|编辑|覆盖|替换|修复|改写|删除|移除|创建.{0,12}(?:分支|PR|pull\s*request)|新建.{0,12}(?:分支|PR|pull\s*request)|合并.{0,12}(?:PR|pull\s*request)|\bwrite\b|\bcreate\b|\bcommit\b|\bpush\b|\bmodify\b|\bupdate\b|\bedit\b|\bdelete\b|\bmerge\b)/i.test(value);
   }
 
   function setPluginSelected(providerId, checked) {

@@ -2455,6 +2455,7 @@ test("explicit GitHub write requests receive the extended server multi-round bud
   const writeRequest = "@github 请写一个 Python 贪吃蛇，直接写进 wikia2/test-git 仓库";
   const readRequest = "@github 查看 wikia2/test-git 仓库有哪些文件";
   assert.equal(selectionApi.isGithubWriteTaskRequest(writeRequest), true);
+  assert.equal(selectionApi.isGithubWriteTaskRequest("请把 Python 贪吃蛇直接写进 wikia2/test-git 仓库"), true);
   assert.equal(selectionApi.isGithubWriteTaskRequest(readRequest), false);
   assert.match(source, /extendedGithubToolBudget\s*=\s*turnPluginProviders\.includes\("github"\)\s*&&\s*\(isGithubAccountRepositoryRequest\(clean\)\s*\|\|\s*isGithubWriteTaskRequest\(clean\)\)/);
 });

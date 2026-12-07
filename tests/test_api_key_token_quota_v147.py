@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 
-from app.api_keys import ApiKeyStore
+from app.api_keys import ApiKeyStore, ManagedApiKey
 from app.telemetry import TelemetryStore
 
 
@@ -109,10 +109,18 @@ def test_web_chat_plugin_key_is_user_owned_mode2_scoped_and_reused(tmp_path):
         first, token = await store.ensure_web_chat_plugin_key("user-plugin-1")
         assert first.kind == "managed"
         assert first.scopes == ("chat", "models")
-        assert store.keys[first.key_id].plugin_owner_user_id == "user-plugin-1"
-        assert store.keys[first.key_id].plugin_purpose == "web_chat_plugin"
+        assert store.web_chat_plugin_keys["user-plugin-1"] == first.key_id
         assert store.keys[first.key_id].internal_owner_user_id is None
         assert store.get_public(first.key_id)["purpose"] == "web_chat_plugin"
+        persisted = __import__("json").loads((tmp_path / "api_keys.json").read_text("utf-8"))
+        assert all("plugin_owner_user_id" not in row and "plugin_purpose" not in row for row in persisted["keys"])
+        index = __import__("json").loads((tmp_path / "web_chat_plugin_keys.json").read_text("utf-8"))
+        assert index["users"]["user-plugin-1"] == first.key_id
+        for row in persisted["keys"]:
+            ManagedApiKey(**row)
+        await store.save()
+        reloaded_index = __import__("json").loads((tmp_path / "web_chat_plugin_keys.json").read_text("utf-8"))
+        assert reloaded_index["users"]["user-plugin-1"] == first.key_id
         assert await store.authenticate(token) is not None
 
         # The dedicated key must not silently inherit broader scopes.
@@ -142,5 +150,35 @@ def test_web_chat_plugin_key_is_user_owned_mode2_scoped_and_reused(tmp_path):
             assert "disabled" in str(error)
         else:
             raise AssertionError("a disabled plugin key must not be silently recreated or re-enabled")
+
+    asyncio.run(scenario())
+
+
+
+def test_web_chat_plugin_key_migrates_legacy_per_key_metadata_without_breaking_old_loader(tmp_path):
+    async def scenario():
+        store = ApiKeyStore(tmp_path, "plugin-key-legacy-secret")
+        _, token = await store.create("legacy plugin key")
+        payload = __import__("json").loads((tmp_path / "api_keys.json").read_text("utf-8"))
+        key_id = payload["keys"][0]["key_id"]
+        payload["keys"][0]["scopes"] = ["chat", "models"]
+        payload["keys"][0]["plugin_owner_user_id"] = "legacy-user"
+        payload["keys"][0]["plugin_purpose"] = "web_chat_plugin"
+        (tmp_path / "api_keys.json").write_text(
+            __import__("json").dumps(payload, ensure_ascii=False), encoding="utf-8"
+        )
+
+        migrated = ApiKeyStore(tmp_path, "plugin-key-legacy-secret")
+        await migrated.load()
+        assert migrated.web_chat_plugin_keys["legacy-user"] == key_id
+        clean_payload = __import__("json").loads((tmp_path / "api_keys.json").read_text("utf-8"))
+        assert all("plugin_owner_user_id" not in row and "plugin_purpose" not in row for row in clean_payload["keys"])
+        for row in clean_payload["keys"]:
+            ManagedApiKey(**row)
+        index = __import__("json").loads((tmp_path / "web_chat_plugin_keys.json").read_text("utf-8"))
+        assert index["users"]["legacy-user"] == key_id
+        principal, recovered = await migrated.ensure_web_chat_plugin_key("legacy-user")
+        assert principal.key_id == key_id
+        assert recovered == token
 
     asyncio.run(scenario())
