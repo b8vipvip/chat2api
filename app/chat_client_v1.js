@@ -5369,14 +5369,14 @@
       const status = document.createElement("p");
       status.className = "utility-meta";
       const needsReauthorization = plugin.reauthorization_required === true;
-      const needsPrivateAuthorization = plugin.private_access_reauthorization_required === true;
+      const needsPrivateRepoScope = plugin.private_access_reauthorization_required === true;
       status.textContent = !plugin.enabled || !plugin.configured
         ? "管理员尚未配置或启用此插件"
         : needsReauthorization
           ? String(plugin.reauthorization_reason || "插件授权需要更新")
           : plugin.connected ? "已连接账户：" + String(plugin.account_label || "已授权账户") : "尚未连接账户";
       card.append(title, description, status);
-      if (plugin.id === "github" && plugin.connected && needsPrivateAuthorization) {
+      if (plugin.id === "github" && plugin.connected && needsPrivateRepoScope) {
         const privateNote = document.createElement("small");
         privateNote.className = "utility-meta";
         privateNote.textContent = "目前公开仓库功能仍可使用；如需访问私有仓库，请重新授权 repo Scope。";
@@ -5412,7 +5412,7 @@
         card.appendChild(useLabel);
       }
       if (plugin.id === "github" && plugin.connected && plugin.enabled && plugin.configured
-          && !needsReauthorization && !needsPrivateAuthorization && plugin.write_authorization_required === true) {
+          && !needsReauthorization && !needsPrivateRepoScope && plugin.write_authorization_required === true) {
         const authorizeWrite = document.createElement("button");
         authorizeWrite.type = "button";
         authorizeWrite.className = "primary-link";

@@ -1613,6 +1613,21 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         repository_visibility_cache[cache_key] = metadata
                         return metadata
 
+                    def cache_public_repository_rows(rows: Any) -> None:
+                        scopes = set(_scope_list(connection.get("scopes") if connection else []))
+                        if config.get("private_repos") or "repo" not in scopes or not isinstance(rows, list):
+                            return
+                        for row in rows:
+                            if not isinstance(row, dict):
+                                continue
+                            full_name = str(row.get("full_name") or "").strip()
+                            if not _GITHUB_REPO.fullmatch(full_name) or row.get("private") is True:
+                                continue
+                            cached = dict(row)
+                            # These rows came from a visibility=public listing endpoint.
+                            cached["private"] = False
+                            repository_visibility_cache[full_name.lower()] = cached
+
                     async def github_write_request(method: str, url: str, **kwargs: Any) -> Any:
                         """Send one non-idempotent GitHub write; never auto-retry ambiguous outcomes."""
                         nonlocal token
@@ -1667,6 +1682,8 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         metadata = repository_response.json()
                         if not isinstance(metadata, dict) or type(metadata.get("private")) is not bool:
                             raise HTTPException(502, "GitHub 仓库权限信息格式无效，已拒绝写入", headers=_PRIVATE_HEADERS)
+                        if not config.get("private_repos") and "repo" in scopes and metadata.get("private") is False:
+                            repository_visibility_cache[repository.lower()] = metadata
                         if metadata.get("private") is True:
                             if not config.get("private_repos") or "repo" not in scopes:
                                 raise HTTPException(403, "当前 OAuth 授权不包含该私有仓库的访问范围，已拒绝写入", headers=_PRIVATE_HEADERS)
@@ -1738,6 +1755,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             page_rows = response.json()
                             if not isinstance(page_rows, list):
                                 raise HTTPException(502, "GitHub 返回的仓库列表格式无效", headers=_PRIVATE_HEADERS)
+                            cache_public_repository_rows(page_rows)
                             for row in page_rows[:50]:
                                 if not isinstance(row, dict):
                                     continue
@@ -1789,6 +1807,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 page_rows = response.json()
                                 if not isinstance(page_rows, list):
                                     raise HTTPException(502, "GitHub 返回的仓库列表格式无效", headers=_PRIVATE_HEADERS)
+                                cache_public_repository_rows(page_rows)
                                 pages_read = upstream_page
                                 for row in page_rows[:50]:
                                     if not isinstance(row, dict):
@@ -1902,6 +1921,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         repo_rows = response.json()
                         if not isinstance(repo_rows, list):
                             raise HTTPException(502, "GitHub 返回的仓库列表格式无效", headers=_PRIVATE_HEADERS)
+                        cache_public_repository_rows(repo_rows)
                         semaphore = asyncio.Semaphore(6)
 
                         async def bounded_get(url: str, params: dict[str, Any] | None = None) -> Any:
@@ -2099,7 +2119,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             "language": row.get("language"), "private": row.get("private"),
                             "default_branch": row.get("default_branch"),
                         } for row in raw.get("items", [])[:10] if isinstance(row, dict)
-                            and (config.get("private_repos") or row.get("private") is False)]
+                            and (config.get("private_repos") or row.get("private") is not True)]
                         pagination = {
                             "page": page, "per_page": 10, "has_more": _github_has_more(response),
                             "total_count": raw.get("total_count") if type(raw.get("total_count")) is int else None,

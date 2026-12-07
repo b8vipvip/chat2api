@@ -1686,7 +1686,7 @@ def test_github_actions_releases_tags_issue_search_and_review_threads(tmp_path: 
             assert kwargs["headers"]["Authorization"] == "Bearer own-token"
             calls.append(("GET", url, kwargs.get("params")))
             if url.endswith("/search/issues"):
-                assert kwargs["params"]["q"] == "repo:acme/project is:open bug"
+                assert kwargs["params"]["q"] == "repo:acme/project is:open bug is:public"
                 return FakeResponse({"total_count": 1, "incomplete_results": False, "items": [{
                     "number": 7, "title": "Fix bug", "state": "open", "html_url": "https://github.com/acme/project/issues/7",
                     "repository_url": "https://api.github.com/repos/acme/project", "body": "Issue body",
