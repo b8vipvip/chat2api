@@ -1,0 +1,446 @@
+#!/usr/bin/env python3
+"""Private, network-isolated Blender/FFmpeg worker for Chat2API video jobs."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(os.environ.get("VIDEO_JOBS_DIR", "/var/lib/chat2api/video-generation")).resolve()
+DB_PATH = ROOT / "video_generation.sqlite3"
+POLL_SECONDS = max(1.0, float(os.environ.get("VIDEO_POLL_SECONDS", "2")))
+LEASE_SECONDS = 120
+MAX_JOB_SECONDS = max(60, int(os.environ.get("VIDEO_MAX_JOB_SECONDS", "1800")))
+MAX_OUTPUT_BYTES = 300 * 1024 * 1024
+SHUTDOWN = threading.Event()
+
+
+class JobCancelled(Exception):
+    pass
+
+
+class WorkerShutdown(Exception):
+    pass
+
+
+def connect():
+    conn = sqlite3.connect(DB_PATH, timeout=20)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=20000")
+    return conn
+
+
+def write_json(path: Path, value: Any) -> None:
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(value, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def recover_expired_leases() -> None:
+    if not DB_PATH.is_file():
+        return
+    now = time.time()
+    try:
+        with connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """UPDATE video_tasks
+                   SET status=CASE WHEN cancel_requested=1 THEN 'cancelled' ELSE 'queued' END,
+                       stage=CASE WHEN cancel_requested=1 THEN '已取消' ELSE '渲染器重启，任务已恢复' END,
+                       progress=CASE WHEN cancel_requested=1 THEN progress ELSE 12 END,
+                       renderer_lease='',lease_expires_at=0,
+                       updated_at=?
+                   WHERE status IN ('rendering','encoding','validating')
+                     AND lease_expires_at < ?""",
+                (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), now),
+            )
+    except sqlite3.Error:
+        return
+
+
+def claim_next_task():
+    if not DB_PATH.is_file():
+        return None
+    lease = uuid.uuid4().hex
+    now = time.time()
+    timestamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    try:
+        with connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """SELECT id,scene_spec_json,parameters_json,reference_file_ids_json
+                   FROM video_tasks
+                   WHERE status='queued' AND cancel_requested=0 AND scene_spec_json<>''
+                   ORDER BY created_at ASC LIMIT 1"""
+            ).fetchone()
+            if row is None:
+                return None
+            changed = conn.execute(
+                """UPDATE video_tasks
+                   SET status='rendering',stage='准备构建 3D 场景',progress=16,
+                       renderer_lease=?,lease_expires_at=?,started_at=CASE WHEN started_at='' THEN ? ELSE started_at END,
+                       updated_at=?,error=''
+                   WHERE id=? AND status='queued' AND cancel_requested=0""",
+                (lease, now + LEASE_SECONDS, timestamp, timestamp, row["id"]),
+            ).rowcount
+            if not changed:
+                return None
+            result = dict(row)
+            result["renderer_lease"] = lease
+            return result
+    except sqlite3.Error:
+        return None
+
+
+def update_task(task_id: str, lease: str, *, status: str, stage: str, progress: int,
+                error: str = "", output_path: Path | None = None,
+                output_sha256: str = "", output_bytes: int = 0) -> None:
+    now_epoch = time.time()
+    now_text = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    allowed = {"rendering", "encoding", "validating", "completed", "failed", "cancelled", "queued", "stalled"}
+    if status not in allowed:
+        raise ValueError("invalid task status")
+    relpath = ""
+    if output_path is not None:
+        resolved = output_path.resolve()
+        if not resolved.is_relative_to((ROOT / "jobs").resolve()):
+            raise ValueError("video output escaped the task directory")
+        relpath = str(resolved.relative_to(ROOT))
+    with connect() as conn:
+        if status == "completed":
+            conn.execute(
+                """UPDATE video_tasks SET status=?,stage=?,progress=100,error='',
+                   output_relpath=?,output_sha256=?,output_bytes=?,completed_at=?,
+                   renderer_lease='',lease_expires_at=0,cancel_requested=0,updated_at=?
+                   WHERE id=? AND renderer_lease=?""",
+                (status, stage[:160], relpath, output_sha256, int(output_bytes), now_text,
+                 now_text, task_id, lease),
+            )
+        else:
+            conn.execute(
+                """UPDATE video_tasks SET status=?,stage=?,progress=?,error=?,
+                   renderer_lease=CASE WHEN ? IN ('queued','failed','cancelled','stalled') THEN '' ELSE renderer_lease END,
+                   lease_expires_at=CASE WHEN ? IN ('queued','failed','cancelled','stalled') THEN 0 ELSE ? END,
+                   updated_at=? WHERE id=? AND renderer_lease=?""",
+                (status, stage[:160], max(0, min(99, int(progress))), error[:1200],
+                 status, status, now_epoch + LEASE_SECONDS, now_text, task_id, lease),
+            )
+
+
+def task_cancel_requested(task_id: str, lease: str) -> bool:
+    try:
+        with connect() as conn:
+            row = conn.execute(
+                "SELECT cancel_requested,renderer_lease FROM video_tasks WHERE id=?",
+                (task_id,),
+            ).fetchone()
+        return row is None or row["renderer_lease"] != lease or bool(row["cancel_requested"])
+    except sqlite3.Error:
+        return False
+
+
+def heartbeat(task_id: str, lease: str, stop: threading.Event, cancelled: threading.Event) -> None:
+    while not stop.wait(8):
+        if SHUTDOWN.is_set():
+            return
+        try:
+            with connect() as conn:
+                row = conn.execute(
+                    "SELECT cancel_requested,renderer_lease FROM video_tasks WHERE id=?",
+                    (task_id,),
+                ).fetchone()
+                if row is None or row["renderer_lease"] != lease:
+                    cancelled.set()
+                    return
+                if row["cancel_requested"]:
+                    cancelled.set()
+                    return
+                conn.execute(
+                    "UPDATE video_tasks SET lease_expires_at=?,updated_at=? WHERE id=? AND renderer_lease=?",
+                    (time.time() + LEASE_SECONDS,
+                     time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                     task_id, lease),
+                )
+        except sqlite3.Error:
+            continue
+
+
+def terminate_process(process: subprocess.Popen, grace: float = 8.0) -> None:
+    if process.poll() is not None:
+        return
+    try:
+        if os.name == "posix":
+            os.killpg(process.pid, signal.SIGTERM)
+        else:
+            process.terminate()
+    except (ProcessLookupError, OSError):
+        pass
+    try:
+        process.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        try:
+            if os.name == "posix":
+                os.killpg(process.pid, signal.SIGKILL)
+            else:
+                process.kill()
+        except (ProcessLookupError, OSError):
+            pass
+        process.wait(timeout=5)
+
+
+def run_process(command: list[str], *, cwd: Path, log_path: Path,
+                cancelled: threading.Event, started: float, label: str) -> None:
+    env = os.environ.copy()
+    env.update({
+        "HOME": "/tmp",
+        "TMPDIR": "/tmp",
+        "BLENDER_USER_CONFIG": "/tmp/blender-config",
+        "BLENDER_USER_SCRIPTS": "/tmp/blender-scripts",
+        "LIBGL_ALWAYS_SOFTWARE": "1",
+        "PYTHONUNBUFFERED": "1",
+    })
+    with log_path.open("ab") as log:
+        process = subprocess.Popen(
+            command, cwd=str(cwd), env=env, stdout=log, stderr=subprocess.STDOUT,
+            start_new_session=(os.name == "posix"),
+        )
+        while process.poll() is None:
+            if cancelled.is_set() or task_cancel_requested(cwd.name, _current_lease[0]):
+                terminate_process(process)
+                raise JobCancelled(label + " cancelled")
+            if SHUTDOWN.is_set():
+                terminate_process(process)
+                raise WorkerShutdown(label + " interrupted for renderer shutdown")
+            if time.monotonic() - started > MAX_JOB_SECONDS:
+                terminate_process(process)
+                raise TimeoutError("视频渲染超过任务时间上限")
+            time.sleep(0.6)
+        if process.returncode != 0:
+            raise RuntimeError(label + " exited with code " + str(process.returncode) + "; inspect private render.log")
+
+
+_current_lease = [""]
+
+
+def expected_dimensions(parameters: dict[str, Any]) -> tuple[int, int]:
+    long_edge = 1280 if parameters["resolution"] == "720p" else 1920
+    ratio = parameters["aspect_ratio"]
+    if ratio == "16:9":
+        return long_edge, int(long_edge * 9 / 16)
+    if ratio == "9:16":
+        return int(long_edge * 9 / 16), long_edge
+    return long_edge, long_edge
+
+
+def validate_mp4(path: Path, parameters: dict[str, Any]) -> dict[str, Any]:
+    if not path.is_file():
+        raise RuntimeError("FFmpeg did not create an MP4 output")
+    size = path.stat().st_size
+    if size <= 0 or size > MAX_OUTPUT_BYTES:
+        raise RuntimeError("MP4 output size is outside the permitted limit")
+    command = [
+        "ffprobe", "-v", "error", "-count_frames",
+        "-show_entries", "stream=codec_type,codec_name,width,height,r_frame_rate,nb_read_frames",
+        "-show_entries", "format=duration",
+        "-of", "json", str(path),
+    ]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=30, check=True)
+    metadata = json.loads(result.stdout)
+    streams = metadata.get("streams", [])
+    video = next((stream for stream in streams if stream.get("codec_type") == "video"), None)
+    audio = next((stream for stream in streams if stream.get("codec_type") == "audio"), None)
+    if video is None or video.get("codec_name") != "h264":
+        raise RuntimeError("MP4 is missing the expected H.264 video stream")
+    width, height = expected_dimensions(parameters)
+    if (video.get("width"), video.get("height")) != (width, height):
+        raise RuntimeError("MP4 dimensions do not match the requested output")
+    fps = int(parameters["fps"])
+    if video.get("r_frame_rate") != str(fps) + "/1":
+        raise RuntimeError("MP4 frame rate does not match the requested output")
+    frames = int(parameters["duration_seconds"]) * fps
+    if int(video.get("nb_read_frames") or 0) != frames:
+        raise RuntimeError("MP4 frame count does not match the requested duration")
+    if parameters.get("audio") and (audio is None or audio.get("codec_name") != "aac"):
+        raise RuntimeError("MP4 is missing the expected AAC audio stream")
+    duration = float(metadata.get("format", {}).get("duration") or 0)
+    expected_duration = float(parameters["duration_seconds"])
+    if not expected_duration - 0.15 <= duration <= expected_duration + 0.25:
+        raise RuntimeError("MP4 duration does not match the requested duration")
+    return metadata
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def process_task(task: dict[str, Any]) -> None:
+    task_id = task["id"]
+    lease = task["renderer_lease"]
+    _current_lease[0] = lease
+    job_dir = (ROOT / "jobs" / task_id).resolve()
+    if not job_dir.is_relative_to((ROOT / "jobs").resolve()) or job_dir.is_symlink():
+        update_task(task_id, lease, status="failed", stage="任务目录校验失败", progress=0, error="任务目录不安全")
+        return
+    job_dir.mkdir(parents=True, exist_ok=True)
+    scene_spec = json.loads(task["scene_spec_json"])
+    parameters = json.loads(task["parameters_json"])
+    scene_path = job_dir / "scene_spec.json"
+    parameters_path = job_dir / "parameters.json"
+    write_json(scene_path, scene_spec)
+    write_json(parameters_path, parameters)
+    reference_dir = job_dir / "references"
+    reference_dir.mkdir(parents=True, exist_ok=True)
+    frames_dir = job_dir / "frames"
+    if frames_dir.exists():
+        shutil.rmtree(frames_dir)
+    frames_dir.mkdir(parents=True)
+    output_path = job_dir / "output.mp4"
+    if output_path.exists():
+        output_path.unlink()
+    log_path = job_dir / "render.log"
+
+    cancel_event = threading.Event()
+    heartbeat_stop = threading.Event()
+    heartbeat_thread = threading.Thread(
+        target=heartbeat, args=(task_id, lease, heartbeat_stop, cancel_event), daemon=True,
+    )
+    heartbeat_thread.start()
+    started = time.monotonic()
+    try:
+        if task_cancel_requested(task_id, lease):
+            raise JobCancelled("task cancelled before rendering")
+        update_task(task_id, lease, status="rendering", stage="Blender 正在构建并渲染 3D 场景", progress=20)
+        blender = [
+            "xvfb-run", "--auto-servernum", "blender", "--background", "--factory-startup",
+            "--python-exit-code", "1", "--python", "/opt/chat2api-video-renderer/render_scene.py",
+            "--", "--scene-json", str(scene_path), "--parameters-json", str(parameters_path),
+            "--reference-dir", str(reference_dir), "--output-dir", str(frames_dir),
+        ]
+        run_process(blender, cwd=job_dir, log_path=log_path, cancelled=cancel_event, started=started, label="Blender render")
+        total_frames = int(parameters["duration_seconds"]) * int(parameters["fps"])
+        frames = sorted(frames_dir.glob("frame_*.png"))
+        if len(frames) != total_frames:
+            raise RuntimeError("Blender produced %d frames; expected %d" % (len(frames), total_frames))
+        if task_cancel_requested(task_id, lease):
+            raise JobCancelled("task cancelled after rendering")
+
+        audio_path = job_dir / "ambience.wav"
+        audio_enabled = bool(parameters.get("audio"))
+        if audio_enabled:
+            update_task(task_id, lease, status="encoding", stage="正在生成原创环境音", progress=75)
+            audio_spec = scene_spec.get("audio", {})
+            audio_command = [
+                "python3", "/opt/chat2api-video-renderer/generate_audio.py",
+                "--output", str(audio_path),
+                "--duration", str(parameters["duration_seconds"]),
+                "--base-frequency", str(audio_spec.get("base_frequency", 55)),
+                "--mood", str(audio_spec.get("mood", "ambient")),
+                "--seed", str(parameters.get("seed", 0)),
+            ]
+            run_process(audio_command, cwd=job_dir, log_path=log_path, cancelled=cancel_event, started=started, label="Audio synthesis")
+
+        update_task(task_id, lease, status="encoding", stage="FFmpeg 正在合成 H.264 MP4", progress=84)
+        fps = str(parameters["fps"])
+        ffmpeg = [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-framerate", fps, "-start_number", "1", "-i", str(frames_dir / "frame_%04d.png"),
+        ]
+        if audio_enabled:
+            ffmpeg.extend(["-i", str(audio_path)])
+        ffmpeg.extend([
+            "-frames:v", str(total_frames), "-t", str(parameters["duration_seconds"]),
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+            "-pix_fmt", "yuv420p",
+        ])
+        if audio_enabled:
+            ffmpeg.extend(["-c:a", "aac", "-b:a", "160k", "-shortest"])
+        else:
+            ffmpeg.append("-an")
+        ffmpeg.extend(["-movflags", "+faststart", str(output_path)])
+        run_process(ffmpeg, cwd=job_dir, log_path=log_path, cancelled=cancel_event, started=started, label="FFmpeg encode")
+        if task_cancel_requested(task_id, lease):
+            raise JobCancelled("task cancelled before validation")
+
+        update_task(task_id, lease, status="validating", stage="正在校验 MP4 视频和音频轨道", progress=94)
+        validate_mp4(output_path, parameters)
+        digest = sha256_file(output_path)
+        size = output_path.stat().st_size
+        update_task(
+            task_id, lease, status="completed", stage="视频已完成",
+            progress=100, output_path=output_path, output_sha256=digest, output_bytes=size,
+        )
+        shutil.rmtree(frames_dir, ignore_errors=True)
+        if audio_path.exists():
+            audio_path.unlink()
+    except JobCancelled as error:
+        update_task(task_id, lease, status="cancelled", stage="任务已取消", progress=0, error=str(error))
+    except WorkerShutdown:
+        update_task(task_id, lease, status="queued", stage="渲染器重启后继续", progress=12, error="")
+    except TimeoutError as error:
+        update_task(task_id, lease, status="failed", stage="渲染超时", progress=0, error=str(error))
+    except Exception as error:
+        update_task(task_id, lease, status="failed", stage="渲染失败", progress=0, error=str(error))
+    finally:
+        heartbeat_stop.set()
+        heartbeat_thread.join(timeout=2)
+        _current_lease[0] = ""
+
+
+def signal_shutdown(_signum, _frame):
+    SHUTDOWN.set()
+
+
+def healthcheck() -> int:
+    required = ["blender", "ffmpeg", "ffprobe", "xvfb-run", "python3"]
+    missing = [name for name in required if shutil.which(name) is None]
+    if missing:
+        print("Missing renderer executables: " + ", ".join(missing), file=sys.stderr)
+        return 1
+    ROOT.mkdir(parents=True, exist_ok=True)
+    probe = subprocess.run(["blender", "--version"], capture_output=True, text=True, timeout=20)
+    if probe.returncode != 0:
+        print("Blender health probe failed", file=sys.stderr)
+        return 1
+    print("Video renderer ready: " + probe.stdout.splitlines()[0])
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--healthcheck", action="store_true")
+    args = parser.parse_args()
+    if args.healthcheck:
+        return healthcheck()
+    ROOT.mkdir(parents=True, exist_ok=True)
+    signal.signal(signal.SIGTERM, signal_shutdown)
+    signal.signal(signal.SIGINT, signal_shutdown)
+    print("Chat2API video renderer started; jobs directory: " + str(ROOT), flush=True)
+    while not SHUTDOWN.is_set():
+        recover_expired_leases()
+        task = claim_next_task()
+        if task is None:
+            SHUTDOWN.wait(POLL_SECONDS)
+            continue
+        print("Claimed video task " + task["id"], flush=True)
+        process_task(task)
+    print("Chat2API video renderer stopped", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
