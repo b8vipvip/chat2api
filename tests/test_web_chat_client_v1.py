@@ -374,7 +374,7 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert ".composer-tools-menu{position:fixed;" in stylesheet.text
         assert ".composer.has-draft" in stylesheet.text
         assert ".composer.generating .composer-main-actions .voice-start-button" in stylesheet.text
-        assert ".composer-main-actions .stop-button-square" in stylesheet.text
+        assert ".stop-button-square{display:block;" in stylesheet.text
         assert ".app-shell{height:100vh;height:100dvh;min-height:0;grid-template-rows:minmax(0,1fr);overflow:hidden}" in stylesheet.text
         assert ".composer-area{position:relative;left:auto;right:auto;bottom:auto;flex:0 0 auto" in stylesheet.text
         assert ".sidebar{min-height:0;overflow:hidden}" in stylesheet.text
