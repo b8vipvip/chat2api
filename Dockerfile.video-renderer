@@ -1,0 +1,23 @@
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    HOME=/tmp \
+    TMPDIR=/tmp \
+    VIDEO_JOBS_DIR=/var/lib/chat2api/video-generation
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+       blender ffmpeg xvfb xauth python3 ca-certificates \
+       libgl1 libgl1-mesa-dri libegl1 libxrender1 libxext6 libsm6 libxi6 libxkbcommon0 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /opt/chat2api-video-renderer
+COPY video_renderer/ /opt/chat2api-video-renderer/
+RUN chmod 0755 /opt/chat2api-video-renderer/worker.py \
+    && chmod 0755 /opt/chat2api-video-renderer/generate_audio.py \
+    && chmod 0644 /opt/chat2api-video-renderer/render_scene.py
+
+VOLUME ["/var/lib/chat2api/video-generation"]
+ENTRYPOINT ["python3", "/opt/chat2api-video-renderer/worker.py"]
