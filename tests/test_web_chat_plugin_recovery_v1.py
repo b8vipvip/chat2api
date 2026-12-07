@@ -2958,13 +2958,7 @@ def test_planner_transport_abort_keeps_saved_results_pending_for_auto_resume(tmp
 
     class Telemetry:
         def get(self,request_id):
-            row=telemetry_rows.get(request_id)
-            if row is None:
-                return None
-            telemetry_reads[request_id]=telemetry_reads.get(request_id,0)+1
-            if telemetry_reads[request_id]==1:
-                return {**row,"status":"running","error":""}
-            return row
+            return telemetry_rows.get(request_id)
         def get_many_persisted(self,request_ids):
             return {request_id:telemetry_rows[request_id]
                     for request_id in request_ids if request_id in telemetry_rows}
@@ -3132,7 +3126,13 @@ def test_terminal_mode2_planner_abort_retries_once_and_reuses_saved_github_resul
 
     class Telemetry:
         def get(self,request_id):
-            return telemetry_rows.get(request_id)
+            row=telemetry_rows.get(request_id)
+            if row is None:
+                return None
+            telemetry_reads[request_id]=telemetry_reads.get(request_id,0)+1
+            if telemetry_reads[request_id]==1:
+                return {**row,"status":"running","error":""}
+            return row
         def get_many_persisted(self,request_ids):
             return {request_id:telemetry_rows[request_id]
                     for request_id in request_ids if request_id in telemetry_rows}
