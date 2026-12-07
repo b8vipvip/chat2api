@@ -38,7 +38,7 @@ def test_chrome_bridge_contract_matches_manifest_bundle():
     assert manifest["version"] == RELEASE_VERSION
 
 
-def test_v321_worker_bundle_markers_and_preflight_share_the_release_contract():
+def test_v324_worker_bundle_markers_and_preflight_share_the_release_contract():
     manifest = json.loads((ROOT / "chrome_extension" / "manifest.json").read_text(encoding="utf-8"))
     marker = (ROOT / "chrome_extension" / "content_bundle_marker_v48.js").read_text(encoding="utf-8")
     contract = (ROOT / "chrome_extension" / "content_runtime_contract_v48.js").read_text(encoding="utf-8")
@@ -49,6 +49,8 @@ def test_v321_worker_bundle_markers_and_preflight_share_the_release_contract():
     assert 'REQUIRED_BUNDLE = "0.22.324"' in contract
     assert 'REQUIRED_BUNDLE = "0.22.324"' in contract_v71
     assert 'REQUIRED_BUNDLE = "0.22.324"' in preflight
+    assert "webchat-github-planner-write-policy-v1" in RUNTIME_FEATURE_REVISION
+    assert "webchat-github-planner-immediate-abort-retry-v1" in RUNTIME_FEATURE_REVISION
 
 
 def test_v144_model_evidence_runtime_owners_are_in_manifest():
