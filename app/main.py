@@ -390,8 +390,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 # reference snapshot and orphan unlink in this process.
                 with file_store.lock:
                     with conversation_files.file_reference_snapshot_guard() as referenced:
+                        protected = set(referenced)
+                        video_store = getattr(app.state, "video_generation_store", None)
+                        if video_store is not None:
+                            protected.update(video_store.referenced_file_ids())
                         return file_store.delete_expired_web_chat_files(
-                            referenced,
+                            protected,
                             older_than_seconds=90 * 86400,
                             limit=500,
                         )
