@@ -1740,10 +1740,11 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 "affiliation": repository_affiliation,
                                 "visibility_scope": "public_and_private" if private_access else "public_only",
                                 "private_access_available": private_access,
-                                "public_access_available": public_repo_access,
                                 "page_only": True,
                                 "note": "当前为分段读取的第 " + str(requested_page) + " 页；完整数量统计以第 1 页汇总为准。",
                             }
+                            if public_repo_access:
+                                summary["public_access_available"] = True
                         else:
                             public_count = 0
                             private_count = 0
@@ -1795,7 +1796,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             if not private_access and public_repo_access:
                                 notes.append("当前 OAuth 授予 public_repo：已按授权范围枚举账户拥有、协作及组织成员可访问的公开仓库；Private 仓库不会被请求或返回。")
                             elif not private_access:
-                                notes.append("当前 OAuth 未授予 public_repo/repo：只能列出账户拥有的 Public 仓库；协作/组织成员仓库范围无法完整枚举，Private 数量未知。")
+                                notes.append("当前 OAuth 未授予 public_repo/repo：只能列出账户拥有的 Public 仓库；Private 数量和账户总数无法确认，协作/组织成员仓库范围无法完整枚举。")
                             else:
                                 notes.append("已完整读取当前 OAuth 账户拥有、协作或作为组织成员可访问的 Public 与 Private 仓库。")
                             if upstream_has_more:
@@ -1806,7 +1807,6 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 "affiliation": repository_affiliation,
                                 "visibility_scope": "public_and_private" if private_access else "public_only",
                                 "private_access_available": private_access,
-                                "public_access_available": public_repo_access,
                                 "visible_count": visible_count,
                                 "total_count": visible_count if private_access and pagination_complete else None,
                                 "public_count": public_count,
@@ -1821,6 +1821,8 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 "max_pages_reached": upstream_has_more,
                                 "note": " ".join(notes),
                             }
+                            if public_repo_access:
+                                summary["public_access_available"] = True
                             pagination = {
                                 "page": 1, "per_page": 50,
                                 "has_more": visible_count > 50 or upstream_has_more,
@@ -2036,12 +2038,13 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             "account_login": login, "account_url": "https://github.com/" + login,
                             "affiliation": repository_affiliation,
                             "visibility_scope": "public_and_private" if private_access else "public_only",
-                            "private_access_available": private_access,
-                            "public_access_available": public_repo_access, "page": page, "per_page": 10,
+                            "private_access_available": private_access, "page": page, "per_page": 10,
                             "repositories_analyzed": len(data),
                             "analysis_scope": "根目录 README、根目录依赖清单和 GitHub Languages；不递归扫描 monorepo 子目录。",
                             "note": "依赖关系仅按清单中的直接依赖、仓库包名及 README 明确仓库引用建立；共同依赖不等同于项目之间存在调用关系。",
                         }
+                        if public_repo_access:
+                            summary["public_access_available"] = True
                         pagination = {"page": page, "per_page": 10, "has_more": _github_has_more(response)}
                     elif tool_name == "search_repositories":
                         query = payload.get("query")
