@@ -141,6 +141,8 @@ def test_video_api_task_planning_cancel_and_cross_user_isolation(tmp_path):
     assert created.status_code == 201
     task_id = created.json()["id"]
     assert created.json()["status"] == "planning"
+    duplicate = client.post("/api/user/video/tasks", json={"prompt": "Another video"})
+    assert duplicate.status_code == 409
 
     scene_response = client.post(
         f"/api/user/video/tasks/{task_id}/scene",
