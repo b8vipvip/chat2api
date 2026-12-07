@@ -3626,7 +3626,8 @@ def test_github_branch_and_pull_request_write_tools_call_scoped_api_endpoints(
                 if tool_name == "create_pull_request":
                     return FakeResponse({
                         "number": 12, "state": "open", "draft": False,
-                        "head": {"ref": "feature/demo"}, "base": {"ref": "main"},
+                        "head": {"ref": "feature/demo", "repo": {"full_name": "acme/project"}},
+                        "base": {"ref": "main", "repo": {"full_name": "acme/project"}},
                     })
                 if merge_written:
                     return FakeResponse({
@@ -3689,6 +3690,120 @@ def test_github_branch_and_pull_request_write_tools_call_scoped_api_endpoints(
             assert writes[0][2]["sha"] == "f" * 40
             assert response.json()["data"][0]["merge_commit_sha"] == "e" * 40
             assert response.json()["data"][0]["readback_verified"] is True
+
+
+@pytest.mark.parametrize(
+    ("head_push", "head_source", "expected_status", "expected_write_count"),
+    [
+        (True, "org/upstream", 200, 1),
+        (False, "org/upstream", 403, 0),
+        (True, "other/unrelated", 422, 0),
+    ],
+)
+def test_github_create_pull_request_from_fork_uses_head_push_and_same_network(
+    tmp_path: Path, monkeypatch, head_push: bool, head_source: str,
+    expected_status: int, expected_write_count: int,
+):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider(
+        "github", enabled=True, client_id="gh-client",
+        client_secret="gh-secret", private_repos=False,
+    )
+    pull_row = {
+        "number": 17, "title": "Fork contribution", "body": "Change from fork",
+        "state": "open", "draft": False,
+        "head": {
+            "ref": "feature/fork-fix",
+            "repo": {"full_name": "octocat/upstream-fork"},
+        },
+        "base": {
+            "ref": "main",
+            "repo": {"full_name": "org/upstream"},
+        },
+    }
+    writes = []
+
+    class FakeResponse:
+        status_code = 200
+        headers = {}
+        def __init__(self, payload):
+            self.payload = payload
+        def json(self):
+            return self.payload
+        def raise_for_status(self):
+            return None
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def get(self, url, **kwargs):
+            if url == "https://api.github.com/user":
+                return FakeResponse({"id": 42, "login": "octocat"})
+            if url == "https://api.github.com/repos/org/upstream":
+                return FakeResponse({
+                    "full_name": "org/upstream", "private": False,
+                    "archived": False, "fork": False, "default_branch": "main",
+                    "permissions": {"pull": True, "push": False},
+                })
+            if url == "https://api.github.com/repos/octocat/upstream-fork":
+                return FakeResponse({
+                    "full_name": "octocat/upstream-fork", "private": False,
+                    "archived": False, "fork": True, "default_branch": "main",
+                    "owner": {"login": "octocat"},
+                    "parent": {"full_name": head_source},
+                    "source": {"full_name": head_source},
+                    "permissions": {"pull": True, "push": head_push},
+                })
+            if url == "https://api.github.com/repos/org/upstream/pulls/17":
+                return FakeResponse(dict(pull_row))
+            raise AssertionError("Unexpected GitHub GET: " + url)
+        async def post(self, url, **kwargs):
+            writes.append((url, kwargs["json"]))
+            assert url == "https://api.github.com/repos/org/upstream/pulls"
+            return FakeResponse({
+                "number": 17, "html_url": "https://github.com/org/upstream/pull/17",
+            })
+
+    monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+    with TestClient(app) as client:
+        user = register(client, "github-fork-pr@example.com")
+        store.save_connection(
+            user["user_id"], "github", "42", "octocat",
+            "fork-pr-token", "", ["read:user", "public_repo"], None,
+        )
+        login = client.post(
+            "/api/user/login",
+            json={"email": "github-fork-pr@example.com", "password": PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+        response = client.post(
+            "/api/user/plugins/github/tools/create_pull_request",
+            headers=ORIGIN,
+            json={
+                "repository": "org/upstream", "title": "Fork contribution",
+                "head": "feature/fork-fix", "head_repo": "octocat/upstream-fork",
+                "base": "main", "body": "Change from fork",
+            },
+        )
+        assert response.status_code == expected_status, response.text
+        assert len(writes) == expected_write_count
+        if expected_status == 200:
+            request_body = writes[0][1]
+            assert request_body["head"] == "octocat:feature/fork-fix"
+            assert request_body["head_repo"] == "octocat/upstream-fork"
+            row = response.json()["data"][0]
+            assert row["operation"] == "created_pull_request"
+            assert row["repository"] == "org/upstream"
+            assert row["head"] == "feature/fork-fix"
+            assert row["head_repo"] == "octocat/upstream-fork"
+            assert row["base"] == "main"
+            assert row["readback_verified"] is True
 
 
 @pytest.mark.parametrize(

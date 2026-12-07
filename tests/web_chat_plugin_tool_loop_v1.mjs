@@ -390,6 +390,26 @@ test("only selected and connected plugins are exposed to the model", () => {
 });
 
 
+test("GitHub create pull request accepts a grounded fork head repository", () => {
+  const h = makeHarness({selectedPlugins:["github"]});
+  const definition = h.api.selectedPluginToolDefinitions().find(row => row.name === "github.create_pull_request");
+  assert.ok(definition);
+  assert.ok(definition.parameters.properties.head_repo);
+  const args = h.api.validatePluginToolArguments(definition,{
+    repository:"org/upstream",title:"Fork contribution",head:"feature/fix",
+    head_repo:"octocat/upstream-fork",base:"main",body:"Changes from fork",
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(args)),{
+    repository:"org/upstream",title:"Fork contribution",head:"feature/fix",
+    head_repo:"octocat/upstream-fork",base:"main",body:"Changes from fork",draft:false,
+  });
+  assert.throws(() => h.api.validatePluginToolArguments(definition,{
+    repository:"org/upstream",title:"Bad fork",head:"feature/fix",
+    head_repo:"org/upstream",base:"main",
+  }),/different from the base/);
+});
+
+
 test("GitHub write tool results preserve safe operation, SHA and readback metadata", () => {
   const h = makeHarness({selectedPlugins:["github"]});
   const sha = "b".repeat(40);
@@ -401,7 +421,7 @@ test("GitHub write tool results preserve safe operation, SHA and readback metada
   assert.deepEqual(JSON.parse(JSON.stringify(rows)),[{
     operation:"created",repository:"acme/project",path:"src/hello.py",branch:"main",
     base_ref:"",base_sha:"",commit_sha:sha,content_sha:"a".repeat(40),
-    number:null,pull_number:null,title:"",state:"",draft:false,head:"",base:"",
+    number:null,pull_number:null,title:"",state:"",draft:false,head:"",head_repo:"",base:"",
     merge_method:"",merge_commit_sha:"",message:"",
     url:"https://github.com/acme/project/blob/main/src/hello.py",readback_verified:true,
   }]);

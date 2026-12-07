@@ -3126,8 +3126,13 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         # titles/bodies without repository push access. Keep OAuth, identity,
                         # visibility and archive checks here, then let GitHub authorize the
                         # exact PATCH fields. File/branch/PR-create/merge writes still require push.
+                        require_repository_push = tool_name != "update_pull_request"
+                        if tool_name == "create_pull_request" and payload.get("head_repo") is not None:
+                            # A fork PR needs read access to the base repository and push
+                            # access to the fork that owns the head branch, not push on base.
+                            require_repository_push = False
                         metadata = await github_write_context(
-                            repository, require_push=tool_name != "update_pull_request",
+                            repository, require_push=require_repository_push,
                         )
                         default_branch = metadata.get("default_branch")
                         if default_branch:
@@ -3349,17 +3354,49 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             }]
                         elif tool_name == "create_pull_request":
                             title = payload.get("title")
-                            head = _github_branch_name(payload.get("head"), "head")
+                            head_branch = _github_branch_name(payload.get("head"), "head")
                             base = _github_branch_name(payload.get("base"), "base")
                             body_text = payload.get("body", "")
                             draft = payload.get("draft", False)
+                            head_repo = (
+                                _github_repo_name(payload.get("head_repo"))
+                                if payload.get("head_repo") is not None else None
+                            )
                             if not isinstance(title, str) or not title.strip() or len(title.strip()) > 256:
                                 raise HTTPException(422, "title must contain 1-256 characters", headers=_PRIVATE_HEADERS)
                             if not isinstance(body_text, str) or len(body_text) > 20000 or type(draft) is not bool:
                                 raise HTTPException(422, "body or draft value is invalid", headers=_PRIVATE_HEADERS)
+                            api_head = head_branch
+                            request_body = {
+                                "title": title.strip(), "head": api_head, "base": base,
+                                "body": body_text, "draft": draft,
+                            }
+                            if head_repo:
+                                if head_repo.lower() == repository.lower():
+                                    raise HTTPException(422, "head_repo must be different from the base repository", headers=_PRIVATE_HEADERS)
+                                head_metadata = await github_write_context(head_repo, require_push=True)
+                                if head_metadata.get("fork") is not True:
+                                    raise HTTPException(422, "head_repo must be a GitHub fork repository", headers=_PRIVATE_HEADERS)
+
+                                def _github_fork_network_root(row: dict[str, Any], fallback: str) -> str:
+                                    for key in ("source", "parent"):
+                                        candidate = row.get(key)
+                                        if isinstance(candidate, dict):
+                                            full_name = str(candidate.get("full_name") or "").strip()
+                                            if _GITHUB_REPO.fullmatch(full_name):
+                                                return full_name.lower()
+                                    full_name = str(row.get("full_name") or "").strip()
+                                    return (full_name if _GITHUB_REPO.fullmatch(full_name) else fallback).lower()
+
+                                if _github_fork_network_root(head_metadata, head_repo) != _github_fork_network_root(metadata, repository):
+                                    raise HTTPException(422, "head_repo 与目标仓库不属于同一 GitHub Fork 网络，已拒绝创建 PR", headers=_PRIVATE_HEADERS)
+                                head_owner = head_repo.split("/", 1)[0]
+                                api_head = head_owner + ":" + head_branch
+                                request_body["head"] = api_head
+                                request_body["head_repo"] = head_repo
                             response = await github_write_request(
                                 "POST", write_url + "/pulls",
-                                json={"title": title.strip(), "head": head, "base": base, "body": body_text, "draft": draft},
+                                json=request_body,
                                 headers=github_headers,
                             )
                             response.raise_for_status()
@@ -3371,19 +3408,33 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             verified_pr = await github_write_readback(write_url + "/pulls/" + str(number))
                             verified_head = verified_pr.get("head") or {}
                             verified_base = verified_pr.get("base") or {}
+                            verified_head_repo = verified_head.get("repo") if isinstance(verified_head, dict) else None
+                            verified_base_repo = verified_base.get("repo") if isinstance(verified_base, dict) else None
+                            expected_head_repo = head_repo or repository
+                            actual_head_repo = (
+                                str(verified_head_repo.get("full_name") or "").strip()
+                                if isinstance(verified_head_repo, dict) else ""
+                            )
+                            actual_base_repo = (
+                                str(verified_base_repo.get("full_name") or "").strip()
+                                if isinstance(verified_base_repo, dict) else ""
+                            )
                             if (verified_pr.get("state") != "open"
-                                    or not isinstance(verified_head, dict) or verified_head.get("ref") != head
+                                    or not isinstance(verified_head, dict) or verified_head.get("ref") != head_branch
+                                    or actual_head_repo.lower() != expected_head_repo.lower()
                                     or not isinstance(verified_base, dict) or verified_base.get("ref") != base
+                                    or actual_base_repo.lower() != repository.lower()
                                     or verified_pr.get("draft") is not draft):
                                 raise HTTPException(
-                                    409, "GitHub 已返回 PR 创建结果，但回读的状态或分支信息不一致；请先核对仓库状态，不要重复创建",
+                                    409, "GitHub 已返回 PR 创建结果，但回读的状态、仓库或分支信息不一致；请先核对仓库状态，不要重复创建",
                                     headers=_PRIVATE_HEADERS,
                                 )
                             data = [{
                                 "operation": "created_pull_request", "repository": repository,
                                 "number": number, "title": str(verified_pr.get("title") or title.strip())[:256],
                                 "state": str(verified_pr.get("state") or ""), "draft": verified_pr.get("draft") is True,
-                                "head": head, "base": base, "readback_verified": True, "url": url,
+                                "head": head_branch, "head_repo": expected_head_repo,
+                                "base": base, "readback_verified": True, "url": url,
                             }]
                         elif tool_name == "update_pull_request":
                             pull_number = _github_resource_number(payload.get("pull_number"))
