@@ -1,13 +1,21 @@
 # chat2api 版本契约
 
+## v0.22.323
+
+- 修复 Web Chat GitHub 插件 Mode 2 规划请求在 AbortError / 空响应后的恢复：只接受同一请求、同一插件账户的可信原生 DOM 规划结果。
+- 仅对已确认终止的 Mode 2 规划失败分配新请求 ID；保留已完成工具结果与持久化检查点，避免重复执行已成功的 GitHub 写入。
+- 任务恢复失败时不再把可重试的规划错误误报为“可继续”，并增加五项专项回归测试。
+- Server runtime、Chrome Bridge、Worker Bundle / manifest 同步升级至 `0.22.323`；Python package 保持 `0.7.4`，Realtime Voice 协议不变。
+
+
 chat2api 同时包含服务端 Python 包、分层运行时/控制台、Chrome Bridge 和实时语音协议。它们是不同兼容面，**不再要求使用同一个版本号**，但必须通过统一契约明确各自含义。
 
 ## 当前版本面
 
 - Python package：`0.7.4`
-- Server runtime / console：`0.22.322`
-- Chrome Bridge：`0.22.322`
-- Chrome Bundle / manifest：`0.22.322`
+- Server runtime / console：`0.22.323`
+- Chrome Bridge：`0.22.323`
+- Chrome Bundle / manifest：`0.22.323`
 - Realtime Voice protocol：`chat2api-live-v1`
 - 生产入口：`app.entry:app`
 
@@ -39,14 +47,14 @@ GET /version
   "contract_version": 1,
   "server": {
     "package_version": "0.7.4",
-    "runtime_version": "0.22.322",
-    "expected_runtime_version": "0.22.322",
+    "runtime_version": "0.22.323",
+    "expected_runtime_version": "0.22.323",
     "entrypoint": "app.entry:app",
     "runtime_aligned": true
   },
   "chrome_bridge": {
-    "version": "0.22.322",
-    "bundle_version": "0.22.322",
+    "version": "0.22.323",
+    "bundle_version": "0.22.323",
     "multimodal_revision": 85
   },
   "protocols": {
