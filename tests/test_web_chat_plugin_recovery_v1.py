@@ -2224,7 +2224,7 @@ def test_plugin_mode2_uses_dedicated_user_key_and_mode1_final_uses_webchat_ident
     original_plugin_principal = recovery._plugin_execution_principal
     _, key, store, _binding = _fixture(
         tmp_path, monkeypatch, initial=True, tool_event_limit=36,
-        user_text="@github 搜索名称包含 test-git 的仓库并告诉我结果。",
+        user_text="@github 获取 wikia2/test-git 的仓库元数据，并告诉我默认分支。",
     )
     monkeypatch.setattr(recovery, "_plugin_execution_principal", original_plugin_principal)
 
@@ -2246,24 +2246,24 @@ def test_plugin_mode2_uses_dedicated_user_key_and_mode1_final_uses_webchat_ident
     )
     model_calls = []
     provider_calls = []
-    final_answer = "已经找到公开仓库 wikia2/test-git，默认分支为 main。"
+    final_answer = "已确认 wikia2/test-git 的默认分支是 main。"
     planner_calls = 0
 
     async def provider(user, provider_id, tool_name, arguments):
         provider_calls.append((user["user_id"], provider_id, tool_name, arguments))
         assert user["user_id"] == "alice"
         assert provider_id == "github"
-        assert tool_name == "search_repositories"
+        assert tool_name == "get_repository"
         return JSONResponse({
             "provider": "github",
             "tool": tool_name,
-            "data": [{
+            "data": {
                 "full_name": "wikia2/test-git",
                 "description": "GitHub plugin test repository",
                 "default_branch": "main",
+                "private": False,
                 "html_url": "https://github.com/wikia2/test-git",
-            }],
-            "pagination": {"page": 1, "per_page": 10, "has_more": False, "total_count": 1},
+            },
         })
 
     async def adapter(body, request, client, request_id, principal):
@@ -2284,8 +2284,8 @@ def test_plugin_mode2_uses_dedicated_user_key_and_mode1_final_uses_webchat_ident
             planner_calls += 1
             plan = {
                 "tool_calls": [{
-                    "name": "github.search_repositories",
-                    "arguments": {"query": "test-git", "page": 1},
+                    "name": "github.get_repository",
+                    "arguments": {"repository": "wikia2/test-git"},
                 }]
             } if planner_calls == 1 else {"tool_calls": []}
             result_content = json.dumps(plan, ensure_ascii=False)
@@ -2338,7 +2338,7 @@ def test_plugin_mode2_uses_dedicated_user_key_and_mode1_final_uses_webchat_ident
     assert final_call["routing_key"] == "owner-key"
     assert final_call["shared_key"] == "shared-key"
     assert len(provider_calls) == 1
-    assert provider_calls[0][2] == "search_repositories"
+    assert provider_calls[0][2] == "get_repository"
 
     conversation = store.get_for_user("alice", key[1])
     assistant = next(row for row in conversation["messages"] if row["id"] == key[2])
