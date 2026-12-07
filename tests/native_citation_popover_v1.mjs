@@ -1,0 +1,136 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+class FakeElement {
+  constructor(tagName, ownerDocument) {
+    this.tagName = String(tagName).toUpperCase();
+    this.ownerDocument = ownerDocument;
+    this.nodeType = 1;
+    this.children = [];
+    this.parentElement = null;
+    this.className = "";
+    this.attributes = {};
+    this.dataset = {};
+    this.style = {};
+    this.listeners = {};
+    this.textContent = "";
+    this.id = "";
+    this.scrollHeight = 180;
+  }
+  appendChild(child) {
+    this.children.push(child);
+    if (child && child.nodeType === 1) child.parentElement = this;
+    return child;
+  }
+  setAttribute(name, value) { this.attributes[name] = String(value); }
+  getAttribute(name) { return this.attributes[name] ?? null; }
+  addEventListener(type, callback) {
+    (this.listeners[type] ||= []).push(callback);
+  }
+  dispatch(type, event = {}) {
+    for (const callback of this.listeners[type] || []) callback(event);
+  }
+  matches(selector) {
+    const match = /^\.([A-Za-z0-9_-]+)(?:\[data-open=["']([^"']+)["']\])?$/.exec(selector);
+    if (!match) return false;
+    if (!this.className.split(/\s+/).includes(match[1])) return false;
+    return match[2] === undefined || this.dataset.open === match[2];
+  }
+  closest(selector) {
+    let current = this;
+    while (current) {
+      if (current.matches?.(selector)) return current;
+      current = current.parentElement;
+    }
+    return null;
+  }
+  querySelectorAll(selector) {
+    return this.ownerDocument.elements.filter(element => {
+      if (!element.matches(selector)) return false;
+      let parent = element.parentElement;
+      while (parent && parent !== this) parent = parent.parentElement;
+      return parent === this;
+    });
+  }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+  getBoundingClientRect() { return {left:100, right:120, top:100, bottom:120, width:20, height:20}; }
+  focus() { this.focused = true; }
+}
+class FakeText {
+  constructor(text) { this.nodeType = 3; this.textContent = String(text); this.parentElement = null; }
+}
+const viewListeners = {};
+const view = {
+  innerWidth: 1024,
+  innerHeight: 768,
+  location: {origin:"https://chat.example"},
+  addEventListener(type, callback) { (viewListeners[type] ||= []).push(callback); },
+};
+const documentListeners = {};
+const doc = {
+  baseURI: "https://chat.example/",
+  defaultView: view,
+  elements: [],
+  createElement(tag) {
+    const element = new FakeElement(tag, this);
+    this.elements.push(element);
+    return element;
+  },
+  createTextNode(text) { return new FakeText(text); },
+  addEventListener(type, callback) { (documentListeners[type] ||= []).push(callback); },
+  querySelectorAll(selector) { return this.elements.filter(element => element.matches(selector)); },
+  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; },
+  dispatch(type, event) { for (const callback of documentListeners[type] || []) callback(event); },
+};
+globalThis.window = view;
+globalThis.document = doc;
+vm.runInThisContext(readFileSync("app/chat_renderer_v2.js", "utf8"), {
+  filename: "app/chat_renderer_v2.js",
+});
+const host = doc.createElement("div");
+const references = [{
+  id: "turn0search0",
+  url: "https://play.google.com/store/apps/details?id=com.example",
+  title: "Example app",
+  snippet: "Verified source description",
+}];
+view.Chat2APISafeRenderer.renderMarkdown(
+  host,
+  "![Google Play](https://www.google.com/s2/favicons?domain=play.google.com) Apps on Google Play",
+  references,
+);
+const trigger = doc.querySelector(".native-source-chip-trigger");
+const popover = doc.querySelector(".native-source-chip-links");
+const link = doc.querySelector(".native-inline-reference");
+assert.ok(trigger, "source chip trigger must render");
+assert.ok(popover, "source link popover must render");
+assert.ok(link, "verified source link must render");
+assert.equal(trigger.getAttribute("aria-expanded"), "false");
+assert.equal(trigger.getAttribute("aria-controls"), popover.id);
+assert.equal(popover.dataset.open, "false");
+
+trigger.dispatch("click", {
+  preventDefault() {},
+  stopPropagation() {},
+});
+assert.equal(popover.dataset.open, "true", "click opens source popover");
+assert.equal(trigger.getAttribute("aria-expanded"), "true");
+assert.equal(popover.style.left, "100px");
+assert.equal(popover.style.top, "128px");
+
+doc.dispatch("pointerdown", {target:link});
+assert.equal(popover.dataset.open, "true", "interacting with a source link keeps popover open");
+
+doc.dispatch("keydown", {key:"Escape"});
+assert.equal(popover.dataset.open, "false", "Escape closes source popover");
+assert.equal(trigger.getAttribute("aria-expanded"), "false");
+assert.equal(trigger.focused, true, "Escape returns focus to trigger");
+
+trigger.dispatch("click", {preventDefault() {}, stopPropagation() {}});
+assert.equal(popover.dataset.open, "true");
+const outside = doc.createElement("div");
+doc.dispatch("pointerdown", {target:outside});
+assert.equal(popover.dataset.open, "false", "outside pointer closes source popover");
+
+console.log("native-citation-popover-interaction-passed");

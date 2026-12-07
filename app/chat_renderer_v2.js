@@ -20,6 +20,59 @@
     return element;
   }
 
+  const sourcePopoverDocuments = new WeakSet();
+  let sourcePopoverSequence = 0;
+
+  function closeSourcePopovers(doc) {
+    if (!doc || typeof doc.querySelectorAll !== "function") return;
+    doc.querySelectorAll('.native-source-chip-links[data-open="true"]').forEach(popover => {
+      popover.dataset.open = "false";
+      const wrapper = popover.closest(".native-source-chip-with-links");
+      const trigger = wrapper?.querySelector(".native-source-chip-trigger");
+      trigger?.setAttribute("aria-expanded", "false");
+    });
+  }
+
+  function positionSourcePopover(trigger, popover, doc) {
+    const view = doc.defaultView || window;
+    const rect = trigger.getBoundingClientRect();
+    const viewportWidth = Math.max(0, Number(view.innerWidth) || 360);
+    const viewportHeight = Math.max(0, Number(view.innerHeight) || 480);
+    const width = Math.min(360, Math.max(0, viewportWidth - 24));
+    const height = Math.min(Math.max(1, Number(popover.scrollHeight) || 360),
+      Math.max(1, viewportHeight - 16));
+    const maxLeft = Math.max(8, viewportWidth - width - 8);
+    const left = Math.min(maxLeft, Math.max(8, rect.left));
+    let top = rect.bottom + 8;
+    if (top + height > viewportHeight - 8) {
+      top = Math.max(8, rect.top - height - 8);
+    }
+    popover.style.left = Math.round(left) + "px";
+    popover.style.top = Math.round(top) + "px";
+  }
+
+  function installSourcePopoverDismissal(doc) {
+    if (!doc || sourcePopoverDocuments.has(doc)) return;
+    sourcePopoverDocuments.add(doc);
+    doc.addEventListener("pointerdown", event => {
+      const target = event.target && event.target.nodeType === 1
+        ? event.target : event.target?.parentElement;
+      if (target?.closest?.(".native-source-chip-with-links")) return;
+      closeSourcePopovers(doc);
+    }, true);
+    doc.addEventListener("keydown", event => {
+      if (event.key !== "Escape") return;
+      const open = doc.querySelector('.native-source-chip-links[data-open="true"]');
+      if (!open) return;
+      const wrapper = open.closest(".native-source-chip-with-links");
+      closeSourcePopovers(doc);
+      wrapper?.querySelector(".native-source-chip-trigger")?.focus();
+    });
+    const view = doc.defaultView;
+    view?.addEventListener("resize", () => closeSourcePopovers(doc), {passive:true});
+    view?.addEventListener("scroll", () => closeSourcePopovers(doc), true);
+  }
+
   function safeUrl(value) {
     const raw = typeof value === "string" ? value.trim() : "";
     if (!raw || raw.length > 2048) return "";
@@ -187,6 +240,8 @@
   function appendSourceGroup(parent, label, references, iconSource) {
     const selected = sourceGroupForLabel(label, references);
     if (!selected.length) return false;
+    const doc = parent.ownerDocument || document;
+    installSourcePopoverDismissal(doc);
     const wrapper = node("span", "native-source-chip-with-links");
     wrapper.setAttribute("role", "group");
     wrapper.setAttribute("aria-label", safeCitationText(label, 180));
@@ -204,12 +259,26 @@
       safeCitationText(label, 180).replace(/\s*\+(\d{1,2})$/, " +$1")));
     const trigger = node("button", "native-source-chip-trigger", "↗");
     trigger.type = "button";
-    trigger.setAttribute("aria-haspopup", "true");
+    trigger.setAttribute("aria-haspopup", "dialog");
     trigger.setAttribute("aria-label", "查看 " + selected.length + " 个来源");
+    trigger.setAttribute("aria-expanded", "false");
     wrapper.appendChild(trigger);
     const popover = node("span", "native-source-chip-links");
-    popover.setAttribute("role", "group");
+    popover.id = "native-source-popover-" + (++sourcePopoverSequence);
+    popover.dataset.open = "false";
+    popover.setAttribute("role", "dialog");
     popover.setAttribute("aria-label", "来源列表");
+    trigger.setAttribute("aria-controls", popover.id);
+    trigger.addEventListener("click", event => {
+      event.preventDefault();
+      event.stopPropagation();
+      const wasOpen = popover.dataset.open === "true";
+      closeSourcePopovers(doc);
+      if (wasOpen) return;
+      popover.dataset.open = "true";
+      trigger.setAttribute("aria-expanded", "true");
+      positionSourcePopover(trigger, popover, doc);
+    });
     selected.forEach(referenceIndex => {
       const reference = references[referenceIndex];
       const link = node("a", "native-inline-reference");

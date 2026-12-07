@@ -621,3 +621,15 @@ def test_direct_reference_roots_are_not_starved_by_deep_search_result_payloads()
             "id": "turnWebResult",
         },
     ]
+
+
+
+def test_source_chip_popover_is_operable_and_dismissible():
+    import subprocess
+
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        ["node", "tests/native_citation_popover_v1.mjs"],
+        cwd=root, capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
