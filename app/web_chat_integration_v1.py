@@ -149,6 +149,11 @@ def install_web_chat_features_v1(app: Any) -> Any:
         requested_key_id = request.headers.get("x-chat2api-user-key-id")
         return await resolve_web_chat_principal(request, requested_key_id)
 
+    # The code-first MP4 generator is a separate, owner-bound workspace. It
+    # reuses this session identity and never changes the native Canvas video relay.
+    from .video_generation_v1 import install_video_generation_v1
+    install_video_generation_v1(app, resolve_chat_identity, same_origin_admin_request)
+
     @app.get("/api/user/chat/session")
     async def user_chat_session(request: Request) -> Response:
         user, principal = await resolve_chat_identity(request)
@@ -1205,7 +1210,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
     async def web_chat_private_cache_boundary(request, call_next):
         response = await call_next(request)
         path = request.url.path
-        if path.startswith(("/api/user/chat/dot", "/chat/dot", "/api/user/chat/completions", "/api/user/chat/conversations", "/api/user/chat/requests/", "/api/user/chat/files/", "/api/user/chat/generated-files/", "/api/user/chat/library", "/api/user/files/")):
+        if path.startswith(("/api/user/video/", "/api/user/chat/dot", "/chat/dot", "/api/user/chat/completions", "/api/user/chat/conversations", "/api/user/chat/requests/", "/api/user/chat/files/", "/api/user/chat/generated-files/", "/api/user/chat/library", "/api/user/files/")):
             response.headers["Cache-Control"] = "private, no-store"
             vary_values = [value.strip() for value in response.headers.get("Vary", "").split(",") if value.strip()]
             if not any(value.lower() == "cookie" for value in vary_values):
