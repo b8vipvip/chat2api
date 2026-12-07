@@ -3012,7 +3012,7 @@
     if (providerId === "github") {
       if ([
         "create_file","update_file","delete_file",
-        "create_branch","create_pull_request","merge_pull_request",
+        "create_branch","create_pull_request","update_pull_request","merge_pull_request",
       ].includes(toolName)) {
         return rows.slice(0,1).map(row => ({
           operation:String(row.operation || "").slice(0,60),
@@ -3455,6 +3455,11 @@
           parameters:{type:"object",additionalProperties:false,properties:{repository:repositorySchema,title:{type:"string",minLength:1,maxLength:256},head:{type:"string",minLength:1,maxLength:240},base:{type:"string",minLength:1,maxLength:240},body:{type:"string",maxLength:20000},draft:{type:"boolean"}},required:["repository","title","head","base"]},
         },
         {
+          name:"github.update_pull_request",provider:"github",toolName:"update_pull_request",
+          description:"Update the title, body, base branch or maintainer edit permission of one exact pull request. Only call when the user explicitly asks to modify that PR. Closing or reopening a PR requires an explicit close/reopen instruction. Requires OAuth write scope and repository push permission; GitHub branch protections remain enforced.",
+          parameters:{type:"object",additionalProperties:false,properties:{repository:repositorySchema,pull_number:{type:"integer",minimum:1,maximum:2147483647},title:{type:"string",minLength:1,maxLength:256},body:{type:"string",maxLength:20000},state:{type:"string",enum:["open","closed"]},base:{type:"string",minLength:1,maxLength:240},maintainer_can_modify:{type:"boolean"}},required:["repository","pull_number"]},
+        },
+        {
           name:"github.merge_pull_request",provider:"github",toolName:"merge_pull_request",
           description:"Merge one exact open pull request. Only call when the user explicitly asks to merge that PR; never infer merge consent from a request to review or create a PR. GitHub branch protection, required reviews and rulesets remain enforced.",
           parameters:{type:"object",additionalProperties:false,properties:{repository:repositorySchema,pull_number:{type:"integer",minimum:1,maximum:2147483647},merge_method:{type:"string",enum:["merge","squash","rebase"]},commit_title:{type:"string",maxLength:256},commit_message:{type:"string",maxLength:20000}},required:["repository","pull_number"]},
@@ -3892,6 +3897,33 @@
       }
       return {repository,title,head,base,body,draft};
     }
+    if (definition.name === "github.update_pull_request") {
+      const repository = repositoryValue(), pull_number = positiveNumber(args.pull_number);
+      const result = {repository,pull_number};
+      let fields = 0;
+      if (args.title !== undefined) {
+        const title = typeof args.title === "string" ? args.title.trim() : "";
+        if (!title || title.length > 256) throw new Error("PR 标题必须为 1-256 个字符");
+        result.title = title; fields += 1;
+      }
+      if (args.body !== undefined) {
+        if (typeof args.body !== "string" || args.body.length > 20000) throw new Error("PR 描述必须为不超过 20,000 个字符的文本");
+        result.body = args.body; fields += 1;
+      }
+      if (args.state !== undefined) {
+        if (!["open","closed"].includes(args.state)) throw new Error("PR state 只能是 open 或 closed");
+        result.state = args.state; fields += 1;
+      }
+      if (args.base !== undefined) {
+        result.base = branchValue(args.base,"base"); fields += 1;
+      }
+      if (args.maintainer_can_modify !== undefined) {
+        if (typeof args.maintainer_can_modify !== "boolean") throw new Error("maintainer_can_modify 必须是布尔值");
+        result.maintainer_can_modify = args.maintainer_can_modify; fields += 1;
+      }
+      if (!fields) throw new Error("至少提供一个需要修改的 PR 字段");
+      return result;
+    }
     if (definition.name === "github.merge_pull_request") {
       const repository = repositoryValue(), pull_number = positiveNumber(args.pull_number);
       const merge_method = args.merge_method === undefined ? "merge" : args.merge_method;
@@ -4048,15 +4080,23 @@
       );
       const githubWriteTools = new Set([
         "github.create_file","github.update_file","github.delete_file",
-        "github.create_branch","github.create_pull_request","github.merge_pull_request",
+        "github.create_branch","github.create_pull_request","github.update_pull_request","github.merge_pull_request",
       ]);
       if (githubWriteTools.has(definition.name)
-          && !/(写入|修改|改成|更改|调整|完善|重构|优化|新增|新建|创建|删除|合并|修复|实现|提交|推送|push|commit|write|edit|add|delete|merge|fix|create|update)/i.test(userPromptText)) {
+          && !/(写入|写进|修改|改成|更改|调整|完善|重构|优化|新增|新建|创建|删除|关闭|重新打开|重开|合并|修复|实现|提交|推送|push|commit|write|edit|add|delete|close|reopen|merge|fix|create|update)/i.test(userPromptText)) {
         throw new Error("GitHub 写入工具只能在用户明确要求写入或修改仓库时调用。");
       }
       if (definition.name === "github.delete_file"
           && !/(删除|移除|delete|remove)/i.test(userPromptText)) {
         throw new Error("删除文件必须有用户明确的删除指令。");
+      }
+      if (definition.name === "github.update_pull_request" && args.state === "closed"
+          && !/(关闭|close)/i.test(userPromptText)) {
+        throw new Error("关闭 PR 必须有用户明确的关闭指令。");
+      }
+      if (definition.name === "github.update_pull_request" && args.state === "open"
+          && !/(重新打开|重开|reopen)/i.test(userPromptText)) {
+        throw new Error("重新打开 PR 必须有用户明确的重新打开指令。");
       }
       if (definition.name === "github.merge_pull_request"
           && !/(合并|merge)/i.test(userPromptText)) {
@@ -4077,7 +4117,7 @@
           throw new Error("必须先列出本轮 Issue，或使用用户消息中明确提供的 Issue 编号。");
         }
       }
-      if (["github.get_pull_request","github.list_pull_request_linked_issues","github.get_pull_request_files","github.get_pull_request_file_patch","github.list_pull_reviews","github.list_pull_review_comments","github.list_pull_comments","github.list_pull_review_threads","github.list_pull_review_thread_comments"].includes(definition.name)) {
+      if (["github.get_pull_request","github.update_pull_request","github.list_pull_request_linked_issues","github.get_pull_request_files","github.get_pull_request_file_patch","github.list_pull_reviews","github.list_pull_review_comments","github.list_pull_comments","github.list_pull_review_threads","github.list_pull_review_thread_comments"].includes(definition.name)) {
         const key = args.repository + "#" + args.pull_number;
         const explicit = new RegExp("(?:^|[^0-9])#" + args.pull_number + "(?:$|[^0-9])").test(userPromptText)
           || new RegExp("\\b(?:pull request|pr)\\s*(?:number\\s*)?#?" + args.pull_number + "\\b","i").test(userPromptText);
@@ -4282,18 +4322,20 @@
           + " 页，共 " + rows.length + " 个仓库；" + (pagination?.has_more ? "还有后续页面。" : "已到当前结果末页。");
       } else if ([
         "github.create_file","github.update_file","github.delete_file",
-        "github.create_branch","github.create_pull_request","github.merge_pull_request",
+        "github.create_branch","github.create_pull_request","github.update_pull_request","github.merge_pull_request",
       ].includes(rawName)) {
         const writeResult = safeRows[0] || {};
         const actionLabels = {
           created:"创建文件",updated:"修改文件",deleted:"删除文件",
           created_branch:"创建分支",created_pull_request:"创建 PR",
-          merged_pull_request:"合并 PR",
+          updated_pull_request:"修改 PR",merged_pull_request:"合并 PR",
         };
         const action = actionLabels[writeResult.operation] || "写入操作";
         const target = String(writeResult.repository || args.repository || "")
           + (writeResult.path ? "/" + writeResult.path : "")
-          + (writeResult.branch ? "（" + writeResult.branch + "）" : "");
+          + (writeResult.branch ? "（" + writeResult.branch + "）" : "")
+          + ((writeResult.number || writeResult.pull_number)
+            ? " PR #" + String(writeResult.number || writeResult.pull_number) : "");
         const sha = String(writeResult.commit_sha || writeResult.merge_commit_sha || writeResult.base_sha || "");
         event.output = "GitHub " + action + "：" + target
           + (sha ? "；SHA " + sha : "")

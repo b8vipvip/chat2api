@@ -993,6 +993,7 @@ test("model chains GitHub Pull Request listing into changed-file patch retrieval
       '{"tool_calls":[{"name":"github.list_pull_requests","arguments":{"repository":"acme/project","state":"open"}}]}',
       '{"tool_calls":[{"name":"github.get_pull_request_files","arguments":{"repository":"acme/project","pull_number":15,"page":1}}]}',
       '{"tool_calls":[{"name":"github.get_pull_request_files","arguments":{"repository":"acme/project","pull_number":15,"page":2}}]}',
+      '{"tool_calls":[{"name":"github.get_pull_request_file_patch","arguments":{"repository":"acme/project","pull_number":15,"path":"src/parser.py","offset":0}}]}',
       '{"tool_calls":[]}',
     ],
     toolHandler:async (provider,tool,args) => {
@@ -1000,31 +1001,40 @@ test("model chains GitHub Pull Request listing into changed-file patch retrieval
       if (tool === "list_pull_requests") {
         return {data:[{number:15,title:"Improve parser",state:"open",url:"https://github.com/acme/project/pull/15"}]};
       }
-      assert.equal(tool,"get_pull_request_files");
-      if (args.page === 1) return {
-        data:[{number:15,page:1,has_more:true,filename:"src/old.py",status:"modified",additions:1,deletions:0,changes:1}],
-        pagination:{page:1,per_page:50,has_more:true},
-      };
-      assert.deepEqual(JSON.parse(JSON.stringify(args)),{repository:"acme/project",pull_number:15,page:2});
+      if (tool === "get_pull_request_files") {
+        if (args.page === 1) return {
+          data:[{number:15,page:1,has_more:true,filename:"src/old.py",status:"modified",additions:1,deletions:0,changes:1}],
+          pagination:{page:1,per_page:50,has_more:true},
+        };
+        assert.deepEqual(JSON.parse(JSON.stringify(args)),{repository:"acme/project",pull_number:15,page:2});
+        return {data:[{
+          number:15,page:2,has_more:false,filename:"src/parser.py",status:"modified",
+          additions:3,deletions:1,changes:4,
+          url:"https://github.com/acme/project/blob/main/src/parser.py",
+        }],pagination:{page:2,per_page:50,has_more:false}};
+      }
+      assert.equal(tool,"get_pull_request_file_patch");
+      assert.equal(args.path,"src/parser.py");
+      assert.equal(args.offset,0);
       return {data:[{
-        number:15,page:2,has_more:false,filename:"src/parser.py",status:"modified",
-        additions:3,deletions:1,changes:4,
+        repository:"acme/project",pull_number:15,filename:"src/parser.py",
+        patch:"@@ -1,2 +1,3 @@\\n-old\\n+new",patch_offset:0,patch_length:20,
+        patch_available:true,has_more:false,next_offset:0,
         url:"https://github.com/acme/project/blob/main/src/parser.py",
-        patch_available:true,
-        patch:"@@ -1,2 +1,3 @@\n-old\n+new",
-      }],pagination:{page:2,per_page:50,has_more:false}};
+      }]};
     },
   });
   const messages = [{role:"user",content:"检查 acme/project 的开放 PR，并查看变更内容"}];
   const result = await h.api.runAutonomousPluginToolLoop(
     messages,h.assistant,"key-1",h.recoveryApi,"req-planner-1",
   );
-  assert.equal(result.toolCalls,3);
-  assert.deepEqual(h.calls.map(row => row[1]),["list_pull_requests","get_pull_request_files","get_pull_request_files"]);
+  assert.equal(result.toolCalls,4);
+  assert.deepEqual(h.calls.map(row => row[1]),[
+    "list_pull_requests","get_pull_request_files","get_pull_request_files","get_pull_request_file_patch",
+  ]);
   assert.ok(messages.some(item => item.role === "tool" && item.content.includes("src/parser.py")));
   assert.ok(messages.some(item => item.role === "tool" && item.content.includes("@@ -1,2 +1,3 @@")));
 });
-
 
 
 test("GitHub issue pagination continues only when the previous page reports has_more", async () => {
@@ -2310,7 +2320,7 @@ test("GitHub write tools are exposed with strict file SHA and branch validation"
   const byName = new Map(definitions.map(item => [item.name,item]));
   for (const name of [
     "github.create_file","github.update_file","github.delete_file",
-    "github.create_branch","github.create_pull_request","github.merge_pull_request",
+    "github.create_branch","github.create_pull_request","github.update_pull_request","github.merge_pull_request",
   ]) assert.ok(byName.has(name), "missing " + name);
 
   const created = h.api.validatePluginToolArguments(byName.get("github.create_file"),{
@@ -2345,12 +2355,52 @@ test("GitHub write tools are exposed with strict file SHA and branch validation"
     repository:"acme/project",title:"Feature",head:"feature/demo",base:"main",
   });
   assert.equal(pr.draft,false);
+  const updatedPr = h.api.validatePluginToolArguments(byName.get("github.update_pull_request"),{
+    repository:"acme/project",pull_number:15,title:"Revised title",body:"New description",
+    base:"release",maintainer_can_modify:false,
+  });
+  assert.equal(updatedPr.pull_number,15);
+  assert.equal(updatedPr.title,"Revised title");
+  assert.equal(updatedPr.base,"release");
+  assert.equal(updatedPr.maintainer_can_modify,false);
+  assert.throws(() => h.api.validatePluginToolArguments(byName.get("github.update_pull_request"),{
+    repository:"acme/project",pull_number:15,
+  }),/至少提供一个需要修改的 PR 字段/);
   const merge = h.api.validatePluginToolArguments(byName.get("github.merge_pull_request"),{
     repository:"acme/project",pull_number:12,merge_method:"squash",
   });
   assert.equal(merge.merge_method,"squash");
 });
 
+
+
+test("GitHub PR close and reopen require explicit state-change intent", async () => {
+  const h = makeHarness({
+    selectedPlugins:["github"],
+    toolHandler:async () => ({data:[{
+      operation:"updated_pull_request",repository:"acme/project",number:15,
+      title:"PR title",state:"closed",draft:false,head:"feature",base:"main",
+      url:"https://github.com/acme/project/pull/15",readback_verified:true,
+    }]}),
+  });
+  const definitions=h.api.selectedPluginToolDefinitions();
+  const call={name:"github.update_pull_request",arguments:{
+    repository:"acme/project",pull_number:15,state:"closed",
+  }};
+  const blocked=await h.api.executePluginToolCall(
+    call,definitions,h.assistant,new Set(),new Set(),new Set(["acme/project"]),
+    new Set(),new Set(),"请修改 PR #15 的标题",
+  );
+  assert.equal(blocked.result.ok,false);
+  assert.match(blocked.result.error,/关闭 PR 必须有用户明确的关闭指令/);
+  assert.equal(h.calls.length,0);
+  const allowed=await h.api.executePluginToolCall(
+    call,definitions,h.assistant,new Set(),new Set(),new Set(["acme/project"]),
+    new Set(),new Set(),"请关闭 PR #15",
+  );
+  assert.equal(allowed.result.ok,true);
+  assert.equal(h.calls.length,1);
+});
 
 test("GitHub planner distinguishes explicit write intent and keeps repository permission boundaries", () => {
   const h = makeHarness({selectedPlugins:["github"]});

@@ -161,7 +161,7 @@ def _github_ref(value: Any) -> str | None:
 
 _GITHUB_WRITE_TOOLS = frozenset({
     "create_file", "update_file", "delete_file", "create_branch",
-    "create_pull_request", "merge_pull_request",
+    "create_pull_request", "update_pull_request", "merge_pull_request",
 })
 
 
@@ -1591,7 +1591,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         """Send one non-idempotent GitHub write; never auto-retry ambiguous outcomes."""
                         nonlocal token
                         method = method.upper()
-                        if method not in {"POST", "PUT", "DELETE"}:
+                        if method not in {"POST", "PUT", "PATCH", "DELETE"}:
                             raise ValueError("unsupported GitHub write method")
                         request_method = getattr(client, method.lower(), None)
                         if not callable(request_method):
@@ -3139,7 +3139,16 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 response = await github_request(
                                     "GET", url, params=params, headers=github_headers,
                                 )
-                            except (httpx.HTTPError, HTTPException, ValueError) as exc:
+                            except HTTPException as exc:
+                                detail = str(exc.detail or "")
+                                if "授权已失效" in detail or "授权已过期" in detail:
+                                    raise
+                                raise HTTPException(
+                                    409,
+                                    "GitHub 已接受写入请求，但回读验证无法完成；请先重新读取目标状态，确认实际结果后再操作，禁止盲目重试",
+                                    headers=_PRIVATE_HEADERS,
+                                ) from exc
+                            except (httpx.HTTPError, ValueError) as exc:
                                 raise HTTPException(
                                     409,
                                     "GitHub 已接受写入请求，但回读验证无法完成；请先重新读取目标状态，确认实际结果后再操作，禁止盲目重试",
@@ -3367,6 +3376,80 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 "number": number, "title": str(verified_pr.get("title") or title.strip())[:256],
                                 "state": str(verified_pr.get("state") or ""), "draft": verified_pr.get("draft") is True,
                                 "head": head, "base": base, "readback_verified": True, "url": url,
+                            }]
+                        elif tool_name == "update_pull_request":
+                            pull_number = _github_resource_number(payload.get("pull_number"))
+                            patch: dict[str, Any] = {}
+                            if "title" in payload:
+                                title = payload.get("title")
+                                if not isinstance(title, str) or not title.strip() or len(title.strip()) > 256:
+                                    raise HTTPException(422, "title must contain 1-256 characters", headers=_PRIVATE_HEADERS)
+                                patch["title"] = title.strip()
+                            if "body" in payload:
+                                body_text = payload.get("body")
+                                if not isinstance(body_text, str) or len(body_text) > 20000:
+                                    raise HTTPException(422, "body must be UTF-8 text up to 20,000 characters", headers=_PRIVATE_HEADERS)
+                                patch["body"] = body_text
+                            if "state" in payload:
+                                state_value = payload.get("state")
+                                if not isinstance(state_value, str) or state_value not in {"open", "closed"}:
+                                    raise HTTPException(422, "state must be open or closed", headers=_PRIVATE_HEADERS)
+                                patch["state"] = state_value
+                            if "base" in payload:
+                                patch["base"] = _github_branch_name(payload.get("base"), "base")
+                            if "maintainer_can_modify" in payload:
+                                maintainer_can_modify = payload.get("maintainer_can_modify")
+                                if type(maintainer_can_modify) is not bool:
+                                    raise HTTPException(422, "maintainer_can_modify must be a boolean", headers=_PRIVATE_HEADERS)
+                                patch["maintainer_can_modify"] = maintainer_can_modify
+                            if not patch:
+                                raise HTTPException(422, "at least one PR field must be supplied for update", headers=_PRIVATE_HEADERS)
+                            pull_url = write_url + "/pulls/" + str(pull_number)
+                            current_response = await github_request("GET", pull_url, headers=github_headers)
+                            current_response.raise_for_status()
+                            current_pr = current_response.json()
+                            if not isinstance(current_pr, dict) or current_pr.get("number") != pull_number:
+                                raise HTTPException(502, "GitHub 未返回可验证的目标 Pull Request", headers=_PRIVATE_HEADERS)
+                            if patch.get("state") == "open" and current_pr.get("merged") is True:
+                                raise HTTPException(409, "已经合并的 Pull Request 不能重新打开", headers=_PRIVATE_HEADERS)
+                            response = await github_write_request(
+                                "PATCH", pull_url, json=patch, headers=github_headers,
+                            )
+                            response.raise_for_status()
+                            raw = response.json()
+                            if not isinstance(raw, dict) or raw.get("number") != pull_number:
+                                raise HTTPException(502, "GitHub 未返回可验证的 PR 修改结果", headers=_PRIVATE_HEADERS)
+                            verified_pr = await github_write_readback(pull_url)
+                            verified_base = verified_pr.get("base") or {}
+                            checks_match = (
+                                verified_pr.get("number") == pull_number
+                                and verified_pr.get("state") == patch.get("state", current_pr.get("state"))
+                                and ("title" not in patch or verified_pr.get("title") == patch["title"])
+                                and ("body" not in patch or str(verified_pr.get("body") or "") == patch["body"])
+                                and ("base" not in patch or (
+                                    isinstance(verified_base, dict) and verified_base.get("ref") == patch["base"]
+                                ))
+                                and ("maintainer_can_modify" not in patch
+                                     or verified_pr.get("maintainer_can_modify") is patch["maintainer_can_modify"])
+                            )
+                            if not checks_match:
+                                raise HTTPException(
+                                    409, "GitHub 已返回 PR 修改结果，但回读字段不一致；请先核对 PR 状态，不要盲目重复修改",
+                                    headers=_PRIVATE_HEADERS,
+                                )
+                            verified_head = verified_pr.get("head") or {}
+                            verified_base = verified_pr.get("base") or {}
+                            url = str(verified_pr.get("html_url") or raw.get("html_url") or "")
+                            if not url.startswith("https://github.com/"):
+                                url = "https://github.com/" + repository + "/pull/" + str(pull_number)
+                            data = [{
+                                "operation": "updated_pull_request", "repository": repository,
+                                "number": pull_number, "title": str(verified_pr.get("title") or "")[:256],
+                                "state": str(verified_pr.get("state") or "")[:40],
+                                "draft": verified_pr.get("draft") is True,
+                                "head": str(verified_head.get("ref") or "") if isinstance(verified_head, dict) else "",
+                                "base": str(verified_base.get("ref") or "") if isinstance(verified_base, dict) else "",
+                                "readback_verified": True, "url": url,
                             }]
                         elif tool_name == "merge_pull_request":
                             pull_number = _github_resource_number(payload.get("pull_number"))
