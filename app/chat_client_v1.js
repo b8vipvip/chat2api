@@ -8957,6 +8957,7 @@
     state.selectedPlugins = [];
     recordClientDiagnostic("webchat.session.authenticated", {phase: "bootstrap", guest: Boolean(state.user?.is_guest)});
     const isGuest = Boolean(state.user?.is_guest);
+    if ($("videoGenerationNavButton")) $("videoGenerationNavButton").hidden = isGuest;
     $("accountName").textContent = isGuest ? "游客" : (state.user.display_name || state.user.email || "Chat2API 用户");
     $("accountEmail").textContent = isGuest ? "" : (state.user.email || "");
     $("accountEmail").hidden = isGuest || !$("accountEmail").textContent;
