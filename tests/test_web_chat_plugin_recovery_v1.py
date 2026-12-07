@@ -1308,6 +1308,29 @@ def test_recovery_failure_text_preserves_completed_data_and_redacts_credentials(
     )
 
 
+def test_recovery_failure_text_reports_github_write_permission_and_readback_errors():
+    permission_journal=[{
+        "tool":"github.create_file",
+        "result":{"status":403,"body":{"detail":"当前 GitHub 账户对该仓库没有 push 权限，已拒绝写入"}},
+    }]
+    permission_text=recovery._plugin_recovery_failure_text(
+        "final_model",RuntimeError("final model unavailable"),permission_journal,
+    )
+    assert "写入未执行或已被拒绝" in permission_text
+    assert "push 权限" in permission_text
+
+    readback_journal=[{
+        "tool":"github.create_file",
+        "result":{"status":409,"body":{"detail":"GitHub 已返回文件写入结果，但 Commit 回读 SHA 不一致"}},
+    }]
+    readback_text=recovery._plugin_recovery_failure_text(
+        "final_model",RuntimeError("final model unavailable"),readback_journal,
+    )
+    assert "写入结果未确认" in readback_text
+    assert "Commit 回读 SHA 不一致" in readback_text
+    assert "不会盲目重试" in readback_text
+
+
 def test_github_inventory_http_failure_is_returned_without_fallback_model_call(
     tmp_path, monkeypatch,
 ):
