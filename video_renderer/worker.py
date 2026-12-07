@@ -34,11 +34,19 @@ class WorkerShutdown(Exception):
     pass
 
 
+@contextmanager
 def connect():
     conn = sqlite3.connect(DB_PATH, timeout=20)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=20000")
-    return conn
+    try:
+        yield conn
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def write_json(path: Path, value: Any) -> None:
