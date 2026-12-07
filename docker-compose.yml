@@ -16,3 +16,36 @@ services:
       - ./data:/app/data
       # Operator-owned Dot runner IPC only; never mount the Docker socket in this API container.
       - ./data/dot-compute:/run/chat2api-dot:ro
+
+  video-renderer:
+    build:
+      context: .
+      dockerfile: Dockerfile.video-renderer
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 45s
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=2g
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 5g
+    cpus: 3.0
+    pids_limit: 256
+    environment:
+      VIDEO_JOBS_DIR: /var/lib/chat2api/video-generation
+      VIDEO_POLL_SECONDS: "2"
+      VIDEO_MAX_JOB_SECONDS: "1800"
+      HOME: /tmp
+      TMPDIR: /tmp
+    volumes:
+      - ./data/video_generation:/var/lib/chat2api/video-generation
+    healthcheck:
+      test: ["CMD", "python3", "/opt/chat2api-video-renderer/worker.py", "--healthcheck"]
+      interval: 60s
+      timeout: 30s
+      retries: 3
+      start_period: 90s
