@@ -3471,3 +3471,140 @@ def test_github_ambiguous_write_transport_failure_is_not_automatically_retried(t
         assert response.status_code == 409
         assert "结果暂不确定" in response.json()["detail"]
         assert len(write_attempts) == 1
+
+
+def test_github_public_repo_scope_lists_public_owner_collaborator_and_org_repositories(tmp_path: Path, monkeypatch):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider(
+        "github", enabled=True, client_id="gh-client",
+        client_secret="gh-secret", private_repos=False,
+    )
+    calls = []
+    class FakeResponse:
+        status_code = 200
+        headers = {}
+        def __init__(self, payload):
+            self.payload = payload
+        def json(self):
+            return self.payload
+        def raise_for_status(self):
+            return None
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def get(self, url, **kwargs):
+            calls.append((url, kwargs.get("params") or {}))
+            if url == "https://api.github.com/user":
+                return FakeResponse({"id": 42, "login": "octocat"})
+            assert url == "https://api.github.com/user/repos"
+            params = kwargs["params"]
+            assert params["affiliation"] == "owner,collaborator,organization_member"
+            assert params["visibility"] == "public"
+            assert "type" not in params
+            return FakeResponse([
+                {"full_name":"octocat/owned-public","private":False,"html_url":"https://github.com/octocat/owned-public"},
+                {"full_name":"partner/collab-public","private":False,"html_url":"https://github.com/partner/collab-public"},
+                {"full_name":"org/team-public","private":False,"html_url":"https://github.com/org/team-public"},
+                {"full_name":"org/hidden-private","private":True,"html_url":"https://github.com/org/hidden-private"},
+            ])
+    monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+    with TestClient(app) as client:
+        user = register(client, "github-public-affiliation@example.com")
+        store.save_connection(
+            user["user_id"], "github", "42", "octocat",
+            "public-affiliation-token", "", ["read:user", "public_repo"], None,
+        )
+        login = client.post(
+            "/api/user/login",
+            json={"email":"github-public-affiliation@example.com","password":PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+        response = client.post(
+            "/api/user/plugins/github/tools/list_user_repositories",
+            headers=ORIGIN, json={},
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert {row["full_name"] for row in body["data"]} == {
+            "octocat/owned-public","partner/collab-public","org/team-public",
+        }
+        assert body["summary"]["affiliation"] == "owner,collaborator,organization_member"
+        assert body["summary"]["visibility_scope"] == "public_only"
+        assert body["summary"]["public_access_available"] is True
+        assert body["summary"]["private_access_available"] is False
+        assert body["summary"]["public_count_complete"] is True
+        assert body["summary"]["private_count"] is None
+        assert body["summary"]["total_count"] is None
+        assert "Private 仓库不会被请求或返回" in body["summary"]["note"]
+        assert calls[1][0] == "https://api.github.com/user/repos"
+
+
+def test_github_public_repo_scope_is_reused_by_repository_stack_analysis(tmp_path: Path, monkeypatch):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider(
+        "github", enabled=True, client_id="gh-client",
+        client_secret="gh-secret", private_repos=False,
+    )
+    class FakeResponse:
+        status_code = 200
+        headers = {}
+        def __init__(self, payload):
+            self.payload = payload
+        def json(self):
+            return self.payload
+        def raise_for_status(self):
+            return None
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def get(self, url, **kwargs):
+            if url == "https://api.github.com/user":
+                return FakeResponse({"id":42,"login":"octocat"})
+            if url == "https://api.github.com/user/repos":
+                assert kwargs["params"]["affiliation"] == "owner,collaborator,organization_member"
+                assert kwargs["params"]["visibility"] == "public"
+                return FakeResponse([
+                    {"full_name":"partner/collab-public","private":False,
+                     "html_url":"https://github.com/partner/collab-public",
+                     "default_branch":"main","language":"Python","description":"Public collaborator project"},
+                ])
+            if url == "https://api.github.com/repos/partner/collab-public/contents":
+                return FakeResponse([])
+            if url == "https://api.github.com/repos/partner/collab-public/languages":
+                return FakeResponse({"Python":100})
+            raise AssertionError("Unexpected GitHub GET: " + url)
+    monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+    with TestClient(app) as client:
+        user = register(client, "github-public-analysis-scope@example.com")
+        store.save_connection(
+            user["user_id"], "github", "42", "octocat",
+            "public-analysis-token", "", ["read:user", "public_repo"], None,
+        )
+        login = client.post(
+            "/api/user/login",
+            json={"email":"github-public-analysis-scope@example.com","password":PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+        response = client.post(
+            "/api/user/plugins/github/tools/analyze_user_repositories",
+            headers=ORIGIN, json={},
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["summary"]["affiliation"] == "owner,collaborator,organization_member"
+        assert body["summary"]["visibility_scope"] == "public_only"
+        assert body["summary"]["public_access_available"] is True
+        assert body["summary"]["repositories_analyzed"] == 1
+        assert body["data"][0]["full_name"] == "partner/collab-public"

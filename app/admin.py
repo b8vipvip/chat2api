@@ -253,7 +253,7 @@ ADMIN_HTML = r'''<!doctype html>
             </label>
             <label class="plugin-option plugin-option-warning">
               <input id="cPluginGithubPrivateRepos" type="checkbox">
-              <span><strong>允许访问私有仓库</strong><small>会申请 GitHub <code>repo</code> scope，可读写用户本身具有 push 权限的私有仓库。权限范围较宽；默认关闭。公开仓库写入由用户在 Web Chat 中单独授权 <code>public_repo</code>，不会自动扩大到私有仓库。</small></span>
+              <span><strong>允许访问私有仓库</strong><small>会申请 GitHub <code>repo</code> scope，可读写用户本身具有 push 权限的私有仓库。权限范围较宽；默认关闭。公开仓库写入由用户在 Web Chat 中单独授权 <code>public_repo</code>；该授权可发现其可访问的公开协作/组织仓库，但不会扩大到私有仓库。</small></span>
             </label>
           </div>
           <div class="plugin-callback-box">

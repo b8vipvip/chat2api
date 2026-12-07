@@ -1682,11 +1682,16 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             raise HTTPException(409, "GitHub 授权账户身份校验失败，请重新连接账户", headers=_PRIVATE_HEADERS)
                         granted_scopes = set(_scope_list(connection.get("scopes") if connection else []))
                         private_access = bool(config.get("private_repos")) and "repo" in granted_scopes
-                        repository_affiliation = "owner,collaborator,organization_member" if private_access else "owner"
-                        if private_access:
+                        public_repo_access = not private_access and "public_repo" in granted_scopes
+                        repository_affiliation = (
+                            "owner,collaborator,organization_member"
+                            if private_access or public_repo_access else "owner"
+                        )
+                        if private_access or public_repo_access:
                             repository_url = "https://api.github.com/user/repos"
                             repository_params = {
-                                "affiliation": repository_affiliation, "visibility": "all",
+                                "affiliation": repository_affiliation,
+                                "visibility": "all" if private_access else "public",
                                 "per_page": 50, "sort": "updated", "direction": "desc",
                             }
                         else:
@@ -1735,6 +1740,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 "affiliation": repository_affiliation,
                                 "visibility_scope": "public_and_private" if private_access else "public_only",
                                 "private_access_available": private_access,
+                                "public_access_available": public_repo_access,
                                 "page_only": True,
                                 "note": "当前为分段读取的第 " + str(requested_page) + " 页；完整数量统计以第 1 页汇总为准。",
                             }
@@ -1786,12 +1792,14 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                     break
                             pagination_complete = not upstream_has_more
                             notes = []
-                            if not private_access:
-                                notes.append("当前 OAuth 授权仅能列出账户拥有的 Public 仓库；Private 数量和账户总数无法确认，协作/组织成员仓库范围也无法完整枚举。")
+                            if not private_access and public_repo_access:
+                                notes.append("当前 OAuth 授予 public_repo：已按授权范围枚举账户拥有、协作及组织成员可访问的公开仓库；Private 仓库不会被请求或返回。")
+                            elif not private_access:
+                                notes.append("当前 OAuth 未授予 public_repo/repo：只能列出账户拥有的 Public 仓库；协作/组织成员仓库范围无法完整枚举，Private 数量未知。")
+                            else:
+                                notes.append("已完整读取当前 OAuth 账户拥有、协作或作为组织成员可访问的 Public 与 Private 仓库。")
                             if upstream_has_more:
                                 notes.append("仓库列表达到 100 页安全上限，当前计数仅覆盖已读取部分。")
-                            if not notes:
-                                notes.append("已完整读取当前 OAuth 账户拥有、协作或作为组织成员可访问的 Public 与 Private 仓库。")
                             summary = {
                                 "account_login": login,
                                 "account_url": "https://github.com/" + login,
@@ -1802,7 +1810,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 "total_count": visible_count if private_access and pagination_complete else None,
                                 "public_count": public_count,
                                 "private_count": private_count if private_access else None,
-                                "public_count_complete": pagination_complete,
+                                "public_count_complete": (private_access or public_repo_access) and pagination_complete,
                                 "private_count_complete": private_access and pagination_complete,
                                 "count_complete": private_access and pagination_complete,
                                 "pagination_complete": pagination_complete,
@@ -1837,11 +1845,16 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             raise HTTPException(409, "GitHub 授权账户身份校验失败，请重新连接账户", headers=_PRIVATE_HEADERS)
                         granted_scopes = set(_scope_list(connection.get("scopes") if connection else []))
                         private_access = bool(config.get("private_repos")) and "repo" in granted_scopes
-                        repository_affiliation = "owner,collaborator,organization_member" if private_access else "owner"
-                        if private_access:
+                        public_repo_access = not private_access and "public_repo" in granted_scopes
+                        repository_affiliation = (
+                            "owner,collaborator,organization_member"
+                            if private_access or public_repo_access else "owner"
+                        )
+                        if private_access or public_repo_access:
                             repository_url = "https://api.github.com/user/repos"
                             repository_params = {
-                                "affiliation": repository_affiliation, "visibility": "all", "per_page": 10,
+                                "affiliation": repository_affiliation,
+                                "visibility": "all" if private_access else "public", "per_page": 10,
                                 "sort": "updated", "direction": "desc", "page": page,
                             }
                         else:
@@ -2022,7 +2035,8 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             "account_login": login, "account_url": "https://github.com/" + login,
                             "affiliation": repository_affiliation,
                             "visibility_scope": "public_and_private" if private_access else "public_only",
-                            "private_access_available": private_access, "page": page, "per_page": 10,
+                            "private_access_available": private_access,
+                            "public_access_available": public_repo_access, "page": page, "per_page": 10,
                             "repositories_analyzed": len(data),
                             "analysis_scope": "根目录 README、根目录依赖清单和 GitHub Languages；不递归扫描 monorepo 子目录。",
                             "note": "依赖关系仅按清单中的直接依赖、仓库包名及 README 明确仓库引用建立；共同依赖不等同于项目之间存在调用关系。",
