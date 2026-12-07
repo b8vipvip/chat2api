@@ -185,27 +185,6 @@
       $("videoPrompt").value=result.trim().slice(0,8000);$("videoPromptCount").textContent=$("videoPrompt").value.length+" / 8000";toast("提示词优化完成");
     }catch(err){error(err.message || "提示词优化失败");}finally{busy(false);}
   }
-  function planningPrompt(p){
-    const frames=p.duration_seconds*p.fps;
-    return [
-      "你是专业程序化 3D 动画导演。把用户需求转换成安全、受限、可验证的 Blender 场景 DSL JSON。",
-      "只返回 JSON 对象，不要 Markdown、解释、Python、JavaScript、shell 命令或任何可执行代码。",
-      "顶层结构：version=1,title,summary,environment,objects,shots,lights,audio。",
-      "environment 可包含 background RGB、ground_color RGB、ground 字符串、star_count 整数。",
-      "objects 为 1 到 80 项，每项含唯一 id、type、position、scale、rotation、material，可选 motion。允许 type：sphere,cube,cylinder,cone,torus,plane,rock,astronaut,habitat,planet,tree,robot,vehicle,solar_panel,text。",
-      "material 只能含 color RGB(0..1)、metallic(0..1)、roughness(0..1)、emission(0..20)，可选 image_reference 整数索引（仅当用户上传了参考图时，索引从 0 开始）。motion 为最多 120 个关键帧，每项只含 frame、position、rotation、scale。",
-      "shots 为 1 到 8 项，每项含 id、start_frame、end_frame、camera；camera 含 position、target、focal_length(18..120)。镜头必须在时间线上连续合理。",
-      "lights 最多 12 项，type 只能 area、point、sun；含 position、color、energy、size。audio 只含 enabled、mood、base_frequency。",
-      "总帧数必须严格为 "+frames+"，帧率 "+p.fps+"，时长 "+p.duration_seconds+" 秒，分辨率 "+p.resolution+"，比例 "+p.aspect_ratio+"，风格 "+p.style+"，镜头运动 "+p.camera_motion+"。",
-      "如果用户要求把参考图实际显示在画面中，可将 image_reference 放在对应物体的 material 中，并创建 plane 物体；否则只把参考图作为视觉风格参考。不要输出 schema 以外字段，不要把提示词、图片 URL、文件名或用户隐私写入 scene_spec。"
-    ].join("\n");
-  }
-  function parseScene(raw){
-    const text=String(raw || "").trim();
-    const start=text.indexOf("{"),end=text.lastIndexOf("}");
-    if(start<0 || end<=start)throw new Error("AI 返回内容不是有效 JSON 场景方案");
-    try{return JSON.parse(text.slice(start,end+1));}catch{throw new Error("AI 场景方案 JSON 格式错误，请重新生成");}
-  }
   async function generate(){
     if(state.busy)return;
     const prompt=$("videoPrompt").value.trim();if(!prompt){error("请先填写视频提示词");$("videoPrompt").focus();return;}
@@ -260,8 +239,19 @@
     }
   }
   async function loadTask(id){
-    try{const task=await api("/api/user/video/tasks/"+encodeURIComponent(id));state.activeId=id;renderTaskList();renderTask(task);if(["completed","failed","cancelled","stalled"].includes(task.status))stopPolling();else startPolling();}
-    catch(err){error(err.message || "无法读取视频任务");}
+    try{
+      let task=await api("/api/user/video/tasks/"+encodeURIComponent(id));
+      state.activeId=id;renderTaskList();renderTask(task);
+      if(task.status==="planning"){
+        try{
+          task=await api("/api/user/video/tasks/"+encodeURIComponent(id)+"/plan",{method:"POST"});
+          renderTask(task);await refreshTasks();
+        }catch(planError){
+          if(planError.status!==409)error(planError.message || "场景规划恢复失败");
+        }
+      }
+      if(["completed","failed","cancelled","stalled"].includes(task.status))stopPolling();else startPolling();
+    }catch(err){error(err.message || "无法读取视频任务");}
   }
   async function cancelTask(){
     if(!state.activeId)return;
