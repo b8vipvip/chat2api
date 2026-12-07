@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.control_plane_v1_patch import install_control_plane_v1
 from app.main import create_app
-from app.plugin_connections_v1 import PluginOAuthStore, _github_request_with_retry, _gmail_body_text, install_plugin_connections_v1, plugin_connection_binding
+from app.plugin_connections_v1 import PluginOAuthStore, _github_request_with_retry, _github_write_scope_available, _gmail_body_text, install_plugin_connections_v1, plugin_connection_binding
 from app.plugin_registry_v1_patch import install_plugin_registry
 from app.user_console_v104_patch import install_user_console_v104_patch
 from app.v17_patch import install_v17_patch
@@ -2940,8 +2940,8 @@ def test_github_analyze_user_repositories_extracts_stack_dependencies_and_relati
             "qnbot": '{"name":"qnbot","dependencies":{"react":"18","chat2api":"workspace:*"}}',
         }
         readme_by_repo = {
-            "chat2api": "# Chat2API\\nRelated project: wikia2/qnbot",
-            "qnbot": "# QnBot\\nRelated project: wikia2/chat2api",
+            "chat2api": "# Chat2API\nRelated project: wikia2/qnbot",
+            "qnbot": "# QnBot\nRelated project: wikia2/chat2api",
         }
 
         class FakeAsyncClient:
@@ -3068,15 +3068,34 @@ def test_github_public_write_authorization_is_explicit_and_scope_limited(tmp_pat
         private_scope = set(parse_qs(urlsplit(private_write_start.headers["location"]).query)["scope"][0].split())
         assert private_scope == {"read:user", "repo"}
         assert "public_repo" not in private_scope
+        assert _github_write_scope_available(False, ["read:user","repo"]) is True
+        assert _github_write_scope_available(False, ["read:user","public_repo"]) is True
+        assert _github_write_scope_available(True, ["read:user","public_repo"]) is False
+        assert _github_write_scope_available(True, ["read:user","repo"]) is True
 
 
-def test_github_create_file_uses_bound_public_write_grant_and_checks_push_permission(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize(
+    ("private_repos","repository_private","granted_scopes","token_label"),
+    [
+        (False,False,["read:user","public_repo"],"public"),
+        # Enabling private-repository access must not revoke an existing public_repo grant.
+        (True,False,["read:user","public_repo"],"public"),
+        # A repo scope also authorizes public repositories, even if private access is disabled.
+        (False,False,["read:user","repo"],"repo"),
+        (True,True,["read:user","repo"],"private"),
+    ],
+)
+def test_github_create_file_uses_repository_specific_oauth_scope_and_checks_push_permission(
+    tmp_path: Path, monkeypatch, private_repos: bool, repository_private: bool,
+    granted_scopes: list[str], token_label: str,
+):
     app = make_app(tmp_path)
     store: PluginOAuthStore = app.state.plugin_oauth_store
     store.save_provider(
         "github", enabled=True, client_id="gh-client",
-        client_secret="gh-secret", private_repos=False,
+        client_secret="gh-secret", private_repos=private_repos,
     )
+    token = "user-a-" + token_label + "-write-token"
     calls = []
     class FakeResponse:
         status_code = 200
@@ -3097,12 +3116,12 @@ def test_github_create_file_uses_bound_public_write_grant_and_checks_push_permis
             return False
         async def get(self, url, **kwargs):
             calls.append(("GET", url, kwargs))
-            assert kwargs["headers"]["Authorization"] == "Bearer user-a-public-write-token"
+            assert kwargs["headers"]["Authorization"] == "Bearer " + token
             if url == "https://api.github.com/user":
                 return FakeResponse({"id": 42, "login": "octocat"})
             if url == "https://api.github.com/repos/acme/project":
                 return FakeResponse({
-                    "private": False, "archived": False, "default_branch": "main",
+                    "private": repository_private, "archived": False, "default_branch": "main",
                     "permissions": {"push": True},
                 })
             if url == "https://api.github.com/repos/acme/project/contents/src/hello.py":
@@ -3117,7 +3136,7 @@ def test_github_create_file_uses_bound_public_write_grant_and_checks_push_permis
             assert url == "https://api.github.com/repos/acme/project/contents/src/hello.py"
             assert base64.b64decode(kwargs["json"]["content"]).decode("utf-8") == "print('hello')\n"
             assert kwargs["json"]["message"] == "Add hello script"
-            assert kwargs["headers"]["Authorization"] == "Bearer user-a-public-write-token"
+            assert kwargs["headers"]["Authorization"] == "Bearer " + token
             return FakeResponse({
                 "content": {"sha": "a" * 40},
                 "commit": {"sha": "b" * 40},
@@ -3129,7 +3148,7 @@ def test_github_create_file_uses_bound_public_write_grant_and_checks_push_permis
         register(client, "github-public-write-b@example.com")
         store.save_connection(
             user_a["user_id"], "github", "42", "octocat",
-            "user-a-public-write-token", "", ["read:user", "public_repo"], None,
+            token, "", granted_scopes, None,
         )
         login_a = client.post(
             "/api/user/login",
@@ -3153,7 +3172,7 @@ def test_github_create_file_uses_bound_public_write_grant_and_checks_push_permis
         assert row["branch"] == "main"
         assert row["commit_sha"] == "b" * 40
         assert row["readback_verified"] is True
-        assert "user-a-public-write-token" not in written.text
+        assert token not in written.text
         assert [call[0] for call in calls] == ["GET", "GET", "PUT", "GET"]
 
         login_b = client.post(
@@ -3247,20 +3266,23 @@ def test_github_file_write_does_not_report_success_when_readback_content_mismatc
 
 
 @pytest.mark.parametrize(
-    ("private_repo", "push_permission", "expected_detail"),
+    ("private_repo", "push_permission", "private_repos", "granted_scopes", "expected_detail"),
     [
-        (False, False, "没有 push 权限"),
-        (True, True, "不包含该私有仓库"),
+        (False, False, False, ["read:user","public_repo"], "没有 push 权限"),
+        (True, True, False, ["read:user","repo"], "不包含该私有仓库"),
+        (True, True, True, ["read:user","public_repo"], "不包含该私有仓库"),
+        (False, True, False, ["read:user"], "公开仓库写入需要 public_repo 或 repo Scope"),
     ],
 )
 def test_github_write_fails_closed_for_private_scope_or_missing_push_permission(
-    tmp_path: Path, monkeypatch, private_repo: bool, push_permission: bool, expected_detail: str,
+    tmp_path: Path, monkeypatch, private_repo: bool, push_permission: bool,
+    private_repos: bool, granted_scopes: list[str], expected_detail: str,
 ):
     app = make_app(tmp_path)
     store: PluginOAuthStore = app.state.plugin_oauth_store
     store.save_provider(
         "github", enabled=True, client_id="gh-client",
-        client_secret="gh-secret", private_repos=False,
+        client_secret="gh-secret", private_repos=private_repos,
     )
     calls = []
     class FakeResponse:
@@ -3297,7 +3319,7 @@ def test_github_write_fails_closed_for_private_scope_or_missing_push_permission(
         user = register(client, "github-write-denied@example.com")
         store.save_connection(
             user["user_id"], "github", "42", "octocat",
-            "public-only-token", "", ["read:user", "public_repo"], None,
+            "public-only-token", "", granted_scopes, None,
         )
         login = client.post(
             "/api/user/login",
@@ -3941,7 +3963,13 @@ def test_github_ambiguous_write_transport_failure_is_not_automatically_retried(t
         assert len(write_attempts) == 1
 
 
-def test_github_public_repo_scope_lists_public_owner_collaborator_and_org_repositories(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize("granted_scopes",[
+    ["read:user","public_repo"],
+    ["read:user","repo"],
+])
+def test_github_public_repo_scope_lists_public_owner_collaborator_and_org_repositories(
+    tmp_path: Path, monkeypatch, granted_scopes: list[str],
+):
     app = make_app(tmp_path)
     store: PluginOAuthStore = app.state.plugin_oauth_store
     store.save_provider(
@@ -3985,7 +4013,7 @@ def test_github_public_repo_scope_lists_public_owner_collaborator_and_org_reposi
         user = register(client, "github-public-affiliation@example.com")
         store.save_connection(
             user["user_id"], "github", "42", "octocat",
-            "public-affiliation-token", "", ["read:user", "public_repo"], None,
+            "public-affiliation-token", "", granted_scopes, None,
         )
         login = client.post(
             "/api/user/login",
@@ -4013,7 +4041,13 @@ def test_github_public_repo_scope_lists_public_owner_collaborator_and_org_reposi
         assert calls[1][0] == "https://api.github.com/user/repos"
 
 
-def test_github_public_repo_scope_is_reused_by_repository_stack_analysis(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize("granted_scopes",[
+    ["read:user","public_repo"],
+    ["read:user","repo"],
+])
+def test_github_public_repo_scope_is_reused_by_repository_stack_analysis(
+    tmp_path: Path, monkeypatch, granted_scopes: list[str],
+):
     app = make_app(tmp_path)
     store: PluginOAuthStore = app.state.plugin_oauth_store
     store.save_provider(
@@ -4057,7 +4091,7 @@ def test_github_public_repo_scope_is_reused_by_repository_stack_analysis(tmp_pat
         user = register(client, "github-public-analysis-scope@example.com")
         store.save_connection(
             user["user_id"], "github", "42", "octocat",
-            "public-analysis-token", "", ["read:user", "public_repo"], None,
+            "public-analysis-token", "", granted_scopes, None,
         )
         login = client.post(
             "/api/user/login",

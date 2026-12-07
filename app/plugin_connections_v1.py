@@ -545,7 +545,7 @@ def _github_scope_mismatch(private_repos: bool, granted_scopes: Any) -> str:
 
 def _github_write_scope_available(private_repos: bool, granted_scopes: Any) -> bool:
     scopes = set(_scope_list(granted_scopes))
-    return "repo" in scopes if private_repos else "public_repo" in scopes
+    return "repo" in scopes if private_repos else bool({"public_repo","repo"} & scopes)
 
 
 class PluginOAuthStore:
@@ -1620,20 +1620,9 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         return response
 
                     async def github_write_context(repository: str, *, require_push: bool = True) -> dict[str, Any]:
-                        scopes = set(_scope_list(connection.get("scopes") if connection else []))
-                        if config.get("private_repos"):
-                            if "repo" not in scopes:
-                                raise HTTPException(
-                                    409, "当前 GitHub 授权尚未包含 repo 权限；请重新连接并明确授予私有仓库访问权限",
-                                    headers=_PRIVATE_HEADERS,
-                                )
-                        elif "public_repo" not in scopes:
-                            raise HTTPException(
-                                409, "当前 GitHub 授权只有读取权限。请在 Web Chat 插件管理中点击「授权公开仓库写入」，明确授予 public_repo 后重试；此权限不包含私有仓库",
-                                headers=_PRIVATE_HEADERS,
-                            )
                         if not connection:
                             raise HTTPException(409, "GitHub 账户尚未连接，请先完成 OAuth 授权", headers=_PRIVATE_HEADERS)
+                        scopes = set(_scope_list(connection.get("scopes") or []))
                         profile_response = await github_request(
                             "GET", "https://api.github.com/user", headers=github_headers,
                         )
@@ -1652,10 +1641,15 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         metadata = repository_response.json()
                         if not isinstance(metadata, dict) or type(metadata.get("private")) is not bool:
                             raise HTTPException(502, "GitHub 仓库权限信息格式无效，已拒绝写入", headers=_PRIVATE_HEADERS)
-                        if metadata.get("private") is True and (
-                            not config.get("private_repos") or "repo" not in scopes
-                        ):
-                            raise HTTPException(403, "当前 OAuth 授权不包含该私有仓库的访问范围，已拒绝写入", headers=_PRIVATE_HEADERS)
+                        if metadata.get("private") is True:
+                            if not config.get("private_repos") or "repo" not in scopes:
+                                raise HTTPException(403, "当前 OAuth 授权不包含该私有仓库的访问范围，已拒绝写入", headers=_PRIVATE_HEADERS)
+                        elif not ({"public_repo","repo"} & scopes):
+                            raise HTTPException(
+                                409,
+                                "当前 GitHub 授权只有读取权限。公开仓库写入需要 public_repo 或 repo Scope，已拒绝写入",
+                                headers=_PRIVATE_HEADERS,
+                            )
                         if metadata.get("archived") is True:
                             raise HTTPException(409, "目标仓库已归档，GitHub 插件不会向归档仓库写入", headers=_PRIVATE_HEADERS)
                         if require_push:
@@ -1683,7 +1677,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             raise HTTPException(409, "GitHub 授权账户身份校验失败，请重新连接账户", headers=_PRIVATE_HEADERS)
                         granted_scopes = set(_scope_list(connection.get("scopes") if connection else []))
                         private_access = bool(config.get("private_repos")) and "repo" in granted_scopes
-                        public_repo_access = not private_access and "public_repo" in granted_scopes
+                        public_repo_access = not private_access and bool({"public_repo","repo"} & granted_scopes)
                         repository_affiliation = (
                             "owner,collaborator,organization_member"
                             if private_access or public_repo_access else "owner"
@@ -1849,7 +1843,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             raise HTTPException(409, "GitHub 授权账户身份校验失败，请重新连接账户", headers=_PRIVATE_HEADERS)
                         granted_scopes = set(_scope_list(connection.get("scopes") if connection else []))
                         private_access = bool(config.get("private_repos")) and "repo" in granted_scopes
-                        public_repo_access = not private_access and "public_repo" in granted_scopes
+                        public_repo_access = not private_access and bool({"public_repo","repo"} & granted_scopes)
                         repository_affiliation = (
                             "owner,collaborator,organization_member"
                             if private_access or public_repo_access else "owner"
