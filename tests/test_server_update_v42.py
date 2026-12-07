@@ -139,7 +139,6 @@ def test_update_console_and_host_scripts_use_narrow_systemd_boundary():
         "updRollbackResult",
         "updPin",
         "定版列表",
-        "server-pinned-releases",
         "/api/admin/server-update/pin",
         "/api/admin/server-update/restore",
         "rollback_result",
@@ -150,6 +149,7 @@ def test_update_console_and_host_scripts_use_narrow_systemd_boundary():
         assert token in ui
     assert "confirm(" not in ui
     assert 'body: {confirm: true, use_build_cache: useBuildCache}' in ui
+    assert "server-pinned-releases" in patch
     assert 'GITHUB_REPOSITORY = "b8vipvip/chat2api"' in patch
     assert "GITHUB_SMART_REFS" in patch
     assert '"source": "git-smart-http"' in patch
