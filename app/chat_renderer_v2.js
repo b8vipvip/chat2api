@@ -265,6 +265,7 @@
     wrapper.appendChild(trigger);
     const popover = node("span", "native-source-chip-links");
     popover.id = "native-source-popover-" + (++sourcePopoverSequence);
+    if (!popover.dataset) popover.dataset = {};
     popover.dataset.open = "false";
     popover.setAttribute("role", "dialog");
     popover.setAttribute("aria-label", "来源列表");
