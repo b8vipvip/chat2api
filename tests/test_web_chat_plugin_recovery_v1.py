@@ -1290,7 +1290,7 @@ def test_provider_failure_is_logged_with_stage_and_returns_actionable_user_messa
     saved=store.get_for_user(*key[:2])
     answer=saved["messages"][-1]
     assert answer["recoveryStatus"] == "error"
-    assert "读取 GitHub 仓库时服务暂时不可用" in answer["content"]
+    assert "GitHub 工具执行时服务暂时不可用" in answer["content"]
     assert "stage=provider_execution" in caplog.text
     assert "simulated GitHub provider transport failure" in caplog.text
 
