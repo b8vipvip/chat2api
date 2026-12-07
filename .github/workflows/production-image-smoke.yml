@@ -5,6 +5,10 @@ on:
   pull_request:
     paths:
       - 'Dockerfile'
+      - 'Dockerfile.video-renderer'
+      - 'docker-compose.yml'
+      - 'video_renderer/**'
+      - 'scripts/chat2api_server_update.sh'
       - '.dockerignore'
       - 'requirements.txt'
       - 'app/**'
@@ -60,7 +64,7 @@ jobs:
           printf '%s\n' "$changed_paths" > /tmp/changed-paths.txt
           # Shipped app/Worker sources and this policy file always require an
           # image-level proof, even when the smart classifier says checks-only.
-          if grep -q '^app/' /tmp/changed-paths.txt || grep -q '^chrome_extension/' /tmp/changed-paths.txt || grep -Fq "scripts/dot_compute_runner.py" /tmp/changed-paths.txt || grep -Fq "scripts/init-dot-desktop-state.sh" /tmp/changed-paths.txt || grep -Fq ".github/workflows/production-image-smoke.yml" /tmp/changed-paths.txt || grep -Fq "app/linux_worker_install_patch.py" /tmp/changed-paths.txt || grep -Fq "app/runtime_contract.py" /tmp/changed-paths.txt || grep -Fq "scripts/bootstrap_linux_worker.sh" /tmp/changed-paths.txt || grep -Eq '^tests/.*(release.*contract|runtime_contract|runtime_preflight_refresh|release_proxy_health)' /tmp/changed-paths.txt; then
+          if grep -q '^app/' /tmp/changed-paths.txt || grep -q '^chrome_extension/' /tmp/changed-paths.txt || grep -q '^video_renderer/' /tmp/changed-paths.txt || grep -Fq "Dockerfile.video-renderer" /tmp/changed-paths.txt || grep -Fq "docker-compose.yml" /tmp/changed-paths.txt || grep -Fq "scripts/chat2api_server_update.sh" /tmp/changed-paths.txt || grep -Fq "scripts/dot_compute_runner.py" /tmp/changed-paths.txt || grep -Fq "scripts/init-dot-desktop-state.sh" /tmp/changed-paths.txt || grep -Fq ".github/workflows/production-image-smoke.yml" /tmp/changed-paths.txt || grep -Fq "app/linux_worker_install_patch.py" /tmp/changed-paths.txt || grep -Fq "app/runtime_contract.py" /tmp/changed-paths.txt || grep -Fq "scripts/bootstrap_linux_worker.sh" /tmp/changed-paths.txt || grep -Eq '^tests/.*(release.*contract|runtime_contract|runtime_preflight_refresh|release_proxy_health)' /tmp/changed-paths.txt; then
             echo "Application/Worker runtime source or image-smoke policy changed; require a full production image build"
             exit 0
           fi
@@ -94,6 +98,17 @@ jobs:
             --build-arg CHAT2API_PIP_PRIMARY_INDEX=https://pypi.org/simple \
             --build-arg CHAT2API_PIP_SECONDARY_INDEX=https://pypi.org/simple \
             -t chat2api-production-smoke .
+      - name: Build isolated video renderer image
+        run: |
+          DOCKER_BUILDKIT=1 docker build --progress=plain \
+            -f Dockerfile.video-renderer \
+            -t chat2api-video-renderer-smoke .
+      - name: Smoke-test Blender rendering and H.264 encoding
+        run: |
+          docker run --rm --network none \
+            --tmpfs /tmp:rw,nosuid,nodev,size=2g \
+            --entrypoint python3 chat2api-video-renderer-smoke \
+            /opt/chat2api-video-renderer/smoke.py
       - name: Verify Linux device authority and Worker bundle
         run: |
           docker run --rm --entrypoint python chat2api-production-smoke -c '
