@@ -1056,7 +1056,7 @@ def test_github_broad_scope_code_search_requires_one_verified_public_repository(
         assert public.status_code == 200, public.text
         assert public.json()["data"][0]["repository"] == "acme/public"
         assert calls == [
-            ("https://api.github.com/repos/acme/public", None),
+            ("https://api.github.com/repos/acme/public", {}),
             ("https://api.github.com/search/code", {"q": "repo:acme/public parser", "per_page": 10, "page": 1}),
         ]
 
