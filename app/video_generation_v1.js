@@ -209,24 +209,18 @@
   async function generate(){
     if(state.busy)return;
     const prompt=$("videoPrompt").value.trim();if(!prompt){error("请先填写视频提示词");$("videoPrompt").focus();return;}
-    let task=null;error("");busy(true,"正在创建任务…");
+    error("");busy(true,"正在创建任务…");
     try{
       await ensureLastReference();
       const p=parameters(),model=$("videoModelSelect").value || "default";
       const ids=state.pending.map(item=>item.id).filter(Boolean).slice(0,4);
-      task=await api("/api/user/video/tasks",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt,negative_prompt:$("videoNegativePrompt").value.trim(),model,parameters:p,reference_file_ids:ids,reuse_last_reference:$("videoReuseLastReference").checked})});
+      const task=await api("/api/user/video/tasks",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt,negative_prompt:$("videoNegativePrompt").value.trim(),model,parameters:p,reference_file_ids:ids,reuse_last_reference:$("videoReuseLastReference").checked})});
       state.activeId=task.id;renderTask(task);await refreshTasks();
-      const text=["用户视频需求：",prompt,"负面提示词：",$("videoNegativePrompt").value.trim() || "无","请结合用户上传的参考图生成完整场景 JSON，总帧数为 "+(p.duration_seconds*p.fps)+"。"].join("\n");
-      const content=[{type:"text",text}];
-      for(const item of state.pending){const data=await referenceData(item);content.push({type:"image_url",image_url:{url:data}});}
       busy(true,"AI 正在规划分镜…");
-      const raw=await mode1([{role:"system",content:planningPrompt(p)},{role:"user",content}],model);
-      const scene=parseScene(raw);
-      busy(true,"正在保存场景方案…");
-      const saved=await api("/api/user/video/tasks/"+encodeURIComponent(task.id)+"/scene",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({scene_spec:scene})});
-      renderTask(saved);await refreshTasks();toast("场景方案已生成并保存");startPolling();
+      const planned=await api("/api/user/video/tasks/"+encodeURIComponent(task.id)+"/plan",{method:"POST"});
+      renderTask(planned);await refreshTasks();toast("分镜和场景方案已保存，正在进入视频渲染流程");startPolling();
     }catch(err){
-      if(task && task.id){try{await api("/api/user/video/tasks/"+encodeURIComponent(task.id)+"/cancel",{method:"POST"});}catch{}await refreshTasks();}
+      try{await refreshTasks();}catch{}
       error(err.message || "视频任务创建失败");
     }finally{busy(false);}
   }
