@@ -367,7 +367,7 @@ def render(scene_spec, parameters, reference_dir: Path, output_dir: Path):
 
     try:
         scene.render.engine = "BLENDER_EEVEE_NEXT"
-    except (TypeError, ValueError):
+    except Exception:
         scene.render.engine = "BLENDER_EEVEE"
     samples = {"draft": 4, "standard": 8, "high": 16}.get(parameters.get("quality", "standard"), 8)
     if hasattr(scene, "eevee"):
@@ -388,11 +388,10 @@ def render(scene_spec, parameters, reference_dir: Path, output_dir: Path):
     scene.frame_end = total_frames
     scene.render.use_file_extension = True
     scene.render.image_settings.compression = 20
-    scene.render.threads_mode = "FIXED"
-    scene.render.threads = 4
-    if hasattr(scene, "view_settings"):
-        if "AgX" in {item.identifier for item in scene.view_settings.bl_rna.properties["view_transform"].enum_items}:
-            scene.view_settings.view_transform = "AgX"
+    if hasattr(scene.render, "threads_mode"):
+        scene.render.threads_mode = "FIXED"
+    if hasattr(scene.render, "threads"):
+        scene.render.threads = 4
 
     environment = scene_spec.get("environment", {})
     make_world(environment.get("background", [0.005, 0.008, 0.02]))
