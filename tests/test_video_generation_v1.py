@@ -163,3 +163,49 @@ def test_video_api_task_planning_cancel_and_cross_user_isolation(tmp_path):
 
     not_ready = client.get(f"/api/user/video/tasks/{task_id}/download")
     assert not_ready.status_code == 409
+
+def test_server_side_mode1_planning_persists_scene_without_browser_roundtrip(tmp_path, monkeypatch):
+    from fastapi.responses import JSONResponse
+
+    app = FastAPI()
+    app.state.settings = SimpleNamespace(data_dir=tmp_path)
+    identity = {"user_id": "user-a", "key_id": "key-a", "is_guest": False}
+
+    async def resolve_chat_identity(_request):
+        return (
+            {"user_id": identity["user_id"], "is_guest": identity["is_guest"]},
+            SimpleNamespace(key_id=identity["key_id"], scopes=("chat", "models", "files")),
+        )
+
+    async def fake_adapter(body, request, _principal_arg, request_id, principal):
+        assert request.scope["chat2api_mode1_web_chat"] is True
+        assert request.scope["chat2api_web_chat_user_id"] == "user-a"
+        assert body.stream is False
+        assert body.messages[-1].role == "user"
+        assert request_id.startswith("req_vidplan_")
+        return JSONResponse({"choices": [{"message": {"content": __import__("json").dumps(valid_scene())}}]})
+
+    monkeypatch.setattr(
+        "app.web_chat_identity_v1.web_chat_model_decision",
+        lambda _app, _principal, _model: {"allowed": True, "model": "default"},
+    )
+    app.state.chat_completions_adapter = fake_adapter
+    install_video_generation_v1(app, resolve_chat_identity, lambda _request: True)
+    client = TestClient(app)
+
+    created = client.post("/api/user/video/tasks", json={
+        "prompt": "A person living on the Moon",
+        "model": "default",
+        "parameters": {"duration_seconds": 5, "resolution": "720p"},
+    })
+    assert created.status_code == 201
+    task_id = created.json()["id"]
+
+    planned = client.post(f"/api/user/video/tasks/{task_id}/plan")
+    assert planned.status_code == 200
+    assert planned.json()["status"] == "queued"
+    assert planned.json()["scene_spec"]["title"] == "Moon settlement"
+
+    reopened = client.get(f"/api/user/video/tasks/{task_id}")
+    assert reopened.status_code == 200
+    assert reopened.json()["scene_spec"]["title"] == "Moon settlement"
