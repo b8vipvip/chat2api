@@ -435,6 +435,14 @@ class VideoGenerationStore:
         try:
             with self._db() as conn:
                 conn.execute("BEGIN IMMEDIATE")
+                active = conn.execute(
+                    """SELECT COUNT(*) AS count FROM video_tasks
+                       WHERE owner_user_id=? AND owner_key_id=?
+                         AND status IN ('planning','queued','rendering','encoding','validating')""",
+                    (user_id, owner_key_id),
+                ).fetchone()
+                if active and int(active["count"]) >= 1:
+                    raise RuntimeError("当前账户已有正在处理的视频任务，请完成或取消后再创建")
                 for file_id in reference_file_ids:
                     row = conn.execute(
                         "SELECT 1 FROM video_references WHERE file_id=? AND owner_user_id=? AND owner_key_id=?",
@@ -592,7 +600,11 @@ class VideoGenerationStore:
         size = path.stat().st_size
         if size <= 0 or size != int(row["output_bytes"]):
             return None
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        digest_builder = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest_builder.update(chunk)
+        digest = digest_builder.hexdigest()
         if digest != row["output_sha256"]:
             return None
         return path, digest, size
@@ -686,6 +698,12 @@ def install_video_generation_v1(
             store.prepare_reference_assets(task["id"], reference_assets)
         except KeyError:
             raise HTTPException(status_code=404, detail="reference image not found", headers=_PRIVATE_HEADERS) from None
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error), headers=_PRIVATE_HEADERS) from None
+        except HTTPException:
+            if "task" in locals() and task.get("id"):
+                store.cancel_task(task["id"], str(user["user_id"]), principal.key_id)
+            raise
         except (ValueError, OSError) as error:
             if "task" in locals() and task.get("id"):
                 store.cancel_task(task["id"], str(user["user_id"]), principal.key_id)
