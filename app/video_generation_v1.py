@@ -10,6 +10,7 @@ import json
 import math
 import os
 import re
+import shutil
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -113,7 +114,7 @@ def validate_video_parameters(value: Any) -> dict[str, Any]:
     return result
 
 
-def validate_scene_spec(value: Any, parameters: dict[str, Any]) -> dict[str, Any]:
+def validate_scene_spec(value: Any, parameters: dict[str, Any], reference_count: int = 0) -> dict[str, Any]:
     """Validate the model's declarative scene DSL; reject executable source fields."""
     root = _json_object(value, "scene_spec")
     allowed_root = {"version", "title", "summary", "environment", "objects", "shots", "lights", "audio"}
@@ -158,7 +159,7 @@ def validate_scene_spec(value: Any, parameters: dict[str, Any]) -> dict[str, Any
         scale = _vector(obj.get("scale", [1, 1, 1]), "object scale", 0.01, 100.0)
         rotation = _vector(obj.get("rotation", [0, 0, 0]), "object rotation", -3600.0, 3600.0)
         material = _json_object(obj.get("material", {}), "object material")
-        if set(material) - {"color", "metallic", "roughness", "emission"}:
+        if set(material) - {"color", "metallic", "roughness", "emission", "image_reference"}:
             raise ValueError("object material contains unsupported fields")
         color = material.get("color", [0.6, 0.6, 0.6])
         if not isinstance(color, list) or len(color) != 3:
@@ -167,6 +168,9 @@ def validate_scene_spec(value: Any, parameters: dict[str, Any]) -> dict[str, Any
         metallic = _finite_number(material.get("metallic", 0.0), "material metallic", 0.0, 1.0)
         roughness = _finite_number(material.get("roughness", 0.65), "material roughness", 0.0, 1.0)
         emission = _finite_number(material.get("emission", 0.0), "material emission", 0.0, 20.0)
+        image_reference = material.get("image_reference")
+        if image_reference is not None and (type(image_reference) is not int or not 0 <= image_reference < reference_count):
+            raise ValueError("material image_reference does not match an uploaded reference image")
         motion = obj.get("motion", [])
         if not isinstance(motion, list) or len(motion) > 120:
             raise ValueError("object motion supports at most 120 keyframes")
@@ -190,7 +194,7 @@ def validate_scene_spec(value: Any, parameters: dict[str, Any]) -> dict[str, Any
         normalized_objects.append({
             "id": object_id, "type": object_type, "position": position,
             "scale": scale, "rotation": rotation,
-            "material": {"color": color, "metallic": metallic, "roughness": roughness, "emission": emission},
+            "material": {"color": color, "metallic": metallic, "roughness": roughness, "emission": emission, **({"image_reference": image_reference} if image_reference is not None else {})},
             "motion": normalized_motion,
             **({"text": text_value} if object_type == "text" else {}),
         })
@@ -290,6 +294,9 @@ class VideoGenerationStore:
         self.db_path = self.root / "video_generation.sqlite3"
         if self.db_path.is_symlink():
             raise RuntimeError("Video-generation database cannot be a symbolic link")
+        with sqlite3.connect(self.db_path, timeout=20) as setup_conn:
+            setup_conn.execute("PRAGMA journal_mode=WAL")
+            setup_conn.execute("PRAGMA synchronous=FULL")
         with self._db() as conn:
             conn.execute("""CREATE TABLE IF NOT EXISTS video_tasks (
                 id TEXT PRIMARY KEY,
@@ -423,28 +430,59 @@ class VideoGenerationStore:
                     reference_file_ids: list[str]) -> dict[str, Any]:
         task_id = "vid_" + uuid.uuid4().hex
         now = _now()
-        with self._db() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            for file_id in reference_file_ids:
-                row = conn.execute(
-                    "SELECT 1 FROM video_references WHERE file_id=? AND owner_user_id=? AND owner_key_id=?",
-                    (file_id, user_id, owner_key_id),
-                ).fetchone()
-                if row is None:
-                    raise KeyError("reference image not found")
-            conn.execute(
-                """INSERT INTO video_tasks
-                   (id,owner_user_id,owner_key_id,prompt,negative_prompt,model,
-                    parameters_json,reference_file_ids_json,status,stage,progress,
-                    created_at,updated_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (task_id, user_id, owner_key_id, prompt, negative_prompt, model,
-                 json.dumps(parameters, ensure_ascii=False, separators=(",", ":")),
-                 json.dumps(reference_file_ids, separators=(",", ":")),
-                 "planning", "等待 AI 规划场景", 2, now, now),
-            )
-            row = conn.execute("SELECT * FROM video_tasks WHERE id=?", (task_id,)).fetchone()
+        job_dir = self.jobs_dir / task_id
+        job_dir.mkdir(parents=True, exist_ok=False, mode=0o700)
+        try:
+            with self._db() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                for file_id in reference_file_ids:
+                    row = conn.execute(
+                        "SELECT 1 FROM video_references WHERE file_id=? AND owner_user_id=? AND owner_key_id=?",
+                        (file_id, user_id, owner_key_id),
+                    ).fetchone()
+                    if row is None:
+                        raise KeyError("reference image not found")
+                conn.execute(
+                    """INSERT INTO video_tasks
+                       (id,owner_user_id,owner_key_id,prompt,negative_prompt,model,
+                        parameters_json,reference_file_ids_json,status,stage,progress,
+                        created_at,updated_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (task_id, user_id, owner_key_id, prompt, negative_prompt, model,
+                     json.dumps(parameters, ensure_ascii=False, separators=(",", ":")),
+                     json.dumps(reference_file_ids, separators=(",", ":")),
+                     "planning", "等待 AI 规划场景", 2, now, now),
+                )
+                row = conn.execute("SELECT * FROM video_tasks WHERE id=?", (task_id,)).fetchone()
+        except BaseException:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            raise
         return self._task(row) or {}
+
+    def prepare_reference_assets(self, task_id: str, assets: list[tuple[str, bytes]]) -> None:
+        if not _TASK_ID_RE.fullmatch(task_id):
+            raise ValueError("invalid video task id")
+        job_dir = (self.jobs_dir / task_id).resolve()
+        if not job_dir.is_relative_to(self.jobs_dir.resolve()) or job_dir.is_symlink() or not job_dir.is_dir():
+            raise ValueError("video task directory is invalid")
+        reference_dir = job_dir / "references"
+        reference_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        extensions = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}
+        manifest = []
+        for index, (mime_type, payload) in enumerate(assets):
+            extension = extensions.get(mime_type)
+            if not extension or not isinstance(payload, bytes) or not payload or len(payload) > _MAX_REFERENCE_BYTES:
+                raise ValueError("reference image asset is invalid")
+            filename = "ref_%02d%s" % (index, extension)
+            target = reference_dir / filename
+            temporary = reference_dir / (filename + ".tmp")
+            temporary.write_bytes(payload)
+            os.replace(temporary, target)
+            manifest.append({"index": index, "filename": filename, "mime_type": mime_type, "size_bytes": len(payload)})
+        manifest_path = reference_dir / "manifest.json"
+        temporary_manifest = reference_dir / "manifest.json.tmp"
+        temporary_manifest.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+        os.replace(temporary_manifest, manifest_path)
 
     def get_task(self, task_id: str, user_id: str, owner_key_id: str) -> dict[str, Any] | None:
         with self._db() as conn:
@@ -639,8 +677,19 @@ def install_video_generation_v1(
                 model=model.strip(), parameters=parameters,
                 reference_file_ids=reference_ids,
             )
+            reference_assets = []
+            for file_id in reference_ids:
+                stored, payload = validate_image_file(request.app.state.file_store, file_id, principal)
+                if stored.size > _MAX_REFERENCE_BYTES:
+                    raise ValueError("参考图片不能超过 10 MiB")
+                reference_assets.append((stored.mime_type, payload))
+            store.prepare_reference_assets(task["id"], reference_assets)
         except KeyError:
             raise HTTPException(status_code=404, detail="reference image not found", headers=_PRIVATE_HEADERS) from None
+        except (ValueError, OSError) as error:
+            if "task" in locals() and task.get("id"):
+                store.cancel_task(task["id"], str(user["user_id"]), principal.key_id)
+            raise HTTPException(status_code=422, detail=str(error), headers=_PRIVATE_HEADERS) from None
         return JSONResponse(task, status_code=201, headers=_PRIVATE_HEADERS)
 
     @app.get("/api/user/video/tasks/{task_id}")
@@ -663,7 +712,7 @@ def install_video_generation_v1(
             raise HTTPException(status_code=422, detail="scene body must contain scene_spec only", headers=_PRIVATE_HEADERS)
         task = store.get_task(task_id, str(user["user_id"]), principal.key_id)
         try:
-            scene_spec = validate_scene_spec(body["scene_spec"], task["parameters"])
+            scene_spec = validate_scene_spec(body["scene_spec"], task["parameters"], len(task["reference_file_ids"]))
             updated = store.set_scene_spec(task_id, str(user["user_id"]), principal.key_id, scene_spec)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error), headers=_PRIVATE_HEADERS) from None
