@@ -135,6 +135,10 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert 'id="pluginMentionMenu"' in composer_html
         assert 'aria-autocomplete="list"' in composer_html
         assert 'id="voiceStartButton"' in composer_html
+        assert 'id="stopButton"' in composer_html
+        assert 'aria-label="停止生成"' in composer_html
+        assert 'class="stop-button-square"' in composer_html
+        assert "停止生成</button>" not in composer_html
         assert 'placeholder="询问 ChatGPT"' in composer_html
         assert 'id="pluginsBackToChat"' in page.text
         sidebar_html = page.text.split('<aside class="sidebar"', 1)[1].split("</aside>", 1)[0]
@@ -155,6 +159,14 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert "document.body.appendChild(menu)" in script.text
         assert 'document.addEventListener("scroll", positionComposerToolsMenu, true)' in script.text
         assert "function updatePluginMentionMenu()" in script.text
+        assert 'streamingConversationId: ""' in script.text
+        assert 'state.streamingConversationId = conversation.id;' in script.text
+        assert 'const generationConversation = state.conversations.find(row => row.id === state.streamingConversationId);' in script.text
+        assert '$("newChatButton").disabled = state.voiceActive;' in script.text
+        create_conversation = script.text.split("function createConversation()", 1)[1].split("\\n  function setActiveConversation(", 1)[0]
+        active_conversation_switch = script.text.split("function setActiveConversation(", 1)[1].split("\\n  function deleteConversation(", 1)[0]
+        assert "if (state.streaming)" not in create_conversation
+        assert "if (state.streaming)" not in active_conversation_switch
         assert "function resolvePluginMentions(text)" in script.text
         assert "movePluginMentionSelection" in script.text
         assert "turnPluginProviders.length > 0" in script.text
@@ -359,6 +371,8 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert ".composer-top-row" in stylesheet.text
         assert ".composer-tools-menu{position:fixed;" in stylesheet.text
         assert ".composer.has-draft" in stylesheet.text
+        assert ".composer.generating .composer-main-actions .voice-start-button" in stylesheet.text
+        assert ".composer-main-actions .stop-button-square" in stylesheet.text
         assert ".app-shell{height:100vh;height:100dvh;min-height:0;grid-template-rows:minmax(0,1fr);overflow:hidden}" in stylesheet.text
         assert ".composer-area{position:relative;left:auto;right:auto;bottom:auto;flex:0 0 auto" in stylesheet.text
         assert ".sidebar{min-height:0;overflow:hidden}" in stylesheet.text

@@ -28,6 +28,7 @@
     storageKey: "",
     streaming: false,
     streamingMessageId: "",
+    streamingConversationId: "",
     abortController: null,
     recoveryController: null,
     activeRequestRecord: null,
@@ -229,7 +230,7 @@
     if (!selectedKeyHasScope("files")) camera.title = "服务端统一 API Key 缺少 files 权限";
     else camera.title = "在同一 Voice 会话中发送实时视频；若上游不支持 WebRTC 将降级为图片帧";
     if (typeof updatePluginPickerButton === "function") updatePluginPickerButton();
-    $("newChatButton").disabled = state.streaming || state.voiceActive;
+    $("newChatButton").disabled = state.voiceActive;
     $("attachButton").disabled = state.streaming || state.voiceActive || !state.webChatKeyId || !selectedKeyHasScope("files");
     $("fileButton").disabled = state.streaming || state.voiceActive || !state.webChatKeyId || !selectedKeyHasScope("files");
   }
@@ -1729,10 +1730,6 @@
       toast("请先结束实时语音，再新建对话。");
       return currentConversation();
     }
-    if (state.streaming) {
-      toast("请先停止当前生成，再新建对话。");
-      return currentConversation();
-    }
     const now = new Date().toISOString();
     if (state.pendingImages.length || state.pendingFiles.length) {
       toast("请先发送或移除待发送附件，再新建对话。");
@@ -1767,17 +1764,14 @@
       toast("请先结束实时语音，再切换对话。");
       return;
     }
-    if (state.streaming) {
-      toast("当前回复仍在生成；请先停止生成再切换对话。");
-      return;
-    }
     if ((state.pendingImages.length && state.pendingImagesConversationId !== conversationId) ||
         (state.pendingFiles.length && state.pendingFilesConversationId !== conversationId)) {
       toast("请先发送或移除待发送附件，再切换对话。");
       return;
     }
     // Do not hydrate (and potentially evict) a search result until the
-    // active generation/Voice/attachment switch guards have passed.
+    // Voice/attachment switch guards have passed. In-flight text generation
+    // remains bound to its originating conversation and continues in background.
     if (searchRow && !hydrateSearchConversation(searchRow)) return;
     if (!state.conversations.some(row => row.id === conversationId)) return;
     state.activeConversationId = conversationId;
@@ -1803,7 +1797,7 @@
     }
     const conversation = state.conversations.find((row) => row.id === conversationId);
     if (!conversation) return;
-    if (state.streaming && conversationId === state.activeConversationId) {
+    if (state.streaming && conversationId === state.streamingConversationId) {
       toast("当前对话正在生成；请先停止生成再删除。");
       return;
     }
@@ -5813,6 +5807,7 @@
     const hasDraft = Boolean(input.value.trim() || pendingForConversation);
     composer.classList.toggle("has-draft", hasDraft);
     composer.classList.toggle("voice-active", Boolean(state.voiceActive));
+    composer.classList.toggle("generating", Boolean(state.streaming));
     $("sendButton").disabled = state.streaming || state.voiceActive || unresolvedRequest || (!input.value.trim() && !pendingForConversation) ||
       !state.webChatKeyId || !state.selectedModel || !selectedKeyHasScope("chat") || !keyMatchesConversation;
     $("attachButton").disabled = state.streaming || state.voiceActive || !state.webChatKeyId || !selectedKeyHasScope("files");
@@ -8394,11 +8389,12 @@
     }
     conversation.model = requestModelId;
     state.streaming = true;
+    state.streamingConversationId = conversation.id;
     state.abortController = new AbortController();
     $("sendButton").disabled = true;
     $("attachButton").disabled = true;
     $("fileButton").disabled = true;
-    $("newChatButton").disabled = true;
+    $("newChatButton").disabled = state.voiceActive;
     $("messageInput").disabled = true;
     setConnection((pending.length || pendingFiles.length) ? "正在上传附件…" : "正在连接…");
     const diagnosticStartedAt = Date.now();
@@ -8668,6 +8664,7 @@
       void flushClientDiagnostics();
       state.streaming = false;
       state.streamingMessageId = "";
+      state.streamingConversationId = "";
       state.abortController = null;
       state.recoveryController = null;
       state.activeRequestRecord = null;
@@ -8676,7 +8673,7 @@
       if (state.webChatKeyId) renderAll();
       else showOnly(state.user ? "serviceUnavailable" : "authRequired");
       $("stopButton").classList.add("hidden");
-      $("newChatButton").disabled = false;
+      $("newChatButton").disabled = state.voiceActive;
       $("messageInput").disabled = false;
       renderPendingImages();
       renderPendingFiles();
@@ -9282,7 +9279,8 @@
     };
     // Planning and plugin reads can advance to another request while a
     // cancel handshake is pending. Stop their local execution immediately.
-    const active = currentConversation()?.messages.find(row => row.id === state.streamingMessageId);
+    const generationConversation = state.conversations.find(row => row.id === state.streamingConversationId);
+    const active = generationConversation?.messages.find(row => row.id === state.streamingMessageId);
     if (active?.recoveryStatus === "tool_planning") {
       abortGenerationTransport();
       // enqueueServerPluginTurn will cancel after a confirmed submission.

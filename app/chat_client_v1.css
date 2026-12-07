@@ -797,3 +797,13 @@ html,body{width:100%;height:100%;min-height:0;overflow:hidden}
   .composer-top-row textarea#messageInput{min-height:28px;max-height:120px}
   .composer-hint{display:none}
 }
+
+
+/* Native-style stop control replaces the voice/send action while a reply streams. */
+.composer.generating .composer-main-actions .voice-start-button{display:none!important}
+.composer.generating .composer-main-actions .send-button{display:none!important}
+.composer-main-actions .stop-button{width:40px;height:40px;flex:0 0 40px;display:grid;place-items:center;padding:0;border:0;border-radius:50%;background:#2563eb;color:#fff;box-shadow:0 2px 8px rgba(37,99,235,.22);cursor:pointer;transition:background .15s,transform .15s}
+.composer-main-actions .stop-button:hover:not(:disabled){background:#1d4ed8;transform:translateY(-1px)}
+.composer-main-actions .stop-button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.composer-main-actions .stop-button:disabled{opacity:.45;cursor:not-allowed}
+.stop-button-square{display:block;width:11px;height:11px;border-radius:2px;background:currentColor}
