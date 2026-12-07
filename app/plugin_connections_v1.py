@@ -3311,6 +3311,46 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                     headers=_PRIVATE_HEADERS,
                                 )
 
+                        async def github_verify_commit_file(
+                            commit_sha: str, path: str, *, expected_status: str,
+                            expected_blob_sha: str | None = None,
+                        ) -> None:
+                            """Read the created commit back and verify its exact file entry."""
+                            row = await github_write_readback(write_url + "/commits/" + commit_sha)
+                            returned_sha = str(row.get("sha") or "")
+                            if returned_sha.lower() != commit_sha.lower():
+                                raise HTTPException(
+                                    409, "GitHub 已返回文件写入结果，但 Commit 回读 SHA 不一致；请先核对仓库状态，不要重复提交",
+                                    headers=_PRIVATE_HEADERS,
+                                )
+                            files = row.get("files")
+                            if not isinstance(files, list):
+                                raise HTTPException(
+                                    409, "GitHub 已返回文件写入结果，但 Commit 回读缺少文件清单；请先核对仓库状态，不要重复提交",
+                                    headers=_PRIVATE_HEADERS,
+                                )
+                            matches = [
+                                item for item in files
+                                if isinstance(item, dict) and item.get("filename") == path
+                            ]
+                            if len(matches) != 1:
+                                raise HTTPException(
+                                    409, "GitHub 已返回文件写入结果，但 Commit 回读未唯一匹配目标文件；请先核对仓库状态，不要重复提交",
+                                    headers=_PRIVATE_HEADERS,
+                                )
+                            file_row = matches[0]
+                            if file_row.get("status") != expected_status:
+                                raise HTTPException(
+                                    409, "GitHub 已返回文件写入结果，但 Commit 中的文件变更类型不一致；请先核对仓库状态，不要重复提交",
+                                    headers=_PRIVATE_HEADERS,
+                                )
+                            if (expected_blob_sha is not None
+                                    and str(file_row.get("sha") or "").lower() != expected_blob_sha.lower()):
+                                raise HTTPException(
+                                    409, "GitHub 已返回文件写入结果，但 Commit 中的 Blob SHA 与文件回读不一致；请先核对仓库状态，不要重复提交",
+                                    headers=_PRIVATE_HEADERS,
+                                )
+
                         if tool_name == "create_file":
                             path, encoded_path = _github_file_path(payload.get("path"))
                             content = payload.get("content")
@@ -3339,6 +3379,9 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             if not target_branch:
                                 raise HTTPException(409, "GitHub 未返回有效默认分支，无法验证文件写入目标", headers=_PRIVATE_HEADERS)
                             await github_verify_file_contents(encoded_path, target_branch, content, content_sha)
+                            await github_verify_commit_file(
+                                commit_sha, path, expected_status="added", expected_blob_sha=content_sha,
+                            )
                             data = [{
                                 "operation": "created", "repository": repository, "path": path,
                                 "branch": target_branch, "commit_sha": commit_sha,
@@ -3374,6 +3417,9 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             if not target_branch:
                                 raise HTTPException(409, "GitHub 未返回有效默认分支，无法验证文件写入目标", headers=_PRIVATE_HEADERS)
                             await github_verify_file_contents(encoded_path, target_branch, content, content_sha)
+                            await github_verify_commit_file(
+                                commit_sha, path, expected_status="modified", expected_blob_sha=content_sha,
+                            )
                             data = [{
                                 "operation": "updated", "repository": repository, "path": path,
                                 "branch": target_branch, "commit_sha": commit_sha,
@@ -3403,6 +3449,9 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             await github_write_readback(
                                 write_url + "/contents/" + encoded_path,
                                 params={"ref": target_branch}, expected_status=404,
+                            )
+                            await github_verify_commit_file(
+                                commit_sha, path, expected_status="removed",
                             )
                             data = [{
                                 "operation": "deleted", "repository": repository, "path": path,
