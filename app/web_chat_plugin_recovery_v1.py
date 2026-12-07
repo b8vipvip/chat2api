@@ -2249,7 +2249,7 @@ async def _model(
                         return candidate,rid
                 if row.get("status") in {"error","stalled"}:
                     candidate = await _verified_native_dom_abort_candidate(
-                        app,row,rid,principal.key_id,planner=planner,
+                        app,row,rid,row_owner_key_id,planner=planner,
                     )
                     if candidate is not None:
                         logger.warning("Recovered complete owner-bound native DOM %s after stream abort: request_id=%s chars=%s",

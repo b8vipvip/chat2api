@@ -1102,7 +1102,7 @@ def test_provider_failure_is_logged_with_stage_and_returns_actionable_user_messa
 
 def test_recovery_failure_text_preserves_completed_data_and_redacts_credentials():
     journal=[{"result":{"status":200,"body":{"data":[]}}}]
-    assert "查询结果已保存" in recovery._plugin_recovery_failure_text(
+    assert "结果已保存" in recovery._plugin_recovery_failure_text(
         "final_model",RuntimeError("model timeout"),journal,
     )
     assert "[REDACTED]" in recovery._safe_recovery_error_detail(
@@ -1842,6 +1842,51 @@ def test_model_recovers_complete_native_dom_mode1_plain_final_after_clone_abort_
     ))
     assert recovered==final_answer
     assert recovered_id==request_id
+
+
+def test_model_recovers_legacy_mode1_planner_using_original_webchat_owner_after_clone_abort(monkeypatch):
+    request_id="req_plugin_legacy_native_dom_plan_123456"
+    candidate=json.dumps({"tool_calls":[{
+        "name":"github.search_repositories","arguments":{"query":"test-git","page":1},
+    }]},separators=(",",":"))
+    row=_native_dom_abort_row(request_id,"owner-key","mode1")
+    report=_native_dom_report(request_id,candidate)
+
+    class Telemetry:
+        def get(self,rid):
+            return row if rid==request_id else None
+        def get_many_persisted(self,ids):
+            return {request_id:row} if request_id in ids else {}
+
+    class NativeEvidence:
+        def __init__(self):
+            self.calls=[]
+        def get(self,rid,owner):
+            self.calls.append((rid,owner))
+            return report if rid==request_id and owner=="owner-key" else None
+
+    plugin=SimpleNamespace(key_id="plugin-key",name="Web Chat plugin",kind="managed",
+                           scopes=("chat","models"),auth_key_id="")
+    web=SimpleNamespace(key_id="owner-key",name="Web Chat",kind="web_chat",
+                        scopes=("chat","models"),auth_key_id="shared-key")
+    def prohibited(*args):
+        raise AssertionError("a terminal legacy planner request must never be redispatched")
+    evidence=NativeEvidence()
+    app=SimpleNamespace(state=SimpleNamespace(
+        telemetry=Telemetry(),native_dom_evidence=evidence,
+        chat_completions_adapter=prohibited,
+    ))
+    monkeypatch.setattr(recovery,"_account",lambda app,uid:{"user_id":uid,"enabled":True})
+    monkeypatch.setattr(recovery,"web_chat_model_decision",lambda *args:{"allowed":True})
+
+    recovered,recovered_id=asyncio.run(recovery._model(
+        app,"alice",{"apiKeyId":"owner-key"},"gpt-6",
+        {"request_id":request_id,"new":False},[],planner=True,
+        plugin_principal=plugin,web_principal=web,
+    ))
+    assert recovered==candidate
+    assert recovered_id==request_id
+    assert evidence.calls==[(request_id,"owner-key")]
 
 
 def test_native_dom_abort_recovery_rejects_incomplete_or_untrusted_evidence(monkeypatch):
