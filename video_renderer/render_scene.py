@@ -365,8 +365,9 @@ def render(scene_spec, parameters, reference_dir: Path, output_dir: Path):
     else:
         width, height = long_edge, long_edge
 
-    scene.render.engine = "BLENDER_EEVEE_NEXT"
-    if scene.render.engine != "BLENDER_EEVEE_NEXT":
+    try:
+        scene.render.engine = "BLENDER_EEVEE_NEXT"
+    except (TypeError, ValueError):
         scene.render.engine = "BLENDER_EEVEE"
     samples = {"draft": 4, "standard": 8, "high": 16}.get(parameters.get("quality", "standard"), 8)
     if hasattr(scene, "eevee"):
