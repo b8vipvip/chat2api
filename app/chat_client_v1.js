@@ -3456,7 +3456,7 @@
         },
         {
           name:"github.update_pull_request",provider:"github",toolName:"update_pull_request",
-          description:"Update the title, body, base branch or maintainer edit permission of one exact pull request. Only call when the user explicitly asks to modify that PR. Closing or reopening a PR requires an explicit close/reopen instruction. Requires OAuth write scope and repository push permission; GitHub branch protections remain enforced.",
+          description:"Update the title, body, base branch or maintainer edit permission of one exact pull request. Only call when the user explicitly asks to modify that PR. Closing or reopening a PR requires an explicit close/reopen instruction. Requires the user's OAuth write scope; GitHub authorizes each requested field/state using the account's actual repository role, so PR management permissions do not require code push when GitHub allows them. GitHub branch protections remain enforced.",
           parameters:{type:"object",additionalProperties:false,properties:{repository:repositorySchema,pull_number:{type:"integer",minimum:1,maximum:2147483647},title:{type:"string",minLength:1,maxLength:256},body:{type:"string",maxLength:20000},state:{type:"string",enum:["open","closed"]},base:{type:"string",minLength:1,maxLength:240},maintainer_can_modify:{type:"boolean"}},required:["repository","pull_number"]},
         },
         {

@@ -1619,7 +1619,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 ) from exc
                         return response
 
-                    async def github_write_context(repository: str) -> dict[str, Any]:
+                    async def github_write_context(repository: str, *, require_push: bool = True) -> dict[str, Any]:
                         scopes = set(_scope_list(connection.get("scopes") if connection else []))
                         if config.get("private_repos"):
                             if "repo" not in scopes:
@@ -1658,9 +1658,10 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             raise HTTPException(403, "当前 OAuth 授权不包含该私有仓库的访问范围，已拒绝写入", headers=_PRIVATE_HEADERS)
                         if metadata.get("archived") is True:
                             raise HTTPException(409, "目标仓库已归档，GitHub 插件不会向归档仓库写入", headers=_PRIVATE_HEADERS)
-                        permissions = metadata.get("permissions")
-                        if not isinstance(permissions, dict) or permissions.get("push") is not True:
-                            raise HTTPException(403, "当前 GitHub 账户对该仓库没有 push 权限，已拒绝写入", headers=_PRIVATE_HEADERS)
+                        if require_push:
+                            permissions = metadata.get("permissions")
+                            if not isinstance(permissions, dict) or permissions.get("push") is not True:
+                                raise HTTPException(403, "当前 GitHub 账户对该仓库没有 push 权限，已拒绝写入", headers=_PRIVATE_HEADERS)
                         return metadata
 
                     if tool_name == "list_user_repositories":
@@ -3120,7 +3121,14 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         }]
                     elif tool_name in _GITHUB_WRITE_TOOLS:
                         repository = _github_repo_name(payload.get("repository"))
-                        metadata = await github_write_context(repository)
+                        # PR metadata/state changes have finer GitHub role permissions than
+                        # code writes: Triage can close/reopen PRs and Moderate can edit
+                        # titles/bodies without repository push access. Keep OAuth, identity,
+                        # visibility and archive checks here, then let GitHub authorize the
+                        # exact PATCH fields. File/branch/PR-create/merge writes still require push.
+                        metadata = await github_write_context(
+                            repository, require_push=tool_name != "update_pull_request",
+                        )
                         default_branch = metadata.get("default_branch")
                         if default_branch:
                             default_branch = _github_branch_name(default_branch, "default_branch")
@@ -3680,7 +3688,12 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             detail += f"（建议等待 {wait_seconds} 秒）"
                         raise HTTPException(429, detail, headers={**_PRIVATE_HEADERS, **({"Retry-After": str(wait_seconds)} if wait_seconds is not None else {})}) from exc
                 if status == 403:
-                    raise HTTPException(403, "GitHub 拒绝了此操作，请检查账户权限、仓库 push 权限或 OAuth 授权范围", headers=_PRIVATE_HEADERS) from exc
+                    detail = (
+                        "GitHub 拒绝了本次 PR 修改：当前账户对所请求字段或状态没有足够的仓库角色权限，或仓库规则阻止操作"
+                        if tool_name == "update_pull_request" else
+                        "GitHub 拒绝了此操作，请检查账户权限、仓库 push 权限或 OAuth 授权范围"
+                    )
+                    raise HTTPException(403, detail, headers=_PRIVATE_HEADERS) from exc
                 if status == 401:
                     raise HTTPException(409, "GitHub 授权已失效，请重新连接账户", headers=_PRIVATE_HEADERS) from exc
                 if tool_name in _GITHUB_WRITE_TOOLS and status in {500, 502, 503, 504}:

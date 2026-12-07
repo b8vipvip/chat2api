@@ -3503,6 +3503,85 @@ def test_github_update_pull_request_patches_metadata_and_verifies_readback(tmp_p
 
 
 
+def test_github_update_pull_request_allows_triage_role_to_close_without_push_permission(tmp_path: Path, monkeypatch):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider(
+        "github", enabled=True, client_id="gh-client",
+        client_secret="gh-secret", private_repos=False,
+    )
+    pull_row = {
+        "number": 16, "title": "Triage target", "body": "Needs closure",
+        "state": "open", "merged": False, "draft": False,
+        "head": {"ref": "feature/triage", "sha": "f" * 40},
+        "base": {"ref": "main"}, "maintainer_can_modify": True,
+        "html_url": "https://github.com/acme/project/pull/16",
+    }
+    patch_calls = []
+
+    class FakeResponse:
+        status_code = 200
+        headers = {}
+        def __init__(self, payload):
+            self.payload = payload
+        def json(self):
+            return self.payload
+        def raise_for_status(self):
+            return None
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def get(self, url, **kwargs):
+            if url == "https://api.github.com/user":
+                return FakeResponse({"id": 42, "login": "octocat"})
+            if url == "https://api.github.com/repos/acme/project":
+                return FakeResponse({
+                    "private": False, "archived": False, "default_branch": "main",
+                    "permissions": {"push": False, "triage": True},
+                })
+            if url == "https://api.github.com/repos/acme/project/pulls/16":
+                return FakeResponse(dict(pull_row))
+            raise AssertionError("Unexpected GitHub GET: " + url)
+        async def patch(self, url, **kwargs):
+            patch_calls.append((url, kwargs["json"]))
+            assert kwargs["json"] == {"state": "closed"}
+            pull_row["state"] = "closed"
+            return FakeResponse(dict(pull_row))
+
+    monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+    with TestClient(app) as client:
+        user = register(client, "github-triage-close-pr@example.com")
+        store.save_connection(
+            user["user_id"], "github", "42", "octocat",
+            "triage-token", "", ["read:user", "public_repo"], None,
+        )
+        login = client.post(
+            "/api/user/login",
+            json={"email": "github-triage-close-pr@example.com", "password": PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+        response = client.post(
+            "/api/user/plugins/github/tools/update_pull_request",
+            headers=ORIGIN,
+            json={"repository": "acme/project", "pull_number": 16, "state": "closed"},
+        )
+        assert response.status_code == 200, response.text
+        row = response.json()["data"][0]
+        assert row["operation"] == "updated_pull_request"
+        assert row["state"] == "closed"
+        assert row["readback_verified"] is True
+        assert patch_calls == [(
+            "https://api.github.com/repos/acme/project/pulls/16",
+            {"state": "closed"},
+        )]
+
+
 @pytest.mark.parametrize("tool_name", ["create_branch", "create_pull_request", "merge_pull_request"])
 def test_github_branch_and_pull_request_write_tools_call_scoped_api_endpoints(
     tmp_path: Path, monkeypatch, tool_name: str,

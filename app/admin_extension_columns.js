@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = "0.22.318-worker-list-v158";
+  const VERSION = "0.22.319-worker-list-v158";
   const COLUMN_SCHEMA_REVISION = 153;
   const STORAGE_KEY = "chat2api.extensionColumns.v3";
   const LEGACY_STORAGE_KEY = "chat2api.extensionColumns.v2";
