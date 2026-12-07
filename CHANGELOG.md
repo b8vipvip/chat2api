@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.22.325 — 2026-12-08
+
+### Web Chat GitHub durable file writes
+
+- Preserve full UTF-8 file payloads up to 512 KiB in the durable planner checkpoint and execution journal, independently of metadata limits.
+- Allocate the extended server-side write task budget and keep submitted source out of repeated model context while retaining commit evidence.
+- Require verified mutation readback before marking a GitHub write task complete.
+
+### Versions
+
+- Server Runtime: `0.22.325`.
+- Chrome Bridge / Bundle: `0.22.325`.
+
 ## v0.22.324 — 2026-12-07
 
 ### Web Chat GitHub plugin write and recovery
