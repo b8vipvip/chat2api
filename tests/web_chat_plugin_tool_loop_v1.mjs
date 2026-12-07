@@ -381,7 +381,7 @@ test("only selected and connected plugins are exposed to the model", () => {
   assert.deepEqual(names,[
     "github.list_user_repositories","github.analyze_user_repositories","github.search_repositories","github.get_repository","github.list_issues",
     "github.get_issue","github.list_pull_requests","github.get_pull_request",
-    "github.list_pull_request_linked_issues","github.get_pull_request_files","github.get_pull_request_file_patch","github.list_commits","github.compare_commits","github.search_code","github.get_file_contents","github.create_file","github.update_file","github.delete_file","github.create_branch","github.create_pull_request","github.merge_pull_request",
+    "github.list_pull_request_linked_issues","github.get_pull_request_files","github.get_pull_request_file_patch","github.list_commits","github.compare_commits","github.search_code","github.get_file_contents","github.create_file","github.update_file","github.delete_file","github.create_branch","github.create_pull_request","github.update_pull_request","github.merge_pull_request",
     "github.list_issue_comments","github.list_pull_reviews","github.list_pull_review_comments","github.list_pull_comments","github.list_branches","github.get_commit","github.list_directory",
     "github.search_issues","github.list_releases","github.list_tags","github.list_workflow_runs","github.list_workflow_jobs","github.list_workflow_run_artifacts",
     "github.get_workflow_job_logs","github.get_workflow_step_logs",
@@ -2392,7 +2392,22 @@ test("GitHub PR close and reopen require explicit state-change intent", async ()
     new Set(),new Set(),"请修改 PR #15 的标题",
   );
   assert.equal(blocked.result.ok,false);
-  assert.match(blocked.result.error,/关闭 PR 必须有用户明确的关闭指令/);
+  assert.match(blocked.result.error,/关闭 PR 必须有用户明确且未被否定的关闭指令/);
+  assert.equal(h.calls.length,0);
+  const negated=await h.api.executePluginToolCall(
+    call,definitions,h.assistant,new Set(),new Set(),new Set(["acme/project"]),
+    new Set(),new Set(),"请修改 PR #15 的标题，不要关闭它",
+  );
+  assert.equal(negated.result.ok,false);
+  assert.match(negated.result.error,/关闭 PR 必须有用户明确且未被否定的关闭指令/);
+  assert.equal(h.calls.length,0);
+  const ungroundedBase=await h.api.executePluginToolCall(
+    {name:"github.update_pull_request",arguments:{repository:"acme/project",pull_number:15,base:"release"}},
+    definitions,h.assistant,new Set(),new Set(),new Set(["acme/project"]),
+    new Set(),new Set(),"请修改 PR #15 的目标分支",
+  );
+  assert.equal(ungroundedBase.result.ok,false);
+  assert.match(ungroundedBase.result.error,/目标分支必须来自用户明确提供或 GitHub 分支列表结果/);
   assert.equal(h.calls.length,0);
   const allowed=await h.api.executePluginToolCall(
     call,definitions,h.assistant,new Set(),new Set(),new Set(["acme/project"]),

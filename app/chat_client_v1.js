@@ -4090,13 +4090,15 @@
           && !/(删除|移除|delete|remove)/i.test(userPromptText)) {
         throw new Error("删除文件必须有用户明确的删除指令。");
       }
-      if (definition.name === "github.update_pull_request" && args.state === "closed"
-          && !/(关闭|close)/i.test(userPromptText)) {
-        throw new Error("关闭 PR 必须有用户明确的关闭指令。");
+      const closeIntent = /(?:关闭|close)/i.test(userPromptText)
+        && !/(?:不要|别|不必|不需要|无需|请勿|禁止)\\s*(?:关闭|close)|(?:don't|do not|never|not to)\\s+(?:close)/i.test(userPromptText);
+      const reopenIntent = /(?:重新打开|重开|reopen)/i.test(userPromptText)
+        && !/(?:不要|别|不必|不需要|无需|请勿|禁止)\\s*(?:重新打开|重开|reopen)|(?:don't|do not|never|not to)\\s+reopen/i.test(userPromptText);
+      if (definition.name === "github.update_pull_request" && args.state === "closed" && !closeIntent) {
+        throw new Error("关闭 PR 必须有用户明确且未被否定的关闭指令。");
       }
-      if (definition.name === "github.update_pull_request" && args.state === "open"
-          && !/(重新打开|重开|reopen)/i.test(userPromptText)) {
-        throw new Error("重新打开 PR 必须有用户明确的重新打开指令。");
+      if (definition.name === "github.update_pull_request" && args.state === "open" && !reopenIntent) {
+        throw new Error("重新打开 PR 必须有用户明确且未被否定的重新打开指令。");
       }
       if (definition.name === "github.merge_pull_request"
           && !/(合并|merge)/i.test(userPromptText)) {
@@ -4124,6 +4126,11 @@
         if (!knownGithubPrRefs.has(key) && !explicit) {
           throw new Error("必须先列出本轮 Pull Request，或使用用户消息中明确提供的 PR 编号。");
         }
+      }
+      if (definition.name === "github.update_pull_request" && args.base
+          && !knownGithubRefs.has(args.repository + ":" + args.base)
+          && !userPromptText.includes(args.base)) {
+        throw new Error("修改 PR 的目标分支必须来自用户明确提供或 GitHub 分支列表结果。");
       }
       if (args.ref && ["github.list_commits","github.list_directory","github.get_file_contents"].includes(definition.name)
           && !knownGithubRefs.has(args.repository + ":" + args.ref) && !userPromptText.includes(args.ref)) {
@@ -4571,7 +4578,7 @@
       if (message?.id === assistant.id || message?.role !== "assistant") continue;
       const recentEvents = [...(Array.isArray(message.toolEvents) ? message.toolEvents : [])].reverse();
       const priorityGithubTools = new Set([
-        "github.get_pull_request","github.get_pull_request_files","github.get_pull_request_file_patch",
+        "github.get_pull_request","github.update_pull_request","github.get_pull_request_files","github.get_pull_request_file_patch",
         "github.list_pull_request_linked_issues","github.list_pull_reviews","github.list_pull_review_comments",
         "github.list_pull_comments","github.list_pull_review_threads","github.list_pull_review_thread_comments",
         "github.list_workflow_runs","github.list_workflow_run_artifacts","github.list_branches","github.list_tags",
