@@ -108,6 +108,9 @@ def test_video_store_is_durable_and_owner_scoped(tmp_path):
     assert task["reference_file_ids"] == [FakeReference.file_id]
     assert store.get_task(task["id"], "user-b", "key-b") is None
     assert store.referenced_file_ids() == {FakeReference.file_id}
+    store.prepare_reference_assets(task["id"], [("image/jpeg", b"fake-jpeg-reference")])
+    staged = tmp_path / "video_generation" / "jobs" / task["id"] / "references" / "ref_00.jpg"
+    assert staged.read_bytes() == b"fake-jpeg-reference"
 
     reopened = VideoGenerationStore(tmp_path)
     restored = reopened.get_task(task["id"], "user-a", "key-a")
