@@ -35,6 +35,8 @@ ADMIN_JS_ASSET = "/assets/chat2api-admin-commerce-v104.js"
 CHAT_IMAGE_DROP_JS_ASSET = "/assets/chat2api-image-drop-v1.js"
 CHAT_CLIENT_JS_ASSET = "/assets/chat2api-chat-client-v1.js"
 CHAT_CLIENT_CSS_ASSET = "/assets/chat2api-chat-client-v1.css"
+VIDEO_GENERATION_JS_ASSET = "/assets/chat2api-video-generation-v1.js"
+VIDEO_GENERATION_CSS_ASSET = "/assets/chat2api-video-generation-v1.css"
 
 
 class RegisterBody(BaseModel):
@@ -416,6 +418,40 @@ def install_user_console_v104_patch(app: FastAPI) -> FastAPI:
                 "X-Content-Type-Options": "nosniff",
                 "Referrer-Policy": "no-referrer",
             },
+        )
+
+    @app.get("/chat/video", include_in_schema=False)
+    async def chat_video_generation_client(request: Request) -> Response:
+        control = getattr(app.state, "control_plane", None)
+        if control is not None and not control.public_client()["web_chat_enabled"]:
+            raise HTTPException(status_code=403, detail="Web Chat is disabled by administrator policy")
+        session_user = accounts.authenticate(request.cookies.get(USER_SESSION_COOKIE))
+        if not session_user:
+            return RedirectResponse("/chat", status_code=303)
+        if session_user.get("is_guest"):
+            raise HTTPException(status_code=403, detail="生成视频仅支持已登录账户")
+        template = Path(__file__).with_name("video_generation_v1.html").read_text(encoding="utf-8")
+        return HTMLResponse(template, headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+        })
+
+    @app.get(VIDEO_GENERATION_JS_ASSET, include_in_schema=False)
+    async def video_generation_v1_js() -> Response:
+        return Response(
+            Path(__file__).with_name("video_generation_v1.js").read_text(encoding="utf-8"),
+            media_type="application/javascript",
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate", "X-Content-Type-Options": "nosniff"},
+        )
+
+    @app.get(VIDEO_GENERATION_CSS_ASSET, include_in_schema=False)
+    async def video_generation_v1_css() -> Response:
+        return Response(
+            Path(__file__).with_name("video_generation_v1.css").read_text(encoding="utf-8"),
+            media_type="text/css",
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate", "X-Content-Type-Options": "nosniff"},
         )
 
     @app.get(CHAT_IMAGE_DROP_JS_ASSET, include_in_schema=False)
