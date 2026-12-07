@@ -155,6 +155,15 @@ def _is_github_repository_overview_request(user_text):
 def _plugin_recovery_failure_text(stage, error, journal):
     """Return a useful user-facing reason without exposing provider credentials or raw payloads."""
     status = getattr(error, "status_code", None)
+    if any(
+        isinstance(row, dict) and isinstance(row.get("result"), dict)
+        and row["result"].get("write_outcome") == "unknown"
+        for row in journal
+    ):
+        return (
+            "GitHub 写入请求可能已经执行，但结果未能可靠保存。为防止重复提交，系统没有重放该写入。"
+            "请先重新读取目标文件、分支或 PR 状态，确认实际结果后再决定是否重试。"
+        )
     if stage == "plugin_api_key_initialization":
         return "无法初始化账户的 Web Chat 插件专用 API Key。请检查账户 API Key 是否被停用、过期或额度耗尽。"
     if stage == "model_entitlement_validation":
@@ -2345,6 +2354,7 @@ async def recover_one(app, key):
     progress_summary = str(checkpoint.get("thinking_summary") or "")[:500]
     progress_revision = int(checkpoint.get("progress_revision", 0) or 0)
     stage = "resume_validation"
+    write_outcome_uncertain = False
     try:
         if not checkpoint.get("auto_resume") or not conversation:
             raise PermissionError("turn not authorized for recovery")
@@ -2465,7 +2475,10 @@ async def recover_one(app, key):
                     continue
                 provider,name = tool.split(".",1)
                 result_key = (*key,holder,rounds,tool,args)
-                claimed = await asyncio.to_thread(store.plugin_result,*result_key)
+                claimed = await asyncio.to_thread(
+                    store.plugin_result,*result_key,
+                    non_idempotent=tool in _GITHUB_WRITE_TOOLS,
+                )
                 if claimed["state"]=="completed":
                     result = claimed["result"]
                 elif claimed["state"]=="claimed":
@@ -2483,6 +2496,23 @@ async def recover_one(app, key):
                     if saved["state"]!="completed":
                         raise PermissionError("provider response lost lease")
                     result = saved["result"]
+                elif claimed["state"]=="uncertain":
+                    result = dict(claimed.get("result") or {})
+                    result["connection_binding"] = bindings.get(provider)
+                    result["write_outcome"] = "unknown"
+                    journal.append({"round":rounds,"tool":tool,"arguments":args,"result":result})
+                    uncertain_event = _server_tool_event(rounds,tool,args,result)
+                    uncertain_event["output"] = (
+                        "GitHub 写入结果暂不确定。为防止重复提交，已停止重放；请先重新读取目标状态。"
+                    )
+                    events, _ = _merge_server_tool_event(events,uncertain_event,tool_event_limit)
+                    incomplete = True
+                    calls = max(calls,plan["start_tool_calls"]+call_index+1)
+                    add_progress(uncertain_event["output"])
+                    stage = "provider_progress_persistence"
+                    await persist_progress()
+                    write_outcome_uncertain = True
+                    break
                 else:
                     incomplete = True
                     continue
@@ -2497,6 +2527,10 @@ async def recover_one(app, key):
                 calls = max(calls,plan["start_tool_calls"]+call_index+1)
                 stage = "provider_progress_persistence"
                 await persist_progress()
+            if write_outcome_uncertain:
+                # Do not execute later mutations from the same model plan after
+                # an earlier write has an ambiguous external outcome.
+                break
             # Do not ask the planner to recover from an authoritative
             # account-inventory provider error. Surface the OAuth/API failure
             # immediately and never let a second model call mask it.
