@@ -1,6 +1,7 @@
 """Crash continuation through the actual conversation/lease/result SQLite store."""
 import asyncio
 import json
+from contextvars import ContextVar
 from types import SimpleNamespace
 
 from fastapi import HTTPException
@@ -8,6 +9,7 @@ from fastapi.responses import JSONResponse
 
 from app import web_chat_plugin_recovery_v1 as recovery
 from app import web_chat_conversations_v1 as conversations
+from app.api_keys import ApiKeyStore
 
 
 def _fixture(tmp_path, monkeypatch, *, initial=False, tool_event_limit=6, user_text="Inspect owner/repo #12"):
@@ -2214,3 +2216,135 @@ def test_internal_plugin_request_uses_mode2_v1_path_and_configured_public_origin
     assert mode1.scope.get("chat2api_mode1_web_chat") is True
 
 
+
+
+def test_plugin_mode2_uses_dedicated_user_key_and_mode1_final_uses_webchat_identity(
+    tmp_path, monkeypatch,
+):
+    original_plugin_principal = recovery._plugin_execution_principal
+    _, key, store, _binding = _fixture(
+        tmp_path, monkeypatch, initial=True, tool_event_limit=36,
+        user_text="@github 搜索名称包含 test-git 的仓库并告诉我结果。",
+    )
+    monkeypatch.setattr(recovery, "_plugin_execution_principal", original_plugin_principal)
+
+    api_keys = ApiKeyStore(tmp_path, "plugin-key-test-data-secret")
+
+    class FakeAccounts:
+        def __init__(self):
+            self.owners = {}
+        def owner_for_key(self, key_id):
+            return self.owners.get(key_id)
+        def attach_key(self, user_id, key_id):
+            self.owners[key_id] = user_id
+
+    routing_key_context = ContextVar("test_routing_key_context", default=None)
+    shared_api_key_context = ContextVar("test_shared_api_key_context", default=None)
+    registry = SimpleNamespace(
+        routing_key_context=routing_key_context,
+        shared_api_key_context=shared_api_key_context,
+    )
+    model_calls = []
+    provider_calls = []
+    final_answer = "已经找到公开仓库 wikia2/test-git，默认分支为 main。"
+    planner_calls = 0
+
+    async def provider(user, provider_id, tool_name, arguments):
+        provider_calls.append((user["user_id"], provider_id, tool_name, arguments))
+        assert user["user_id"] == "alice"
+        assert provider_id == "github"
+        assert tool_name == "search_repositories"
+        return JSONResponse({
+            "provider": "github",
+            "tool": tool_name,
+            "data": [{
+                "full_name": "wikia2/test-git",
+                "description": "GitHub plugin test repository",
+                "default_branch": "main",
+                "html_url": "https://github.com/wikia2/test-git",
+            }],
+            "pagination": {"page": 1, "per_page": 10, "has_more": False, "total_count": 1},
+        })
+
+    async def adapter(body, request, client, request_id, principal):
+        nonlocal planner_calls
+        mode2 = request.scope.get("chat2api_plugin_execution") is True
+        mode1 = request.scope.get("chat2api_mode1_web_chat") is True
+        model_calls.append({
+            "mode2": mode2,
+            "mode1": mode1,
+            "request_id": request_id,
+            "principal_key_id": principal.key_id,
+            "principal_auth_key_id": getattr(principal, "auth_key_id", ""),
+            "principal_scopes": tuple(getattr(principal, "scopes", ()) or ()),
+            "routing_key": routing_key_context.get(),
+            "shared_key": shared_api_key_context.get(),
+        })
+        if mode2:
+            planner_calls += 1
+            plan = {
+                "tool_calls": [{
+                    "name": "github.search_repositories",
+                    "arguments": {"query": "test-git", "page": 1},
+                }]
+            } if planner_calls == 1 else {"tool_calls": []}
+            result_content = json.dumps(plan, ensure_ascii=False)
+        elif mode1:
+            result_content = final_answer
+        else:
+            raise AssertionError("Model call did not use Mode 2 planner or Mode 1 final-response mode")
+        return JSONResponse({
+            "choices": [{"message": {"role": "assistant", "content": result_content}}],
+        })
+
+    state = SimpleNamespace(
+        web_chat_conversations=store,
+        plugin_oauth_store=object(),
+        execute_plugin_provider_tool=provider,
+        chat_completions_adapter=adapter,
+        telemetry=SimpleNamespace(
+            get=lambda request_id: None,
+            get_many_persisted=lambda request_ids: {},
+        ),
+        api_keys=api_keys,
+        user_accounts=FakeAccounts(),
+        tenant_memberships=None,
+        registry=registry,
+    )
+    app = SimpleNamespace(state=state)
+
+    assert asyncio.run(recovery.recover_one(app, key)) is True
+    plugin_key_id = api_keys.web_chat_plugin_keys["alice"]
+    assert plugin_key_id != "owner-key"
+    public_key = api_keys.get_public(plugin_key_id)
+    assert public_key is not None
+    assert set(public_key["scopes"]) == {"chat", "models"}
+    assert api_keys.keys[plugin_key_id].internal_owner_user_id is None
+    assert api_keys.keys[plugin_key_id].token_ciphertext
+
+    mode2_calls = [call for call in model_calls if call["mode2"]]
+    assert mode2_calls
+    assert all(call["mode1"] is False for call in mode2_calls)
+    assert all(call["principal_key_id"] == plugin_key_id for call in mode2_calls)
+    assert all(call["routing_key"] == plugin_key_id for call in mode2_calls)
+    assert all(call["shared_key"] is None for call in mode2_calls)
+    assert all(set(call["principal_scopes"]) == {"chat", "models"} for call in mode2_calls)
+
+    final_call = model_calls[-1]
+    assert final_call["mode1"] is True
+    assert final_call["mode2"] is False
+    assert final_call["principal_key_id"] == "owner-key"
+    assert final_call["principal_auth_key_id"] == "shared-key"
+    assert final_call["routing_key"] == "owner-key"
+    assert final_call["shared_key"] == "shared-key"
+    assert len(provider_calls) == 1
+    assert provider_calls[0][2] == "search_repositories"
+
+    conversation = store.get_for_user("alice", key[1])
+    assistant = next(row for row in conversation["messages"] if row["id"] == key[2])
+    assert assistant["content"] == final_answer
+    assert assistant["pending"] is False
+    assert store.plugin_task(*key, "status")["state"] == "completed"
+
+    _plugin_identity, raw_plugin_token = asyncio.run(api_keys.ensure_web_chat_plugin_key("alice"))
+    assert raw_plugin_token not in json.dumps(conversation, ensure_ascii=False)
