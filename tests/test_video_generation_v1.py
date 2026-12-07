@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.video_generation_v1 import (
+    VideoGenerationStore,
+    install_video_generation_v1,
+    validate_scene_spec,
+    validate_video_parameters,
+)
+
+
+class FakeReference:
+    file_id = "file_reference_0001"
+    filename = "moon-reference.jpg"
+    mime_type = "image/jpeg"
+    size = 1024
+    sha256 = "a" * 64
+
+
+def valid_scene():
+    return {
+        "version": 1,
+        "title": "Moon settlement",
+        "summary": "A small lunar habitat with an astronaut and Earth in the distance.",
+        "environment": {
+            "background": [0.005, 0.008, 0.02],
+            "ground_color": [0.18, 0.18, 0.2],
+            "ground": "lunar-regolith",
+            "star_count": 80,
+        },
+        "objects": [
+            {
+                "id": "habitat",
+                "type": "habitat",
+                "position": [0, 0, 0],
+                "scale": [2, 2, 2],
+                "rotation": [0, 0, 0],
+                "material": {"color": [0.7, 0.72, 0.76], "metallic": 0.3, "roughness": 0.5},
+                "motion": [],
+            }
+        ],
+        "shots": [
+            {
+                "id": "wide",
+                "start_frame": 1,
+                "end_frame": 120,
+                "camera": {"position": [10, -18, 10], "target": [0, 0, 1], "focal_length": 50},
+            }
+        ],
+        "lights": [
+            {"type": "area", "position": [0, -5, 10], "color": [1, 1, 1], "energy": 800, "size": 4}
+        ],
+        "audio": {"enabled": True, "mood": "ambient", "base_frequency": 55},
+    }
+
+
+def test_video_parameters_defaults_and_rejects_unbounded_values():
+    params = validate_video_parameters({})
+    assert params["duration_seconds"] == 5
+    assert params["resolution"] == "720p"
+    assert params["fps"] == 24
+    assert params["audio"] is True
+
+    with pytest.raises(ValueError):
+        validate_video_parameters({"duration_seconds": 300})
+    with pytest.raises(ValueError):
+        validate_video_parameters({"fps": 120})
+    with pytest.raises(ValueError):
+        validate_video_parameters({"shell": "echo unsafe"})
+
+
+def test_scene_spec_accepts_bounded_dsl_and_rejects_executable_fields():
+    params = validate_video_parameters({})
+    scene = validate_scene_spec(valid_scene(), params)
+    assert scene["version"] == 1
+    assert scene["objects"][0]["type"] == "habitat"
+    assert scene["shots"][0]["end_frame"] == 120
+
+    unsafe = valid_scene()
+    unsafe["python"] = "import os; os.system('id')"
+    with pytest.raises(ValueError):
+        validate_scene_spec(unsafe, params)
+
+    invalid_type = valid_scene()
+    invalid_type["objects"][0]["type"] = "arbitrary_script"
+    with pytest.raises(ValueError):
+        validate_scene_spec(invalid_type, params)
+
+
+def test_video_store_is_durable_and_owner_scoped(tmp_path):
+    store = VideoGenerationStore(tmp_path)
+    store.create_reference("user-a", "key-a", FakeReference())
+    task = store.create_task(
+        user_id="user-a",
+        owner_key_id="key-a",
+        prompt="A cinematic lunar settlement",
+        negative_prompt="blur",
+        model="default",
+        parameters=validate_video_parameters({}),
+        reference_file_ids=[FakeReference.file_id],
+    )
+    assert task["status"] == "planning"
+    assert task["reference_file_ids"] == [FakeReference.file_id]
+    assert store.get_task(task["id"], "user-b", "key-b") is None
+    assert store.referenced_file_ids() == {FakeReference.file_id}
+
+    reopened = VideoGenerationStore(tmp_path)
+    restored = reopened.get_task(task["id"], "user-a", "key-a")
+    assert restored is not None
+    assert restored["prompt"] == "A cinematic lunar settlement"
+    assert reopened.list_references("user-a", "key-a")[0]["id"] == FakeReference.file_id
+
+
+def test_video_api_task_planning_cancel_and_cross_user_isolation(tmp_path):
+    app = FastAPI()
+    app.state.settings = SimpleNamespace(data_dir=tmp_path)
+    identity = {"user_id": "user-a", "key_id": "key-a", "is_guest": False}
+
+    async def resolve_chat_identity(_request):
+        return (
+            {"user_id": identity["user_id"], "is_guest": identity["is_guest"]},
+            SimpleNamespace(key_id=identity["key_id"], scopes=("chat", "models", "files")),
+        )
+
+    install_video_generation_v1(app, resolve_chat_identity, lambda _request: True)
+    client = TestClient(app)
+
+    created = client.post("/api/user/video/tasks", json={
+        "prompt": "A person living on the Moon",
+        "model": "default",
+        "parameters": {"duration_seconds": 5, "resolution": "720p"},
+    })
+    assert created.status_code == 201
+    task_id = created.json()["id"]
+    assert created.json()["status"] == "planning"
+
+    scene_response = client.post(
+        f"/api/user/video/tasks/{task_id}/scene",
+        json={"scene_spec": valid_scene()},
+    )
+    assert scene_response.status_code == 200
+    assert scene_response.json()["status"] == "queued"
+    assert scene_response.json()["scene_spec"]["title"] == "Moon settlement"
+
+    identity.update(user_id="user-b", key_id="key-b")
+    hidden = client.get(f"/api/user/video/tasks/{task_id}")
+    assert hidden.status_code == 404
+
+    cancelled = client.post(f"/api/user/video/tasks/{task_id}/cancel")
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "cancelled"
+
+    not_ready = client.get(f"/api/user/video/tasks/{task_id}/download")
+    assert not_ready.status_code == 404
