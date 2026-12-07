@@ -582,7 +582,7 @@ def test_full_catalog_enforces_pagination_path_ref_run_and_review_cursor_provena
     ]
     def allowed(name,params):
         return recovery._allowed(name,params,prompt,history,bindings)
-    assert len(recovery._TOOLS)==34
+    assert len(recovery._TOOLS)==41
     assert recovery._TOOLS["github.list_user_repositories"]=={"page"}
     assert recovery._TOOLS["github.analyze_user_repositories"]=={"page"}
     assert recovery._TOOLS["github.list_pull_request_linked_issues"] == {"repository","pull_number","cursor"}
@@ -1751,9 +1751,12 @@ def test_preexisting_aborterror_planner_row_recovers_after_restart_without_redis
         )
     monkeypatch.setattr(recovery,"_account",lambda app,user_id:{"user_id":user_id,"enabled":True})
     monkeypatch.setattr(recovery,"resolve_owned_web_chat_principal",identity)
-    monkeypatch.setattr(recovery,"_plugin_execution_principal",lambda *args:SimpleNamespace(
-        key_id="owner-key",name="Web Chat plugin",kind="managed",scopes=("chat","models"),auth_key_id="",
-    ))
+    async def plugin_identity(*args):
+        return SimpleNamespace(
+            key_id="owner-key",name="Web Chat plugin",kind="managed",
+            scopes=("chat","models"),auth_key_id="",
+        )
+    monkeypatch.setattr(recovery,"_plugin_execution_principal",plugin_identity)
     monkeypatch.setattr(recovery,"web_chat_model_decision",lambda *args:{"allowed":True})
     def prohibited(*args):
         raise AssertionError("an existing terminal planner request must never be redispatched")
@@ -2079,3 +2082,86 @@ def test_detached_empty_repository_overview_is_sent_to_mode1_final_model(tmp_pat
     answer=store.get_for_user(*key[:2])["messages"][-1]
     assert answer["pending"] is False and answer["recoveryStatus"]=="completed"
     assert answer["content"]==model_answer
+
+
+
+def test_plugin_execution_principal_preserves_explicit_tenant_unbind():
+    async def scenario():
+        uid = "alice"
+        plugin_principal = SimpleNamespace(
+            key_id="plugin-key",name="Web Chat plugin",kind="managed",
+            scopes=("chat","models"),auth_key_id="",
+        )
+        key_record = SimpleNamespace(
+            plugin_owner_user_id=uid,tenant_binding_initialized=False,
+        )
+
+        class FakeApiKeys:
+            def __init__(self):
+                self.lock = asyncio.Lock()
+                self.keys = {"plugin-key":key_record}
+                self.saved = 0
+
+            async def ensure_web_chat_plugin_key(self, user_id):
+                assert user_id == uid
+                return plugin_principal,"secret"
+
+            async def authenticate(self, token):
+                assert token == "secret"
+                return plugin_principal
+
+            async def save(self):
+                self.saved += 1
+
+        class FakeAccounts:
+            def __init__(self):
+                self.owners = {}
+
+            def attach_key(self, user_id, key_id):
+                self.owners[key_id] = user_id
+
+            def owner_for_key(self, key_id):
+                return self.owners.get(key_id)
+
+        class FakeMemberships:
+            def __init__(self):
+                self.bindings = {"base-key":("tenant-a",uid)}
+
+            def tenant_for_key(self, key_id):
+                return self.bindings.get(key_id,(None,None))[0]
+
+            def user_for_key(self, key_id):
+                return self.bindings.get(key_id,(None,None))[1]
+
+            def bind_key(self, tenant_id, user_id, key_id):
+                self.bindings[key_id] = (tenant_id,user_id)
+
+        api_keys = FakeApiKeys()
+        memberships = FakeMemberships()
+        app = SimpleNamespace(state=SimpleNamespace(
+            api_keys=api_keys,
+            user_accounts=FakeAccounts(),
+            tenant_memberships=memberships,
+        ))
+        web_principal = SimpleNamespace(key_id="base-key",auth_key_id="")
+
+        result = await recovery._plugin_execution_principal(
+            app,{"user_id":uid},web_principal,
+        )
+        assert result.key_id == "plugin-key"
+        assert memberships.tenant_for_key("plugin-key") == "tenant-a"
+        assert key_record.tenant_binding_initialized is True
+        assert api_keys.saved == 1
+
+        # An explicit workspace unbind must not be silently undone next time.
+        memberships.bindings.pop("plugin-key")
+        try:
+            await recovery._plugin_execution_principal(
+                app,{"user_id":uid},web_principal,
+            )
+        except PermissionError as error:
+            assert "explicitly removed" in str(error)
+        else:
+            raise AssertionError("plugin key workspace unbind must remain effective")
+
+    asyncio.run(scenario())

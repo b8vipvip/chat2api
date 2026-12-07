@@ -115,6 +115,18 @@ def test_web_chat_plugin_key_is_user_owned_mode2_scoped_and_reused(tmp_path):
         assert store.get_public(first.key_id)["purpose"] == "web_chat_plugin"
         assert await store.authenticate(token) is not None
 
+        # The dedicated key must not silently inherit broader scopes.
+        store.keys[first.key_id].scopes.append("admin")
+        await store.save()
+        try:
+            await store.ensure_web_chat_plugin_key("user-plugin-1")
+        except ValueError as error:
+            assert "limited to chat/models" in str(error)
+        else:
+            raise AssertionError("plugin API key must not gain broader API scopes")
+        store.keys[first.key_id].scopes.remove("admin")
+        await store.save()
+
         reloaded = ApiKeyStore(tmp_path, "plugin-key-secret")
         await reloaded.load()
         second, second_token = await reloaded.ensure_web_chat_plugin_key("user-plugin-1")

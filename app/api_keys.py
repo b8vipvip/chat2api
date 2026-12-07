@@ -323,8 +323,8 @@ class ApiKeyStore:
                 if token_hash(raw) != item.token_hash:
                     raise ValueError("Web Chat plugin API Key secret failed integrity validation")
                 scopes = tuple(item.scopes or [])
-                if not {"chat", "models"}.issubset(set(scopes)):
-                    raise ValueError("Web Chat plugin API Key lacks chat/models permissions")
+                if set(scopes) != {"chat", "models"}:
+                    raise ValueError("Web Chat plugin API Key must be limited to chat/models permissions")
                 return ApiPrincipal(
                     key_id=item.key_id, name=item.name, kind="managed", scopes=scopes,
                 ), raw
