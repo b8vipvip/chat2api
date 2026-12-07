@@ -41,11 +41,13 @@ def test_chrome_bridge_contract_matches_manifest_bundle():
 def test_v324_worker_bundle_markers_and_preflight_share_the_release_contract():
     manifest = json.loads((ROOT / "chrome_extension" / "manifest.json").read_text(encoding="utf-8"))
     marker = (ROOT / "chrome_extension" / "content_bundle_marker_v48.js").read_text(encoding="utf-8")
+    marker_v71 = (ROOT / "chrome_extension" / "content_bundle_marker_v71.js").read_text(encoding="utf-8")
     contract = (ROOT / "chrome_extension" / "content_runtime_contract_v48.js").read_text(encoding="utf-8")
     contract_v71 = (ROOT / "chrome_extension" / "content_runtime_contract_v71.js").read_text(encoding="utf-8")
     preflight = (ROOT / "chrome_extension" / "background_runtime_preflight_v48.js").read_text(encoding="utf-8")
     assert manifest["version"] == SERVER_RUNTIME_VERSION == CHROME_BRIDGE_BUNDLE_VERSION == "0.22.324"
     assert 'bundle: "0.22.324"' in marker
+    assert 'bundle: "0.22.324"' in marker_v71
     assert 'REQUIRED_BUNDLE = "0.22.324"' in contract
     assert 'REQUIRED_BUNDLE = "0.22.324"' in contract_v71
     assert 'REQUIRED_BUNDLE = "0.22.324"' in preflight
