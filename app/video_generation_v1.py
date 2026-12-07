@@ -800,8 +800,8 @@ def install_video_generation_v1(
                 stored, payload = validate_image_file(request.app.state.file_store, file_id, principal)
                 data_url = "data:" + stored.mime_type + ";base64," + base64.b64encode(payload).decode("ascii")
                 content_parts.append({"type": "image_url", "image_url": {"url": data_url}})
-            decision_module = __import__("app.web_chat_identity_v1", fromlist=["web_chat_model_decision"])
-            decision = decision_module.web_chat_model_decision(request.app, principal, task["model"])
+            from .web_chat_identity_v1 import web_chat_model_decision
+            decision = web_chat_model_decision(request.app, principal, task["model"])
             if decision.get("allowed") is not True:
                 raise HTTPException(status_code=403, detail={
                     "code": "model_not_entitled",
