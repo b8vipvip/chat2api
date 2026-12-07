@@ -137,6 +137,11 @@ def test_update_console_and_host_scripts_use_narrow_systemd_boundary():
         "updFailedCheck",
         "updErrorDetail",
         "updRollbackResult",
+        "updPin",
+        "定版列表",
+        "server-pinned-releases",
+        "/api/admin/server-update/pin",
+        "/api/admin/server-update/restore",
         "rollback_result",
         "failed_check",
         "error_detail",
@@ -167,7 +172,11 @@ def test_update_console_and_host_scripts_use_narrow_systemd_boundary():
     assert 'truncate-log "$LOG_FILE"' in updater
     assert 'tee-log "$LOG_FILE"' in updater
     assert updater.index('exec 9<>"$LOCK_FILE"') < updater.index('truncate-log "$LOG_FILE"')
-    assert 'if ! REQUEST_ID="$(read_request_id)" || ! USE_BUILD_CACHE="$(read_use_build_cache)"; then' in updater
+    assert 'read-request-field "$REQUEST_FILE" "$1"' in updater
+    assert 'REQUEST_ACTION="$(read_request_field action)"' in updater
+    assert 'REQUEST_ACTION" == "restore"' in updater
+    assert 'chat2api_server_pins.py' in updater
+    assert 'ROLLBACK_SOURCE_COMMIT' in updater
     assert 'read-request-id "$REQUEST_FILE"' in updater
     assert 'read-build-cache "$REQUEST_FILE"' in updater
     assert 'copy-file "$APP_DIR/docker-compose.yml" "$LOCAL_COMPOSE_BACKUP_FILE" --mode 0600' in updater_commands
@@ -225,6 +234,7 @@ def test_update_scripts_and_ui_parse():
         [
             sys.executable, "-m", "py_compile",
             str(ROOT / "scripts" / "chat2api_update_storage.py"),
+            str(ROOT / "scripts" / "chat2api_server_pins.py"),
             str(ROOT / "scripts" / "chat2api_update_reconcile.py"),
         ],
         capture_output=True,

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import time
 import uuid
 from datetime import datetime, timezone
@@ -29,6 +30,10 @@ UPDATE_STATUS_NAME = "admin-update-status.json"
 UPDATE_LOG_NAME = "admin-update.log"
 UPDATER_MARKER_NAME = "admin-updater-installed.json"
 DEPLOYMENT_NAME = "deployment.json"
+PIN_INDEX_NAME = "server-pinned-releases.json"
+PIN_DIR_NAME = "server-pinned-releases"
+PIN_ID_PATTERN = re.compile(r"^pin_[0-9a-f]{18}$")
+SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 # Even an explicit UI refresh respects this short anti-stampede window. The old
 # terminal-state polling path could otherwise bypass the cache every few seconds.
 REMOTE_CACHE_SECONDS = 60.0
@@ -92,6 +97,8 @@ def _status_payload(app: FastAPI) -> dict[str, Any]:
         "percent": max(0, min(int(raw.get("percent") or 0), 100)),
         "message": str(raw.get("message") or ""),
         "request_id": str(raw.get("request_id") or ""),
+        "operation": str(raw.get("operation") or "update"),
+        "pin_id": str(raw.get("pin_id") or ""),
         "started_at": str(raw.get("started_at") or ""),
         "updated_at": str(raw.get("updated_at") or ""),
         "completed_at": str(raw.get("completed_at") or ""),
@@ -108,6 +115,34 @@ def _status_payload(app: FastAPI) -> dict[str, Any]:
         "updater_mode": str(marker.get("mode") or ""),
         "logs": _tail_log(data_dir / UPDATE_LOG_NAME),
     }
+
+def _pinned_releases(data_dir: Path) -> list[dict[str, Any]]:
+    raw = _read_json(data_dir / PIN_INDEX_NAME)
+    entries = raw.get("pins") if isinstance(raw.get("pins"), list) else []
+    result: list[dict[str, Any]] = []
+    for item in entries[:500]:
+        if not isinstance(item, dict): continue
+        pin_id = str(item.get("id") or "")
+        commit = str(item.get("commit") or "")
+        bundle_file = str(item.get("bundle_file") or "")
+        if not PIN_ID_PATTERN.fullmatch(pin_id) or not SHA_PATTERN.fullmatch(commit): continue
+        if bundle_file != f"{pin_id}.bundle": continue
+        size_bytes = item.get("size_bytes")
+        if not isinstance(size_bytes, int) or size_bytes <= 0: continue
+        available = False
+        try:
+            metadata = (data_dir / PIN_DIR_NAME / bundle_file).lstat()
+            available = stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1 and metadata.st_size == size_bytes
+        except OSError: pass
+        verified = bool(item.get("verified")) and bool(re.fullmatch(r"[0-9a-f]{64}",str(item.get("bundle_sha256") or "")))
+        result.append({
+            "id":pin_id,"name":str(item.get("name") or ""),"version":str(item.get("version") or ""),
+            "commit":commit,"short_commit":commit[:12],"created_at":str(item.get("created_at") or ""),
+            "kind":str(item.get("kind") or "manual"),"size_bytes":size_bytes,
+            "verified":verified,"available":available and verified,
+        })
+    result.sort(key=lambda item:item["created_at"],reverse=True)
+    return result
 
 
 def _git_smart_main_sha(body: bytes) -> str:
@@ -225,6 +260,38 @@ def install_server_update_patch(app: FastAPI) -> FastAPI:
         if not sessions or not sessions.authenticate(request.cookies.get(SESSION_COOKIE)):
             raise HTTPException(401, "Administrator session required")
 
+    def queue_host_operation(action: str, fields: dict[str, Any], *, use_build_cache: bool = True) -> JSONResponse:
+        data_dir = _data_dir(app)
+        data_dir.mkdir(parents=True, exist_ok=True)
+        with private_file_lock(data_dir / ".server_update.lockfile"):
+            marker = _read_json(data_dir / UPDATER_MARKER_NAME)
+            if not marker.get("installed"):
+                raise HTTPException(409, "主机更新助手尚未安装，请先执行控制台显示的一次性安装命令")
+            current = _status_payload(app)
+            if current.get("status") in {"queued", "running"}:
+                raise HTTPException(409, "已有服务端任务正在执行")
+            request_id = f"upd_{uuid.uuid4().hex[:18]}"
+            now = datetime.now(timezone.utc).isoformat()
+            pin_id = str(fields.get("pin_id") or "")
+            _write_json_atomic(data_dir / UPDATE_STATUS_NAME, {
+                "status":"queued","stage":"queued","percent":1,
+                "message":"服务端任务已提交，等待主机更新助手接管",
+                "request_id":request_id,"operation":action,"pin_id":pin_id,
+                "started_at":now,"updated_at":now,"completed_at":"",
+                "error_detail":"","failed_check":"",
+                "ci_status":"pending" if action in {"update","restore"} else "not_required",
+                "rollback_result":"not_required","rollback_succeeded":False,
+            })
+            request_payload = {
+                "request_id":request_id,"requested_at":now,"repository":GITHUB_REPOSITORY,
+                "branch":"main","action":action,**fields,
+            }
+            if action in {"update","restore"}: request_payload["use_build_cache"] = use_build_cache
+            _write_json_atomic(data_dir / UPDATE_REQUEST_NAME,request_payload)
+        response_payload={"ok":True,"request_id":request_id,"status":"queued","operation":action}
+        if action in {"update","restore"}: response_payload["use_build_cache"]=use_build_cache
+        return JSONResponse(response_payload,status_code=202)
+
     @app.get("/api/admin/server-update")
     async def server_update_overview(request: Request, refresh: int = 0) -> dict[str, Any]:
         admin(request)
@@ -248,6 +315,7 @@ def install_server_update_patch(app: FastAPI) -> FastAPI:
             "runtime_drift": bool(runtime_code_sha and deployed_commit and runtime_code_sha != deployed_commit),
             "deployed_short_commit": deployed_commit[:12],
             "deployment": deployment,
+            "pinned_releases": _pinned_releases(data_dir),
             "remote": remote,
             "update_available": bool(deployed_commit and remote_sha and deployed_commit != remote_sha),
             "updater": {
@@ -268,61 +336,46 @@ def install_server_update_patch(app: FastAPI) -> FastAPI:
     @app.post("/api/admin/server-update/start")
     async def server_update_start(request: Request) -> JSONResponse:
         admin(request)
-        data_dir = _data_dir(app)
-        data_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            body = await request.json()
-        except Exception:
-            body = {}
-        if not isinstance(body, dict):
-            body = {}
-        use_build_cache = body.get("use_build_cache") is not False
+        try: body = await request.json()
+        except Exception: body = {}
+        if not isinstance(body,dict): body={}
+        return queue_host_operation("update",{},use_build_cache=body.get("use_build_cache") is not False)
 
-        # Multiple API workers must share one admission decision. The OS
-        # releases this lock descriptor after process exit, avoiding stale
-        # mkdir locks that could block all later update requests.
-        with private_file_lock(data_dir / ".server_update.lockfile"):
-            marker = _read_json(data_dir / UPDATER_MARKER_NAME)
-            if not marker.get("installed"):
-                raise HTTPException(409, "主机更新助手尚未安装，请先执行控制台显示的一次性安装命令")
-            current = _status_payload(app)
-            if current.get("status") in {"queued", "running"}:
-                raise HTTPException(409, "已有服务端更新任务正在执行")
+    @app.post("/api/admin/server-update/pin")
+    async def server_update_pin(request: Request) -> JSONResponse:
+        admin(request)
+        runtime_sha=active_runtime_code_sha()
+        if not SHA_PATTERN.fullmatch(runtime_sha or ""):
+            raise HTTPException(409,"当前运行容器没有可验证的代码 SHA，暂不能定版")
+        try: body=await request.json()
+        except Exception: body={}
+        if not isinstance(body,dict): body={}
+        raw_name=str(body.get("name") or "")
+        name=re.sub(r"[\x00-\x1f\x7f]","",raw_name)[:80].strip()
+        pin_id=f"pin_{uuid.uuid4().hex[:18]}"
+        return queue_host_operation("pin",{
+            "pin_id":pin_id,"name":name,"runtime_sha":runtime_sha,"version":SERVER_RUNTIME_VERSION,
+        })
 
-            request_id = f"upd_{uuid.uuid4().hex[:18]}"
-            now = datetime.now(timezone.utc).isoformat()
-            _write_json_atomic(
-                data_dir / UPDATE_STATUS_NAME,
-                {
-                    "status": "queued",
-                    "stage": "queued",
-                    "percent": 1,
-                    "message": "更新请求已提交，等待主机 systemd 更新助手接管",
-                    "request_id": request_id,
-                    "started_at": now,
-                    "updated_at": now,
-                    "completed_at": "",
-                    "error_detail": "",
-                    "failed_check": "",
-                    "ci_status": "pending",
-                    "rollback_result": "not_required",
-                    "rollback_succeeded": False,
-                },
-            )
-            _write_json_atomic(
-                data_dir / UPDATE_REQUEST_NAME,
-                {
-                    "request_id": request_id,
-                    "requested_at": now,
-                    "repository": GITHUB_REPOSITORY,
-                    "branch": "main",
-                    "use_build_cache": use_build_cache,
-                },
-            )
-        return JSONResponse(
-            {"ok": True, "request_id": request_id, "status": "queued", "use_build_cache": use_build_cache},
-            status_code=202,
-        )
+    @app.post("/api/admin/server-update/restore")
+    async def server_update_restore(request: Request) -> JSONResponse:
+        admin(request)
+        try: body=await request.json()
+        except Exception: body={}
+        if not isinstance(body,dict): body={}
+        if body.get("confirm") is not True: raise HTTPException(400,"恢复操作需要明确确认")
+        pin_id=str(body.get("pin_id") or "")
+        if not PIN_ID_PATTERN.fullmatch(pin_id): raise HTTPException(400,"无效的定版 ID")
+        selected=next((item for item in _pinned_releases(_data_dir(app)) if item["id"]==pin_id),None)
+        if not selected: raise HTTPException(404,"找不到指定的定版记录")
+        if not selected.get("verified") or not selected.get("available"):
+            raise HTTPException(409,"定版备份缺失或未通过完整性校验，拒绝恢复")
+        return queue_host_operation("restore",{"pin_id":pin_id,"version":SERVER_RUNTIME_VERSION},use_build_cache=True)
+
+    @app.get("/api/admin/server-update/pins")
+    async def server_update_pins(request: Request) -> dict[str,Any]:
+        admin(request)
+        return {"pinned_releases":_pinned_releases(_data_dir(app))}
 
     @app.get(FETCH_GUARD_ASSET_PATH, include_in_schema=False)
     async def admin_server_update_fetch_guard_js() -> Response:

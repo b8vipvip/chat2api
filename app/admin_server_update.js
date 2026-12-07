@@ -31,6 +31,7 @@
         </div>
         <div class="toolbar" style="margin:0">
           <button class="action" id="updCheck">重新检查 GitHub</button>
+          <button class="action" id="updPin">定版</button>
           <button class="action good" id="updStart">检查并智能更新</button>
         </div>
       </div>
@@ -76,6 +77,14 @@
       <div id="updReconnect" class="warnText" style="display:none;margin-top:10px">服务正在重建/重启，控制台暂时无法连接；页面会自动重试。</div>
     </div>
 
+    <div class="panel" id="updPinsPanel" style="margin-top:14px">
+      <div style="display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap">
+        <div><h3 style="margin:0">定版列表</h3><div class="muted">保存服务器实际运行代码的 Git Bundle；恢复时重新校验 SHA-256、执行精确 SHA CI 和健康检查。</div></div>
+      </div>
+      <div id="updPins" style="display:grid;gap:10px;margin-top:12px"><div class="muted">正在读取定版记录…</div></div>
+      <p class="muted" style="margin:12px 0 0">定版只备份代码，不包含 .env、数据库、data/ 业务数据或 Docker 配置；恢复不会覆盖这些持久化数据。</p>
+    </div>
+
     <div class="panel" style="margin-top:14px">
       <h3>安全边界</h3>
       <ul class="muted">
@@ -106,11 +115,15 @@
     health: "健康检查",
     rollback: "自动回滚",
     completed: "完成",
+    pin: "创建定版备份",
+    restore: "恢复定版版本",
   };
 
   let active = false;
   let polling = false;
   let lastState = "idle";
+  let canPin = false;
+  let updateRunning = false;
 
   async function callApi(path, opt = {}) {
     if (typeof api === "function") return api(path, opt);
@@ -137,6 +150,8 @@
     if (!data) return;
     const state = String(data.status || "idle");
     const running = state === "queued" || state === "running";
+    updateRunning = running;
+    const operation = String(data.operation || "update");
     const hasTask = state !== "idle" || data.request_id || (data.logs || []).length;
     $("updProgressPanel").style.display = hasTask ? "" : "none";
     setText("updStatusPill", state);
@@ -169,8 +184,11 @@
     const log = $("updLogs");
     if (log) log.scrollTop = log.scrollHeight;
     $("updStart").disabled = running || !data.updater_installed;
-    $("updStart").textContent = running ? "服务端正在更新…" : "检查并智能更新";
+    $("updStart").textContent = running ? (operation === "restore" ? "正在恢复定版…" : "服务端正在更新…") : "检查并智能更新";
+    $("updPin").disabled = running || !canPin;
+    $("updPin").textContent = running && operation === "pin" ? "定版中…" : "定版";
     $("updUseBuildCache").disabled = running;
+    document.querySelectorAll("[data-pin-restore]").forEach(node => { node.disabled = running || node.dataset.available !== "1"; });
     lastState = state;
   }
 
@@ -182,6 +200,8 @@
       setText("updHeadline", "注意：运行代码与更新记录存在版本差异");
     }
     setText("updRemoteCommit", data.remote?.short_sha || "获取失败");
+    canPin = Boolean(data.updater?.installed && /^[a-f0-9]{40}$/.test(data.runtime_code_sha || ""));
+    renderPins(data.pinned_releases || []);
 
     const installed = Boolean(data.updater?.installed);
     $("updInstallerPanel").style.display = installed ? "none" : "";
@@ -216,6 +236,81 @@
     renderStatus(data.status || {});
   }
 
+  function formatBytes(value) {
+    const bytes = Math.max(0, Number(value || 0));
+    if (bytes < 1024) return bytes + " B";
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+    if (bytes < 1024 * 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+    return (bytes / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+  }
+
+  function renderPins(pins) {
+    const root = $("updPins");
+    if (!root) return;
+    root.replaceChildren();
+    if (!Array.isArray(pins) || !pins.length) {
+      const empty = document.createElement("div");
+      empty.className = "muted";
+      empty.textContent = "尚无定版记录。点击上方「定版」备份当前服务器实际运行的代码版本。";
+      root.appendChild(empty);
+      return;
+    }
+    pins.forEach(pin => {
+      const card = document.createElement("div");
+      card.className = "card";
+      card.style.display = "flex";
+      card.style.justifyContent = "space-between";
+      card.style.alignItems = "center";
+      card.style.gap = "14px";
+      card.style.flexWrap = "wrap";
+      const info = document.createElement("div");
+      info.style.minWidth = "240px";
+      info.style.flex = "1";
+      const title = document.createElement("strong");
+      title.textContent = pin.name || (pin.version ? "v" + pin.version : "定版版本");
+      const meta = document.createElement("div");
+      meta.className = "muted";
+      const date = pin.created_at ? new Date(pin.created_at).toLocaleString() : "时间未知";
+      const kind = pin.kind === "automatic-rollback" ? "自动保护点" : "手动定版";
+      meta.textContent = "v" + (pin.version || "-") + " · SHA " + (pin.short_commit || pin.commit || "-") + " · " + date + " · " + formatBytes(pin.size_bytes) + " · " + kind;
+      const state = document.createElement("div");
+      state.className = "muted";
+      state.textContent = pin.available && pin.verified ? "备份文件存在，恢复时将再次执行完整 SHA-256 校验" : "备份文件缺失或状态异常，已禁止恢复";
+      info.append(title, meta, state);
+      const restore = document.createElement("button");
+      restore.className = "action";
+      restore.textContent = "恢复此版本";
+      restore.dataset.pinRestore = "1";
+      restore.dataset.available = pin.available && pin.verified ? "1" : "0";
+      restore.disabled = updateRunning || restore.dataset.available !== "1";
+      restore.addEventListener("click", async () => {
+        if (updateRunning || restore.dataset.available !== "1") return;
+        if (restore.dataset.armed !== "1") {
+          restore.dataset.armed = "1";
+          restore.textContent = "再次点击确认恢复";
+          return;
+        }
+        restore.disabled = true;
+        try {
+          await callApi("/api/admin/server-update/restore", {
+            method: "POST",
+            body: {pin_id: pin.id, confirm: true},
+          });
+          active = true;
+          await loadOverview(false);
+          pollStatus();
+        } catch (error) {
+          restore.dataset.armed = "";
+          restore.textContent = "恢复此版本";
+          restore.disabled = false;
+          alert("提交恢复任务失败：" + (error?.message || error));
+        }
+      });
+      card.append(info, restore);
+      root.appendChild(card);
+    });
+  }
+
   async function loadOverview(refresh = false) {
     if (!active) return;
     try {
@@ -248,6 +343,19 @@
   }
 
   $("updCheck").onclick = () => loadOverview(true);
+  $("updPin").onclick = async () => {
+    if (!canPin || updateRunning) return;
+    $("updPin").disabled = true;
+    try {
+      await callApi("/api/admin/server-update/pin", {method: "POST", body: {}});
+      active = true;
+      await loadOverview(false);
+      pollStatus();
+    } catch (error) {
+      $("updPin").disabled = false;
+      alert("提交定版任务失败：" + (error?.message || error));
+    }
+  };
   $("updCopyInstall").onclick = async () => {
     const command = $("updInstallCommand").textContent || "";
     try { await navigator.clipboard.writeText(command); setText("updCopyInstall", "已复制"); }

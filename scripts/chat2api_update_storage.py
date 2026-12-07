@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import secrets
 import stat
 import sys
@@ -228,6 +229,9 @@ def _main() -> int:
     read_id.add_argument("path", type=Path)
     read_cache = sub.add_parser("read-build-cache")
     read_cache.add_argument("path", type=Path)
+    read_field = sub.add_parser("read-request-field")
+    read_field.add_argument("path", type=Path)
+    read_field.add_argument("field", choices=("action", "pin_id", "name", "runtime_sha", "version"))
     write = sub.add_parser("write-json")
     write.add_argument("path", type=Path)
     write.add_argument("--mode", type=lambda value: int(value, 8), default=0o600)
@@ -253,6 +257,21 @@ def _main() -> int:
         print(request_id)
     elif args.command == "read-build-cache":
         print("false" if read_json(args.path).get("use_build_cache") is False else "true")
+    elif args.command == "read-request-field":
+        payload = read_json(args.path)
+        value = payload.get(args.field, "update" if args.field == "action" else "")
+        value = str(value or "")
+        if args.field == "action":
+            if value not in {"update", "pin", "restore"}: raise ValueError("Invalid updater action")
+        elif args.field == "pin_id":
+            if value and not re.fullmatch(r"pin_[0-9a-f]{18}", value): raise ValueError("Invalid pin ID")
+        elif args.field == "runtime_sha":
+            if value and not re.fullmatch(r"[0-9a-f]{40}", value): raise ValueError("Invalid runtime SHA")
+        elif args.field == "version":
+            if value and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,31}", value): raise ValueError("Invalid server version")
+        elif args.field == "name":
+            value = "".join(ch for ch in value if ord(ch) >= 32 and ord(ch) != 127)[:80]
+        print(value)
     elif args.command == "write-json":
         payload = json.load(sys.stdin)
         if not isinstance(payload, dict):

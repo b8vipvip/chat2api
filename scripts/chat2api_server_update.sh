@@ -17,6 +17,12 @@ CURRENT_STAGE="starting"
 CURRENT_PERCENT="2"
 CURRENT_MESSAGE="正在启动更新任务"
 REQUEST_ID=""
+REQUEST_ACTION="update"
+REQUEST_PIN_ID=""
+REQUEST_PIN_NAME=""
+REQUEST_RUNTIME_SHA=""
+REQUEST_VERSION="unknown"
+ROLLBACK_SOURCE_COMMIT=""
 REQUEST_CONSUMED="false"
 USE_BUILD_CACHE="true"
 SMART_UPDATE_MODE="verified-image"
@@ -89,6 +95,10 @@ read_use_build_cache() {
   python3 "$APP_DIR/scripts/chat2api_update_storage.py" read-build-cache "$REQUEST_FILE"
 }
 
+read_request_field() {
+  python3 "$APP_DIR/scripts/chat2api_update_storage.py" read-request-field "$REQUEST_FILE" "$1"
+}
+
 write_status() {
   local status="$1" stage="$2" percent="$3" message="$4"
   CURRENT_STAGE="$stage"
@@ -119,6 +129,8 @@ payload = {
     "percent": max(0, min(int(percent), 100)),
     "message": message,
     "request_id": request_id or str(old.get("request_id") or ""),
+    "operation": str(old.get("operation") or "update"),
+    "pin_id": str(old.get("pin_id") or ""),
     "started_at": started,
     "updated_at": now,
     "completed_at": now if status in {"succeeded", "failed"} else "",
@@ -178,6 +190,30 @@ wait_health() {
   done
   rm -f -- "$response_file"
   return 1
+}
+
+runtime_sha_for_container() {
+  local cid="$1" sha=""
+  sha="$(timeout --signal=TERM 8s docker exec "$cid" cat /app/.gptauto-runtime-sha 2>/dev/null || true)"
+  if [[ ! "$sha" =~ ^[a-f0-9]{40}$ ]]; then
+    sha="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$cid" 2>/dev/null |
+      sed -n 's/^CHAT2API_BUILD_COMMIT=//p' | head -1 || true)"
+  fi
+  [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || sha=""
+  printf '%s' "$sha"
+}
+
+only_docker_compose_dirty() {
+  local paths=() path=""
+  mapfile -t paths < <({
+    git -C "$APP_DIR" diff --name-only
+    git -C "$APP_DIR" diff --cached --name-only
+  } | sort -u)
+  for path in "${paths[@]}"; do
+    [[ -z "$path" ]] && continue
+    [[ "$path" == "docker-compose.yml" ]] || return 1
+  done
+  return 0
 }
 
 prepare_github_known_hosts() {
@@ -344,14 +380,14 @@ replace_chat2api_container() {
 
 rollback() {
   [[ "$CODE_SWITCHED" == "true" ]] || return 0
-  ROLLBACK_COMMIT="$FROM_COMMIT"
+  ROLLBACK_COMMIT="${ROLLBACK_SOURCE_COMMIT:-$FROM_COMMIT}"
 
   # If CI/build failed before any production container mutation, restore only
   # the checked-out source/config. Rebuilding the untouched old container is
   # unnecessary and can itself create a second outage.
   if [[ "$DEPLOYMENT_STARTED" != "true" ]]; then
     set +e
-    git -C "$APP_DIR" reset --hard "$FROM_COMMIT"
+    git -C "$APP_DIR" reset --hard "$ROLLBACK_COMMIT"
     local git_rc=$?
     local env_rc=0 compose_rc=0
     restore_env || env_rc=$?
@@ -370,7 +406,7 @@ rollback() {
   if [[ "$SMART_HOTFIX_ATTEMPTED" == "true" ]]; then
     # The hotfix helper owns container file restoration and its health check.
     set +e
-    git -C "$APP_DIR" reset --hard "$FROM_COMMIT"
+    git -C "$APP_DIR" reset --hard "$ROLLBACK_COMMIT"
     local git_rc=$?
     local env_rc=0 compose_rc=0
     restore_env || env_rc=$?
@@ -392,16 +428,16 @@ rollback() {
   fi
 
   ROLLBACK_RESULT="failed"
-  write_status "running" "rollback" "92" "新版本未通过验证，正在自动回滚到 ${FROM_COMMIT:0:12}"
-  log "rolling back source to $FROM_COMMIT"
+  write_status "running" "rollback" "92" "新版本未通过验证，正在自动回滚到 ${ROLLBACK_COMMIT:0:12}"
+  log "rolling back source to $ROLLBACK_COMMIT"
   set +e
-  git -C "$APP_DIR" reset --hard "$FROM_COMMIT"
+  git -C "$APP_DIR" reset --hard "$ROLLBACK_COMMIT"
   local git_rc=$?
   local env_rc=0 compose_rc=0
   restore_env || env_rc=$?
   restore_local_compose_backup || compose_rc=$?
   if (( git_rc == 0 && env_rc == 0 && compose_rc == 0 )); then
-    (cd "$APP_DIR" && DOCKER_BUILDKIT=1 docker compose build --build-arg "CHAT2API_BUILD_COMMIT=$FROM_COMMIT")
+    (cd "$APP_DIR" && DOCKER_BUILDKIT=1 docker compose build --build-arg "CHAT2API_BUILD_COMMIT=$ROLLBACK_COMMIT")
     local build_rc=$?
     if (( build_rc == 0 )); then
       replace_chat2api_container "rollback"
@@ -530,7 +566,12 @@ on_exit() {
 }
 trap on_exit EXIT
 
-if ! REQUEST_ID="$(read_request_id)" || ! USE_BUILD_CACHE="$(read_use_build_cache)"; then
+if ! REQUEST_ID="$(read_request_id)" || ! USE_BUILD_CACHE="$(read_use_build_cache)" ||
+   ! REQUEST_ACTION="$(read_request_field action)" ||
+   ! REQUEST_PIN_ID="$(read_request_field pin_id)" ||
+   ! REQUEST_PIN_NAME="$(read_request_field name)" ||
+   ! REQUEST_RUNTIME_SHA="$(read_request_field runtime_sha)" ||
+   ! REQUEST_VERSION="$(read_request_field version)"; then
   log "updater request file failed private-storage validation; discarding only the request path"
   rm -f -- "$REQUEST_FILE"
   REQUEST_CONSUMED="true"
@@ -538,11 +579,17 @@ if ! REQUEST_ID="$(read_request_id)" || ! USE_BUILD_CACHE="$(read_use_build_cach
 fi
 REQUEST_CONSUMED="true"
 rm -f -- "$REQUEST_FILE"
+[[ -n "$REQUEST_VERSION" ]] || REQUEST_VERSION="unknown"
 if [[ -e "$LOCAL_COMPOSE_BACKUP_FILE" || -L "$LOCAL_COMPOSE_BACKUP_FILE" ]]; then
   log "unreconciled local compose backup exists; refusing to start a second update"
   exit 73
 fi
-write_status "running" "starting" "2" "主机更新助手已接管任务"
+case "$REQUEST_ACTION" in
+  update) write_status "running" "starting" "2" "主机更新助手已接管更新任务" ;;
+  pin) write_status "running" "starting" "2" "主机更新助手已接管定版任务" ;;
+  restore) write_status "running" "starting" "2" "主机更新助手已接管定版恢复任务" ;;
+  *) log "unsupported updater action: $REQUEST_ACTION"; exit 74 ;;
+esac
 
 write_status "running" "preflight" "8" "正在检查 Git、Docker Compose 与工作区"
 [[ -d "$APP_DIR/.git" ]] || { log "missing git repository at $APP_DIR"; exit 2; }
@@ -562,13 +609,47 @@ FROM_COMMIT="$(git -C "$APP_DIR" rev-parse HEAD)"
 normalize_legacy_updater_mode
 tracked_dirty="$(git -C "$APP_DIR" status --porcelain --untracked-files=no)"
 if [[ -n "$tracked_dirty" ]]; then
-  if ! prepare_local_compose_override; then
+  if [[ "$REQUEST_ACTION" == "pin" ]]; then
+    if ! only_docker_compose_dirty; then
+      log "定版前发现 docker-compose.yml 以外的 tracked 本地修改，拒绝创建不完整代码快照"
+      printf '%s\n' "$tracked_dirty"
+      exit 4
+    fi
+  elif ! prepare_local_compose_override; then
     log "tracked working tree is dirty outside the supported docker-compose.yml local override; refusing destructive update"
     printf '%s\n' "$tracked_dirty"
     exit 4
   fi
 fi
-write_status "running" "backup" "14" "正在备份 .env 并记录当前提交 ${FROM_COMMIT:0:12}"
+write_status "running" "backup" "14" "正在确认当前运行代码版本 ${FROM_COMMIT:0:12}"
+if [[ "$REQUEST_ACTION" == "pin" ]]; then
+  if [[ ! "$REQUEST_PIN_ID" =~ ^pin_[0-9a-f]{18}$ || ! "$REQUEST_RUNTIME_SHA" =~ ^[a-f0-9]{40}$ ]]; then
+    log "pin request is missing a valid pin ID or runtime SHA"
+    exit 74
+  fi
+  RUNTIME_CONTAINER="$(docker compose -f "$APP_DIR/docker-compose.yml" ps -q chat2api || true)"
+  [[ -n "$RUNTIME_CONTAINER" ]] || { log "cannot create a pin without a running chat2api container"; exit 10; }
+  RUNTIME_SHA="$(runtime_sha_for_container "$RUNTIME_CONTAINER")"
+  if [[ -z "$RUNTIME_SHA" || "$RUNTIME_SHA" != "$REQUEST_RUNTIME_SHA" ]]; then
+    log "runtime SHA changed or cannot be verified; refusing to pin a different checkout"
+    exit 10
+  fi
+  git -C "$APP_DIR" cat-file -e "${RUNTIME_SHA}^{commit}"
+  if ! wait_health "$(health_port)" 3; then
+    log "running service did not pass the pre-pin health check"
+    exit 10
+  fi
+  TARGET_COMMIT="$RUNTIME_SHA"
+  write_status "running" "pin" "60" "正在为当前运行版本 ${TARGET_COMMIT:0:12} 创建 Git Bundle 并计算 SHA-256"
+  python3 "$APP_DIR/scripts/chat2api_server_pins.py" create \
+    --worktree "$APP_DIR" --data-dir "$DATA_DIR" --pin-id "$REQUEST_PIN_ID" \
+    --commit "$TARGET_COMMIT" --version "$REQUEST_VERSION" --name "$REQUEST_PIN_NAME" --kind manual
+  write_status "succeeded" "completed" "100" "定版成功：v${REQUEST_VERSION} · ${TARGET_COMMIT:0:12}，备份已校验并持久保存"
+  UPDATE_SUCCEEDED="true"
+  trap - EXIT
+  cleanup
+  exit 0
+fi
 if [[ -f "$APP_DIR/.env" || -L "$APP_DIR/.env" ]]; then
   ENV_BACKUP_DIR="$(mktemp -d /tmp/chat2api-env.XXXXXX)"
   ENV_BACKUP="${ENV_BACKUP_DIR}/.env"
@@ -580,13 +661,36 @@ fi
 # intermittently terminate GitHub HTTP/2 sessions early.
 git -C "$APP_DIR" config http.version HTTP/1.1
 
-write_status "running" "fetch" "24" "正在从 GitHub 拉取 main：SSH-443 → SSH-22 → HTTPS 自动容灾"
-if ! fetch_main; then
-  log "git fetch failed on all bounded transports"
-  exit 5
+if [[ "$REQUEST_ACTION" == "restore" ]]; then
+  if [[ ! "$REQUEST_PIN_ID" =~ ^pin_[0-9a-f]{18}$ ]]; then
+    log "restore request is missing a valid pin ID"
+    exit 74
+  fi
+  RUNTIME_CONTAINER="$(docker compose -f "$APP_DIR/docker-compose.yml" ps -q chat2api || true)"
+  [[ -n "$RUNTIME_CONTAINER" ]] || { log "cannot restore without a running chat2api container to protect"; exit 10; }
+  RUNTIME_SHA="$(runtime_sha_for_container "$RUNTIME_CONTAINER")"
+  [[ "$RUNTIME_SHA" =~ ^[a-f0-9]{40}$ ]] || { log "current running code SHA is unverified; refusing restore"; exit 10; }
+  git -C "$APP_DIR" cat-file -e "${RUNTIME_SHA}^{commit}"
+  ROLLBACK_SOURCE_COMMIT="$RUNTIME_SHA"
+  AUTO_PIN_ID="pin_$(python3 -c 'import secrets; print(secrets.token_hex(9))')"
+  python3 "$APP_DIR/scripts/chat2api_server_pins.py" create \
+    --worktree "$APP_DIR" --data-dir "$DATA_DIR" --pin-id "$AUTO_PIN_ID" \
+    --commit "$RUNTIME_SHA" --version "$REQUEST_VERSION" \
+    --name "自动保护备份 · 恢复前" --kind automatic-rollback
+  PIN_RECORD_JSON="$(python3 "$APP_DIR/scripts/chat2api_server_pins.py" verify \
+    --worktree "$APP_DIR" --data-dir "$DATA_DIR" --pin-id "$REQUEST_PIN_ID")"
+  TARGET_COMMIT="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["commit"])' <<<"$PIN_RECORD_JSON")"
+  [[ "$TARGET_COMMIT" =~ ^[a-f0-9]{40}$ ]] || { log "selected pin did not resolve to a valid commit"; exit 74; }
+  write_status "running" "restore" "32" "定版备份 SHA-256 校验通过；已创建当前运行版本的自动保护点，目标 ${TARGET_COMMIT:0:12}"
+else
+  write_status "running" "fetch" "24" "正在从 GitHub 拉取 main：SSH-443 → SSH-22 → HTTPS 自动容灾"
+  if ! fetch_main; then
+    log "git fetch failed on all bounded transports"
+    exit 5
+  fi
+  TARGET_COMMIT="$(git -C "$APP_DIR" rev-parse "origin/${BRANCH}")"
+  write_status "running" "fetch" "32" "GitHub main=${TARGET_COMMIT:0:12}；通道=${FETCH_TRANSPORT}；耗时=${FETCH_ELAPSED_MS}ms；尝试=${FETCH_ATTEMPTS}"
 fi
-TARGET_COMMIT="$(git -C "$APP_DIR" rev-parse "origin/${BRANCH}")"
-write_status "running" "fetch" "32" "GitHub main=${TARGET_COMMIT:0:12}；通道=${FETCH_TRANSPORT}；耗时=${FETCH_ELAPSED_MS}ms；尝试=${FETCH_ATTEMPTS}"
 if [[ "$LOCAL_COMPOSE_OVERRIDE" == "true" ]]; then
   write_status "running" "fetch" "34" "检测到本地 docker-compose.yml 修改，正在与目标提交做安全三方合并"
   if ! merge_local_compose_override; then
@@ -598,25 +702,24 @@ fi
 RUNTIME_SHA=""
 RUNTIME_CONTAINER="$(docker compose -f "$APP_DIR/docker-compose.yml" ps -q chat2api || true)"
 if [[ -n "$RUNTIME_CONTAINER" ]]; then
-  RUNTIME_SHA="$(docker exec "$RUNTIME_CONTAINER" cat /app/.gptauto-runtime-sha 2>/dev/null || true)"
-  if [[ ! "$RUNTIME_SHA" =~ ^[a-f0-9]{40}$ ]]; then
-    RUNTIME_SHA="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$RUNTIME_CONTAINER" 2>/dev/null |
-      sed -n 's/^CHAT2API_BUILD_COMMIT=//p' | head -1 || true)"
-  fi
+  RUNTIME_SHA="$(runtime_sha_for_container "$RUNTIME_CONTAINER")"
 fi
 if [[ "$TARGET_COMMIT" == "$FROM_COMMIT" && "$RUNTIME_SHA" != "$TARGET_COMMIT" ]]; then
   log "Git already current but running container is unverified/old: ${RUNTIME_SHA:-unknown}; rebuilding"
 fi
 if [[ "$TARGET_COMMIT" == "$FROM_COMMIT" && "$RUNTIME_SHA" == "$TARGET_COMMIT" ]]; then
   write_status "succeeded" "completed" "100" "当前已经是 GitHub main 最新提交 ${TARGET_COMMIT:0:12}"
-  python3 - "$DEPLOYMENT_FILE" "$TARGET_COMMIT" <<'PY'
+  python3 - "$DEPLOYMENT_FILE" "$TARGET_COMMIT" "$REQUEST_ACTION" "$REQUEST_PIN_ID" <<'PY'
 import os, sys
 from datetime import datetime, timezone
 from pathlib import Path
 sys.path.insert(0, str(Path(os.environ.get("APP_DIR", "/opt/chat2api")) / "scripts"))
 from chat2api_update_storage import write_json_atomic
-path = Path(sys.argv[1]); sha = sys.argv[2]
+path = Path(sys.argv[1]); sha = sys.argv[2]; action = sys.argv[3]; pin_id = sys.argv[4]
 payload = {"commit": sha, "branch": "main", "repository": "b8vipvip/chat2api", "updated_at": datetime.now(timezone.utc).isoformat()}
+if action == "restore":
+    payload["update_mode"] = "pinned-restore"
+    payload["restored_from_pin"] = pin_id
 write_json_atomic(path, payload)
 PY
   trap - EXIT
@@ -641,7 +744,11 @@ restore_env
 # exclusive Docker deployment ownership and its systemd flock.
 SMART_PLAN_TOOL="$APP_DIR/.github/gptauto/smart_update.py"
 SMART_APPLY_TOOL="$APP_DIR/.github/gptauto/runtime_hotfix.py"
-if [[ -f "$SMART_PLAN_TOOL" ]]; then
+if [[ "$REQUEST_ACTION" == "restore" ]]; then
+  SMART_UPDATE_MODE="verified-image"
+  SMART_PLAN_JSON='{"required_checks":["CI","Production image smoke"]}'
+  log "pinned restore always requires a full verified image build and exact-SHA CI"
+elif [[ -f "$SMART_PLAN_TOOL" ]]; then
   if smart_plan="$(python3 "$SMART_PLAN_TOOL" --repo chat2api       --worktree "$APP_DIR" --from-sha "$FROM_COMMIT" --target-sha "$TARGET_COMMIT")"; then
     SMART_PLAN_JSON="$smart_plan"
     SMART_UPDATE_MODE="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["mode"])' <<<"$smart_plan")"
@@ -877,24 +984,30 @@ if ! wait_health "$port" 60; then
   exit 6
 fi
 
-python3 - "$DEPLOYMENT_FILE" "$TARGET_COMMIT" "$FROM_COMMIT" <<'PY'
+python3 - "$DEPLOYMENT_FILE" "$TARGET_COMMIT" "$FROM_COMMIT" "$REQUEST_ACTION" "$REQUEST_PIN_ID" <<'PY'
 import os, sys
 from datetime import datetime, timezone
 from pathlib import Path
 sys.path.insert(0, str(Path(os.environ.get("APP_DIR", "/opt/chat2api")) / "scripts"))
 from chat2api_update_storage import write_json_atomic
 path = Path(sys.argv[1]); sha = sys.argv[2]; previous = sys.argv[3]
+action = sys.argv[4]; pin_id = sys.argv[5]
 payload = {
-    "commit": sha,
-    "previous_commit": previous,
-    "branch": "main",
+    "commit": sha, "previous_commit": previous, "branch": "main",
     "repository": "b8vipvip/chat2api",
     "updated_at": datetime.now(timezone.utc).isoformat(),
 }
+if action == "restore":
+    payload["update_mode"] = "pinned-restore"
+    payload["restored_from_pin"] = pin_id
 write_json_atomic(path, payload)
 PY
 
-write_status "succeeded" "completed" "100" "服务端更新完成：${FROM_COMMIT:0:12} → ${TARGET_COMMIT:0:12}"
+if [[ "$REQUEST_ACTION" == "restore" ]]; then
+  write_status "succeeded" "completed" "100" "定版恢复成功：已恢复到 ${TARGET_COMMIT:0:12}，当前配置和业务数据保持不变"
+else
+  write_status "succeeded" "completed" "100" "服务端更新完成：${FROM_COMMIT:0:12} → ${TARGET_COMMIT:0:12}"
+fi
 UPDATE_SUCCEEDED="true"
 trap - EXIT
 cleanup
