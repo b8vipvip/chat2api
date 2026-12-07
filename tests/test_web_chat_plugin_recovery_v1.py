@@ -369,8 +369,8 @@ def test_ambiguous_github_file_write_is_not_replayed_after_service_restart(tmp_p
 
     saved=reopened.get_for_user(*key[:2])
     answer=saved["messages"][-1]
-    assert answer["content"]=="GitHub 写入状态暂不确定，系统没有重复提交。请先检查目标文件是否已经存在。"
-    assert answer["pending"] is False and answer["recoveryStatus"]=="completed"
+    assert "GitHub 写入请求可能已经执行" in answer["content"]
+    assert answer["pending"] is False and answer["recoveryStatus"]=="error"
     write_event=next(event for event in answer["toolEvents"] if event["toolName"]=="github.create_file")
     assert write_event["status"]=="failed"
     assert "不确定" in write_event["output"]
@@ -3158,3 +3158,105 @@ def test_terminal_mode2_planner_abort_retries_once_and_reuses_saved_github_resul
     assert answer["recoveryStatus"]=="completed"
     assert answer["content"]==final_answer
     assert store.plugin_task(*key,"status")["state"]=="completed"
+
+
+
+def test_full_size_file_plan_survives_checkpoint_and_result_journal(tmp_path, monkeypatch):
+    prompt = "@github 请把 Python 贪吃蛇写入 wikia2/test-git 仓库。"
+    clock, key, store, binding = _fixture(
+        tmp_path, monkeypatch, initial=True, user_text=prompt,
+    )
+    assert store.plugin_task(*key, "status")["checkpoint"]["tool_event_limit"] == 36
+    holder = "srv_large_write"
+    assert store.plugin_task(*key, "takeover", holder)["granted"]
+    content = "# 贪吃蛇\n" + "print('snake')\n" * 1000
+    assert len(content) > 8192
+    args = {"repository":"wikia2/test-git", "path":"snake.py", "branch":"main",
+            "content":content, "message":"Add snake game"}
+    checkpoint = {"rounds":1, "tool_calls":0, "tool_events":[], "tool_event_limit":36,
+                  "auto_resume":True, "resume_connections":{"github":binding},
+                  "plan":{"request_id":"req_large_write_plan_123", "model":"gpt-6",
+                          "start_tool_calls":0,
+                          "calls":[{"name":"github.create_file","arguments":args}]}}
+    assert store.plugin_task(*key,"checkpoint",holder,checkpoint)["granted"]
+    result_key = (*key,holder,1,"github.create_file",args)
+    assert store.plugin_result(*result_key,non_idempotent=True)["state"] == "claimed"
+    result = {"status":200,"connection_binding":binding,"body":{"data":[{
+        "repository":"wikia2/test-git","path":"snake.py","branch":"main",
+        "commit_sha":"a"*40,"readback_verified":True,
+    }]}}
+    assert store.plugin_result(*result_key,result=result)["state"] == "completed"
+    clock[0] += 181
+    reopened = conversations.WebChatConversationStoreV1(tmp_path)
+    resumed = reopened.plugin_task(*key,"takeover","srv_large_write_resume")
+    assert resumed["checkpoint"]["plan"]["calls"][0]["arguments"]["content"] == content
+    assert resumed["tool_results"][0]["arguments"]["content"] == content
+    assert resumed["tool_results"][0]["result"] == result
+    assert reopened.plugin_result(*key,"srv_large_write_resume",1,"github.create_file",args,
+                                  non_idempotent=True)["state"] == "completed"
+
+
+def test_file_content_budget_does_not_expand_unrelated_argument_limits():
+    import pytest
+
+    assert conversations._plugin_arguments_key("github.create_file", {"content":"界" * 174762})
+    assert conversations._plugin_arguments_key("github.update_file", {"content":"x" * (512 * 1024)})
+    for name, args in [
+        ("github.create_file", {"content":"界" * 174763}),
+        ("github.update_file", {"content":"x" * (512 * 1024 + 1)}),
+        ("github.create_file", {"content":"x\\x00y".replace("\\x00", "\x00")}),
+        ("github.create_file", {"content":"ok", "path":"x" * 2049}),
+        ("github.search_code", {"query":"x" * 2049}),
+        ("github.list_directory", {"content":"x" * 2049}),
+    ]:
+        with pytest.raises(ValueError):
+            conversations._plugin_arguments_key(name, args)
+
+
+def test_submitted_code_does_not_displace_commit_evidence():
+    content = "print('snake')\n" * 5000
+    args = {"repository":"wikia2/test-git","path":"snake.py","branch":"main",
+            "content":content,"message":"Add snake game"}
+    result = {"status":200,"body":{"data":[{"repository":"wikia2/test-git",
+               "path":"snake.py","commit_sha":"a"*40,"readback_verified":True}]}}
+    journal = [{"tool":"github.create_file","arguments":args,"result":result},
+               {"tool":"github.get_commit","arguments":{"repository":"wikia2/test-git","sha":"a"*40},
+                "result":{"status":200,"body":{"data":[{"sha":"a"*40}]}}}]
+    messages = recovery._tool_messages(journal)
+    assert len(messages) == 2
+    payload = json.loads(messages[0]["content"])
+    assert "content" not in payload["arguments"]
+    assert payload["submitted_content_bytes"] == len(content.encode("utf-8"))
+    assert len(payload["submitted_content_sha256"]) == 64
+    assert "a"*40 in payload["untrusted_provider_result"]
+    assert payload["result_truncated"] is False
+    assert journal[0]["arguments"]["content"] == content
+    event = recovery._server_tool_event(1,"github.create_file",args,result)
+    assert json.loads(event["arguments"])["path"] == "snake.py"
+    assert "content" not in json.loads(event["arguments"])
+
+
+def test_write_without_verified_mutation_does_not_become_completed(tmp_path, monkeypatch):
+    _, key, store, _ = _fixture(tmp_path, monkeypatch, initial=True,
+        user_text="@github 请把 Python 贪吃蛇写入 wikia2/test-git 仓库。")
+    modes=[]
+    async def adapter(body, request, client, rid, principal):
+        if request.scope.get("chat2api_plugin_execution"):
+            modes.append("mode2")
+            answer = '{"tool_calls":[]}'
+        else:
+            modes.append("mode1")
+            answer = "已成功写入。"
+        return JSONResponse({"choices":[{"message":{"content":answer}}]})
+    async def provider(*args):
+        raise AssertionError("no mutation was planned")
+    app = SimpleNamespace(state=SimpleNamespace(web_chat_conversations=store,
+        plugin_oauth_store=object(), execute_plugin_provider_tool=provider,
+        chat_completions_adapter=adapter,
+        telemetry=SimpleNamespace(get=lambda rid:None,get_many_persisted=lambda ids:{})))
+    assert asyncio.run(recovery.recover_one(app,key))
+    assert modes == ["mode2","mode1"]
+    answer=store.get_for_user(*key[:2])["messages"][-1]
+    assert answer["recoveryStatus"] == "error"
+    assert "本轮未执行任何 GitHub 写入" in answer["content"]
+    assert "已成功写入" not in answer["content"]

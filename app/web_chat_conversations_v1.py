@@ -191,6 +191,33 @@ def _normalize_tool_events(value: Any, role: str, limit: int = 6) -> list[dict[s
     return rows
 
 
+_GITHUB_FILE_CONTENT_TOOLS = frozenset({"github.create_file", "github.update_file"})
+_MAX_PLUGIN_FILE_CONTENT_BYTES = 512 * 1024
+
+
+def _plugin_arguments_key(tool: str, arguments: Any) -> str:
+    """Validate bounded metadata and file payload separately, preserving exact journal identity."""
+    if (not isinstance(tool, str) or not re.fullmatch(r"(?:github|gmail)\.[a-z_]{1,64}", tool)
+            or not isinstance(arguments, dict) or len(arguments) > 12):
+        raise ValueError("invalid plugin arguments")
+    metadata = dict(arguments)
+    if tool in _GITHUB_FILE_CONTENT_TOOLS and "content" in metadata:
+        content = metadata.pop("content")
+        if (not isinstance(content, str) or "\x00" in content
+                or len(content.encode("utf-8")) > _MAX_PLUGIN_FILE_CONTENT_BYTES):
+            raise ValueError("invalid plugin file content")
+    if any(not isinstance(key, str) or not re.fullmatch(r"[a-z_]{1,64}", key)
+           or type(arg) not in {str, int, bool}
+           or (isinstance(arg, str) and len(arg) > 2048)
+           for key, arg in metadata.items()):
+        raise ValueError("invalid plugin argument metadata")
+    if len(json.dumps(metadata, ensure_ascii=False).encode("utf-8")) > 8192:
+        raise ValueError("plugin argument metadata exceeds durable limit")
+    # The UTF-8 payload bound above also bounds worst-case JSON escaping.
+    # Keep the original bytes in the SQLite plan and result identity; do not truncate code.
+    return json.dumps(arguments, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
 def _normalize_plugin_checkpoint(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError("invalid plugin checkpoint")
@@ -243,14 +270,7 @@ def _normalize_plugin_checkpoint(value: Any) -> dict[str, Any]:
             if not isinstance(call, dict) or set(call) != {"name", "arguments"}:
                 raise ValueError("invalid planned call")
             name, args = call["name"], call["arguments"]
-            if (not isinstance(name, str) or not re.fullmatch(r"(?:github|gmail)\.[a-z_]{1,64}", name)
-                    or not isinstance(args, dict) or len(args) > 12
-                    or any(not isinstance(key, str) or not re.fullmatch(r"[a-z_]{1,64}", key)
-                           or type(arg) not in {str, int, bool}
-                           or (isinstance(arg, str) and len(arg) > 2048)
-                           for key, arg in args.items())
-                    or len(json.dumps(args, ensure_ascii=False).encode("utf-8")) > 8192):
-                raise ValueError("invalid planned tool arguments")
+            _plugin_arguments_key(name, args)
             normalized_calls.append({"name": name, "arguments": args})
         normalized["plan"] = {"request_id": request_id, "model": model,
                               "start_tool_calls": start, "calls": normalized_calls}
@@ -802,8 +822,8 @@ class WebChatConversationStoreV1:
                       result: dict | None = None, *, non_idempotent: bool = False) -> dict:
         """Lease-fenced journal of actual server provider responses, not client previews."""
         key = (user_id, conversation_id, message_id)
-        args = json.dumps(arguments, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-        if type(round_number) is not int or not 1 <= round_number <= 36 or len(args.encode("utf-8")) > 8192:
+        args = _plugin_arguments_key(tool, arguments)
+        if type(round_number) is not int or not 1 <= round_number <= 36:
             raise ValueError("invalid plugin result key")
         call = (*key, round_number, tool, args)
         with self.lock, closing(self._connect()) as conn:
@@ -891,8 +911,8 @@ class WebChatConversationStoreV1:
                               arguments: dict) -> dict:
         """Release a transient failed read-only tool attempt so the same lease can retry it."""
         key = (user_id, conversation_id, message_id)
-        args = json.dumps(arguments, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-        if type(round_number) is not int or not 1 <= round_number <= 36 or len(args.encode("utf-8")) > 8192:
+        args = _plugin_arguments_key(tool, arguments)
+        if type(round_number) is not int or not 1 <= round_number <= 36:
             raise ValueError("invalid plugin result key")
         call = (*key, round_number, tool, args)
         with self.lock, closing(self._connect()) as conn:
@@ -1884,6 +1904,11 @@ class WebChatConversationStoreV1:
                 """,(user_id,)).fetchone()[0]
                 if active>=20:
                     raise ValueError("too many pending plugin tasks")
+                # The server, not a stale browser build, owns write-task capacity.
+                if "github" in bindings:
+                    from .web_chat_plugin_recovery_v1 import _github_write_requested
+                    if _github_write_requested(messages[-2].get("content")):
+                        messages[-1]["toolEventLimit"] = 36
                 initial_checkpoint = {
                     "rounds":0,"tool_calls":0,"tool_events":[],
                     "tool_event_limit": conversation["messages"][-1].get("toolEventLimit", 6),
