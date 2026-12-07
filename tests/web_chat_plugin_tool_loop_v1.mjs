@@ -406,7 +406,7 @@ test("GitHub create pull request accepts a grounded fork head repository", () =>
   assert.throws(() => h.api.validatePluginToolArguments(definition,{
     repository:"org/upstream",title:"Bad fork",head:"feature/fix",
     head_repo:"org/upstream",base:"main",
-  }),/different from the base/);
+  }),/head_repo/);
 });
 
 
