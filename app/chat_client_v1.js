@@ -4091,9 +4091,9 @@
         throw new Error("删除文件必须有用户明确的删除指令。");
       }
       const closeIntent = /(?:关闭|close)/i.test(userPromptText)
-        && !/(?:不要|别|不必|不需要|无需|请勿|禁止)\\s*(?:关闭|close)|(?:don't|do not|never|not to)\\s+(?:close)/i.test(userPromptText);
+        && !/(?:不要|别|不必|不需要|无需|请勿|禁止)\s*(?:关闭|close)|(?:don't|do not|never|not to)\s+(?:close)/i.test(userPromptText);
       const reopenIntent = /(?:重新打开|重开|reopen)/i.test(userPromptText)
-        && !/(?:不要|别|不必|不需要|无需|请勿|禁止)\\s*(?:重新打开|重开|reopen)|(?:don't|do not|never|not to)\\s+reopen/i.test(userPromptText);
+        && !/(?:不要|别|不必|不需要|无需|请勿|禁止)\s*(?:重新打开|重开|reopen)|(?:don't|do not|never|not to)\s+reopen/i.test(userPromptText);
       if (definition.name === "github.update_pull_request" && args.state === "closed" && !closeIntent) {
         throw new Error("关闭 PR 必须有用户明确且未被否定的关闭指令。");
       }
