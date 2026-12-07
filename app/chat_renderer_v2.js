@@ -52,7 +52,7 @@
   }
 
   function installSourcePopoverDismissal(doc) {
-    if (!doc || sourcePopoverDocuments.has(doc)) return;
+    if (!doc || typeof doc.addEventListener !== "function" || sourcePopoverDocuments.has(doc)) return;
     sourcePopoverDocuments.add(doc);
     doc.addEventListener("pointerdown", event => {
       const target = event.target && event.target.nodeType === 1
