@@ -155,10 +155,16 @@
     catch(err){error(err.message);}
   }
   async function ensureLastReference(){
-    if(!$("videoReuseLastReference").checked || state.pending.length)return;
+    if(!$("videoReuseLastReference").checked)return;
     if(!state.references.length)await loadReferences();
     if(!state.references.length)throw new Error("当前账户没有可沿用的历史参考图");
-    const item=Object.assign({},state.references[0],{dataUrl:"",objectUrl:""});await referenceData(item);state.pending.push(item);renderReferences();
+    const latest=state.references[0];
+    if(state.pending.some(item=>item.id===latest.id))return;
+    if(state.pending.length>=4)throw new Error("沿用上次参考图后最多只能保留 4 张参考图片");
+    const item=Object.assign({},latest,{dataUrl:"",objectUrl:""});
+    await referenceData(item);
+    state.pending.unshift(item);
+    renderReferences();
   }
   function parameters(){
     return {duration_seconds:Number($("videoDuration").value),aspect_ratio:$("videoAspectRatio").value,resolution:$("videoResolution").value,fps:Number($("videoFps").value),style:$("videoStyle").value,camera_motion:$("videoCameraMotion").value,audio:$("videoAudioEnabled").checked,quality:$("videoQuality").value,seed:Number($("videoSeed").value || 0)};
