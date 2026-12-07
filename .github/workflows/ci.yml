@@ -169,6 +169,7 @@ jobs:
           node --check app/chat_stream_recovery_v1.js
           node --check app/chat_voice_client_v1.js
           node --check app/chat_client_v1.js
+          node --check app/video_generation_v1.js
           node --check app/chat_image_drop_v1.js
           python - <<'PY'
           import re
