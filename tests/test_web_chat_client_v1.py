@@ -163,8 +163,8 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert 'state.streamingConversationId = conversation.id;' in script.text
         assert 'const generationConversation = state.conversations.find(row => row.id === state.streamingConversationId);' in script.text
         assert '$("newChatButton").disabled = state.voiceActive;' in script.text
-        create_conversation = script.text.split("function createConversation()", 1)[1].split("\\n  function setActiveConversation(", 1)[0]
-        active_conversation_switch = script.text.split("function setActiveConversation(", 1)[1].split("\\n  function deleteConversation(", 1)[0]
+        create_conversation = script.text.split("function createConversation()", 1)[1].split("\n  function setActiveConversation(", 1)[0]
+        active_conversation_switch = script.text.split("function setActiveConversation(", 1)[1].split("\n  function deleteConversation(", 1)[0]
         assert "if (state.streaming)" not in create_conversation
         assert "if (state.streaming)" not in active_conversation_switch
         assert "function resolvePluginMentions(text)" in script.text
