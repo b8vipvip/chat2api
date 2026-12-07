@@ -3318,6 +3318,11 @@ def test_github_create_file_uses_repository_specific_oauth_scope_and_checks_push
                     "type": "file", "sha": "a" * 40, "size": len("print('hello')\n"),
                     "content": base64.b64encode(b"print('hello')\n").decode("ascii"),
                 })
+            if url == "https://api.github.com/repos/acme/project/commits/" + "b" * 40:
+                return FakeResponse({
+                    "sha": "b" * 40,
+                    "files": [{"filename": "src/hello.py", "status": "added", "sha": "a" * 40}],
+                })
             raise AssertionError("Unexpected GitHub GET: " + url)
         async def put(self, url, **kwargs):
             calls.append(("PUT", url, kwargs))
@@ -3361,7 +3366,7 @@ def test_github_create_file_uses_repository_specific_oauth_scope_and_checks_push
         assert row["commit_sha"] == "b" * 40
         assert row["readback_verified"] is True
         assert token not in written.text
-        assert [call[0] for call in calls] == ["GET", "GET", "PUT", "GET"]
+        assert [call[0] for call in calls] == ["GET", "GET", "PUT", "GET", "GET"]
 
         login_b = client.post(
             "/api/user/login",
@@ -3378,7 +3383,7 @@ def test_github_create_file_uses_repository_specific_oauth_scope_and_checks_push
             },
         )
         assert denied.status_code == 409
-        assert len(calls) == 4
+        assert len(calls) == 5
 
 
 def test_github_file_write_does_not_report_success_when_readback_content_mismatches(tmp_path: Path, monkeypatch):
@@ -3448,6 +3453,82 @@ def test_github_file_write_does_not_report_success_when_readback_content_mismatc
         )
         assert response.status_code == 409
         assert "回读内容或 Blob SHA 不一致" in response.json()["detail"]
+        assert len(writes) == 1
+
+
+def test_github_file_write_does_not_report_success_when_commit_readback_mismatches(tmp_path: Path, monkeypatch):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider(
+        "github", enabled=True, client_id="gh-client",
+        client_secret="gh-secret", private_repos=False,
+    )
+    writes = []
+    class FakeResponse:
+        status_code = 200
+        headers = {}
+        def __init__(self, payload, status_code=200):
+            self.payload = payload
+            self.status_code = status_code
+        def json(self):
+            return self.payload
+        def raise_for_status(self):
+            return None
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def get(self, url, **kwargs):
+            if url == "https://api.github.com/user":
+                return FakeResponse({"id": 42, "login": "octocat"})
+            if url == "https://api.github.com/repos/acme/project":
+                return FakeResponse({
+                    "private": False, "archived": False, "default_branch": "main",
+                    "permissions": {"push": True},
+                })
+            if url == "https://api.github.com/repos/acme/project/contents/new.py":
+                return FakeResponse({
+                    "type": "file", "sha": "a" * 40,
+                    "content": base64.b64encode(b"right").decode("ascii"),
+                })
+            if url == "https://api.github.com/repos/acme/project/commits/" + "b" * 40:
+                return FakeResponse({
+                    "sha": "c" * 40,
+                    "files": [{"filename": "new.py", "status": "added", "sha": "a" * 40}],
+                })
+            raise AssertionError("Unexpected GitHub GET: " + url)
+        async def put(self, url, **kwargs):
+            writes.append(url)
+            return FakeResponse({
+                "content": {"sha": "a" * 40},
+                "commit": {"sha": "b" * 40},
+            })
+    monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+    with TestClient(app) as client:
+        user = register(client, "github-commit-readback-mismatch@example.com")
+        store.save_connection(
+            user["user_id"], "github", "42", "octocat",
+            "write-token", "", ["read:user", "public_repo"], None,
+        )
+        login = client.post(
+            "/api/user/login",
+            json={"email": "github-commit-readback-mismatch@example.com", "password": PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+        response = client.post(
+            "/api/user/plugins/github/tools/create_file",
+            headers=ORIGIN,
+            json={
+                "repository": "acme/project", "path": "new.py",
+                "content": "right", "message": "Add file",
+            },
+        )
+        assert response.status_code == 409
+        assert "Commit 回读 SHA 不一致" in response.json()["detail"]
         assert len(writes) == 1
 
 
@@ -3589,6 +3670,15 @@ def test_github_update_and_delete_file_use_optimistic_blob_sha(
                         "content": base64.b64encode(b"print('updated')").decode("ascii"),
                     })
                 return FakeResponse({}, status_code=404)
+            if url == "https://api.github.com/repos/acme/project/commits/" + "d" * 40:
+                return FakeResponse({
+                    "sha": "d" * 40,
+                    "files": [{
+                        "filename": "src/app.py",
+                        "status": "modified" if tool_name == "update_file" else "removed",
+                        "sha": "c" * 40,
+                    }],
+                })
             raise AssertionError("Unexpected GitHub GET: " + url)
         async def put(self, url, **kwargs):
             write_calls.append(("PUT", url, kwargs["json"]))
