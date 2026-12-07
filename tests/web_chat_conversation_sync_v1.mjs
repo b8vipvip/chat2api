@@ -672,6 +672,34 @@ test("model selector rejects a catalog from another history identity and retries
 });
 
 
+test("ordinary conversation switching remains available while another conversation generates", () => {
+  const assistant={id:"assistant",content:"live",pending:true};
+  const origin={id:"origin",messages:[assistant]};
+  const target={id:"target",messages:[]};
+  const state={conversations:[origin,target],activeConversationId:origin.id,streaming:true,
+    streamingConversationId:origin.id,streamingMessageId:assistant.id,voiceActive:false,
+    pendingConversationDeletes:new Set(),pendingImages:[],pendingFiles:[],sidebarPage:"",
+    forceScrollToBottom:false};
+  let renders=0, nativeHydrations=0;
+  const ctx=vm.createContext({state,toast(){throw Error("ordinary conversation switch must not be blocked");},
+    pruneInactiveNativeSnapshots(){},currentConversation(){return state.conversations.find(row=>row.id===state.activeConversationId);},
+    selectAvailableTextModel(){return "gpt-6";},loadModels(){return Promise.resolve();},
+    renderAll(){renders++;},hydrateNativeSnapshots(){nativeHydrations++;},
+    document:{body:{classList:{remove(){}}}},
+  });
+  const start=source.indexOf("  function setActiveConversation(");
+  const end=source.indexOf("  function deleteConversation(",start);
+  const open=vm.runInContext(source.slice(start,end)+"\\nsetActiveConversation",ctx);
+  open(target.id);
+  assert.equal(state.activeConversationId,target.id);
+  assert.equal(state.streaming,true);
+  assert.equal(state.streamingConversationId,origin.id);
+  assert.equal(state.streamingMessageId,assistant.id);
+  assert.equal(renders,1);
+  assert.equal(nativeHydrations,1);
+});
+
+
 test("search opening is rejected before hydration while generation is active", () => {
   const assistant={id:"assistant",content:"live",pending:true};
   const active={id:"active",messages:[assistant]};

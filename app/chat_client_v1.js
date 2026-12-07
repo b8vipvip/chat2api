@@ -1773,9 +1773,10 @@
       toast("请先发送或移除待发送附件，再切换对话。");
       return;
     }
-    // Do not hydrate (and potentially evict) a search result until the
-    // Voice/attachment switch guards have passed. In-flight text generation
-    // remains bound to its originating conversation and continues in background.
+    // Search-result hydration can replace a local row and must wait until any
+    // in-flight generation finishes. Ordinary persisted conversation switches
+    // remain allowed; generation stays bound to its originating conversation.
+    if (searchRow && state.streaming) return;
     if (searchRow && !hydrateSearchConversation(searchRow)) return;
     if (!state.conversations.some(row => row.id === conversationId)) return;
     state.activeConversationId = conversationId;
