@@ -1024,7 +1024,7 @@ test("model chains GitHub Pull Request listing into changed-file patch retrieval
       }]};
     },
   });
-  const messages = [{role:"user",content:"检查 acme/project 的开放 PR，并查看变更内容"}];
+  const messages = [{role:"user",content:"请对 acme/project 的 PR #15 进行深度审查，查看文件差异"}];
   const result = await h.api.runAutonomousPluginToolLoop(
     messages,h.assistant,"key-1",h.recoveryApi,"req-planner-1",
   );
