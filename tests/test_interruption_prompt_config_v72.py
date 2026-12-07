@@ -67,8 +67,10 @@ def test_existing_prompt_config_without_system_field_migrates_to_recommended_def
 def test_system_default_prefix_matches_external_account_execution_rule() -> None:
     assert SYSTEM_DEFAULT_PREFIX.startswith("[chat2api API execution rule]")
     assert "External account-connected apps and native Worker/ChatGPT integrations are disabled by default" in SYSTEM_DEFAULT_PREFIX
-    assert "explicit list of chat2api read-only tools and JSON argument schemas" in SYSTEM_DEFAULT_PREFIX
-    assert "authenticated, per-user, read-only plugin endpoint" in SYSTEM_DEFAULT_PREFIX
+    assert "explicit list of chat2api plugin tools and JSON argument schemas" in SYSTEM_DEFAULT_PREFIX
+    assert "listed tools may be read or write operations" in SYSTEM_DEFAULT_PREFIX
+    assert "server enforces account ownership, OAuth scopes, provider permissions" in SYSTEM_DEFAULT_PREFIX
+    assert "read-only plugin endpoint" not in SYSTEM_DEFAULT_PREFIX
     assert "If no explicit chat2api Web Chat tool list is present" in SYSTEM_DEFAULT_PREFIX
     assert "even when the user names one or asks you to use it" not in SYSTEM_DEFAULT_PREFIX
 

@@ -2958,7 +2958,13 @@ def test_planner_transport_abort_keeps_saved_results_pending_for_auto_resume(tmp
 
     class Telemetry:
         def get(self,request_id):
-            return telemetry_rows.get(request_id)
+            row=telemetry_rows.get(request_id)
+            if row is None:
+                return None
+            telemetry_reads[request_id]=telemetry_reads.get(request_id,0)+1
+            if telemetry_reads[request_id]==1:
+                return {**row,"status":"running","error":""}
+            return row
         def get_many_persisted(self,request_ids):
             return {request_id:telemetry_rows[request_id]
                     for request_id in request_ids if request_id in telemetry_rows}
@@ -3080,6 +3086,7 @@ def test_terminal_mode2_planner_abort_retries_once_and_reuses_saved_github_resul
     provider_calls=[]
     adapter_calls=[]
     telemetry_rows={}
+    telemetry_reads={}
     final_answer="已根据已保存的 GitHub 结果完成检查。"
 
     async def provider(*args):
@@ -3112,7 +3119,8 @@ def test_terminal_mode2_planner_abort_retries_once_and_reuses_saved_github_resul
                     "network_stream_http_status":200,
                 },
             }
-            return JSONResponse({"detail":"upstream stream aborted"},status_code=502)
+            telemetry_reads[request_id]=0
+            return JSONResponse({"choices":[{"message":{"role":"assistant","content":""}}]})
         if mode2:
             return JSONResponse({"choices":[{"message":{"role":"assistant","content":'{"tool_calls":[]}'} }]})
         assert mode1 and not mode2

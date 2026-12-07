@@ -2740,7 +2740,7 @@ async def recover_one(app, key):
                         planner=True,key=key,holder=holder,plugin_principal=plugin_principal,
                         web_principal=web_principal,
                         max_tokens=12000 if _github_write_requested(current_user_text) else 600)
-                except RuntimeError:
+                except (RuntimeError, ValueError):
                     # A previous planner reservation is never replayed while
                     # pending/unknown. If its exact Mode 2 row is terminal and
                     # owner-bound, however, it is safe to issue a new planner
