@@ -1703,6 +1703,208 @@ def test_verified_native_planner_candidate_is_owner_bound_and_not_a_final_answer
     # normal assistant finality is changed by this forensic recovery path.
 
 
+def _native_dom_report(request_id, text, *, scope="verified_native_assistant_selection",
+                       boundary="same_request_shared_assistant_message_id_v291", complete=True):
+    layout = {
+        "x":0,"y":0,"w":768,"h":100,"display":"block","flow":"row",
+        "columns":"none","gap":0,"font":16,"weight":400,"align":"start",
+    }
+    return {
+        "schema":"request-native-dom-evidence-v1",
+        "request_id":request_id,
+        "captured_at":"2026-12-07T07:01:33Z",
+        "scope":scope,
+        "boundary":boundary,
+        "complete":complete,
+        "counts":{
+            "nodes":4,"text_chars":len(text),"images":0,"grids":0,"flex":0,
+            "tables":0,"headings":0,"links":0,"svg":0,"svg_large":0,
+            "canvas":0,"canvas_large":0,"opaque_large":0,
+            "opaque_large_max_w":0,"opaque_large_max_h":0,
+        },
+        "root":{"tag":"reply","children":[
+            {"tag":"div","layout":layout,"children":[
+                {"tag":"p","layout":layout,"children":[
+                    {"tag":"span","layout":layout,"children":[
+                        {"tag":"#text","text":text},
+                    ]},
+                ]},
+            ]},
+        ]},
+    }
+
+
+def _native_dom_abort_row(request_id, owner_key_id, mode="mode2"):
+    row = _verified_abort_planner_row(
+        request_id,'{"tool_calls":[',owner_key_id=owner_key_id,mode=mode,
+    )
+    row["diagnostics"].update({
+        "native_boundary_scope_bound":False,
+        "native_boundary_gate_reason":"no-fresh-toolbar",
+        "native_boundary_message_identity_reason":"no-new-assistant-id",
+        "native_boundary_message_candidate_count":0,
+        "response_recovery_roleless_verified":False,
+        "response_recovery_rich_tail_complete":False,
+        "native_snapshot_state":"published",
+        "network_stream_failure_stage":"read",
+        "network_stream_abort_signal":True,
+        "network_stream_native_signal_initially_aborted":False,
+        "network_stream_native_pagehide_during_stream":False,
+        "network_stream_native_visibility_hidden_at_abort":False,
+        "network_stream_native_abort_visibility":"visible",
+        "network_stream_parser_assistant_role_seen":True,
+        "network_stream_terminal_proof":False,
+        "network_stream_chunks":58,
+        "network_stream_bytes":222711,
+    })
+    return row
+
+
+def test_model_recovers_complete_native_dom_planner_json_after_clone_abort_without_redispatch(monkeypatch):
+    request_id="req_plugin_native_dom_plan_1234567890"
+    candidate=json.dumps({"tool_calls":[{
+        "name":"github.create_file",
+        "arguments":{
+            "repository":"wikia2/test-git","branch":"main","path":"snake.py",
+            "message":"Add Python Snake game","content":"CELL = 20\\nGRID_W = 30\\n",
+        },
+    }]},ensure_ascii=False,separators=(",",":"))
+    row=_native_dom_abort_row(request_id,"plugin-key","mode2")
+    report=_native_dom_report(request_id,candidate)
+
+    class Telemetry:
+        def get(self,rid):
+            return row if rid==request_id else None
+        def get_many_persisted(self,ids):
+            return {request_id:row} if request_id in ids else {}
+
+    class NativeEvidence:
+        def __init__(self):
+            self.calls=[]
+        def get(self,rid,owner):
+            self.calls.append((rid,owner))
+            return report if rid==request_id and owner=="plugin-key" else None
+
+    plugin=SimpleNamespace(key_id="plugin-key",name="Web Chat plugin",kind="managed",
+                           scopes=("chat","models"),auth_key_id="")
+    web=SimpleNamespace(key_id="owner-key",name="Web Chat",kind="web_chat",
+                        scopes=("chat","models"),auth_key_id="shared-key")
+    def prohibited(*args):
+        raise AssertionError("a terminal planner request must never be redispatched")
+    app=SimpleNamespace(state=SimpleNamespace(
+        telemetry=Telemetry(),native_dom_evidence=NativeEvidence(),
+        chat_completions_adapter=prohibited,
+    ))
+    monkeypatch.setattr(recovery,"_account",lambda app,uid:{"user_id":uid,"enabled":True})
+    monkeypatch.setattr(recovery,"web_chat_model_decision",lambda *args:{"allowed":True})
+
+    recovered,recovered_id=asyncio.run(recovery._model(
+        app,"alice",{"apiKeyId":"owner-key"},"gpt-6",
+        {"request_id":request_id,"new":False},[],planner=True,
+        plugin_principal=plugin,web_principal=web,
+    ))
+    assert recovered==candidate
+    assert recovered_id==request_id
+    assert app.state.native_dom_evidence.calls==[(request_id,"plugin-key")]
+
+
+def test_model_recovers_complete_native_dom_mode1_plain_final_after_clone_abort_without_redispatch(monkeypatch):
+    request_id="req_plugin_native_dom_final_1234567890"
+    final_answer="已将 Python 贪吃蛇游戏写入 wikia2/test-git，Commit 已完成。"
+    row=_native_dom_abort_row(request_id,"owner-key","mode1")
+    report=_native_dom_report(request_id,final_answer)
+
+    class Telemetry:
+        def get(self,rid):
+            return row if rid==request_id else None
+        def get_many_persisted(self,ids):
+            return {request_id:row} if request_id in ids else {}
+
+    class NativeEvidence:
+        def get(self,rid,owner):
+            return report if rid==request_id and owner=="owner-key" else None
+
+    web=SimpleNamespace(key_id="owner-key",name="Web Chat",kind="web_chat",
+                        scopes=("chat","models"),auth_key_id="shared-key")
+    def prohibited(*args):
+        raise AssertionError("a terminal final-answer request must never be redispatched")
+    app=SimpleNamespace(state=SimpleNamespace(
+        telemetry=Telemetry(),native_dom_evidence=NativeEvidence(),
+        chat_completions_adapter=prohibited,
+    ))
+    monkeypatch.setattr(recovery,"_account",lambda app,uid:{"user_id":uid,"enabled":True})
+    monkeypatch.setattr(recovery,"web_chat_model_decision",lambda *args:{"allowed":True})
+
+    recovered,recovered_id=asyncio.run(recovery._model(
+        app,"alice",{"apiKeyId":"owner-key"},"gpt-6",
+        {"request_id":request_id,"new":False},[],planner=False,
+        web_principal=web,
+    ))
+    assert recovered==final_answer
+    assert recovered_id==request_id
+
+
+def test_native_dom_abort_recovery_rejects_incomplete_or_untrusted_evidence(monkeypatch):
+    request_id="req_plugin_native_dom_reject_123456"
+    candidate=json.dumps({"tool_calls":[{
+        "name":"github.search_repositories","arguments":{"query":"test-git","page":1},
+    }]},separators=(",",":"))
+    row=_native_dom_abort_row(request_id,"plugin-key","mode2")
+
+    class NativeEvidence:
+        def __init__(self,report):
+            self.report=report
+        def get(self,rid,owner):
+            return self.report if rid==request_id and owner=="plugin-key" else None
+
+    app=SimpleNamespace(state=SimpleNamespace(native_dom_evidence=NativeEvidence(
+        _native_dom_report(request_id,candidate,complete=False),
+    )))
+    assert asyncio.run(recovery._verified_native_dom_abort_candidate(
+        app,row,request_id,"plugin-key",planner=True,
+    )) is None
+
+    for report in (
+        _native_dom_report(request_id,candidate,boundary="candidate_only"),
+        _native_dom_report(request_id,candidate,scope="candidate_only"),
+    ):
+        app.state.native_dom_evidence=NativeEvidence(report)
+        assert asyncio.run(recovery._verified_native_dom_abort_candidate(
+            app,row,request_id,"plugin-key",planner=True,
+        )) is None
+
+    report=_native_dom_report(request_id,candidate)
+    report["counts"]["links"]=1
+    app.state.native_dom_evidence=NativeEvidence(report)
+    assert asyncio.run(recovery._verified_native_dom_abort_candidate(
+        app,row,request_id,"plugin-key",planner=True,
+    )) is None
+
+    report=_native_dom_report(request_id,candidate)
+    report["counts"]["text_chars"]+=1
+    app.state.native_dom_evidence=NativeEvidence(report)
+    assert asyncio.run(recovery._verified_native_dom_abort_candidate(
+        app,row,request_id,"plugin-key",planner=True,
+    )) is None
+
+    report=_native_dom_report(request_id,candidate)
+    app.state.native_dom_evidence=NativeEvidence(report)
+    invalid={**row,"diagnostics":{**row["diagnostics"],"network_stream_terminal_marker_seen":False}}
+    assert asyncio.run(recovery._verified_native_dom_abort_candidate(
+        app,invalid,request_id,"plugin-key",planner=True,
+    )) is None
+    invalid={**row,"diagnostics":{**row["diagnostics"],"network_stream_native_pagehide_during_stream":True}}
+    assert asyncio.run(recovery._verified_native_dom_abort_candidate(
+        app,invalid,request_id,"plugin-key",planner=True,
+    )) is None
+
+    malformed=_native_dom_report(request_id,'{"tool_calls":[{"name":"github.unknown","arguments":{}}]}')
+    app.state.native_dom_evidence=NativeEvidence(malformed)
+    assert asyncio.run(recovery._verified_native_dom_abort_candidate(
+        app,row,request_id,"plugin-key",planner=True,
+    )) is None
+
+
 def test_aborterror_planner_snapshot_recovers_github_search_and_finalizes_tool_turn(tmp_path,monkeypatch):
     _,key,store,binding=_fixture(
         tmp_path,monkeypatch,initial=True,

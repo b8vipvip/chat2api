@@ -178,9 +178,13 @@ def _plugin_recovery_failure_text(stage, error, journal):
             and row["result"].get("status") == 200
             for row in journal
         )
+        if stage == "planner_model":
+            if has_saved_data:
+                return "GitHub 查询结果已保存，但下一轮工具规划请求未能完成。已保留已验证结果，请重试继续执行，无需重新授权。"
+            return "GitHub 工具规划请求未能完成，本轮工具尚未执行。请稍后重试，无需重新授权。"
         if has_saved_data:
-            return "GitHub 查询结果已保存，但模型整理回答失败。请重试生成回答，无需重新授权。"
-        return "GitHub 插件规划服务暂时不可用，尚未完成仓库读取。请稍后重试。"
+            return "GitHub 工具执行结果已保存，但最终回答生成失败。请重试生成最终回答，无需重新授权。"
+        return "GitHub 插件最终回答服务暂时不可用。请稍后重试，无需重新授权。"
     return "插件任务在安全校验或结果保存阶段未能完成，已安全停止。请重新发起查询。"
 
 
@@ -2010,6 +2014,13 @@ def _verified_planner_candidate(row, request_id, owner_key_id):
     ):
         if type(diagnostics.get(field)) is not int or diagnostics[field] != len(candidate):
             return None
+    return _valid_planner_json(candidate)
+
+
+def _valid_planner_json(candidate):
+    """Validate a complete allowlisted planner envelope before server-side policy checks."""
+    if not isinstance(candidate, str) or not candidate or len(candidate) > 12000:
+        return None
     try:
         parsed = json.loads(candidate)
     except (TypeError, ValueError):
@@ -2025,6 +2036,149 @@ def _verified_planner_candidate(row, request_id, owner_key_id):
         if (not isinstance(name, str) or name not in _TOOLS
                 or not isinstance(arguments, dict) or set(arguments) - _TOOLS[name]):
             return None
+    return candidate
+
+
+def _native_dom_single_text(report, *, max_chars):
+    """Extract one complete plain-text reply from a request-bound native DOM tree."""
+    if (not isinstance(report, dict)
+            or report.get("schema") != "request-native-dom-evidence-v1"
+            or report.get("scope") != "verified_native_assistant_selection"
+            or report.get("boundary") != "same_request_shared_assistant_message_id_v291"
+            or report.get("complete") is not True):
+        return None
+    counts = report.get("counts")
+    if not isinstance(counts, dict):
+        return None
+    # Planner/final-text recovery must not flatten links, media, tables, or
+    # opaque rich controls into an apparently complete but lossy answer.
+    for field in (
+        "images", "grids", "tables", "headings", "links",
+        "svg", "svg_large", "canvas", "canvas_large", "opaque_large",
+        "opaque_large_max_w", "opaque_large_max_h",
+    ):
+        if counts.get(field, 0) != 0:
+            return None
+    text_nodes = []
+    node_count = 0
+    allowed_tags = {
+        "reply", "div", "section", "article", "p", "span",
+        "strong", "em", "pre", "code", "blockquote", "br", "hr",
+    }
+
+    def visit(node):
+        nonlocal node_count
+        if not isinstance(node, dict):
+            return False
+        node_count += 1
+        tag = node.get("tag")
+        if tag == "#text":
+            if set(node) != {"tag", "text"} or not isinstance(node.get("text"), str):
+                return False
+            text_nodes.append(node["text"])
+            return True
+        if tag not in allowed_tags or node.get("link") is True or "image" in node:
+            return False
+        children = node.get("children", [])
+        if not isinstance(children, list):
+            return False
+        return all(visit(child) for child in children)
+
+    if not visit(report.get("root")) or len(text_nodes) != 1:
+        return None
+    raw = text_nodes[0]
+    # The evidence tree has one synthetic reply root which is excluded from
+    # the provider's rendered-node count.
+    if (node_count not in {counts.get("nodes"), counts.get("nodes", -1) + 1}
+            or len(raw) != counts.get("text_chars")):
+        return None
+    candidate = raw.strip()
+    if not candidate or len(candidate) > max_chars:
+        return None
+    return candidate
+
+
+async def _verified_native_dom_abort_candidate(app, row, request_id, owner_key_id, *, planner):
+    """Recover a complete single-message capture after a verified SSE marker and clone AbortError.
+
+    This does not change Broker finality or authorize a tool by itself. Planner
+    JSON still passes the allowlist, _parse_plan provenance checks, OAuth binding,
+    and provider permission checks. Mode 1 recovery is restricted to plain text.
+    """
+    if not isinstance(row, dict) or not owner_key_id:
+        return None
+    mode = str(row.get("execution_mode") or "")
+    if (row.get("request_id") != request_id
+            or row.get("api_key_id") != owner_key_id
+            or mode not in {"mode1", "mode2"}
+            or (row.get("web_chat_mode") is True) != (mode == "mode1")
+            or (not planner and mode != "mode1")
+            or row.get("status") not in {"error", "stalled"}
+            or row.get("response_text_available") is not False
+            or row.get("response_text") not in ("", None)
+            or row.get("response_text_provisional_unverified") is not True
+            or row.get("model_response_ok") is not True
+            or row.get("model_response_status") != 200
+            or row.get("model_authority_violation") is True
+            or "network stream ended without a verified assistant completion" not in str(row.get("error") or "").lower()):
+        return None
+    diagnostics = row.get("diagnostics")
+    if not isinstance(diagnostics, dict):
+        return None
+    required = {
+        "native_snapshot_server_committed": True,
+        "native_snapshot_state": "published",
+        "network_stream_phase": "error",
+        "network_stream_failure_stage": "read",
+        "network_stream_error_name": "AbortError",
+        "network_stream_abort_signal": True,
+        "network_stream_native_signal_initially_aborted": False,
+        "network_stream_native_signal_abort_observed": True,
+        "network_stream_native_pagehide_during_stream": False,
+        "network_stream_native_visibility_hidden_at_abort": False,
+        "network_stream_native_abort_visibility": "visible",
+        "network_stream_parser_assistant_role_seen": True,
+        "network_stream_terminal_marker_seen": True,
+        "network_stream_terminal_proof": False,
+        "network_stream_stale_relative_to_request": False,
+        "network_stream_http_status": 200,
+    }
+    if any(diagnostics.get(key) != value for key, value in required.items()):
+        return None
+    if diagnostics.get("model_authority_violation") is True:
+        return None
+    revision = diagnostics.get("native_snapshot_received_revision")
+    if type(revision) is not int or revision < 1:
+        return None
+    for field in ("network_stream_chunks", "network_stream_bytes"):
+        value = diagnostics.get(field)
+        if type(value) is not int or value <= 0:
+            return None
+    store = getattr(app.state, "native_dom_evidence", None)
+    getter = getattr(store, "get", None)
+    if not callable(getter):
+        return None
+    try:
+        report = await asyncio.to_thread(getter, request_id, owner_key_id)
+    except Exception:
+        return None
+    if not isinstance(report, dict) or report.get("request_id") != request_id:
+        return None
+    candidate = _native_dom_single_text(
+        report, max_chars=12000 if planner else 32000,
+    )
+    if candidate is None:
+        return None
+    if planner:
+        return _valid_planner_json(candidate)
+    try:
+        parsed = json.loads(candidate)
+    except (TypeError, ValueError):
+        parsed = None
+    if isinstance(parsed, dict) and ("tool_calls" in parsed or "function_call" in parsed):
+        return None
+    if '"tool_calls"' in candidate or '"function_call"' in candidate:
+        return None
     return candidate
 
 
@@ -2085,13 +2239,21 @@ async def _model(
             if row.get("status")=="completed" and isinstance(row.get("response_text"),str):
                 return row["response_text"],rid
             if row.get("status") in {"error","cancelled","stalled"}:
-                # A terminal Broker error is never replayed. Planner-only recovery
-                # may consume a complete, identity-bound JSON plan from the exact
-                # same request's committed native snapshot; final answers may not.
+                # Never replay a terminal Broker request. First try the narrow
+                # legacy planner snapshot path, then the request-owned complete
+                # native DOM sidecar for either Mode 2 planning or Mode 1 plain text.
                 if planner and row.get("status") in {"error","stalled"}:
                     candidate = _verified_planner_candidate(row,rid,row_owner_key_id)
                     if candidate is not None:
                         logger.warning("Recovered owner-bound native planner JSON after stream abort: request_id=%s chars=%s native_revision=%s",rid,len(candidate),row.get("diagnostics",{}).get("native_snapshot_received_revision"))
+                        return candidate,rid
+                if row.get("status") in {"error","stalled"}:
+                    candidate = await _verified_native_dom_abort_candidate(
+                        app,row,rid,principal.key_id,planner=planner,
+                    )
+                    if candidate is not None:
+                        logger.warning("Recovered complete owner-bound native DOM %s after stream abort: request_id=%s chars=%s",
+                                       mode,rid,len(candidate))
                         return candidate,rid
                 raise RuntimeError("original request failed")
             raise PendingOriginal()
@@ -2119,16 +2281,23 @@ async def _model(
         finally:
             request_execution_mode_context.reset(mode_token)
         if response.status_code != 200:
+            # The adapter persists terminal telemetry before returning. Re-read
+            # the exact reserved ID once; never redispatch an ambiguous request.
+            failed_row = telemetry.get(rid)
+            if not failed_row:
+                failed_row = (await asyncio.to_thread(telemetry.get_many_persisted,{rid})).get(rid)
             if planner:
-                # The adapter persists terminal telemetry before returning. Re-read
-                # the exact reserved ID once; never redispatch an ambiguous request.
-                failed_row = telemetry.get(rid)
-                if not failed_row:
-                    failed_row = (await asyncio.to_thread(telemetry.get_many_persisted,{rid})).get(rid)
                 candidate = _verified_planner_candidate(failed_row,rid,principal.key_id)
                 if candidate is not None:
                     logger.warning("Recovered owner-bound native planner JSON after stream abort: request_id=%s chars=%s native_revision=%s",rid,len(candidate),failed_row.get("diagnostics",{}).get("native_snapshot_received_revision"))
                     return candidate,rid
+            candidate = await _verified_native_dom_abort_candidate(
+                app,failed_row,rid,principal.key_id,planner=planner,
+            )
+            if candidate is not None:
+                logger.warning("Recovered complete owner-bound native DOM %s after stream abort: request_id=%s chars=%s",
+                               mode,rid,len(candidate))
+                return candidate,rid
             raise RuntimeError("model failed")
         text = json.loads(response.body)["choices"][0]["message"]["content"]
         if not isinstance(text,str) or not text.strip():
