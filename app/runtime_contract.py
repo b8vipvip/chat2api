@@ -86,6 +86,7 @@ def version_contract_payload(app: FastAPI) -> dict[str, Any]:
             "web_chat_github_planner_aborterror_only_v1": True,
             "web_chat_github_planner_argument_allowlist_v1": True,
             "web_chat_github_planner_native_identity_bound_v1": True,
+            "web_chat_github_planner_auto_resume_v1": True,
             "web_chat_viewport_safe_composer_v1": True,
             "web_chat_composer_tools_menu_portal_v1": True,
             "web_chat_inline_login_v1": True,
