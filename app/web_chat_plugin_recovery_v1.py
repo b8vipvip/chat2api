@@ -164,6 +164,30 @@ def _plugin_recovery_failure_text(stage, error, journal):
             "GitHub 写入请求可能已经执行，但结果未能可靠保存。为防止重复提交，系统没有重放该写入。"
             "请先重新读取目标文件、分支或 PR 状态，确认实际结果后再决定是否重试。"
         )
+    write_failure = next((
+        row for row in reversed(journal)
+        if isinstance(row, dict) and row.get("tool") in _GITHUB_WRITE_TOOLS
+        and isinstance(row.get("result"), dict) and row["result"].get("status") != 200
+    ), None)
+    if write_failure:
+        result = write_failure["result"]
+        write_status = result.get("status")
+        body = result.get("body") if isinstance(result.get("body"), dict) else {}
+        detail = _safe_recovery_error_detail(RuntimeError(str(body.get("detail") or "GitHub 未返回成功写入结果")))
+        detail_lower = detail.lower()
+        rejected_before_write = write_status in {400, 401, 403, 404, 422, 429} or any(
+            marker in detail_lower
+            for marker in ("尚未连接", "身份校验失败", "没有 push 权限", "权限不足", "已归档")
+        )
+        if rejected_before_write:
+            return (
+                f"GitHub 写入未执行或已被拒绝（HTTP {write_status}）：{detail}。"
+                "没有确认提交成功。请检查 OAuth 授权范围、仓库 push 权限或文件参数后再重试。"
+            )
+        return (
+            f"GitHub 写入结果未确认（HTTP {write_status}）：{detail}。"
+            "系统不会盲目重试；请先重新读取目标文件、分支或 PR 状态，确认是否已经写入后再决定是否重试。"
+        )
     if stage == "plugin_api_key_initialization":
         return "无法初始化账户的 Web Chat 插件专用 API Key。请检查账户 API Key 是否被停用、过期或额度耗尽。"
     if stage == "model_entitlement_validation":
@@ -174,13 +198,16 @@ def _plugin_recovery_failure_text(stage, error, journal):
     ):
         return "GitHub 授权、账户绑定或访问权限发生变化，已安全停止。请检查 GitHub 插件连接后重新发起查询。"
     if stage in {"provider_result_persistence", "provider_progress_persistence"}:
-        return "GitHub 已返回结果，但服务未能安全保存查询进度。为避免重复读取，已停止本次任务，请重新发起查询。"
+        return (
+            "GitHub 已返回结果，但服务未能安全保存查询进度。"
+            "请先重新读取目标文件、分支或 PR 状态；确认前不要重复提交写入。"
+        )
     if status == 429:
         return "GitHub API 暂时触发访问频率限制，已安全停止。请稍后重试。"
     if stage == "provider_execution" and isinstance(error, PermissionError):
         return "GitHub 查询执行租约已失效，已安全停止。请重新发起查询。"
     if stage == "provider_execution":
-        return "读取 GitHub 仓库时服务暂时不可用，已安全停止。请稍后重试。"
+        return "GitHub 工具执行时服务暂时不可用，已安全停止。请先检查目标状态，确认没有成功写入后再重试。"
     if stage in {"planner_model", "final_model"}:
         has_saved_data = any(
             isinstance(row, dict) and isinstance(row.get("result"), dict)
