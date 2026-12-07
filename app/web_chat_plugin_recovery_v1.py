@@ -236,6 +236,38 @@ def _safe_recovery_error_detail(error):
     )
     return detail[:240]
 
+async def _request_telemetry_row(app, request_id):
+    """Read one exact request row, including its durable copy after a restart."""
+    telemetry = getattr(app.state, "telemetry", None)
+    if telemetry is None or not isinstance(request_id, str) or not request_id:
+        return None
+    row = telemetry.get(request_id) if callable(getattr(telemetry, "get", None)) else None
+    if not row and callable(getattr(telemetry, "get_many_persisted", None)):
+        rows = await asyncio.to_thread(telemetry.get_many_persisted, {request_id})
+        row = rows.get(request_id) if isinstance(rows, dict) else None
+    return row if isinstance(row, dict) else None
+
+
+def _retryable_mode2_planner_row(row, request_id, owner_key_id):
+    """Only a terminal, owner-bound, side-effect-free Mode 2 failure may be replanned."""
+    if not isinstance(row, dict):
+        return False
+    if (row.get("request_id") != request_id
+            or row.get("api_key_id") != owner_key_id
+            or row.get("execution_mode") != "mode2"
+            or row.get("web_chat_mode") is True
+            or row.get("status") not in {"error", "stalled"}
+            or row.get("response_text_available") is not False
+            or row.get("model_authority_violation") is True):
+        return False
+    response_status = row.get("model_response_status")
+    if response_status in {400, 401, 403, 404, 409}:
+        return False
+    if row.get("model_response_ok") is not True and response_status not in {429, 500, 502, 503, 504}:
+        return False
+    return True
+
+
 def _next_account_repo_pages(journal, user_text):
     """Return only provenance-backed next pages for an explicit account inventory task."""
     asset_request = _is_github_asset_analysis_request(user_text)
@@ -2335,8 +2367,31 @@ async def _model(
                                mode,rid,len(candidate))
                 return candidate,rid
             raise RuntimeError("model failed")
-        text = json.loads(response.body)["choices"][0]["message"]["content"]
+        try:
+            payload = json.loads(response.body)
+            text = payload["choices"][0]["message"]["content"]
+        except (TypeError, ValueError, KeyError, IndexError, AttributeError):
+            text = ""
         if not isinstance(text,str) or not text.strip():
+            # A Worker can observe an upstream HTTP 200 while the cloned SSE
+            # reader ends with AbortError. In that case the adapter may return
+            # an empty compatibility body even though a complete, request-owned
+            # native DOM capture was committed. Reuse only the same strict
+            # owner/request/abort checks as the non-200 recovery path.
+            failed_row = await _request_telemetry_row(app,rid)
+            if planner and failed_row is not None:
+                candidate = _verified_planner_candidate(failed_row,rid,principal.key_id)
+                if candidate is not None:
+                    logger.warning("Recovered owner-bound native planner JSON from empty HTTP 200 body: request_id=%s chars=%s",
+                                   rid,len(candidate))
+                    return candidate,rid
+            candidate = await _verified_native_dom_abort_candidate(
+                app,failed_row,rid,principal.key_id,planner=planner,
+            )
+            if candidate is not None:
+                logger.warning("Recovered complete owner-bound native DOM %s from empty HTTP 200 body: request_id=%s chars=%s",
+                               mode,rid,len(candidate))
+                return candidate,rid
             raise ValueError("empty model output")
         return text,rid
     finally:
@@ -2657,11 +2712,39 @@ async def recover_one(app, key):
                 reservation=await asyncio.to_thread(store.reserve_plugin_planner,*key,holder,next_round)
                 prompt = _planner_prompt(bindings)
                 stage = "planner_model"
-                text,rid = await _model(app,uid,conversation,model,
-                    reservation,messages+_tool_messages(history_journal+journal)+[{"role":"system","content":prompt}],
-                    planner=True,key=key,holder=holder,plugin_principal=plugin_principal,
-                    web_principal=web_principal,
-                    max_tokens=12000 if _github_write_requested(current_user_text) else 600)
+                planner_messages = messages+_tool_messages(history_journal+journal)+[{"role":"system","content":prompt}]
+                try:
+                    text,rid = await _model(app,uid,conversation,model,
+                        reservation,planner_messages,
+                        planner=True,key=key,holder=holder,plugin_principal=plugin_principal,
+                        web_principal=web_principal,
+                        max_tokens=12000 if _github_write_requested(current_user_text) else 600)
+                except RuntimeError:
+                    # A previous planner reservation is never replayed while
+                    # pending/unknown. If its exact Mode 2 row is terminal and
+                    # owner-bound, however, it is safe to issue a new planner
+                    # request ID: no provider tool runs inside Mode 2 itself.
+                    failed_row = await _request_telemetry_row(app,reservation.get("request_id",""))
+                    if (reservation.get("new") is True
+                            or not _retryable_mode2_planner_row(
+                                failed_row,reservation.get("request_id",""),plugin_principal.key_id)):
+                        raise
+                    retry_reservation = await asyncio.to_thread(
+                        store.reserve_plugin_planner,*key,holder,next_round,
+                        retry_failed_request_id=reservation["request_id"],
+                    )
+                    if not retry_reservation or retry_reservation.get("new") is not True:
+                        raise
+                    reservation = retry_reservation
+                    logger.warning(
+                        "Retrying terminal failed Mode 2 planner request with a new reserved ID: round=%s previous_request_id=%s retry_request_id=%s",
+                        next_round,failed_row.get("request_id"),reservation.get("request_id"),
+                    )
+                    text,rid = await _model(app,uid,conversation,model,
+                        reservation,planner_messages,
+                        planner=True,key=key,holder=holder,plugin_principal=plugin_principal,
+                        web_principal=web_principal,
+                        max_tokens=12000 if _github_write_requested(current_user_text) else 600)
                 planned_calls = _parse_plan(
                     text,user_text,journal,bindings,max_tool_calls-calls,
                     original=next_round==1,context_journal=history_journal,
@@ -2750,6 +2833,27 @@ async def recover_one(app, key):
             "Web Chat plugin recovery stopped safely: stage=%s error_type=%s detail=%s",
             stage, type(error).__name__, _safe_recovery_error_detail(error),
         )
+        if stage == "planner_model" and not isinstance(error,PermissionError) and not write_outcome_uncertain:
+            active_reservation = locals().get("reservation")
+            active_request_id = active_reservation.get("request_id","") if isinstance(active_reservation,dict) else ""
+            failed_row = await _request_telemetry_row(app,active_request_id)
+            if _retryable_mode2_planner_row(failed_row,active_request_id,plugin_principal.key_id):
+                try:
+                    retry = await asyncio.to_thread(
+                        store.plugin_task,*key,"retry",holder,retry_after_seconds=5,
+                    )
+                except Exception as retry_error:
+                    logger.warning(
+                        "Web Chat plugin planner retry could not be scheduled: error_type=%s",
+                        type(retry_error).__name__,
+                    )
+                else:
+                    if retry.get("granted") and not retry.get("retry_exhausted"):
+                        logger.warning(
+                            "Web Chat plugin planner retry scheduled with durable checkpoint: request_id=%s retry_at=%s",
+                            active_request_id,retry.get("retry_at"),
+                        )
+                        return False
         failure_text = _plugin_recovery_failure_text(stage,error,journal)
         finalized = await asyncio.to_thread(
             store.finish_plugin_recovery,*key,holder,failure_text,events=events,

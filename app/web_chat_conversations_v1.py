@@ -977,7 +977,8 @@ class WebChatConversationStoreV1:
         return (row, payload, message) if message is not None else None
 
     def reserve_plugin_planner(self, user_id: str, cid: str, mid: str, holder: str,
-                               round_number: int) -> dict | None:
+                               round_number: int, *,
+                               retry_failed_request_id: str = "") -> dict | None:
         if type(round_number) is not int or not 1 <= round_number <= 36:
             raise ValueError("invalid recovery planning round")
         key = (user_id,cid,mid)
@@ -999,7 +1000,23 @@ class WebChatConversationStoreV1:
                 "SELECT request_id FROM web_chat_plugin_planner_requests WHERE user_id=? AND conversation_id=? AND message_id=? AND round=?",
                 (*key,round_number)).fetchone()
             if row:
-                return {"request_id":row["request_id"],"new":False}
+                previous_id = str(row["request_id"])
+                if retry_failed_request_id and previous_id == retry_failed_request_id:
+                    # The caller may rotate only a terminal, owner-verified Mode 2
+                    # planner request. The compare-and-swap prevents concurrent
+                    # recovery workers from creating multiple replacement IDs.
+                    rid = "req_plugin_plan_" + hashlib.sha256(
+                        json.dumps((*key,round_number,previous_id)).encode()
+                    ).hexdigest()[:40]
+                    updated = conn.execute(
+                        "UPDATE web_chat_plugin_planner_requests SET request_id=? "
+                        "WHERE user_id=? AND conversation_id=? AND message_id=? AND round=? AND request_id=?",
+                        (rid,*key,round_number,previous_id),
+                    )
+                    if updated.rowcount == 1:
+                        conn.commit()
+                        return {"request_id":rid,"new":True,"retry_of":previous_id}
+                return {"request_id":previous_id,"new":False}
             rid = "req_plugin_plan_" + hashlib.sha256(json.dumps((*key,round_number)).encode()).hexdigest()[:40]
             conn.execute("INSERT INTO web_chat_plugin_planner_requests VALUES (?,?,?,?,?)",(*key,round_number,rid))
             conn.commit()
@@ -1161,8 +1178,11 @@ class WebChatConversationStoreV1:
     def plugin_task(self, user_id: str, conversation_id: str, message_id: str,
                     operation: str, holder: str = "",
                     checkpoint: dict[str, Any] | None = None,
-                    tool_event_limit: int = 6) -> dict[str, Any]:
+                    tool_event_limit: int = 6,
+                    retry_after_seconds: int = 5) -> dict[str, Any]:
         if type(tool_event_limit) is not int or tool_event_limit not in {6, 36}:
+            return {"state":"invalid","granted":False}
+        if type(retry_after_seconds) is not int or not 1 <= retry_after_seconds <= 300:
             return {"state":"invalid","granted":False}
         if operation == "checkpoint":
             checkpoint = _normalize_plugin_checkpoint(checkpoint)
@@ -1212,6 +1232,7 @@ class WebChatConversationStoreV1:
                 )
             granted = False
             resumed_checkpoint = None
+            retry_exhausted = False
             if (operation == "takeover" and row and state == "interrupted"
                     and float(row["expires_at"]) > 0 and holder != row["holder"]
                     and (not row["holder"].startswith("srv_") or holder.startswith("srv_"))):
@@ -1384,6 +1405,30 @@ class WebChatConversationStoreV1:
                                      json.dumps(conversation_payload, ensure_ascii=False, separators=(",", ":")),
                                      *key[:2]),
                                 )
+                elif operation == "retry":
+                    pending = self._plugin_server_pending(connection,key,holder)
+                    saved = connection.execute(
+                        "SELECT payload FROM web_chat_plugin_checkpoints "
+                        "WHERE user_id=? AND conversation_id=? AND message_id=?", key,
+                    ).fetchone()
+                    if pending and saved and json.loads(saved["payload"]).get("auto_resume") is True:
+                        attempts = connection.execute(
+                            "SELECT attempts FROM web_chat_plugin_takeovers "
+                            "WHERE user_id=? AND conversation_id=? AND message_id=?", key,
+                        ).fetchone()
+                        if attempts and int(attempts["attempts"]) >= 3:
+                            # Keep the lease live so the caller can persist one
+                            # terminal failure instead of leaving a pending turn
+                            # that can never be recovered.
+                            retry_exhausted = True
+                            granted = True
+                        else:
+                            state, granted = "interrupted", True
+                            connection.execute(
+                                "UPDATE web_chat_plugin_tasks SET state='interrupted',expires_at=? "
+                                "WHERE user_id=? AND conversation_id=? AND message_id=?",
+                                (now + retry_after_seconds,*key),
+                            )
                 elif operation in {"completed", "interrupted"}:
                     state, granted = operation, True
                     connection.execute(
@@ -1391,6 +1436,10 @@ class WebChatConversationStoreV1:
                         "WHERE user_id=? AND conversation_id=? AND message_id=?", (state, *key),
                     )
             result = {"state": state, "granted": granted}
+            if operation == "retry":
+                result["retry_exhausted"] = retry_exhausted
+                if granted and not retry_exhausted:
+                    result["retry_at"] = now + retry_after_seconds
             if resumed_checkpoint is not None:
                 result["checkpoint"] = resumed_checkpoint
                 journal = connection.execute("""

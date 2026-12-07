@@ -2818,3 +2818,173 @@ def test_plugin_mode2_uses_dedicated_user_key_and_mode1_final_uses_webchat_ident
     assert store.plugin_task(*key, "status")["state"] == "completed"
 
     assert raw_plugin_token not in json.dumps(conversation, ensure_ascii=False)
+
+
+
+def test_plugin_planner_retry_yields_lease_and_preserves_pending_turn(tmp_path,monkeypatch):
+    clock,key,store,_ = _fixture(tmp_path,monkeypatch,initial=True)
+    first_holder = "srv_retry_first"
+    assert store.plugin_task(*key,"takeover",first_holder)["granted"] is True
+
+    scheduled = store.plugin_task(
+        *key,"retry",first_holder,retry_after_seconds=5,
+    )
+    assert scheduled["granted"] is True
+    assert scheduled["retry_exhausted"] is False
+    assert scheduled["state"] == "interrupted"
+    status = store.plugin_task(*key,"status")
+    assert status["state"] == "interrupted"
+    assert status["recoverable"] is True
+    assert status["server_finalized"] is False
+    conversation = store.get_for_user(*key[:2])
+    assistant = conversation["messages"][-1]
+    assert assistant["pending"] is True
+    assert assistant["recoveryStatus"] == "tool_planning"
+    assert store.expired_plugin_candidates() == []
+
+    clock[0] += 5
+    assert store.expired_plugin_candidates() == [key]
+    assert store.plugin_task(*key,"takeover","srv_retry_second")["granted"] is True
+
+
+def test_failed_planner_reservation_rotates_only_the_expected_request_id(tmp_path,monkeypatch):
+    _,key,store,_ = _fixture(tmp_path,monkeypatch,initial=True)
+    holder = "srv_retry_reservation"
+    assert store.plugin_task(*key,"takeover",holder)["granted"] is True
+    first = store.reserve_plugin_planner(*key,holder,1)
+    assert first["new"] is True
+
+    retried = store.reserve_plugin_planner(
+        *key,holder,1,retry_failed_request_id=first["request_id"],
+    )
+    assert retried["new"] is True
+    assert retried["request_id"] != first["request_id"]
+    assert retried["retry_of"] == first["request_id"]
+
+    stale_retry = store.reserve_plugin_planner(
+        *key,holder,1,retry_failed_request_id=first["request_id"],
+    )
+    assert stale_retry == {"request_id":retried["request_id"],"new":False}
+
+
+def test_model_recovers_complete_native_dom_planner_json_when_http_200_body_is_empty(monkeypatch):
+    request_id = "req_plugin_native_dom_empty_200_123456"
+    candidate = json.dumps({"tool_calls":[{
+        "name":"github.create_file",
+        "arguments":{
+            "repository":"wikia2/test-git","branch":"main","path":"snake.py",
+            "message":"Add Python Snake game","content":"print('snake')",
+        },
+    }]},ensure_ascii=False,separators=(",",":"))
+    row = _native_dom_abort_row(request_id,"plugin-key","mode2")
+    report = _native_dom_report(request_id,candidate)
+
+    class Telemetry:
+        def __init__(self):
+            self.row = None
+        def get(self,rid):
+            return self.row if rid == request_id else None
+        def get_many_persisted(self,ids):
+            return {request_id:self.row} if self.row is not None and request_id in ids else {}
+
+    class NativeEvidence:
+        def __init__(self):
+            self.calls = []
+        def get(self,rid,owner):
+            self.calls.append((rid,owner))
+            return report if rid == request_id and owner == "plugin-key" else None
+
+    telemetry = Telemetry()
+    evidence = NativeEvidence()
+    async def adapter(*args):
+        telemetry.row = row
+        return JSONResponse({"choices":[{"message":{"content":""}}]},status_code=200)
+
+    plugin = SimpleNamespace(
+        key_id="plugin-key",name="Web Chat plugin",kind="managed",
+        scopes=("chat","models"),auth_key_id="",
+    )
+    web = SimpleNamespace(
+        key_id="owner-key",name="Web Chat",kind="web_chat",
+        scopes=("chat","models"),auth_key_id="shared-key",
+    )
+    app = SimpleNamespace(state=SimpleNamespace(
+        telemetry=telemetry,native_dom_evidence=evidence,
+        chat_completions_adapter=adapter,
+    ))
+    monkeypatch.setattr(recovery,"_account",lambda app,uid:{"user_id":uid,"enabled":True})
+    monkeypatch.setattr(recovery,"web_chat_model_decision",lambda *args:{"allowed":True})
+    monkeypatch.setattr(recovery,"_request",lambda *args,**kwargs:SimpleNamespace(scope={}))
+
+    recovered,recovered_id = asyncio.run(recovery._model(
+        app,"alice",{"apiKeyId":"owner-key"},"gpt-6",
+        {"request_id":request_id,"new":True},[],planner=True,
+        plugin_principal=plugin,web_principal=web,
+    ))
+    assert recovered == candidate
+    assert recovered_id == request_id
+    assert evidence.calls == [(request_id,"plugin-key")]
+
+
+def test_planner_transport_abort_keeps_saved_results_pending_for_auto_resume(tmp_path,monkeypatch):
+    clock,key,store,binding = _fixture(
+        tmp_path,monkeypatch,initial=False,user_text="@GitHub Inspect owner/repo issue #12",
+    )
+    provider_calls = []
+    adapter_calls = []
+    telemetry_rows = {}
+
+    async def provider(*args):
+        provider_calls.append(args)
+        raise AssertionError("the saved provider result should be reused")
+
+    async def adapter(body,request,client,request_id,principal):
+        adapter_calls.append(request_id)
+        telemetry_rows[request_id] = {
+            "request_id":request_id,
+            "api_key_id":"owner-key",
+            "web_chat_mode":False,
+            "execution_mode":"mode2",
+            "status":"error",
+            "response_text":"",
+            "response_text_available":False,
+            "model_response_ok":True,
+            "model_response_status":200,
+            "model_authority_violation":False,
+            "error":"ChatGPT network stream ended without a verified assistant completion",
+            "diagnostics":{},
+        }
+        return JSONResponse({"detail":"upstream stream aborted"},status_code=502)
+
+    class Telemetry:
+        def get(self,request_id):
+            return telemetry_rows.get(request_id)
+        def get_many_persisted(self,request_ids):
+            return {request_id:telemetry_rows[request_id]
+                    for request_id in request_ids if request_id in telemetry_rows}
+
+    app = SimpleNamespace(state=SimpleNamespace(
+        web_chat_conversations=store,
+        plugin_oauth_store=object(),
+        execute_plugin_provider_tool=provider,
+        chat_completions_adapter=adapter,
+        telemetry=Telemetry(),
+    ))
+    assert store.expired_plugin_candidates() == [key]
+    assert asyncio.run(recovery.recover_one(app,key)) is False
+    assert len(adapter_calls) == 1
+    assert provider_calls == []
+
+    status = store.plugin_task(*key,"status")
+    assert status["state"] == "interrupted"
+    assert status["recoverable"] is True
+    assert status["server_finalized"] is False
+    saved = store.get_for_user(*key[:2])
+    assistant = saved["messages"][-1]
+    assert assistant["pending"] is True
+    assert assistant["recoveryStatus"] == "tool_planning"
+    assert assistant["toolEvents"]
+    assert assistant["toolEvents"][-1]["status"] == "completed"
+
+    clock[0] += 5
+    assert store.expired_plugin_candidates() == [key]
