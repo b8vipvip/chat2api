@@ -19,7 +19,7 @@
 .video-field-label{display:flex;align-items:center;gap:8px;margin:15px 0 7px;font-size:12px;font-weight:650}
 .video-field-label>span{color:var(--danger);font-size:10px;font-weight:550}
 .video-field-label small{color:var(--muted);font-size:10px;font-weight:450}
-.video-prompt-input,.video-negative-input{display:block;width:100%;resize:vertical;min-height:104px;padding:12px 13px;border:1px solid var(--line);border-radius:11px;outline:0;background:var(--panel2);color:var(--text);font:13px/1.65 inherit}
+.video-prompt-input,.video-negative-input{display:block;width:100%;resize:vertical;min-height:104px;padding:12px 13px;border:1px solid var(--line);border-radius:11px;outline:0;background:var(--panel2);color:var(--text);font:inherit;font-size:13px;line-height:1.65}
 .video-negative-input{min-height:58px}
 .video-prompt-input:focus,.video-negative-input:focus,.video-control input:focus,.video-control select:focus,.video-history-reference select:focus{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 15%,transparent)}
 .video-prompt-input::placeholder,.video-negative-input::placeholder{color:var(--muted)}
