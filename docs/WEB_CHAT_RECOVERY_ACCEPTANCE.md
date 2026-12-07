@@ -31,6 +31,19 @@ Pass criteria: owner-scoped replay resumes from the last acknowledged event ID, 
 
 Pass criteria: the same authenticated Worker and request ID are reconciled, the durable outbox is positively acknowledged, no duplicate generation is started, and no false completed state or duplicate usage charge is recorded.
 
+## C. Detached GitHub plugin task and mutation recovery
+
+1. From Web Chat submit an explicit write request such as `@github 帮我用 Python 写一个贪吃蛇游戏，直接写入 wikia2/test-git。`.
+2. Confirm the conversation mutation queues a server-owned plugin task. The browser must not run a second planner or call GitHub provider APIs for this turn.
+3. Confirm every planning round uses the dedicated user-owned Mode 2 plugin key, and the final answer uses the original Web Chat Mode 1 identity.
+4. Confirm successful provider results are committed before the next operation. Restart the API process after a completed read or write and verify completed results are restored without another provider call.
+5. Inject a crash after GitHub accepts a non-idempotent mutation but before the provider response is committed to SQLite. Recovery must mark that operation as outcome-unknown, must not replay it, must stop later mutations from the same plan, and must pass the uncertainty to the Mode 1 final answer.
+6. Confirm a normal GitHub file write includes `readback_verified=true`, a 40-character `commit_sha`, and the matching file content/Blob SHA. A missing or inconsistent readback must be reported as unconfirmed, never as success.
+7. Confirm the final user-visible answer contains the operation result, file path and Commit information where verified. It must not print raw GitHub API JSON, repository inventory pages, or the internal tool-call list.
+8. Inject model unavailability, GitHub permission denial, network interruption and readback mismatch. Each case must end with an accurate failure or uncertain state; no blind write retry is allowed.
+
+Pass criteria: completed reads and writes are not repeated after restart; an in-flight mutation with an ambiguous external outcome is never replayed; Mode 1 reports only verified outcomes; and all failures remain owner-scoped and recoverable without exposing credentials.
+
 ## Evidence to capture
 
 - Request ID and the last SSE event ID before the interruption.
