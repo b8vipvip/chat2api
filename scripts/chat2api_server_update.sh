@@ -418,7 +418,9 @@ replace_chat2api_container() {
     fi
   fi
   return 0
-}rollback() {
+}
+
+rollback() {
   [[ "$CODE_SWITCHED" == "true" ]] || return 0
   ROLLBACK_COMMIT="${ROLLBACK_SOURCE_COMMIT:-$FROM_COMMIT}"
 
