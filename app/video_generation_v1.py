@@ -5,6 +5,7 @@ model-generated source code; a separate trusted renderer consumes the validated 
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import math
@@ -22,7 +23,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import ValidationError
 
-from .models import FileUploadRequest
+from .models import ChatCompletionRequest, FileUploadRequest
 from .responses_multimodal_input_v183 import validate_image_file
 
 _PRIVATE_HEADERS = {"Cache-Control": "private, no-store", "Vary": "Cookie"}
@@ -492,6 +493,38 @@ class VideoGenerationStore:
         temporary_manifest.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
         os.replace(temporary_manifest, manifest_path)
 
+    def claim_planning(self, task_id: str, user_id: str, owner_key_id: str) -> str:
+        token = uuid.uuid4().hex
+        now = time.time()
+        with self._db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """SELECT status,renderer_lease,lease_expires_at FROM video_tasks
+                   WHERE id=? AND owner_user_id=? AND owner_key_id=?""",
+                (task_id, user_id, owner_key_id),
+            ).fetchone()
+            if row is None:
+                raise KeyError("video task not found")
+            if row["status"] != "planning":
+                raise ValueError("video task is not waiting for scene planning")
+            if row["renderer_lease"] and float(row["lease_expires_at"] or 0) > now:
+                raise RuntimeError("AI 场景规划正在执行，请稍后查看任务状态")
+            conn.execute(
+                """UPDATE video_tasks SET renderer_lease=?,lease_expires_at=?,stage='AI 正在规划分镜',
+                   progress=5,updated_at=? WHERE id=?""",
+                (token, now + 900, _now(), task_id),
+            )
+        return token
+
+    def fail_planning(self, task_id: str, lease_token: str, error: str) -> None:
+        with self._db() as conn:
+            conn.execute(
+                """UPDATE video_tasks SET status='failed',stage='AI 场景规划失败',
+                   error=?,renderer_lease='',lease_expires_at=0,updated_at=?
+                   WHERE id=? AND status='planning' AND renderer_lease=?""",
+                (str(error)[:1200], _now(), task_id, lease_token),
+            )
+
     def get_task(self, task_id: str, user_id: str, owner_key_id: str) -> dict[str, Any] | None:
         with self._db() as conn:
             row = conn.execute(
@@ -510,22 +543,36 @@ class VideoGenerationStore:
         return [self._task(row, include_scene=False) or {} for row in rows]
 
     def set_scene_spec(self, task_id: str, user_id: str, owner_key_id: str,
-                       scene_spec: dict[str, Any]) -> dict[str, Any] | None:
+                       scene_spec: dict[str, Any], lease_token: str = "") -> dict[str, Any] | None:
         now = _now()
         encoded = json.dumps(scene_spec, ensure_ascii=False, separators=(",", ":"))
+        job_dir = self.jobs_dir / task_id
+        if job_dir.is_symlink() or not job_dir.is_dir():
+            raise ValueError("video task directory is invalid")
+        temporary = job_dir / "scene_spec.json.tmp"
+        scene_path = job_dir / "scene_spec.json"
+        temporary.write_text(encoded, encoding="utf-8")
+        os.replace(temporary, scene_path)
         with self._db() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT status FROM video_tasks WHERE id=? AND owner_user_id=? AND owner_key_id=?",
+                """SELECT status,renderer_lease,lease_expires_at FROM video_tasks
+                   WHERE id=? AND owner_user_id=? AND owner_key_id=?""",
                 (task_id, user_id, owner_key_id),
             ).fetchone()
             if row is None:
                 return None
             if row["status"] != "planning":
                 raise ValueError("task is no longer in the planning state")
+            if lease_token:
+                if row["renderer_lease"] != lease_token:
+                    raise ValueError("AI planning lease expired; retry the planning step")
+            elif row["renderer_lease"] and float(row["lease_expires_at"] or 0) > time.time():
+                raise RuntimeError("AI 场景规划正在执行，请稍后查看任务状态")
             conn.execute(
                 """UPDATE video_tasks SET scene_spec_json=?,status='queued',
-                   stage='场景规划完成，等待渲染器',progress=12,updated_at=?
+                   stage='场景规划完成，等待渲染器',progress=12,renderer_lease='',
+                   lease_expires_at=0,updated_at=?
                    WHERE id=? AND owner_user_id=? AND owner_key_id=?""",
                 (encoded, now, task_id, user_id, owner_key_id),
             )
@@ -715,6 +762,111 @@ def install_video_generation_v1(
         user, principal = await identity(request)
         return JSONResponse(task_or_404(task_id, str(user["user_id"]), principal.key_id),
                             headers=_PRIVATE_HEADERS)
+
+    @app.post("/api/user/video/tasks/{task_id}/plan")
+    async def user_video_plan_scene(task_id: str, request: Request) -> Response:
+        user, principal = await identity(request, mutation=True)
+        task = task_or_404(task_id, str(user["user_id"]), principal.key_id)
+        try:
+            lease_token = store.claim_planning(task_id, str(user["user_id"]), principal.key_id)
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error), headers=_PRIVATE_HEADERS) from None
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error), headers=_PRIVATE_HEADERS) from None
+
+        parameters = task["parameters"]
+        frames = parameters["duration_seconds"] * parameters["fps"]
+        system_prompt = "\n".join([
+            "你是专业程序化 3D 动画导演。把用户需求转换成安全、受限、可验证的 Blender 场景 DSL JSON。",
+            "只返回 JSON 对象，不要 Markdown、解释、Python、JavaScript、shell 命令或任何可执行代码。",
+            "顶层结构：version=1,title,summary,environment,objects,shots,lights,audio。",
+            "environment 可包含 background RGB、ground_color RGB、ground 字符串、star_count 整数。",
+            "objects 为 1 到 80 项，每项含唯一 id、type、position、scale、rotation、material，可选 motion。允许 type：sphere,cube,cylinder,cone,torus,plane,rock,astronaut,habitat,planet,tree,robot,vehicle,solar_panel,text。",
+            "material 只能含 color RGB(0..1)、metallic(0..1)、roughness(0..1)、emission(0..20)，可选 image_reference 整数索引（仅当用户上传了参考图时，索引从 0 开始）。motion 为最多 120 个关键帧，每项只含 frame、position、rotation、scale。",
+            "shots 为 1 到 8 项，每项含 id、start_frame、end_frame、camera；camera 含 position、target、focal_length(18..120)。镜头必须在时间线上连贯合理。",
+            "lights 最多 12 项，type 只能 area、point、sun；含 position、color、energy、size。audio 只含 enabled、mood、base_frequency。",
+            "总帧数必须严格为 " + str(frames) + "，帧率 " + str(parameters["fps"]) + "，时长 " + str(parameters["duration_seconds"]) + " 秒，分辨率 " + parameters["resolution"] + "，比例 " + parameters["aspect_ratio"] + "，风格 " + parameters["style"] + "，镜头运动 " + parameters["camera_motion"] + "。",
+            "如果用户要求把参考图实际显示在画面中，可将 image_reference 放在对应物体的 material 中，并创建 plane 物体；否则只把参考图作为视觉风格参考。",
+            "不要输出 schema 以外字段，不要把提示词、图片 URL、文件名或用户隐私写入 scene_spec。",
+        ])
+        user_content = [
+            "用户视频需求：\n" + task["prompt"] +
+            "\n负面提示词：\n" + (task["negative_prompt"] or "无") +
+            "\n请结合用户上传的参考图生成完整场景 JSON，总帧数为 " + str(frames) + "。"
+        ]
+        content_parts = [{"type": "text", "text": user_content[0]}]
+        try:
+            for file_id in task["reference_file_ids"]:
+                stored, payload = validate_image_file(request.app.state.file_store, file_id, principal)
+                data_url = "data:" + stored.mime_type + ";base64," + base64.b64encode(payload).decode("ascii")
+                content_parts.append({"type": "image_url", "image_url": {"url": data_url}})
+            decision_module = __import__("app.web_chat_identity_v1", fromlist=["web_chat_model_decision"])
+            decision = decision_module.web_chat_model_decision(request.app, principal, task["model"])
+            if decision.get("allowed") is not True:
+                raise HTTPException(status_code=403, detail={
+                    "code": "model_not_entitled",
+                    "message": "当前账户不允许使用该视频规划模型",
+                    "reason": decision.get("reason"),
+                    "model": decision.get("model"),
+                }, headers=_PRIVATE_HEADERS)
+            body = ChatCompletionRequest(
+                model=task["model"],
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": content_parts},
+                ],
+                stream=False,
+                timeout=900,
+                max_completion_tokens=6000,
+            )
+            request.scope["chat2api_mode1_web_chat"] = True
+            request.scope["chat2api_web_chat_user_id"] = str(user["user_id"])
+            from .telemetry import request_execution_mode_context
+            mode_token = request_execution_mode_context.set("mode1")
+            try:
+                adapter = request.app.state.chat_completions_adapter
+                response = await adapter(body, request, None, "req_vidplan_" + uuid.uuid4().hex, principal)
+            finally:
+                request_execution_mode_context.reset(mode_token)
+            status_code = int(getattr(response, "status_code", 200))
+            response_body = getattr(response, "body", None)
+            if status_code >= 400:
+                detail = "AI 场景规划请求失败"
+                if response_body:
+                    try:
+                        error_payload = json.loads(response_body.decode("utf-8"))
+                        detail = str(error_payload.get("error", {}).get("message") or error_payload.get("detail") or detail)
+                    except Exception:
+                        pass
+                raise RuntimeError(detail[:600])
+            if isinstance(response_body, bytes):
+                payload = json.loads(response_body.decode("utf-8"))
+            elif isinstance(response, dict):
+                payload = response
+            else:
+                raise RuntimeError("AI 场景规划没有返回 JSON 响应")
+            message_content = payload.get("choices", [{}])[0].get("message", {}).get("content")
+            if isinstance(message_content, list):
+                message_content = "\n".join(str(part.get("text") or "") for part in message_content if isinstance(part, dict))
+            if not isinstance(message_content, str):
+                raise RuntimeError("AI 没有返回有效的场景 JSON")
+            source = message_content.strip()
+            start = source.find("{")
+            end = source.rfind("}")
+            if start < 0 or end <= start:
+                raise ValueError("AI 返回内容不是有效 JSON 场景方案")
+            scene_spec = json.loads(source[start:end + 1])
+            scene_spec = validate_scene_spec(scene_spec, parameters, len(task["reference_file_ids"]))
+            updated = store.set_scene_spec(task_id, str(user["user_id"]), principal.key_id, scene_spec, lease_token)
+            if updated is None:
+                raise HTTPException(status_code=404, detail="video task not found", headers=_PRIVATE_HEADERS)
+            return JSONResponse(updated, headers=_PRIVATE_HEADERS)
+        except HTTPException:
+            store.fail_planning(task_id, lease_token, "AI 场景规划请求被拒绝")
+            raise
+        except Exception as error:
+            store.fail_planning(task_id, lease_token, str(error))
+            raise HTTPException(status_code=502, detail=str(error)[:600], headers=_PRIVATE_HEADERS) from None
 
     @app.post("/api/user/video/tasks/{task_id}/scene")
     async def user_video_submit_scene(task_id: str, request: Request) -> Response:
