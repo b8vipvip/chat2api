@@ -204,7 +204,7 @@ runtime_sha_for_container() {
 }
 
 only_docker_compose_dirty() {
-  local paths=() path=""
+  local paths=() path="" untracked=()
   mapfile -t paths < <({
     git -C "$APP_DIR" diff --name-only
     git -C "$APP_DIR" diff --cached --name-only
@@ -213,7 +213,9 @@ only_docker_compose_dirty() {
     [[ -z "$path" ]] && continue
     [[ "$path" == "docker-compose.yml" ]] || return 1
   done
-  return 0
+  # Untracked files in the Docker build context are not represented by the Git bundle.
+  mapfile -t untracked < <(git -C "$APP_DIR" ls-files --others --exclude-standard -- app chrome_extension scripts Dockerfile requirements.txt .dockerignore)
+  (( ${#untracked[@]} == 0 ))
 }
 
 prepare_github_known_hosts() {
@@ -586,7 +588,7 @@ if [[ -e "$LOCAL_COMPOSE_BACKUP_FILE" || -L "$LOCAL_COMPOSE_BACKUP_FILE" ]]; the
 fi
 case "$REQUEST_ACTION" in
   update) write_status "running" "starting" "2" "主机更新助手已接管更新任务" ;;
-  pin) write_status "running" "starting" "2" "主机更新助手已接管定版任务" ;;
+  pin) CI_STATUS="not_required"; write_status "running" "starting" "2" "主机更新助手已接管定版任务" ;;
   restore) write_status "running" "starting" "2" "主机更新助手已接管定版恢复任务" ;;
   *) log "unsupported updater action: $REQUEST_ACTION"; exit 74 ;;
 esac
@@ -608,14 +610,14 @@ esac
 FROM_COMMIT="$(git -C "$APP_DIR" rev-parse HEAD)"
 normalize_legacy_updater_mode
 tracked_dirty="$(git -C "$APP_DIR" status --porcelain --untracked-files=no)"
-if [[ -n "$tracked_dirty" ]]; then
-  if [[ "$REQUEST_ACTION" == "pin" ]]; then
-    if ! only_docker_compose_dirty; then
-      log "定版前发现 docker-compose.yml 以外的 tracked 本地修改，拒绝创建不完整代码快照"
-      printf '%s\n' "$tracked_dirty"
-      exit 4
-    fi
-  elif ! prepare_local_compose_override; then
+if [[ "$REQUEST_ACTION" == "pin" ]]; then
+  if ! only_docker_compose_dirty; then
+    log "定版前发现非 compose 本地修改或 Docker 构建上下文中的未跟踪文件，拒绝创建不完整代码快照"
+    printf '%s\n' "$tracked_dirty"
+    exit 4
+  fi
+elif [[ -n "$tracked_dirty" ]]; then
+  if ! prepare_local_compose_override; then
     log "tracked working tree is dirty outside the supported docker-compose.yml local override; refusing destructive update"
     printf '%s\n' "$tracked_dirty"
     exit 4

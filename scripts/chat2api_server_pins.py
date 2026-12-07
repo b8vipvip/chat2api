@@ -117,6 +117,8 @@ def verify_pin(worktree: Path,data_dir: Path,pin_id: str) -> dict[str,Any]:
     matching=[line.split() for line in heads if line.split() and line.split()[0]==sha]
     if len(matching)!=1 or len(matching[0])<2: raise RuntimeError("定版备份不包含索引声明的 Commit SHA")
     ref_name=matching[0][1]
+    expected_ref=f"refs/chat2api/server-pins/{pin_id}"
+    if ref_name!=expected_ref: raise RuntimeError("定版备份包含非预期 Git 引用")
     if ref_name.startswith("-") or any(ch.isspace() for ch in ref_name): raise RuntimeError("定版备份包含无效 Git 引用")
     try: _git(worktree,"cat-file","-e",f"{sha}^{{commit}}")
     except RuntimeError:

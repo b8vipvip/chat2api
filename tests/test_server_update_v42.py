@@ -176,6 +176,8 @@ def test_update_console_and_host_scripts_use_narrow_systemd_boundary():
     assert 'REQUEST_ACTION="$(read_request_field action)"' in updater
     assert 'REQUEST_ACTION" == "restore"' in updater
     assert 'chat2api_server_pins.py' in updater
+    assert 'git -C "$APP_DIR" ls-files --others --exclude-standard -- app chrome_extension scripts Dockerfile requirements.txt .dockerignore' in updater
+    assert 'CI_STATUS="not_required"' in updater
     assert 'ROLLBACK_SOURCE_COMMIT' in updater
     assert 'read-request-id "$REQUEST_FILE"' in updater
     assert 'read-build-cache "$REQUEST_FILE"' in updater

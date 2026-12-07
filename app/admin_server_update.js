@@ -79,10 +79,10 @@
 
     <div class="panel" id="updPinsPanel" style="margin-top:14px">
       <div style="display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap">
-        <div><h3 style="margin:0">定版列表</h3><div class="muted">保存服务器实际运行代码的 Git Bundle；恢复时重新校验 SHA-256、执行精确 SHA CI 和健康检查。</div></div>
+        <div><h3 style="margin:0">定版列表</h3><div class="muted">备份服务器当前运行 Commit 对应的 Git Bundle，并记录完整 SHA 与 SHA-256；恢复时重新校验备份、执行精确 SHA CI、完整镜像构建和健康检查。</div></div>
       </div>
       <div id="updPins" style="display:grid;gap:10px;margin-top:12px"><div class="muted">正在读取定版记录…</div></div>
-      <p class="muted" style="margin:12px 0 0">定版只备份代码，不包含 .env、数据库、data/ 业务数据或 Docker 配置；恢复不会覆盖这些持久化数据。</p>
+      <p class="muted" style="margin:12px 0 0">恢复会切换受 Git 管理的代码与版本文件（包括仓库内 docker-compose.yml）；当前 .env、数据库及 data/ 业务数据会保留。本地 docker-compose.yml 覆盖会按更新器的三方合并规则保留。</p>
     </div>
 
     <div class="panel" style="margin-top:14px">
@@ -170,7 +170,7 @@
         ? `已回滚 ${(data.rollback_commit || "").slice(0, 12)}`
         : rollbackState === "failed" ? "回滚失败"
         : rollbackState === "not_required" ? "未触发" : "回滚进行中");
-    const ciLabels = {pending:"等待校验",success:"全部通过",failure:"失败",timeout:"超时",unavailable:"不可用"};
+    const ciLabels = {pending:"等待校验",success:"全部通过",failure:"失败",timeout:"超时",unavailable:"不可用",not_required:"无需校验"};
     setText("updCiStatus", ciLabels[String(data.ci_status || "")] || (data.ci_status || "未开始"));
     setText("updFailedCheck", data.failed_check || "-");
     setText("updErrorDetail", data.error_detail || "无");
@@ -184,7 +184,7 @@
     const log = $("updLogs");
     if (log) log.scrollTop = log.scrollHeight;
     $("updStart").disabled = running || !data.updater_installed;
-    $("updStart").textContent = running ? (operation === "restore" ? "正在恢复定版…" : "服务端正在更新…") : "检查并智能更新";
+    $("updStart").textContent = running ? (operation === "restore" ? "正在恢复定版…" : operation === "pin" ? "正在创建定版…" : "服务端正在更新…") : "检查并智能更新";
     $("updPin").disabled = running || !canPin;
     $("updPin").textContent = running && operation === "pin" ? "定版中…" : "定版";
     $("updUseBuildCache").disabled = running;
