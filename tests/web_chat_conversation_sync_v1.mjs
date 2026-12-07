@@ -689,7 +689,7 @@ test("ordinary conversation switching remains available while another conversati
   });
   const start=source.indexOf("  function setActiveConversation(");
   const end=source.indexOf("  function deleteConversation(",start);
-  const open=vm.runInContext(source.slice(start,end)+"\\nsetActiveConversation",ctx);
+  const open=vm.runInContext(source.slice(start,end)+"\nsetActiveConversation",ctx);
   open(target.id);
   assert.equal(state.activeConversationId,target.id);
   assert.equal(state.streaming,true);
