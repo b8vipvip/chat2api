@@ -834,14 +834,16 @@ def test_github_repository_issue_pull_request_commit_and_file_read_tools(tmp_pat
 
 
 @pytest.mark.parametrize(
-    ("private_repos", "granted_scopes", "expected_mode"),
+    ("private_repos", "granted_scopes", "expected_private_reauth", "expected_repository_url", "expected_visibility"),
     [
-        (True, ["read:user"], "upgrade"),
-        (False, ["read:user", "repo"], "downgrade"),
+        (True, ["read:user"], True, "https://api.github.com/users/octocat/repos", None),
+        (True, ["read:user", "public_repo"], True, "https://api.github.com/user/repos", "public"),
+        (False, ["read:user", "repo"], False, "https://api.github.com/user/repos", "public"),
     ],
 )
-def test_github_scope_change_requires_reauthorization_and_blocks_tools(
-    tmp_path: Path, private_repos: bool, granted_scopes: list[str], expected_mode: str,
+def test_github_private_scope_mismatch_keeps_public_tools_available(
+    tmp_path: Path, monkeypatch, private_repos: bool, granted_scopes: list[str],
+    expected_private_reauth: bool, expected_repository_url: str, expected_visibility: str | None,
 ):
     app = make_app(tmp_path)
     store: PluginOAuthStore = app.state.plugin_oauth_store
@@ -849,35 +851,221 @@ def test_github_scope_change_requires_reauthorization_and_blocks_tools(
         "github", enabled=True, client_id="gh-client",
         client_secret="gh-secret", private_repos=private_repos,
     )
+    calls = []
+
+    class FakeResponse:
+        status_code = 200
+        headers = {}
+        def __init__(self, payload):
+            self.payload = payload
+        def json(self):
+            return self.payload
+        def raise_for_status(self):
+            return None
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def get(self, url, **kwargs):
+            calls.append((url, kwargs.get("params") or {}))
+            if url == "https://api.github.com/user":
+                return FakeResponse({"id": 42, "login": "octocat"})
+            assert url == expected_repository_url
+            params = kwargs.get("params") or {}
+            if expected_visibility is None:
+                assert params["type"] == "owner"
+                return FakeResponse([
+                    {"full_name": "octocat/owned-public", "private": False},
+                ])
+            assert params["visibility"] == expected_visibility
+            assert params["affiliation"] == "owner,collaborator,organization_member"
+            return FakeResponse([
+                {"full_name": "octocat/owned-public", "private": False},
+                {"full_name": "partner/collab-public", "private": False},
+                {"full_name": "org/team-public", "private": False},
+                {"full_name": "org/hidden-private", "private": True},
+            ])
+
+    monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
     with TestClient(app) as client:
-        user = register(client, "github-scope@example.com")
+        user = register(client, "github-public-policy@example.com")
         store.save_connection(
             user["user_id"], "github", "42", "octocat",
-            "github-scope-token", "", granted_scopes, None,
+            "github-public-policy-token", "", granted_scopes, None,
         )
         login = client.post(
             "/api/user/login",
-            json={"email": "github-scope@example.com", "password": PASSWORD},
+            json={"email": "github-public-policy@example.com", "password": PASSWORD},
             headers=ORIGIN,
         )
         assert login.status_code == 200
 
         catalog = client.get("/api/user/plugins")
-        assert catalog.status_code == 200
         github = next(row for row in catalog.json()["data"] if row["id"] == "github")
-        assert github["reauthorization_required"] is True
-        assert github["reauthorization_mode"] == expected_mode
-        assert github["scopes"] == granted_scopes
+        assert github["reauthorization_required"] is False
+        assert github["reauthorization_mode"] == ""
+        assert github["private_access_reauthorization_required"] is expected_private_reauth
+        assert github["private_access_limited"] is (not private_repos)
+        assert github["write_authorization_required"] is (not bool({"public_repo", "repo"} & set(granted_scopes)))
 
-        denied = client.post(
-            "/api/user/plugins/github/tools/search_repositories",
-            headers=ORIGIN, json={"query": "chat2api"},
+        response = client.post(
+            "/api/user/plugins/github/tools/list_user_repositories",
+            headers=ORIGIN, json={},
         )
-        assert denied.status_code == 409
-        if expected_mode == "upgrade":
-            assert "授予 repo 权限" in denied.json()["detail"]
+        assert response.status_code == 200, response.text
+        names = {row["full_name"] for row in response.json()["data"]}
+        assert "org/hidden-private" not in names
+        if expected_visibility is None:
+            assert names == {"octocat/owned-public"}
         else:
-            assert "撤销旧 repo 权限" in denied.json()["detail"]
+            assert names == {"octocat/owned-public", "partner/collab-public", "org/team-public"}
+        assert response.json()["summary"]["visibility_scope"] == "public_only"
+        assert response.json()["summary"]["private_access_available"] is False
+        assert calls[1][0] == expected_repository_url
+
+
+def test_github_legacy_repo_scope_cannot_read_private_repository_when_admin_disables_private_access(
+    tmp_path: Path, monkeypatch,
+):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider(
+        "github", enabled=True, client_id="gh-client",
+        client_secret="gh-secret", private_repos=False,
+    )
+    calls = []
+
+    class FakeResponse:
+        status_code = 200
+        headers = {}
+        def json(self):
+            return {"private": True, "archived": False, "default_branch": "main"}
+        def raise_for_status(self):
+            return None
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def get(self, url, **kwargs):
+            calls.append(url)
+            if url == "https://api.github.com/repos/acme/private":
+                return FakeResponse()
+            raise AssertionError("Private repository content must not be requested: " + url)
+
+    monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+    with TestClient(app) as client:
+        user = register(client, "github-private-read-denied@example.com")
+        store.save_connection(
+            user["user_id"], "github", "42", "octocat",
+            "broad-repo-token", "", ["read:user", "repo"], None,
+        )
+        login = client.post(
+            "/api/user/login",
+            json={"email": "github-private-read-denied@example.com", "password": PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+        response = client.post(
+            "/api/user/plugins/github/tools/get_file_contents",
+            headers=ORIGIN,
+            json={"repository": "acme/private", "path": "secret.txt"},
+        )
+        assert response.status_code == 403
+        assert "管理员已关闭私有仓库访问" in response.json()["detail"]
+        assert calls == ["https://api.github.com/repos/acme/private"]
+
+
+def test_github_broad_scope_code_search_requires_one_verified_public_repository(
+    tmp_path: Path, monkeypatch,
+):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider(
+        "github", enabled=True, client_id="gh-client",
+        client_secret="gh-secret", private_repos=False,
+    )
+    calls = []
+
+    class FakeResponse:
+        status_code = 200
+        headers = {}
+        def __init__(self, payload):
+            self.payload = payload
+        def json(self):
+            return self.payload
+        def raise_for_status(self):
+            return None
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def get(self, url, **kwargs):
+            calls.append((url, kwargs.get("params") or {}))
+            if url == "https://api.github.com/repos/acme/public":
+                return FakeResponse({"private": False})
+            if url == "https://api.github.com/repos/acme/private":
+                return FakeResponse({"private": True})
+            if url == "https://api.github.com/search/code":
+                return FakeResponse({
+                    "total_count": 1, "incomplete_results": False,
+                    "items": [{
+                        "repository": {"full_name": "acme/public"}, "path": "src/main.py",
+                        "html_url": "https://github.com/acme/public/blob/main/src/main.py",
+                        "sha": "a" * 40,
+                    }],
+                })
+            raise AssertionError("Unexpected GitHub URL: " + url)
+
+    monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+    with TestClient(app) as client:
+        user = register(client, "github-code-search-policy@example.com")
+        store.save_connection(
+            user["user_id"], "github", "42", "octocat",
+            "broad-repo-token", "", ["read:user", "repo"], None,
+        )
+        login = client.post(
+            "/api/user/login",
+            json={"email": "github-code-search-policy@example.com", "password": PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+
+        unscoped = client.post(
+            "/api/user/plugins/github/tools/search_code",
+            headers=ORIGIN, json={"query": "parser"},
+        )
+        assert unscoped.status_code == 403
+        assert calls == []
+
+        public = client.post(
+            "/api/user/plugins/github/tools/search_code",
+            headers=ORIGIN, json={"query": "repo:acme/public parser"},
+        )
+        assert public.status_code == 200, public.text
+        assert public.json()["data"][0]["repository"] == "acme/public"
+        assert calls == [
+            ("https://api.github.com/repos/acme/public", None),
+            ("https://api.github.com/search/code", {"q": "repo:acme/public parser", "per_page": 10, "page": 1}),
+        ]
+
+        private = client.post(
+            "/api/user/plugins/github/tools/search_code",
+            headers=ORIGIN, json={"query": "repo:acme/private parser"},
+        )
+        assert private.status_code == 403
+        assert calls[-1][0] == "https://api.github.com/repos/acme/private"
 
 
 @pytest.mark.parametrize(
@@ -3070,7 +3258,7 @@ def test_github_public_write_authorization_is_explicit_and_scope_limited(tmp_pat
         assert "public_repo" not in private_scope
         assert _github_write_scope_available(False, ["read:user","repo"]) is True
         assert _github_write_scope_available(False, ["read:user","public_repo"]) is True
-        assert _github_write_scope_available(True, ["read:user","public_repo"]) is False
+        assert _github_write_scope_available(True, ["read:user","public_repo"]) is True
         assert _github_write_scope_available(True, ["read:user","repo"]) is True
 
 

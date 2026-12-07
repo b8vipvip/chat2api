@@ -533,19 +533,17 @@ def _scope_list(value: Any) -> list[str]:
 
 
 def _github_scope_mismatch(private_repos: bool, granted_scopes: Any) -> str:
-    """Return the required OAuth scope transition, if the saved grant is stale."""
+    """Report missing private-repository authorization without blocking public access."""
     scopes = set(_scope_list(granted_scopes))
-    has_private_repo_scope = "repo" in scopes
-    if private_repos and not has_private_repo_scope:
+    if private_repos and "repo" not in scopes:
         return "upgrade"
-    if not private_repos and has_private_repo_scope:
-        return "downgrade"
     return ""
 
 
 def _github_write_scope_available(private_repos: bool, granted_scopes: Any) -> bool:
+    """Both public_repo and repo authorize public-repository writes."""
     scopes = set(_scope_list(granted_scopes))
-    return "repo" in scopes if private_repos else bool({"public_repo","repo"} & scopes)
+    return bool({"public_repo", "repo"} & scopes)
 
 
 class PluginOAuthStore:
@@ -887,15 +885,16 @@ def plugin_connection_binding(store, user_id: str, provider_id: str) -> str | No
     connection = store.connection(user_id,provider_id)
     if not config or not config.get("enabled") or not connection:
         return None
-    if provider_id == "github" and _github_scope_mismatch(bool(config.get("private_repos")),connection.get("scopes")):
-        return None
     subject = str(connection.get("provider_subject") or "")
     if not subject:
         return None
-    # Stable over ordinary OAuth refresh; changes when the connected account
-    # or scope changes. Never use or expose access/refresh tokens.
-    return hashlib.sha256(json.dumps([provider_id,subject,connection.get("created_at"),
-        sorted(connection.get("scopes") or [])],separators=(",",":")).encode()).hexdigest()
+    # Bind durable results to the effective GitHub private-repository policy.
+    # A policy change invalidates cached results but does not disable public tools.
+    private_policy = bool(config.get("private_repos")) if provider_id == "github" else None
+    return hashlib.sha256(json.dumps([
+        provider_id, subject, connection.get("created_at"),
+        sorted(connection.get("scopes") or []), private_policy,
+    ],separators=(",",":")).encode()).hexdigest()
 
 
 def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
@@ -1025,18 +1024,22 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                 _github_scope_mismatch(bool(public.get("private_repos")), connection.get("scopes"))
                 if provider_id == "github" and connection else ""
             )
-            public["reauthorization_required"] = bool(scope_transition)
-            public["reauthorization_mode"] = scope_transition
-            public["reauthorization_reason"] = (
-                "管理员已启用私有仓库访问，需要重新授权 GitHub repo 权限"
-                if scope_transition == "upgrade" else
-                "管理员已关闭私有仓库访问，需要撤销旧授权并重新连接"
-                if scope_transition == "downgrade" else ""
-            )
+            # A private-scope mismatch must never disable public repository tools.
+            public["reauthorization_required"] = False
+            public["reauthorization_mode"] = ""
+            public["reauthorization_reason"] = ""
             if provider_id == "github":
+                public["private_access_reauthorization_required"] = bool(
+                    connection and scope_transition == "upgrade"
+                )
+                public["private_access_reauthorization_mode"] = scope_transition
+                public["private_access_reauthorization_reason"] = (
+                    "当前 OAuth 授权尚未包含 repo Scope；公开仓库功能仍可正常使用。"
+                    if scope_transition == "upgrade" else ""
+                )
+                public["private_access_limited"] = not bool(public.get("private_repos"))
                 public["write_authorization_required"] = bool(
-                    connection and not scope_transition
-                    and not _github_write_scope_available(
+                    connection and not _github_write_scope_available(
                         bool(public.get("private_repos")), connection.get("scopes"),
                     )
                 )
@@ -1451,8 +1454,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
             raise HTTPException(503, "Plugin result journal unavailable", headers=_PRIVATE_HEADERS)
         # Cached results are still gated by a currently authorized connection.
         connection = store.connection(user_id, provider_id)
-        if not connection or (provider_id == "github" and _github_scope_mismatch(
-                bool(config.get("private_repos")), connection.get("scopes"))) or (
+        if not connection or (
                 provider_id == "slack" and _slack_missing_scopes(
                     tool_name, connection.get("scopes"), str(payload.get("channel") or ""))):
             raise HTTPException(409, "请重新连接插件账户并授予所需只读权限", headers=_PRIVATE_HEADERS)
@@ -1542,20 +1544,6 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
             missing = _slack_missing_scopes(tool_name, connection.get("scopes"), channel)
             if missing:
                 raise HTTPException(409, "Slack 授权缺少所需只读权限，请重新连接账户", headers=_PRIVATE_HEADERS)
-        if provider_id == "github" and connection:
-            scope_transition = _github_scope_mismatch(
-                bool(config.get("private_repos")), connection.get("scopes"),
-            )
-            if scope_transition == "upgrade":
-                raise HTTPException(
-                    409, "管理员已启用私有仓库访问；请重新授权 GitHub 账户以授予 repo 权限",
-                    headers=_PRIVATE_HEADERS,
-                )
-            if scope_transition == "downgrade":
-                raise HTTPException(
-                    409, "管理员已关闭私有仓库访问；请先断开并重新连接 GitHub，以撤销旧 repo 权限",
-                    headers=_PRIVATE_HEADERS,
-                )
         pagination: dict[str, Any] | None = None
         summary: dict[str, Any] | None = None
         try:
@@ -1572,8 +1560,20 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         "X-GitHub-Api-Version": "2022-11-28",
                     }
 
+                    repository_visibility_cache: dict[str, dict[str, Any]] = {}
+
                     async def github_request(method: str, url: str, **kwargs: Any) -> Any:
                         nonlocal token
+                        parsed_url = urlsplit(url)
+                        path_parts = [part for part in parsed_url.path.split("/") if part]
+                        if (not config.get("private_repos")
+                                and "repo" in set(_scope_list(connection.get("scopes") if connection else []))
+                                and parsed_url.scheme == "https"
+                                and parsed_url.netloc.lower() == "api.github.com"
+                                and len(path_parts) > 3 and path_parts[0] == "repos"):
+                            # A legacy broad repo grant must not bypass the administrator's
+                            # current public-only policy through any repository subresource.
+                            await github_repository_allowed(path_parts[1] + "/" + path_parts[2])
                         response = await _github_request_with_retry(client, method, url, **kwargs)
                         if response.status_code == 401:
                             # A provider-side 401 may be an expired access token even
@@ -1586,6 +1586,32 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 request_headers["Authorization"] = "Bearer " + token
                             response = await _github_request_with_retry(client, method, url, **kwargs)
                         return response
+
+                    async def github_repository_allowed(repository: str) -> dict[str, Any] | None:
+                        scopes = set(_scope_list(connection.get("scopes") if connection else []))
+                        if config.get("private_repos") or "repo" not in scopes:
+                            return None
+                        normalized = _github_repo_name(repository)
+                        cache_key = normalized.lower()
+                        cached = repository_visibility_cache.get(cache_key)
+                        if cached is not None:
+                            return cached
+                        response = await github_request(
+                            "GET", "https://api.github.com/repos/" + normalized,
+                            headers=github_headers,
+                        )
+                        response.raise_for_status()
+                        metadata = response.json()
+                        if not isinstance(metadata, dict) or type(metadata.get("private")) is not bool:
+                            raise HTTPException(502, "GitHub 仓库可见性信息格式无效，已拒绝访问", headers=_PRIVATE_HEADERS)
+                        if metadata.get("private") is True:
+                            raise HTTPException(
+                                403,
+                                "管理员已关闭私有仓库访问；当前连接仅允许通过 Chat2API 访问公开仓库",
+                                headers=_PRIVATE_HEADERS,
+                            )
+                        repository_visibility_cache[cache_key] = metadata
+                        return metadata
 
                     async def github_write_request(method: str, url: str, **kwargs: Any) -> Any:
                         """Send one non-idempotent GitHub write; never auto-retry ambiguous outcomes."""
@@ -1646,7 +1672,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 raise HTTPException(403, "当前 OAuth 授权不包含该私有仓库的访问范围，已拒绝写入", headers=_PRIVATE_HEADERS)
                         elif not ({"public_repo","repo"} & scopes):
                             raise HTTPException(
-                                409,
+                                403,
                                 "当前 GitHub 授权只有读取权限。公开仓库写入需要 public_repo 或 repo Scope，已拒绝写入",
                                 headers=_PRIVATE_HEADERS,
                             )
@@ -1657,6 +1683,14 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             if not isinstance(permissions, dict) or permissions.get("push") is not True:
                                 raise HTTPException(403, "当前 GitHub 账户对该仓库没有 push 权限，已拒绝写入", headers=_PRIVATE_HEADERS)
                         return metadata
+
+                    repository_read_metadata = None
+                    if tool_name not in _GITHUB_WRITE_TOOLS and tool_name != "search_issues":
+                        repository_value = payload.get("repository")
+                        if repository_value is not None:
+                            repository_read_metadata = await github_repository_allowed(
+                                _github_repo_name(repository_value),
+                            )
 
                     if tool_name == "list_user_repositories":
                         if set(payload) - {"page"}:
@@ -2046,6 +2080,11 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         query = query.strip() if isinstance(query, str) else ""
                         if not query or len(query) > 200:
                             raise HTTPException(422, "query must contain 1-200 characters", headers=_PRIVATE_HEADERS)
+                        if not config.get("private_repos"):
+                            if re.search(r"(?:^|\s)is:(?:private|internal)\b", query, re.IGNORECASE):
+                                raise HTTPException(403, "管理员已关闭私有仓库访问；仓库搜索仅允许公开仓库", headers=_PRIVATE_HEADERS)
+                            if not re.search(r"(?:^|\s)is:public\b", query, re.IGNORECASE):
+                                query += " is:public"
                         page = _github_page(payload.get("page"))
                         response = await github_request("GET", 
                             "https://api.github.com/search/repositories",
@@ -2059,7 +2098,8 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             "url": row.get("html_url"), "stars": row.get("stargazers_count"),
                             "language": row.get("language"), "private": row.get("private"),
                             "default_branch": row.get("default_branch"),
-                        } for row in raw.get("items", [])[:10] if isinstance(row, dict)]
+                        } for row in raw.get("items", [])[:10] if isinstance(row, dict)
+                            and (config.get("private_repos") or row.get("private") is False)]
                         pagination = {
                             "page": page, "per_page": 10, "has_more": _github_has_more(response),
                             "total_count": raw.get("total_count") if type(raw.get("total_count")) is int else None,
@@ -2067,12 +2107,19 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         }
                     elif tool_name == "get_repository":
                         repository = _github_repo_name(payload.get("repository"))
-                        response = await github_request("GET", 
-                            "https://api.github.com/repos/" + repository,
-                            headers=github_headers,
-                        )
-                        response.raise_for_status()
-                        row = response.json()
+                        if repository_read_metadata is not None:
+                            row = repository_read_metadata
+                        else:
+                            response = await github_request("GET", 
+                                "https://api.github.com/repos/" + repository,
+                                headers=github_headers,
+                            )
+                            response.raise_for_status()
+                            row = response.json()
+                        if not isinstance(row, dict) or type(row.get("private")) is not bool:
+                            raise HTTPException(502, "GitHub 仓库可见性信息格式无效", headers=_PRIVATE_HEADERS)
+                        if row.get("private") is True and not config.get("private_repos"):
+                            raise HTTPException(403, "当前 GitHub 管理策略不允许访问该私有仓库", headers=_PRIVATE_HEADERS)
                         data = [{
                             "full_name": row.get("full_name"),
                             "description": row.get("description"),
@@ -2204,6 +2251,11 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                     } for item in linked_nodes[:30] if isinstance(item, dict)
                                         and _GITHUB_REPO.fullmatch(str(((item.get("repository") or {}).get("nameWithOwner")) or ""))
                                         and type(item.get("number")) is int and 1 <= item["number"] <= 2_147_483_647]
+                                    if not config.get("private_repos") and "repo" in set(_scope_list(connection.get("scopes") if connection else [])):
+                                        linked_issue_refs = [
+                                            item for item in linked_issue_refs
+                                            if item["repository"].lower() == repository.lower()
+                                        ]
                                     linked_issues = list(dict.fromkeys([
                                         *linked_issues,
                                         *(item["number"] for item in linked_issue_refs if item["repository"].lower() == repository.lower()),
@@ -2285,6 +2337,11 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         } for item in nodes[:30] if isinstance(item, dict)
                             and _GITHUB_REPO.fullmatch(str(((item.get("repository") or {}).get("nameWithOwner")) or ""))
                             and type(item.get("number")) is int and 1 <= item["number"] <= 2_147_483_647]
+                        if not config.get("private_repos") and "repo" in set(_scope_list(connection.get("scopes") if connection else [])):
+                            linked_issue_refs = [
+                                item for item in linked_issue_refs
+                                if item["repository"].lower() == repository.lower()
+                            ]
                         has_more = page_info.get("hasNextPage") is True
                         next_cursor = page_info.get("endCursor") if has_more else None
                         if has_more and (not isinstance(next_cursor, str) or not next_cursor):
@@ -2464,6 +2521,22 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         query = query.strip() if isinstance(query, str) else ""
                         if not query or len(query) > 256:
                             raise HTTPException(422, "query must contain 1-256 characters", headers=_PRIVATE_HEADERS)
+                        scopes = set(_scope_list(connection.get("scopes") if connection else []))
+                        if not config.get("private_repos") and "repo" in scopes:
+                            repo_qualifiers = re.findall(
+                                r"(?<![A-Za-z0-9_.-])repo:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)",
+                                query, re.IGNORECASE,
+                            )
+                            if not repo_qualifiers or re.search(r"\b(?:OR|NOT)\b", query, re.IGNORECASE):
+                                raise HTTPException(
+                                    403,
+                                    "管理员已关闭私有仓库访问；代码搜索必须限定单个公开仓库 repo:owner/name",
+                                    headers=_PRIVATE_HEADERS,
+                                )
+                            if len(set(repo_qualifiers)) != 1:
+                                raise HTTPException(403, "当前仅允许在一个已验证的公开仓库内进行代码搜索", headers=_PRIVATE_HEADERS)
+                            for repository_name in sorted(set(repo_qualifiers), key=str.lower):
+                                await github_repository_allowed(_github_repo_name(repository_name))
                         page = _github_page(payload.get("page"))
                         response = await github_request("GET", 
                             "https://api.github.com/search/code",
@@ -2706,12 +2779,19 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         query = query.strip() if isinstance(query, str) else ""
                         if not query or len(query) > 200:
                             raise HTTPException(422, "query must contain 1-200 characters", headers=_PRIVATE_HEADERS)
+                        if not config.get("private_repos") and re.search(
+                                r"(?:^|\s)is:(?:private|internal)\b", query, re.IGNORECASE):
+                            raise HTTPException(403, "管理员已关闭私有仓库访问；Issue 搜索仅允许公开仓库", headers=_PRIVATE_HEADERS)
                         repository_value = payload.get("repository")
                         if repository_value is not None:
                             repository = _github_repo_name(repository_value)
                             if re.search(r"(?:^|\s)repo:", query, re.IGNORECASE):
                                 raise HTTPException(422, "Do not combine repository with a repo: search qualifier", headers=_PRIVATE_HEADERS)
+                            await github_repository_allowed(repository)
                             query = "repo:" + repository + " " + query
+                        if not config.get("private_repos") and not re.search(
+                                r"(?:^|\s)is:public\b", query, re.IGNORECASE):
+                            query += " is:public"
                         page = _github_page(payload.get("page"))
                         response = await github_request("GET", 
                             "https://api.github.com/search/issues",
