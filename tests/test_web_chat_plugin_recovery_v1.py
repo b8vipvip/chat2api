@@ -2972,7 +2972,8 @@ def test_planner_transport_abort_keeps_saved_results_pending_for_auto_resume(tmp
     ))
     assert store.expired_plugin_candidates() == [key]
     assert asyncio.run(recovery.recover_one(app,key)) is False
-    assert len(adapter_calls) == 1
+    assert len(adapter_calls) == 2, "one immediate fresh-ID retry is allowed before yielding to the durable scheduler"
+    assert adapter_calls[0] != adapter_calls[1], "a terminal planner request must never be replayed with the same request ID"
     assert provider_calls == []
 
     status = store.plugin_task(*key,"status")
@@ -3069,3 +3070,83 @@ def test_model_rejects_nonempty_unverified_http_200_planner_body_and_uses_native
     assert recovered != unverified_candidate
     assert recovered_id == request_id
     assert evidence.calls == [(request_id,"plugin-key")]
+
+
+
+def test_terminal_mode2_planner_abort_retries_once_and_reuses_saved_github_results(tmp_path,monkeypatch):
+    _clock,key,store,_binding = _fixture(
+        tmp_path,monkeypatch,initial=False,user_text="@GitHub Inspect owner/repo issue #12",
+    )
+    provider_calls=[]
+    adapter_calls=[]
+    telemetry_rows={}
+    final_answer="已根据已保存的 GitHub 结果完成检查。"
+
+    async def provider(*args):
+        provider_calls.append(args)
+        raise AssertionError("the completed GitHub result must be reused, not queried again")
+
+    async def adapter(body,request,client,request_id,principal):
+        mode2=request.scope.get("chat2api_plugin_execution") is True
+        mode1=request.scope.get("chat2api_mode1_web_chat") is True
+        adapter_calls.append((request_id,mode2,mode1,body))
+        if mode2 and len([call for call in adapter_calls if call[1]]) == 1:
+            telemetry_rows[request_id]={
+                "request_id":request_id,
+                "api_key_id":principal.key_id,
+                "web_chat_mode":False,
+                "execution_mode":"mode2",
+                "status":"error",
+                "response_text":"",
+                "response_text_available":False,
+                "response_text_provisional_unverified":True,
+                "model_response_ok":True,
+                "model_response_status":200,
+                "model_authority_violation":False,
+                "error":"ChatGPT network stream ended without a verified assistant completion",
+                "diagnostics":{
+                    "network_stream_phase":"error",
+                    "network_stream_error_name":"AbortError",
+                    "network_stream_native_signal_abort_observed":True,
+                    "network_stream_terminal_marker_seen":True,
+                    "network_stream_http_status":200,
+                },
+            }
+            return JSONResponse({"detail":"upstream stream aborted"},status_code=502)
+        if mode2:
+            return JSONResponse({"choices":[{"message":{"role":"assistant","content":'{"tool_calls":[]}'} }]})
+        assert mode1 and not mode2
+        assert any(
+            message.role=="tool" and "Existing issue" in str(message.content)
+            for message in body.messages
+        ), "the retry must retain the already persisted GitHub result"
+        return JSONResponse({"choices":[{"message":{"role":"assistant","content":final_answer}}]})
+
+    class Telemetry:
+        def get(self,request_id):
+            return telemetry_rows.get(request_id)
+        def get_many_persisted(self,request_ids):
+            return {request_id:telemetry_rows[request_id]
+                    for request_id in request_ids if request_id in telemetry_rows}
+
+    app=SimpleNamespace(state=SimpleNamespace(
+        web_chat_conversations=store,
+        plugin_oauth_store=object(),
+        execute_plugin_provider_tool=provider,
+        chat_completions_adapter=adapter,
+        telemetry=Telemetry(),
+    ))
+
+    assert asyncio.run(recovery.recover_one(app,key)) is True
+    assert len(adapter_calls)==3
+    planner_calls=[call for call in adapter_calls if call[1]]
+    assert len(planner_calls)==2
+    assert planner_calls[0][0] != planner_calls[1][0]
+    assert adapter_calls[-1][2] is True
+    assert provider_calls==[]
+
+    answer=store.get_for_user(*key[:2])["messages"][-1]
+    assert answer["pending"] is False
+    assert answer["recoveryStatus"]=="completed"
+    assert answer["content"]==final_answer
+    assert store.plugin_task(*key,"status")["state"]=="completed"

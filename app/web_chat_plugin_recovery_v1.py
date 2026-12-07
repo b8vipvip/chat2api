@@ -2746,9 +2746,12 @@ async def recover_one(app, key):
                     # owner-bound, however, it is safe to issue a new planner
                     # request ID: no provider tool runs inside Mode 2 itself.
                     failed_row = await _request_telemetry_row(app,reservation.get("request_id",""))
-                    if (reservation.get("new") is True
-                            or not _retryable_mode2_planner_row(
-                                failed_row,reservation.get("request_id",""),plugin_principal.key_id)):
+                    # A Mode 2 planner request has no provider side effects. Once its exact
+                    # request-owned telemetry row is terminal and retryable, rotate the
+                    # reserved ID even when this was the first reservation for the round.
+                    # Pending/unknown requests and any owner/mode mismatch remain fail-closed.
+                    if not _retryable_mode2_planner_row(
+                            failed_row,reservation.get("request_id",""),plugin_principal.key_id):
                         raise
                     retry_reservation = await asyncio.to_thread(
                         store.reserve_plugin_planner,*key,holder,next_round,

@@ -1,6 +1,6 @@
 from app.models import ChatCompletionRequest, ChatMessage
 from app.prompting import build_prompt
-from app.prompt_config import LEGACY_SYSTEM_DEFAULT_PREFIX, SYSTEM_DEFAULT_PREFIX, normalize_config
+from app.prompt_config import (LEGACY_SYSTEM_DEFAULT_PREFIX, PREVIOUS_READ_ONLY_SYSTEM_DEFAULT_PREFIX, SYSTEM_DEFAULT_PREFIX, normalize_config)
 
 
 def test_last_user_prompt_includes_instructions() -> None:
@@ -62,16 +62,19 @@ def test_last_user_prompt_remains_available_as_an_explicit_chat2api_extension() 
     assert build_prompt(messages, "last_user") == "Latest turn"
 
 
-def test_default_policy_allows_only_explicit_chat2api_web_chat_read_only_tools() -> None:
-    assert "explicit list of chat2api read-only tools" in SYSTEM_DEFAULT_PREFIX
+def test_default_policy_allows_only_explicitly_listed_web_chat_plugin_tools() -> None:
+    assert "explicit list of chat2api plugin tools" in SYSTEM_DEFAULT_PREFIX
+    assert "listed tools may be read or write operations" in SYSTEM_DEFAULT_PREFIX
+    assert "server enforces account ownership, OAuth scopes, provider permissions" in SYSTEM_DEFAULT_PREFIX
     assert "native ChatGPT Apps" in SYSTEM_DEFAULT_PREFIX
-    assert "authenticated, per-user, read-only plugin endpoint" in SYSTEM_DEFAULT_PREFIX
+    assert "read-only plugin endpoint" not in SYSTEM_DEFAULT_PREFIX
     assert "even when the user names one or asks you to use it" not in SYSTEM_DEFAULT_PREFIX
 
 
-def test_existing_blanket_deny_default_is_migrated_without_overwriting_custom_policy() -> None:
-    migrated = normalize_config({"system_default_prefix": LEGACY_SYSTEM_DEFAULT_PREFIX})
-    assert migrated["system_default_prefix"] == SYSTEM_DEFAULT_PREFIX
+def test_existing_builtin_defaults_are_migrated_without_overwriting_custom_policy() -> None:
+    for previous in (LEGACY_SYSTEM_DEFAULT_PREFIX, PREVIOUS_READ_ONLY_SYSTEM_DEFAULT_PREFIX):
+        migrated = normalize_config({"system_default_prefix": previous})
+        assert migrated["system_default_prefix"] == SYSTEM_DEFAULT_PREFIX
 
     custom = "Administrator-authored policy"
     preserved = normalize_config({"system_default_prefix": custom})
