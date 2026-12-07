@@ -181,6 +181,96 @@ def test_detached_scheduler_resumes_results_plans_and_finishes_conversation(tmp_
     assert not asyncio.run(recovery.recover_one(app,key))
 
 
+def test_ambiguous_github_file_write_is_not_replayed_after_service_restart(tmp_path,monkeypatch):
+    prompt="@github 帮我用 Python 写一个贪吃蛇游戏，直接写入 wikia2/test-git。"
+    clock,key,store,binding=_fixture(
+        tmp_path,monkeypatch,initial=True,tool_event_limit=36,user_text=prompt,
+    )
+    repository="wikia2/test-git"
+    first_holder="srv_write_before_crash"
+    assert store.plugin_task(*key,"takeover",first_holder,tool_event_limit=36)["granted"]
+
+    repository_args={"repository":repository}
+    directory_args={"repository":repository,"path":"","ref":"main"}
+    write_args={
+        "repository":repository,"path":"snake_game.py","content":"print('snake')\\n",
+        "message":"Add Python snake game","branch":"main",
+    }
+    plan_calls=[
+        {"name":"github.get_repository","arguments":repository_args},
+        {"name":"github.list_directory","arguments":directory_args},
+        {"name":"github.create_file","arguments":write_args},
+    ]
+    checkpoint={
+        "rounds":1,"tool_calls":2,"tool_events":[],"tool_event_limit":36,
+        "auto_resume":True,"resume_connections":{"github":binding},
+        "plan":{
+            "request_id":"req_plugin_plan_write_crash_1234567890",
+            "model":"gpt-6","start_tool_calls":0,"calls":plan_calls,
+        },
+    }
+    assert store.plugin_task(*key,"checkpoint",first_holder,checkpoint)["granted"]
+
+    completed_reads=[
+        ("github.get_repository",repository_args,{
+            "status":200,"body":{"data":[{
+                "full_name":repository,"default_branch":"main","private":False,
+            }]},"connection_binding":binding,
+        }),
+        ("github.list_directory",directory_args,{
+            "status":200,"body":{"data":[{"path":"README.md","type":"file"}],
+                "pagination":{"page":1,"has_more":False,"incomplete_results":False}},
+            "connection_binding":binding,
+        }),
+    ]
+    for tool,args,result in completed_reads:
+        result_key=(*key,first_holder,1,tool,args)
+        assert store.plugin_result(*result_key)["state"]=="claimed"
+        assert store.plugin_result(*result_key,result=result)["state"]=="completed"
+
+    # Simulate GitHub having accepted and completed the write, then the process
+    # dying before its provider response is committed to web_chat_plugin_results.
+    write_result_key=(*key,first_holder,1,"github.create_file",write_args)
+    assert store.plugin_result(*write_result_key,non_idempotent=True)["state"]=="claimed"
+    clock[0]+=181
+    reopened=conversations.WebChatConversationStoreV1(tmp_path)
+    provider_calls=[]
+    model_calls=[]
+
+    async def provider(user,provider_name,tool,args):
+        provider_calls.append((provider_name,tool,args))
+        raise AssertionError("an ambiguous GitHub write must never be re-executed")
+
+    async def adapter(body,request,client,rid,principal):
+        model_calls.append(rid)
+        serialized=json.dumps(body.model_dump(),ensure_ascii=False)
+        assert "GitHub 写入请求可能已经执行" in serialized
+        assert "不会再次执行这项写入" in serialized
+        assert request.scope.get("chat2api_mode1_web_chat") is True
+        return JSONResponse({"choices":[{"message":{"content":
+            "GitHub 写入状态暂不确定，系统没有重复提交。请先检查目标文件是否已经存在。"
+        }}]})
+
+    state=SimpleNamespace(
+        web_chat_conversations=reopened,plugin_oauth_store=object(),
+        execute_plugin_provider_tool=provider,chat_completions_adapter=adapter,
+        telemetry=SimpleNamespace(get=lambda rid:None,get_many_persisted=lambda ids:{}),
+    )
+    app=SimpleNamespace(state=state)
+    assert reopened.expired_plugin_candidates()==[key]
+    assert asyncio.run(recovery.recover_one(app,key))
+    assert provider_calls==[]
+    assert len(model_calls)==1
+
+    saved=reopened.get_for_user(*key[:2])
+    answer=saved["messages"][-1]
+    assert answer["content"]=="GitHub 写入状态暂不确定，系统没有重复提交。请先检查目标文件是否已经存在。"
+    assert answer["pending"] is False and answer["recoveryStatus"]=="completed"
+    write_event=next(event for event in answer["toolEvents"] if event["toolName"]=="github.create_file")
+    assert write_event["status"]=="failed"
+    assert "不确定" in write_event["output"]
+
+
 
 
 def test_github_file_write_requires_explicit_intent_directory_read_and_absent_target():
