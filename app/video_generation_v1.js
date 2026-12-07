@@ -1,0 +1,293 @@
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const state = { user:null, userId:"", keyId:"", references:[], pending:[], tasks:[], activeId:"", busy:false, poll:null, toast:null };
+  const statuses = {planning:"AI 规划中",queued:"等待渲染",rendering:"逐帧渲染",encoding:"合成 MP4",validating:"校验中",completed:"已完成",failed:"失败",cancelled:"已取消",stalled:"任务中断"};
+
+  function reqId() {
+    const value = window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID().replace(/-/g,"") : Date.now().toString(16)+Math.random().toString(16).slice(2);
+    return "req_vid" + value.slice(0,48);
+  }
+  function headers(extra) {
+    const value = Object.assign({"Accept":"application/json"},extra || {});
+    if(state.keyId)value["X-Chat2API-User-Key-ID"]=state.keyId;
+    if(state.userId)value["X-Chat2API-User-ID"]=state.userId;
+    return value;
+  }
+  async function api(path, options) {
+    const opts=options || {};
+    const response=await fetch(path,{credentials:"same-origin",cache:"no-store",method:opts.method || "GET",headers:headers(opts.headers),body:opts.body});
+    let payload=null;
+    if((response.headers.get("content-type") || "").includes("application/json")){try{payload=await response.json();}catch{}}
+    if(!response.ok){
+      const detail=payload && payload.detail;
+      const message=typeof detail==="string"?detail:(detail && detail.message) || (payload && payload.error && payload.error.message) || ("请求失败（HTTP "+response.status+"）");
+      const error=new Error(message);error.status=response.status;throw error;
+    }
+    return payload;
+  }
+  function toast(message){
+    const node=$("videoToast");node.textContent=String(message || "");node.classList.add("visible");
+    window.clearTimeout(state.toast);state.toast=window.setTimeout(()=>node.classList.remove("visible"),2600);
+  }
+  function error(message){$("videoFormError").textContent=String(message || "");}
+  function busy(value,label){
+    state.busy=Boolean(value);$("videoGenerateButton").disabled=state.busy;$("videoEnhancePromptButton").disabled=state.busy;
+    $("videoUploadReferenceButton").disabled=state.busy;
+    $("videoGenerateButton").textContent=state.busy?(label || "处理中…"):"✦ 生成视频";
+  }
+  function applyTheme(theme,persist){
+    const allowed=["light","dark","warm","ocean","forest","lavender"];
+    const selected=allowed.includes(theme)?theme:"light";
+    document.documentElement.dataset.theme=selected;$("videoThemeSelect").value=selected;
+    if(persist){try{localStorage.setItem("chat2api.webchat.theme",selected);}catch{}}
+  }
+  function bind(){
+    $("openVideoSidebar").addEventListener("click",()=>document.body.classList.add("sidebar-open"));
+    $("closeVideoSidebar").addEventListener("click",()=>document.body.classList.remove("sidebar-open"));
+    $("videoThemeSelect").addEventListener("change",e=>applyTheme(e.target.value,true));
+    $("videoLogoutButton").addEventListener("click",async()=>{try{await api("/api/user/logout",{method:"POST"});}catch{}window.location.assign("/chat");});
+    $("videoPrompt").addEventListener("input",()=>{$("videoPromptCount").textContent=$("videoPrompt").value.length+" / 8000";});
+    $("videoUploadReferenceButton").addEventListener("click",()=>$("videoReferenceInput").click());
+    $("videoReferenceInput").addEventListener("change",uploadReferences);
+    $("videoAddHistoricalReference").addEventListener("click",addHistoricalReference);
+    $("videoEnhancePromptButton").addEventListener("click",enhancePrompt);
+    $("videoGenerateButton").addEventListener("click",generate);
+    $("videoCancelButton").addEventListener("click",cancelTask);
+    $("videoViewSceneButton").addEventListener("click",()=>{$("videoSceneDetails").hidden=false;$("videoSceneDetails").open=!$("videoSceneDetails").open;});
+    $("videoNewProjectButton").addEventListener("click",newProject);
+  }
+  async function loadAccount(){
+    const me=await api("/api/user/me");state.user=me.user || {};state.userId=String(state.user.user_id || "");
+    if(!state.userId)throw new Error("账户身份不可用，请重新登录");
+    const name=String(state.user.display_name || state.user.email || "用户");
+    $("videoAccountName").textContent=name;$("videoAccountEmail").textContent=String(state.user.email || "");
+    $("videoAccountAvatar").textContent=Array.from(name)[0] || "U";
+    $("videoConnectionState").textContent="账户已连接";$("videoConnectionState").classList.add("ready");
+  }
+  async function loadSession(){
+    const session=await api("/api/user/chat/session");state.keyId=String(session.key_id || "");
+    if(!state.keyId)throw new Error("Web Chat 服务身份不可用");
+  }
+  async function loadModels(){
+    const result=await api("/api/user/chat/models");const rows=Array.isArray(result.data)?result.data:[];
+    const select=$("videoModelSelect");select.replaceChildren();
+    if(!rows.some(row=>row.id==="default")){const option=document.createElement("option");option.value="default";option.textContent="默认模型";select.appendChild(option);}
+    rows.forEach(row=>{if(!row || typeof row.id!=="string")return;const option=document.createElement("option");option.value=row.id;option.textContent=row.id==="default"?"默认模型":(row.name || row.id);select.appendChild(option);});
+    select.value=rows.some(row=>row.id==="default")?"default":(rows[0] && rows[0].id || "default");
+  }
+  async function loadReferences(){
+    const result=await api("/api/user/video/references?limit=40");state.references=Array.isArray(result.data)?result.data:[];
+    const select=$("videoHistoricalReference");select.replaceChildren();
+    const empty=document.createElement("option");empty.value="";empty.textContent=state.references.length?"选择一张历史参考图…":"暂无历史参考图";select.appendChild(empty);
+    state.references.forEach(row=>{const option=document.createElement("option");option.value=row.id;option.textContent=row.filename+" · "+new Date(row.created_at).toLocaleString();select.appendChild(option);});
+  }
+  async function loadTasks(){
+    const result=await api("/api/user/video/tasks?limit=30");state.tasks=Array.isArray(result.data)?result.data:[];
+    renderTaskList();
+    if(!state.activeId){const active=state.tasks.find(row=>["planning","queued","rendering","encoding","validating"].includes(row.status));if(active){state.activeId=active.id;await loadTask(active.id);}}
+  }
+  async function refreshTasks(){const result=await api("/api/user/video/tasks?limit=30");state.tasks=Array.isArray(result.data)?result.data:[];renderTaskList();}
+  function renderTaskList(){
+    const root=$("videoProjectList");root.replaceChildren();
+    if(!state.tasks.length){const empty=document.createElement("div");empty.className="muted-empty";empty.textContent="还没有视频项目";root.appendChild(empty);return;}
+    state.tasks.forEach(task=>{
+      const button=document.createElement("button");button.type="button";button.className="conversation-item"+(task.id===state.activeId?" active":"");
+      const wrapper=document.createElement("span");wrapper.style.minWidth="0";wrapper.style.flex="1";
+      const title=document.createElement("span");title.className="conversation-title";title.textContent=String(task.prompt || "未命名视频").slice(0,42);
+      const status=document.createElement("span");status.className="video-project-status";status.textContent=statuses[task.status] || task.status;
+      wrapper.append(title,status);button.appendChild(wrapper);button.addEventListener("click",()=>loadTask(task.id));root.appendChild(button);
+    });
+  }
+  function renderReferences(){
+    const root=$("videoReferenceGrid");root.replaceChildren();$("videoReferenceCount").textContent=state.pending.length+" / 4";
+    if(!state.pending.length){const empty=document.createElement("div");empty.className="video-reference-empty";empty.textContent="尚未添加参考图片";root.appendChild(empty);return;}
+    state.pending.forEach((item,index)=>{
+      const card=document.createElement("div");card.className="video-reference-item";
+      const image=document.createElement("img");image.alt=item.filename || "参考图片";image.src=item.objectUrl || item.preview_url || "";
+      const label=document.createElement("span");label.textContent=item.filename || "参考图片";
+      const remove=document.createElement("button");remove.type="button";remove.className="video-reference-remove";remove.textContent="×";remove.setAttribute("aria-label","移除参考图片");
+      remove.addEventListener("click",()=>{const old=state.pending.splice(index,1)[0];if(old.objectUrl)URL.revokeObjectURL(old.objectUrl);renderReferences();});
+      card.append(image,label,remove);root.appendChild(card);
+    });
+  }
+  async function compress(file){
+    if(!file.type.startsWith("image/"))throw new Error("请选择图片文件");
+    if(file.size>20*1024*1024)throw new Error("原始图片不能超过 20 MiB");
+    const bitmap=await createImageBitmap(file);const scale=Math.min(1,1600/Math.max(bitmap.width,bitmap.height));
+    const canvas=document.createElement("canvas");canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+    const ctx=canvas.getContext("2d");if(!ctx)throw new Error("浏览器不支持图片处理");
+    ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);bitmap.close();
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",0.84));
+    if(!blob || blob.size>3*1024*1024)throw new Error("图片压缩失败或文件过大");return blob;
+  }
+  function blobData(blob){
+    return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result || ""));reader.onerror=()=>reject(new Error("图片读取失败"));reader.readAsDataURL(blob);});
+  }
+  async function uploadReferences(event){
+    const files=Array.from(event.target.files || []);event.target.value="";
+    if(state.pending.length+files.length>4){error("最多添加 4 张参考图片");return;}
+    $("videoUploadReferenceButton").disabled=true;error("");
+    try{
+      for(const file of files){
+        const blob=await compress(file);const data=await blobData(blob);const comma=data.indexOf(",");
+        const filename=(file.name || "reference").replace(/\.[^.]+$/,"").slice(0,120)+".jpg";
+        const result=await api("/api/user/video/references",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({filename,mime_type:"image/jpeg",data_base64:data.slice(comma+1),purpose:"vision"})});
+        state.pending.push({id:result.id,filename:result.filename,mime_type:result.mime_type,preview_url:result.preview_url,dataUrl:data,objectUrl:URL.createObjectURL(blob)});
+      }
+      renderReferences();await loadReferences();
+    }catch(err){error(err.message || "参考图片上传失败");}
+    finally{$("videoUploadReferenceButton").disabled=false;}
+  }
+  async function referenceData(item){
+    if(item.dataUrl)return item.dataUrl;
+    const response=await fetch(item.preview_url || ("/api/user/chat/files/"+encodeURIComponent(item.id)+"/download"),{credentials:"same-origin",cache:"no-store",headers:headers()});
+    if(!response.ok)throw new Error("历史参考图读取失败");
+    const blob=await response.blob();if(!blob.type.startsWith("image/"))throw new Error("历史文件不是图片");
+    item.objectUrl=URL.createObjectURL(blob);item.dataUrl=await blobData(blob);return item.dataUrl;
+  }
+  async function addHistoricalReference(){
+    const id=$("videoHistoricalReference").value;if(!id)return;
+    if(state.pending.length>=4){error("最多添加 4 张参考图片");return;}
+    if(state.pending.some(item=>item.id===id)){toast("这张图片已经添加");return;}
+    const row=state.references.find(item=>item.id===id);if(!row)return;
+    try{const item=Object.assign({},row,{dataUrl:"",objectUrl:""});await referenceData(item);state.pending.push(item);renderReferences();error("");}
+    catch(err){error(err.message);}
+  }
+  async function ensureLastReference(){
+    if(!$("videoReuseLastReference").checked || state.pending.length)return;
+    if(!state.references.length)await loadReferences();
+    if(!state.references.length)throw new Error("当前账户没有可沿用的历史参考图");
+    const item=Object.assign({},state.references[0],{dataUrl:"",objectUrl:""});await referenceData(item);state.pending.push(item);renderReferences();
+  }
+  function parameters(){
+    return {duration_seconds:Number($("videoDuration").value),aspect_ratio:$("videoAspectRatio").value,resolution:$("videoResolution").value,fps:Number($("videoFps").value),style:$("videoStyle").value,camera_motion:$("videoCameraMotion").value,audio:$("videoAudioEnabled").checked,quality:$("videoQuality").value,seed:Number($("videoSeed").value || 0)};
+  }
+  async function mode1(messages,model){
+    const result=await api("/api/user/chat/completions",{method:"POST",headers:{"Content-Type":"application/json","X-Chat2API-Request-ID":reqId()},body:JSON.stringify({model:model || "default",messages,stream:false})});
+    const content=result.choices && result.choices[0] && result.choices[0].message && result.choices[0].message.content;
+    if(typeof content==="string")return content;
+    if(Array.isArray(content))return content.map(part=>typeof part==="string"?part:(part && part.text || "")).join("\n");
+    throw new Error("AI 没有返回有效内容");
+  }
+  async function enhancePrompt(){
+    const prompt=$("videoPrompt").value.trim();if(!prompt){error("请先填写视频提示词");return;}
+    busy(true,"正在优化提示词…");error("");
+    try{
+      const result=await mode1([{role:"system",content:"你是专业视频导演和提示词设计师。把用户描述优化成具体、自然、可执行的视频提示词，补充主体、环境、动作、镜头、光线、材质和情绪，但不改变核心意图。只返回优化后的中文提示词，不要解释。"},
+        {role:"user",content:"原始提示词："+prompt+"\n负面提示词："+$("videoNegativePrompt").value.trim()}],$("videoModelSelect").value);
+      $("videoPrompt").value=result.trim().slice(0,8000);$("videoPromptCount").textContent=$("videoPrompt").value.length+" / 8000";toast("提示词优化完成");
+    }catch(err){error(err.message || "提示词优化失败");}finally{busy(false);}
+  }
+  function planningPrompt(p){
+    const frames=p.duration_seconds*p.fps;
+    return [
+      "你是专业程序化 3D 动画导演。把用户需求转换成安全、受限、可验证的 Blender 场景 DSL JSON。",
+      "只返回 JSON 对象，不要 Markdown、解释、Python、JavaScript、shell 命令或任何可执行代码。",
+      "顶层结构：version=1,title,summary,environment,objects,shots,lights,audio。",
+      "environment 可包含 background RGB、ground_color RGB、ground 字符串、star_count 整数。",
+      "objects 为 1 到 80 项，每项含唯一 id、type、position、scale、rotation、material，可选 motion。允许 type：sphere,cube,cylinder,cone,torus,plane,rock,astronaut,habitat,planet,tree,robot,vehicle,solar_panel,text。",
+      "material 只能含 color RGB(0..1)、metallic(0..1)、roughness(0..1)、emission(0..20)。motion 为最多 120 个关键帧，每项只含 frame、position、rotation、scale。",
+      "shots 为 1 到 8 项，每项含 id、start_frame、end_frame、camera；camera 含 position、target、focal_length(18..120)。镜头必须在时间线上连续合理。",
+      "lights 最多 12 项，type 只能 area、point、sun；含 position、color、energy、size。audio 只含 enabled、mood、base_frequency。",
+      "总帧数必须严格为 "+frames+"，帧率 "+p.fps+"，时长 "+p.duration_seconds+" 秒，分辨率 "+p.resolution+"，比例 "+p.aspect_ratio+"，风格 "+p.style+"，镜头运动 "+p.camera_motion+"。",
+      "不要输出 schema 以外字段，不要把提示词、图片 URL、文件名或用户隐私写入 scene_spec。"
+    ].join("\n");
+  }
+  function parseScene(raw){
+    const text=String(raw || "").trim();
+    const start=text.indexOf("{"),end=text.lastIndexOf("}");
+    if(start<0 || end<=start)throw new Error("AI 返回内容不是有效 JSON 场景方案");
+    try{return JSON.parse(text.slice(start,end+1));}catch{throw new Error("AI 场景方案 JSON 格式错误，请重新生成");}
+  }
+  async function generate(){
+    if(state.busy)return;
+    const prompt=$("videoPrompt").value.trim();if(!prompt){error("请先填写视频提示词");$("videoPrompt").focus();return;}
+    let task=null;error("");busy(true,"正在创建任务…");
+    try{
+      await ensureLastReference();
+      const p=parameters(),model=$("videoModelSelect").value || "default";
+      const ids=state.pending.map(item=>item.id).filter(Boolean).slice(0,4);
+      task=await api("/api/user/video/tasks",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt,negative_prompt:$("videoNegativePrompt").value.trim(),model,parameters:p,reference_file_ids:ids,reuse_last_reference:$("videoReuseLastReference").checked})});
+      state.activeId=task.id;renderTask(task);await refreshTasks();
+      const text=["用户视频需求：",prompt,"负面提示词：",$("videoNegativePrompt").value.trim() || "无","请结合用户上传的参考图生成完整场景 JSON，总帧数为 "+(p.duration_seconds*p.fps)+"。"].join("\n");
+      const content=[{type:"text",text}];
+      for(const item of state.pending){const data=await referenceData(item);content.push({type:"image_url",image_url:{url:data}});}
+      busy(true,"AI 正在规划分镜…");
+      const raw=await mode1([{role:"system",content:planningPrompt(p)},{role:"user",content}],model);
+      const scene=parseScene(raw);
+      busy(true,"正在保存场景方案…");
+      const saved=await api("/api/user/video/tasks/"+encodeURIComponent(task.id)+"/scene",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({scene_spec:scene})});
+      renderTask(saved);await refreshTasks();toast("场景方案已生成并保存");startPolling();
+    }catch(err){
+      if(task && task.id){try{await api("/api/user/video/tasks/"+encodeURIComponent(task.id)+"/cancel",{method:"POST"});}catch{}await refreshTasks();}
+      error(err.message || "视频任务创建失败");
+    }finally{busy(false);}
+  }
+  function renderTask(task){
+    if(!task){
+      $("videoOutputTitle").textContent="视频预览";$("videoOutputSubtitle").textContent="生成完成后会在这里播放和下载。";
+      $("videoTaskStatus").textContent="等待创作";$("videoTaskStatus").className="video-status-pill idle";
+      $("videoProgressBlock").hidden=true;$("videoResultActions").hidden=true;$("videoSceneDetails").hidden=true;
+      $("videoPreview").hidden=true;$("videoPreview").removeAttribute("src");$("videoPreviewEmpty").hidden=false;return;
+    }
+    $("videoOutputTitle").textContent=String((task.scene_spec && task.scene_spec.title) || task.prompt || "视频项目").slice(0,120);
+    $("videoOutputSubtitle").textContent=task.stage || statuses[task.status] || "视频任务";
+    $("videoTaskStatus").textContent=statuses[task.status] || task.status;
+    const active=["planning","queued","rendering","encoding","validating"].includes(task.status);
+    const failed=["failed","cancelled","stalled"].includes(task.status);
+    $("videoTaskStatus").className="video-status-pill "+(task.status==="completed"?"success":(failed?"failed":(active?"running":"idle")));
+    $("videoProgressBlock").hidden=!(active || failed);
+    $("videoProgressStage").textContent=task.stage || statuses[task.status] || "";
+    const progress=Math.max(0,Math.min(100,Number(task.progress || 0)));
+    $("videoProgressPercent").textContent=progress+"%";$("videoProgressBar").style.width=progress+"%";
+    const order=["planning","scene","rendering","encoding","validating"];
+    const stage=task.status==="planning"?"planning":task.status==="queued"?"scene":task.status==="rendering"?"rendering":task.status==="encoding"?"encoding":task.status==="validating"?"validating":"";
+    const activeIndex=order.indexOf(stage);
+    document.querySelectorAll("#videoProgressSteps li").forEach(item=>{const index=order.indexOf(item.dataset.stage);item.classList.toggle("active",index===activeIndex && task.status!=="completed");item.classList.toggle("done",task.status==="completed" || (activeIndex>=0 && index<activeIndex));});
+    $("videoCancelButton").hidden=!active;
+    $("videoResultActions").hidden=task.status!=="completed";
+    $("videoSceneDetails").hidden=!task.scene_spec;
+    if(task.scene_spec)$("videoSceneSpec").textContent=JSON.stringify(task.scene_spec,null,2);
+    if(task.status==="completed" && task.download_url){
+      $("videoDownloadButton").href=task.download_url;
+      if($("videoPreview").dataset.taskId!==task.id){$("videoPreview").src=task.download_url;$("videoPreview").dataset.taskId=task.id;}
+      $("videoPreview").hidden=false;$("videoPreviewEmpty").hidden=true;
+    }else{
+      $("videoPreview").hidden=true;$("videoPreviewEmpty").hidden=false;
+      $("videoPreviewEmpty").querySelector("strong").textContent=task.status==="queued"?"场景方案已保存，等待渲染器":(task.status==="failed"?"视频生成失败":(task.status==="cancelled"?"任务已取消":"正在制作你的视频"));
+      $("videoPreviewEmpty").querySelector("span").textContent=task.error || task.stage || "任务会保存在账户中";
+    }
+  }
+  async function loadTask(id){
+    try{const task=await api("/api/user/video/tasks/"+encodeURIComponent(id));state.activeId=id;renderTaskList();renderTask(task);if(["completed","failed","cancelled","stalled"].includes(task.status))stopPolling();else startPolling();}
+    catch(err){error(err.message || "无法读取视频任务");}
+  }
+  async function cancelTask(){
+    if(!state.activeId)return;
+    try{const task=await api("/api/user/video/tasks/"+encodeURIComponent(state.activeId)+"/cancel",{method:"POST"});renderTask(task);await refreshTasks();toast("已提交取消请求");}
+    catch(err){error(err.message || "取消任务失败");}
+  }
+  function startPolling(){
+    stopPolling();state.poll=window.setInterval(async()=>{
+      if(!state.activeId || document.hidden)return;
+      try{const task=await api("/api/user/video/tasks/"+encodeURIComponent(state.activeId));renderTask(task);if(["completed","failed","cancelled","stalled"].includes(task.status)){stopPolling();await refreshTasks();}}
+      catch{}
+    },2200);
+  }
+  function stopPolling(){if(state.poll!==null)window.clearInterval(state.poll);state.poll=null;}
+  function newProject(){
+    $("videoPrompt").value="";$("videoNegativePrompt").value="";$("videoPromptCount").textContent="0 / 8000";
+    state.pending.forEach(item=>{if(item.objectUrl)URL.revokeObjectURL(item.objectUrl);});state.pending=[];state.activeId="";
+    $("videoReuseLastReference").checked=false;renderReferences();renderTask(null);renderTaskList();error("");$("videoPrompt").focus();
+  }
+  async function initialize(){
+    try{applyTheme(localStorage.getItem("chat2api.webchat.theme") || "light",false);}catch{applyTheme("light",false);}
+    bind();
+    try{await loadAccount();await loadSession();await loadModels();await loadReferences();await loadTasks();}
+    catch(err){if(err.status===401 || err.status===403){window.location.assign("/chat");return;}$("videoConnectionState").textContent="连接失败";$("videoConnectionState").classList.add("error");error(err.message || "生成视频模块初始化失败");}
+  }
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden && state.activeId)loadTask(state.activeId);});
+  window.addEventListener("pagehide",stopPolling);
+  initialize();
+})();
