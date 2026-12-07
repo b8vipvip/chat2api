@@ -13,6 +13,8 @@ import re
 import secrets
 import sqlite3
 import time
+import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -329,12 +331,20 @@ class VideoGenerationStore:
             )""")
             conn.execute("CREATE INDEX IF NOT EXISTS video_references_owner_created_idx ON video_references(owner_user_id, created_at DESC)")
 
+    @contextmanager
     def _db(self):
         conn = sqlite3.connect(self.db_path, timeout=20)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=20000")
         conn.execute("PRAGMA foreign_keys=ON")
-        return conn
+        try:
+            yield conn
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     @staticmethod
     def _task(row: sqlite3.Row | None, *, include_scene: bool = True) -> dict[str, Any] | None:
