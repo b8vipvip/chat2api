@@ -513,7 +513,8 @@ test("conversation switching and bootstrap cannot resurrect an image-only model"
   const sendStart=source.indexOf("  async function sendMessage(");
   const sendEnd=source.indexOf("  async function loadWebChatSession(",sendStart);
   const send=source.slice(sendStart,sendEnd);
-  assert.ok(send.includes("const requestModelId = selectAvailableTextModel(currentConversation());"));
+  assert.ok(send.includes("const requestModelId = selectAvailableTextModel(currentConversation()) ||"));
+  assert.ok(send.includes("(state.modelCatalogLoading || state.modelCatalogFailed)"));
   assert.ok(send.includes("model: requestModelId,"));
   assert.ok(!send.includes("model: state.selectedModel"));
   assert.ok(source.includes("model:requestModelId,\n          messages:plannerMessages,"));
@@ -665,7 +666,8 @@ test("model selector rejects a catalog from another history identity and retries
   assert.equal(api.selectAvailableTextModel(null),"");
   await api.loadModels();
   assert.equal(state.modelCatalogLoadedAt,0);
-  assert.equal(state.selectedModel,"");
+  assert.equal(state.modelCatalogFailed,true);
+  assert.equal(state.selectedModel,"default");
   await api.loadModels();
   assert.equal(calls,3);
   assert.equal(state.selectedModel,"default");
