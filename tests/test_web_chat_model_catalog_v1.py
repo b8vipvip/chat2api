@@ -269,8 +269,7 @@ def test_production_web_chat_catalog_uses_live_concrete_models_not_sync_history(
         ])
         # No connected Workers keeps the policy-checked default alias available;
         # stale concrete picker entries are not resurrected from the sync cache.
-        with TestClient(app) as client:
-            rows = client.get("/api/user/chat/models").json()["data"]
+        rows = client.get("/api/user/chat/models").json()["data"]
         assert [row["id"] for row in rows] == ["default"]
         assert rows[0]["source"] == "worker-unavailable-default"
         assert rows[0]["worker_available"] is False
