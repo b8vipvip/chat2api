@@ -4400,9 +4400,9 @@ def test_github_create_file_from_owned_binary_attachment_uses_exact_blob_readbac
         client_secret="gh-secret", private_repos=False,
     )
     token = "owned-binary-asset-write-token"
-    binary = b"\\x89PNG\\r\\n\\x1a\\n" + b"\\x01" * (1_100_000 - 8)
+    binary = b"\x89PNG\r\n\x1a\n" + b"\x01" * (1_100_000 - 8)
     blob_sha = hashlib.sha1(
-        b"blob " + str(len(binary)).encode("ascii") + b"\\x00" + binary
+        b"blob " + str(len(binary)).encode("ascii") + b"\x00" + binary
     ).hexdigest()
     commit_sha = "b" * 40
     calls = []
