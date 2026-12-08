@@ -607,6 +607,8 @@
     return null;
   }
 
+  // Stable Worker terminal error codes are mirrored by the request-v6
+  // ownership contract test and the Broker/Responses diagnostic allowlist.
   async function emit(event) {
     // Sanitize the request-correlated user-turn echo at the single Worker
     // egress, before either SSE delivery or terminal evidence capture.

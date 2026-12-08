@@ -85,6 +85,18 @@ def test_responses_terminal_reconciliation_remains_inside_request_v6_authority()
     assert 'type: "chat.completed"' not in network
 
 
+def test_request_v6_worker_terminal_error_codes_reach_broker_and_responses_contract():
+    request = read("chrome_extension/content_request_v6.js")
+    broker = read("app/broker.py")
+    responses = read("app/responses_v108_patch.py")
+    assert 'error_code: "response_boundary_unverified"' in request
+    assert 'error_code: "network_stream_unverified_terminal"' in request
+    assert "def _worker_terminal_error_provenance(" in broker
+    assert '"network_unverified_fail_closed_after_page_idle"' in broker
+    assert '"worker_error_context": _worker_error_context(diagnostics)' in responses
+    assert '"network_unverified_fail_closed_after_page_idle"' in responses
+
+
 
 def build_api_key_app(tmp_path: Path) -> tuple[FastAPI, ApiKeyStore]:
     app = FastAPI()
