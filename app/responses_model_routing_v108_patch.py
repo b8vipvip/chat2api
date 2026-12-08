@@ -484,7 +484,8 @@ class _ResponsesModelContextMiddleware:
         while True:
             message = await receive()
             if message.get("type") == "http.disconnect":
-                await self.app(scope, receive, send)
+                # A disconnected, incomplete Responses body must never reach the
+                # endpoint or trigger a Worker dispatch / Responses task.
                 return
             chunks.append(bytes(message.get("body") or b""))
             if not message.get("more_body", False):
