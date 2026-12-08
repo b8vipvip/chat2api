@@ -322,9 +322,9 @@ def test_python_sdk_responses_echo_only_parameters_are_not_worker_controls(sdk_t
     assert response.metadata == {"contract": "mode2"}
     options = commands[-1]["options"]
     assert options["model"] == "gpt-5.6-sol"
-    assert "Prior response for chained Codex context" in options["prompt"]
-    assert "mode2-sdk-fixture-answer" in options["prompt"]
-    assert "Check Responses parameter boundary" in options["prompt"]
+    assert "Prior response for chained Codex context" in commands[-1]["prompt"]
+    assert "mode2-sdk-fixture-answer" in commands[-1]["prompt"]
+    assert "Check Responses parameter boundary" in commands[-1]["prompt"]
     assert not {
         "max_output_tokens", "temperature", "top_p", "previous_response_id",
         "parallel_tool_calls", "text", "truncation", "metadata",
