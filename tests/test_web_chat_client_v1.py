@@ -655,7 +655,7 @@ def test_web_chat_skips_busy_worker_when_another_worker_is_idle(
         )
         assert response.status_code == 200, response.text
         assert selected == ["idle-worker"]
-        assert "Chat2API 服务暂时无法完成本次请求" in response.text
+        assert "本次请求在 Worker 处理过程中中断" in response.text
         assert "data: [DONE]" in response.text
 
 
