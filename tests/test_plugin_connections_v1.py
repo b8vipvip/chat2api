@@ -4465,7 +4465,17 @@ def test_github_create_file_from_owned_binary_attachment_uses_exact_blob_readbac
     monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
     with TestClient(app) as client:
         user = register(client, "github-binary-asset@example.com")
-        owner_key_id = next(iter(app.state.user_accounts.key_ids(user["user_id"])))
+        login = client.post(
+            "/api/user/login",
+            json={"email": "github-binary-asset@example.com", "password": PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+        created_key = client.post(
+            "/api/user/keys", json={"name": "github-binary-asset-test"}, headers=ORIGIN,
+        )
+        assert created_key.status_code == 200, created_key.text
+        owner_key_id = created_key.json()["key"]["key_id"]
         item = asyncio.run(app.state.file_store.create(
             filename="moon.png",
             data_base64=base64.b64encode(binary).decode("ascii"),
@@ -4478,12 +4488,6 @@ def test_github_create_file_from_owned_binary_attachment_uses_exact_blob_readbac
             user["user_id"], "github", "42", "octocat",
             token, "", ["read:user", "public_repo"], None,
         )
-        login = client.post(
-            "/api/user/login",
-            json={"email": "github-binary-asset@example.com", "password": PASSWORD},
-            headers=ORIGIN,
-        )
-        assert login.status_code == 200
         written = client.post(
             "/api/user/plugins/github/tools/create_file",
             headers=ORIGIN,
