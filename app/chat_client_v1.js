@@ -8670,9 +8670,10 @@
       if (error instanceof StreamResponseError) {
         assistant.pending = false;
         assistant.recoveryStatus = "error";
-        if (!assistant.content.trim() && !assistant.toolEvents?.length) {
-          assistant.content = "本次请求暂时未能完成。你的消息已保留，请稍后重试；无需切换 API Key 或 Worker。";
-        }
+        const fallback = "本次请求暂时未能完成。你的消息已保留，请稍后重试；无需切换 API Key 或 Worker。";
+        assistant.content = assistant.content.trim()
+          ? assistant.content + "\n\n" + fallback
+          : fallback;
         saveHistory();
         toast("请求未能完成：" + error.message);
         return;
