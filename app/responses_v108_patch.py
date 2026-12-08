@@ -271,6 +271,14 @@ def _store_response(
         contexts.pop(evicted_id, None)
 
 
+def _stored_turn_input(body: dict[str, Any], fallback_prompt: str) -> str:
+    """Keep only this turn's input; Responses instructions are not inherited."""
+    try:
+        return _input_prompt({"input": body.get("input", "")})
+    except ValueError:
+        return str(fallback_prompt or "")
+
+
 def _compose_previous_response_prompt(
     app: FastAPI, previous_response_id: str, owner_key_id: str, current_prompt: str,
 ) -> str:
