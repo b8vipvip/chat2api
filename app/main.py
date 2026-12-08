@@ -1964,27 +1964,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def resolve_client_now(requested: str | None, *, avoid_busy: bool = False) -> str:
         try:
             if avoid_busy and not requested:
-                ready = [
-                    client_id for client_id in registry.online_client_ids()
-                    if registry.chatgpt_routing_ready(client_id)
-                ]
-                remaining = getattr(registry, "rate_limit_remaining_seconds", None)
-                eligible = []
-                for client_id in ready:
-                    try:
-                        cooling = max(0.0, float(remaining(client_id))) if callable(remaining) else 0.0
-                    except (TypeError, ValueError):
-                        cooling = 0.0
-                    if cooling <= 0:
-                        eligible.append(client_id)
-                busy = set(getattr(broker, "client_requests", {}).keys())
-                available = [client_id for client_id in eligible if client_id not in busy]
-                if available:
-                    # Web Chat has no sticky Worker route. Prefer any ready
-                    # Worker whose Broker lease is free before attempting admission.
-                    return secrets.choice(available)
-                if eligible and not available:
-                    raise ConnectionError("All ChatGPT-ready Workers are busy with other requests.")
+                try:
+                    ready = [
+                        client_id for client_id in registry.online_client_ids()
+                        if registry.chatgpt_routing_ready(client_id)
+                    ]
+                    remaining = getattr(registry, "rate_limit_remaining_seconds", None)
+                    eligible = []
+                    for client_id in ready:
+                        try:
+                            cooling = max(0.0, float(remaining(client_id))) if callable(remaining) else 0.0
+                        except Exception as rate_limit_error:
+                            raise ConnectionError("Worker rate-limit state is unavailable") from rate_limit_error
+                        if cooling <= 0:
+                            eligible.append(client_id)
+                    busy = set(getattr(broker, "client_requests", {}).keys())
+                    available = [client_id for client_id in eligible if client_id not in busy]
+                    if available:
+                        # Web Chat has no sticky Worker route. Prefer any ready
+                        # Worker whose Broker lease is free before attempting admission.
+                        return secrets.choice(available)
+                    if eligible and not available:
+                        raise ConnectionError("All ChatGPT-ready Workers are busy with other requests.")
+                except ConnectionError:
+                    raise
+                except Exception as availability_error:
+                    raise ConnectionError("Worker availability could not be determined") from availability_error
                 # Preserve the Registry's precise offline/readiness/rate-limit reason.
             return registry.resolve_client(requested)
         except KeyError as error:
@@ -3788,18 +3793,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             cancelled = web_chat_cancel_signal is not None and web_chat_cancel_signal.requested.is_set()
             message = str(error)
             worker_busy = "selected extension is busy" in message.lower()
+            request_id_conflict = "request id is already active" in message.lower()
             if (
                 request.scope.get("chat2api_mode1_web_chat") is True
-                and not cancelled and worker_busy
+                and not cancelled and not request_id_conflict
             ):
                 fallback = await web_chat_fallback_response(
                     request_id=request_id, response_id=response_id, requested_model=body.model,
                     prompt=prompt, principal=principal, stream=body.stream, prompt_mode=body.prompt_mode,
                     started_mono=request_started, error=message,
-                    failure_kind="worker_unavailable", request_type=request_type,
-                    attachments_count=len(attachments),
+                    failure_kind="worker_unavailable" if worker_busy else "worker_failed",
+                    request_type=request_type, attachments_count=len(attachments),
                 )
-                release_admission_holds("web_chat_worker_busy")
+                release_admission_holds("web_chat_worker_busy" if worker_busy else "web_chat_admission_failed")
                 if web_chat_cancel_signal is not None:
                     web_chat_cancel_signal.finalized.set()
                     app.state.web_chat_cancel_events.pop(request_id, None)
