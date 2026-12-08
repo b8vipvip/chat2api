@@ -256,23 +256,23 @@ test("does not advance the durable SSE cursor on malformed or empty unknown fram
   assert.equal(resetAssistant.provisionalRecoveryText,true);
   const fallbackResetAssistant = {content:"",lastEventId:0};
   assert.equal(parser(
-    "id: 14\\nevent: replay.reset\\ndata: " +
+    "id: 14\nevent: replay.reset\ndata: " +
       JSON.stringify({
         status:"error",terminal:true,
         fallback_text:"Worker unavailable; retry later",
         fallback_text_available:true,
-      }) + "\\n\\n",
+      }) + "\n\n",
     fallbackResetAssistant,
   ),true);
   assert.equal(fallbackResetAssistant.content,"Worker unavailable; retry later");
   const fallbackTerminalAssistant = {content:"",lastEventId:0};
   assert.equal(parser(
-    "id: 15\\nevent: recovery.terminal\\ndata: " +
+    "id: 15\nevent: recovery.terminal\ndata: " +
       JSON.stringify({
         status:"error",terminal:true,
         fallback_text:"Worker unavailable; retry later",
         fallback_text_available:true,
-      }) + "\\n\\n",
+      }) + "\n\n",
     fallbackTerminalAssistant,
   ),true);
   assert.equal(fallbackTerminalAssistant.content,"Worker unavailable; retry later");
