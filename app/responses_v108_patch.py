@@ -255,7 +255,10 @@ def _store_response(
     """Store a bounded Responses object, owner, and private per-turn context."""
     store: OrderedDict[str, dict[str, Any]] = app.state.responses_v108_store
     owners: dict[str, str] = app.state.responses_v108_owners
-    contexts: dict[str, dict[str, str]] = app.state.responses_v108_context
+    contexts = getattr(app.state, "responses_v108_context", None)
+    if not isinstance(contexts, dict):
+        contexts = {}
+        app.state.responses_v108_context = contexts
     store[response_id] = response
     owners[response_id] = str(owner_key_id or "")
     contexts[response_id] = {
