@@ -276,7 +276,8 @@ def install_web_chat_features_v1(app: Any) -> Any:
                 if not isinstance(row, dict):
                     continue
                 model_id = str(row.get("id") or "").strip()
-                if model_id == "default" or "text" not in (row.get("capabilities") or []):
+                if (model_id == "default" or not row.get("clients")
+                        or "text" not in (row.get("capabilities") or [])):
                     continue
                 add_model(model_id, row)
             default_mapping = str(management_state.get("legacy_minimum_model") or "").strip()
