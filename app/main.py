@@ -3379,6 +3379,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "http-peer-disconnected" if peer_disconnect else "asgi-stream-task-cancelled"
                 )
             raise
+        except Exception as stream_error:
+            if (request.scope.get("chat2api_mode1_web_chat") is True and not recorded):
+                logger.exception(
+                    "Web Chat stream failed request_id=%s exception_kind=%s",
+                    state.request_id, type(stream_error).__name__,
+                )
+                notice, usage, meta = await record_web_chat_fallback(
+                    request_id=state.request_id, response_id=response_id, requested_model=model,
+                    prompt=prompt, principal=principal, stream=True, prompt_mode=prompt_mode,
+                    started_mono=state.created_mono, error=type(stream_error).__name__,
+                    failure_kind="worker_failed", request_type=request_type,
+                    attachments_count=attachments_count, state=state, partial_text=sent_text,
+                )
+                recorded = True
+                for delta in final_text_chunks(notice):
+                    yield "data: " + json.dumps(
+                        chunk_payload(response_id, model, {"content": delta}), ensure_ascii=False,
+                    ) + "\n\n"
+                yield "data: " + json.dumps(
+                    chunk_payload(response_id, model, {}, "stop", usage, meta), ensure_ascii=False,
+                ) + "\n\n"
+                yield "data: [DONE]\n\n"
+            else:
+                raise
         finally:
             if recorded:
                 registry.busy_clients.discard(state.client_id)
