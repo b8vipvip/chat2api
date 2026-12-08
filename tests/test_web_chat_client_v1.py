@@ -529,8 +529,8 @@ def test_web_chat_returns_assistant_fallback_when_all_workers_are_offline(tmp_pa
     app.state.tenant_memberships = TenantMembershipStore(tmp_path)
     install_model_entitlements(app)
     install_web_chat_features_v1(app)
-    # No connected Workers and no live/offline model catalogue rows.
-    app.state.registry.model_catalog = lambda online_only=True: []
+    # Keep the real Registry catalog: it retains fixed route aliases even
+    # when every Worker is offline. Those aliases must not hide the default route.
     shared, _ = asyncio.run(app.state.api_keys.create("web-chat-offline-fallback"))
     app.state.control_plane.update_client({
         "web_chat_enabled": True,
