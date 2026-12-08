@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 _REPO = re.compile(r"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100})(?![A-Za-z0-9_.-])")
 _REPO_EXACT = re.compile(r"^(?!\.{1,2}/)[A-Za-z0-9_.-]{1,100}/(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}$")
 _GMAIL_ID = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
+_FILE_REFERENCE_RE = re.compile(r"^(?:file_[A-Za-z0-9_-]{8,100}|gen_[A-Za-z0-9]{8,64})$")
 # Complete server-side provider catalog. Values describe allowed argument names;
 # resource provenance, explicit user write intent and provider-level authorization
 # remain mandatory before any write tool can execute.
@@ -62,8 +63,8 @@ _TOOLS = {
     "github.list_pull_review_threads": {"repository","pull_number","cursor"},
     "github.list_pull_review_thread_comments": {"repository","pull_number","thread_id","cursor"},
     "github.get_file_contents": {"repository","path","ref"},
-    "github.create_file": {"repository","path","content","message","branch"},
-    "github.update_file": {"repository","path","content","message","sha","branch"},
+    "github.create_file": {"repository","path","content","file_id","message","branch"},
+    "github.update_file": {"repository","path","content","file_id","message","sha","branch"},
     "github.delete_file": {"repository","path","message","sha","branch"},
     "github.create_branch": {"repository","branch","base_ref"},
     "github.create_pull_request": {"repository","title","head","base","body","draft","head_repo"},
@@ -1012,6 +1013,7 @@ def _planner_prompt(bindings):
         "如果用户询问当前授权 GitHub 账户可访问的仓库数量、Public/Private 数量、仓库清单或仓库信息（包括能否读取、查看、有哪些仓库），必须调用 github.list_user_repositories；不得用 search_repositories 替代。已授予 repo 权限时，清单包括 owner、collaborator 和 organization_member 可访问的仓库；未授予 repo 权限时，只能列出账户拥有的 Public 仓库，并明确说明协作/组织成员范围无法完整枚举。第 1 页后只在 pagination.has_more=true 时继续 page+1。若用户只提供仓库简称并询问项目用途、介绍或 README，必须先调用 github.list_user_repositories，在授权账户结果中按仓库 basename 精确匹配；只有唯一匹配后才能继续读取该仓库，多个同名仓库必须要求用户指定 owner/repository，不得猜测 owner。项目简介应读取根目录 README.md；README 不存在时明确说明仅有元数据。若用户要求项目资产清单、技术栈、项目类型、依赖或项目关联，必须调用 github.analyze_user_repositories，并持续读取后续页直到 has_more=false 或工具预算用尽；未读完不得声称完整."
         "GitHub 写操作只允许在原始用户消息明确授权对应动作时选择：写入/创建文件、修改文件、删除文件、创建分支、创建/修改/合并 PR 分别判断，不得把只读查询请求推断为写授权。"
         "用户要求把代码写入仓库时，先读取仓库默认分支，再读取目标目录；只有确认目标文件不存在时才 create_file。目标文件已存在时不得覆盖，除非用户明确要求修改/覆盖，并先 get_file_contents 获取当前 SHA，再 update_file。"
+        "如果需要把当前会话中用户上传或此前生成的图片、音频、视频、文档等文件写入仓库，create_file/update_file 必须使用会话中已出现的精确 file_id 参数；不要把二进制数据塞入 content 或自行构造 Base64。file_id 必须来自当前用户拥有的会话附件或生成文件。普通文本代码继续使用 content，内联文本上限为 512 KiB。"
         "文件/分支/PR 写入由服务端再次检查 OAuth 写入 scope、仓库 Push/PR 权限，并进行回读验证；文件写入须有 readback_verified=true 和有效 commit_sha，分支创建须有 readback_verified=true 和有效 base_sha，PR 创建/修改须有 readback_verified=true、有效 PR number 和 URL，PR 合并须有 readback_verified=true 和有效 merge_commit_sha。超时、冲突或不确定结果不得盲目重试。"
         "本阶段的 Mode 2 规划可跨多轮继续；所有工具结果由服务端持久化，任务完成后再由 Mode 1 单独生成最终用户答复。"
         "首轮可搜索；后续只能选择已发现或用户明确提供的资源，不得猜测标识符。读取文件先查目录或代码；分页必须沿用上一页参数并有 has_more；评论游标必须使用原始返回值。GitHub Actions 日志必须先从 list_workflow_jobs 获取精确 job ID/step number，再读取对应 job 或 step 日志；Artifacts 必须先从 list_workflow_runs 获取 run_id。PR 深度审查应读取 PR 元数据、所有文件页及每个文件 patch、关联 Issue、Reviews、评论和未解决 Review Threads；文件 patch 的 offset 只能沿用上一段返回的 next_offset。Commit 对比的 base/head 必须来自用户明确内容或已发现的 branch/tag/commit。禁止将其他插件数据放入搜索词。仅输出 JSON："
@@ -1088,7 +1090,7 @@ def _context_rows(journal, bindings):
             and row["result"]["connection_binding"] == bindings.get(row["tool"].split(".",1)[0])]
 
 
-def _allowed(tool, args, user_text, journal, providers, *, original=False, write_intent_text=None):
+def _allowed(tool, args, user_text, journal, providers, *, original=False, write_intent_text=None, allowed_file_ids=None):
     if not isinstance(tool,str) or tool not in _TOOLS or tool.split(".",1)[0] not in providers or not isinstance(args,dict):
         return False
     if set(args)-_TOOLS[tool] or any(type(v) not in {str,int,bool} for v in args.values()):
@@ -1116,6 +1118,13 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False, write
         if field in args and not clean(args[field],limit):
             return False
     if "body" in args and (not isinstance(args["body"],str) or len(args["body"])>20000):
+        return False
+    if "file_id" in args and (
+        tool not in {"github.create_file","github.update_file"}
+        or not isinstance(args["file_id"],str)
+        or not _FILE_REFERENCE_RE.fullmatch(args["file_id"])
+        or args["file_id"] not in (allowed_file_ids or set())
+    ):
         return False
     if "content" in args:
         if not isinstance(args["content"],str) or "\x00" in args["content"]:
@@ -1457,7 +1466,8 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False, write
                     return False
                 if (repository,branch,path) in files or (repository,branch,path) in dirs:
                     return False
-                if not clean(args.get("message"),500) or not isinstance(args.get("content"),str):
+                if (not clean(args.get("message"),500)
+                        or (("content" in args) == ("file_id" in args))):
                     return False
                 return True
             branch = args.get("branch") or default_branches.get(repository)
@@ -1465,7 +1475,8 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False, write
             if not clean(branch,255) or not isinstance(sha,str):
                 return False
             if tool == "github.update_file" and (
-                not clean(args.get("message"),500) or not isinstance(args.get("content"),str)
+                not clean(args.get("message"),500)
+                or (("content" in args) == ("file_id" in args))
             ):
                 return False
             if tool == "github.delete_file" and not clean(args.get("message"),500):
@@ -1503,7 +1514,7 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False, write
     return True
 
 
-def _parse_plan(text, user_text, journal, bindings, remaining, *, original=False, context_journal=None, write_intent_text=None):
+def _parse_plan(text, user_text, journal, bindings, remaining, *, original=False, context_journal=None, write_intent_text=None, allowed_file_ids=None):
     candidate = str(text or "").strip().lstrip("\ufeff")
     if candidate.startswith("```"):
         lines = candidate.splitlines()
@@ -1524,7 +1535,7 @@ def _parse_plan(text, user_text, journal, bindings, remaining, *, original=False
         if not isinstance(call,dict) or set(call)!={"name","arguments"}:
             continue
         tool,args = call["name"],call["arguments"]
-        if not isinstance(tool,str) or not _allowed(tool,args,user_text,validation_journal,bindings,original=original,write_intent_text=write_intent_text):
+        if not isinstance(tool,str) or not _allowed(tool,args,user_text,validation_journal,bindings,original=original,write_intent_text=write_intent_text,allowed_file_ids=allowed_file_ids):
             continue
         key = _key(tool,args)
         if key in seen:
@@ -1534,6 +1545,48 @@ def _parse_plan(text, user_text, journal, bindings, remaining, *, original=False
         if len(calls)>=remaining:
             break
     return calls
+
+
+def _conversation_file_ids(app, user_id, conversation):
+    """Return only attachment/generated-file IDs referenced by this user's saved conversation."""
+    allowed = set()
+    accounts = getattr(app.state, "user_accounts", None)
+    telemetry = getattr(app.state, "telemetry", None)
+    for message in conversation.get("messages", []):
+        content = message.get("content")
+        if isinstance(content, list):
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                candidate = part.get("file_id")
+                if part.get("type") == "image_url":
+                    image = part.get("image_url")
+                    candidate = image.get("url") if isinstance(image, dict) else None
+                if isinstance(candidate, str) and _FILE_REFERENCE_RE.fullmatch(candidate):
+                    allowed.add(candidate)
+        elif isinstance(content, str):
+            allowed.update(match.group(0) for match in re.finditer(
+                r"(?<![A-Za-z0-9_-])(?:file_[A-Za-z0-9_-]{8,100}|gen_[A-Za-z0-9]{8,64})(?![A-Za-z0-9_-])",
+                content,
+            ))
+        request_id = message.get("requestId")
+        if not request_id or telemetry is None or accounts is None:
+            continue
+        row = telemetry.get(str(request_id))
+        owner_key_id = str(row.get("api_key_id") or "") if isinstance(row, dict) else ""
+        if not owner_key_id or not accounts.owns_key(user_id, owner_key_id):
+            continue
+        for field in ("response_media", "response_generated_files"):
+            items = row.get(field, [])
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                candidate = item.get("file_id") or item.get("id")
+                if isinstance(candidate, str) and _FILE_REFERENCE_RE.fullmatch(candidate):
+                    allowed.add(candidate)
+    return allowed
 
 
 def _messages(conversation, mid):
@@ -2512,6 +2565,7 @@ async def recover_one(app, key):
         if len(journal)!=original_result_count:
             raise PermissionError("original provider results lack matching account binding")
         messages = _messages(conversation,mid)
+        allowed_file_ids = _conversation_file_ids(app, uid, conversation)
         history_journal = _prior_context_rows(conversation,mid,bindings)
         user_text = "\n".join(str(m["content"]) for m in messages if m["role"]=="user")
         current_user_text = next(
@@ -2608,7 +2662,7 @@ async def recover_one(app, key):
                     await persist_progress()
                 await fence()
                 check_bindings()
-                if not _allowed(tool,args,user_text,history_journal+journal,bindings,original=(rounds==1 or rounds==checkpoint["rounds"] and checkpoint["rounds"]>0 and not journal),write_intent_text=current_user_text):
+                if not _allowed(tool,args,user_text,history_journal+journal,bindings,original=(rounds==1 or rounds==checkpoint["rounds"] and checkpoint["rounds"]>0 and not journal),write_intent_text=current_user_text,allowed_file_ids=allowed_file_ids):
                     incomplete = True
                     skipped_result = {
                         "status":403,
@@ -2819,6 +2873,7 @@ async def recover_one(app, key):
                     text,user_text,journal,bindings,max_tool_calls-calls,
                     original=next_round==1,context_journal=history_journal,
                     write_intent_text=current_user_text,
+                    allowed_file_ids=allowed_file_ids,
                 )
             rounds=next_round
             plan={"request_id":rid,"model":model,"start_tool_calls":calls,"calls":planned_calls}
