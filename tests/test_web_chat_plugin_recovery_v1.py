@@ -3355,3 +3355,41 @@ def test_github_planner_only_accepts_file_ids_from_the_current_users_conversatio
         "github.create_file", args, user_text, journal, {"github"},
         original=True, write_intent_text=user_text, allowed_file_ids=set(),
     ) is False
+
+
+
+def test_github_write_prerequisite_retries_transient_oauth_error(tmp_path, monkeypatch):
+    _, key, store, _ = _fixture(
+        tmp_path, monkeypatch, initial=True, tool_event_limit=36,
+        user_text="@github 请把 Python 贪吃蛇代码直接写入 owner/repo 仓库",
+    )
+    provider_calls, model_calls = [], []
+    async def provider(user, provider_name, tool, args):
+        provider_calls.append(tool)
+        if len(provider_calls) == 1:
+            raise HTTPException(502, "插件授权刷新暂时失败，请稍后重试")
+        return JSONResponse({"data":[{"full_name":"owner/repo","default_branch":"main"}]})
+
+    async def adapter(body, request, client, rid, principal):
+        model_calls.append(rid)
+        if "req_plugin_plan_" in rid:
+            if len(model_calls) == 1:
+                result = '{"tool_calls":[{"name":"github.get_repository","arguments":{"repository":"owner/repo"}}]}'
+            else:
+                assert '"status":200' in "\n".join(str(m.content) for m in body.messages if m.role == "tool")
+                result = '{"tool_calls":[]}'
+        else:
+            result = "No verified write."
+        return JSONResponse({"choices":[{"message":{"content":result}}]})
+
+    app = SimpleNamespace(state=SimpleNamespace(
+        web_chat_conversations=store, plugin_oauth_store=object(),
+        execute_plugin_provider_tool=provider, chat_completions_adapter=adapter,
+        telemetry=SimpleNamespace(get=lambda rid:None,get_many_persisted=lambda ids:{}),
+    ))
+    assert asyncio.run(recovery.recover_one(app, key)) is True
+    assert provider_calls == ["get_repository", "get_repository"]
+    assert len(model_calls) == 3
+    answer = store.get_for_user(*key[:2])["messages"][-1]
+    assert "未执行任何 GitHub 写入" in answer["content"]
+    assert answer["toolEvents"][0]["status"] == "completed"

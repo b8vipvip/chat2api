@@ -225,6 +225,15 @@ def install_web_chat_features_v1(app: Any) -> Any:
                 if "text" not in (row.get("capabilities") or []):
                     continue
                 add_model(model_id, row)
+            # A newly enabled Worker may have a ready composer before its
+            # concrete picker report is refreshed (notably Windows/Plus).
+            # The logical page-default route does not need picker validation.
+            # Never infer concrete-model support or bypass key entitlements.
+            if not models:
+                from .model_capability_routing_patch import _compatible
+                if any(_compatible(registry, client_id, "default")
+                       for client_id in registry.online_client_ids()):
+                    add_default(default_mapping)
         else:
             # Older/focused composition roots without a live management
             # projection retain their historical catalog contract.

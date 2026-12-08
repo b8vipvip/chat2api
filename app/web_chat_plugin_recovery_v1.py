@@ -2693,13 +2693,26 @@ async def recover_one(app, key):
                 if claimed["state"]=="completed":
                     result = claimed["result"]
                 elif claimed["state"]=="claimed":
-                    try:
-                        stage = "provider_execution"
-                        response = await run_cancellable_provider(
-                            store,key,holder,lambda:app.state.execute_plugin_provider_tool(_account(app,uid),provider,name,args))
-                        result = {"status":response.status_code,"body":json.loads(response.body)}
-                    except HTTPException as error:
-                        result = {"status":error.status_code,"body":{"detail":str(error.detail)[:1000]}}
+                    stage = "provider_execution"
+                    # Retry only read-only operations: an OAuth/network 502
+                    # is not a completed repository lookup. Never replay a
+                    # mutation whose external outcome could be uncertain.
+                    attempts = 1 if tool in _GITHUB_WRITE_TOOLS else 3
+                    for attempt in range(attempts):
+                        try:
+                            response = await run_cancellable_provider(
+                                store,key,holder,lambda:app.state.execute_plugin_provider_tool(_account(app,uid),provider,name,args))
+                            result = {"status":response.status_code,"body":json.loads(response.body)}
+                        except HTTPException as error:
+                            result = {"status":error.status_code,"body":{"detail":str(error.detail)[:1000]}}
+                        if result["status"] not in {408, 425, 500, 502, 503, 504} or attempt + 1 >= attempts:
+                            break
+                        logger.warning("Web Chat read retry: tool=%s status=%s attempt=%s", tool, result["status"], attempt + 1)
+                        add_progress(f"插件读取暂时失败（HTTP {result['status']}），正在重试。")
+                        await persist_progress()
+                        await asyncio.sleep(2 ** attempt)
+                        await fence()
+                        check_bindings()
                     stage = "provider_result_persistence"
                     check_bindings()
                     result["connection_binding"] = bindings[provider]
@@ -2741,6 +2754,16 @@ async def recover_one(app, key):
             if write_outcome_uncertain:
                 # Do not execute later mutations from the same model plan after
                 # an earlier write has an ambiguous external outcome.
+                break
+            # A failed prerequisite cannot establish repository provenance.
+            # After bounded read retries, do not spend another Mode 2 round
+            # asking for the same failed lookup or pretend writing can begin.
+            if write_requested and any(
+                row.get("tool") == "github.get_repository"
+                and row.get("result", {}).get("status") != 200
+                for row in journal
+            ):
+                incomplete = True
                 break
             # Do not ask the planner to recover from an authoritative
             # account-inventory provider error. Surface the OAuth/API failure
@@ -2968,7 +2991,21 @@ async def recover_one(app, key):
                 if mutation_rows:
                     text = _plugin_recovery_failure_text("provider_execution", RuntimeError("unverified GitHub write"), journal)
                 else:
-                    text = "本轮未执行任何 GitHub 写入，未产生已验证的 Commit。已保存读取结果；请检查规划结果后继续任务。"
+                    failed_reads = [row for row in journal
+                                    if row.get("tool", "").startswith("github.")
+                                    and row.get("result", {}).get("status") != 200]
+                    if failed_reads:
+                        failed = failed_reads[-1]
+                        status = failed["result"].get("status")
+                        detail = _safe_recovery_error_detail(HTTPException(
+                            status_code=status if isinstance(status, int) else 502,
+                            detail=str(failed["result"].get("body", {}).get("detail") or "插件查询失败"),
+                        ))
+                        text = (f"本轮未执行任何 GitHub 写入，未产生已验证的 Commit。"
+                                f"前置查询 {failed['tool']} 失败（HTTP {status}）：{detail}。"
+                                "请在插件授权或服务恢复后重新发起任务。")
+                    else:
+                        text = "本轮未执行任何 GitHub 写入，未产生已验证的 Commit。已保存读取结果；请检查规划结果后继续任务。"
             else:
                 text = "本轮部分 GitHub 写入未确认成功，不能视为任务全部完成。\n\n" + text
         return await asyncio.to_thread(store.finish_plugin_recovery,*key,holder,text,rid,success=not write_failed,events=events)

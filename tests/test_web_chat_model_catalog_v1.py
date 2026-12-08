@@ -259,3 +259,43 @@ def test_production_web_chat_catalog_uses_live_concrete_models_not_sync_history(
         app.state.worker_model_tasks_v147_snapshot = stale_sync
         live.clear()
         assert ids() == []
+
+
+
+def test_web_chat_page_default_follows_ready_worker_after_switch(tmp_path: Path, monkeypatch):
+    from app import model_capability_routing_patch
+    app = create_app(Settings(CHAT2API_DATA_DIR=str(tmp_path)))
+    install_control_plane_v1(app)
+    app.state.control_plane.update_client({"web_chat_enabled": True})
+    install_user_console_v104_patch(app)
+    install_web_chat_features_v1(app)
+    shared, _ = asyncio.run(app.state.api_keys.create("web-chat-worker-switch"))
+    app.state.control_plane.update_client({"api_key_id": shared["key_id"]})
+    online = ["linux"]
+    ready = {"linux"}
+    registry = app.state.registry
+    registry.online_client_ids = lambda: list(online)
+    registry.model_catalog = lambda online_only=True: []
+    app.state.worker_text_model_management_v146_snapshot = lambda: {
+        "data": [], "disabled": [], "legacy_minimum_model": "gpt-5.6-sol",
+    }
+    monkeypatch.setattr(model_capability_routing_patch, "_compatible",
+                        lambda registry, worker, model: worker in ready and model == "default")
+    with TestClient(app) as client:
+        assert client.post("/api/user/register", json={
+            "email": "worker-switch@example.com", "password": "web-chat-password-123",
+        }).status_code == 200
+
+        def ids():
+            response = client.get("/api/user/chat/models")
+            assert response.status_code == 200, response.text
+            return [row["id"] for row in response.json()["data"]]
+
+        assert ids() == ["default"]
+        online[:] = ["windows"]
+        ready.clear()
+        assert ids() == []
+        ready.add("windows")
+        assert ids() == ["default"]
+        online.clear()
+        assert ids() == []

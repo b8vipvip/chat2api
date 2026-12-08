@@ -1550,6 +1550,14 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
         try:
             token = await access_token_for(user_id, provider_id)
         except httpx.HTTPError as exc:
+            # Log only the failure class/status, never OAuth URLs, token
+            # request bodies, client secrets or provider error payloads.
+            import logging
+            logging.getLogger(__name__).warning(
+                "Plugin OAuth refresh failed: provider=%s error_type=%s upstream_status=%s",
+                provider_id, type(exc).__name__,
+                exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None,
+            )
             raise HTTPException(502, "插件授权刷新暂时失败，请稍后重试", headers=_PRIVATE_HEADERS) from exc
         timeout = httpx.Timeout(
             60.0 if provider_id == "github" and tool_name in {"create_file", "update_file"} and payload.get("file_id") else 15.0,
