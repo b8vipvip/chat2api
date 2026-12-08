@@ -77,9 +77,11 @@ const send = source.slice(source.indexOf('  async function sendMessage'), source
 const sendMessage = vm.runInNewContext(readFrame + selection + send + '\nsendMessage', context);
 (async () => {
   await sendMessage('question');
-  assert.deepEqual(notices, ['请求失败：Worker failed']);
-  assert.deepEqual(conversation.messages.map(message => message.role), ['user']);
-  assert.equal(conversation.messages.some(message => message.role === 'assistant'), false);
+  assert.deepEqual(notices, ['请求未能完成：Worker failed']);
+  assert.deepEqual(conversation.messages.map(message => message.role), ['user', 'assistant']);
+  assert.match(conversation.messages[1].content, /本次请求暂时未能完成/);
+  assert.match(conversation.messages[1].content, /无需切换 API Key 或 Worker/);
+  assert.equal(conversation.messages[1].pending, false);
   assert.equal(polls, 0);
   assert.equal(body.locked, false);
 })().catch((error) => { console.error(error); process.exitCode = 1; });
