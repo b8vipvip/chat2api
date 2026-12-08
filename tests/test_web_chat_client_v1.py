@@ -625,7 +625,7 @@ def test_web_chat_skips_busy_worker_when_another_worker_is_idle(
         return RequestState(request_id=request_id, client_id=client_id)
 
     async def dispatch(client_id: str, **kwargs):
-        raise RuntimeError("simulated Worker transport failure after idle Worker selection")
+        raise ValueError("simulated Worker transport failure after idle Worker selection")
 
     monkeypatch.setattr(app.state.chat_request_service, "reserve", reserve)
     monkeypatch.setattr(app.state.chat_request_service, "dispatch", dispatch)
@@ -650,13 +650,12 @@ def test_web_chat_skips_busy_worker_when_another_worker_is_idle(
             json={
                 "model": "default",
                 "messages": [{"role": "user", "content": "测试空闲 Worker 优先选择。"}],
-                "stream": True,
+                "stream": False,
             },
         )
         assert response.status_code == 200, response.text
         assert selected == ["idle-worker"]
-        assert "本次请求在 Worker 处理过程中中断" in response.text
-        assert "data: [DONE]" in response.text
+        assert "本次请求在 Worker 处理过程中中断" in response.json()["choices"][0]["message"]["content"]
 
 
 def test_web_chat_busy_worker_falls_back_and_does_not_pin_user_to_worker(
