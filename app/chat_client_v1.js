@@ -6968,6 +6968,9 @@
       ));
       if (status === "completed" && typeof event.response_text === "string") {
         assistant.content = limitAssistantText(event.response_text);
+      } else if (event.fallback_text_available === true
+          && typeof event.fallback_text === "string" && event.fallback_text) {
+        assistant.content = limitAssistantText(event.fallback_text);
       } else if (typeof event.partial_text === "string" && event.partial_text) {
         assistant.content = limitAssistantText(event.partial_text);
       }
@@ -6981,6 +6984,13 @@
         assistant.content = limitAssistantText(event.response_text);
         assistant.provisionalRecoveryText = false;
         assistant.replayTerminalStatus = "completed";
+        return true;
+      }
+      if (event.fallback_text_available === true
+          && typeof event.fallback_text === "string" && event.fallback_text) {
+        assistant.content = limitAssistantText(event.fallback_text);
+        assistant.provisionalRecoveryText = false;
+        assistant.replayTerminalStatus = String(event.status || "error");
         return true;
       }
       if (event.status === "stalled" && typeof event.partial_text === "string") {
