@@ -8658,7 +8658,7 @@
         const fallback = "Chat2API 服务暂时无法完成本次请求" + statusText +
           "。你的消息已保留在当前对话中；服务恢复后请重新发送。";
         assistant.content = assistant.content
-          ? assistant.content + "\\n\\n" + fallback
+          ? assistant.content + "\n\n" + fallback
           : fallback;
         assistant.pending = false;
         assistant.recoveryStatus = "error";
