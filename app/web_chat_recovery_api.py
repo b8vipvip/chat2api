@@ -258,8 +258,13 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
             # completed reply. A clearly labelled partial copy is available
             # so the user can retain work after a process restart.
             partial_text = ""
+            fallback_text = (
+                str(row.get("web_chat_fallback_text") or "")[:50_000]
+                if row.get("web_chat_fallback_available") is True else ""
+            )
             if status == "stalled":
                 partial_text = _best_partial_text(
+                    fallback_text,
                     row.get("response_text_provisional"),
                     journal_snapshot.get("delivered_text"),
                     journal_snapshot.get("worker_partial_text"),
@@ -274,6 +279,8 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                 "response_text_available": False,
                 "partial_text": partial_text,
                 "partial_text_available": bool(partial_text),
+                "fallback_text": fallback_text,
+                "fallback_text_available": bool(fallback_text),
                 "last_event_id": last_event_id,
                 "error_code": "request_" + status,
                 "updated_at": updated_at,
@@ -500,6 +507,8 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                             "status": status_value,
                             "terminal": True,
                             "partial_text": _best_partial_text(
+                                latest_row.get("web_chat_fallback_text")
+                                if latest_row.get("web_chat_fallback_available") is True else "",
                                 latest_row.get("response_text_provisional"),
                                 snapshot.get("delivered_text"),
                                 snapshot.get("worker_partial_text"),
@@ -615,12 +624,14 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                         else:
                             event_type = "cursor"
                             payload = {}
-                    elif event_type == "delivery.stalled" and not payload.get("partial_text"):
+                    elif event_type in {"delivery.error", "delivery.stalled"} and not payload.get("partial_text"):
                         snapshot = await journal.snapshot(request_id, key_id)
                         latest_row = telemetry.get(request_id) or {}
                         payload = {
                             **payload,
                             "partial_text": _best_partial_text(
+                                latest_row.get("web_chat_fallback_text")
+                                if latest_row.get("web_chat_fallback_available") is True else "",
                                 latest_row.get("response_text_provisional"),
                                 snapshot.get("delivered_text"),
                                 snapshot.get("worker_partial_text"),
@@ -674,6 +685,8 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                             "status": latest_status,
                             "terminal": True,
                             "partial_text": _best_partial_text(
+                                latest.get("web_chat_fallback_text")
+                                if latest.get("web_chat_fallback_available") is True else "",
                                 latest.get("response_text_provisional"),
                                 snapshot.get("delivered_text"),
                                 snapshot.get("worker_partial_text"),
