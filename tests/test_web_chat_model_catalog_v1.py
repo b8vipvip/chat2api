@@ -311,7 +311,14 @@ def test_web_chat_page_default_follows_ready_worker_after_switch(tmp_path: Path,
         assert ids() == ["default"]
         online[:] = ["windows"]
         ready.clear()
-        assert ids() == []
+        # A connected but not-yet-routable Worker is still unavailable for
+        # this turn. Keep the logical default so the server can return fallback.
+        response = client.get("/api/user/chat/models")
+        assert response.status_code == 200, response.text
+        rows = response.json()["data"]
+        assert [row["id"] for row in rows] == ["default"]
+        assert rows[0]["source"] == "worker-unavailable-default"
+        assert rows[0]["worker_available"] is False
         ready.add("windows")
         assert ids() == ["default"]
         online.clear()
