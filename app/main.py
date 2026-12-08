@@ -2787,9 +2787,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         *, request_id: str, response_id: str, requested_model: str, prompt: str,
         principal: ApiPrincipal, stream: bool, prompt_mode: str, started_mono: float,
         error: str, request_type: str = "text", attachments_count: int = 0,
-        status_value: str = "error",
+        status_value: str = "error", final_text: str = "", fallback_kind: str | None = None,
     ) -> None:
-        usage, token_meta = standard_usage(prompt, "")
+        usage, token_meta = standard_usage(prompt, final_text)
         existing = telemetry.get(request_id) or {}
         diagnostics = dict(existing.get("diagnostics") or {})
         if status_value == "cancelled":
@@ -2807,6 +2807,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             diagnostics["request_admission_wait_ms"] = round(
                 (time.perf_counter() - started_mono) * 1000, 1
             )
+        if fallback_kind:
+            diagnostics["web_chat_fallback_v1"] = True
+            diagnostics["web_chat_fallback_kind"] = str(fallback_kind)[:60]
+            diagnostics["request_admission_stage"] = "fallback-response-delivered"
         await telemetry.upsert(
             {
                 "request_id": request_id,
@@ -2822,7 +2826,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "stream": stream,
                 "prompt_mode": prompt_mode,
                 "prompt_chars": len(prompt),
-                "completion_chars": 0,
+                "completion_chars": len(final_text),
+                **({"response_text": history_safe_response_text(final_text),
+                    "response_text_available": True} if final_text else {}),
+                "response_text_provisional": None,
                 "status": status_value,
                 "usage": {**usage, **token_meta},
                 "timings": {"total_ms": round((time.perf_counter() - started_mono) * 1000, 1)},
@@ -2862,6 +2869,121 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if meta is not None:
             payload["chat2api"] = meta
         return payload
+
+
+    def web_chat_fallback_notice(failure_kind: str) -> str:
+        messages = {
+            "worker_unavailable": (
+                "当前没有可用的 Worker，暂时无法连接 ChatGPT。本次消息已保留在对话中，"
+                "但没有进入生成队列；Worker 恢复上线后，请重新发送即可，无需切换设备或 API Key。"
+            ),
+            "worker_dispatch_failed": (
+                "本次请求未能成功交给 Worker 处理，暂时没有生成回答。消息已保留，请稍后重试；"
+                "无需切换 API Key 或绑定其他设备。"
+            ),
+            "worker_timeout": (
+                "本次请求等待 Worker 响应超时，暂时未能得到完整回答。已保留当前消息，"
+                "请稍后重试；无需切换 API Key 或设备。"
+            ),
+            "worker_failed": (
+                "本次请求在 Worker 处理过程中中断，暂时未能得到完整回答。已保留当前消息，"
+                "请稍后重试；无需切换 API Key 或设备。"
+            ),
+            "admission_failed": (
+                "服务端暂时无法为本次消息分配处理资源。消息已保留，请稍后重试。"
+            ),
+            "server_unavailable": (
+                "Chat2API 服务暂时无法完成本次请求。当前消息已保留在对话中，请稍后重试。"
+            ),
+        }
+        return messages.get(failure_kind, messages["worker_failed"])
+
+
+    async def record_web_chat_fallback(
+        *,
+        request_id: str, response_id: str, requested_model: str, prompt: str,
+        principal: ApiPrincipal, stream: bool, prompt_mode: str, started_mono: float,
+        error: str, failure_kind: str, request_type: str = "text",
+        attachments_count: int = 0, state: RequestState | None = None,
+        partial_text: str = "",
+    ) -> tuple[str, dict[str, int], dict[str, object]]:
+        notice = web_chat_fallback_notice(failure_kind)
+        prefix = str(partial_text or "").rstrip()
+        final_text = (prefix + "\\n\\n" if prefix else "") + notice
+        if state is not None:
+            state.completed_mono = state.completed_mono or time.perf_counter()
+            state.diagnostics["web_chat_fallback_v1"] = True
+            state.diagnostics["web_chat_fallback_kind"] = str(failure_kind)[:60]
+            state.diagnostics["request_admission_stage"] = "fallback-response-delivered"
+            usage, token_meta = await record_request(
+                state, requested_model, prompt, "error", principal,
+                stream=stream, prompt_mode=prompt_mode, response_id=response_id,
+                final_text=final_text, error=error, request_type=request_type,
+                attachments_count=attachments_count,
+            )
+            meta = chat2api_meta(state, token_meta, principal)
+        else:
+            await record_early_error(
+                request_id=request_id, response_id=response_id,
+                requested_model=requested_model, prompt=prompt, principal=principal,
+                stream=stream, prompt_mode=prompt_mode, started_mono=started_mono,
+                error=error, request_type=request_type, attachments_count=attachments_count,
+                status_value="error", final_text=final_text, fallback_kind=failure_kind,
+            )
+            usage, token_meta = standard_usage(prompt, final_text)
+            row = telemetry.get(request_id) or {}
+            meta = {
+                "request_id": request_id,
+                "api_key": {"key_id": principal.key_id, "name": principal.name, "kind": principal.kind},
+                "diagnostics": dict(row.get("diagnostics") or {}),
+                "timings": dict(row.get("timings") or {}),
+                "token_usage": token_meta,
+            }
+        meta["fallback"] = {"kind": failure_kind, "server_generated": True}
+        return notice, usage, meta
+
+
+    async def web_chat_fallback_response(
+        *,
+        request_id: str, response_id: str, requested_model: str, prompt: str,
+        principal: ApiPrincipal, stream: bool, prompt_mode: str, started_mono: float,
+        error: str, failure_kind: str, request_type: str = "text",
+        attachments_count: int = 0, state: RequestState | None = None,
+    ) -> Response:
+        notice, usage, meta = await record_web_chat_fallback(
+            request_id=request_id, response_id=response_id, requested_model=requested_model,
+            prompt=prompt, principal=principal, stream=stream, prompt_mode=prompt_mode,
+            started_mono=started_mono, error=error, failure_kind=failure_kind,
+            request_type=request_type, attachments_count=attachments_count, state=state,
+        )
+        if stream:
+            async def fallback_stream() -> AsyncIterator[str]:
+                yield "data: " + json.dumps(
+                    chunk_payload(response_id, requested_model, {"role": "assistant"}),
+                    ensure_ascii=False,
+                ) + "\\n\\n"
+                for delta in final_text_chunks(notice):
+                    yield "data: " + json.dumps(
+                        chunk_payload(response_id, requested_model, {"content": delta}),
+                        ensure_ascii=False,
+                    ) + "\\n\\n"
+                yield "data: " + json.dumps(
+                    chunk_payload(response_id, requested_model, {}, "stop", usage, meta),
+                    ensure_ascii=False,
+                ) + "\\n\\n"
+                yield "data: [DONE]\\n\\n"
+            return StreamingResponse(
+                fallback_stream(), media_type="text/event-stream",
+                headers={"Cache-Control": "private, no-store", "Vary": "Cookie",
+                         "X-Accel-Buffering": "no"},
+            )
+        return JSONResponse({
+            "id": response_id, "object": "chat.completion", "created": int(time.time()),
+            "model": requested_model,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": notice},
+                         "finish_reason": "stop"}],
+            "usage": usage, "chat2api": meta,
+        }, headers={"Cache-Control": "private, no-store", "Vary": "Cookie"})
 
     def chat_deadline_remaining(
         state: RequestState, started_at: float, timeout_seconds: int, automatic_media_extension: bool,
