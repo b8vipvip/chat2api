@@ -401,3 +401,61 @@ def test_responses_context_middleware_does_not_dispatch_after_incomplete_body_di
         send,
     ))
     assert called is False
+
+
+def test_responses_previous_response_id_rebuilds_owned_multi_turn_context() -> None:
+    from collections import OrderedDict
+    from types import SimpleNamespace
+    from app.responses_v108_patch import _compose_previous_response_prompt
+
+    app = FastAPI()
+    app.state.responses_v108_store = OrderedDict([
+        ("resp_1", {"output_text": "first answer"}),
+        ("resp_2", {"output_text": "second answer"}),
+    ])
+    app.state.responses_v108_owners = {"resp_1": "codex-key", "resp_2": "codex-key"}
+    app.state.responses_v108_context = {
+        "resp_1": {"prompt": "first question", "previous_response_id": ""},
+        "resp_2": {"prompt": "second question", "previous_response_id": "resp_1"},
+    }
+
+    prompt = _compose_previous_response_prompt(
+        app, "resp_2", "codex-key", "third question",
+    )
+    assert prompt == (
+        "User: first question\n\nAssistant: first answer\n\n"
+        "User: second question\n\nAssistant: second answer\n\n"
+        "User: third question"
+    )
+
+
+def test_responses_previous_response_id_is_not_shared_between_api_keys() -> None:
+    from collections import OrderedDict
+    from app.responses_v108_patch import _compose_previous_response_prompt
+
+    app = FastAPI()
+    app.state.responses_v108_store = OrderedDict([
+        ("resp_private", {"output_text": "secret prior output"}),
+    ])
+    app.state.responses_v108_owners = {"resp_private": "other-key"}
+    app.state.responses_v108_context = {
+        "resp_private": {"prompt": "secret prior prompt", "previous_response_id": ""},
+    }
+
+    with pytest.raises(LookupError, match="Previous response not found"):
+        _compose_previous_response_prompt(
+            app, "resp_private", "codex-key", "new question",
+        )
+
+
+def test_responses_previous_response_id_rejects_missing_or_evicted_context() -> None:
+    from collections import OrderedDict
+    from app.responses_v108_patch import _compose_previous_response_prompt
+
+    app = FastAPI()
+    app.state.responses_v108_store = OrderedDict()
+    app.state.responses_v108_owners = {}
+    app.state.responses_v108_context = {}
+
+    with pytest.raises(LookupError, match="Previous response not found"):
+        _compose_previous_response_prompt(app, "resp_missing", "codex-key", "new question")
