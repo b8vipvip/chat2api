@@ -581,6 +581,17 @@ def test_web_chat_returns_assistant_fallback_when_all_workers_are_offline(tmp_pa
         assert row["web_chat_fallback_available"] is True
         assert "当前没有可用的 Worker" in row["web_chat_fallback_text"]
         assert row["diagnostics"]["web_chat_fallback_v1"] is True
+
+        recovered = client.get(f"/api/user/chat/requests/{request_id}/recovery")
+        assert recovered.status_code == 200, recovered.text
+        assert recovered.json()["status"] == "error"
+        assert recovered.json()["fallback_text_available"] is True
+        assert recovered.json()["fallback_text"] == row["web_chat_fallback_text"]
+
+        replay = client.get(f"/api/user/chat/requests/{request_id}/events")
+        assert replay.status_code == 200, replay.text
+        assert "recovery.terminal" in replay.text
+        assert row["web_chat_fallback_text"] in replay.text
         assert row["diagnostics"]["web_chat_fallback_kind"] == "worker_unavailable"
 
 
