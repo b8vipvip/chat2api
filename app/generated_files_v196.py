@@ -47,6 +47,11 @@ FILE_MIMES = {
     ".txt": ("text/plain",),
     ".md": ("text/markdown", "text/plain"),
     ".json": ("application/json", "text/json", "text/plain"),
+    ".png": ("image/png",),
+    ".jpg": ("image/jpeg",),
+    ".jpeg": ("image/jpeg",),
+    ".webp": ("image/webp",),
+    ".gif": ("image/gif",),
     ".py": ("text/x-python", "text/plain", "application/octet-stream"),
     ".js": ("text/javascript", "application/javascript", "text/plain", "application/octet-stream"),
     ".ts": ("text/plain", "application/typescript", "application/octet-stream"),
@@ -94,6 +99,15 @@ class GeneratedFileArchive:
             raise ValueError("Generated PDF signature mismatch")
         if suffix in {".docx", ".xlsx", ".pptx", ".zip"} and not data.startswith(b"PK\x03\x04"):
             raise ValueError("Generated ZIP/Office signature mismatch")
+        if suffix == ".png" and not data.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("Generated PNG signature mismatch")
+        if suffix in {".jpg", ".jpeg"} and not data.startswith(b"\xff\xd8\xff"):
+            raise ValueError("Generated JPEG signature mismatch")
+        if suffix == ".webp" and not (
+                len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"):
+            raise ValueError("Generated WebP signature mismatch")
+        if suffix == ".gif" and not data.startswith((b"GIF87a", b"GIF89a")):
+            raise ValueError("Generated GIF signature mismatch")
         if suffix == ".mp3" and not (
                 data.startswith(b"ID3") or
                 (len(data) >= 2 and data[0] == 0xFF and data[1] & 0xE0 == 0xE0)):

@@ -1569,6 +1569,14 @@ def _conversation_file_ids(app, user_id, conversation):
                 r"(?<![A-Za-z0-9_-])(?:file_[A-Za-z0-9_-]{8,100}|gen_[A-Za-z0-9]{8,64})(?![A-Za-z0-9_-])",
                 content,
             ))
+        playback = message.get("mediaPlayback")
+        if isinstance(playback, list):
+            for item in playback:
+                if not isinstance(item, dict):
+                    continue
+                candidate = item.get("fileId") or item.get("file_id")
+                if isinstance(candidate, str) and _FILE_REFERENCE_RE.fullmatch(candidate):
+                    allowed.add(candidate)
         request_id = message.get("requestId")
         if not request_id or telemetry is None or accounts is None:
             continue

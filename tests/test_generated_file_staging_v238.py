@@ -249,3 +249,55 @@ def test_generated_file_staging_storage_is_private_and_rejects_linked_bytes(tmp_
     with pytest.raises(RuntimeError, match="symbolic link"):
         GeneratedFileStaging(tmp_path)
     assert sidecar_target.read_text(encoding="utf-8") == "must remain untouched"
+
+def test_eight_generated_image_assets_fit_the_shared_response_file_budget(tmp_path):
+    staging = GeneratedFileStaging(tmp_path)
+    archive = GeneratedFileArchive(MediaArchive(tmp_path, "secret"))
+    archive.staging = staging
+    request_id = "req_eight_image_assets"
+    markers = []
+    payloads = {}
+    for index in range(8):
+        filename = f"frame-{index}.png"
+        upload_id = f"{index + 1:032x}"
+        payload = b"\x89PNG\r\n\x1a\n" + bytes([index]) * 16
+        payloads[filename] = payload
+        staging.ingest(
+            request_id=request_id,
+            owner_key_id="owner",
+            upload_id=upload_id,
+            filename=filename,
+            mime="image/png",
+            sequence=0,
+            expected_bytes=len(payload),
+            expected_sha256=hashlib.sha256(payload).hexdigest(),
+            base64_chunk=base64.b64encode(payload).decode("ascii"),
+            final=True,
+        )
+        markers.append(f"![📎 {filename}](chat2api-staged:{upload_id})")
+
+    ninth = b"\x89PNG\r\n\x1a\n" + b"ninth"
+    with pytest.raises(ValueError, match="staged-file-count-exceeded"):
+        staging.ingest(
+            request_id=request_id,
+            owner_key_id="owner",
+            upload_id="9" * 32,
+            filename="frame-8.png",
+            mime="image/png",
+            sequence=0,
+            expected_bytes=len(ninth),
+            expected_sha256=hashlib.sha256(ninth).hexdigest(),
+            base64_chunk=base64.b64encode(ninth).decode("ascii"),
+            final=True,
+        )
+
+    text_value, records = archive.rewrite_markdown(
+        "\n".join(markers), "owner", request_id, "https://files.example",
+    )
+    assert len(records) == 8
+    assert "chat2api-staged:" not in text_value
+    for record in records:
+        row = archive.describe(record["id"], "owner")
+        assert archive.read(row["id"], row["token"]) == (
+            payloads[record["filename"]], "image/png", record["filename"],
+        )

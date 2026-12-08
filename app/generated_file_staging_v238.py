@@ -27,7 +27,7 @@ from .private_storage import ensure_private_directory, open_private_regular_file
 MAX_CHUNK_BYTES = 96 * 1024
 MAX_STAGED_FILE_BYTES = 12 * 1024 * 1024
 MAX_STAGED_RESPONSE_BYTES = 24 * 1024 * 1024
-MAX_STAGED_FILES = 4
+MAX_STAGED_FILES = 8
 MAX_STAGE_AGE_SECONDS = 1800
 PERSISTED_STAGE_PRUNE_INTERVAL_SECONDS = 60.0
 UPLOAD_ID = re.compile(r"^[a-f0-9]{32}$")

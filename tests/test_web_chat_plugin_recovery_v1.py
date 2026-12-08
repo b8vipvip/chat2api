@@ -3316,11 +3316,12 @@ def test_conversation_file_ids_include_owned_attachments_and_generated_outputs_o
             {"type": "image_url", "image_url": {"url": file_id}},
             {"type": "file", "file_id": document_id},
         ]},
-        {"role": "assistant", "requestId": "req_owned", "content": "Generated [asset]"},
+        {"role": "assistant", "requestId": "req_owned", "content": "Generated [asset]",
+         "mediaPlayback": [{"fileId": "file_audio1234"}]},
         {"role": "assistant", "requestId": "req_other", "content": "Other output"},
     ]}
     allowed = recovery._conversation_file_ids(app, "alice", conversation)
-    assert allowed == {file_id, document_id, "file_generated_image", generated_id}
+    assert allowed == {file_id, document_id, "file_generated_image", generated_id, "file_audio1234"}
     assert "file_other_user" not in allowed
 
 def test_github_planner_only_accepts_file_ids_from_the_current_users_conversation():
