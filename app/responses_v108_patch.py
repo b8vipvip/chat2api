@@ -767,7 +767,7 @@ async def _stream(app: FastAPI, request: Request, state: Any, *, principal: ApiP
         if bool(body.get("store", True)):
             _store_response(
                 app, response_id, completed, principal.key_id,
-                context_prompt=prompt,
+                context_prompt=_stored_turn_input(body, prompt),
                 previous_response_id=str(body.get("previous_response_id") or ""),
             )
         seq += 1
@@ -912,7 +912,7 @@ def install_responses_v108_patch(app: FastAPI) -> FastAPI:
             if bool(body.get("store", True)):
                 _store_response(
                     app, response_id, response, principal.key_id,
-                    context_prompt=prompt,
+                    context_prompt=_stored_turn_input(body, prompt),
                     previous_response_id=str(body.get("previous_response_id") or ""),
                 )
             return JSONResponse(response)
