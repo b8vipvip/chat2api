@@ -3347,10 +3347,9 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             returned_sha = str(row.get("sha") or "").lower() if isinstance(row, dict) else ""
                             if (not isinstance(row, dict) or row.get("type") != "file"
                                     or type(row.get("size")) is not int or row["size"] != len(expected_content)
-                                    or returned_sha != expected_sha.lower()
-                                    or returned_sha != expected_blob_sha):
+                                    or returned_sha != expected_sha.lower()):
                                 raise HTTPException(
-                                    409, "GitHub 已返回文件写入结果，但回读文件大小或 Git Blob SHA 不一致；请先核对仓库状态，不要重复提交",
+                                    409, "GitHub 已返回文件写入结果，但回读文件大小或 Blob SHA 不一致；请先核对仓库状态，不要重复提交",
                                     headers=_PRIVATE_HEADERS,
                                 )
                             if isinstance(encoded_content, str) and encoded_content.strip():
@@ -3366,9 +3365,9 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                         409, "GitHub 已返回文件写入结果，但回读内容与提交内容不一致；请先核对仓库状态，不要重复提交",
                                         headers=_PRIVATE_HEADERS,
                                     )
-                            elif len(expected_content) <= 1_000_000:
+                            elif len(expected_content) <= 1_000_000 or returned_sha != expected_blob_sha:
                                 raise HTTPException(
-                                    409, "GitHub 已返回文件写入结果，但回读未提供小文件的内容证据；请先核对仓库状态，不要重复提交",
+                                    409, "GitHub 已返回文件写入结果，但回读未提供足够的文件内容或 Git Blob SHA 证据；请先核对仓库状态，不要重复提交",
                                     headers=_PRIVATE_HEADERS,
                                 )
 
