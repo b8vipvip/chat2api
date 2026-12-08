@@ -298,6 +298,7 @@ def test_python_sdk_responses_echo_only_parameters_are_not_worker_controls(sdk_t
     prior = sdk.responses.create(
         model="gpt-5-6-thinking",
         input="Prior response for chained Codex context",
+        instructions="Prior-only instruction must not be inherited",
     )
     response = sdk.responses.create(
         model="gpt-5-6-thinking",
@@ -323,6 +324,7 @@ def test_python_sdk_responses_echo_only_parameters_are_not_worker_controls(sdk_t
     options = commands[-1]["options"]
     assert options["model"] == "gpt-5.6-sol"
     assert "Prior response for chained Codex context" in commands[-1]["prompt"]
+    assert "Prior-only instruction must not be inherited" not in commands[-1]["prompt"]
     assert "mode2-sdk-fixture-answer" in commands[-1]["prompt"]
     assert "Check Responses parameter boundary" in commands[-1]["prompt"]
     assert not {
