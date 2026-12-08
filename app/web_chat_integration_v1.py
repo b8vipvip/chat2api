@@ -265,6 +265,30 @@ def install_web_chat_features_v1(app: Any) -> Any:
                         add_default(mapping)
                     else:
                         add_model(model_id, row)
+        # The picker must not depend on a live Worker socket. Keep a
+        # policy-checked logical/default route available while every Worker is
+        # offline so Web Chat can submit the turn and receive a server fallback
+        # instead of disabling its composer during catalog bootstrap.
+        online_workers = registry.online_client_ids()
+        if not online_workers:
+            offline_catalog = registry.model_catalog(online_only=False)
+            for row in offline_catalog:
+                if not isinstance(row, dict):
+                    continue
+                model_id = str(row.get("id") or "").strip()
+                if model_id == "default" or "text" not in (row.get("capabilities") or []):
+                    continue
+                add_model(model_id, row)
+            default_mapping = str(management_state.get("legacy_minimum_model") or "").strip()
+            if not default_mapping:
+                minimum = getattr(registry, "legacy_minimum_model", None)
+                default_mapping = str(minimum() or "").strip() if callable(minimum) else ""
+            add_default(default_mapping)
+            for row in models:
+                if row.get("id") == "default":
+                    row["source"] = "worker-unavailable-default"
+                    row["worker_available"] = False
+
         return JSONResponse({
             "object": "list",
             "data": models,
