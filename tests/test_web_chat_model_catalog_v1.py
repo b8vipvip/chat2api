@@ -258,7 +258,9 @@ def test_production_web_chat_catalog_uses_live_concrete_models_not_sync_history(
             return {"available_models":[{"id":"gpt-5.5"},{"id":"gpt-6-sol"}]}
         app.state.worker_model_tasks_v147_snapshot = stale_sync
         live.clear()
-        assert ids() == []
+        # No connected Workers keeps the policy-checked default alias available;
+        # stale concrete picker entries are not resurrected from the sync cache.
+        assert ids() == ["default"]
 
 
 
