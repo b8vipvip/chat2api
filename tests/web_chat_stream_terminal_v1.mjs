@@ -161,7 +161,7 @@ test("provides a fallback for in-band server errors and preserves delivered cont
     });
     assert.deepEqual(result, {
       messages: ["请求未能完成：Timed out waiting for ChatGPT"],
-      replies: replies.length ? replies : [fallback],
+      replies: replies.length ? [replies[0] + "\n\n" + fallback] : [fallback],
       locked: false,
     });
     assert.equal(cancelled, true);
