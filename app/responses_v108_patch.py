@@ -248,17 +248,64 @@ def _message_item(message_id: str, text: str, status: str = "completed") -> dict
     return {"id": message_id, "type": "message", "status": status, "role": "assistant", "content": [{"type": "output_text", "text": text, "annotations": [], "logprobs": []}]}
 
 
-def _store_response(app: FastAPI, response_id: str, response: dict[str, Any], owner_key_id: str) -> None:
-    """Store a Responses object and its owner as one bounded in-process record."""
+def _store_response(
+    app: FastAPI, response_id: str, response: dict[str, Any], owner_key_id: str,
+    *, context_prompt: str = "", previous_response_id: str = "",
+) -> None:
+    """Store a bounded Responses object, owner, and private per-turn context."""
     store: OrderedDict[str, dict[str, Any]] = app.state.responses_v108_store
     owners: dict[str, str] = app.state.responses_v108_owners
+    contexts: dict[str, dict[str, str]] = app.state.responses_v108_context
     store[response_id] = response
     owners[response_id] = str(owner_key_id or "")
+    contexts[response_id] = {
+        "prompt": str(context_prompt or ""),
+        "previous_response_id": str(previous_response_id or ""),
+    }
     while len(store) > 256:
         evicted_id, _ = store.popitem(last=False)
         owners.pop(evicted_id, None)
+        contexts.pop(evicted_id, None)
 
 
+def _compose_previous_response_prompt(
+    app: FastAPI, previous_response_id: str, owner_key_id: str, current_prompt: str,
+) -> str:
+    """Rebuild Responses API previous_response_id context without crossing API-key owners."""
+    previous_id = str(previous_response_id or "").strip()
+    if not previous_id:
+        return current_prompt
+    store = app.state.responses_v108_store
+    owners = app.state.responses_v108_owners
+    contexts = app.state.responses_v108_context
+    turns: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    cursor = previous_id
+    # Bound both traversal and memory. A stored response already contains the
+    # full preceding chain via its parent ID, so the newest 20 turns are enough
+    # to preserve useful Codex continuation without unbounded prompt growth.
+    while cursor and cursor not in seen and len(turns) < 20:
+        seen.add(cursor)
+        prior = store.get(cursor)
+        if not isinstance(prior, dict) or owners.get(cursor) != str(owner_key_id or ""):
+            raise LookupError("Previous response not found")
+        context = contexts.get(cursor)
+        if not isinstance(context, dict):
+            raise LookupError("Previous response context is unavailable")
+        turns.append((
+            str(context.get("prompt") or ""),
+            str(prior.get("output_text") or ""),
+        ))
+        cursor = str(context.get("previous_response_id") or "").strip()
+    sections: list[str] = []
+    for prior_prompt, prior_output in reversed(turns):
+        if prior_prompt:
+            sections.append("User: " + prior_prompt)
+        if prior_output:
+            sections.append("Assistant: " + prior_output)
+    if current_prompt:
+        sections.append("User: " + current_prompt)
+    return "\n\n".join(sections)
 def _response(response_id: str, body: dict[str, Any], prompt: str, text: str, output: list[dict[str, Any]], created_at: int, status: str = "completed") -> dict[str, Any]:
     return {
         "id": response_id,
@@ -707,7 +754,11 @@ async def _stream(app: FastAPI, request: Request, state: Any, *, principal: ApiP
         if archived_media:
             completed["chat2api"] = {"media_files": archived_media}
         if bool(body.get("store", True)):
-            _store_response(app, response_id, completed, principal.key_id)
+            _store_response(
+                app, response_id, completed, principal.key_id,
+                context_prompt=prompt,
+                previous_response_id=str(body.get("previous_response_id") or ""),
+            )
         seq += 1
         yield _sse("response.completed", seq, response=completed)
     except asyncio.TimeoutError:
@@ -768,6 +819,7 @@ def install_responses_v108_patch(app: FastAPI) -> FastAPI:
     app.openapi_schema = None
     app.state.responses_v108_store = OrderedDict()
     app.state.responses_v108_owners = {}
+    app.state.responses_v108_context = {}
     app.state.responses_v108_installed = True
 
     @app.post("/v1/responses")
@@ -810,6 +862,18 @@ def install_responses_v108_patch(app: FastAPI) -> FastAPI:
             return _error(str(error), param="input")
         except NotImplementedError as error:
             return _error(str(error), param="tools", code="responses_external_tools_pending")
+        previous_response_id = str(body.get("previous_response_id") or "").strip()
+        if previous_response_id:
+            try:
+                prompt = _compose_previous_response_prompt(
+                    app, previous_response_id, principal.key_id, prompt,
+                )
+            except LookupError:
+                return _error(
+                    "Previous response not found",
+                    status_code=404,
+                    code="previous_response_not_found",
+                )
         prompt = _decorate_prompt(prompt, native_tools, force)
         response_id = "resp_" + uuid.uuid4().hex
         created_at = int(time.time())
@@ -835,7 +899,11 @@ def install_responses_v108_patch(app: FastAPI) -> FastAPI:
             if archived_media:
                 response["chat2api"] = {"media_files": archived_media}
             if bool(body.get("store", True)):
-                _store_response(app, response_id, response, principal.key_id)
+                _store_response(
+                    app, response_id, response, principal.key_id,
+                    context_prompt=prompt,
+                    previous_response_id=str(body.get("previous_response_id") or ""),
+                )
             return JSONResponse(response)
         except asyncio.TimeoutError:
             try:
