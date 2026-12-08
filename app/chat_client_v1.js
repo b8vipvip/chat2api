@@ -24,6 +24,8 @@
     explicitPluginProviders: [],
     pluginMentionActiveIndex: -1,
     modelCatalogLoadedAt: 0,
+    modelCatalogLoading: true,
+    modelCatalogFailed: false,
     selectedModel: "default",
     storageKey: "",
     streaming: false,
@@ -5845,7 +5847,8 @@
     composer.classList.toggle("voice-active", Boolean(state.voiceActive));
     composer.classList.toggle("generating", Boolean(state.streaming));
     $("sendButton").disabled = state.streaming || state.voiceActive || unresolvedRequest || (!input.value.trim() && !pendingForConversation) ||
-      !state.webChatKeyId || !selectedKeyHasScope("chat") || !keyMatchesConversation;
+      !state.webChatKeyId || (!state.selectedModel && !state.modelCatalogLoading && !state.modelCatalogFailed) ||
+      !selectedKeyHasScope("chat") || !keyMatchesConversation;
     $("attachButton").disabled = state.streaming || state.voiceActive || !state.webChatKeyId || !selectedKeyHasScope("files");
     $("fileButton").disabled = state.streaming || state.voiceActive || !state.webChatKeyId || !selectedKeyHasScope("files");
     updateVoiceControls();
@@ -8357,7 +8360,8 @@
   async function sendMessage(text, resumeFrom = null) {
     if (state.voiceActive) { toast("请先结束实时语音，再发送普通聊天消息。"); return; }
     const requestModelId = selectAvailableTextModel(currentConversation()) ||
-      (state.webChatKeyId && selectedKeyHasScope("chat") ? "default" : "");
+      ((state.modelCatalogLoading || state.modelCatalogFailed)
+        && state.webChatKeyId && selectedKeyHasScope("chat") ? "default" : "");
     if (!requestModelId) {
       void loadModels(true);
       toast("当前账户尚未配置可用的聊天 API Key，正在重新同步配置。");
@@ -8784,10 +8788,13 @@
       state.modelCatalogScope = scope;
       state.modelCatalogLoadedAt = 0;
       state.models = [];
-      state.selectedModel = "";
+      state.selectedModel = "default";
+      state.modelCatalogFailed = false;
+      state.modelCatalogLoading = true;
       resizeComposer();
     }
     if (!force && state.modelCatalogLoadedAt && Date.now() - state.modelCatalogLoadedAt < 20_000) return;
+    state.modelCatalogLoading = true;
     const flight = {scope,promise:null};
     modelCatalogLoadPromise = flight;
     flight.promise = (async () => {
@@ -8826,6 +8833,8 @@
       });
       const textRows = uniqueRows;
       state.models = textRows;
+      state.modelCatalogLoading = false;
+      state.modelCatalogFailed = catalogFailed;
       const ids = textRows.map(row => row.id);
       selectAvailableTextModel(currentConversation());
       // A transport failure must not become a successful 20s cache hit.
@@ -8839,7 +8848,13 @@
       resizeComposer();
     })();
     try { return await flight.promise; }
-    finally { if (modelCatalogLoadPromise === flight) modelCatalogLoadPromise = null; }
+    finally {
+      if (modelCatalogLoadPromise === flight) {
+        modelCatalogLoadPromise = null;
+        state.modelCatalogLoading = false;
+        resizeComposer();
+      }
+    }
   }
 
   function exportConversation() {
