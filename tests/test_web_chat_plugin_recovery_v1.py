@@ -3260,3 +3260,65 @@ def test_write_without_verified_mutation_does_not_become_completed(tmp_path, mon
     assert answer["recoveryStatus"] == "error"
     assert "本轮未执行任何 GitHub 写入" in answer["content"]
     assert "已成功写入" not in answer["content"]
+
+def test_github_file_write_journal_supports_file_references_without_inline_binary_payloads():
+    file_id = "file_12345678"
+    args = {
+        "repository": "owner/repo",
+        "path": "assets/moon.png",
+        "file_id": file_id,
+        "message": "Add generated image",
+    }
+    key = conversations._plugin_arguments_key("github.create_file", args)
+    assert file_id in key
+    for invalid in (
+        args | {"content": "also inline"},
+        {key: value for key, value in args.items() if key != "file_id"},
+        args | {"file_id": "file_../invalid"},
+    ):
+        try:
+            conversations._plugin_arguments_key("github.create_file", invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid GitHub file reference plan was accepted")
+
+
+def test_conversation_file_ids_include_owned_attachments_and_generated_outputs_only():
+    file_id = "file_12345678"
+    document_id = "file_document123"
+    generated_id = "gen_12345678"
+
+    class Accounts:
+        def owns_key(self, user_id, key_id):
+            return user_id == "alice" and key_id == "owned-key"
+
+    class Telemetry:
+        def get(self, request_id):
+            if request_id == "req_owned":
+                return {
+                    "api_key_id": "owned-key",
+                    "response_media": [{"file_id": "file_generated_image"}],
+                    "response_generated_files": [{"id": generated_id}],
+                }
+            if request_id == "req_other":
+                return {
+                    "api_key_id": "other-users-key",
+                    "response_media": [{"file_id": "file_other_user"}],
+                }
+            return None
+
+    app = SimpleNamespace(state=SimpleNamespace(
+        user_accounts=Accounts(), telemetry=Telemetry(),
+    ))
+    conversation = {"messages": [
+        {"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": file_id}},
+            {"type": "file", "file_id": document_id},
+        ]},
+        {"role": "assistant", "requestId": "req_owned", "content": "Generated [asset]"},
+        {"role": "assistant", "requestId": "req_other", "content": "Other output"},
+    ]}
+    allowed = recovery._conversation_file_ids(app, "alice", conversation)
+    assert allowed == {file_id, document_id, "file_generated_image", generated_id}
+    assert "file_other_user" not in allowed
