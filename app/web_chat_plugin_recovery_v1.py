@@ -257,7 +257,7 @@ def _retryable_mode2_planner_row(row, request_id, owner_key_id):
             or row.get("api_key_id") != owner_key_id
             or row.get("execution_mode") != "mode2"
             or row.get("web_chat_mode") is True
-            or row.get("status") not in {"error", "stalled"}
+            or row.get("status") not in {"error", "stalled", "timeout"}
             or row.get("response_text_available") is True
             or row.get("response_text") not in ("", None)
             or row.get("model_authority_violation") is True):
@@ -267,6 +267,16 @@ def _retryable_mode2_planner_row(row, request_id, owner_key_id):
     diagnostics = diagnostics if isinstance(diagnostics, dict) else {}
     model_evidence = diagnostics.get("model_evidence_v144")
     model_evidence = model_evidence if isinstance(model_evidence, dict) else {}
+    if row.get("status") == "timeout" and (
+            diagnostics.get("worker_terminal_event_type") != "chat.error"
+            or diagnostics.get("worker_terminal_error_code") != "network_stream_unverified_terminal"
+            or diagnostics.get("terminal_transport_server_seen") is not True
+            or diagnostics.get("terminal_transport_broker_accepted") is not True
+            or diagnostics.get("server_terminal_receipt_stage") != "broker-accepted"
+            or diagnostics.get("server_terminal_receipt_type") != "chat.error"):
+        # A generic API timeout is not enough to replay a planner request.
+        # The exact Worker terminal must already have been accepted by Broker.
+        return False
     if (model_evidence.get("authority_violation") is True
             or diagnostics.get("model_authority_violation") is True):
         return False
@@ -2331,26 +2341,42 @@ async def _verified_native_dom_abort_candidate(app, row, request_id, owner_key_i
     if not isinstance(row, dict) or not owner_key_id:
         return None
     mode = str(row.get("execution_mode") or "")
+    status = str(row.get("status") or "")
     if (row.get("request_id") != request_id
             or row.get("api_key_id") != owner_key_id
             or mode not in {"mode1", "mode2"}
             or (row.get("web_chat_mode") is True) != (mode == "mode1")
             or (not planner and mode != "mode1")
-            or row.get("status") not in {"error", "stalled"}
+            or status not in {"error", "stalled", "timeout"}
             or row.get("response_text_available") is not False
             or row.get("response_text") not in ("", None)
             or row.get("response_text_provisional_unverified") is not True
             or row.get("model_response_ok") is not True
             or row.get("model_response_status") != 200
-            or row.get("model_authority_violation") is True
-            or "network stream ended without a verified assistant completion" not in str(row.get("error") or "").lower()):
+            or row.get("model_authority_violation") is True):
         return None
     diagnostics = row.get("diagnostics")
     if not isinstance(diagnostics, dict):
         return None
+    if status == "timeout":
+        timeout_receipt = {
+            "worker_terminal_event_type": "chat.error",
+            "worker_terminal_error_code": "network_stream_unverified_terminal",
+            "terminal_transport_server_seen": True,
+            "terminal_transport_broker_accepted": True,
+            "server_terminal_receipt_stage": "broker-accepted",
+            "server_terminal_receipt_type": "chat.error",
+            "model_response_evidence_valid": True,
+        }
+        if any(diagnostics.get(key) != value for key, value in timeout_receipt.items()):
+            return None
+        if diagnostics.get("native_snapshot_state") not in (None, "published"):
+            return None
+    elif "network stream ended without a verified assistant completion" not in str(row.get("error") or "").lower():
+        return None
+
     required = {
         "native_snapshot_server_committed": True,
-        "native_snapshot_state": "published",
         "network_stream_phase": "error",
         "network_stream_failure_stage": "read",
         "network_stream_error_name": "AbortError",
@@ -2365,8 +2391,16 @@ async def _verified_native_dom_abort_candidate(app, row, request_id, owner_key_i
         "network_stream_terminal_proof": False,
         "network_stream_stale_relative_to_request": False,
         "network_stream_http_status": 200,
+        "network_stream_event_stream": True,
+        "network_terminal_stream_matches_response": True,
+        "native_message_identity_bound": True,
+        "native_message_identity_reason": "verified-native-message-id",
+        "native_reply_scope_bound": True,
+        "native_chunk_complete": True,
     }
     if any(diagnostics.get(key) != value for key, value in required.items()):
+        return None
+    if status != "timeout" and diagnostics.get("native_snapshot_state") != "published":
         return None
     if diagnostics.get("model_authority_violation") is True:
         return None
@@ -2377,6 +2411,8 @@ async def _verified_native_dom_abort_candidate(app, row, request_id, owner_key_i
         value = diagnostics.get(field)
         if type(value) is not int or value <= 0:
             return None
+    if not str(diagnostics.get("network_stream_id") or ""):
+        return None
     store = getattr(app.state, "native_dom_evidence", None)
     getter = getattr(store, "get", None)
     if not callable(getter):
@@ -2387,9 +2423,7 @@ async def _verified_native_dom_abort_candidate(app, row, request_id, owner_key_i
         return None
     if not isinstance(report, dict) or report.get("request_id") != request_id:
         return None
-    candidate = _native_dom_single_text(
-        report, max_chars=12000 if planner else 32000,
-    )
+    candidate = _native_dom_single_text(report, max_chars=12000 if planner else 32000)
     if candidate is None:
         return None
     if planner:
@@ -2403,6 +2437,52 @@ async def _verified_native_dom_abort_candidate(app, row, request_id, owner_key_i
     if '"tool_calls"' in candidate or '"function_call"' in candidate:
         return None
     return candidate
+
+
+async def _verified_live_mode2_planner_candidate(app, state, request_id, owner_key_id):
+    """Recover a live Mode 2 plan before a Broker-accepted chat.error is finalized.
+
+    The Worker terminal event and native DOM sidecar must belong to the exact
+    request and plugin key. This never rewrites Broker finality; it only returns
+    validated planner JSON to the internal Mode 2 adapter.
+    """
+    if (not owner_key_id
+            or getattr(state, "request_id", None) != request_id
+            or getattr(state, "terminal_event_type", None) != "chat.error"
+            or getattr(state, "completed_mono", None) is None):
+        return None
+    telemetry_row = await _request_telemetry_row(app, request_id)
+    if (not isinstance(telemetry_row, dict)
+            or telemetry_row.get("request_id") != request_id
+            or telemetry_row.get("api_key_id") != owner_key_id
+            or telemetry_row.get("execution_mode") != "mode2"
+            or telemetry_row.get("web_chat_mode") is True
+            or telemetry_row.get("status") != "running"):
+        return None
+    diagnostics = getattr(state, "diagnostics", None)
+    if not isinstance(diagnostics, dict):
+        return None
+    # The synthetic row is an in-memory projection only. Its response text is
+    # deliberately empty; the candidate is read only from the committed
+    # request-owned native DOM evidence store.
+    live_row = {
+        "request_id": request_id,
+        "api_key_id": owner_key_id,
+        "execution_mode": "mode2",
+        "web_chat_mode": False,
+        "status": "timeout",
+        "response_text_available": False,
+        "response_text": "",
+        "response_text_provisional_unverified": True,
+        "model_response_ok": diagnostics.get("model_response_ok"),
+        "model_response_status": diagnostics.get("model_response_status"),
+        "model_authority_violation": diagnostics.get("model_authority_violation"),
+        "error": "Request exceeded the 900-second running limit",
+        "diagnostics": diagnostics,
+    }
+    return await _verified_native_dom_abort_candidate(
+        app, live_row, request_id, owner_key_id, planner=True,
+    )
 
 
 async def _model(
@@ -2461,7 +2541,7 @@ async def _model(
             )
             if row.get("status")=="completed" and isinstance(row.get("response_text"),str):
                 return row["response_text"],rid
-            if row.get("status") in {"error","cancelled","stalled"}:
+            if row.get("status") in {"error","cancelled","stalled","timeout"}:
                 # Never replay a terminal Broker request. First try the narrow
                 # legacy planner snapshot path, then the request-owned complete
                 # native DOM sidecar for either Mode 2 planning or Mode 1 plain text.
@@ -2470,7 +2550,7 @@ async def _model(
                     if candidate is not None:
                         logger.warning("Recovered owner-bound native planner JSON after stream abort: request_id=%s chars=%s native_revision=%s",rid,len(candidate),row.get("diagnostics",{}).get("native_snapshot_received_revision"))
                         return candidate,rid
-                if row.get("status") in {"error","stalled"}:
+                if row.get("status") in {"error","stalled","timeout"}:
                     candidate = await _verified_native_dom_abort_candidate(
                         app,row,rid,row_owner_key_id,planner=planner,
                     )

@@ -4045,6 +4045,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # extend a default deadline but cannot override an explicit timeout.
             started_at = asyncio.get_running_loop().time()
             while True:
+                terminal_type = str(state.terminal_event_type or "")
+                if terminal_type in {"chat.error", "chat.cancelled"}:
+                    terminal_diagnostics = state.diagnostics if isinstance(state.diagnostics, dict) else {}
+                    terminal_message = str(
+                        terminal_diagnostics.get("worker_terminal_error_message")
+                        or terminal_diagnostics.get("worker_terminal_error_code")
+                        or f"Worker terminal: {terminal_type}"
+                    )[:500]
+                    # A Broker-accepted terminal must not wait for a missed Future wake-up.
+                    await state.wait_until_resumed()
+                    raise RuntimeError(terminal_message)
                 remaining = chat_deadline_remaining(
                     state, started_at, timeout_seconds, automatic_media_extension, long_text_requested,
                 )
@@ -4181,6 +4192,52 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=504, detail="Timed out waiting for ChatGPT") from error
         except RuntimeError as error:
             message = str(error)
+            if request.scope.get("chat2api_plugin_execution") is True:
+                try:
+                    from .web_chat_plugin_recovery_v1 import _verified_live_mode2_planner_candidate
+                    recovered_planner = await _verified_live_mode2_planner_candidate(
+                        app, state, request_id, principal.key_id,
+                    )
+                except Exception as recovery_error:
+                    logger.warning(
+                        "Mode 2 planner native DOM recovery check failed: request_id=%s error_type=%s",
+                        request_id, type(recovery_error).__name__,
+                    )
+                    recovered_planner = None
+                if recovered_planner is not None:
+                    state.diagnostics.update({
+                        "mode2_planner_native_dom_abort_recovered": True,
+                        "mode2_planner_native_dom_recovery_source": "broker-accepted-chat-error+request-owned-native-dom",
+                        "mode2_planner_native_dom_recovery_chars": len(recovered_planner),
+                        "mode2_planner_original_worker_terminal_event": "chat.error",
+                    })
+                    try:
+                        usage, token_meta = await record_request(
+                            state, body.model, prompt, "completed", principal,
+                            stream=False, prompt_mode=body.prompt_mode,
+                            response_id=response_id, final_text=recovered_planner,
+                            request_type=request_type, attachments_count=len(attachments),
+                        )
+                        meta = chat2api_meta(state, token_meta, principal)
+                        logger.warning(
+                            "Recovered Mode 2 planner JSON from committed native DOM after Worker AbortError: request_id=%s chars=%s",
+                            request_id, len(recovered_planner),
+                        )
+                        return JSONResponse({
+                            "id": response_id, "object": "chat.completion",
+                            "created": int(time.time()), "model": body.model,
+                            "choices": [{
+                                "index": 0,
+                                "message": {"role": "assistant", "content": recovered_planner},
+                                "finish_reason": "stop",
+                            }],
+                            "usage": usage, "chat2api": meta,
+                        })
+                    except Exception as recovery_error:
+                        logger.warning(
+                            "Mode 2 planner native DOM recovery could not be finalized: request_id=%s error_type=%s",
+                            request_id, type(recovery_error).__name__,
+                        )
             if request.scope.get("chat2api_mode1_web_chat") is True:
                 return await web_chat_fallback_response(
                     request_id=request_id, response_id=response_id, requested_model=body.model,

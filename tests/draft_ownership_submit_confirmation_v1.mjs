@@ -3,6 +3,7 @@ import {readFileSync} from "node:fs";
 import vm from "node:vm";
 
 const source = readFileSync("chrome_extension/content_draft_ownership_v43.js", "utf8");
+const requestSource = readFileSync("chrome_extension/content_request_v6.js", "utf8");
 const start = source.indexOf("  function submissionConfirmed(active) {");
 const end = source.indexOf("  async function getRecord(requestId) {", start);
 assert.ok(start >= 0 && end > start, "missing draft submission-ownership helpers");
@@ -62,7 +63,8 @@ assert.equal(
 assert.equal(recoverableRecordStatus("prepared"), true);
 assert.equal(recoverableRecordStatus("draft_written"), true);
 assert.equal(recoverableRecordStatus("submitted"), false);
-assert.ok(source.includes("await globalThis.__CHAT2API_DRAFT_OWNERSHIP_V43__?.markSubmitted?.(active.requestId);"));
+assert.ok(requestSource.includes("active.submissionConfirmed = true;"));
+assert.ok(requestSource.includes("await globalThis.__CHAT2API_DRAFT_OWNERSHIP_V43__?.markSubmitted?.(active.requestId);"));
 assert.ok(source.includes("stale_draft_retained_for_recovery"));
 
 console.log("Worker draft ownership now requires request-scoped submit confirmation before releasing recovery state");

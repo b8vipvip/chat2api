@@ -1974,6 +1974,13 @@ def _native_dom_abort_row(request_id, owner_key_id, mode="mode2"):
         "network_stream_terminal_proof":False,
         "network_stream_chunks":58,
         "network_stream_bytes":222711,
+        "network_stream_event_stream":True,
+        "network_stream_id":"test-native-dom-stream",
+        "network_terminal_stream_matches_response":True,
+        "native_message_identity_bound":True,
+        "native_message_identity_reason":"verified-native-message-id",
+        "native_reply_scope_bound":True,
+        "native_chunk_complete":True,
     })
     return row
 
@@ -3646,3 +3653,216 @@ def test_mode2_planner_retry_rejects_wrong_owner_mode_permissions_and_unverified
         assert not recovery._retryable_mode2_planner_row(
             row, base["request_id"], "plugin-key",
         )
+
+
+
+def _live_mode2_abort_diagnostics():
+    return {
+        "worker_terminal_event_type":"chat.error",
+        "worker_terminal_error_code":"network_stream_unverified_terminal",
+        "terminal_transport_server_seen":True,
+        "terminal_transport_broker_accepted":True,
+        "server_terminal_receipt_stage":"broker-accepted",
+        "server_terminal_receipt_type":"chat.error",
+        "model_response_ok":True,
+        "model_response_status":200,
+        "model_response_evidence_valid":True,
+        "model_authority_violation":False,
+        "network_stream_phase":"error",
+        "network_stream_failure_stage":"read",
+        "network_stream_error_name":"AbortError",
+        "network_stream_abort_signal":True,
+        "network_stream_native_signal_initially_aborted":False,
+        "network_stream_native_signal_abort_observed":True,
+        "network_stream_native_pagehide_during_stream":False,
+        "network_stream_native_visibility_hidden_at_abort":False,
+        "network_stream_native_abort_visibility":"visible",
+        "network_stream_parser_assistant_role_seen":True,
+        "network_stream_terminal_marker_seen":True,
+        "network_stream_terminal_proof":False,
+        "network_stream_stale_relative_to_request":False,
+        "network_stream_http_status":200,
+        "network_stream_event_stream":True,
+        "network_stream_chunks":3,
+        "network_stream_bytes":32213,
+        "network_stream_id":"mxeoi4ir-1",
+        "network_terminal_stream_matches_response":True,
+        "native_snapshot_server_committed":True,
+        "native_snapshot_received_revision":1,
+        "native_message_identity_bound":True,
+        "native_message_identity_reason":"verified-native-message-id",
+        "native_reply_scope_bound":True,
+        "native_chunk_complete":True,
+        "native_final_capture_committed":False,
+    }
+
+
+def test_live_mode2_planner_recovers_broker_accepted_abort_from_native_dom_before_row_finalization():
+    request_id = "req_plugin_live_native_dom_plan_123456"
+    candidate = json.dumps({"tool_calls":[{
+        "name":"github.get_repository",
+        "arguments":{"repository":"wikia2/test-git"},
+    }]},ensure_ascii=False,separators=(",",":"))
+    report = _native_dom_report(request_id,candidate)
+
+    class Telemetry:
+        def get(self,rid):
+            return {
+                "request_id":request_id,"api_key_id":"plugin-key",
+                "execution_mode":"mode2","web_chat_mode":False,"status":"running",
+                "response_text_available":True,"response_text":"untrusted provisional text",
+            } if rid == request_id else None
+        def get_many_persisted(self,ids):
+            return {request_id:self.get(request_id)} if request_id in ids else {}
+
+    class NativeEvidence:
+        def __init__(self):
+            self.calls=[]
+        def get(self,rid,owner):
+            self.calls.append((rid,owner))
+            return report if rid == request_id and owner == "plugin-key" else None
+
+    evidence = NativeEvidence()
+    state = SimpleNamespace(
+        request_id=request_id,terminal_event_type="chat.error",completed_mono=123.0,
+        diagnostics=_live_mode2_abort_diagnostics(),
+    )
+    app = SimpleNamespace(state=SimpleNamespace(
+        telemetry=Telemetry(),native_dom_evidence=evidence,
+    ))
+    recovered = asyncio.run(recovery._verified_live_mode2_planner_candidate(
+        app,state,request_id,"plugin-key",
+    ))
+    assert recovered == candidate
+    assert evidence.calls == [(request_id,"plugin-key")]
+
+
+def test_live_mode2_planner_native_dom_recovery_rejects_unowned_or_unverified_terminal():
+    request_id = "req_plugin_live_native_dom_reject_123456"
+    candidate = json.dumps({"tool_calls":[{
+        "name":"github.get_repository",
+        "arguments":{"repository":"wikia2/test-git"},
+    }]},ensure_ascii=False,separators=(",",":"))
+    report = _native_dom_report(request_id,candidate)
+
+    class Telemetry:
+        row = {
+            "request_id":request_id,"api_key_id":"plugin-key",
+            "execution_mode":"mode2","web_chat_mode":False,"status":"running",
+            "response_text_available":False,"response_text":"",
+        }
+        def get(self,rid):
+            return self.row if rid == request_id else None
+        def get_many_persisted(self,ids):
+            return {request_id:self.row} if request_id in ids else {}
+
+    class NativeEvidence:
+        def get(self,rid,owner):
+            return report if rid == request_id and owner == "plugin-key" else None
+
+    diagnostics = _live_mode2_abort_diagnostics()
+    state = SimpleNamespace(
+        request_id=request_id,terminal_event_type="chat.error",completed_mono=123.0,
+        diagnostics=diagnostics,
+    )
+    app = SimpleNamespace(state=SimpleNamespace(
+        telemetry=Telemetry(),native_dom_evidence=NativeEvidence(),
+    ))
+    cases = [
+        (SimpleNamespace(request_id=request_id,terminal_event_type="chat.completed",
+                         completed_mono=123.0,diagnostics=diagnostics), diagnostics),
+        (state,{**diagnostics,"terminal_transport_broker_accepted":False}),
+        (state,{**diagnostics,"network_stream_native_pagehide_during_stream":True}),
+        (state,{**diagnostics,"native_message_identity_bound":False}),
+        (state,{**diagnostics,"model_response_evidence_valid":False}),
+    ]
+    for candidate_state, candidate_diagnostics in cases:
+        candidate_state.diagnostics = candidate_diagnostics
+        assert asyncio.run(recovery._verified_live_mode2_planner_candidate(
+            app,candidate_state,request_id,"plugin-key",
+        )) is None
+
+    Telemetry.row = {**Telemetry.row,"api_key_id":"another-key"}
+    assert asyncio.run(recovery._verified_live_mode2_planner_candidate(
+        app,state,request_id,"plugin-key",
+    )) is None
+
+
+def test_model_recovers_native_dom_planner_json_from_timed_out_row_only_with_worker_receipt(monkeypatch):
+    request_id = "req_plugin_native_dom_timeout_123456"
+    candidate = json.dumps({"tool_calls":[{
+        "name":"github.get_repository",
+        "arguments":{"repository":"wikia2/test-git"},
+    }]},ensure_ascii=False,separators=(",",":"))
+    row = _native_dom_abort_row(request_id,"plugin-key","mode2")
+    row["status"] = "timeout"
+    row["error"] = "Request exceeded the 900-second running limit"
+    row["diagnostics"].pop("native_snapshot_state",None)
+    row["diagnostics"].update({
+        "worker_terminal_event_type":"chat.error",
+        "worker_terminal_error_code":"network_stream_unverified_terminal",
+        "terminal_transport_server_seen":True,
+        "terminal_transport_broker_accepted":True,
+        "server_terminal_receipt_stage":"broker-accepted",
+        "server_terminal_receipt_type":"chat.error",
+        "model_response_evidence_valid":True,
+    })
+    report = _native_dom_report(request_id,candidate)
+
+    class Telemetry:
+        def get(self,rid):
+            return row if rid == request_id else None
+        def get_many_persisted(self,ids):
+            return {request_id:row} if request_id in ids else {}
+
+    class NativeEvidence:
+        def get(self,rid,owner):
+            return report if rid == request_id and owner == "plugin-key" else None
+
+    plugin = SimpleNamespace(key_id="plugin-key",name="Web Chat plugin",kind="managed",
+                             scopes=("chat","models"),auth_key_id="")
+    web = SimpleNamespace(key_id="owner-key",name="Web Chat",kind="web_chat",
+                          scopes=("chat","models"),auth_key_id="shared-key")
+    app = SimpleNamespace(state=SimpleNamespace(
+        telemetry=Telemetry(),native_dom_evidence=NativeEvidence(),
+        chat_completions_adapter=lambda *args: (_ for _ in ()).throw(
+            AssertionError("a terminal timed-out planner must not be redispatched")
+        ),
+    ))
+    monkeypatch.setattr(recovery,"_account",lambda app,uid:{"user_id":uid,"enabled":True})
+    monkeypatch.setattr(recovery,"web_chat_model_decision",lambda *args:{"allowed":True})
+    recovered,recovered_id=asyncio.run(recovery._model(
+        app,"alice",{"apiKeyId":"owner-key"},"gpt-6",
+        {"request_id":request_id,"new":False},[],planner=True,
+        plugin_principal=plugin,web_principal=web,
+    ))
+    assert recovered == candidate
+    assert recovered_id == request_id
+
+
+def test_mode2_planner_timeout_retry_requires_an_accepted_worker_terminal():
+    row = _mode2_retry_row()
+    row["status"] = "timeout"
+    row["model_response_ok"] = False
+    row["model_response_status"] = 200
+    row["diagnostics"] = {
+        "model_evidence_v144":{"response_ok":False,"response_status":200,"authority_violation":False},
+        "worker_terminal_event_type":"chat.error",
+        "worker_terminal_error_code":"network_stream_unverified_terminal",
+        "terminal_transport_server_seen":True,
+        "terminal_transport_broker_accepted":True,
+        "server_terminal_receipt_stage":"broker-accepted",
+        "server_terminal_receipt_type":"chat.error",
+        "network_stream_phase":"error",
+        "network_stream_error_name":"AbortError",
+        "network_stream_native_signal_abort_observed":True,
+        "network_stream_native_pagehide_during_stream":False,
+        "network_stream_native_visibility_hidden_at_abort":False,
+        "network_stream_abort_visibility":"visible",
+        "network_stream_stale_relative_to_request":False,
+        "network_stream_terminal_marker_seen":True,
+        "network_stream_http_status":200,
+    }
+    assert recovery._retryable_mode2_planner_row(row,row["request_id"],"plugin-key")
+    row["diagnostics"]["terminal_transport_broker_accepted"] = False
+    assert not recovery._retryable_mode2_planner_row(row,row["request_id"],"plugin-key")
