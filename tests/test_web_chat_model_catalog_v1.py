@@ -298,4 +298,6 @@ def test_web_chat_page_default_follows_ready_worker_after_switch(tmp_path: Path,
         ready.add("windows")
         assert ids() == ["default"]
         online.clear()
-        assert ids() == []
+        # Offline Workers must not erase the logical model route or disable
+        # Web Chat's composer; the completion endpoint returns a fallback.
+        assert ids() == ["default"]
