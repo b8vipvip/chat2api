@@ -5845,7 +5845,7 @@
     composer.classList.toggle("voice-active", Boolean(state.voiceActive));
     composer.classList.toggle("generating", Boolean(state.streaming));
     $("sendButton").disabled = state.streaming || state.voiceActive || unresolvedRequest || (!input.value.trim() && !pendingForConversation) ||
-      !state.webChatKeyId || !state.selectedModel || !selectedKeyHasScope("chat") || !keyMatchesConversation;
+      !state.webChatKeyId || !selectedKeyHasScope("chat") || !keyMatchesConversation;
     $("attachButton").disabled = state.streaming || state.voiceActive || !state.webChatKeyId || !selectedKeyHasScope("files");
     $("fileButton").disabled = state.streaming || state.voiceActive || !state.webChatKeyId || !selectedKeyHasScope("files");
     updateVoiceControls();
@@ -8356,10 +8356,11 @@
 
   async function sendMessage(text, resumeFrom = null) {
     if (state.voiceActive) { toast("请先结束实时语音，再发送普通聊天消息。"); return; }
-    const requestModelId = selectAvailableTextModel(currentConversation());
+    const requestModelId = selectAvailableTextModel(currentConversation()) ||
+      (state.webChatKeyId && selectedKeyHasScope("chat") ? "default" : "");
     if (!requestModelId) {
       void loadModels(true);
-      toast("当前账户或服务端统一 API Key 没有可用模型，正在重新同步模型目录。");
+      toast("当前账户尚未配置可用的聊天 API Key，正在重新同步配置。");
       return;
     }
     if (!selectedKeyHasScope("chat")) { toast("服务端统一 API Key 缺少 chat 权限。"); return; }
