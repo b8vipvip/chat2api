@@ -295,13 +295,17 @@ def test_python_sdk_model_alias_and_accepted_ignored_chat_parameters(sdk_transpo
 
 def test_python_sdk_responses_echo_only_parameters_are_not_worker_controls(sdk_transport) -> None:
     sdk, commands = sdk_transport
+    prior = sdk.responses.create(
+        model="gpt-5-6-thinking",
+        input="Prior response for chained Codex context",
+    )
     response = sdk.responses.create(
         model="gpt-5-6-thinking",
         input="Check Responses parameter boundary",
         max_output_tokens=48,
         temperature=0.25,
         top_p=0.75,
-        previous_response_id="resp_previous_not_loaded",
+        previous_response_id=prior.id,
         parallel_tool_calls=False,
         text={"format": {"type": "json_object"}},
         truncation="auto",
@@ -311,13 +315,16 @@ def test_python_sdk_responses_echo_only_parameters_are_not_worker_controls(sdk_t
     assert response.max_output_tokens == 48
     assert response.temperature == 0.25
     assert response.top_p == 0.75
-    assert response.previous_response_id == "resp_previous_not_loaded"
+    assert response.previous_response_id == prior.id
     assert response.parallel_tool_calls is False
     assert response.text.format.type == "json_object"
     assert response.truncation == "auto"
     assert response.metadata == {"contract": "mode2"}
     options = commands[-1]["options"]
     assert options["model"] == "gpt-5.6-sol"
+    assert "Prior response for chained Codex context" in options["prompt"]
+    assert "mode2-sdk-fixture-answer" in options["prompt"]
+    assert "Check Responses parameter boundary" in options["prompt"]
     assert not {
         "max_output_tokens", "temperature", "top_p", "previous_response_id",
         "parallel_tool_calls", "text", "truncation", "metadata",
