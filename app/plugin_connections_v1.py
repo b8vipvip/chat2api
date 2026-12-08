@@ -1371,46 +1371,74 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
             config = store.provider(provider_id)
             if not config or not config.get("enabled"):
                 raise HTTPException(403, "插件已由管理员停用", headers=_PRIVATE_HEADERS)
-            async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=5.0), follow_redirects=False) as client:
-                response = await client.post(
-                    PROVIDERS[provider_id]["token_url"],
-                    data={
-                        "client_id": config["client_id"], "client_secret": config["client_secret"],
-                        "refresh_token": connection["refresh_token"], "grant_type": "refresh_token",
-                    },
-                    headers={"Accept": "application/json"},
-                )
-                try:
-                    response.raise_for_status()
-                except httpx.HTTPStatusError as exc:
+            oauth_refresh_headers = {
+                **_PRIVATE_HEADERS,
+                # Internal scheduler signal: the rotating refresh-token POST may
+                # have reached GitHub, but no usable response was committed.
+                # Do not replay this refresh token automatically.
+                "X-Chat2API-OAuth-Refresh-Outcome": "unknown",
+            }
+            try:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=5.0), follow_redirects=False) as client:
+                    response = await client.post(
+                        PROVIDERS[provider_id]["token_url"],
+                        data={
+                            "client_id": config["client_id"], "client_secret": config["client_secret"],
+                            "refresh_token": connection["refresh_token"], "grant_type": "refresh_token",
+                        },
+                        headers={"Accept": "application/json"},
+                    )
                     try:
-                        error_payload = response.json()
-                        refresh_error = error_payload.get("error") if isinstance(error_payload, dict) else None
-                    except (ValueError, AttributeError):
-                        refresh_error = None
-                    if refresh_error in {"invalid_grant", "invalid_token"}:
-                        # Another process may have rotated the token in shared SQLite.
-                        latest = store.connection(user_id, provider_id)
-                        if latest and latest["access_token"] != connection["access_token"] and (
-                            not latest.get("expires_at") or int(latest["expires_at"]) > int(time.time()) + 60
-                        ):
-                            return str(latest["access_token"])
-                        store.disconnect(user_id, provider_id)
+                        response.raise_for_status()
+                    except httpx.HTTPStatusError as exc:
+                        try:
+                            error_payload = response.json()
+                            refresh_error = error_payload.get("error") if isinstance(error_payload, dict) else None
+                        except (ValueError, AttributeError):
+                            refresh_error = None
+                        if refresh_error in {"invalid_grant", "invalid_token"}:
+                            # Another process may have rotated the token in shared SQLite.
+                            latest = store.connection(user_id, provider_id)
+                            if latest and latest["access_token"] != connection["access_token"] and (
+                                not latest.get("expires_at") or int(latest["expires_at"]) > int(time.time()) + 60
+                            ):
+                                return str(latest["access_token"])
+                            store.disconnect(user_id, provider_id)
+                            raise HTTPException(
+                                409, "插件授权已失效，请重新连接账户", headers=_PRIVATE_HEADERS,
+                            ) from exc
+                        raise
+                    try:
+                        payload = response.json()
+                    except (ValueError, AttributeError) as exc:
                         raise HTTPException(
-                            409, "插件授权已失效，请重新连接账户", headers=_PRIVATE_HEADERS,
+                            502, "插件授权刷新返回了无效数据；为避免重复消费轮换令牌，本轮不会自动重试。",
+                            headers=oauth_refresh_headers,
                         ) from exc
-                    raise
-                try:
-                    payload = response.json()
-                except (ValueError, AttributeError) as exc:
-                    raise HTTPException(502, "插件授权刷新返回了无效数据，请稍后重试", headers=_PRIVATE_HEADERS) from exc
+            except HTTPException:
+                raise
+            except httpx.HTTPError as exc:
+                import logging
+                logging.getLogger(__name__).warning(
+                    "Plugin OAuth refresh outcome unknown: provider=%s error_type=%s upstream_status=%s",
+                    provider_id, type(exc).__name__,
+                    exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None,
+                )
+                raise HTTPException(
+                    502, "插件授权刷新暂时失败；为避免重复消费轮换令牌，本轮不会自动重试，请稍后重新连接或再次尝试。",
+                    headers=oauth_refresh_headers,
+                ) from exc
             if not isinstance(payload, dict):
-                raise HTTPException(502, "插件授权刷新返回了无效数据，请稍后重试", headers=_PRIVATE_HEADERS)
+                raise HTTPException(
+                    502, "插件授权刷新返回了无效数据；为避免重复消费轮换令牌，本轮不会自动重试。",
+                    headers=oauth_refresh_headers,
+                )
             token = str(payload.get("access_token") or "")
             if not token:
-                # A malformed/transient provider response is not proof of revocation.
-                # Preserve the old encrypted connection so a later retry can recover.
-                raise HTTPException(502, "插件授权刷新未返回 access_token，请稍后重试", headers=_PRIVATE_HEADERS)
+                raise HTTPException(
+                    502, "插件授权刷新未返回 access_token；为避免重复消费轮换令牌，本轮不会自动重试。",
+                    headers=oauth_refresh_headers,
+                )
             try:
                 expires_seconds = int(payload.get("expires_in") or 3600)
             except (TypeError, ValueError, OverflowError):

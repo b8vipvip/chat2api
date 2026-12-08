@@ -2705,7 +2705,17 @@ async def recover_one(app, key):
                             result = {"status":response.status_code,"body":json.loads(response.body)}
                         except HTTPException as error:
                             result = {"status":error.status_code,"body":{"detail":str(error.detail)[:1000]}}
-                        if result["status"] not in {408, 425, 500, 502, 503, 504} or attempt + 1 >= attempts:
+                            if (isinstance(error.headers, dict)
+                                    and error.headers.get("X-Chat2API-OAuth-Refresh-Outcome") == "unknown"):
+                                result["oauth_refresh_outcome"] = "unknown"
+                        if (result.get("oauth_refresh_outcome") == "unknown"
+                                or result["status"] not in {408, 425, 500, 502, 503, 504}
+                                or attempt + 1 >= attempts):
+                            if result.get("oauth_refresh_outcome") == "unknown":
+                                logger.warning(
+                                    "Web Chat plugin tool stopped after ambiguous OAuth refresh: tool=%s; refresh token will not be replayed",
+                                    tool,
+                                )
                             break
                         logger.warning("Web Chat read retry: tool=%s status=%s attempt=%s", tool, result["status"], attempt + 1)
                         add_progress(f"插件读取暂时失败（HTTP {result['status']}），正在重试。")

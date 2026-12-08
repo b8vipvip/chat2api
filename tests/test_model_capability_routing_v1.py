@@ -32,6 +32,10 @@ class Registry:
         if requested:
             if requested not in self.sockets: raise ConnectionError("offline")
             return requested
+        key_id = self.routing_key_context.get()
+        previous = self.api_key_routes.get(key_id) if key_id else None
+        if previous in self.sockets:
+            return previous
         target = v13_patch._target_context.get() or {}
         if str(target.get("model") or "") == "gpt-5.5-mini":
             for client_id in self.online_client_ids():
@@ -42,9 +46,15 @@ class Registry:
 def _app(rows: dict[str, tuple[str, list[Any]]]) -> tuple[FastAPI, Registry]:
     app = FastAPI(); registry = Registry(rows); app.state.registry = registry
     @app.post("/v1/chat/completions")
+    @app.post("/api/user/chat/completions")
     async def route(request: Request):
-        try: return {"client_id": registry.resolve_client(request.query_params.get("client_id"))}
-        except (LookupError, ConnectionError) as error: return JSONResponse({"error": str(error)}, status_code=503)
+        try:
+            payload = await request.json()
+            requested = payload.get("client_id") if isinstance(payload, dict) else None
+            requested = requested or request.query_params.get("client_id")
+            return {"client_id": registry.resolve_client(requested)}
+        except (LookupError, ConnectionError) as error:
+            return JSONResponse({"error": str(error)}, status_code=503)
     install_model_capability_routing_patch(app)
     return app, registry
 
@@ -96,3 +106,37 @@ def test_unknown_linux_worker_with_structured_gpt55_catalog_routes_mini_vision()
     with TestClient(app) as client:
         response = client.post("/v1/chat/completions", json={"model": "gpt-5.5-mini", "messages": [{"role": "user", "content": [{"type": "text", "text": "describe"}, {"type": "image_url", "image_url": {"url": "https://example.test/image.png"}}]}]})
     assert response.status_code == 200 and response.json()["client_id"] == "ext_linux"
+
+
+
+def test_web_chat_default_ignores_explicit_worker_and_api_key_affinity() -> None:
+    app, registry = _app({
+        "ext_windows": ("paid", ["gpt-5.6-sol"]),
+        "ext_linux": ("paid", ["gpt-5.6-sol"]),
+    })
+    registry.api_key_routes["key_test"] = "ext_linux"
+    with TestClient(app) as client:
+        response = client.post("/api/user/chat/completions", json={
+            "model": "default", "client_id": "ext_linux",
+            "messages": [{"role": "user", "content": "hello"}],
+        })
+    assert response.status_code == 200, response.text
+    assert response.json()["client_id"] == "ext_windows"
+    assert registry.api_key_routes["key_test"] == "ext_linux"
+
+
+def test_web_chat_concrete_model_ignores_api_key_worker_affinity(monkeypatch) -> None:
+    app, registry = _app({
+        "ext_windows": ("paid", ["gpt-5.6-sol"]),
+        "ext_linux": ("paid", ["gpt-5.6-sol"]),
+    })
+    registry.api_key_routes["key_test"] = "ext_linux"
+    monkeypatch.setattr("app.model_capability_routing_patch.secrets.choice", lambda values: values[0])
+    with TestClient(app) as client:
+        response = client.post("/api/user/chat/completions", json={
+            "model": "gpt-5.6-sol", "client_id": "ext_linux",
+            "messages": [{"role": "user", "content": "hello"}],
+        })
+    assert response.status_code == 200, response.text
+    assert response.json()["client_id"] == "ext_windows"
+    assert registry.api_key_routes["key_test"] == "ext_linux"

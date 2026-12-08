@@ -255,6 +255,15 @@ class _ModelRequestContextMiddleware:
                     target["needs_multimodal"] = bool(target.get("needs_multimodal")) or mini_quota._needs_multimodal(payload)
             except (UnicodeDecodeError, ValueError, TypeError):
                 target = None
+        if target is not None:
+            # Web Chat requests are pool-routed independently of the API Key
+            # that authenticates the account. Mode 2 plugin calls use a
+            # dedicated key but must obey the same no-affinity rule.
+            target["web_chat_request"] = bool(
+                path == "/api/user/chat/completions"
+                or scope.get("chat2api_mode1_web_chat") is True
+                or scope.get("chat2api_plugin_execution") is True
+            )
         local_token = _MODEL_CONTEXT.set(target)
         historical_token = v13_patch._target_context.set(target)
         try:
@@ -270,11 +279,30 @@ def install_model_capability_routing_patch(app: FastAPI) -> FastAPI:
     registry = app.state.registry
     base_resolve_client = registry.resolve_client
 
+    def resolve_unpinned_default() -> str:
+        """Resolve a page-default Worker without API-Key affinity."""
+        routing_context = getattr(registry, "routing_key_context", None)
+        if routing_context is None or not callable(getattr(routing_context, "set", None)):
+            return base_resolve_client(None)
+        try:
+            token = routing_context.set(None)
+        except Exception:
+            return base_resolve_client(None)
+        try:
+            return base_resolve_client(None)
+        finally:
+            routing_context.reset(token)
+
     def resolve_client_with_model_capability(requested: str | None) -> str:
         target = _MODEL_CONTEXT.get() or v13_patch._target_context.get() or {}
         model = str(target.get("model") or "").strip().lower()
+        web_chat_request = target.get("web_chat_request") is True
+        # Ignore both explicit client_id hints and historical per-key routing
+        # for Web Chat. A user API Key grants model access, not device affinity.
+        if web_chat_request:
+            requested = None
         if not _is_dynamic_text_model(model):
-            return base_resolve_client(requested)
+            return resolve_unpinned_default() if web_chat_request else base_resolve_client(requested)
         if requested:
             selected = base_resolve_client(requested)
             if not _compatible(registry, selected, model):
@@ -320,13 +348,14 @@ def install_model_capability_routing_patch(app: FastAPI) -> FastAPI:
                 status_code=400,
                 detail={"code": "model_not_available", "model": model, "message": message},
             )
-        key_id = registry.routing_key_context.get()
+        key_id = None if web_chat_request else registry.routing_key_context.get()
         if key_id:
             previous = registry.api_key_routes.get(key_id)
             if previous in eligible:
                 return previous
         selected = secrets.choice(eligible)
-        registry._remember_route(key_id, selected)
+        if not web_chat_request:
+            registry._remember_route(key_id, selected)
         return selected
 
     registry.resolve_client = resolve_client_with_model_capability

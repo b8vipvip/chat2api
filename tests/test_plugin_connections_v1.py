@@ -4506,3 +4506,68 @@ def test_github_create_file_from_owned_binary_attachment_uses_exact_blob_readbac
         assert row["readback_verified"] is True
         assert token not in written.text
         assert [call[0] for call in calls] == ["GET", "GET", "PUT", "GET", "GET"]
+
+
+
+def test_github_oauth_refresh_502_is_not_replayed_and_keeps_connection(tmp_path: Path, monkeypatch):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider(
+        "github", enabled=True, client_id="gh-client",
+        client_secret="gh-secret", private_repos=False,
+    )
+    calls = []
+    class FakeResponse:
+        def __init__(self, status, payload=None):
+            self.status_code = status
+            self.payload = payload or {}
+            self.headers = {}
+        def json(self):
+            return self.payload
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                request = httpx.Request("POST", "https://github.com/login/oauth/access_token")
+                response = httpx.Response(self.status_code, request=request, json=self.payload)
+                raise httpx.HTTPStatusError("mock OAuth upstream failure", request=request, response=response)
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def post(self, url, **kwargs):
+            calls.append(("POST", url))
+            return FakeResponse(502, {"message": "Bad Gateway"})
+        async def get(self, url, **kwargs):
+            calls.append(("GET", url))
+            raise AssertionError("GitHub API must not be called after OAuth refresh fails")
+
+    monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+    with TestClient(app) as client:
+        user = register(client, "github-oauth-refresh-502@example.com")
+        store.save_connection(
+            user["user_id"], "github", "42", "octocat",
+            "old-access-token", "rotating-refresh-token",
+            ["read:user", "public_repo"], int(time.time()) - 60,
+        )
+        login = client.post(
+            "/api/user/login",
+            json={"email": "github-oauth-refresh-502@example.com", "password": PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+        response = client.post(
+            "/api/user/plugins/github/tools/search_repositories",
+            headers=ORIGIN,
+            json={"query": "owner/repo"},
+        )
+        assert response.status_code == 502, response.text
+        assert response.headers.get("X-Chat2API-OAuth-Refresh-Outcome") == "unknown"
+        assert "不会自动重试" in response.json()["detail"]
+        assert calls == [("POST", "https://github.com/login/oauth/access_token")]
+        saved = store.connection(user["user_id"], "github")
+        assert saved is not None
+        assert saved["access_token"] == "old-access-token"
+        assert saved["refresh_token"] == "rotating-refresh-token"
