@@ -3105,7 +3105,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     long_text_requested, stream=True,
                 )
                 if remaining <= 0:
-                    await registry.send(state.client_id, {"type": "chat.cancel", "request_id": state.request_id})
+                    try:
+                        await registry.send(state.client_id, {"type": "chat.cancel", "request_id": state.request_id})
+                    except Exception:
+                        pass
+                    if request.scope.get("chat2api_mode1_web_chat") is True:
+                        notice, usage, meta = await record_web_chat_fallback(
+                            request_id=state.request_id, response_id=response_id, requested_model=model,
+                            prompt=prompt, principal=principal, stream=True, prompt_mode=prompt_mode,
+                            started_mono=state.created_mono, error="Timed out waiting for ChatGPT",
+                            failure_kind="worker_timeout", request_type=request_type,
+                            attachments_count=attachments_count, state=state, partial_text=sent_text,
+                        )
+                        recorded = True
+                        for delta in final_text_chunks(notice):
+                            yield "data: " + json.dumps(
+                                chunk_payload(response_id, model, {"content": delta}), ensure_ascii=False,
+                            ) + "\n\n"
+                        yield "data: " + json.dumps(
+                            chunk_payload(response_id, model, {}, "stop", usage, meta), ensure_ascii=False,
+                        ) + "\n\n"
+                        yield "data: [DONE]\n\n"
+                        break
                     state.completed_mono = state.completed_mono or time.perf_counter()
                     await record_request(state, model, prompt, "error", principal, stream=True, prompt_mode=prompt_mode,
                                          response_id=response_id, final_text=sent_text, error="Timed out waiting for ChatGPT",
@@ -3316,6 +3337,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     break
                 elif event_type in {"chat.error", "chat.cancelled"}:
                     message = str(event.get("error") or event.get("reason") or "Browser request failed")
+                    if (event_type == "chat.error"
+                            and request.scope.get("chat2api_mode1_web_chat") is True):
+                        notice, usage, meta = await record_web_chat_fallback(
+                            request_id=state.request_id, response_id=response_id, requested_model=model,
+                            prompt=prompt, principal=principal, stream=True, prompt_mode=prompt_mode,
+                            started_mono=state.created_mono, error=message,
+                            failure_kind="worker_failed", request_type=request_type,
+                            attachments_count=attachments_count, state=state, partial_text=sent_text,
+                        )
+                        recorded = True
+                        for delta in final_text_chunks(notice):
+                            yield "data: " + json.dumps(
+                                chunk_payload(response_id, model, {"content": delta}), ensure_ascii=False,
+                            ) + "\n\n"
+                        yield "data: " + json.dumps(
+                            chunk_payload(response_id, model, {}, "stop", usage, meta), ensure_ascii=False,
+                        ) + "\n\n"
+                        yield "data: [DONE]\n\n"
+                        break
                     await record_request(state, model, prompt, failure_status(state, str(event_type), message), principal, stream=True, prompt_mode=prompt_mode,
                                          response_id=response_id, final_text=sent_text, error=message,
                                          request_type=request_type, attachments_count=attachments_count)
