@@ -1971,11 +1971,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except ConnectionError as error:
             raise HTTPException(status_code=503, detail=str(error)) from error
 
-    async def resolve_client_with_reconnect_grace(requested: str | None) -> str:
+    async def resolve_client_with_reconnect_grace(
+        requested: str | None, *, allow_reconnect_grace: bool = True,
+    ) -> str:
         # Only automatic text dispatch gets a short retry when all eligible
-        # Workers are temporarily reconnecting. Explicit Worker selections and
-        # model-incompatibility errors still fail without rerouting.
-        deadline = time.monotonic() + 8.0
+        # Workers are temporarily reconnecting. Web Chat must stay responsive:
+        # it returns an Assistant fallback immediately when the pool is empty.
+        deadline = time.monotonic() + (8.0 if allow_reconnect_grace else 0.0)
         while True:
             try:
                 return resolve_client_now(requested)
@@ -2909,7 +2911,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> tuple[str, dict[str, int], dict[str, object]]:
         notice = web_chat_fallback_notice(failure_kind)
         prefix = str(partial_text or "").rstrip()
-        final_text = (prefix + "\\n\\n" if prefix else "") + notice
+        final_text = (prefix + "\n\n" if prefix else "") + notice
         if state is not None:
             state.completed_mono = state.completed_mono or time.perf_counter()
             state.diagnostics["web_chat_fallback_v1"] = True
@@ -2961,17 +2963,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 yield "data: " + json.dumps(
                     chunk_payload(response_id, requested_model, {"role": "assistant"}),
                     ensure_ascii=False,
-                ) + "\\n\\n"
+                ) + "\n\n"
                 for delta in final_text_chunks(notice):
                     yield "data: " + json.dumps(
                         chunk_payload(response_id, requested_model, {"content": delta}),
                         ensure_ascii=False,
-                    ) + "\\n\\n"
+                    ) + "\n\n"
                 yield "data: " + json.dumps(
                     chunk_payload(response_id, requested_model, {}, "stop", usage, meta),
                     ensure_ascii=False,
-                ) + "\\n\\n"
-                yield "data: [DONE]\\n\\n"
+                ) + "\n\n"
+                yield "data: [DONE]\n\n"
             return StreamingResponse(
                 fallback_stream(), media_type="text/event-stream",
                 headers={"Cache-Control": "private, no-store", "Vary": "Cookie",
@@ -3580,7 +3582,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     )
         try:
             client_id = await await_worker_admission_or_cancel(
-                lambda: resolve_client_with_reconnect_grace(requested_client),
+                lambda: resolve_client_with_reconnect_grace(
+                    requested_client,
+                    allow_reconnect_grace=request.scope.get("chat2api_mode1_web_chat") is not True,
+                ),
                 web_chat_cancel_signal,
             )
             if web_chat_cancel_signal is not None and web_chat_cancel_signal.requested.is_set():
@@ -3614,6 +3619,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=409, detail="Request cancelled before Worker dispatch")
         except HTTPException as error:
             cancelled = web_chat_cancel_signal is not None and web_chat_cancel_signal.requested.is_set()
+            if (request.scope.get("chat2api_mode1_web_chat") is True
+                    and not cancelled and error.status_code == 503):
+                fallback = await web_chat_fallback_response(
+                    request_id=request_id, response_id=response_id, requested_model=body.model,
+                    prompt=prompt, principal=principal, stream=body.stream, prompt_mode=body.prompt_mode,
+                    started_mono=request_started, error=str(error.detail),
+                    failure_kind="worker_unavailable", request_type=request_type,
+                    attachments_count=len(attachments),
+                )
+                release_admission_holds("web_chat_worker_unavailable")
+                if web_chat_cancel_signal is not None:
+                    web_chat_cancel_signal.finalized.set()
+                    app.state.web_chat_cancel_events.pop(request_id, None)
+                return fallback
             await record_early_error(request_id=request_id, response_id=response_id, requested_model=body.model,
                                      prompt=prompt, principal=principal, stream=body.stream, prompt_mode=body.prompt_mode,
                                      started_mono=request_started, error=str(error.detail), request_type=request_type,
@@ -3674,6 +3693,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 request_id, kind,
             )
             cancelled = web_chat_cancel_signal is not None and web_chat_cancel_signal.requested.is_set()
+            if request.scope.get("chat2api_mode1_web_chat") is True and not cancelled:
+                fallback = await web_chat_fallback_response(
+                    request_id=request_id, response_id=response_id, requested_model=body.model,
+                    prompt=prompt, principal=principal, stream=body.stream, prompt_mode=body.prompt_mode,
+                    started_mono=request_started, error="Internal request admission failed (" + kind + ")",
+                    failure_kind="admission_failed", request_type=request_type,
+                    attachments_count=len(attachments),
+                )
+                release_admission_holds("request_admission_failed")
+                if web_chat_cancel_signal is not None:
+                    web_chat_cancel_signal.finalized.set()
+                    app.state.web_chat_cancel_events.pop(request_id, None)
+                return fallback
             try:
                 if cancelled:
                     await record_early_error(
@@ -3802,6 +3834,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await broker.release(request_id)
             raise HTTPException(status_code=409, detail="Request cancelled before Worker dispatch")
         except Exception as error:
+            if (request.scope.get("chat2api_mode1_web_chat") is True
+                    and not (web_chat_cancel_signal is not None and web_chat_cancel_signal.requested.is_set())):
+                fallback = await web_chat_fallback_response(
+                    request_id=request_id, response_id=response_id, requested_model=body.model,
+                    prompt=prompt, principal=principal, stream=body.stream, prompt_mode=body.prompt_mode,
+                    started_mono=request_started, error=str(error),
+                    failure_kind="worker_dispatch_failed", request_type=request_type,
+                    attachments_count=len(attachments), state=state,
+                )
+                registry.busy_clients.discard(client_id)
+                if web_chat_cancel_signal is not None:
+                    web_chat_cancel_signal.finalized.set()
+                    app.state.web_chat_cancel_events.pop(request_id, None)
+                await broker.release(request_id)
+                return fallback
             state.completed_mono = time.perf_counter()
             await record_request(state, body.model, prompt, "error", principal, stream=body.stream,
                                  prompt_mode=body.prompt_mode, response_id=response_id, error=str(error),
