@@ -267,6 +267,9 @@ def test_production_web_chat_catalog_uses_live_concrete_models_not_sync_history(
             {"id":"gpt-live","clients":[],"capabilities":["voice-generation","text"]},
             {"id":"gpt-live-mini","clients":[],"capabilities":["voice-generation","text"]},
         ])
+        # A socket can be present without a ChatGPT-ready browser/session.
+        # That must behave like an unavailable Worker pool, not suppress default.
+        app.state.registry.online_client_ids = lambda: ["connected-but-not-ready"]
         # No connected Workers keeps the policy-checked default alias available;
         # stale concrete picker entries are not resurrected from the sync cache.
         rows = client.get("/api/user/chat/models").json()["data"]
