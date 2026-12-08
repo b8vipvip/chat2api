@@ -1961,8 +1961,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         require_scope(principal, "models")
         return {"object": "list", "data": registry.model_catalog(online_only=True)}
 
-    def resolve_client_now(requested: str | None) -> str:
+    def resolve_client_now(requested: str | None, *, avoid_busy: bool = False) -> str:
         try:
+            if avoid_busy and not requested:
+                ready = [
+                    client_id for client_id in registry.online_client_ids()
+                    if registry.chatgpt_routing_ready(client_id)
+                ]
+                remaining = getattr(registry, "rate_limit_remaining_seconds", None)
+                eligible = []
+                for client_id in ready:
+                    try:
+                        cooling = max(0.0, float(remaining(client_id))) if callable(remaining) else 0.0
+                    except (TypeError, ValueError):
+                        cooling = 0.0
+                    if cooling <= 0:
+                        eligible.append(client_id)
+                busy = set(getattr(broker, "client_requests", {}).keys())
+                available = [client_id for client_id in eligible if client_id not in busy]
+                if available:
+                    # Web Chat has no sticky Worker route. Prefer any ready
+                    # Worker whose Broker lease is free before attempting admission.
+                    return secrets.choice(available)
+                if eligible and not available:
+                    raise ConnectionError("All ChatGPT-ready Workers are busy with other requests.")
+                # Preserve the Registry's precise offline/readiness/rate-limit reason.
             return registry.resolve_client(requested)
         except KeyError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
@@ -1973,6 +1996,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     async def resolve_client_with_reconnect_grace(
         requested: str | None, *, allow_reconnect_grace: bool = True,
+        avoid_busy: bool = False,
     ) -> str:
         # Only automatic text dispatch gets a short retry when all eligible
         # Workers are temporarily reconnecting. Web Chat must stay responsive:
@@ -1980,7 +2004,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         deadline = time.monotonic() + (8.0 if allow_reconnect_grace else 0.0)
         while True:
             try:
-                return resolve_client_now(requested)
+                return resolve_client_now(requested, avoid_busy=avoid_busy)
             except HTTPException as exc:
                 reason = str(exc.detail or "")
                 temporary = (
@@ -3698,6 +3722,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 lambda: resolve_client_with_reconnect_grace(
                     requested_client,
                     allow_reconnect_grace=request.scope.get("chat2api_mode1_web_chat") is not True,
+                    avoid_busy=request.scope.get("chat2api_mode1_web_chat") is True,
                 ),
                 web_chat_cancel_signal,
             )
