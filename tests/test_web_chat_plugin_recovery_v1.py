@@ -3322,3 +3322,35 @@ def test_conversation_file_ids_include_owned_attachments_and_generated_outputs_o
     allowed = recovery._conversation_file_ids(app, "alice", conversation)
     assert allowed == {file_id, document_id, "file_generated_image", generated_id}
     assert "file_other_user" not in allowed
+
+def test_github_planner_only_accepts_file_ids_from_the_current_users_conversation():
+    file_id = "file_12345678"
+    user_text = "请把图片写入 owner/repo"
+    journal = [
+        {
+            "tool": "github.get_repository",
+            "arguments": {"repository": "owner/repo"},
+            "result": {"status": 200, "body": {"data": [{
+                "full_name": "owner/repo", "default_branch": "main",
+            }]}},
+        },
+        {
+            "tool": "github.list_directory",
+            "arguments": {"repository": "owner/repo", "path": "assets", "ref": "main", "page": 1},
+            "result": {"status": 200, "body": {
+                "data": [], "pagination": {"page": 1, "has_more": False},
+            }},
+        },
+    ]
+    args = {
+        "repository": "owner/repo", "path": "assets/moon.png",
+        "file_id": file_id, "message": "Add image", "branch": "main",
+    }
+    assert recovery._allowed(
+        "github.create_file", args, user_text, journal, {"github"},
+        original=True, write_intent_text=user_text, allowed_file_ids={file_id},
+    ) is True
+    assert recovery._allowed(
+        "github.create_file", args, user_text, journal, {"github"},
+        original=True, write_intent_text=user_text, allowed_file_ids=set(),
+    ) is False
