@@ -595,6 +595,66 @@ def test_web_chat_returns_assistant_fallback_when_all_workers_are_offline(tmp_pa
         assert row["diagnostics"]["web_chat_fallback_kind"] == "worker_unavailable"
 
 
+def test_web_chat_busy_worker_falls_back_and_does_not_pin_user_to_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = create_app(Settings(CHAT2API_DATA_DIR=str(tmp_path)))
+    install_control_plane_v1(app)
+    install_user_console_v104_patch(app)
+    app.state.tenant_memberships = TenantMembershipStore(tmp_path)
+    install_model_entitlements(app)
+    install_web_chat_features_v1(app)
+    shared, _ = asyncio.run(app.state.api_keys.create("web-chat-busy-worker"))
+    app.state.control_plane.update_client({
+        "web_chat_enabled": True,
+        "api_key_id": shared["key_id"],
+    })
+    app.state.worker_text_model_management_v146_snapshot = lambda: {
+        "data": [], "disabled": [], "legacy_minimum_model": "gpt-5.6-sol",
+    }
+    observed_routing_keys: list[str | None] = []
+
+    def resolve_client(requested: str | None) -> str:
+        observed_routing_keys.append(app.state.registry.routing_key_context.get())
+        return "busy-worker"
+
+    async def reserve(request_id: str, client_id: str):
+        raise RuntimeError("The selected extension is busy with another request")
+
+    monkeypatch.setattr(app.state.registry, "resolve_client", resolve_client)
+    monkeypatch.setattr(app.state.chat_request_service, "reserve", reserve)
+    origin = {"Origin": "http://testserver", "Sec-Fetch-Site": "same-origin"}
+
+    with TestClient(app) as client:
+        registered = client.post("/api/user/register", json={
+            "email": "busy-worker@example.com",
+            "password": "web-chat-password-123",
+        })
+        assert registered.status_code == 200, registered.text
+        session = client.get("/api/user/chat/session")
+        assert session.status_code == 200, session.text
+        key_id = session.json()["key_id"]
+        app.state.registry.api_key_routes[key_id] = "previous-worker"
+
+        response = client.post(
+            "/api/user/chat/completions",
+            headers={
+                **origin,
+                "X-Chat2API-User-Key-ID": key_id,
+                "X-Chat2API-Request-ID": "req_worker_busy_12345678",
+            },
+            json={
+                "model": "default",
+                "messages": [{"role": "user", "content": "测试 Worker 忙碌时的兜底回复。"}],
+                "stream": True,
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert "当前没有可用的 Worker" in response.text
+        assert "data: [DONE]" in response.text
+        assert observed_routing_keys == [None], "Web Chat must not inherit a per-user sticky Worker route"
+
+
 def test_configured_client_key_is_mode1_only_and_user_created_keys_remain_mode2(tmp_path: Path) -> None:
     settings = Settings(
         CHAT2API_DATA_DIR=str(tmp_path),
