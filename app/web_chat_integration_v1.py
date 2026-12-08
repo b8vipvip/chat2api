@@ -282,19 +282,9 @@ def install_web_chat_features_v1(app: Any) -> Any:
             for model_id, row in catalog.items()
         )
         if not models and not has_live_concrete_catalog:
-            try:
-                offline_catalog = registry.model_catalog(online_only=False)
-            except Exception:
-                offline_catalog = []
-            for row in offline_catalog:
-                if not isinstance(row, dict):
-                    continue
-                model_id = str(row.get("id") or "").strip()
-                if (model_id == "default" or not row.get("clients")
-                        or "text" not in (row.get("capabilities") or [])
-                        or (row.get("selectable") is False and row.get("validated") is not True)):
-                    continue
-                add_model(model_id, row)
+            # Do not repopulate the picker from offline Workers' cached model
+            # metadata. A stale concrete selection can fail with model_not_available
+            # instead of taking the Web Chat default route and showing the fallback.
             default_mapping = str(management_state.get("legacy_minimum_model") or "").strip()
             if not default_mapping:
                 minimum = getattr(registry, "legacy_minimum_model", None)
