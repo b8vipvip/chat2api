@@ -178,7 +178,9 @@ def install_web_chat_features_v1(app: Any) -> Any:
         # models or omit a newly discovered picker after a failed sync.
         management_snapshot = getattr(request.app.state, "worker_text_model_management_v146_snapshot", None)
         management_state = management_snapshot() if callable(management_snapshot) else {}
-        live_rows = management_state.get("data") if isinstance(management_state, dict) else None
+        if not isinstance(management_state, dict):
+            management_state = {}
+        live_rows = management_state.get("data")
         disabled_models = set(management_state.get("disabled") or []) if isinstance(management_state, dict) else set()
         excluded = {"gpt-image", "gpt-live", "gpt-live-mini", "chatgpt-web", "auto"}
         catalog = {
@@ -269,9 +271,15 @@ def install_web_chat_features_v1(app: Any) -> Any:
         # policy-checked logical/default route available while every Worker is
         # offline so Web Chat can submit the turn and receive a server fallback
         # instead of disabling its composer during catalog bootstrap.
-        online_workers = registry.online_client_ids()
+        try:
+            online_workers = registry.online_client_ids()
+        except Exception:
+            online_workers = []
         if not online_workers:
-            offline_catalog = registry.model_catalog(online_only=False)
+            try:
+                offline_catalog = registry.model_catalog(online_only=False)
+            except Exception:
+                offline_catalog = []
             for row in offline_catalog:
                 if not isinstance(row, dict):
                     continue
