@@ -527,6 +527,9 @@ def test_web_chat_returns_assistant_fallback_when_all_workers_are_offline(tmp_pa
         "web_chat_enabled": True,
         "api_key_id": shared["key_id"],
     })
+    app.state.worker_text_model_management_v146_snapshot = lambda: {
+        "data": [], "disabled": [], "legacy_minimum_model": "gpt-5.6-sol",
+    }
     origin = {"Origin": "http://testserver", "Sec-Fetch-Site": "same-origin"}
     request_id = "req_worker_unavailable_12345678"
 
