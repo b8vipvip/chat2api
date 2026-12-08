@@ -8568,11 +8568,18 @@
           showOnly("authRequired");
           setConnection("游客访问已关闭", "error");
           openLoginDialog(String(payload.detail || "游客使用已关闭，请登录账户"));
-        } else if (response.status === 403 || response.status === 503) {
+        } else if (response.status === 403) {
           showOnly("serviceUnavailable");
           setConnection("服务端统一 API Key 不可用", "error");
         }
-        throw new Error(payload?.error?.message || payload.detail || "请求失败，HTTP " + response.status);
+        const requestError = new Error(
+          payload?.error?.message || payload.detail || "请求失败，HTTP " + response.status
+        );
+        if (response.status >= 500) {
+          requestError.webChatFallback = true;
+          requestError.httpStatus = response.status;
+        }
+        throw requestError;
       }
       if (!response.body) throw new Error("当前浏览器不支持流式响应读取");
 
@@ -8646,16 +8653,28 @@
         request_id: requestId, model_id: requestModelId, phase: "send",
         error_name: error?.name || "Error",
       }, diagnosticOutcome === "failed" ? "error" : "warning");
+      if (assistant && error?.webChatFallback) {
+        const statusText = Number.isInteger(error.httpStatus) ? "（HTTP " + error.httpStatus + "）" : "";
+        const fallback = "Chat2API 服务暂时无法完成本次请求" + statusText +
+          "。你的消息已保留在当前对话中；服务恢复后请重新发送。";
+        assistant.content = assistant.content
+          ? assistant.content + "\\n\\n" + fallback
+          : fallback;
+        assistant.pending = false;
+        assistant.recoveryStatus = "error";
+        saveHistory();
+        setConnection("服务暂时不可用 · 可稍后重试", "error");
+        toast("服务暂时不可用，已在对话中显示兜底提示。");
+        return;
+      }
       if (error instanceof StreamResponseError) {
         assistant.pending = false;
         assistant.recoveryStatus = "error";
-        // Do not leave an empty assistant placeholder when the server failed
-        // before delivering any content; preserve the message when partial
-        // content was already streamed.
-        if (!assistant.content && !assistant.toolEvents?.length) {
-          conversation.messages = conversation.messages.filter((message) => message.id !== assistant.id);
+        if (!assistant.content.trim() && !assistant.toolEvents?.length) {
+          assistant.content = "本次请求暂时未能完成。你的消息已保留，请稍后重试；无需切换 API Key 或 Worker。";
         }
-        toast("请求失败：" + error.message);
+        saveHistory();
+        toast("请求未能完成：" + error.message);
         return;
       }
       if (assistant && assistant.recoveryStatus==="tool_planning" && error?.pluginSubmissionUncertain) {
@@ -8783,9 +8802,14 @@
         recordClientDiagnostic("webchat.models.load_failed", {
           phase: "model_catalog", error_name: error?.name || "ModelCatalogError",
         }, "warning");
-        // Never fall back to the generic user model catalog: this request
-        // carries the shared service-key entitlement context.
-        rows = [];
+        // The server still enforces the account's model entitlement on POST.
+        // Keep a logical default route in the composer when only the model
+        // catalogue transport is unavailable; an offline Worker is handled by
+        // the server as a normal Assistant fallback, not a disabled send button.
+        rows = [{
+          id: "default", label: "服务端自动路由", capabilities: ["text"],
+          selectable: true, source: "client-catalog-transport-fallback",
+        }];
       }
       if (!stillCurrent() || modelCatalogLoadPromise !== flight) return;
       const uniqueRows = [];
@@ -8807,7 +8831,8 @@
       recordClientDiagnostic("webchat.models.catalog_loaded", {
         model_count: ids.length, model_id: state.selectedModel, phase: "model_catalog",
       }, ids.length ? "info" : "warning");
-      if (!textRows.length) setConnection("已连接 · 当前没有可用的文本模型", "error");
+      if (catalogFailed) setConnection("模型目录暂不可用 · 仍可尝试发送", "error");
+      else if (!textRows.length) setConnection("已连接 · 当前没有可用的文本模型", "error");
       else setConnection("已连接", "ready");
       resizeComposer();
     })();
