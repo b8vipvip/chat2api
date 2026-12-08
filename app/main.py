@@ -3758,16 +3758,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise
         except RuntimeError as error:
             cancelled = web_chat_cancel_signal is not None and web_chat_cancel_signal.requested.is_set()
+            message = str(error)
+            worker_busy = "selected extension is busy" in message.lower()
+            if (
+                request.scope.get("chat2api_mode1_web_chat") is True
+                and not cancelled and worker_busy
+            ):
+                fallback = await web_chat_fallback_response(
+                    request_id=request_id, response_id=response_id, requested_model=body.model,
+                    prompt=prompt, principal=principal, stream=body.stream, prompt_mode=body.prompt_mode,
+                    started_mono=request_started, error=message,
+                    failure_kind="worker_unavailable", request_type=request_type,
+                    attachments_count=len(attachments),
+                )
+                release_admission_holds("web_chat_worker_busy")
+                if web_chat_cancel_signal is not None:
+                    web_chat_cancel_signal.finalized.set()
+                    app.state.web_chat_cancel_events.pop(request_id, None)
+                return fallback
             await record_early_error(request_id=request_id, response_id=response_id, requested_model=body.model,
                                      prompt=prompt, principal=principal, stream=body.stream, prompt_mode=body.prompt_mode,
-                                     started_mono=request_started, error=str(error), request_type=request_type,
+                                     started_mono=request_started, error=message, request_type=request_type,
                                      attachments_count=len(attachments),
                                      status_value="cancelled" if cancelled else "error")
             release_admission_holds("web_chat_cancelled_before_worker_dispatch" if cancelled else "request_admission_failed")
             if web_chat_cancel_signal is not None:
                 web_chat_cancel_signal.finalized.set()
                 app.state.web_chat_cancel_events.pop(request_id, None)
-            raise HTTPException(status_code=409, detail=str(error)) from error
+            raise HTTPException(status_code=409, detail=message) from error
         except asyncio.CancelledError:
             if web_chat_cancel_signal is not None and web_chat_cancel_signal.requested.is_set():
                 await record_early_error(
