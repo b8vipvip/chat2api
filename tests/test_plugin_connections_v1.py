@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
@@ -4388,3 +4389,116 @@ def test_github_public_repo_scope_is_reused_by_repository_stack_analysis(
         assert body["summary"]["public_access_available"] is True
         assert body["summary"]["repositories_analyzed"] == 1
         assert body["data"][0]["full_name"] == "partner/collab-public"
+
+def test_github_create_file_from_owned_binary_attachment_uses_exact_blob_readback(
+    tmp_path: Path, monkeypatch,
+):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider(
+        "github", enabled=True, client_id="gh-client",
+        client_secret="gh-secret", private_repos=False,
+    )
+    token = "owned-binary-asset-write-token"
+    binary = b"\\x89PNG\\r\\n\\x1a\\n" + b"\\x01" * (1_100_000 - 8)
+    blob_sha = hashlib.sha1(
+        b"blob " + str(len(binary)).encode("ascii") + b"\\x00" + binary
+    ).hexdigest()
+    commit_sha = "b" * 40
+    calls = []
+
+    class FakeResponse:
+        status_code = 200
+        headers = {}
+        def __init__(self, payload):
+            self.payload = payload
+        def json(self):
+            return self.payload
+        def raise_for_status(self):
+            return None
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def get(self, url, **kwargs):
+            calls.append(("GET", url, kwargs))
+            assert kwargs["headers"]["Authorization"] == "Bearer " + token
+            if url == "https://api.github.com/user":
+                return FakeResponse({"id": 42, "login": "octocat"})
+            if url == "https://api.github.com/repos/acme/project":
+                return FakeResponse({
+                    "private": False, "archived": False, "default_branch": "main",
+                    "permissions": {"push": True},
+                })
+            if url == "https://api.github.com/repos/acme/project/contents/assets/moon.png":
+                assert kwargs.get("params") == {"ref": "main"}
+                # Contents API may omit the body for larger files. The returned
+                # size and Git blob SHA are still independently verifiable.
+                return FakeResponse({
+                    "type": "file", "sha": blob_sha, "size": len(binary),
+                    "content": "", "encoding": "none",
+                })
+            if url == "https://api.github.com/repos/acme/project/commits/" + commit_sha:
+                return FakeResponse({
+                    "sha": commit_sha,
+                    "files": [{
+                        "filename": "assets/moon.png", "status": "added",
+                        "sha": blob_sha,
+                    }],
+                })
+            raise AssertionError("Unexpected GitHub GET: " + url)
+        async def put(self, url, **kwargs):
+            calls.append(("PUT", url, kwargs))
+            assert url == "https://api.github.com/repos/acme/project/contents/assets/moon.png"
+            assert base64.b64decode(kwargs["json"]["content"], validate=True) == binary
+            assert kwargs["json"]["message"] == "Add generated moon image"
+            assert kwargs["headers"]["Authorization"] == "Bearer " + token
+            return FakeResponse({
+                "content": {"sha": blob_sha},
+                "commit": {"sha": commit_sha},
+            })
+
+    monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+    with TestClient(app) as client:
+        user = register(client, "github-binary-asset@example.com")
+        owner_key_id = next(iter(app.state.user_accounts.key_ids(user["user_id"])))
+        item = asyncio.run(app.state.file_store.create(
+            filename="moon.png",
+            data_base64=base64.b64encode(binary).decode("ascii"),
+            mime_type="image/png",
+            owner_key_id=owner_key_id,
+            purpose="vision",
+            source="web_chat",
+        ))
+        store.save_connection(
+            user["user_id"], "github", "42", "octocat",
+            token, "", ["read:user", "public_repo"], None,
+        )
+        login = client.post(
+            "/api/user/login",
+            json={"email": "github-binary-asset@example.com", "password": PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+        written = client.post(
+            "/api/user/plugins/github/tools/create_file",
+            headers=ORIGIN,
+            json={
+                "repository": "acme/project", "path": "assets/moon.png",
+                "file_id": item.file_id, "message": "Add generated moon image",
+            },
+        )
+        assert written.status_code == 200, written.text
+        row = written.json()["data"][0]
+        assert row["operation"] == "created"
+        assert row["size"] == len(binary)
+        assert row["sha256"] == hashlib.sha256(binary).hexdigest()
+        assert row["content_sha"] == blob_sha
+        assert row["commit_sha"] == commit_sha
+        assert row["readback_verified"] is True
+        assert token not in written.text
+        assert [call[0] for call in calls] == ["GET", "GET", "PUT", "GET", "GET"]
