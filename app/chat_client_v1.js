@@ -8788,7 +8788,7 @@
       state.modelCatalogScope = scope;
       state.modelCatalogLoadedAt = 0;
       state.models = [];
-      state.selectedModel = "default";
+      state.selectedModel = "";
       state.modelCatalogFailed = false;
       state.modelCatalogLoading = true;
       resizeComposer();
