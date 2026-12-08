@@ -25,11 +25,14 @@ _MODEL_CONTEXT: ContextVar[dict[str, Any] | None] = ContextVar(
 )
 
 @contextmanager
-def model_target_context(model: str, *, needs_multimodal: bool = False):
-    """Expose the actual requested model to the existing entitlement resolver."""
+def model_target_context(
+    model: str, *, needs_multimodal: bool = False, web_chat_request: bool = False,
+):
+    """Expose the actual requested model and Web Chat routing policy to dispatch."""
     target = {
         "model": str(model or "").strip().lower(),
         "needs_multimodal": bool(needs_multimodal),
+        "web_chat_request": bool(web_chat_request),
     }
     local_token = _MODEL_CONTEXT.set(target)
     historical_token = v13_patch._target_context.set(target)

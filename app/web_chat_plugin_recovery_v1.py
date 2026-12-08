@@ -2442,9 +2442,14 @@ async def _model(
             if request is not None:
                 request.scope["chat2api_plugin_dispatch_allowed"]=dispatch_allowed
         from .telemetry import request_execution_mode_context
+        from .model_capability_routing_patch import model_target_context
         mode_token = request_execution_mode_context.set(mode)
         try:
-            response = await adapter(body,request,None,rid,principal)
+            # This callback enters the shared adapter directly rather than
+            # traversing ASGI middleware. Carry the same model and no-Worker-
+            # affinity policy explicitly for Mode 2 and the Mode 1 final call.
+            with model_target_context(model, web_chat_request=True):
+                response = await adapter(body,request,None,rid,principal)
         finally:
             request_execution_mode_context.reset(mode_token)
         if response.status_code != 200:

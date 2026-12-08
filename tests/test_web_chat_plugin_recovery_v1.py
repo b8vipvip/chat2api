@@ -2733,9 +2733,13 @@ def test_plugin_mode2_uses_dedicated_user_key_and_mode1_final_uses_webchat_ident
 
     async def adapter(body, request, client, request_id, principal):
         nonlocal planner_calls
+        from app.model_capability_routing_patch import _MODEL_CONTEXT
         mode2 = request.scope.get("chat2api_plugin_execution") is True
         mode1 = request.scope.get("chat2api_mode1_web_chat") is True
+        model_target = _MODEL_CONTEXT.get() or {}
         model_calls.append({
+            "target_web_chat": model_target.get("web_chat_request") is True,
+            "target_model": model_target.get("model"),
             "mode2": mode2,
             "mode1": mode1,
             "request_id": request_id,
@@ -2795,6 +2799,8 @@ def test_plugin_mode2_uses_dedicated_user_key_and_mode1_final_uses_webchat_ident
 
     mode2_calls = [call for call in model_calls if call["mode2"]]
     assert mode2_calls
+    assert all(call["target_web_chat"] is True for call in model_calls)
+    assert all(call["target_model"] == "gpt-6" for call in model_calls)
     assert all(call["mode1"] is False for call in mode2_calls)
     assert all(call["principal_key_id"] == plugin_key_id for call in mode2_calls)
     assert all(call["routing_key"] == plugin_key_id for call in mode2_calls)
