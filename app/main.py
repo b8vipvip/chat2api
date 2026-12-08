@@ -2951,12 +2951,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         principal: ApiPrincipal, stream: bool, prompt_mode: str, started_mono: float,
         error: str, failure_kind: str, request_type: str = "text",
         attachments_count: int = 0, state: RequestState | None = None,
+        partial_text: str = "",
     ) -> Response:
         notice, usage, meta = await record_web_chat_fallback(
             request_id=request_id, response_id=response_id, requested_model=requested_model,
             prompt=prompt, principal=principal, stream=stream, prompt_mode=prompt_mode,
             started_mono=started_mono, error=error, failure_kind=failure_kind,
             request_type=request_type, attachments_count=attachments_count, state=state,
+            partial_text=partial_text,
         )
         if stream:
             async def fallback_stream() -> AsyncIterator[str]:
@@ -3996,7 +3998,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             detached_nonstream = True
             raise
         except asyncio.TimeoutError as error:
-            await registry.send(client_id, {"type": "chat.cancel", "request_id": request_id})
+            try:
+                await registry.send(client_id, {"type": "chat.cancel", "request_id": request_id})
+            except Exception:
+                pass
+            if request.scope.get("chat2api_mode1_web_chat") is True:
+                return await web_chat_fallback_response(
+                    request_id=request_id, response_id=response_id, requested_model=body.model,
+                    prompt=prompt, principal=principal, stream=False, prompt_mode=body.prompt_mode,
+                    started_mono=request_started, error="Timed out waiting for ChatGPT",
+                    failure_kind="worker_timeout", request_type=request_type,
+                    attachments_count=len(attachments), state=state, partial_text=state.text,
+                )
             state.completed_mono = time.perf_counter()
             await record_request(state, body.model, prompt, "error", principal, stream=False,
                                  prompt_mode=body.prompt_mode, response_id=response_id, final_text=state.text,
@@ -4005,6 +4018,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=504, detail="Timed out waiting for ChatGPT") from error
         except RuntimeError as error:
             message = str(error)
+            if request.scope.get("chat2api_mode1_web_chat") is True:
+                return await web_chat_fallback_response(
+                    request_id=request_id, response_id=response_id, requested_model=body.model,
+                    prompt=prompt, principal=principal, stream=False, prompt_mode=body.prompt_mode,
+                    started_mono=request_started, error=message,
+                    failure_kind="worker_failed", request_type=request_type,
+                    attachments_count=len(attachments), state=state, partial_text=state.text,
+                )
             await record_request(state, body.model, prompt, failure_status(state, message=message), principal, stream=False,
                                  prompt_mode=body.prompt_mode, response_id=response_id, final_text=state.text,
                                  error=message, request_type=request_type, attachments_count=len(attachments))
