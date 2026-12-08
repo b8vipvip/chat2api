@@ -3583,7 +3583,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail="input_image exceeds the 10 MiB per-image limit")
         response_id = completion_id()
         request_started = time.perf_counter()
-        requested_client = body.client_id or x_chat2api_client
+        requested_client = (
+            None if request.scope.get("chat2api_mode1_web_chat") is True
+            else body.client_id or x_chat2api_client
+        )
         request_type = "multimodal" if attachments else "text"
 
         # Read-only version identity for browser-origin Playground calls.
