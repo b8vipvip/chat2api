@@ -2250,6 +2250,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             state.diagnostics["native_identity_archived_count"] = len(items)
             state.diagnostics["native_identity_dom_image_count"] = summary["images"]
+        is_web_chat_fallback = bool(
+            state.mode1_web_chat and state.diagnostics.get("web_chat_fallback_v1") is True
+        )
         delivery_journal_ready = False
         if state.mode1_web_chat and state.mode1_owner_key_id:
             try:
@@ -2297,11 +2300,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "response_media": media_items or [],
                 "response_media_count": len(media_items or []),
                 "response_generated_files": file_items or [],
+                # A system fallback is a transport notice, not a model answer.
+                # Keep it separately recoverable without promoting it into the
+                # canonical model response field used by completed-answer APIs.
+                **({
+                    "response_text": "",
+                    "response_text_available": False,
+                    "web_chat_fallback_text": history_safe_response_text(final_text),
+                    "web_chat_fallback_available": True,
+                } if is_web_chat_fallback else {}),
                 # Persist only the final post-archive owned-media URL, never the
                 # browser's several-megabyte raw Base64 transport payload.
                 **({"response_text": history_safe_response_text(final_text),
                     "response_text_available": bool(final_text)}
-                   if final_text or status_value == "completed" else {}),
+                   if (final_text or status_value == "completed") and not is_web_chat_fallback else {}),
                 "response_text_provisional": "" if status_value == "completed" else None,
                 "status": status_value,
                 "probe_summary": worker_probes.summary(state.request_id),
