@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.main import create_app
 from app.control_plane_v1_patch import install_control_plane_v1
+from app.model_entitlement_v1_patch import install_model_entitlements
 from app.user_console_v104_patch import install_user_console_v104_patch
 from app.v17_patch import install_v17_patch
 from app.web_chat_integration_v1 import install_web_chat_features_v1
@@ -521,6 +522,7 @@ def test_web_chat_returns_assistant_fallback_when_all_workers_are_offline(tmp_pa
     app = create_app(Settings(CHAT2API_DATA_DIR=str(tmp_path)))
     install_control_plane_v1(app)
     install_user_console_v104_patch(app)
+    install_model_entitlements(app)
     install_web_chat_features_v1(app)
     shared, _ = asyncio.run(app.state.api_keys.create("web-chat-offline-fallback"))
     app.state.control_plane.update_client({
