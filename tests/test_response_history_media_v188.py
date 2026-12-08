@@ -71,7 +71,7 @@ def test_broker_terminal_capture_never_writes_raw_binary_to_request_jsonl(tmp_pa
     # exactly the owned-media URL, not copy the data URI a second time.
     main = (Path(__file__).resolve().parents[1] / "app/main.py").read_text(encoding="utf8")
     assert 'history_safe_response_text(final_text)' in main
-    assert 'if final_text or status_value == "completed" else {}' in main
+    assert 'if (final_text or status_value == "completed") and not is_web_chat_fallback else {}' in main
 
 
 def test_unverified_terminal_is_not_allowed_to_persist_inline_payload(tmp_path: Path):

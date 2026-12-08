@@ -655,7 +655,14 @@ def test_web_chat_skips_busy_worker_when_another_worker_is_idle(
         )
         assert response.status_code == 200, response.text
         assert selected == ["idle-worker"]
-        assert "本次请求在 Worker 处理过程中中断" in response.json()["choices"][0]["message"]["content"]
+        notice = response.json()["choices"][0]["message"]["content"]
+        assert "本次请求未能成功交给 Worker 处理" in notice
+        assert "消息已保留" in notice
+        row = app.state.telemetry.get("req_idle_worker_12345678")
+        assert row["status"] == "error"
+        assert row["diagnostics"]["web_chat_fallback_kind"] == "worker_dispatch_failed"
+        assert row["web_chat_fallback_text"] == notice
+        assert row["response_text_available"] is False
 
 
 def test_web_chat_busy_worker_falls_back_and_does_not_pin_user_to_worker(
