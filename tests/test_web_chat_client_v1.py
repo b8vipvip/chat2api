@@ -351,7 +351,7 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert '$("accountSettingsButton").hidden = false;' not in script.text
         assert "mapped_model_id" in script.text
         assert 'apiJson("/api/user/models")' not in script.text
-        assert "当前账户或服务端统一 API Key 没有可用模型" in script.text
+        assert "当前账户尚未配置可用的聊天 API Key" in script.text
         assert "/api/user/chat/files" in script.text
         assert "/api/user/chat/voice-session" in script.text
         assert "X-Chat2API-User-Key-ID" in script.text
@@ -575,8 +575,9 @@ def test_web_chat_returns_assistant_fallback_when_all_workers_are_offline(tmp_pa
 
         row = app.state.telemetry.get(request_id)
         assert row["status"] == "error"
-        assert row["response_text_available"] is True
-        assert "当前没有可用的 Worker" in row["response_text"]
+        assert row["response_text_available"] is False
+        assert row["web_chat_fallback_available"] is True
+        assert "当前没有可用的 Worker" in row["web_chat_fallback_text"]
         assert row["diagnostics"]["web_chat_fallback_v1"] is True
         assert row["diagnostics"]["web_chat_fallback_kind"] == "worker_unavailable"
 
