@@ -201,11 +201,21 @@ def _plugin_arguments_key(tool: str, arguments: Any) -> str:
             or not isinstance(arguments, dict) or len(arguments) > 12):
         raise ValueError("invalid plugin arguments")
     metadata = dict(arguments)
-    if tool in _GITHUB_FILE_CONTENT_TOOLS and "content" in metadata:
-        content = metadata.pop("content")
-        if (not isinstance(content, str) or "\x00" in content
-                or len(content.encode("utf-8")) > _MAX_PLUGIN_FILE_CONTENT_BYTES):
-            raise ValueError("invalid plugin file content")
+    if tool in _GITHUB_FILE_CONTENT_TOOLS:
+        has_content = "content" in metadata
+        has_file_id = "file_id" in metadata
+        if has_content == has_file_id:
+            raise ValueError("GitHub file writes require exactly one of content or file_id")
+        if has_file_id and (
+            not isinstance(metadata.get("file_id"), str)
+            or not re.fullmatch(r"(?:file_[A-Za-z0-9_-]{8,100}|gen_[A-Za-z0-9]{8,64})", metadata["file_id"])
+        ):
+            raise ValueError("invalid plugin file reference")
+        if has_content:
+            content = metadata.pop("content")
+            if (not isinstance(content, str) or "\x00" in content
+                    or len(content.encode("utf-8")) > _MAX_PLUGIN_FILE_CONTENT_BYTES):
+                raise ValueError("invalid plugin file content")
     if any(not isinstance(key, str) or not re.fullmatch(r"[a-z_]{1,64}", key)
            or type(arg) not in {str, int, bool}
            or (isinstance(arg, str) and len(arg) > 2048)
