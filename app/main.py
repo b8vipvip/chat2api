@@ -2901,6 +2901,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return messages.get(failure_kind, messages["worker_failed"])
 
 
+    async def release_web_chat_fallback_holds(
+        request_id: str, principal: ApiPrincipal, failure_kind: str,
+    ) -> None:
+        quota_store = getattr(app.state, "quota_reservations", None)
+        if quota_store is not None:
+            try:
+                await asyncio.to_thread(quota_store.release, request_id, principal.key_id)
+            except Exception as release_error:
+                logger.warning(
+                    "Web Chat fallback token hold release failed request_id=%s error_type=%s",
+                    request_id, type(release_error).__name__,
+                )
+        accounts = getattr(app.state, "user_accounts", None)
+        billing = getattr(app.state, "user_billing", None)
+        try:
+            owner = accounts.owner_for_key(principal.key_id) if accounts is not None else None
+            if owner and billing is not None:
+                await asyncio.to_thread(
+                    billing.release_reservation, request_id, str(owner),
+                    reason="web_chat_fallback_" + str(failure_kind)[:40],
+                )
+        except Exception as release_error:
+            logger.warning(
+                "Web Chat fallback wallet hold release failed request_id=%s error_type=%s",
+                request_id, type(release_error).__name__,
+            )
+
+
     async def record_web_chat_fallback(
         *,
         request_id: str, response_id: str, requested_model: str, prompt: str,
@@ -2923,6 +2951,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 final_text=final_text, error=error, request_type=request_type,
                 attachments_count=attachments_count,
             )
+            await release_web_chat_fallback_holds(state.request_id, principal, failure_kind)
             meta = chat2api_meta(state, token_meta, principal)
         else:
             await record_early_error(
