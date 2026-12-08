@@ -676,10 +676,10 @@ def test_web_chat_busy_worker_falls_back_and_does_not_pin_user_to_worker(
     app.state.worker_text_model_management_v146_snapshot = lambda: {
         "data": [], "disabled": [], "legacy_minimum_model": "gpt-5.6-sol",
     }
-    observed_routing_keys: list[str | None] = []
+    observed_routes: list[tuple[str | None, str | None]] = []
 
     def resolve_client(requested: str | None) -> str:
-        observed_routing_keys.append(app.state.registry.routing_key_context.get())
+        observed_routes.append((requested, app.state.registry.routing_key_context.get()))
         return "busy-worker"
 
     async def reserve(request_id: str, client_id: str):
@@ -710,13 +710,14 @@ def test_web_chat_busy_worker_falls_back_and_does_not_pin_user_to_worker(
             json={
                 "model": "default",
                 "messages": [{"role": "user", "content": "测试 Worker 忙碌时的兜底回复。"}],
+                "client_id": "previous-worker",
                 "stream": True,
             },
         )
         assert response.status_code == 200, response.text
         assert "当前没有可用的 Worker" in response.text
         assert "data: [DONE]" in response.text
-        assert observed_routing_keys == [None], "Web Chat must not inherit a per-user sticky Worker route"
+        assert observed_routes == [(None, None)], "Web Chat must ignore explicit and sticky Worker routing"
 
 
 def test_configured_client_key_is_mode1_only_and_user_created_keys_remain_mode2(tmp_path: Path) -> None:
