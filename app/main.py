@@ -2829,8 +2829,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "prompt_mode": prompt_mode,
                 "prompt_chars": len(prompt),
                 "completion_chars": len(final_text),
-                **({"response_text": history_safe_response_text(final_text),
-                    "response_text_available": True} if final_text else {}),
+                **({
+                    "web_chat_fallback_text": history_safe_response_text(final_text),
+                    "web_chat_fallback_available": True,
+                } if fallback_kind and final_text else {}),
                 "response_text_provisional": None,
                 "status": status_value,
                 "usage": {**usage, **token_meta},
@@ -2951,6 +2953,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 final_text=final_text, error=error, request_type=request_type,
                 attachments_count=attachments_count,
             )
+            await telemetry.update(state.request_id, {
+                "web_chat_fallback_text": history_safe_response_text(final_text),
+                "web_chat_fallback_available": True,
+            })
             await release_web_chat_fallback_holds(state.request_id, principal, failure_kind)
             meta = chat2api_meta(state, token_meta, principal)
         else:
