@@ -595,6 +595,70 @@ def test_web_chat_returns_assistant_fallback_when_all_workers_are_offline(tmp_pa
         assert row["diagnostics"]["web_chat_fallback_kind"] == "worker_unavailable"
 
 
+def test_web_chat_skips_busy_worker_when_another_worker_is_idle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.broker import RequestState
+
+    app = create_app(Settings(CHAT2API_DATA_DIR=str(tmp_path)))
+    install_control_plane_v1(app)
+    install_user_console_v104_patch(app)
+    app.state.tenant_memberships = TenantMembershipStore(tmp_path)
+    install_model_entitlements(app)
+    install_web_chat_features_v1(app)
+    shared, _ = asyncio.run(app.state.api_keys.create("web-chat-idle-worker-selection"))
+    app.state.control_plane.update_client({
+        "web_chat_enabled": True,
+        "api_key_id": shared["key_id"],
+    })
+    app.state.worker_text_model_management_v146_snapshot = lambda: {
+        "data": [], "disabled": [], "legacy_minimum_model": "gpt-5.6-sol",
+    }
+    selected: list[str] = []
+    app.state.registry.online_client_ids = lambda: ["busy-worker", "idle-worker"]
+    app.state.registry.chatgpt_routing_ready = lambda client_id: True
+    app.state.registry.rate_limit_remaining_seconds = lambda client_id: 0.0
+    app.state.broker.client_requests["busy-worker"] = "req_already_running_12345678"
+
+    async def reserve(request_id: str, client_id: str):
+        selected.append(client_id)
+        return RequestState(request_id=request_id, client_id=client_id)
+
+    async def dispatch(client_id: str, **kwargs):
+        raise RuntimeError("simulated Worker transport failure after idle Worker selection")
+
+    monkeypatch.setattr(app.state.chat_request_service, "reserve", reserve)
+    monkeypatch.setattr(app.state.chat_request_service, "dispatch", dispatch)
+    origin = {"Origin": "http://testserver", "Sec-Fetch-Site": "same-origin"}
+
+    with TestClient(app) as client:
+        registered = client.post("/api/user/register", json={
+            "email": "idle-worker@example.com",
+            "password": "web-chat-password-123",
+        })
+        assert registered.status_code == 200, registered.text
+        session = client.get("/api/user/chat/session")
+        assert session.status_code == 200, session.text
+        key_id = session.json()["key_id"]
+        response = client.post(
+            "/api/user/chat/completions",
+            headers={
+                **origin,
+                "X-Chat2API-User-Key-ID": key_id,
+                "X-Chat2API-Request-ID": "req_idle_worker_12345678",
+            },
+            json={
+                "model": "default",
+                "messages": [{"role": "user", "content": "测试空闲 Worker 优先选择。"}],
+                "stream": True,
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert selected == ["idle-worker"]
+        assert "Chat2API 服务暂时无法完成本次请求" in response.text
+        assert "data: [DONE]" in response.text
+
+
 def test_web_chat_busy_worker_falls_back_and_does_not_pin_user_to_worker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
