@@ -3516,7 +3516,7 @@ def test_detached_github_write_runs_read_plan_create_commit_and_mode1_final(tmp_
                 }}]
             elif planner_round == 4:
                 assert commit_sha in tool_context
-                assert '"readback_verified":true' in tool_context
+                assert '"server_verified_mutation":true' in tool_context
                 calls = []
             else:
                 raise AssertionError("unexpected extra Mode 2 planning round")
@@ -3525,7 +3525,7 @@ def test_detached_github_write_runs_read_plan_create_commit_and_mode1_final(tmp_
             }}]})
         assert mode1 is True and mode2 is False
         assert commit_sha in tool_context
-        assert '"readback_verified":true' in tool_context
+        assert '"server_verified_mutation":true' in tool_context
         return JSONResponse({"choices":[{"message":{
             "role":"assistant","content":final_answer,
         }}]})
