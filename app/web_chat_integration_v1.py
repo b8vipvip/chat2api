@@ -276,8 +276,10 @@ def install_web_chat_features_v1(app: Any) -> Any:
         except Exception:
             online_workers = []
         has_live_concrete_catalog = any(
-            str(model_id or "").strip() and str(model_id).strip() != "default"
-            for model_id in catalog
+            str(model_id or "").strip() not in ({"default"} | excluded)
+            and bool(row.get("clients"))
+            and "text" in (row.get("capabilities") or [])
+            for model_id, row in catalog.items()
         )
         if not online_workers and not models and not has_live_concrete_catalog:
             try:
