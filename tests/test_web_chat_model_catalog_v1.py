@@ -258,9 +258,22 @@ def test_production_web_chat_catalog_uses_live_concrete_models_not_sync_history(
             return {"available_models":[{"id":"gpt-5.5"},{"id":"gpt-6-sol"}]}
         app.state.worker_model_tasks_v147_snapshot = stale_sync
         live.clear()
+        # The real registry always retains these fixed route aliases even when
+        # every Worker is offline. They are not evidence of a live text model.
+        live.extend([
+            {"id":"default","clients":[],"capabilities":["text"]},
+            {"id":"chatgpt-web","clients":[],"capabilities":["text"]},
+            {"id":"gpt-image","clients":[],"capabilities":["image-generation"]},
+            {"id":"gpt-live","clients":[],"capabilities":["voice-generation","text"]},
+            {"id":"gpt-live-mini","clients":[],"capabilities":["voice-generation","text"]},
+        ])
         # No connected Workers keeps the policy-checked default alias available;
         # stale concrete picker entries are not resurrected from the sync cache.
-        assert ids() == ["default"]
+        with TestClient(app) as client:
+            rows = client.get("/api/user/chat/models").json()["data"]
+        assert [row["id"] for row in rows] == ["default"]
+        assert rows[0]["source"] == "worker-unavailable-default"
+        assert rows[0]["worker_available"] is False
 
 
 
