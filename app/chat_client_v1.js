@@ -7135,6 +7135,10 @@
         assistant.recoveryStatus = status;
         if (status === "completed" && typeof result.response_text === "string") assistant.content = limitAssistantText(result.response_text);
         else if (status === "stalled" && typeof result.partial_text === "string" && result.partial_text) assistant.content = limitAssistantText(result.partial_text);
+        else if (result.fallback_text_available === true
+            && typeof result.fallback_text === "string" && result.fallback_text) {
+          assistant.content = limitAssistantText(result.fallback_text);
+        }
       } else if (["recovery_timeout", "polling_stopped", "auth_required", "recovery_unavailable"].includes(status)) {
         // An unknown Broker lease is not a terminal result. A Worker outbox may
         // still reconcile it later, so keep the turn pending and allow a retry.
