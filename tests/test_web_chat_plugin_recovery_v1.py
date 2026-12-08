@@ -3435,3 +3435,121 @@ def test_github_read_api_transient_error_still_retries(tmp_path, monkeypatch):
     answer = store.get_for_user(*key[:2])["messages"][-1]
     assert answer["recoveryStatus"] == "completed"
     assert answer["toolEvents"][0]["status"] == "completed"
+
+
+
+def test_detached_github_write_runs_read_plan_create_commit_and_mode1_final(tmp_path, monkeypatch):
+    prompt = "@github 帮我用 Python 写一个贪吃蛇游戏，直接写入 wikia2/test-git 仓库。"
+    _, key, store, _binding = _fixture(
+        tmp_path, monkeypatch, initial=True, tool_event_limit=36, user_text=prompt,
+    )
+    repository = "wikia2/test-git"
+    commit_sha = "c" * 40
+    provider_calls, model_calls = [], []
+    planner_round = 0
+    final_answer = (
+        "已将 Python 贪吃蛇游戏写入 wikia2/test-git/snake_game.py。"
+        "Commit: " + commit_sha
+    )
+
+    async def provider(user, provider_name, tool, args):
+        provider_calls.append((provider_name, tool, args))
+        assert user["user_id"] == "alice"
+        assert provider_name == "github"
+        if tool == "get_repository":
+            assert args == {"repository": repository}
+            return JSONResponse({"data":[{
+                "full_name": repository, "default_branch": "main",
+                "private": False, "archived": False,
+            }]})
+        if tool == "list_directory":
+            assert args == {"repository": repository, "path": "", "ref": "main"}
+            return JSONResponse({"data":[{
+                "path": "README.md", "name": "README.md", "type": "file",
+            }],"pagination":{
+                "page": 1, "has_more": False, "incomplete_results": False,
+            }})
+        if tool == "create_file":
+            assert args["repository"] == repository
+            assert args["path"] == "snake_game.py"
+            assert args["branch"] == "main"
+            assert "pygame" in args["content"].lower() or "snake" in args["content"].lower()
+            return JSONResponse({"data":[{
+                "operation": "created", "repository": repository,
+                "path": "snake_game.py", "branch": "main",
+                "commit_sha": commit_sha, "content_sha": "d" * 40,
+                "readback_verified": True,
+                "url": "https://github.com/wikia2/test-git/blob/main/snake_game.py",
+            }]})
+        raise AssertionError("unexpected GitHub tool: " + tool)
+
+    async def adapter(body, request, client, request_id, principal):
+        nonlocal planner_round
+        from app.model_capability_routing_patch import _MODEL_CONTEXT
+        target = _MODEL_CONTEXT.get() or {}
+        mode2 = request.scope.get("chat2api_plugin_execution") is True
+        mode1 = request.scope.get("chat2api_mode1_web_chat") is True
+        model_calls.append({
+            "mode2": mode2, "mode1": mode1,
+            "key_id": principal.key_id,
+            "web_chat_target": target.get("web_chat_request") is True,
+        })
+        tool_context = "\\n".join(
+            str(message.content) for message in body.messages
+            if message.role == "tool"
+        )
+        if mode2:
+            planner_round += 1
+            if planner_round == 1:
+                calls = [{"name":"github.get_repository","arguments":{"repository":repository}}]
+            elif planner_round == 2:
+                assert '"status":200' in tool_context and repository in tool_context
+                calls = [{"name":"github.list_directory","arguments":{
+                    "repository":repository,"path":"","ref":"main",
+                }}]
+            elif planner_round == 3:
+                assert "README.md" in tool_context
+                calls = [{"name":"github.create_file","arguments":{
+                    "repository":repository,"path":"snake_game.py",
+                    "content":"import pygame\\n# Snake game\\n",
+                    "message":"Add Python snake game","branch":"main",
+                }}]
+            elif planner_round == 4:
+                assert commit_sha in tool_context
+                assert '"readback_verified":true' in tool_context
+                calls = []
+            else:
+                raise AssertionError("unexpected extra Mode 2 planning round")
+            return JSONResponse({"choices":[{"message":{
+                "role":"assistant","content":json.dumps({"tool_calls":calls},ensure_ascii=False),
+            }}]})
+        assert mode1 is True and mode2 is False
+        assert commit_sha in tool_context
+        assert '"readback_verified":true' in tool_context
+        return JSONResponse({"choices":[{"message":{
+            "role":"assistant","content":final_answer,
+        }}]})
+
+    app = SimpleNamespace(state=SimpleNamespace(
+        web_chat_conversations=store, plugin_oauth_store=object(),
+        execute_plugin_provider_tool=provider, chat_completions_adapter=adapter,
+        telemetry=SimpleNamespace(get=lambda rid:None,get_many_persisted=lambda ids:{}),
+    ))
+    assert asyncio.run(recovery.recover_one(app, key)) is True
+    assert [tool for _provider, tool, _args in provider_calls] == [
+        "get_repository", "list_directory", "create_file",
+    ]
+    assert len(model_calls) == 5
+    assert [call["mode2"] for call in model_calls] == [True, True, True, True, False]
+    assert [call["mode1"] for call in model_calls] == [False, False, False, False, True]
+    assert all(call["web_chat_target"] for call in model_calls)
+    answer = store.get_for_user(*key[:2])["messages"][-1]
+    assert answer["content"] == final_answer
+    assert answer["pending"] is False and answer["recoveryStatus"] == "completed"
+    assert [event["toolName"] for event in answer["toolEvents"]] == [
+        "github.get_repository", "github.list_directory", "github.create_file",
+    ]
+    write_event = answer["toolEvents"][-1]
+    assert write_event["status"] == "completed"
+    assert commit_sha in write_event["resultPreview"]
+    assert '"readback_verified":true' in write_event["resultPreview"]
