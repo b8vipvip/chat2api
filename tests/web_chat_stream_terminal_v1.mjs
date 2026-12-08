@@ -149,8 +149,9 @@ async function send(chunks, close = true, onCancel = () => {}, scenario = {}) {
   };
 }
 
-test("reports an in-band server error and preserves any delivered content", async () => {
+test("provides a fallback for in-band server errors and preserves delivered content", async () => {
   const error = 'data: {"error":{"type":"timeout_error","message":"Timed out waiting for ChatGPT"}}';
+  const fallback = "本次请求暂时未能完成。你的消息已保留，请稍后重试；无需切换 API Key 或 Worker。";
   for (const replies of [[], ["partial"]]) {
     const chunks = [...replies.map((text) => delta(text) + "\n\n"), error + "\n\n" + terminal + "\n\n"];
     let cancelled = false;
@@ -158,7 +159,11 @@ test("reports an in-band server error and preserves any delivered content", asyn
       cancelled = true;
       throw new Error("cancellation failed");
     });
-    assert.deepEqual(result, {messages: ["请求失败：Timed out waiting for ChatGPT"], replies, locked: false});
+    assert.deepEqual(result, {
+      messages: ["请求未能完成：Timed out waiting for ChatGPT"],
+      replies: replies.length ? replies : [fallback],
+      locked: false,
+    });
     assert.equal(cancelled, true);
   }
 });
