@@ -371,3 +371,33 @@ def test_manifest_and_runtime_preflight_require_v63_native_tool_bridge() -> None
     assert 'result?.modules?.native_tool_stream_main_v63' in preflight
     assert 'native_tool_stream_v63:' in contract
     assert 'native_tool_stream_main_v63:' in contract
+
+
+def test_responses_context_middleware_does_not_dispatch_after_incomplete_body_disconnect() -> None:
+    import asyncio
+    from app.responses_model_routing_v108_patch import _ResponsesModelContextMiddleware
+
+    called = False
+
+    async def downstream(scope, receive, send):
+        nonlocal called
+        called = True
+
+    messages = iter([
+        {"type": "http.request", "body": b'{"model":"gpt-5.6-sol"', "more_body": True},
+        {"type": "http.disconnect"},
+    ])
+
+    async def receive():
+        return next(messages)
+
+    async def send(_message):
+        raise AssertionError("downstream must not be called")
+
+    middleware = _ResponsesModelContextMiddleware(downstream, FastAPI())
+    asyncio.run(middleware(
+        {"type": "http", "method": "POST", "path": "/v1/responses", "headers": []},
+        receive,
+        send,
+    ))
+    assert called is False
