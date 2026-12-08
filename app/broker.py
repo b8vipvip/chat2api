@@ -532,6 +532,27 @@ def _merge_request_v6_dispatch_diagnostics(
             target[elapsed_key] = round(numeric_elapsed, 1)
 
 
+def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
+    """Persist a bounded, redacted Worker error for request diagnostics."""
+    result: dict[str, Any] = {}
+    raw_code = event.get("error_code") or event.get("code")
+    if isinstance(raw_code, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", raw_code):
+        result["worker_terminal_error_code"] = raw_code
+    raw_message = event.get("error") or event.get("reason")
+    if isinstance(raw_message, str):
+        message = re.sub(r"[\x00-\x1f\x7f]+", " ", raw_message)
+        message = re.sub(r"(?i)\bBearer\s+[^\s,;]+", "Bearer [redacted]", message)
+        message = re.sub(r"(?i)\b(?:sk|key)[_-][A-Za-z0-9_-]{6,}\b", "[redacted]", message)
+        message = re.sub(
+            r"(?i)\b(access_token|refresh_token)\s*[:=]\s*[^\s,;]+",
+            r"\1=[redacted]", message,
+        )
+        message = re.sub(r"\s+", " ", message).strip()[:320]
+        if message:
+            result["worker_terminal_error_message"] = message
+    return result
+
+
 def _worker_dispatch_failure_provenance(event: dict[str, Any]) -> dict[str, Any]:
     """Keep bounded dispatch diagnostics from terminal errors, never raw page data."""
     raw = event.get("diagnostics")
@@ -918,9 +939,19 @@ class RequestBroker:
             # pre-browser stage stalled. Preserve a strict, bounded allowlist
             # before this terminal event closes the request.
             state.diagnostics.update(_worker_dispatch_failure_provenance(event))
+            error_provenance = _worker_terminal_error_provenance(event)
+            state.diagnostics.update(error_provenance)
+            state.diagnostics["worker_terminal_event_type"] = str(event_type)
             state.terminal_event_type = str(event_type)
             state.completed_mono = now
-            message = str(event.get("error") or event.get("reason") or "Request failed")
+            message = str(
+                state.diagnostics.get("worker_terminal_error_message") or "Request failed"
+            )
+            # Do not let raw Worker error strings leak into the API queue or
+            # durable Mode 1 event journal after diagnostics have been redacted.
+            event = {**event, "error": message}
+            if "reason" in event:
+                event["reason"] = message
             if state.final_future and not state.final_future.done():
                 state.final_future.set_exception(RuntimeError(message))
         if state.mode1_web_chat and state.mode1_owner_key_id and self.event_journal is not None:

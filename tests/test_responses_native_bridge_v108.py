@@ -12,6 +12,7 @@ from app.responses_v108_patch import (
     _query,
     _sources,
     _tool_config,
+    _error,
     install_responses_v108_patch,
 )
 
@@ -21,6 +22,26 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def read(path: str) -> str:
     return (ROOT / path).read_text(encoding="utf-8")
+
+
+def test_responses_v108_error_payload_can_carry_request_diagnostics() -> None:
+    response = _error(
+        "Worker reported a network error",
+        status_code=502,
+        code="browser_or_media_error",
+        chat2api={
+            "request_id": "resp_req_diagnostic_123",
+            "worker_terminal_event": "chat.error",
+            "worker_error_code": "upstream_network_error",
+            "worker_error_message": "Network error",
+        },
+    )
+    assert response.status_code == 502
+    payload = json.loads(response.body)
+    assert payload["error"]["code"] == "browser_or_media_error"
+    assert payload["chat2api"]["request_id"] == "resp_req_diagnostic_123"
+    assert payload["chat2api"]["worker_terminal_event"] == "chat.error"
+    assert payload["chat2api"]["worker_error_code"] == "upstream_network_error"
 
 
 def test_responses_v108_routes_and_native_web_search_contract() -> None:

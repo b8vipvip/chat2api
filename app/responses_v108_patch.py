@@ -24,7 +24,10 @@ PATCH_REVISION = 108
 SUPPORTED_NATIVE_TOOLS = {"web_search", "web_search_preview"}
 
 
-def _error(message: str, *, status_code: int = 400, param: str | None = None, code: str | None = None) -> JSONResponse:
+def _error(
+    message: str, *, status_code: int = 400, param: str | None = None,
+    code: str | None = None, chat2api: dict[str, Any] | None = None,
+) -> JSONResponse:
     if status_code == 400:
         # Older request-history instrumentation stored only "HTTP 400".
         # Record a stable reason category, never a raw prompt or tool schema.
@@ -49,10 +52,17 @@ def _error(message: str, *, status_code: int = 400, param: str | None = None, co
             "Responses HTTP 400 reason=%s param=%s code=%s",
             reason, str(param or "-")[:40], str(code or "-")[:64],
         )
-    return JSONResponse(
-        {"error": {"message": message, "type": "invalid_request_error" if status_code < 500 else "server_error", "param": param, "code": code}},
-        status_code=status_code,
-    )
+    payload: dict[str, Any] = {
+        "error": {
+            "message": message,
+            "type": "invalid_request_error" if status_code < 500 else "server_error",
+            "param": param,
+            "code": code,
+        }
+    }
+    if isinstance(chat2api, dict) and chat2api:
+        payload["chat2api"] = chat2api
+    return JSONResponse(payload, status_code=status_code)
 
 
 def _supplied_token(request: Request) -> str:
@@ -810,7 +820,23 @@ def install_responses_v108_patch(app: FastAPI) -> FastAPI:
                 pass
             return _error("Timed out waiting for ChatGPT", status_code=504, code="timeout")
         except (RuntimeError, ValueError) as error:
-            return _error(str(error), status_code=502, code="browser_or_media_error")
+            # Preserve request correlation and the bounded Worker terminal
+            # diagnostics in the non-stream Responses error body. Standard
+            # OpenAI clients may ignore this extension; operators can use it
+            # to distinguish a page error from a dispatch-stage failure.
+            diagnostics = getattr(state, "diagnostics", {}) or {}
+            chat2api_error = {
+                "request_id": request_id,
+                "worker_terminal_event": str(getattr(state, "terminal_event_type", "") or ""),
+                "worker_error_code": diagnostics.get("worker_terminal_error_code"),
+                "worker_error_message": diagnostics.get("worker_terminal_error_message"),
+                "worker_dispatch_failure_stage": diagnostics.get("worker_dispatch_failure_stage"),
+                "timings": state.timings(),
+            }
+            return _error(
+                str(error), status_code=502, code="browser_or_media_error",
+                chat2api=chat2api_error,
+            )
         finally:
             app.state.registry.busy_clients.discard(client_id)
             await app.state.broker.release(request_id)

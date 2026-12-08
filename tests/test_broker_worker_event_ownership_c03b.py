@@ -9,6 +9,46 @@ from app.broker import RequestBroker
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_worker_terminal_error_is_bounded_redacted_and_attached_to_request_state() -> None:
+    async def scenario() -> None:
+        broker = RequestBroker()
+        state = await broker.create("req_worker_error_diagnostics_123", "worker-a")
+        worker_socket = object()
+        state.dispatch_socket = worker_socket
+        event = {
+            "type": "chat.error",
+            "request_id": state.request_id,
+            "error": "Network error Authorization: Bearer secret-token sk-supersecret-token",
+            "error_code": "upstream_network_error",
+        }
+        assert await broker.publish_worker_event(
+            state.request_id, event, client_id="worker-a",
+            websocket=worker_socket, current_socket=worker_socket,
+        )
+        assert state.terminal_event_type == "chat.error"
+        assert state.diagnostics["worker_terminal_event_type"] == "chat.error"
+        assert state.diagnostics["worker_terminal_error_code"] == (
+            "upstream_network_error"
+        )
+        message = state.diagnostics["worker_terminal_error_message"]
+        assert "Network error" in message
+        assert "Bearer [redacted]" in message
+        assert "sk-supersecret-token" not in message
+        assert "secret-token" not in message
+        assert state.final_future is not None
+        assert str(state.final_future.exception()) == (
+            "Network error Authorization: Bearer [redacted] [redacted]"
+        )
+        queued = state.queue.get_nowait()
+        assert queued["error"] == (
+            "Network error Authorization: Bearer [redacted] [redacted]"
+        )
+        assert "secret-token" not in queued["error"]
+        await broker.release(state.request_id)
+
+    asyncio.run(scenario())
+
+
 def test_worker_event_publication_requires_assigned_worker_and_current_socket() -> None:
     async def scenario() -> None:
         broker = RequestBroker()
