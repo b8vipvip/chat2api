@@ -182,3 +182,33 @@ def test_web_chat_ignores_stale_affinity_when_previously_selected_worker_goes_of
     assert response.status_code == 200, response.text
     assert response.json()["client_id"] == "ext_windows"
     assert registry.api_key_routes["key_test"] == "ext_linux"
+
+
+def test_model_context_middleware_does_not_dispatch_after_incomplete_body_disconnect() -> None:
+    import asyncio
+    from app.model_capability_routing_patch import _ModelRequestContextMiddleware
+
+    called = False
+
+    async def downstream(scope, receive, send):
+        nonlocal called
+        called = True
+
+    messages = iter([
+        {"type": "http.request", "body": b'{"model":"gpt-5.6-sol"', "more_body": True},
+        {"type": "http.disconnect"},
+    ])
+
+    async def receive():
+        return next(messages)
+
+    async def send(_message):
+        raise AssertionError("downstream must not be called")
+
+    middleware = _ModelRequestContextMiddleware(downstream)
+    asyncio.run(middleware(
+        {"type": "http", "method": "POST", "path": "/v1/chat/completions", "headers": []},
+        receive,
+        send,
+    ))
+    assert called is False
