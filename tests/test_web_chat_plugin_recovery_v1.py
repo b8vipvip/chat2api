@@ -3553,3 +3553,96 @@ def test_detached_github_write_runs_read_plan_create_commit_and_mode1_final(tmp_
     assert write_event["status"] == "completed"
     assert commit_sha in write_event["resultPreview"]
     assert '"readback_verified":true' in write_event["resultPreview"]
+
+
+
+def _mode2_retry_row():
+    return {
+        "request_id": "req_plugin_plan_retry_1234567890",
+        "api_key_id": "plugin-key",
+        "execution_mode": "mode2",
+        "web_chat_mode": False,
+        "status": "error",
+        "response_text_available": False,
+        "response_text": "",
+        "model_authority_violation": False,
+        "diagnostics": {},
+    }
+
+
+def test_mode2_planner_retry_accepts_worker_send_failure_before_submission():
+    row = _mode2_retry_row()
+    row["diagnostics"] = {
+        "request_v6_dispatch_stage_evidence_v1": {
+            "submit_and_confirm": {"status": "failed"},
+        },
+    }
+    assert recovery._retryable_mode2_planner_row(
+        row, row["request_id"], "plugin-key",
+    )
+
+
+def test_mode2_planner_retry_reads_nested_http_200_abort_evidence():
+    row = _mode2_retry_row()
+    row["diagnostics"] = {
+        "model_evidence_v144": {
+            "response_ok": False,
+            "response_status": 200,
+            "authority_violation": False,
+        },
+        "network_stream_phase": "error",
+        "network_stream_error_name": "AbortError",
+        "network_stream_native_signal_abort_observed": True,
+        "network_stream_native_pagehide_during_stream": False,
+        "network_stream_native_visibility_hidden_at_abort": False,
+        "network_stream_abort_visibility": "visible",
+        "network_stream_stale_relative_to_request": False,
+        "network_stream_terminal_marker_seen": True,
+        "network_stream_http_status": 200,
+    }
+    assert recovery._retryable_mode2_planner_row(
+        row, row["request_id"], "plugin-key",
+    )
+
+    # The actual Windows trace reports response_ok=true in the nested
+    # model_evidence_v144 object while the request itself is terminal-error.
+    row["diagnostics"]["model_evidence_v144"]["response_ok"] = True
+    assert recovery._retryable_mode2_planner_row(
+        row, row["request_id"], "plugin-key",
+    )
+
+
+def test_mode2_planner_retry_rejects_wrong_owner_mode_permissions_and_unverified_context():
+    base = _mode2_retry_row()
+    abort = {
+        "model_evidence_v144": {
+            "response_ok": False,
+            "response_status": 200,
+            "authority_violation": False,
+        },
+        "network_stream_phase": "error",
+        "network_stream_error_name": "AbortError",
+        "network_stream_native_signal_abort_observed": True,
+        "network_stream_native_pagehide_during_stream": False,
+        "network_stream_native_visibility_hidden_at_abort": False,
+        "network_stream_abort_visibility": "visible",
+        "network_stream_stale_relative_to_request": False,
+        "network_stream_terminal_marker_seen": True,
+        "network_stream_http_status": 200,
+    }
+    cases = [
+        ({**base, "api_key_id": "another-key", "diagnostics": abort}),
+        ({**base, "execution_mode": "mode1", "diagnostics": abort}),
+        ({**base, "web_chat_mode": True, "diagnostics": abort}),
+        ({**base, "response_text_available": True, "response_text": "answer", "diagnostics": abort}),
+        ({**base, "model_authority_violation": True, "diagnostics": abort}),
+        ({**base, "model_response_status": 403, "diagnostics": abort}),
+        ({**base, "diagnostics": {**abort, "network_stream_native_pagehide_during_stream": True}}),
+        ({**base, "diagnostics": {**abort, "network_stream_native_visibility_hidden_at_abort": True}}),
+        ({**base, "diagnostics": {**abort, "network_stream_stale_relative_to_request": True}}),
+        ({**base, "diagnostics": {"model_evidence_v144": {"response_ok": False, "response_status": 200}}}),
+    ]
+    for row in cases:
+        assert not recovery._retryable_mode2_planner_row(
+            row, base["request_id"], "plugin-key",
+        )

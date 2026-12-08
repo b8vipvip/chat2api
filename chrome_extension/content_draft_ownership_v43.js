@@ -13,7 +13,10 @@
   const RECORD_TTL_MS = 6 * 60 * 60 * 1000;
   const POLL_MS = 125;
   const STARTUP_RECOVERY_MS = 90 * 1000;
-  const state = { version: 43, listener: null, recovered: 0, cleanedOnFailure: 0 };
+  const state = {
+    version: 43, listener: null, recovered: 0, cleanedOnFailure: 0,
+    retainedAfterUnconfirmedSubmit: 0,
+  };
   globalThis[KEY] = state;
 
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -176,6 +179,40 @@
     return next;
   }
 
+  function submissionConfirmed(active) {
+    return Boolean(active && (
+      active.submissionConfirmed === true ||
+      active.responseStarted === true ||
+      active.dispatchStageEvidence?.submit_and_confirm?.status === "completed"
+    ));
+  }
+
+  function shouldRemoveRecord(active, activeMatches, current, target, recordStatus = "") {
+    const currentText = normalize(current);
+    const targetText = normalize(target);
+    if (currentText && currentText !== targetText) return true;
+    if (String(recordStatus || "") === "submitted") return true;
+    return Boolean(activeMatches && !currentText && submissionConfirmed(active));
+  }
+
+  function recoverableRecordStatus(status) {
+    return ["prepared", "draft_written"].includes(String(status || ""));
+  }
+
+  async function getRecord(requestId) {
+    const key = storageKey(requestId);
+    const stored = await chrome.storage.local.get(key).catch(() => ({}));
+    const record = stored?.[key];
+    return record && String(record.request_id || "") === String(requestId || "") ? record : null;
+  }
+
+  async function markSubmitted(requestId) {
+    const record = await getRecord(requestId);
+    if (!record) return false;
+    await updateRecord(requestId, "submitted");
+    return true;
+  }
+
   async function removeRecord(requestId) {
     await chrome.storage.local.remove(storageKey(requestId)).catch(() => {});
   }
@@ -195,7 +232,7 @@
         expired.push(key);
         continue;
       }
-      if (!value.automation_owned || !["prepared", "draft_written"].includes(String(value.status || ""))) continue;
+      if (!value.automation_owned || !recoverableRecordStatus(value.status)) continue;
       if (Number(value.chars || 0) !== normalized.length || String(value.fingerprint || "") !== digest) continue;
       if (!match || updatedAt > Number(match.updated_at || match.created_at || 0)) match = { ...value, storage_key: key };
     }
@@ -278,12 +315,24 @@
         writtenAt = Date.now();
         await updateRecord(requestId, "draft_written");
       }
-      if (sawWritten && activeMatches && current !== target && (generating() || !current) && Date.now() - writtenAt >= 100) {
-        await removeRecord(requestId);
-        return;
+
+      if (sawWritten && current !== target && Date.now() - writtenAt >= 100) {
+        const saved = activeMatches ? null : await getRecord(requestId);
+        const status = saved?.status || (submissionConfirmed(active) ? "submitted" : "");
+        if (shouldRemoveRecord(active, activeMatches, current, target, status)) {
+          if (submissionConfirmed(active)) await markSubmitted(requestId);
+          await removeRecord(requestId);
+          return;
+        }
       }
+
       if (sawWritten && !activeMatches) {
+        const saved = await getRecord(requestId);
         if (current === target) {
+          if (saved?.status === "submitted") {
+            await removeRecord(requestId);
+            return;
+          }
           const verified = await matchingRecord(current);
           const result = await clearIfStillOwned(current, verified, "request-ended-before-submit");
           if (result.cleared) {
@@ -296,18 +345,40 @@
               cleanup_after_request_end: true,
             });
           }
-        } else {
-          // Empty means ChatGPT accepted/cleared it or navigation discarded it.
-          // Non-empty different text means a human or page state took over; never
-          // clear that text later based on this request's ownership record.
+        } else if (current || saved?.status === "submitted") {
+          // A different non-empty value may be human-authored; never clear it.
+          // A submitted record is no longer eligible for stale-draft recovery.
           await removeRecord(requestId);
+        } else {
+          // An empty composer is NOT proof of submission. ChatGPT can clear the
+          // editor during a React rebind and restore its persisted draft later.
+          // Keep the request fingerprint so the next managed window can remove
+          // only this exact unsubmitted prompt if it rehydrates.
+          state.retainedAfterUnconfirmedSubmit += 1;
+          await updateRecord(requestId, "draft_written");
+          await emitDiagnostic(requestId, {
+            request_controller_overlay: "draft-ownership-v43",
+            persistent_draft_ownership: true,
+            stale_draft_retained_for_recovery: true,
+            stale_draft_chars: target.length,
+            cleanup_pending: true,
+            cleanup_reason: "composer-cleared-before-submit-confirmation",
+          });
         }
         return;
       }
       await delay(POLL_MS);
     }
+
     const current = composerText();
-    if (current !== target) await removeRecord(requestId);
+    const saved = await getRecord(requestId);
+    if (current === target && saved?.status !== "submitted") {
+      const verified = await matchingRecord(current);
+      const result = await clearIfStillOwned(current, verified, "request-monitor-timeout-before-submit");
+      if (result.cleared) state.cleanedOnFailure += 1;
+    } else if (saved?.status === "submitted" || (current && current !== target)) {
+      await removeRecord(requestId);
+    }
   }
 
   async function startupRecovery() {
@@ -378,6 +449,10 @@
   state.listener = listener;
   state.fingerprint = fingerprint;
   state.matchingRecord = matchingRecord;
+  state.markSubmitted = markSubmitted;
+  state.submissionConfirmed = submissionConfirmed;
+  state.shouldRemoveRecord = shouldRemoveRecord;
+  state.recoverableRecordStatus = recoverableRecordStatus;
   chrome.runtime.onMessage.addListener(listener);
   startupRecovery().catch(() => {});
 })();

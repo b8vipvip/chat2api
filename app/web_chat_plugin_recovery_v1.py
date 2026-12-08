@@ -258,15 +258,67 @@ def _retryable_mode2_planner_row(row, request_id, owner_key_id):
             or row.get("execution_mode") != "mode2"
             or row.get("web_chat_mode") is True
             or row.get("status") not in {"error", "stalled"}
-            or row.get("response_text_available") is not False
+            or row.get("response_text_available") is True
+            or row.get("response_text") not in ("", None)
             or row.get("model_authority_violation") is True):
         return False
+
+    diagnostics = row.get("diagnostics")
+    diagnostics = diagnostics if isinstance(diagnostics, dict) else {}
+    model_evidence = diagnostics.get("model_evidence_v144")
+    model_evidence = model_evidence if isinstance(model_evidence, dict) else {}
+    if (model_evidence.get("authority_violation") is True
+            or diagnostics.get("model_authority_violation") is True):
+        return False
+
     response_status = row.get("model_response_status")
-    if response_status in {400, 401, 403, 404, 409}:
+    if type(response_status) is not int:
+        nested_status = model_evidence.get("response_status")
+        if type(nested_status) is int:
+            response_status = nested_status
+        else:
+            network_status = diagnostics.get("network_stream_http_status")
+            response_status = network_status if type(network_status) is int else None
+    if response_status in {400, 401, 403, 404, 409, 422}:
         return False
-    if row.get("model_response_ok") is not True and response_status not in {429, 500, 502, 503, 504}:
-        return False
-    return True
+
+    top_response_ok = row.get("model_response_ok")
+    nested_response_ok = model_evidence.get("response_ok")
+    response_ok = (
+        True if top_response_ok is True or nested_response_ok is True
+        else False if top_response_ok is False or nested_response_ok is False
+        else None
+    )
+    if response_ok is True:
+        return True
+    if response_status in {408, 425, 429, 500, 502, 503, 504}:
+        return True
+
+    dispatch = diagnostics.get("request_v6_dispatch_stage_evidence_v1")
+    dispatch = dispatch if isinstance(dispatch, dict) else {}
+    submit = dispatch.get("submit_and_confirm")
+    submit = submit if isinstance(submit, dict) else {}
+    if submit.get("status") == "failed" and response_status is None and response_ok is None:
+        # The Worker never confirmed submission, so no planner output or provider
+        # side effect can exist. A fresh request ID is safe.
+        return True
+
+    if (
+        response_status == 200
+        and diagnostics.get("network_stream_phase") == "error"
+        and diagnostics.get("network_stream_error_name") in {"AbortError", "NetworkError", "TypeError", "TimeoutError"}
+        and diagnostics.get("network_stream_native_signal_abort_observed") is True
+        and diagnostics.get("network_stream_native_pagehide_during_stream") is False
+        and diagnostics.get("network_stream_native_visibility_hidden_at_abort") is False
+        and diagnostics.get("network_stream_abort_visibility") == "visible"
+        and diagnostics.get("network_stream_stale_relative_to_request") is False
+        and diagnostics.get("network_stream_terminal_marker_seen") is True
+    ):
+        # HTTP 200 is not a completed planner result when the Worker stream
+        # aborted before a verified assistant terminal. Mode 2 is side-effect
+        # free, so it can be safely replanned under a new reserved request ID.
+        return True
+    return False
 
 
 def _next_account_repo_pages(journal, user_text):

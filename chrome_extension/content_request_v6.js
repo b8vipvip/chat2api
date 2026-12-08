@@ -2535,6 +2535,7 @@
         confirmed = await settleAfterPromptLeftComposer(active, attempts);
       }
       if (confirmed) {
+        active.submissionConfirmed = true;
         await diagnostic(active, "confirmed", {
           send_attempts: attempts,
           submit_total_ms: Math.round((performance.now() - totalStarted) * 10) / 10,
@@ -2545,6 +2546,11 @@
           submission_liveness_revision: 80,
           submission_attachment_count: active.attachmentCount,
         });
+        // Persist the ownership transition only after this request's own submit
+        // confirmation. An empty editor before this point is not proof of send.
+        try {
+          await globalThis.__CHAT2API_DRAFT_OWNERSHIP_V43__?.markSubmitted?.(active.requestId);
+        } catch (_) {}
         return;
       }
       await delay(400);

@@ -1,0 +1,68 @@
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import vm from "node:vm";
+
+const source = readFileSync("chrome_extension/content_draft_ownership_v43.js", "utf8");
+const start = source.indexOf("  function submissionConfirmed(active) {");
+const end = source.indexOf("  async function getRecord(requestId) {", start);
+assert.ok(start >= 0 && end > start, "missing draft submission-ownership helpers");
+
+const normalize = value => String(value || "").trim();
+const context = {globalThis: {}, normalize};
+vm.runInNewContext(
+  source.slice(start, end) +
+  "\nglobalThis.probe = {submissionConfirmed, shouldRemoveRecord, recoverableRecordStatus};",
+  context,
+);
+const {submissionConfirmed, shouldRemoveRecord, recoverableRecordStatus} = context.globalThis.probe;
+
+const failedBeforeSubmit = {
+  submissionConfirmed: false,
+  responseStarted: false,
+  dispatchStageEvidence: {submit_and_confirm: {status: "failed"}},
+};
+assert.equal(submissionConfirmed(failedBeforeSubmit), false);
+assert.equal(
+  shouldRemoveRecord(failedBeforeSubmit, true, "", "long planner prompt", "draft_written"),
+  false,
+  "an empty editor before submit confirmation must retain the cleanup record",
+);
+assert.equal(
+  shouldRemoveRecord(failedBeforeSubmit, false, "", "long planner prompt", "draft_written"),
+  false,
+  "an empty editor after an unconfirmed request ends must remain recoverable",
+);
+assert.equal(
+  shouldRemoveRecord(failedBeforeSubmit, false, "human-authored draft", "long planner prompt", "draft_written"),
+  true,
+  "a different non-empty human draft must release the old request's ownership record",
+);
+assert.equal(
+  shouldRemoveRecord(failedBeforeSubmit, false, "long planner prompt", "long planner prompt", "draft_written"),
+  false,
+  "an exact owned prompt remains eligible for safe cleanup",
+);
+
+const confirmed = {
+  submissionConfirmed: true,
+  dispatchStageEvidence: {submit_and_confirm: {status: "completed"}},
+};
+assert.equal(submissionConfirmed(confirmed), true);
+assert.equal(
+  shouldRemoveRecord(confirmed, true, "", "long planner prompt", "draft_written"),
+  true,
+  "a confirmed send may release its draft ownership record",
+);
+assert.equal(
+  shouldRemoveRecord(null, false, "", "long planner prompt", "submitted"),
+  true,
+  "persisted submitted state is not a stale-draft recovery candidate",
+);
+
+assert.equal(recoverableRecordStatus("prepared"), true);
+assert.equal(recoverableRecordStatus("draft_written"), true);
+assert.equal(recoverableRecordStatus("submitted"), false);
+assert.ok(source.includes("await globalThis.__CHAT2API_DRAFT_OWNERSHIP_V43__?.markSubmitted?.(active.requestId);"));
+assert.ok(source.includes("stale_draft_retained_for_recovery"));
+
+console.log("Worker draft ownership now requires request-scoped submit confirmation before releasing recovery state");
