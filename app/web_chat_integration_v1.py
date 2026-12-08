@@ -275,7 +275,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
             online_workers = registry.online_client_ids()
         except Exception:
             online_workers = []
-        if not online_workers and not models:
+        if not online_workers and not models and not catalog:
             try:
                 offline_catalog = registry.model_catalog(online_only=False)
             except Exception:
