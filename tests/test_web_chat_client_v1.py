@@ -280,6 +280,9 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert "/api/user/chat/requests/" in script.text
         assert "localStorage" in script.text
         assert "/api/user/chat/client-logs" in script.text
+        assert "client-catalog-transport-fallback" in script.text
+        assert "requestError.webChatFallback = true" in script.text
+        assert "服务暂时不可用 · 可稍后重试" in script.text
         assert "/api/user/guest-session" in script.text
         assert "登录成功后会留在当前聊天页面" in page.text
         assert "chat.request.started" in script.text
@@ -512,6 +515,60 @@ def test_web_chat_uses_shared_server_key_but_keeps_user_identity_isolated(tmp_pa
         assert upload_b.status_code == 200, upload_b.text
         assert app.state.file_store.get(file_a).owner_key_id == key_a
         assert app.state.file_store.get(upload_b.json()["id"]).owner_key_id == key_b
+
+
+def test_web_chat_returns_assistant_fallback_when_all_workers_are_offline(tmp_path: Path) -> None:
+    app = create_app(Settings(CHAT2API_DATA_DIR=str(tmp_path)))
+    install_control_plane_v1(app)
+    install_user_console_v104_patch(app)
+    install_web_chat_features_v1(app)
+    shared, _ = asyncio.run(app.state.api_keys.create("web-chat-offline-fallback"))
+    app.state.control_plane.update_client({
+        "web_chat_enabled": True,
+        "api_key_id": shared["key_id"],
+    })
+    origin = {"Origin": "http://testserver", "Sec-Fetch-Site": "same-origin"}
+    request_id = "req_worker_unavailable_12345678"
+
+    with TestClient(app) as client:
+        registered = client.post("/api/user/register", json={
+            "email": "offline-worker@example.com",
+            "password": "web-chat-password-123",
+        })
+        assert registered.status_code == 200, registered.text
+        session = client.get("/api/user/chat/session")
+        assert session.status_code == 200, session.text
+        key_id = session.json()["key_id"]
+        assert app.state.registry.online_client_ids() == []
+
+        catalog = client.get("/api/user/chat/models")
+        assert catalog.status_code == 200, catalog.text
+        assert "default" in [row["id"] for row in catalog.json()["data"]]
+
+        response = client.post(
+            "/api/user/chat/completions",
+            headers={
+                **origin,
+                "X-Chat2API-User-Key-ID": key_id,
+                "X-Chat2API-Request-ID": request_id,
+            },
+            json={
+                "model": "default",
+                "messages": [{"role": "user", "content": "你好，测试 Worker 离线时的兜底回复。"}],
+                "stream": True,
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert "当前没有可用的 Worker" in response.text
+        assert "无需切换设备或 API Key" in response.text
+        assert "data: [DONE]" in response.text
+
+        row = app.state.telemetry.get(request_id)
+        assert row["status"] == "error"
+        assert row["response_text_available"] is True
+        assert "当前没有可用的 Worker" in row["response_text"]
+        assert row["diagnostics"]["web_chat_fallback_v1"] is True
+        assert row["diagnostics"]["web_chat_fallback_kind"] == "worker_unavailable"
 
 
 def test_configured_client_key_is_mode1_only_and_user_created_keys_remain_mode2(tmp_path: Path) -> None:
