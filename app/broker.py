@@ -538,6 +538,58 @@ def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
     raw_code = event.get("error_code") or event.get("code")
     if isinstance(raw_code, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", raw_code):
         result["worker_terminal_error_code"] = raw_code
+    raw_diagnostics = event.get("diagnostics")
+    if isinstance(raw_diagnostics, dict):
+        boolean_keys = (
+            "response_boundary_echo_unverified",
+            "response_boundary_prompt_echo_removed",
+            "network_unverified_provisional_terminal_seen",
+            "network_unverified_transport_error_seen",
+            "network_stream_unverified_end",
+            "network_unverified_fail_closed_after_page_idle",
+            "network_unverified_image_creation_requested",
+            "network_terminal_stream_matches_response",
+            "native_message_identity_bound",
+            "native_reply_scope_bound",
+            "native_identity_abort_base_gates_satisfied",
+            "native_identity_abort_candidate_seen",
+            "native_identity_abort_final_capture_attempted",
+            "native_final_capture_committed",
+            "native_chunk_complete",
+            "network_unverified_page_working",
+            "network_unverified_generation_control",
+        )
+        for key in boolean_keys:
+            if isinstance(raw_diagnostics.get(key), bool):
+                result[key] = raw_diagnostics[key]
+        numeric_keys = (
+            "network_unverified_idle_failure_grace_ms",
+            "network_unverified_elapsed_ms",
+            "native_identity_abort_candidate_stable_ms",
+            "native_boundary_candidate_chars",
+        )
+        for key in numeric_keys:
+            value = raw_diagnostics.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                try:
+                    numeric = float(value)
+                except (OverflowError, ValueError):
+                    continue
+                if math.isfinite(numeric) and 0 <= numeric <= 900000:
+                    result[key] = round(numeric, 1)
+        string_keys = (
+            "response_integrity_guard",
+            "response_boundary_guard",
+            "network_terminal_transport_error",
+            "native_message_identity_reason",
+            "native_boundary_candidate_kind",
+            "native_transport_ack_error",
+            "network_unverified_wait_policy",
+        )
+        for key in string_keys:
+            value = raw_diagnostics.get(key)
+            if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,100}", value):
+                result[key] = value
     raw_message = event.get("error") or event.get("reason")
     if isinstance(raw_message, str):
         message = re.sub(r"[\x00-\x1f\x7f]+", " ", raw_message)
@@ -949,9 +1001,19 @@ class RequestBroker:
             )
             # Do not let raw Worker error strings leak into the API queue or
             # durable Mode 1 event journal after diagnostics have been redacted.
-            event = {**event, "error": message}
+            safe_event_diagnostics = {
+                key: value for key, value in error_provenance.items()
+                if key not in {"worker_terminal_error_code", "worker_terminal_error_message"}
+            }
+            event = {**event, "error": message, "diagnostics": safe_event_diagnostics}
             if "reason" in event:
                 event["reason"] = message
+            safe_error_code = error_provenance.get("worker_terminal_error_code")
+            event.pop("code", None)
+            if safe_error_code:
+                event["error_code"] = safe_error_code
+            else:
+                event.pop("error_code", None)
             if state.final_future and not state.final_future.done():
                 state.final_future.set_exception(RuntimeError(message))
         if state.mode1_web_chat and state.mode1_owner_key_id and self.event_journal is not None:

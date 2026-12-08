@@ -633,6 +633,7 @@
       if (result.pending && event.type === "chat.completed") {
         event = {
           type: "chat.error", request_id: active.requestId,
+          error_code: "response_boundary_unverified",
           error: "ChatGPT reply boundary was not verified; refusing to return a user-prompt transcript",
           diagnostics: { response_boundary_guard: "request-correlated-prompt-echo-v212",
             response_boundary_echo_unverified: true },
@@ -3903,6 +3904,7 @@
           generating, captureMedia, imageCreationRequested)) {
         await emit({
           type: "chat.error", request_id: active.requestId,
+          error_code: "network_stream_unverified_terminal",
           error: "ChatGPT network stream ended without a verified assistant completion",
           diagnostics: {
             response_integrity_guard: "verified-network-terminal-v314",

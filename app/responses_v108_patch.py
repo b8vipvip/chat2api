@@ -65,6 +65,30 @@ def _error(
     return JSONResponse(payload, status_code=status_code)
 
 
+_WORKER_ERROR_CONTEXT_KEYS = (
+    "response_boundary_guard", "response_boundary_echo_unverified",
+    "response_boundary_prompt_echo_removed", "response_integrity_guard",
+    "network_stream_unverified_end", "network_unverified_provisional_terminal_seen",
+    "network_unverified_fail_closed_after_page_idle",
+    "network_unverified_image_creation_requested", "network_unverified_wait_policy",
+    "network_unverified_idle_failure_grace_ms", "network_unverified_elapsed_ms",
+    "network_unverified_page_working", "network_unverified_generation_control",
+    "network_unverified_transport_error_seen", "network_terminal_transport_error",
+    "network_terminal_stream_matches_response", "native_message_identity_bound",
+    "native_message_identity_reason", "native_reply_scope_bound",
+    "native_identity_abort_base_gates_satisfied", "native_identity_abort_candidate_seen",
+    "native_identity_abort_candidate_stable_ms", "native_identity_abort_final_capture_attempted",
+    "native_boundary_candidate_kind", "native_boundary_candidate_chars",
+    "native_final_capture_committed", "native_chunk_complete", "native_transport_ack_error",
+)
+
+
+def _worker_error_context(diagnostics: Any) -> dict[str, Any]:
+    if not isinstance(diagnostics, dict):
+        return {}
+    return {key: diagnostics[key] for key in _WORKER_ERROR_CONTEXT_KEYS if key in diagnostics}
+
+
 def _supplied_token(request: Request) -> str:
     authorization = str(request.headers.get("authorization") or "").strip()
     supplied = str(request.headers.get("x-api-key") or "").strip()
@@ -830,6 +854,7 @@ def install_responses_v108_patch(app: FastAPI) -> FastAPI:
                 "worker_terminal_event": str(getattr(state, "terminal_event_type", "") or ""),
                 "worker_error_code": diagnostics.get("worker_terminal_error_code"),
                 "worker_error_message": diagnostics.get("worker_terminal_error_message"),
+                "worker_error_context": _worker_error_context(diagnostics),
                 "worker_dispatch_failure_stage": diagnostics.get("worker_dispatch_failure_stage"),
                 "timings": state.timings(),
             }

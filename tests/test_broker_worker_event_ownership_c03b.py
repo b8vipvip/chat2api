@@ -20,6 +20,17 @@ def test_worker_terminal_error_is_bounded_redacted_and_attached_to_request_state
             "request_id": state.request_id,
             "error": "Network error Authorization: Bearer secret-token sk-supersecret-token",
             "error_code": "upstream_network_error",
+            "code": "untrusted raw code",
+            "diagnostics": {
+                "network_stream_unverified_end": True,
+                "network_unverified_fail_closed_after_page_idle": True,
+                "network_unverified_elapsed_ms": 24500,
+                "network_unverified_page_working": False,
+                "network_unverified_generation_control": False,
+                "network_terminal_transport_error": "network-observer-read-AbortError",
+                "native_identity_abort_candidate_seen": False,
+                "untrusted_prompt": "must not be persisted",
+            },
         }
         assert await broker.publish_worker_event(
             state.request_id, event, client_id="worker-a",
@@ -35,6 +46,14 @@ def test_worker_terminal_error_is_bounded_redacted_and_attached_to_request_state
         assert "Bearer [redacted]" in message
         assert "sk-supersecret-token" not in message
         assert "secret-token" not in message
+        assert state.diagnostics["network_stream_unverified_end"] is True
+        assert state.diagnostics["network_unverified_fail_closed_after_page_idle"] is True
+        assert state.diagnostics["network_unverified_elapsed_ms"] == 24500
+        assert state.diagnostics["network_unverified_page_working"] is False
+        assert state.diagnostics["network_terminal_transport_error"] == (
+            "network-observer-read-AbortError"
+        )
+        assert "untrusted_prompt" not in state.diagnostics
         assert state.final_future is not None
         assert str(state.final_future.exception()) == (
             "Network error Authorization: Bearer [redacted] [redacted]"
@@ -44,6 +63,10 @@ def test_worker_terminal_error_is_bounded_redacted_and_attached_to_request_state
             "Network error Authorization: Bearer [redacted] [redacted]"
         )
         assert "secret-token" not in queued["error"]
+        assert queued["error_code"] == "upstream_network_error"
+        assert "code" not in queued
+        assert queued["diagnostics"]["network_stream_unverified_end"] is True
+        assert "untrusted_prompt" not in queued["diagnostics"]
         await broker.release(state.request_id)
 
     asyncio.run(scenario())

@@ -13,6 +13,7 @@ from app.responses_v108_patch import (
     _sources,
     _tool_config,
     _error,
+    _worker_error_context,
     install_responses_v108_patch,
 )
 
@@ -22,6 +23,32 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def read(path: str) -> str:
     return (ROOT / path).read_text(encoding="utf-8")
+
+
+def test_responses_v108_error_context_only_exposes_curated_worker_evidence() -> None:
+    context = _worker_error_context({
+        "network_stream_unverified_end": True,
+        "network_unverified_provisional_terminal_seen": False,
+        "network_unverified_elapsed_ms": 24500,
+        "network_unverified_wait_policy": "same-request-working-ui-image-tool-grace-v344",
+        "network_terminal_transport_error": "network-observer-read-AbortError",
+        "response_boundary_guard": "request-correlated-prompt-echo-v212",
+        "untrusted_prompt": "must not be exposed",
+    })
+    assert context == {
+        "network_stream_unverified_end": True,
+        "network_unverified_provisional_terminal_seen": False,
+        "network_unverified_elapsed_ms": 24500,
+        "network_unverified_wait_policy": "same-request-working-ui-image-tool-grace-v344",
+        "network_terminal_transport_error": "network-observer-read-AbortError",
+        "response_boundary_guard": "request-correlated-prompt-echo-v212",
+    }
+
+
+def test_request_v6_classifies_prompt_boundary_and_network_terminal_failures() -> None:
+    source = read("chrome_extension/content_request_v6.js")
+    assert 'error_code: "response_boundary_unverified"' in source
+    assert 'error_code: "network_stream_unverified_terminal"' in source
 
 
 def test_responses_v108_error_payload_can_carry_request_diagnostics() -> None:
@@ -34,6 +61,10 @@ def test_responses_v108_error_payload_can_carry_request_diagnostics() -> None:
             "worker_terminal_event": "chat.error",
             "worker_error_code": "upstream_network_error",
             "worker_error_message": "Network error",
+            "worker_error_context": {
+                "network_stream_unverified_end": True,
+                "network_unverified_elapsed_ms": 24500,
+            },
         },
     )
     assert response.status_code == 502
@@ -42,6 +73,7 @@ def test_responses_v108_error_payload_can_carry_request_diagnostics() -> None:
     assert payload["chat2api"]["request_id"] == "resp_req_diagnostic_123"
     assert payload["chat2api"]["worker_terminal_event"] == "chat.error"
     assert payload["chat2api"]["worker_error_code"] == "upstream_network_error"
+    assert payload["chat2api"]["worker_error_context"]["network_stream_unverified_end"] is True
 
 
 def test_responses_v108_routes_and_native_web_search_contract() -> None:
