@@ -3345,11 +3345,15 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 b"blob " + str(len(expected_content)).encode("ascii") + b"\x00" + expected_content
                             ).hexdigest()
                             returned_sha = str(row.get("sha") or "").lower() if isinstance(row, dict) else ""
+                            returned_size = row.get("size") if isinstance(row, dict) else None
                             if (not isinstance(row, dict) or row.get("type") != "file"
-                                    or type(row.get("size")) is not int or row["size"] != len(expected_content)
+                                    or (returned_size is not None and (
+                                        type(returned_size) is not int or returned_size != len(expected_content)
+                                    ))
+                                    or (returned_size is None and len(expected_content) > 1_000_000)
                                     or returned_sha != expected_sha.lower()):
                                 raise HTTPException(
-                                    409, "GitHub 已返回文件写入结果，但回读文件大小或 Blob SHA 不一致；请先核对仓库状态，不要重复提交",
+                                    409, "GitHub 已返回文件写入结果，但回读内容或 Blob SHA 不一致（或文件大小不一致）；请先核对仓库状态，不要重复提交",
                                     headers=_PRIVATE_HEADERS,
                                 )
                             if isinstance(encoded_content, str) and encoded_content.strip():
@@ -3362,7 +3366,7 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                     ) from exc
                                 if decoded_content != expected_content:
                                     raise HTTPException(
-                                        409, "GitHub 已返回文件写入结果，但回读内容与提交内容不一致；请先核对仓库状态，不要重复提交",
+                                        409, "GitHub 已返回文件写入结果，但回读内容或 Blob SHA 不一致；请先核对仓库状态，不要重复提交",
                                         headers=_PRIVATE_HEADERS,
                                     )
                             elif len(expected_content) <= 1_000_000 or returned_sha != expected_blob_sha:
@@ -3474,14 +3478,16 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             target_branch = branch or default_branch
                             if not target_branch:
                                 raise HTTPException(409, "GitHub 未返回有效默认分支，无法验证文件写入目标", headers=_PRIVATE_HEADERS)
-                            await github_verify_file_contents(encoded_path, target_branch, content, content_sha)
+                            await github_verify_file_contents(encoded_path, target_branch, expected_content, content_sha)
                             await github_verify_commit_file(
                                 commit_sha, path, expected_status="modified", expected_blob_sha=content_sha,
                             )
                             data = [{
                                 "operation": "updated", "repository": repository, "path": path,
                                 "branch": target_branch, "commit_sha": commit_sha,
-                                "content_sha": content_sha, "readback_verified": True,
+                                "content_sha": content_sha, "size": len(expected_content),
+                                "sha256": hashlib.sha256(expected_content).hexdigest(),
+                                "readback_verified": True,
                                 "url": "https://github.com/" + repository + "/blob/" + quote(target_branch, safe="/") + "/" + encoded_path,
                             }]
                         elif tool_name == "delete_file":
