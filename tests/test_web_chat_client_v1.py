@@ -284,7 +284,7 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert "/api/user/chat/client-logs" in script.text
         assert "client-catalog-transport-fallback" in script.text
         assert '(!state.selectedModel && !state.modelCatalogLoading && !state.modelCatalogFailed)' in script.text
-        assert '|| !selectedKeyHasScope("chat") || !keyMatchesConversation' in script.text
+        assert '!selectedKeyHasScope("chat") || !keyMatchesConversation' in script.text
         assert '(state.modelCatalogLoading || state.modelCatalogFailed)' in script.text
         assert "requestError.webChatFallback = true" in script.text
         assert "服务暂时不可用 · 可稍后重试" in script.text
