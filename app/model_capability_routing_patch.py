@@ -223,7 +223,9 @@ class _ModelRequestContextMiddleware:
         while True:
             message = await receive()
             if message.get("type") == "http.disconnect":
-                await self.app(scope, receive, send)
+                # The request body is incomplete. Do not dispatch it downstream:
+                # the endpoint could otherwise parse a partial payload and reserve
+                # Worker capacity for a request the caller has already abandoned.
                 return
             chunks.append(bytes(message.get("body") or b""))
             if not message.get("more_body", False):
