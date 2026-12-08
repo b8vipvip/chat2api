@@ -4184,9 +4184,44 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     attachments_count=len(attachments), state=state, partial_text=state.text,
                 )
             await record_request(state, body.model, prompt, failure_status(state, message=message), principal, stream=False,
-                                 prompt_mode=body.prompt_mode, response_id=response_id, final_text=state.text,
+                                 prompt_mode=prompt_mode, response_id=response_id, final_text=state.text,
                                  error=message, request_type=request_type, attachments_count=len(attachments))
-            raise HTTPException(status_code=502, detail=str(error)) from error
+            raise HTTPException(status_code=502, detail=message) from error
+        except Exception as error:
+            message = str(error)[:500]
+            existing = telemetry.get(request_id) or {}
+            completed_text = locals().get("text")
+            if existing.get("status") == "completed" and isinstance(completed_text, str):
+                return JSONResponse({
+                    "id": response_id, "object": "chat.completion",
+                    "created": int(time.time()), "model": body.model,
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": completed_text},
+                        "finish_reason": "stop",
+                    }],
+                    "usage": locals().get("usage") or {},
+                })
+            if request.scope.get("chat2api_mode1_web_chat") is True:
+                logger.exception(
+                    "Web Chat non-stream Worker request failed request_id=%s exception_kind=%s",
+                    request_id, type(error).__name__,
+                )
+                return await web_chat_fallback_response(
+                    request_id=request_id, response_id=response_id, requested_model=body.model,
+                    prompt=prompt, principal=principal, stream=False, prompt_mode=body.prompt_mode,
+                    started_mono=request_started, error=type(error).__name__,
+                    failure_kind="worker_failed", request_type=request_type,
+                    attachments_count=len(attachments), state=state, partial_text=state.text,
+                )
+            state.completed_mono = time.perf_counter()
+            await record_request(
+                state, body.model, prompt, failure_status(state, message=message), principal,
+                stream=False, prompt_mode=body.prompt_mode, response_id=response_id,
+                final_text=state.text, error=message, request_type=request_type,
+                attachments_count=len(attachments),
+            )
+            raise HTTPException(status_code=502, detail=message) from error
         finally:
             if not detached_nonstream:
                 registry.busy_clients.discard(client_id)
