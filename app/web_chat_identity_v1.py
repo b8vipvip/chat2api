@@ -97,7 +97,16 @@ async def resolve_web_chat_principal(
     user = accounts.authenticate(request.cookies.get(USER_SESSION_COOKIE))
     if not user:
         raise _private_error(401, "请先登录 Chat2API 账户")
-    return await resolve_owned_web_chat_principal(app, user, requested_user_key_id)
+    resolved_user, principal = await resolve_owned_web_chat_principal(
+        app, user, requested_user_key_id,
+    )
+    # A Web Chat account key is an ownership/quota namespace, not a Worker
+    # affinity key. Always clear the sticky route so each request can use any
+    # currently eligible Worker instead of inheriting one device's old route.
+    registry = getattr(app.state, "registry", None)
+    if registry is not None:
+        registry.set_routing_key(None)
+    return resolved_user, principal
 
 
 async def resolve_dot_task_principal(app: Any, owner: str) -> tuple[dict[str, Any], ApiPrincipal]:
