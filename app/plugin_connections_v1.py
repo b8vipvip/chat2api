@@ -163,6 +163,7 @@ _GITHUB_WRITE_TOOLS = frozenset({
     "create_file", "update_file", "delete_file", "create_branch",
     "create_pull_request", "update_pull_request", "merge_pull_request",
 })
+_GITHUB_MAX_ASSET_BYTES = 20 * 1024 * 1024
 
 
 def _github_branch_name(value: Any, field: str = "branch") -> str:
@@ -1550,7 +1551,10 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
             token = await access_token_for(user_id, provider_id)
         except httpx.HTTPError as exc:
             raise HTTPException(502, "插件授权刷新暂时失败，请稍后重试", headers=_PRIVATE_HEADERS) from exc
-        timeout = httpx.Timeout(15.0, connect=5.0)
+        timeout = httpx.Timeout(
+            60.0 if provider_id == "github" and tool_name in {"create_file", "update_file"} and payload.get("file_id") else 15.0,
+            connect=5.0,
+        )
         try:
             async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
                 if provider_id == "github":
@@ -3284,30 +3288,87 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                                 )
                             return row
 
+                        async def github_resolve_file_content() -> bytes:
+                            """Resolve inline UTF-8 text or a user-owned staged binary asset."""
+                            content = payload.get("content")
+                            file_id = payload.get("file_id")
+                            if isinstance(content, str) and file_id is None:
+                                if "\x00" in content or len(content.encode("utf-8")) > 512 * 1024:
+                                    raise HTTPException(422, "content must be UTF-8 text up to 512 KiB; use an owned file_id for larger or binary assets", headers=_PRIVATE_HEADERS)
+                                return content.encode("utf-8")
+                            if content is not None or not isinstance(file_id, str) or not re.fullmatch(
+                                r"(?:file_[A-Za-z0-9_-]{8,100}|gen_[A-Za-z0-9]{8,64})", file_id,
+                            ):
+                                raise HTTPException(422, "provide exactly one valid UTF-8 content or owned file_id", headers=_PRIVATE_HEADERS)
+                            accounts = getattr(app.state, "user_accounts", None)
+                            if accounts is None:
+                                raise HTTPException(503, "文件所有权服务暂时不可用", headers=_PRIVATE_HEADERS)
+                            if file_id.startswith("file_"):
+                                file_store = getattr(app.state, "file_store", None)
+                                item = file_store.get(file_id) if file_store is not None else None
+                                if (item is None or not accounts.owns_key(user_id, str(item.owner_key_id or ""))):
+                                    raise HTTPException(404, "附件不存在或不属于当前用户", headers=_PRIVATE_HEADERS)
+                                try:
+                                    _, data = await asyncio.to_thread(file_store.read, file_id)
+                                except KeyError as exc:
+                                    raise HTTPException(404, "附件内容不存在", headers=_PRIVATE_HEADERS) from exc
+                                except OSError as exc:
+                                    raise HTTPException(503, "附件内容完整性校验失败或暂时不可用", headers=_PRIVATE_HEADERS) from exc
+                                configured_limit = int(getattr(file_store, "max_file_bytes", _GITHUB_MAX_ASSET_BYTES))
+                                limit = min(_GITHUB_MAX_ASSET_BYTES, max(1, configured_limit))
+                            else:
+                                archive = getattr(app.state, "generated_files", None)
+                                if archive is None:
+                                    raise HTTPException(503, "生成文件存储服务暂时不可用", headers=_PRIVATE_HEADERS)
+                                try:
+                                    data, _mime, _filename = await asyncio.to_thread(
+                                        archive.read_owned, file_id, accounts.key_ids(user_id),
+                                    )
+                                except KeyError as exc:
+                                    raise HTTPException(404, "生成文件不存在或不属于当前用户", headers=_PRIVATE_HEADERS) from exc
+                                except (OSError, ValueError) as exc:
+                                    raise HTTPException(503, "生成文件完整性校验失败或暂时不可用", headers=_PRIVATE_HEADERS) from exc
+                                limit = _GITHUB_MAX_ASSET_BYTES
+                            if not data or len(data) > limit:
+                                raise HTTPException(413, f"GitHub 单文件资产超过当前安全上限 {limit // (1024 * 1024)} MiB", headers=_PRIVATE_HEADERS)
+                            return data
+
                         async def github_verify_file_contents(
-                            encoded_path: str, target_branch: str, expected_content: str, expected_sha: str,
+                            encoded_path: str, target_branch: str, expected_content: bytes, expected_sha: str,
                         ) -> None:
                             row = await github_write_readback(
                                 write_url + "/contents/" + encoded_path,
                                 params={"ref": target_branch},
                             )
                             encoded_content = row.get("content") if isinstance(row, dict) else None
-                            if row.get("type") != "file" or not isinstance(encoded_content, str):
+                            expected_blob_sha = hashlib.sha1(
+                                b"blob " + str(len(expected_content)).encode("ascii") + b"\x00" + expected_content
+                            ).hexdigest()
+                            returned_sha = str(row.get("sha") or "").lower() if isinstance(row, dict) else ""
+                            if (not isinstance(row, dict) or row.get("type") != "file"
+                                    or type(row.get("size")) is not int or row["size"] != len(expected_content)
+                                    or returned_sha != expected_sha.lower()
+                                    or returned_sha != expected_blob_sha):
                                 raise HTTPException(
-                                    409, "GitHub 已返回文件写入结果，但回读未取得目标文件；请先核对仓库状态，不要重复提交",
+                                    409, "GitHub 已返回文件写入结果，但回读文件大小或 Git Blob SHA 不一致；请先核对仓库状态，不要重复提交",
                                     headers=_PRIVATE_HEADERS,
                                 )
-                            try:
-                                decoded_content = base64.b64decode("".join(encoded_content.split()), validate=True)
-                            except (ValueError, TypeError) as exc:
+                            if isinstance(encoded_content, str) and encoded_content.strip():
+                                try:
+                                    decoded_content = base64.b64decode("".join(encoded_content.split()), validate=True)
+                                except (ValueError, TypeError) as exc:
+                                    raise HTTPException(
+                                        409, "GitHub 已返回文件写入结果，但回读内容无法解码；请先核对仓库状态，不要重复提交",
+                                        headers=_PRIVATE_HEADERS,
+                                    ) from exc
+                                if decoded_content != expected_content:
+                                    raise HTTPException(
+                                        409, "GitHub 已返回文件写入结果，但回读内容与提交内容不一致；请先核对仓库状态，不要重复提交",
+                                        headers=_PRIVATE_HEADERS,
+                                    )
+                            elif len(expected_content) <= 1_000_000:
                                 raise HTTPException(
-                                    409, "GitHub 已返回文件写入结果，但回读内容无法解码；请先核对仓库状态，不要重复提交",
-                                    headers=_PRIVATE_HEADERS,
-                                ) from exc
-                            if (decoded_content != expected_content.encode("utf-8")
-                                    or str(row.get("sha") or "").lower() != expected_sha.lower()):
-                                raise HTTPException(
-                                    409, "GitHub 已返回文件写入结果，但回读内容或 Blob SHA 不一致；请先核对仓库状态，不要重复提交",
+                                    409, "GitHub 已返回文件写入结果，但回读未提供小文件的内容证据；请先核对仓库状态，不要重复提交",
                                     headers=_PRIVATE_HEADERS,
                                 )
 
@@ -3353,13 +3414,11 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
 
                         if tool_name == "create_file":
                             path, encoded_path = _github_file_path(payload.get("path"))
-                            content = payload.get("content")
-                            if not isinstance(content, str) or len(content.encode("utf-8")) > 512 * 1024 or "\x00" in content:
-                                raise HTTPException(422, "content must be UTF-8 text up to 512 KiB", headers=_PRIVATE_HEADERS)
+                            expected_content = await github_resolve_file_content()
                             message = _github_commit_message(payload.get("message"))
                             body = {
                                 "message": message,
-                                "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
+                                "content": base64.b64encode(expected_content).decode("ascii"),
                             }
                             if branch:
                                 body["branch"] = branch
@@ -3378,25 +3437,25 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             target_branch = branch or default_branch
                             if not target_branch:
                                 raise HTTPException(409, "GitHub 未返回有效默认分支，无法验证文件写入目标", headers=_PRIVATE_HEADERS)
-                            await github_verify_file_contents(encoded_path, target_branch, content, content_sha)
+                            await github_verify_file_contents(encoded_path, target_branch, expected_content, content_sha)
                             await github_verify_commit_file(
                                 commit_sha, path, expected_status="added", expected_blob_sha=content_sha,
                             )
                             data = [{
                                 "operation": "created", "repository": repository, "path": path,
                                 "branch": target_branch, "commit_sha": commit_sha,
-                                "content_sha": content_sha, "readback_verified": True,
+                                "content_sha": content_sha, "size": len(expected_content),
+                                "sha256": hashlib.sha256(expected_content).hexdigest(),
+                                "readback_verified": True,
                                 "url": "https://github.com/" + repository + "/blob/" + quote(target_branch, safe="/") + "/" + encoded_path,
                             }]
                         elif tool_name == "update_file":
                             path, encoded_path = _github_file_path(payload.get("path"))
-                            content = payload.get("content")
-                            if not isinstance(content, str) or len(content.encode("utf-8")) > 512 * 1024 or "\x00" in content:
-                                raise HTTPException(422, "content must be UTF-8 text up to 512 KiB", headers=_PRIVATE_HEADERS)
+                            expected_content = await github_resolve_file_content()
                             message = _github_commit_message(payload.get("message"))
                             sha = _github_blob_sha(payload.get("sha"))
                             body = {
-                                "message": message, "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
+                                "message": message, "content": base64.b64encode(expected_content).decode("ascii"),
                                 "sha": sha,
                             }
                             if branch:
