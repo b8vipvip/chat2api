@@ -2399,8 +2399,8 @@ async def _completed_mode2_native_plan(app, row, request_id, owner_key_id):
         return None
     if not isinstance(report, dict) or report.get("request_id") != request_id:
         return None
-    # The planner already supports 512 KiB inline file content. Keep the
-    # native recovery bound finite while not rejecting a legitimate long plan.
+    # Keep the existing bounded native recovery limit. Larger responses
+    # continue through the ordinary validated planner path.
     candidate = _native_dom_single_text(report, max_chars=12000)
     return _valid_planner_json(candidate)
 

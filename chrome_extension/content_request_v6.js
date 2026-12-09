@@ -409,6 +409,28 @@
     return transientText(text) ? "" : text;
   }
 
+  // A planner's JSON is machine-readable data, not Markdown. Preserve
+  // exact string bytes (including escaped Python indentation) from the
+  // independently verified native assistant selection. No tool is invoked
+  // here; the server still validates the envelope and all permissions.
+  function exactNativePlannerText(active, scope) {
+    if (!scope?.isConnected || !String(active?.prompt || "").includes(
+        "[chat2api Web Chat plugin-planner system instruction]")) return "";
+    const markdown = scope.querySelector?.("[data-markdown-text-style='assistant-message']");
+    if (!markdown || !scope.contains?.(markdown)) return "";
+    const raw = String(markdown.textContent || "").trim();
+    if (!raw || raw.length > 12000) return "";
+    try {
+      const plan = JSON.parse(raw);
+      if (!plan || Object.keys(plan).length !== 1 || !Array.isArray(plan.tool_calls)
+          || plan.tool_calls.length > 3 || !plan.tool_calls.every(call =>
+            call && typeof call.name === "string" && call.arguments
+            && typeof call.arguments === "object" && !Array.isArray(call.arguments)
+            && Object.keys(call).length === 2)) return "";
+      return raw;
+    } catch (_) { return ""; }
+  }
+
   function finalNodeText(node) {
     if (typeof rich?.captureFinalMarkdown === "function") return rich.captureFinalMarkdown(node);
     return Promise.resolve({ text: plainNodeText(node), image_inlined_count: 0, image_inlined_bytes: 0 });
@@ -3722,7 +3744,8 @@
             const scopedNode = identity?.ok && identity.candidate_count === 1
               && identity.node?.isConnected && identity.node.contains?.(rendered.node)
               ? identity.node : null;
-            const capture = scopedNode
+            const exactPlan = scopedNode ? exactNativePlannerText(active, scopedNode) : "";
+            const capture = exactPlan ? {text:exactPlan} : scopedNode
               ? await finalNodeText(scopedNode)
               : rendered.shortTextVerified
                 ? await finalNodeText(rendered.node)
