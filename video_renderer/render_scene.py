@@ -343,7 +343,7 @@ def add_camera(shot, camera_motion, index):
     return start, end, camera
 
 
-def render(scene_spec, parameters, reference_dir: Path, output_dir: Path):
+def render(scene_spec, parameters, reference_dir: Path, output_dir: Path, frame_start=None, frame_end=None):
     scene = bpy.context.scene
     bpy.ops.object.select_all(action="SELECT")
     bpy.ops.object.delete(use_global=False)
@@ -355,6 +355,10 @@ def render(scene_spec, parameters, reference_dir: Path, output_dir: Path):
     duration = int(parameters["duration_seconds"])
     fps = int(parameters["fps"])
     total_frames = duration * fps
+    render_start = 1 if frame_start is None else int(frame_start)
+    render_end = total_frames if frame_end is None else int(frame_end)
+    if not 1 <= render_start <= render_end <= total_frames:
+        raise RuntimeError("requested shot frame range is outside the project timeline")
     resolution = parameters["resolution"]
     long_edge = 1280 if resolution == "720p" else 1920
     ratio = parameters["aspect_ratio"]
@@ -384,8 +388,8 @@ def render(scene_spec, parameters, reference_dir: Path, output_dir: Path):
     scene.render.image_settings.color_depth = "8"
     scene.render.film_transparent = False
     scene.render.filepath = str(output_dir / "frame_")
-    scene.frame_start = 1
-    scene.frame_end = total_frames
+    scene.frame_start = render_start
+    scene.frame_end = render_end
     scene.render.use_file_extension = True
     scene.render.image_settings.compression = 20
     if hasattr(scene.render, "threads_mode"):
@@ -421,7 +425,7 @@ def render(scene_spec, parameters, reference_dir: Path, output_dir: Path):
         current_scene.camera = cameras[-1][2]
 
     bpy.app.handlers.frame_change_pre.append(switch_camera)
-    scene.frame_set(1)
+    scene.frame_set(render_start)
     output_dir.mkdir(parents=True, exist_ok=True)
     bpy.ops.render.render(animation=True)
 
@@ -432,12 +436,16 @@ def main():
     parser.add_argument("--parameters-json", required=True)
     parser.add_argument("--reference-dir", required=True)
     parser.add_argument("--output-dir", required=True)
+    parser.add_argument("--frame-start", type=int)
+    parser.add_argument("--frame-end", type=int)
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [])
     render(
         read_json(Path(args.scene_json)),
         read_json(Path(args.parameters_json)),
         Path(args.reference_dir),
         Path(args.output_dir),
+        frame_start=args.frame_start,
+        frame_end=args.frame_end,
     )
 
 
