@@ -2574,7 +2574,7 @@
         // Persist the ownership transition only after this request's own submit
         // confirmation. An empty editor before this point is not proof of send.
         try {
-          await globalThis.__CHAT2API_DRAFT_OWNERSHIP_V43__?.markSubmitted?.(active.requestId);
+          await globalThis.__CHAT2API_DRAFT_OWNERSHIP_V44__?.markSubmitted?.(active.requestId);
         } catch (_) {}
         return;
       }
@@ -4233,7 +4233,7 @@
       // the background may recycle this window immediately after the error.
       let draftCleanup = null;
       try {
-        draftCleanup = await globalThis.__CHAT2API_DRAFT_OWNERSHIP_V43__?.cleanupFailedRequest?.(active);
+        draftCleanup = await globalThis.__CHAT2API_DRAFT_OWNERSHIP_V44__?.cleanupFailedRequest?.(active);
       } catch (_) { draftCleanup = { cleared: false, reason: "cleanup-exception" }; }
       await emit({
         type: "chat.error",
