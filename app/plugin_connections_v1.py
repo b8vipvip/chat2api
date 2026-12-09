@@ -244,8 +244,13 @@ def _github_artifact_redact(value: str) -> str:
     value = re.sub(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b", "[REDACTED_GITHUB_TOKEN]", value)
     value = re.sub(r"(?i)(\bBearer\s+)[A-Za-z0-9._~+/-]{16,}", r"\1[REDACTED]", value)
     value = re.sub(
-        r"""(?i)(["']?(?:password|secret|client[_-]?secret|private[_-]?key|api[_-]?key|access[_-]?token|refresh[_-]?token|github[_-]?token|aws[_-]?secret[_-]?access[_-]?key)["']?\s*[:=]\s*["']?)[^"' ,;}\r\n]{8,}""",
+        r"""(?i)(["']?(?:password|passwd|pwd|secret|client[_-]?secret|private[_-]?key|api[_-]?key|access[_-]?token|refresh[_-]?token|github[_-]?token|aws[_-]?secret[_-]?access[_-]?key|aws[_-]?session[_-]?token|session[_-]?token|auth[_-]?token|database[_-]?url|connection[_-]?string|webhook[_-]?secret|signing[_-]?key|jwt[_-]?secret)["']?\s*[:=]\s*["']?)[^"' ,;}\r\n]{8,}""",
         r"\1[REDACTED]",
+        value,
+    )
+    value = re.sub(
+        r"(?i)\b([a-z][a-z0-9+.-]*://[^:/\s]+:)[^@/\s?#]+(@)",
+        r"\1[REDACTED]\2",
         value,
     )
     value = re.sub(
@@ -254,7 +259,15 @@ def _github_artifact_redact(value: str) -> str:
         value,
         flags=re.DOTALL,
     )
-    value = re.sub(r"\bAKIA[0-9A-Z]{16}\b", "[REDACTED_AWS_KEY]", value)
+    value = re.sub(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", "[REDACTED_AWS_KEY]", value)
+    value = re.sub(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b", "[REDACTED_SLACK_TOKEN]", value)
+    value = re.sub(r"\bAIza[0-9A-Za-z_-]{35}\b", "[REDACTED_GOOGLE_API_KEY]", value)
+    value = re.sub(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b", "[REDACTED_OPENAI_KEY]", value)
+    value = re.sub(
+        r"\b(?:npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,})\b",
+        "[REDACTED_PACKAGE_TOKEN]",
+        value,
+    )
     return value
 
 def _github_artifact_archive_result(

@@ -4569,7 +4569,22 @@ def test_direct_github_write_endpoint_is_blocked_even_with_or_without_a_lease(tm
 def test_github_artifact_archive_reader_is_bounded_redacted_and_zip_slip_safe():
     archive_buffer = io.BytesIO()
     secret = "ghp_" + "A" * 32
-    long_text = "A" * 24010 + "\npassword=super-secret-value\n" + secret + "\n"
+    db_url = "postgres://qnbot:db-secret-123@db.example.test:5432/qnbot"
+    aws_access_key = "ASIA" + "A" * 16
+    slack_token = "xoxb-" + "B" * 32
+    google_api_key = "AIza" + "C" * 35
+    openai_key = "sk-proj-" + "D" * 40
+    package_token = "npm_" + "E" * 32
+    long_text = (
+        "A" * 24010 + "\npassword=super-secret-value\n" + secret + "\n"
+        + "DATABASE_URL=" + db_url + "\n" + db_url + "\n"
+        + "AWS_SESSION_TOKEN=" + "F" * 32 + "\n"
+        + "AWS_ACCESS_KEY_ID=" + aws_access_key + "\n"
+        + "SLACK_BOT_TOKEN=" + slack_token + "\n"
+        + "GOOGLE_API_KEY=" + google_api_key + "\n"
+        + "OPENAI_API_KEY=" + openai_key + "\n"
+        + "NPM_TOKEN=" + package_token + "\n"
+    )
     with zipfile.ZipFile(archive_buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("reports/results.txt", long_text)
         archive.writestr("../outside.txt", "must never be exposed")
@@ -4594,6 +4609,12 @@ def test_github_artifact_archive_reader_is_bounded_redacted_and_zip_slip_safe():
     )
     assert "[REDACTED]" in second["text"]
     assert "[REDACTED_GITHUB_TOKEN]" in second["text"]
+    assert "[REDACTED_AWS_KEY]" in second["text"]
+    assert "[REDACTED_SLACK_TOKEN]" in second["text"]
+    assert "[REDACTED_PACKAGE_TOKEN]" in second["text"]
+    for secret_value in (db_url, "db-secret-123", aws_access_key, slack_token,
+                         google_api_key, openai_key, package_token, "F" * 32):
+        assert secret_value not in second["text"]
 
     binary = _github_artifact_archive_result(
         archive_buffer.getvalue(), **common, file_path="binary.bin", offset=0,

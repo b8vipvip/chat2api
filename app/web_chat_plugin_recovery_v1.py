@@ -2151,7 +2151,9 @@ def _github_mode1_final_covers_verified_mutations(value, rows):
     folded = text.casefold()
     if not text.strip() or not isinstance(rows, list) or not rows:
         return False
-    if any(name in text for name in _TOOLS if name.startswith("github.")):
+    if not _github_write_success_claim(text):
+        return False
+    if any(name.casefold() in folded for name in _TOOLS if name.startswith("github.")):
         return False
     if re.search(r"""(?i)["'](?:tool_calls|provider)["']\s*:""", text):
         return False

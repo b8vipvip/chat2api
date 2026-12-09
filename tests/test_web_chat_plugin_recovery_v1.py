@@ -3343,8 +3343,11 @@ def test_github_final_summary_covers_all_mutations_and_rejects_tool_dumps():
         })
     summary = recovery._github_verified_mutation_summary(rows)
     assert len(summary) == 13
-    answer = "\n".join(summary)
+    answer = "已成功写入并通过服务端回读验证：\\n" + "\n".join(summary)
     assert recovery._github_mode1_final_covers_verified_mutations(answer, rows)
+    assert not recovery._github_mode1_final_covers_verified_mutations(
+        "本轮未执行写入：\\n" + "\n".join(summary), rows,
+    )
     assert not recovery._github_mode1_final_covers_verified_mutations(
         answer.replace("src/file_0.py", "src/wrong.py", 1), rows,
     )
