@@ -837,4 +837,142 @@ def install_video_project_workflow_v2(app: Any, video_store: Any,
                 raise
             raise HTTPException(status_code=502, detail=str(error)[:600], headers=_PRIVATE_HEADERS) from None
 
+    @app.post("/api/user/video/projects/{task_id}/render-review")
+    async def review_rendered_project(task_id: str, request: Request) -> Response:
+        user, principal = await identity(request, mutation=True)
+        task = task_or_404(task_id, str(user["user_id"]), principal.key_id)
+        project = workflow.get(task_id, str(user["user_id"]), principal.key_id)
+        if project is None:
+            raise HTTPException(404, detail="video project not found", headers=_PRIVATE_HEADERS)
+        if project.get("review") and project["review"].get("approved") is True:
+            return JSONResponse({
+                "project": project, "task": task, "review_status": "approved",
+            }, headers=_PRIVATE_HEADERS)
+        if task.get("status") != "completed" or video_store.output_for_task(task) is None:
+            raise HTTPException(409, detail="MP4 尚未完成或未通过文件完整性校验", headers=_PRIVATE_HEADERS)
+        job_dir = video_store.jobs_dir / task_id
+        contact_sheet = job_dir / "review_contact_sheet.jpg"
+        manifest_path = job_dir / "render_manifest.json"
+        if (
+            job_dir.is_symlink() or contact_sheet.is_symlink() or manifest_path.is_symlink()
+            or not contact_sheet.is_file() or not manifest_path.is_file()
+            or contact_sheet.stat().st_size <= 0 or contact_sheet.stat().st_size > 5 * 1024 * 1024
+        ):
+            raise HTTPException(409, detail="逐镜头渲染检查证据缺失或无效，不能进行视觉审查", headers=_PRIVATE_HEADERS)
+        try:
+            render_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if not isinstance(render_manifest, dict) or render_manifest.get("status") != "passed":
+                raise ValueError("render manifest did not pass system checks")
+            token, attempt = workflow.claim_review(
+                task_id, str(user["user_id"]), principal.key_id,
+            )
+        except (KeyError, RuntimeError, ValueError) as error:
+            raise HTTPException(409, detail=str(error), headers=_PRIVATE_HEADERS) from None
+
+        review_system = (
+            "You are a senior film editor and visual quality reviewer. Inspect the attached contact sheet "
+            "of independently rendered shots. Evaluate story clarity, composition, object visibility, "
+            "continuity, lighting, camera framing, visual defects and whether the result matches the brief. "
+            "Do not approve a shot merely because it rendered successfully. Return strict JSON only with "
+            "keys approved (boolean), review_notes (string), issues (array of objects with shot_id,severity,problem), "
+            "scene_spec (complete corrected DSL object). If approved is false, scene_spec must contain concrete "
+            "minimal repairs that address the visual issues while preserving shot IDs and frame ranges. "
+            "Never return executable Python, shell commands, paths or external URLs."
+        )
+        review_prompt = (
+            "Original brief:\n" + task["prompt"] +
+            "\nNegative prompt:\n" + (task.get("negative_prompt") or "none") +
+            "\nDevelopment plan:\n" + json.dumps(project.get("plan") or {}, ensure_ascii=False) +
+            "\nCurrent integrated scene:\n" + json.dumps(task.get("scene_spec") or {}, ensure_ascii=False) +
+            "\nRenderer system checks:\n" + json.dumps(render_manifest, ensure_ascii=False) +
+            "\nThis is visual evidence sampled from the beginning, middle and end of each shot. "
+            "Return approved=true only when all important visual acceptance criteria are met. "
+            "If repair is needed, correct the scene_spec and list each concrete defect."
+        )
+        try:
+            result = await _call_gpt(
+                request, principal, task, review_system, review_prompt, "req_vidreview_",
+                extra_images=[("image/jpeg", contact_sheet.read_bytes())],
+            )
+            approved = result.get("approved")
+            notes = str(result.get("review_notes") or "")[:4000]
+            raw_issues = result.get("issues")
+            if type(approved) is not bool or not isinstance(raw_issues, list) or len(raw_issues) > 24:
+                raise ValueError("GPT visual review response has an invalid schema")
+            issues = []
+            for item in raw_issues:
+                if not isinstance(item, dict):
+                    raise ValueError("visual review issue record is invalid")
+                issues.append({
+                    "shot_id": str(item.get("shot_id") or "")[:48],
+                    "severity": str(item.get("severity") or "medium")[:24],
+                    "problem": str(item.get("problem") or "")[:600],
+                })
+            if approved:
+                review = {
+                    "approved": True, "attempt": attempt, "review_notes": notes,
+                    "issues": issues, "reviewed_at": time.time(),
+                }
+                workflow.save_review(
+                    task_id, token, review, "reviewed", render_manifest=render_manifest,
+                )
+                await sync_project_to_github(
+                    request.app, workflow, user, str(user["user_id"]), principal.key_id, task_id,
+                )
+                return JSONResponse({
+                    "project": workflow.get(task_id, str(user["user_id"]), principal.key_id),
+                    "task": task, "review_status": "approved",
+                }, headers=_PRIVATE_HEADERS)
+
+            if attempt >= 3 or not isinstance(result.get("scene_spec"), dict):
+                review = {
+                    "approved": False, "attempt": attempt, "review_notes": notes,
+                    "issues": issues, "reviewed_at": time.time(),
+                    "error": "自动视觉修复次数已用尽或模型未提供有效修复场景",
+                }
+                workflow.save_review(
+                    task_id, token, review, "review_failed", render_manifest=render_manifest,
+                )
+                failed_task = video_store.fail_visual_review(
+                    task_id, str(user["user_id"]), principal.key_id,
+                    review["error"] + "：" + notes,
+                )
+                return JSONResponse({
+                    "project": workflow.get(task_id, str(user["user_id"]), principal.key_id),
+                    "task": failed_task, "review_status": "failed",
+                }, headers=_PRIVATE_HEADERS)
+
+            repaired_scene = validate_scene_spec(
+                result["scene_spec"], task["parameters"], len(task["reference_file_ids"]),
+            )
+            review = {
+                "approved": False, "attempt": attempt, "review_notes": notes,
+                "issues": issues, "repair_queued": True, "reviewed_at": time.time(),
+                "scene_spec_sha256": __import__("hashlib").sha256(
+                    json.dumps(repaired_scene, ensure_ascii=False, sort_keys=True).encode("utf-8")
+                ).hexdigest(),
+            }
+            workflow.save_review(
+                task_id, token, review, "repair_queued",
+                render_manifest=render_manifest, scene_spec=repaired_scene,
+            )
+            updated_task = video_store.requeue_after_visual_review(
+                task_id, str(user["user_id"]), principal.key_id, repaired_scene,
+            )
+            if updated_task is None:
+                raise HTTPException(404, detail="video task not found", headers=_PRIVATE_HEADERS)
+            await sync_project_to_github(
+                request.app, workflow, user, str(user["user_id"]), principal.key_id, task_id,
+            )
+            return JSONResponse({
+                "project": workflow.get(task_id, str(user["user_id"]), principal.key_id),
+                "task": updated_task, "review_status": "repair_queued",
+            }, headers=_PRIVATE_HEADERS)
+        except HTTPException:
+            workflow.fail(task_id, token, "__review__", "视觉审查请求失败")
+            raise
+        except Exception as error:
+            workflow.fail(task_id, token, "__review__", str(error))
+            raise HTTPException(status_code=502, detail=str(error)[:600], headers=_PRIVATE_HEADERS) from None
+
     app.state.video_project_workflow_v2_installed = True
