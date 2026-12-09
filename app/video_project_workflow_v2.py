@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import shutil
 import sqlite3
 import time
 import uuid
@@ -67,6 +68,21 @@ class VideoProjectWorkflowStore:
 
     def ensure(self, task: dict[str, Any], user_id: str, key_id: str) -> None:
         now = time.time()
+        project_dir = self.root / task["id"]
+        project_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        (project_dir / "parameters.json").write_text(
+            json.dumps(task["parameters"], ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        (project_dir / "brief.json").write_text(json.dumps({
+            "task_id": task["id"], "prompt": task["prompt"],
+            "negative_prompt": task.get("negative_prompt", ""),
+            "model": task.get("model", ""), "parameters": task["parameters"],
+            "reference_file_ids": task.get("reference_file_ids", []),
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        job_references = self.root.parent / "jobs" / task["id"] / "references"
+        project_references = project_dir / "references"
+        if job_references.is_dir() and not project_references.exists():
+            shutil.copytree(job_references, project_references)
         with self.db() as conn:
             conn.execute(
                 """INSERT OR IGNORE INTO projects(task_id,owner_user_id,owner_key_id,status,created_at,updated_at)
@@ -232,25 +248,24 @@ class VideoProjectWorkflowStore:
         # never executes model-produced Python; the validated scene DSL is
         # interpreted by the isolated renderer shipped with Chat2API.
         renderer_source = (
-            "#!/usr/bin/env python3\\n"
-            "\\"\\"\\"Render this validated shot using the Chat2API trusted renderer.\\n"
-            "The scene specification is data, not executable model output.\\n"
-            "\\"\\"\\"\\n"
-            "from pathlib import Path\\n"
-            "import subprocess\\n"
-            "import sys\\n"
-            "\\n"
-            "PROJECT = Path(__file__).resolve().parents[2]\\n"
-            "SCENE = Path(__file__).with_name('scene_spec.json')\\n"
-            "PARAMETERS = PROJECT / 'parameters.json'\\n"
-            "REFERENCES = PROJECT / 'references'\\n"
-            "OUTPUT = Path(__file__).with_name('frames')\\n"
-            "OUTPUT.mkdir(parents=True, exist_ok=True)\\n"
-            "command = ['blender', '--background', '--factory-startup', '--python-exit-code', '1',\\n"
-            "           '--python', '/opt/chat2api-video-renderer/render_scene.py', '--',\\n"
-            "           '--scene-json', str(SCENE), '--parameters-json', str(PARAMETERS),\\n"
-            "           '--reference-dir', str(REFERENCES), '--output-dir', str(OUTPUT)]\\n"
-            "raise SystemExit(subprocess.call(command))\\n"
+            "#!/usr/bin/env python3\n"
+            "\"\"\"Render this validated shot using the Chat2API trusted renderer.\n"
+            "The scene specification is data, not executable model output.\n"
+            "\"\"\"\n"
+            "from pathlib import Path\n"
+            "import subprocess\n"
+            "\n"
+            "PROJECT = Path(__file__).resolve().parents[2]\n"
+            "SCENE = Path(__file__).with_name('scene_spec.json')\n"
+            "PARAMETERS = PROJECT / 'parameters.json'\n"
+            "REFERENCES = PROJECT / 'references'\n"
+            "OUTPUT = Path(__file__).with_name('frames')\n"
+            "OUTPUT.mkdir(parents=True, exist_ok=True)\n"
+            "command = ['blender', '--background', '--factory-startup', '--python-exit-code', '1',\n"
+            "           '--python', '/opt/chat2api-video-renderer/render_scene.py', '--',\n"
+            "           '--scene-json', str(SCENE), '--parameters-json', str(PARAMETERS),\n"
+            "           '--reference-dir', str(REFERENCES), '--output-dir', str(OUTPUT)]\n"
+            "raise SystemExit(subprocess.call(command))\n"
         )
         (stage_dir / "render_shot.py").write_text(renderer_source, encoding="utf-8")
         with self.db() as conn:
