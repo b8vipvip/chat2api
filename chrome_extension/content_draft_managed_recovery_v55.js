@@ -2,7 +2,9 @@
   const KEY = "__CHAT2API_DRAFT_MANAGED_RECOVERY_V55__";
   if (globalThis[KEY]) return;
 
-  const ownership = globalThis.__CHAT2API_DRAFT_OWNERSHIP_V43__;
+  // v44 replaced the v43 global on fresh pages. Keep v43 as a compatibility
+  // fallback only for tabs that still have the older owner object alive.
+  const ownership = globalThis.__CHAT2API_DRAFT_OWNERSHIP_V44__ || globalThis.__CHAT2API_DRAFT_OWNERSHIP_V43__;
   const hygiene = globalThis.__CHAT2API_REQUEST_HYGIENE_V42__;
   const previous = ownership?.listener;
   const managedListener = hygiene?.listener;
@@ -63,7 +65,7 @@
         return;
       }
 
-      // v43 owns drafts that it can prove were written by chat2api. Preserve its
+      // v44 owns drafts that it can prove were written by chat2api. Preserve its
       // fingerprint-based recovery path for those drafts.
       const record = await ownership.matchingRecord(current).catch(() => null);
       if (record) {
@@ -72,7 +74,7 @@
         return;
       }
 
-      // The production regression was here: v43 bypassed v42 and sent unknown
+      // The production regression was here: v44 bypassed v42 and sent unknown
       // text straight to the conservative v4 preflight. That is correct for a
       // human/unowned ChatGPT tab, but wrong for a dedicated route/warm/reserve/
       // dispatch Worker tab where v42 can prove automation ownership. Delegate

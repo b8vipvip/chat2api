@@ -116,3 +116,65 @@ assert.ok(source.includes("__CHAT2API_DRAFT_OWNERSHIP_V44__"));
 assert.ok(requestSource.includes("__CHAT2API_DRAFT_OWNERSHIP_V44__"));
 assert.ok(requestSource.includes("submit_attempted: Number(active.submitStartedAt || 0) > 0"));
 assert.ok(requestSource.includes("cleanupFailedRequest?.(active)"));
+
+
+// The managed recovery overlay must bind to the current v44 owner on a fresh
+// page load. The legacy v43-only lookup made this overlay silently return early.
+const managedRecoverySource = readFileSync("chrome_extension/content_draft_managed_recovery_v55.js", "utf8");
+const registeredListeners = [];
+const removedListeners = [];
+const managedCalls = [];
+const composerNode = {
+  value: "orphaned automation prompt",
+  getBoundingClientRect: () => ({width: 320, height: 40}),
+};
+const composerForm = {
+  getBoundingClientRect: () => ({width: 320, height: 80}),
+  querySelector: () => composerNode,
+  querySelectorAll: () => [composerNode],
+};
+const ownerListener = (_message, _sender, sendResponse) => {
+  managedCalls.push("owner");
+  sendResponse({ok: true, controller: "draft-ownership-v44"});
+  return false;
+};
+const managedListener = (_message, _sender, sendResponse) => {
+  managedCalls.push("managed");
+  sendResponse({ok: true, controller: "request-hygiene-v42"});
+  return false;
+};
+const managedContext = {
+  __CHAT2API_DRAFT_OWNERSHIP_V44__: {
+    version: 44,
+    listener: ownerListener,
+    matchingRecord: async () => null,
+  },
+  __CHAT2API_REQUEST_HYGIENE_V42__: {listener: managedListener},
+  document: {querySelectorAll: () => [composerForm]},
+  getComputedStyle: () => ({display: "block", visibility: "visible"}),
+  chrome: {runtime: {onMessage: {
+    removeListener: listener => removedListeners.push(listener),
+    addListener: listener => registeredListeners.push(listener),
+  }}},
+};
+managedContext.globalThis = managedContext;
+vm.runInNewContext(managedRecoverySource, managedContext);
+const managedOverlay = managedContext.__CHAT2API_DRAFT_MANAGED_RECOVERY_V55__;
+assert.equal(typeof managedOverlay?.listener, "function",
+  "v55 must install when only the current v44 ownership global exists");
+assert.deepEqual(removedListeners, [ownerListener]);
+assert.equal(registeredListeners.length, 1);
+const managedFallbackResponse = await new Promise(resolve => {
+  managedOverlay.listener({type: "chat2api.request.preflight"}, {}, resolve);
+});
+assert.deepEqual(managedFallbackResponse, {ok: true, controller: "request-hygiene-v42"});
+assert.deepEqual(managedCalls, ["managed"]);
+assert.equal(managedOverlay.managedFallbacks, 1);
+
+managedContext.__CHAT2API_DRAFT_OWNERSHIP_V44__.matchingRecord = async () => ({request_id: "req_owned"});
+const ownedDraftResponse = await new Promise(resolve => {
+  managedOverlay.listener({type: "chat2api.request.preflight"}, {}, resolve);
+});
+assert.deepEqual(ownedDraftResponse, {ok: true, controller: "draft-ownership-v44"});
+assert.deepEqual(managedCalls, ["managed", "owner"]);
+assert.equal(managedOverlay.persistentFallbacks, 1);
