@@ -1048,13 +1048,13 @@ def _github_write_authorized(tool, user_text):
         "github.merge_pull_request": r"(?:合并.{0,12}(?:PR|pull\s*request)|(?:PR|pull\s*request).{0,12}合并|merge.{0,12}(?:pull\s*request|pr)|(?:pull\s*request|pr).{0,12}merge)",
     }
     negations = {
-        "github.create_file": r"(?:不要|不必|无需|不需要|禁止|别|勿|do not|don't|never)\s*(?:再|去|执行|进行|做)?\s*(?:写入|写进|写到|提交(?:代码|文件)?|创建(?:一个|新)?文件|新增文件|添加文件|write|create\s+(?:a\s+)?file|commit|push)",
-        "github.update_file": r"(?:不要|不必|无需|不需要|禁止|别|勿|do not|don't|never)\s*(?:再|去|执行|进行|做)?\s*(?:修改|更新|编辑|覆盖|替换|修复|改写|modify|update|edit|overwrite|fix)",
-        "github.delete_file": r"(?:不要|不必|无需|不需要|禁止|别|勿|do not|don't|never)\s*(?:再|去|执行|进行|做)?\s*(?:删除|移除|清理|delete|remove)",
-        "github.create_branch": r"(?:不要|不必|无需|不需要|禁止|别|勿|do not|don't|never)\s*(?:再|去|执行|进行|做)?\s*(?:(?:创建|新建|建立|开).{0,255}(?:分支|branch)|create\s+(?:a\s+)?branch)",
-        "github.create_pull_request": r"(?:不要|不必|无需|不需要|禁止|别|勿|do not|don't|never)\s*(?:再|去|执行|进行|做)?\s*(?:(?:创建|新建|发起|开启|开).{0,12}(?:PR|pull\s*request)|(?:create|open)\s+(?:a\s+)?(?:pull\s*request|pr))",
-        "github.update_pull_request": r"(?:不要|不必|无需|不需要|禁止|别|勿|do not|don't|never)\s*(?:再|去|执行|进行|做)?\s*(?:(?:修改|更新|编辑).{0,12}(?:PR|pull\s*request)|(?:update|edit)\s+(?:the\s+)?(?:pull\s*request|pr))",
-        "github.merge_pull_request": r"(?:不要|不必|无需|不需要|禁止|别|勿|do not|don't|never)\s*(?:再|去|执行|进行|做)?\s*(?:合并.{0,12}(?:PR|pull\s*request)|(?:PR|pull\s*request).{0,12}合并|merge.{0,12}(?:pull\s*request|pr)|(?:pull\s*request|pr).{0,12}merge)",
+        "github.create_file": r"(?:不要|不必|无需|不需要|禁止|别|勿|不|do not|don't|never)\s*(?:再|去|执行|进行|做)?\s*(?:写入|写进|写到|提交(?:代码|文件)?|创建(?:一个|新)?文件|新增文件|添加文件|write|create\s+(?:a\s+)?file|commit|push)",
+        "github.update_file": r"(?:不要|不必|无需|不需要|禁止|别|勿|不|do not|don't|never)\s*(?:再|去|执行|进行|做)?\s*(?:修改|更新|编辑|覆盖|替换|修复|改写|modify|update|edit|overwrite|fix)",
+        "github.delete_file": r"(?:不要|不必|无需|不需要|禁止|别|勿|不|do not|don't|never)\s*(?:再|去|执行|进行|做)?\s*(?:删除|移除|清理|delete|remove)",
+        "github.create_branch": r"(?:不要|不必|无需|不需要|禁止|别|勿|不|do not|don't|never)\s*(?:再|去|执行|进行|做)?\s*(?:(?:创建|新建|建立|开).{0,255}(?:分支|branch)|create\s+(?:a\s+)?branch)",
+        "github.create_pull_request": r"(?:不要|不必|无需|不需要|禁止|别|勿|不|do not|don't|never)\s*(?:再|去|执行|进行|做)?\s*(?:(?:创建|新建|发起|开启|开).{0,12}(?:PR|pull\s*request)|(?:create|open)\s+(?:a\s+)?(?:pull\s*request|pr))",
+        "github.update_pull_request": r"(?:不要|不必|无需|不需要|禁止|别|勿|不|do not|don't|never)\s*(?:再|去|执行|进行|做)?\s*(?:(?:修改|更新|编辑).{0,12}(?:PR|pull\s*request)|(?:update|edit)\s+(?:the\s+)?(?:pull\s*request|pr))",
+        "github.merge_pull_request": r"(?:不要|不必|无需|不需要|禁止|别|勿|不|do not|don't|never)\s*(?:再|去|执行|进行|做)?\s*(?:合并.{0,12}(?:PR|pull\s*request)|(?:PR|pull\s*request).{0,12}合并|merge.{0,12}(?:pull\s*request|pr)|(?:pull\s*request|pr).{0,12}merge)",
     }
     if re.search(negations.get(tool, r"(?!)"), text, re.I):
         return False
