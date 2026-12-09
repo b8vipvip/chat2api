@@ -399,6 +399,14 @@ class VideoProjectWorkflowStore:
             if not changed:
                 raise RuntimeError("visual review lease expired before results could be saved")
 
+    def fail_review(self, task_id: str, token: str, error: str) -> None:
+        with self.db() as conn:
+            conn.execute(
+                """UPDATE projects SET status='review_failed',last_error=?,lease_token='',
+                   lease_expires_at=0,updated_at=? WHERE task_id=? AND lease_token=?""",
+                (str(error)[:1200], time.time(), task_id, token),
+            )
+
     def stage_outputs(self, task_id: str) -> list[dict[str, Any]]:
         with self.db() as conn:
             rows = conn.execute(
@@ -969,10 +977,10 @@ def install_video_project_workflow_v2(app: Any, video_store: Any,
                 "task": updated_task, "review_status": "repair_queued",
             }, headers=_PRIVATE_HEADERS)
         except HTTPException:
-            workflow.fail(task_id, token, "__review__", "视觉审查请求失败")
+            workflow.fail_review(task_id, token, "视觉审查请求失败")
             raise
         except Exception as error:
-            workflow.fail(task_id, token, "__review__", str(error))
+            workflow.fail_review(task_id, token, str(error))
             raise HTTPException(status_code=502, detail=str(error)[:600], headers=_PRIVATE_HEADERS) from None
 
     app.state.video_project_workflow_v2_installed = True
