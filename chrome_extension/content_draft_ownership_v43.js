@@ -253,7 +253,8 @@
     if (!active) return true;
     return reason === "request-failed-before-submit"
       && String(active.requestId || "") === String(record.request_id || "")
-      && !submissionConfirmed(active);
+      && !submissionConfirmed(active)
+      && !(Number(active.submitStartedAt || 0) > 0);
   }
 
   async function clearIfStillOwned(expectedText, record, reason) {
@@ -416,7 +417,15 @@
   async function cleanupFailedRequest(active) {
     if (!active?.requestId || submissionConfirmed(active)) return { cleared: false, reason: "submitted" };
     const record = await getRecord(active.requestId);
-    if (!record || !recoverableRecordStatus(record.status)) {
+    if (!record) return { cleared: false, reason: "no-record" };
+    if (Number(active.submitStartedAt || 0) > 0) {
+      // A click may have reached ChatGPT even when its response confirmation
+      // was missed. Retain a non-recoverable fingerprint rather than clearing
+      // a prompt whose submission outcome is ambiguous.
+      await updateRecord(active.requestId, "submission_attempted_unconfirmed");
+      return { cleared: false, reason: "submission-outcome-unconfirmed" };
+    }
+    if (!recoverableRecordStatus(record.status)) {
       return { cleared: false, reason: "no-record" };
     }
     const target = normalize(active.prompt);

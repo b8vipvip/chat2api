@@ -63,6 +63,7 @@ assert.equal(
 assert.equal(recoverableRecordStatus("prepared"), true);
 assert.equal(recoverableRecordStatus("draft_written"), true);
 assert.equal(recoverableRecordStatus("submitted"), false);
+assert.equal(recoverableRecordStatus("submission_attempted_unconfirmed"), false);
 assert.ok(requestSource.includes("active.submissionConfirmed = true;"));
 assert.ok(requestSource.includes("await globalThis.__CHAT2API_DRAFT_OWNERSHIP_V43__?.markSubmitted?.(active.requestId);"));
 assert.ok(source.includes("stale_draft_retained_for_recovery"));
@@ -89,6 +90,11 @@ assert.equal(guardContext.canClear(owned, "request-failed-before-submit"), false
 v5.active = {requestId: "req_old"};
 assert.equal(guardContext.canClear(owned, "startup-restored-owned-draft"), false);
 assert.equal(guardContext.canClear(owned, "request-failed-before-submit"), true);
+v5.active.submitStartedAt = 123;
+assert.equal(guardContext.canClear(owned, "request-failed-before-submit"), false);
+v5.active.submitStartedAt = 0;
 v5.active.submissionConfirmed = true;
 assert.equal(guardContext.canClear(owned, "request-failed-before-submit"), false);
+assert.ok(source.includes('updateRecord(active.requestId, "submission_attempted_unconfirmed")'));
+assert.ok(requestSource.includes("submit_attempted: Number(active.submitStartedAt || 0) > 0"));
 assert.ok(requestSource.includes("cleanupFailedRequest?.(active)"));

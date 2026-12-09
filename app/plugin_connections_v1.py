@@ -35,6 +35,10 @@ from .user_commerce import USER_SESSION_COOKIE
 
 _PRIVATE_HEADERS = {"Cache-Control": "private, no-store", "Vary": "Cookie"}
 _GITHUB_REPO = re.compile(r"^(?!\.{1,2}/)[A-Za-z0-9_.-]{1,100}/(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}$")
+_GITHUB_WRITE_TOOL_NAMES = {
+    "create_file", "update_file", "delete_file", "create_branch",
+    "create_pull_request", "update_pull_request", "merge_pull_request",
+}
 _GMAIL_ID = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
 _SLACK_CHANNEL_ID = re.compile(r"^[CDG][A-Z0-9]{8,24}$")
 _SLACK_TIMESTAMP = re.compile(r"^\d{10}\.\d{6}$")
@@ -1488,8 +1492,11 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                     tool_name, connection.get("scopes"), str(payload.get("channel") or ""))):
             raise HTTPException(409, "请重新连接插件账户并授予所需只读权限", headers=_PRIVATE_HEADERS)
         key = (user_id, cid, mid, holder, int(round_text), provider_id + "." + tool_name, payload)
+        non_idempotent = provider_id == "github" and tool_name in _GITHUB_WRITE_TOOL_NAMES
         try:
-            claimed = await asyncio.to_thread(conversations.plugin_result, *key)
+            claimed = await asyncio.to_thread(
+                conversations.plugin_result, *key, non_idempotent=non_idempotent,
+            )
         except ValueError as exc:
             raise HTTPException(422, "Invalid durable tool arguments", headers=_PRIVATE_HEADERS) from exc
         binding = plugin_connection_binding(store,user_id,provider_id)
@@ -1498,8 +1505,23 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
             retry_headers = _safe_retry_after_header(
                 value.get("headers") if isinstance(value, dict) else None,
             )
-            return {**_PRIVATE_HEADERS, **retry_headers}
+            headers = {**_PRIVATE_HEADERS, **retry_headers}
+            if isinstance(value, dict) and value.get("oauth_refresh_outcome") == "unknown":
+                headers["X-Chat2API-OAuth-Refresh-Outcome"] = "unknown"
+            if isinstance(value, dict) and value.get("write_outcome") == "unknown":
+                headers["X-Chat2API-GitHub-Write-Outcome"] = "unknown"
+            return headers
 
+        if claimed["state"] == "uncertain":
+            saved = dict(claimed.get("result") or {})
+            saved["connection_binding"] = binding
+            return JSONResponse(
+                saved.get("body") if isinstance(saved.get("body"), dict) else {
+                    "detail": "GitHub 写入结果不确定；为防止重复提交，本次没有再次执行。",
+                },
+                status_code=int(saved.get("status") or 409),
+                headers=durable_result_headers(saved),
+            )
         if claimed["state"] == "running":
             # A previous browser attempt may still be finishing after its local
             # timeout. Wait for its durable result instead of returning a false
@@ -1533,7 +1555,19 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
             if retry_headers:
                 result["headers"] = retry_headers
         except HTTPException as exc:
-            if exc.status_code in {408, 425, 429, 500, 502, 503, 504}:
+            refresh_unknown = (
+                isinstance(exc.headers, dict)
+                and exc.headers.get("X-Chat2API-OAuth-Refresh-Outcome") == "unknown"
+            )
+            write_unknown = (
+                isinstance(exc.headers, dict)
+                and exc.headers.get("X-Chat2API-GitHub-Write-Outcome") == "unknown"
+            )
+            # Read-only transient errors can release their lease for a safe
+            # retry. Writes are never replayed after an HTTP error, and an
+            # ambiguous rotating OAuth refresh is cached even for reads.
+            if (exc.status_code in {408, 425, 429, 500, 502, 503, 504}
+                    and not non_idempotent and not refresh_unknown):
                 if not binding or plugin_connection_binding(store,user_id,provider_id) != binding:
                     raise HTTPException(409, "插件账户已改变；请重新发起查询", headers=_PRIVATE_HEADERS) from exc
                 released = await asyncio.to_thread(conversations.release_plugin_result, *key)
@@ -1544,6 +1578,10 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                     headers={**_PRIVATE_HEADERS, **_safe_retry_after_header(exc.headers)},
                 ) from exc
             result = {"status": exc.status_code, "body": {"detail": str(exc.detail)[:1000]}}
+            if refresh_unknown:
+                result["oauth_refresh_outcome"] = "unknown"
+            if write_unknown:
+                result["write_outcome"] = "unknown"
             retry_headers = _safe_retry_after_header(exc.headers)
             if retry_headers:
                 result["headers"] = retry_headers

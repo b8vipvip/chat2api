@@ -165,6 +165,15 @@ def _plugin_recovery_failure_text(stage, error, journal):
             "GitHub 写入请求可能已经执行，但结果未能可靠保存。为防止重复提交，系统没有重放该写入。"
             "请先重新读取目标文件、分支或 PR 状态，确认实际结果后再决定是否重试。"
         )
+    if any(
+        isinstance(row, dict) and isinstance(row.get("result"), dict)
+        and row["result"].get("oauth_refresh_outcome") == "unknown"
+        for row in journal
+    ):
+        return (
+            "GitHub OAuth 刷新令牌的消费结果暂不确定。系统已停止本轮所有后续 GitHub 调用，"
+            "不会再次自动消费同一个轮换令牌。请重新连接 GitHub 账户后再继续任务。"
+        )
     write_failure = next((
         row for row in reversed(journal)
         if isinstance(row, dict) and row.get("tool") in _GITHUB_WRITE_TOOLS
@@ -299,8 +308,6 @@ def _retryable_mode2_planner_row(row, request_id, owner_key_id):
         else False if top_response_ok is False or nested_response_ok is False
         else None
     )
-    if response_ok is True:
-        return True
     if response_status in {408, 425, 429, 500, 502, 503, 504}:
         return True
 
@@ -309,9 +316,11 @@ def _retryable_mode2_planner_row(row, request_id, owner_key_id):
     submit = dispatch.get("submit_and_confirm")
     submit = submit if isinstance(submit, dict) else {}
     if submit.get("status") == "failed" and response_status is None:
-        # No upstream response is common when the editor disappears before
-        # submission. Production telemetry explicitly initializes response_ok
-        # to False; require the exact accepted Worker error receipt in that case.
+        # The request can be retried only when request-v6 proves it failed
+        # before the first Send click. A failed confirmation after a click is
+        # ambiguous and must not create a duplicate ChatGPT planner prompt.
+        if submit.get("submit_attempted") is not False:
+            return False
         if response_ok is None:
             return True
         if (response_ok is False
@@ -2721,6 +2730,8 @@ async def recover_one(app, key):
     progress_revision = int(checkpoint.get("progress_revision", 0) or 0)
     stage = "resume_validation"
     write_outcome_uncertain = False
+    write_chain_failed = False
+    oauth_refresh_outcome_uncertain = False
     try:
         if not checkpoint.get("auto_resume") or not conversation:
             raise PermissionError("turn not authorized for recovery")
@@ -2824,6 +2835,17 @@ async def recover_one(app, key):
                     if event_changed or next_calls != calls or progress_changed:
                         calls = next_calls
                         await persist_progress()
+                    if result.get("oauth_refresh_outcome") == "unknown":
+                        oauth_refresh_outcome_uncertain = True
+                        break
+                    if result.get("write_outcome") == "unknown":
+                        write_outcome_uncertain = True
+                        break
+                    if tool in _GITHUB_WRITE_TOOLS and not _github_mutation_verified(existing_row):
+                        # A persisted failed/unverified mutation is a hard
+                        # boundary: never run later writes from the same plan.
+                        write_chain_failed = True
+                        break
                     continue
                 stage = "provider_argument_validation"
                 if tool.startswith("github."):
@@ -2869,9 +2891,11 @@ async def recover_one(app, key):
                             result = {"status":response.status_code,"body":json.loads(response.body)}
                         except HTTPException as error:
                             result = {"status":error.status_code,"body":{"detail":str(error.detail)[:1000]}}
-                            if (isinstance(error.headers, dict)
-                                    and error.headers.get("X-Chat2API-OAuth-Refresh-Outcome") == "unknown"):
-                                result["oauth_refresh_outcome"] = "unknown"
+                            if isinstance(error.headers, dict):
+                                if error.headers.get("X-Chat2API-OAuth-Refresh-Outcome") == "unknown":
+                                    result["oauth_refresh_outcome"] = "unknown"
+                                if error.headers.get("X-Chat2API-GitHub-Write-Outcome") == "unknown":
+                                    result["write_outcome"] = "unknown"
                         if (result.get("oauth_refresh_outcome") == "unknown"
                                 or result["status"] not in {408, 425, 500, 502, 503, 504}
                                 or attempt + 1 >= attempts):
@@ -2921,13 +2945,35 @@ async def recover_one(app, key):
                 events, _ = _merge_server_tool_event(events,event,tool_event_limit)
                 if _provider_result_is_incomplete(result,event):
                     incomplete = True
+                if result.get("oauth_refresh_outcome") == "unknown":
+                    oauth_refresh_outcome_uncertain = True
+                if result.get("write_outcome") == "unknown":
+                    write_outcome_uncertain = True
+                if tool in _GITHUB_WRITE_TOOLS and not _github_mutation_verified(journal[-1]):
+                    # A failed or unverified mutation invalidates the remaining
+                    # write plan even when GitHub returned a definite rejection.
+                    write_chain_failed = True
                 add_progress(event["output"])
                 calls = max(calls,plan["start_tool_calls"]+call_index+1)
                 stage = "provider_progress_persistence"
                 await persist_progress()
-            if write_outcome_uncertain:
+                if oauth_refresh_outcome_uncertain or write_outcome_uncertain or write_chain_failed:
+                    break
+            if oauth_refresh_outcome_uncertain:
+                # A rotating refresh token may already have been consumed.
+                # Stop every later provider call and surface a deterministic
+                # reconnect instruction; never ask the planner to retry it.
+                stage = "conversation_finalization"
+                failure_text = _plugin_recovery_failure_text(
+                    "provider_execution", RuntimeError("GitHub OAuth refresh outcome unknown"), journal,
+                )
+                return await asyncio.to_thread(
+                    store.finish_plugin_recovery,*key,holder,failure_text,
+                    success=False,events=events,
+                )
+            if write_outcome_uncertain or write_chain_failed:
                 # Do not execute later mutations from the same model plan after
-                # an earlier write has an ambiguous external outcome.
+                # an earlier write failed or its readback was not verified.
                 break
             # A failed prerequisite cannot establish repository provenance.
             # After bounded read retries, do not spend another Mode 2 round

@@ -3581,10 +3581,18 @@ def test_mode2_planner_retry_accepts_worker_send_failure_before_submission():
     row = _mode2_retry_row()
     row["diagnostics"] = {
         "request_v6_dispatch_stage_evidence_v1": {
-            "submit_and_confirm": {"status": "failed"},
+            "submit_and_confirm": {"status": "failed", "submit_attempted": False},
         },
     }
     assert recovery._retryable_mode2_planner_row(
+        row, row["request_id"], "plugin-key",
+    )
+    row["diagnostics"]["request_v6_dispatch_stage_evidence_v1"]["submit_and_confirm"]["submit_attempted"] = True
+    assert not recovery._retryable_mode2_planner_row(
+        row, row["request_id"], "plugin-key",
+    )
+    row["diagnostics"]["request_v6_dispatch_stage_evidence_v1"]["submit_and_confirm"].pop("submit_attempted")
+    assert not recovery._retryable_mode2_planner_row(
         row, row["request_id"], "plugin-key",
     )
 
@@ -3617,6 +3625,12 @@ def test_mode2_planner_retry_reads_nested_http_200_abort_evidence():
     assert recovery._retryable_mode2_planner_row(
         row, row["request_id"], "plugin-key",
     )
+    row["model_response_ok"] = True
+    row["model_response_status"] = None
+    row["diagnostics"] = {}
+    assert not recovery._retryable_mode2_planner_row(
+        row, row["request_id"], "plugin-key",
+    ), "a successful upstream response without verified abort evidence is not a retry signal"
 
 
 def test_mode2_planner_retry_rejects_wrong_owner_mode_permissions_and_unverified_context():
@@ -3873,7 +3887,9 @@ def test_windows_pre_submit_false_response_ok_retries_only_with_accepted_error()
     row = _mode2_retry_row()
     row["model_response_ok"] = False
     row["diagnostics"] = {
-        "request_v6_dispatch_stage_evidence_v1": {"submit_and_confirm": {"status": "failed"}},
+        "request_v6_dispatch_stage_evidence_v1": {"submit_and_confirm": {
+            "status": "failed", "submit_attempted": False,
+        }},
         "worker_terminal_event_type": "chat.error",
         "terminal_transport_server_seen": True,
         "terminal_transport_broker_accepted": True,
@@ -3930,3 +3946,103 @@ def test_internal_adapter_raised_http_502_recovers_exact_native_dom(monkeypatch)
     ))
     assert (recovered, recovered_id) == (candidate, request_id)
     assert calls == [request_id]
+
+
+
+
+def test_failed_github_write_stops_remaining_mutations_in_the_same_plan(tmp_path, monkeypatch):
+    prompt = "@github 帮我把 snake_game.py 写入 wikia2/test-git，并创建 feature/snake 分支。"
+    _, key, store, _binding = _fixture(
+        tmp_path, monkeypatch, initial=True, tool_event_limit=36, user_text=prompt,
+    )
+    provider_calls, modes = [], []
+    planner_round = 0
+
+    async def provider(user, provider_name, tool, args):
+        provider_calls.append(tool)
+        if tool == "get_repository":
+            return JSONResponse({"data":[{
+                "full_name":"wikia2/test-git","default_branch":"main","private":False,
+            }]})
+        if tool == "list_directory":
+            return JSONResponse({"data":[{"path":"README.md","type":"file"}],
+                "pagination":{"page":1,"has_more":False,"incomplete_results":False}})
+        if tool == "create_file":
+            return JSONResponse({"detail":"GitHub 已接受写入请求，但回读验证无法完成；请先重新读取目标状态。"},
+                                status_code=409)
+        if tool == "create_branch":
+            raise AssertionError("a later mutation must not run after an unverified file write")
+        raise AssertionError("unexpected provider tool: " + tool)
+
+    async def adapter(body, request, client, rid, principal):
+        nonlocal planner_round
+        mode2 = request.scope.get("chat2api_plugin_execution") is True
+        modes.append("mode2" if mode2 else "mode1")
+        if mode2:
+            planner_round += 1
+            plans = {
+                1:[{"name":"github.get_repository","arguments":{"repository":"wikia2/test-git"}}],
+                2:[{"name":"github.list_directory","arguments":{
+                    "repository":"wikia2/test-git","path":"","ref":"main",
+                }}],
+                3:[
+                    {"name":"github.create_file","arguments":{
+                        "repository":"wikia2/test-git","path":"snake_game.py",
+                        "content":"print('snake')","message":"Add snake game","branch":"main",
+                    }},
+                    {"name":"github.create_branch","arguments":{
+                        "repository":"wikia2/test-git","branch":"feature/snake","base_ref":"main",
+                    }},
+                ],
+            }
+            return JSONResponse({"choices":[{"message":{"content":json.dumps({
+                "tool_calls":plans.get(planner_round,[]),
+            })}}]})
+        return JSONResponse({"choices":[{"message":{"content":"写入结果需要核对。"}}]})
+
+    app = SimpleNamespace(state=SimpleNamespace(
+        web_chat_conversations=store, plugin_oauth_store=object(),
+        execute_plugin_provider_tool=provider, chat_completions_adapter=adapter,
+        telemetry=SimpleNamespace(get=lambda rid:None,get_many_persisted=lambda ids:{}),
+    ))
+    assert asyncio.run(recovery.recover_one(app,key)) is True
+    assert provider_calls == ["get_repository","list_directory","create_file"]
+    answer = store.get_for_user(*key[:2])["messages"][-1]
+    assert answer["recoveryStatus"] == "error"
+    assert "写入结果未确认" in answer["content"]
+    assert "不会盲目重试" in answer["content"]
+
+
+def test_ambiguous_github_oauth_refresh_stops_every_later_provider_call(tmp_path, monkeypatch):
+    prompt = "@github 查看 wikia2/test-git 的文件列表。"
+    _, key, store, _binding = _fixture(
+        tmp_path, monkeypatch, initial=True, tool_event_limit=36, user_text=prompt,
+    )
+    provider_calls, modes = [], []
+
+    async def provider(user, provider_name, tool, args):
+        provider_calls.append(tool)
+        raise HTTPException(
+            502, "GitHub OAuth refresh outcome unknown",
+            headers={"X-Chat2API-OAuth-Refresh-Outcome":"unknown"},
+        )
+
+    async def adapter(body, request, client, rid, principal):
+        modes.append("mode2" if request.scope.get("chat2api_plugin_execution") else "mode1")
+        return JSONResponse({"choices":[{"message":{"content":json.dumps({"tool_calls":[
+            {"name":"github.get_repository","arguments":{"repository":"wikia2/test-git"}},
+            {"name":"github.list_directory","arguments":{"repository":"wikia2/test-git","path":""}},
+        ]})}}]})
+
+    app = SimpleNamespace(state=SimpleNamespace(
+        web_chat_conversations=store, plugin_oauth_store=object(),
+        execute_plugin_provider_tool=provider, chat_completions_adapter=adapter,
+        telemetry=SimpleNamespace(get=lambda rid:None,get_many_persisted=lambda ids:{}),
+    ))
+    assert asyncio.run(recovery.recover_one(app,key)) is True
+    assert provider_calls == ["get_repository"]
+    assert modes == ["mode2"]
+    answer = store.get_for_user(*key[:2])["messages"][-1]
+    assert answer["recoveryStatus"] == "error"
+    assert "刷新令牌的消费结果暂不确定" in answer["content"]
+    assert "停止本轮所有后续 GitHub 调用" in answer["content"]

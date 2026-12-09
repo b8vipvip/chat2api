@@ -998,6 +998,9 @@
         duration_ms: Math.max(0, Math.round((failedAt - startedAt) * 10) / 10),
         completed_elapsed_ms: dispatchElapsedMs(active, failedAt),
         error_type: String(error?.name || "Error").slice(0, 60),
+        ...(stage === "submit_and_confirm" ? {
+          submit_attempted: Number(active.submitStartedAt || 0) > 0,
+        } : {}),
       };
       reportDispatchStage(active, dispatchElapsedMs(active, failedAt));
       throw error;

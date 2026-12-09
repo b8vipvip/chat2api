@@ -4571,3 +4571,55 @@ def test_github_oauth_refresh_502_is_not_replayed_and_keeps_connection(tmp_path:
         assert saved is not None
         assert saved["access_token"] == "old-access-token"
         assert saved["refresh_token"] == "rotating-refresh-token"
+
+
+
+
+def test_leased_github_write_uncertain_state_is_returned_without_provider_replay(tmp_path: Path, monkeypatch):
+    from app.web_chat_conversations_v1 import install_web_chat_conversations_v1
+
+    app = make_app(tmp_path)
+    install_web_chat_conversations_v1(app)
+    oauth = app.state.plugin_oauth_store
+    oauth.save_provider("github", enabled=True, client_id="gh-client",
+                        client_secret="gh-secret", private_repos=False)
+    calls = []
+    monkeypatch.setattr(
+        app.state, "execute_plugin_provider_tool",
+        lambda *args: calls.append(args),
+        raising=False,
+    )
+    with TestClient(app) as client:
+        user = register(client, "plugin-write-uncertain@example.com")
+        uid = user["user_id"]
+        oauth.save_connection(uid, "github", "42", "octocat", "token", "", ["read:user","public_repo"], None)
+        login = client.post("/api/user/login",
+            json={"email":"plugin-write-uncertain@example.com","password":PASSWORD},headers=ORIGIN)
+        assert login.status_code == 200
+        store = app.state.web_chat_conversations
+        cid, mid, holder = "c2a_write_uncertain_123", "message_assistant_04", "holder_write_1"
+        assert store.plugin_task(uid,cid,mid,"claim",holder)["granted"]
+        args = {"repository":"owner/repo","path":"snake.py","content":"print('snake')",
+                "message":"Add snake","branch":"main"}
+        checkpoint = {"rounds":1,"tool_calls":0,"tool_events":[],
+            "plan":{"request_id":"req_plugin_plan_write_uncertain","model":"gpt-6",
+                    "start_tool_calls":0,"calls":[{"name":"github.create_file","arguments":args}]}}
+        assert store.plugin_task(uid,cid,mid,"checkpoint",holder,checkpoint)["granted"]
+        original = store.plugin_result
+        observed = []
+        def uncertain(*call_args, **kwargs):
+            observed.append(kwargs.get("non_idempotent"))
+            return {"state":"uncertain","result":{
+                "status":409,"write_outcome":"unknown",
+                "body":{"detail":"GitHub 写入可能已执行；禁止重复提交。"},
+            }}
+        monkeypatch.setattr(store,"plugin_result",uncertain)
+        headers = {**ORIGIN,"X-Chat2API-Plugin-Conversation":cid,
+            "X-Chat2API-Plugin-Message":mid,"X-Chat2API-Plugin-Holder":holder,
+            "X-Chat2API-Plugin-Round":"1"}
+        response = client.post("/api/user/plugins/github/tools/create_file",json=args,headers=headers)
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"] == "GitHub 写入可能已执行；禁止重复提交。"
+        assert observed == [True]
+        assert calls == []
+        monkeypatch.setattr(store,"plugin_result",original)
