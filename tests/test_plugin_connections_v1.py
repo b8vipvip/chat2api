@@ -3698,10 +3698,7 @@ def test_github_update_and_delete_file_use_optimistic_blob_sha(
             headers=ORIGIN,
         )
         assert login.status_code == 200
-        response = client.post(
-            f"/api/user/plugins/github/tools/{tool_name}",
-            headers=ORIGIN, json=payload,
-        )
+        response = execute_mode2_tool(app, user, tool_name, payload)
         assert response.status_code == 200, response.text
         assert write_calls[0][0] == expected_method
         assert write_calls[0][1].endswith(expected_suffix)
@@ -3963,10 +3960,7 @@ def test_github_branch_and_pull_request_write_tools_call_scoped_api_endpoints(
             },
             "merge_pull_request": {"repository": "acme/project", "pull_number": 12, "merge_method": "squash"},
         }
-        response = client.post(
-            f"/api/user/plugins/github/tools/{tool_name}",
-            headers=ORIGIN, json=payloads[tool_name],
-        )
+        response = execute_mode2_tool(app, user, tool_name, payloads[tool_name])
         assert response.status_code == 200, response.text
         if tool_name == "create_branch":
             assert writes[0][0] == "POST" and writes[0][1].endswith("/git/refs")
