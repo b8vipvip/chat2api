@@ -61,6 +61,7 @@ def test_v324_worker_bundle_markers_and_preflight_share_the_release_contract():
     assert "github-write-explicit-target-repo-v1" in RUNTIME_FEATURE_REVISION
     assert "github-direct-write-mode2-only-v1" in RUNTIME_FEATURE_REVISION
     assert "worker-draft-ownership-v44-unconfirmed-startup-recovery-v1" in RUNTIME_FEATURE_REVISION
+    assert "bound-tab-managed-classification-v1" in RUNTIME_FEATURE_REVISION
 
 
 def test_v144_model_evidence_runtime_owners_are_in_manifest():
