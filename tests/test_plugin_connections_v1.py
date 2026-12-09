@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import io
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
@@ -19,7 +21,7 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.control_plane_v1_patch import install_control_plane_v1
 from app.main import create_app
-from app.plugin_connections_v1 import PluginOAuthStore, _github_request_with_retry, _github_write_scope_available, _gmail_body_text, install_plugin_connections_v1, plugin_connection_binding
+from app.plugin_connections_v1 import PluginOAuthStore, _github_artifact_archive_result, _github_request_with_retry, _github_write_scope_available, _gmail_body_text, install_plugin_connections_v1, plugin_connection_binding
 from app.plugin_registry_v1_patch import install_plugin_registry
 from app.user_console_v104_patch import install_user_console_v104_patch
 from app.v17_patch import install_v17_patch
@@ -354,10 +356,7 @@ def test_github_inventory_rejects_profile_identity_different_from_saved_oauth_su
             headers=ORIGIN,
         )
         assert login.status_code == 200
-        response = client.post(
-            "/api/user/plugins/github/tools/" + tool_name,
-            headers=ORIGIN, json={},
-        )
+        response = execute_mode2_tool(app, user, tool_name, {})
         assert response.status_code == 409
         assert "身份校验失败" in response.json()["detail"]
 
@@ -794,10 +793,7 @@ def test_github_repository_issue_pull_request_commit_and_file_read_tools(tmp_pat
         responses = []
         response_payloads = []
         for tool_name, payload in requests:
-            response = client.post(
-                "/api/user/plugins/github/tools/" + tool_name,
-                headers=ORIGIN, json=payload,
-            )
+            response = execute_mode2_tool(app, user, tool_name, payload)
             assert response.status_code == 200, (tool_name, response.text)
             payload_json = response.json()
             response_payloads.append(payload_json)
@@ -1497,11 +1493,7 @@ def test_github_read_tools_support_bounded_pagination_and_report_has_more(
             ("search_code", {"query": "repo:acme/project parser", "page": 2}, 10),
         ]
         for tool_name, payload, per_page in cases:
-            response = client.post(
-                "/api/user/plugins/github/tools/" + tool_name,
-                headers=ORIGIN,
-                json=payload,
-            )
+            response = execute_mode2_tool(app, user, tool_name, payload)
             assert response.status_code == 200, response.text
             result = response.json()
             assert result["pagination"]["page"] == 2
@@ -1581,8 +1573,7 @@ def test_github_extended_read_tools_are_bounded_and_use_connected_user(tmp_path:
             ("list_directory", {"path": "src", "ref": "main"}, "/contents/src", "path", "src/main.py"),
         ]
         for tool, args, suffix, field, value in cases:
-            response = client.post("/api/user/plugins/github/tools/" + tool, headers=ORIGIN,
-                                   json={"repository": "acme/project", **args})
+            response = execute_mode2_tool(app, user, tool, {"repository": "acme/project", **args})
             assert response.status_code == 200, response.text
             assert response.json()["data"][0][field] == value
             assert response.json()["pagination"]["page"] == 1
@@ -1606,8 +1597,7 @@ def test_github_extended_read_tools_are_bounded_and_use_connected_user(tmp_path:
             ("list_issue_comments", {"issue_number": True}),
             ("list_branches", {"page": 101}),
         ]:
-            response = client.post("/api/user/plugins/github/tools/" + tool, headers=ORIGIN,
-                                   json={"repository": "acme/project", **args})
+            response = execute_mode2_tool(app, user, tool, {"repository": "acme/project", **args})
             assert response.status_code == 422, response.text
         assert len(calls) == len(cases)
 
@@ -1779,7 +1769,7 @@ def test_github_actions_releases_tags_issue_search_and_review_threads(tmp_path: 
         monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
 
         def call(tool, payload):
-            response = client.post("/api/user/plugins/github/tools/" + tool, headers=ORIGIN, json=payload)
+            response = execute_mode2_tool(app, user, tool, payload)
             assert response.status_code == 200, response.text
             return response.json()
 
@@ -1835,7 +1825,7 @@ def test_github_actions_releases_tags_issue_search_and_review_threads(tmp_path: 
             ("list_pull_review_thread_comments", {"repository": "acme/project", "pull_number": 12, "thread_id": "PRRT_kw123"}),
             ("list_pull_review_thread_comments", {"repository": "acme/project", "pull_number": 12, "thread_id": "bad\nthread", "cursor": "cursor"}),
         ]:
-            response = client.post("/api/user/plugins/github/tools/" + tool, headers=ORIGIN, json=payload)
+            response = execute_mode2_tool(app, user, tool, payload)
             assert response.status_code == 422, response.text
         assert len(calls) == 9
 
@@ -2462,7 +2452,7 @@ def test_github_artifacts_pr_file_patch_and_commit_compare_are_read_only_and_pag
         monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
 
         def call(tool, payload):
-            response = client.post("/api/user/plugins/github/tools/"+tool,headers=ORIGIN,json=payload)
+            response = execute_mode2_tool(app, user, tool, payload)
             assert response.status_code == 200, response.text
             return response.json()
 
@@ -2515,7 +2505,7 @@ def test_github_artifacts_pr_file_patch_and_commit_compare_are_read_only_and_pag
             ("compare_commits",{"repository":"acme/project","base":"main","head":"feature/patch","file_offset":1}),
             ("list_workflow_run_artifacts",{"repository":"acme/project","run_id":True}),
         ]:
-            response=client.post("/api/user/plugins/github/tools/"+tool,headers=ORIGIN,json=payload)
+            response=execute_mode2_tool(app, user, tool, payload)
             assert response.status_code == 422, response.text
 
 
@@ -4543,11 +4533,8 @@ def test_github_oauth_refresh_502_is_not_replayed_and_keeps_connection(tmp_path:
 
 
 
-def test_leased_github_write_uncertain_state_is_returned_without_provider_replay(tmp_path: Path, monkeypatch):
-    from app.web_chat_conversations_v1 import install_web_chat_conversations_v1
-
+def test_direct_github_write_endpoint_is_blocked_even_with_or_without_a_lease(tmp_path: Path, monkeypatch):
     app = make_app(tmp_path)
-    install_web_chat_conversations_v1(app)
     oauth = app.state.plugin_oauth_store
     oauth.save_provider("github", enabled=True, client_id="gh-client",
                         client_secret="gh-secret", private_repos=False)
@@ -4558,36 +4545,61 @@ def test_leased_github_write_uncertain_state_is_returned_without_provider_replay
         raising=False,
     )
     with TestClient(app) as client:
-        user = register(client, "plugin-write-uncertain@example.com")
-        uid = user["user_id"]
-        oauth.save_connection(uid, "github", "42", "octocat", "token", "", ["read:user","public_repo"], None)
+        register(client, "plugin-write-direct-block@example.com")
         login = client.post("/api/user/login",
-            json={"email":"plugin-write-uncertain@example.com","password":PASSWORD},headers=ORIGIN)
+            json={"email":"plugin-write-direct-block@example.com","password":PASSWORD},headers=ORIGIN)
         assert login.status_code == 200
-        store = app.state.web_chat_conversations
-        cid, mid, holder = "c2a_write_uncertain_123", "message_assistant_04", "holder_write_1"
-        assert store.plugin_task(uid,cid,mid,"claim",holder)["granted"]
         args = {"repository":"owner/repo","path":"snake.py","content":"print('snake')",
                 "message":"Add snake","branch":"main"}
-        checkpoint = {"rounds":1,"tool_calls":0,"tool_events":[],
-            "plan":{"request_id":"req_plugin_plan_write_uncertain","model":"gpt-6",
-                    "start_tool_calls":0,"calls":[{"name":"github.create_file","arguments":args}]}}
-        assert store.plugin_task(uid,cid,mid,"checkpoint",holder,checkpoint)["granted"]
-        original = store.plugin_result
-        observed = []
-        def uncertain(*call_args, **kwargs):
-            observed.append(kwargs.get("non_idempotent"))
-            return {"state":"uncertain","result":{
-                "status":409,"write_outcome":"unknown",
-                "body":{"detail":"GitHub 写入可能已执行；禁止重复提交。"},
-            }}
-        monkeypatch.setattr(store,"plugin_result",uncertain)
-        headers = {**ORIGIN,"X-Chat2API-Plugin-Conversation":cid,
-            "X-Chat2API-Plugin-Message":mid,"X-Chat2API-Plugin-Holder":holder,
-            "X-Chat2API-Plugin-Round":"1"}
-        response = execute_mode2_tool(app, user, "create_file", args)
-        assert response.status_code == 409, response.text
-        assert response.json()["detail"] == "GitHub 写入可能已执行；禁止重复提交。"
-        assert observed == [True]
+        direct = client.post("/api/user/plugins/github/tools/create_file",json=args,headers=ORIGIN)
+        assert direct.status_code == 403, direct.text
+        assert "Mode 2" in direct.json()["detail"]
+        leased = client.post("/api/user/plugins/github/tools/create_file",json=args,headers={
+            **ORIGIN,"X-Chat2API-Plugin-Conversation":"c2a_direct_block_123",
+            "X-Chat2API-Plugin-Message":"message_assistant_04",
+            "X-Chat2API-Plugin-Holder":"holder_direct_1",
+            "X-Chat2API-Plugin-Round":"1",
+        })
+        assert leased.status_code == 403, leased.text
         assert calls == []
-        monkeypatch.setattr(store,"plugin_result",original)
+
+
+
+
+def test_github_artifact_archive_reader_is_bounded_redacted_and_zip_slip_safe():
+    archive_buffer = io.BytesIO()
+    secret = "ghp_" + "A" * 32
+    long_text = "A" * 24010 + "\npassword=super-secret-value\n" + secret + "\n"
+    with zipfile.ZipFile(archive_buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("reports/results.txt", long_text)
+        archive.writestr("../outside.txt", "must never be exposed")
+        archive.writestr("binary.bin", b"\x00\xff\x00")
+
+    common = {"repository":"owner/repo","run_id":1234,"artifact_id":5678}
+    manifest = _github_artifact_archive_result(archive_buffer.getvalue(), **common)
+    paths = {row["path"] for row in manifest["files"]}
+    assert "reports/results.txt" in paths
+    assert "binary.bin" in paths
+    assert "../outside.txt" not in paths
+
+    first = _github_artifact_archive_result(
+        archive_buffer.getvalue(), **common, file_path="reports/results.txt", offset=0,
+    )
+    assert first["text_available"] is True
+    assert len(first["text"]) <= 24000
+    assert first["pagination"]["has_more"] is True
+    second = _github_artifact_archive_result(
+        archive_buffer.getvalue(), **common, file_path="reports/results.txt",
+        offset=first["pagination"]["next_offset"],
+    )
+    assert "[REDACTED]" in second["text"]
+    assert "[REDACTED_GITHUB_TOKEN]" in second["text"]
+
+    binary = _github_artifact_archive_result(
+        archive_buffer.getvalue(), **common, file_path="binary.bin", offset=0,
+    )
+    assert binary["text_available"] is False
+    with pytest.raises(HTTPException):
+        _github_artifact_archive_result(
+            archive_buffer.getvalue(), **common, file_path="../outside.txt", offset=0,
+        )
