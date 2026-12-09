@@ -2079,7 +2079,13 @@ def _github_mutation_verified(row):
         if not isinstance(item, dict) or item.get("readback_verified") is not True:
             continue
         if sha_field:
-            if re.fullmatch(r"[0-9a-fA-F]{40}", str(item.get(sha_field) or "")):
+            if not re.fullmatch(r"[0-9a-fA-F]{40}", str(item.get(sha_field) or "")):
+                continue
+            if tool == "github.merge_pull_request":
+                number = item.get("pull_number") or item.get("number")
+                if type(number) is int and number > 0:
+                    return True
+            else:
                 return True
         elif (type(item.get("number")) is int and item["number"] > 0
               and str(item.get("url") or "").startswith("https://github.com/")):
@@ -2121,7 +2127,7 @@ def _github_verified_mutation_summary(rows):
                     continue
                 summaries.append(f"- {repository} 分支 {branch}（基于 {sha}）")
             elif tool == "github.merge_pull_request":
-                number = item.get("number")
+                number = item.get("pull_number") or item.get("number") or args.get("pull_number")
                 sha = item.get("merge_commit_sha")
                 if (type(number) is not int or number <= 0
                         or not re.fullmatch(r"[0-9a-fA-F]{40}", str(sha or ""))):
