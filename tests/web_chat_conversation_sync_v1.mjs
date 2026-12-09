@@ -1086,7 +1086,7 @@ test("conversation delta coalesces an SSE event received during an in-flight pul
   });
   const start=source.indexOf("  function canPullConversationDelta(");
   const end=source.indexOf("  function scheduleConversationSync(",start);
-  const pull=vm.runInContext(retentionHelpers+source.slice(start,end)+"\\npullConversationDelta",ctx);
+  const pull=vm.runInContext(retentionHelpers+source.slice(start,end)+"\npullConversationDelta",ctx);
 
   const first=pull();
   assert.equal(calls,1);
