@@ -215,9 +215,10 @@ class VideoProjectWorkflowStore:
                 "UPDATE stages SET status='failed',last_error=?,lease_token='',lease_expires_at=0,updated_at=? WHERE task_id=? AND stage_id=? AND lease_token=?",
                 (str(error)[:1200], now, task_id, stage_id, token),
             )
+            project_status = "created" if not stage_id else "implementing"
             conn.execute(
-                "UPDATE projects SET status='implementing',last_error=?,lease_token='',lease_expires_at=0,updated_at=? WHERE task_id=? AND lease_token=?",
-                (str(error)[:1200], now, task_id, token),
+                "UPDATE projects SET status=?,last_error=?,lease_token='',lease_expires_at=0,updated_at=? WHERE task_id=? AND lease_token=?",
+                (project_status, str(error)[:1200], now, task_id, token),
             )
 
     def stage_outputs(self, task_id: str) -> list[dict[str, Any]]:
