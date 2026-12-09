@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const state = { user:null, userId:"", keyId:"", references:[], pending:[], tasks:[], activeId:"", busy:false, poll:null, toast:null, githubStatus:null, reviewing:false };
+  const state = { user:null, userId:"", keyId:"", references:[], pending:[], tasks:[], activeId:"", busy:false, poll:null, toast:null, githubStatus:null, reviewing:false, activeTask:null, reviewAttemptedForTask:"" };
   const statuses = {planning:"AI 规划中",queued:"等待渲染",rendering:"逐帧渲染",encoding:"合成 MP4",validating:"校验中",completed:"已完成",failed:"失败",cancelled:"已取消",stalled:"任务中断"};
 
   function reqId() {
@@ -56,6 +56,7 @@
     $("videoNextStageButton").addEventListener("click",runNextStage);
     $("videoAuditButton").addEventListener("click",runFinalAudit);
     $("videoSyncGitHubButton").addEventListener("click",runGitHubSync);
+    $("videoReviewRenderButton").addEventListener("click",()=>maybeReviewRenderedTask(state.activeTask,true));
     $("videoGithubAuthorizeButton").addEventListener("click",()=>window.location.assign("/api/user/plugins/oauth/github/start?access=write"));
     $("videoCancelButton").addEventListener("click",cancelTask);
     $("videoViewSceneButton").addEventListener("click",()=>{$("videoSceneDetails").hidden=false;$("videoSceneDetails").open=!$("videoSceneDetails").open;});
@@ -254,7 +255,10 @@
     $("videoNextStageButton").disabled=state.busy || project.status==="planning";
     $("videoNextStageButton").textContent=(project.stages || []).some(x=>x.status==="failed")?"重试当前阶段":"继续下一阶段";
     $("videoAuditButton").hidden=!done || audited;$("videoAuditButton").disabled=state.busy;
-    $("videoProjectNote").textContent=audited?"最终审查已完成，视频已提交渲染队列。":done?"所有开发阶段已完成，请单独执行最终审查 / 修复。":"每次操作只会发起一条独立 GPT-6 请求；刷新或重新登录后可继续未完成阶段。";
+    const reviewApproved=Boolean(project.review && project.review.approved===true);
+    $("videoProjectNote").textContent=reviewApproved?"GPT-6 视觉审查已通过，最终 MP4 可以交付。":state.reviewing?"渲染完成，GPT-6 正在检查每个镜头的画面…":audited?"最终场景已集成，等待渲染与视觉审查。":done?"所有开发阶段已完成，请单独执行最终审查 / 修复。":"每次操作只会发起一条独立 GPT-6 请求；进度会自动保存。";
+    $("videoReviewRenderButton").hidden=!project.audit || reviewApproved || !state.activeTask || state.activeTask.status!=="completed";
+    $("videoReviewRenderButton").disabled=state.busy || state.reviewing;
     const sync=project.github_sync || null;
     const syncEnabled=project.github_sync_enabled===true;
     $("videoSyncGitHubButton").hidden=!syncEnabled || (sync && sync.status==="synced");
@@ -292,6 +296,7 @@
     finally{busy(false);if(state.project)renderProject(state.project);}
   }
   function renderTask(task){
+    state.activeTask=task || null;
     if(!task){
       $("videoOutputTitle").textContent="视频预览";$("videoOutputSubtitle").textContent="生成完成后会在这里播放和下载。";
       $("videoTaskStatus").textContent="等待创作";$("videoTaskStatus").className="video-status-pill idle";
@@ -330,7 +335,9 @@
     try{
       const task=await api("/api/user/video/tasks/"+encodeURIComponent(id));
       state.activeId=id;renderTaskList();renderTask(task);await loadProject(id);
-      if(["queued","rendering","encoding","validating"].includes(task.status))startPolling();else stopPolling();
+      if(["queued","rendering","encoding","validating"].includes(task.status))startPolling();
+      else if(task.status==="completed"){stopPolling();await maybeReviewRenderedTask(task);}
+      else stopPolling();
     }catch(err){error(err.message || "无法读取视频任务");}
   }
   async function cancelTask(){
@@ -338,18 +345,53 @@
     try{const task=await api("/api/user/video/tasks/"+encodeURIComponent(state.activeId)+"/cancel",{method:"POST"});renderTask(task);await refreshTasks();toast("已提交取消请求");}
     catch(err){error(err.message || "取消任务失败");}
   }
+  async function maybeReviewRenderedTask(task,force){
+    if(!task || task.status!=="completed" || !state.project || !state.project.audit)return;
+    if(state.project.review && state.project.review.approved===true)return;
+    if(state.reviewing)return;
+    if(!force && state.reviewAttemptedForTask===task.id)return;
+    state.reviewAttemptedForTask=task.id;state.reviewing=true;
+    if(state.project)renderProject(state.project);
+    try{
+      const result=await api("/api/user/video/projects/"+encodeURIComponent(task.id)+"/render-review",{method:"POST"});
+      state.project=result.project;renderTask(result.task);renderProject(state.project);
+      if(result.review_status==="repair_queued"){
+        toast("GPT-6 已修复画面问题，正在重新渲染");
+        startPolling();
+      }else if(result.review_status==="approved"){
+        toast("GPT-6 画面检查通过，视频已完成");
+        await refreshTasks();
+      }else if(result.review_status==="failed"){
+        error("画面质量未通过自动检查，请查看审查记录。");
+        await refreshTasks();
+      }
+    }catch(err){
+      error(err.message || "GPT 画面检查失败，可点击「重新检查画面」重试");
+    }finally{
+      state.reviewing=false;
+      if(state.project)renderProject(state.project);
+    }
+  }
   function startPolling(){
     stopPolling();state.poll=window.setInterval(async()=>{
       if(!state.activeId || document.hidden)return;
-      try{const task=await api("/api/user/video/tasks/"+encodeURIComponent(state.activeId));renderTask(task);if(["completed","failed","cancelled","stalled"].includes(task.status)){stopPolling();await refreshTasks();}}
-      catch{}
+      try{
+        const task=await api("/api/user/video/tasks/"+encodeURIComponent(state.activeId));
+        renderTask(task);
+        if(task.status==="completed"){
+          stopPolling();await loadProject(state.activeId);
+          await maybeReviewRenderedTask(task);await refreshTasks();
+        }else if(["failed","cancelled","stalled"].includes(task.status)){
+          stopPolling();await refreshTasks();
+        }
+      }catch{}
     },2200);
   }
   function stopPolling(){if(state.poll!==null)window.clearInterval(state.poll);state.poll=null;}
   function newProject(){
     $("videoPrompt").value="";$("videoNegativePrompt").value="";$("videoPromptCount").textContent="0 / 8000";
     state.pending.forEach(item=>{if(item.objectUrl)URL.revokeObjectURL(item.objectUrl);});state.pending=[];state.activeId="";
-    $("videoReuseLastReference").checked=false;state.project=null;renderProject(null);renderReferences();renderTask(null);renderTaskList();error("");$("videoPrompt").focus();
+    $("videoReuseLastReference").checked=false;state.project=null;state.activeTask=null;state.reviewAttemptedForTask="";renderProject(null);renderReferences();renderTask(null);renderTaskList();error("");$("videoPrompt").focus();
   }
   async function initialize(){
     try{applyTheme(localStorage.getItem("chat2api.webchat.theme") || "light",false);}catch{applyTheme("light",false);}
