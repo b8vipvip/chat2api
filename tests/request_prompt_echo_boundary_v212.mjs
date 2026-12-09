@@ -58,7 +58,7 @@ const scope={isConnected:true,querySelector:()=>markdown,contains:n=>n===markdow
 const planner={prompt:"[chat2api Web Chat plugin-planner system instruction]"};
 assert.equal(context.exactPlan(planner,scope),rawPlan);
 assert.equal(JSON.parse(context.exactPlan(planner,scope)).tool_calls[0].arguments.content,exactCode);
-const longCode="def main():\\n"+Array.from({length:1200},(_,i)=>"    value_"+i+" = "+i+"\\n").join("")+"    return value_1199\\n";
+const longCode="def main():\n"+Array.from({length:1200},(_,i)=>"    value_"+i+" = "+i+"\n").join("")+"    return value_1199\n";
 const longPlan=JSON.stringify({tool_calls:[{name:"github.create_file",arguments:{content:longCode}}]});
 assert.ok(longPlan.length>12000 && longPlan.length<64000);
 markdown.textContent=longPlan;
