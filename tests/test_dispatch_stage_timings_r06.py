@@ -618,8 +618,9 @@ def test_request_v6_reports_browser_readiness_stages_after_content_ack() -> None
     assert "dispatchElapsedMs(active)" in started
     assert "active.dispatchStageEvidence" in started
 
-    failure = run_request[run_request.index("} catch (error) {"):
-                          run_request.index("} finally {")]
+    failure_start = run_request.index("} catch (error) {")
+    failure_end = run_request.index("} finally {", failure_start)
+    failure = run_request[failure_start:failure_end]
     assert "request_v6_dispatch_elapsed_ms" in failure
     assert "request_v6_dispatch_stage_evidence_v1" in failure
 
