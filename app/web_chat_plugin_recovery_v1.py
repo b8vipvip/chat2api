@@ -1254,10 +1254,6 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False, write
         for r in rows):
         return False
     repos = {repo for repo in _REPO.findall(user_text) if _REPO_EXACT.fullmatch(repo)}
-    if tool in _GITHUB_WRITE_TOOLS:
-        current_repos = {repo for repo in _REPO.findall(str(write_intent_text or "")) if _REPO_EXACT.fullmatch(repo)}
-        if repository not in current_repos and not (len(repos) == 1 and repository in repos):
-            return False
     issues,pulls,mail,refs,files,dirs,commits,runs,jobs,steps,threads,pr_files,patch_offsets,artifacts,linked_issue_cursors,compare_file_offsets = set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set()
     artifact_files, artifact_offsets = set(), set()
     directory_pages, file_shas, default_branches = {}, set(), {}
@@ -1493,6 +1489,10 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False, write
     repository=args.get("repository")
     if not isinstance(repository,str) or not _REPO_EXACT.fullmatch(repository) or repository not in repos:
         return False
+    if tool in _GITHUB_WRITE_TOOLS:
+        current_repos = {repo for repo in _REPO.findall(str(write_intent_text or "")) if _REPO_EXACT.fullmatch(repo)}
+        if repository not in current_repos and not (len(repos) == 1 and repository in repos):
+            return False
     if "issue_number" in _TOOLS[tool] or "pull_number" in _TOOLS[tool]:
         key="issue_number" if "issue_number" in _TOOLS[tool] else "pull_number"
         n=args.get(key)

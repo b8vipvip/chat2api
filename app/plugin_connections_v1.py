@@ -240,17 +240,22 @@ def _github_log_excerpt(value: str, limit: int = 24000) -> tuple[str, list[str],
 
 
 def _github_artifact_redact(value: str) -> str:
-    value = re.sub(r"\\bgh[pousr]_[A-Za-z0-9_]{20,}\\b", "[REDACTED_GITHUB_TOKEN]", value)
-    value = re.sub(r"\\bgithub_pat_[A-Za-z0-9_]{20,}\\b", "[REDACTED_GITHUB_TOKEN]", value)
-    value = re.sub(r"(?i)(\\bBearer\\s+)[A-Za-z0-9._~+/-]{16,}", r"\\1[REDACTED]", value)
+    value = re.sub(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b", "[REDACTED_GITHUB_TOKEN]", value)
+    value = re.sub(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b", "[REDACTED_GITHUB_TOKEN]", value)
+    value = re.sub(r"(?i)(\bBearer\s+)[A-Za-z0-9._~+/-]{16,}", r"\1[REDACTED]", value)
     value = re.sub(
-        r"""(?im)^(\\s*(?:password|secret|api[_-]?key|access[_-]?token|refresh[_-]?token)\\s*[:=]\\s*)['"]?[^'";,\\s]{8,}""",
-        r"\\1[REDACTED]",
+        r"""(?i)(["']?(?:password|secret|client[_-]?secret|private[_-]?key|api[_-]?key|access[_-]?token|refresh[_-]?token|github[_-]?token|aws[_-]?secret[_-]?access[_-]?key)["']?\s*[:=]\s*["']?)[^"' ,;}]{8,}""",
+        r"\1[REDACTED]",
         value,
     )
-    value = re.sub(r"\\bAKIA[0-9A-Z]{16}\\b", "[REDACTED_AWS_KEY]", value)
+    value = re.sub(
+        r"-----BEGIN ([A-Z ]*PRIVATE KEY)-----.*?-----END \1-----",
+        "[REDACTED_PRIVATE_KEY]",
+        value,
+        flags=re.DOTALL,
+    )
+    value = re.sub(r"\bAKIA[0-9A-Z]{16}\b", "[REDACTED_AWS_KEY]", value)
     return value
-
 
 def _github_artifact_archive_result(
     archive_bytes: bytes, *, repository: str, run_id: int, artifact_id: int,
