@@ -3294,6 +3294,8 @@ def test_mode1_unverified_write_claim_and_transcript_echo_guards():
     assert not recovery._github_write_authorized("github.create_branch", "不要创建 feature/snake 分支。")
     assert not recovery._github_write_authorized("github.create_branch", "不创建 feature/snake 分支。")
     assert not recovery._github_write_authorized("github.create_file", "不写入 snake_game.py。")
+    assert not recovery._github_write_authorized("github.create_branch", "不用创建 feature/snake 分支。")
+    assert not recovery._github_write_authorized("github.create_file", "我不想写入 snake_game.py。")
     assert recovery._github_write_success_claim("已经把 snake_game.py 写入 wikia2/test-git。")
     assert recovery._github_write_success_claim("The changes were successfully pushed to GitHub.")
     assert not recovery._github_write_success_claim("尚未成功写入，系统已停止。")
