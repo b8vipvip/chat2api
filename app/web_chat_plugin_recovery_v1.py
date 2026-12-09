@@ -3501,15 +3501,16 @@ async def recover_one(app, key):
             if write_failed:
                 text = ""
             elif write_verified:
-                # Preserve a verified successful write even if an older Worker
-                # leaked role labels into Mode 1 prose. Rebuild the final answer
-                # exclusively from durable server readback receipts.
-                verified_summary = _github_verified_mutation_summary(mutation_rows)
-                text = "GitHub 写入已通过服务端回读验证。"
-                if verified_summary:
-                    text += "\n\n" + "\n".join(verified_summary)
+                # The receipt-backed summary below replaces copied role transcripts.
+                text = ""
             else:
                 raise ValueError("unverified Mode 1 assistant boundary")
+        if write_verified and not _github_mode1_final_covers_verified_mutations(text, mutation_rows):
+            # Mode 1 prose is not the authority for repository paths or commit
+            # IDs. Replace omissions, wrong paths/SHAs and raw API/tool dumps
+            # with the exact durable GitHub readback receipts.
+            text = "GitHub 写入已通过服务端回读验证。"
+            text += "\n\n" + "\n".join(verified_mutation_summary)
         if write_failed:
             # No Mode 1 prose can override a missing or partial server write
             # receipt. In particular, do not append a second model narrative
