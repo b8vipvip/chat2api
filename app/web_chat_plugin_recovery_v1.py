@@ -1663,7 +1663,10 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False, write
 def _parse_plan(text, user_text, journal, bindings, remaining, *, original=False, context_journal=None, write_intent_text=None, allowed_file_ids=None):
     candidate = str(text or "").strip().lstrip("\ufeff")
     if len(candidate) > 64000:
-        return []
+        raise ValueError(
+            "Mode 2 planner JSON exceeds the 64,000-character safety budget; "
+            "split the requested write into smaller files and retry"
+        )
     if candidate.startswith("```"):
         lines = candidate.splitlines()
         fence = lines[0].strip().lower()

@@ -1437,7 +1437,14 @@
   function canPullConversationDelta() {
     return Boolean(state.user && state.remoteSyncReady && !state.streaming && !state.voiceActive &&
       !state.pendingImages.length && !state.pendingFiles.length && !state.recoveryInFlight.size &&
-      !state.pendingConversationDeletes.size && !state.remoteSyncInFlight.size && !state.remoteSyncTimers.size);
+      !state.pendingConversationDeletes.size && !state.remoteSyncInFlight.size);
+  }
+
+  function drainPendingConversationDelta() {
+    if (!state.remoteDeltaPending || !canPullConversationDelta()) return false;
+    state.remoteDeltaPending = false;
+    void pullConversationDelta();
+    return true;
   }
 
   async function pullConversationDelta() {
@@ -1527,10 +1534,7 @@
       state.remoteDeltaInFlight = false;
       // SSE events can arrive while this request is in flight. Do not lose the
       // newest revision when the first response was fetched before that write.
-      if (state.remoteDeltaPending && canPullConversationDelta()) {
-        state.remoteDeltaPending = false;
-        void pullConversationDelta();
-      }
+      drainPendingConversationDelta();
     }
   }
 
@@ -1671,6 +1675,7 @@
     } finally {
       inFlight.delete(conversationId);
       if (sameAccount() && state.remoteSyncAgain.delete(conversationId)) scheduleConversationSync(conversationId, 150);
+      if (sameAccount()) drainPendingConversationDelta();
     }
   }
 
@@ -1743,7 +1748,10 @@
       toast("服务器未确认删除，已保留对话；请稍后重试：" + error.message);
     } finally {
       pendingDeletes.delete(conversationId);
-      if (sameAccount()) renderAll();
+      if (sameAccount()) {
+        renderAll();
+        drainPendingConversationDelta();
+      }
     }
   }
 
@@ -7200,6 +7208,7 @@
       saveHistory();
       if (currentConversation()?.id === conversation.id) renderMessages();
       resizeComposer();
+      drainPendingConversationDelta();
     }
   }
 

@@ -4389,3 +4389,18 @@ def test_prior_artifact_locator_summary_preserves_only_safe_file_paths_and_offse
     assert item["files"] == [{"path":"reports/results.txt"}]
     assert item["pagination"]["next_offset"] == 24000
     assert item["pagination"]["has_more"] is True
+
+
+
+def test_oversized_mode2_planner_json_fails_closed_instead_of_becoming_an_empty_plan():
+    candidate = '{"tool_calls":[]}' + (" " * 64001)
+    with pytest.raises(ValueError, match="64,000-character safety budget"):
+        recovery._parse_plan(
+            candidate,
+            "@github 帮我把游戏写入 wikia2/test-git 仓库。",
+            [],
+            {"github"},
+            3,
+            original=True,
+            write_intent_text="@github 帮我把游戏写入 wikia2/test-git 仓库。",
+        )

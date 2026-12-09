@@ -204,6 +204,8 @@ def test_runtime_contract_payload_names_each_version_surface():
     assert payload["features"]["web_chat_github_planner_roleless_fallback_64k_v1"] is True
     assert payload["features"]["web_chat_github_planner_json_whitespace_preserved_v1"] is True
     assert payload["features"]["web_chat_github_planner_json_budget_64k_v1"] is True
+    assert payload["features"]["web_chat_github_planner_oversize_fail_closed_v1"] is True
+    assert payload["features"]["web_chat_conversation_delta_debounce_safe_v1"] is True
     assert payload["features"]["web_chat_native_dom_utf16_text_count_v1"] is True
     assert payload["features"]["web_chat_conversation_delta_inflight_coalescing_v1"] is True
     assert payload["features"]["web_chat_bracketed_transcript_boundary_v1"] is True

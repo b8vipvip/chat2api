@@ -865,7 +865,7 @@ test("server-finalized Mode 1 answer is delivered over conversation delta", asyn
     user:{user_id:"alice"},storageKey:"alice",remoteSyncReady:true,
     streaming:false,voiceActive:false,pendingImages:[],pendingFiles:[],
     recoveryInFlight:new Map(),pendingConversationDeletes:new Set(),
-    remoteSyncInFlight:new Map(),remoteSyncTimers:new Map(),remoteDeltaInFlight:false,
+    remoteSyncInFlight:new Map(),remoteSyncTimers:new Map([["c2a_final_delta_0001",123]]),remoteDeltaInFlight:false,
     remoteSyncFingerprints:new Map(),remoteSyncRetryCounts:new Map(),
     conversations:[conversation],activeConversationId:conversation.id,
     streamingConversationId:"",searchController:null,searchResults:null,sidebarPage:"",
@@ -892,6 +892,69 @@ test("server-finalized Mode 1 answer is delivered over conversation delta", asyn
   assert.equal(delivered.recoveryStatus,"completed");
   assert.equal(state.conversations[0].serverRevision,2);
   assert.equal(renders,1);
+});
+
+
+test("conversation debounce timers do not starve a server-finalized Mode 1 answer", async () => {
+  const conversation = {
+    id:"c2a_delta_debounce_0001",title:"local title",updatedAt:"2026-12-09T10:02:00Z",serverRevision:1,
+    messages:[
+      {id:"user",role:"user",content:"@github write the game"},
+      {id:"assistant",role:"assistant",content:"",requestId:"",pending:true,recoveryStatus:"tool_planning"},
+    ],
+  };
+  const finalRow = {
+    ...conversation,title:"server title",updatedAt:"2026-12-09T10:01:00Z",revision:2,
+    messages:[
+      conversation.messages[0],
+      {id:"assistant",role:"assistant",content:"verified final answer",requestId:"req_plugin_final_debounce",
+        pending:false,recoveryStatus:"completed"},
+    ],
+  };
+  const state = {
+    user:{user_id:"alice"},storageKey:"alice",remoteSyncReady:true,
+    streaming:false,voiceActive:false,pendingImages:[],pendingFiles:[],
+    recoveryInFlight:new Set(),pendingConversationDeletes:new Set(),
+    remoteSyncInFlight:new Map(),remoteSyncTimers:new Map([[conversation.id,99]]),
+    remoteDeltaInFlight:false,remoteDeltaPending:false,
+    remoteSyncFingerprints:new Map(),remoteSyncRetryCounts:new Map(),
+    conversations:[conversation],activeConversationId:conversation.id,
+    streamingConversationId:"",searchController:null,searchResults:null,sidebarPage:"",
+  };
+  let renders=0;
+  const ctx=vm.createContext({
+    state,MAX_CONVERSATIONS:15,mergeConversation,
+    fetchConversationMutation:async()=>({response:{ok:true},result:{data:[finalRow]}}),
+    normalizeConversationRow:row=>({...row,serverRevision:row.revision}),
+    serverConversationPayload:row=>row,
+    persistHistorySnapshot(){},scheduleConversationSync(){},
+    selectAvailableTextModel(){},currentConversation(){return state.conversations[0];},
+    renderAll(){renders++;},hydrateNativeSnapshots(){},loadLibraryPage(){},
+    recordClientDiagnostic(){},
+  });
+  const start=source.indexOf("  function canPullConversationDelta(");
+  const end=source.indexOf("  function scheduleConversationSync(",start);
+  const pull=vm.runInContext(retentionHelpers+source.slice(start,end)+"\npullConversationDelta",ctx);
+  await pull();
+  const delivered=state.conversations[0].messages.find(message=>message.id==="assistant");
+  assert.equal(delivered.content,"verified final answer");
+  assert.equal(delivered.pending,false);
+  assert.equal(delivered.recoveryStatus,"completed");
+  assert.equal(state.conversations[0].title,"local title","local unsynced metadata is preserved");
+  assert.equal(state.conversations[0].serverRevision,2);
+  assert.equal(renders,1);
+});
+
+
+test("deferred conversation deltas drain when sync, delete and recovery gates release", () => {
+  const syncStart=source.indexOf("  async function syncConversationToServer(");
+  const deleteStart=source.indexOf("  async function deleteConversationFromServer(",syncStart);
+  const recoveryStart=source.indexOf("  async function recoverPendingMessage(");
+  const recoveryEnd=source.indexOf("  function assistantMessageForRequest(",recoveryStart);
+  assert.ok(syncStart>0&&deleteStart>syncStart&&recoveryStart>0&&recoveryEnd>recoveryStart);
+  assert.match(source.slice(syncStart,deleteStart),/inFlight\.delete\(conversationId\);[\s\S]*drainPendingConversationDelta\(\);/);
+  assert.match(source.slice(deleteStart,recoveryStart),/pendingDeletes\.delete\(conversationId\);[\s\S]*drainPendingConversationDelta\(\);/);
+  assert.match(source.slice(recoveryStart,recoveryEnd),/recoveryInFlight\.delete\(recoveryKey\);[\s\S]*drainPendingConversationDelta\(\);/);
 });
 
 
