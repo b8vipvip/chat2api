@@ -580,6 +580,62 @@ class VideoGenerationStore:
             updated = conn.execute("SELECT * FROM video_tasks WHERE id=?", (task_id,)).fetchone()
         return self._task(updated)
 
+    def requeue_after_visual_review(
+        self, task_id: str, user_id: str, owner_key_id: str, scene_spec: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        encoded = json.dumps(scene_spec, ensure_ascii=False, separators=(",", ":"))
+        job_dir = self.jobs_dir / task_id
+        if job_dir.is_symlink() or not job_dir.is_dir():
+            raise ValueError("video task directory is invalid")
+        temporary = job_dir / "scene_spec.json.tmp"
+        os.replace(temporary, job_dir / "scene_spec.json") if temporary.exists() else None
+        temporary.write_text(encoded, encoding="utf-8")
+        os.replace(temporary, job_dir / "scene_spec.json")
+        now = _now()
+        with self._db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """SELECT status,cancel_requested FROM video_tasks
+                   WHERE id=? AND owner_user_id=? AND owner_key_id=?""",
+                (task_id, user_id, owner_key_id),
+            ).fetchone()
+            if row is None:
+                return None
+            if row["status"] != "completed" or bool(row["cancel_requested"]):
+                raise ValueError("only a completed, non-cancelled render can be requeued for visual repair")
+            conn.execute(
+                """UPDATE video_tasks SET scene_spec_json=?,status='queued',
+                   stage='GPT 画面审查已修复场景，等待逐镜头重新渲染',
+                   progress=12,error='',output_relpath='',output_sha256='',output_bytes=0,
+                   cancel_requested=0,renderer_lease='',lease_expires_at=0,
+                   completed_at='',updated_at=? WHERE id=? AND owner_user_id=? AND owner_key_id=?""",
+                (encoded, now, task_id, user_id, owner_key_id),
+            )
+            updated = conn.execute("SELECT * FROM video_tasks WHERE id=?", (task_id,)).fetchone()
+        return self._task(updated)
+
+    def fail_visual_review(
+        self, task_id: str, user_id: str, owner_key_id: str, error: str,
+    ) -> dict[str, Any] | None:
+        with self._db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """SELECT status FROM video_tasks
+                   WHERE id=? AND owner_user_id=? AND owner_key_id=?""",
+                (task_id, user_id, owner_key_id),
+            ).fetchone()
+            if row is None:
+                return None
+            if row["status"] == "completed":
+                conn.execute(
+                    """UPDATE video_tasks SET status='failed',stage='最终画面检查未通过',
+                       error=?,output_relpath='',output_sha256='',output_bytes=0,updated_at=?
+                       WHERE id=? AND owner_user_id=? AND owner_key_id=?""",
+                    (str(error)[:1200], _now(), task_id, user_id, owner_key_id),
+                )
+            updated = conn.execute("SELECT * FROM video_tasks WHERE id=?", (task_id,)).fetchone()
+        return self._task(updated)
+
     def cancel_task(self, task_id: str, user_id: str, owner_key_id: str) -> dict[str, Any] | None:
         now = _now()
         with self._db() as conn:
