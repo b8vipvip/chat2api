@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import shutil
 import sqlite3
 import time
@@ -24,6 +25,7 @@ from .video_generation_v1 import _PRIVATE_HEADERS, validate_scene_spec
 from .responses_multimodal_input_v183 import validate_image_file
 
 _TERMINAL = {"completed", "failed", "cancelled", "stalled"}
+_GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
 
 
 class VideoProjectWorkflowStore:
@@ -50,6 +52,16 @@ class VideoProjectWorkflowStore:
                 last_error TEXT NOT NULL DEFAULT '', commit_sha TEXT NOT NULL DEFAULT '',
                 updated_at REAL NOT NULL, PRIMARY KEY(task_id, stage_id)
             )""")
+            for column, definition in (
+                ("github_repository", "TEXT NOT NULL DEFAULT ''"),
+                ("github_sync_enabled", "INTEGER NOT NULL DEFAULT 0"),
+                ("github_sync_json", "TEXT NOT NULL DEFAULT ''"),
+                ("review_json", "TEXT NOT NULL DEFAULT ''"),
+                ("review_attempts", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                existing = {row[1] for row in conn.execute("PRAGMA table_info(projects)").fetchall()}
+                if column not in existing:
+                    conn.execute("ALTER TABLE projects ADD COLUMN " + column + " " + definition)
             conn.execute("CREATE INDEX IF NOT EXISTS video_project_stage_order_idx ON stages(task_id, ordinal)")
 
     @contextmanager
@@ -66,7 +78,13 @@ class VideoProjectWorkflowStore:
         finally:
             conn.close()
 
-    def ensure(self, task: dict[str, Any], user_id: str, key_id: str) -> None:
+    def ensure(self, task: dict[str, Any], user_id: str, key_id: str, *,
+               github_repository: str = "", github_sync_enabled: bool = False) -> None:
+        repository = str(github_repository or "").strip()
+        if github_sync_enabled and not _GITHUB_REPO_RE.fullmatch(repository):
+            raise ValueError("GitHub 同步仓库必须使用 owner/repo 格式")
+        if not github_sync_enabled:
+            repository = ""
         now = time.time()
         project_dir = self.root / task["id"]
         project_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -85,9 +103,15 @@ class VideoProjectWorkflowStore:
             shutil.copytree(job_references, project_references)
         with self.db() as conn:
             conn.execute(
-                """INSERT OR IGNORE INTO projects(task_id,owner_user_id,owner_key_id,status,created_at,updated_at)
-                   VALUES(?,?,?,'created',?,?)""",
-                (task["id"], user_id, key_id, now, now),
+                """INSERT OR IGNORE INTO projects
+                   (task_id,owner_user_id,owner_key_id,status,github_repository,github_sync_enabled,created_at,updated_at)
+                   VALUES(?,?,?,'created',?,?,?,?)""",
+                (task["id"], user_id, key_id, repository, int(bool(github_sync_enabled)), now, now),
+            )
+            conn.execute(
+                """UPDATE projects SET github_repository=?,github_sync_enabled=?,updated_at=?
+                   WHERE task_id=? AND owner_user_id=? AND owner_key_id=? AND status='created'""",
+                (repository, int(bool(github_sync_enabled)), now, task["id"], user_id, key_id),
             )
 
     def get(self, task_id: str, user_id: str, key_id: str) -> dict[str, Any] | None:
@@ -104,6 +128,9 @@ class VideoProjectWorkflowStore:
         value = dict(project)
         value["plan"] = json.loads(value.pop("plan_json")) if value.get("plan_json") else None
         value["audit"] = json.loads(value.pop("audit_json")) if value.get("audit_json") else None
+        value["github_sync"] = json.loads(value.pop("github_sync_json")) if value.get("github_sync_json") else None
+        value["review"] = json.loads(value.pop("review_json")) if value.get("review_json") else None
+        value["github_sync_enabled"] = bool(value.get("github_sync_enabled"))
         value.pop("lease_token", None)
         value.pop("lease_expires_at", None)
         value["stages"] = []
@@ -268,6 +295,17 @@ class VideoProjectWorkflowStore:
             "raise SystemExit(subprocess.call(command))\n"
         )
         (stage_dir / "render_shot.py").write_text(renderer_source, encoding="utf-8")
+        stage_record = {
+            "stage_id": stage_id,
+            "output": output,
+            "renderer_source": renderer_source,
+            "renderer": "chat2api-video-dsl-v1",
+            "status": "completed",
+        }
+        stage_record_path = stage_dir / "stage.json"
+        stage_record_tmp = stage_dir / "stage.json.tmp"
+        stage_record_tmp.write_text(json.dumps(stage_record, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(stage_record_tmp, stage_record_path)
         with self.db() as conn:
             conn.execute("BEGIN IMMEDIATE")
             changed = conn.execute(
@@ -295,6 +333,14 @@ class VideoProjectWorkflowStore:
                 (project_status, str(error)[:1200], now, task_id, token),
             )
 
+    def set_github_sync(self, task_id: str, value: dict[str, Any]) -> None:
+        encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        with self.db() as conn:
+            conn.execute(
+                "UPDATE projects SET github_sync_json=?,updated_at=? WHERE task_id=?",
+                (encoded, time.time(), task_id),
+            )
+
     def stage_outputs(self, task_id: str) -> list[dict[str, Any]]:
         with self.db() as conn:
             rows = conn.execute(
@@ -318,6 +364,120 @@ class VideoProjectWorkflowStore:
                    last_error='',updated_at=? WHERE task_id=? AND lease_token=?""",
                 (encoded, time.time(), task_id, token),
             )
+
+
+async def _github_tool(app: Any, user: dict[str, Any], tool_name: str,
+                       payload: dict[str, Any]) -> dict[str, Any]:
+    executor = getattr(app.state, "execute_plugin_provider_tool", None)
+    if not callable(executor):
+        raise HTTPException(503, "GitHub 插件执行器尚未安装")
+    response = await executor(user, "github", tool_name, payload)
+    status = int(getattr(response, "status_code", 200))
+    body = getattr(response, "body", None)
+    try:
+        value = json.loads(body.decode("utf-8")) if isinstance(body, bytes) else (
+            response if isinstance(response, dict) else {}
+        )
+    except (UnicodeDecodeError, ValueError, TypeError):
+        value = {}
+    if status >= 400:
+        detail = value.get("detail") if isinstance(value, dict) else None
+        raise HTTPException(status, str(detail or "GitHub 项目同步失败")[:1000])
+    if not isinstance(value, dict):
+        raise HTTPException(502, "GitHub 项目同步返回了无效数据")
+    return value
+
+
+async def sync_project_to_github(app: Any, workflow: VideoProjectWorkflowStore,
+                                 user: dict[str, Any], user_id: str, key_id: str,
+                                 task_id: str) -> dict[str, Any] | None:
+    project = workflow.get(task_id, user_id, key_id)
+    if not project or not project.get("github_sync_enabled"):
+        return None
+    repository = str(project.get("github_repository") or "")
+    if not _GITHUB_REPO_RE.fullmatch(repository):
+        state = {"status": "failed", "error": "GitHub 仓库名称无效", "repository": repository}
+        workflow.set_github_sync(task_id, state)
+        return state
+    project_dir = workflow.root / task_id
+    allowed = {
+        "README.md", "brief.json", "parameters.json", "plan.json", "project.json",
+        "audit.json", "integration/scene_spec.json", "render/render_manifest.json",
+        "render/review.json",
+    }
+    candidates = []
+    for path in project_dir.rglob("*"):
+        if not path.is_file() or path.is_symlink() or path.name.endswith(".tmp"):
+            continue
+        relative = path.relative_to(project_dir).as_posix()
+        if relative in allowed or (
+            relative.startswith("stages/") and path.name in {
+                "stage.json", "scene_spec.json", "render_shot.py",
+            }
+        ):
+            candidates.append((relative, path))
+    candidates.sort(key=lambda item: item[0])
+    synced_files = []
+    last_commit = str((project.get("github_sync") or {}).get("last_commit_sha") or "")
+    try:
+        for relative, path in candidates:
+            content = path.read_text(encoding="utf-8")
+            if len(content.encode("utf-8")) > 512 * 1024:
+                raise HTTPException(413, "项目文件超过 GitHub 文本写入限制：" + relative)
+            remote_path = "projects/" + task_id + "/" + relative
+            try:
+                current = await _github_tool(app, user, "get_file_contents", {
+                    "repository": repository, "path": remote_path,
+                })
+                rows = current.get("data") if isinstance(current.get("data"), list) else []
+                if not rows or not isinstance(rows[0], dict):
+                    raise HTTPException(502, "GitHub 文件回读缺少内容元数据：" + remote_path)
+                remote = rows[0]
+                if not remote.get("truncated") and remote.get("content") == content:
+                    synced_files.append({"path": remote_path, "status": "unchanged"})
+                    continue
+                sha = str(remote.get("sha") or "")
+                if not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
+                    raise HTTPException(502, "GitHub 文件回读缺少有效 Blob SHA：" + remote_path)
+                result = await _github_tool(app, user, "update_file", {
+                    "repository": repository, "path": remote_path, "content": content,
+                    "sha": sha, "message": "video " + task_id + ": update " + relative[:120],
+                })
+            except HTTPException as read_error:
+                if read_error.status_code != 404:
+                    raise
+                result = await _github_tool(app, user, "create_file", {
+                    "repository": repository, "path": remote_path, "content": content,
+                    "message": "video " + task_id + ": add " + relative[:120],
+                })
+            rows = result.get("data") if isinstance(result.get("data"), list) else []
+            item = rows[0] if rows and isinstance(rows[0], dict) else {}
+            commit_sha = str(item.get("commit_sha") or "")
+            if commit_sha:
+                last_commit = commit_sha
+            synced_files.append({
+                "path": remote_path, "status": item.get("operation") or "written",
+                "commit_sha": commit_sha, "readback_verified": item.get("readback_verified") is True,
+            })
+        state = {
+            "status": "synced", "repository": repository, "branch": "default",
+            "last_commit_sha": last_commit, "files": synced_files,
+            "updated_at": time.time(),
+        }
+    except HTTPException as error:
+        state = {
+            "status": "uncertain" if error.status_code in {409, 502, 503, 504} else "failed",
+            "repository": repository, "last_commit_sha": last_commit,
+            "files": synced_files, "error": str(error.detail)[:1000],
+            "updated_at": time.time(),
+        }
+    except (OSError, UnicodeError, ValueError) as error:
+        state = {
+            "status": "failed", "repository": repository, "last_commit_sha": last_commit,
+            "files": synced_files, "error": str(error)[:1000], "updated_at": time.time(),
+        }
+    workflow.set_github_sync(task_id, state)
+    return state
 
 
 def _response_json(response: Any) -> dict[str, Any]:
