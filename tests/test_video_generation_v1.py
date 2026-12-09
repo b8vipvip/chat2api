@@ -372,3 +372,5 @@ def test_video_project_github_sync_writes_files_and_requires_verified_commit(tmp
     assert all(item["readback_verified"] for item in state["files"])
     assert any(path.endswith("stages/S01/scene_spec.json") for _, path in calls)
     assert any(path.endswith("stages/S01/render_shot.py") for _, path in calls)
+    persisted = workflow.get(task["id"], "user-a", "key-a")
+    assert persisted["stages"][0]["commit_sha"] == commit_sha
