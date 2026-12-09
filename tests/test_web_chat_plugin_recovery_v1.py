@@ -3289,6 +3289,92 @@ def test_write_without_verified_mutation_does_not_become_completed(tmp_path, mon
     assert "本轮未执行任何 GitHub 写入" in answer["content"]
     assert "已成功写入" not in answer["content"]
 
+def test_mode1_unverified_write_claim_and_transcript_echo_guards():
+    assert recovery._github_write_success_claim("已经把 snake_game.py 写入 wikia2/test-git。")
+    assert recovery._github_write_success_claim("The changes were successfully pushed to GitHub.")
+    assert not recovery._github_write_success_claim("尚未成功写入，系统已停止。")
+    assert recovery._github_mode1_transcript_echo(
+        "任务正在核对。\n[user]\n请把代码写入仓库。\nChatGPT 说：已经完成。"
+    )
+    assert recovery._github_mode1_transcript_echo("你说：请继续。")
+    assert not recovery._github_mode1_transcript_echo("写入结果尚未确认，请检查仓库。")
+
+
+def test_partial_verified_github_write_discards_mode1_all_success_claim(tmp_path, monkeypatch):
+    prompt = "@github 帮我把 snake_game.py 写入 wikia2/test-git，并创建 feature/snake 分支。"
+    _, key, store, _binding = _fixture(
+        tmp_path, monkeypatch, initial=True, tool_event_limit=36, user_text=prompt,
+    )
+    repository = "wikia2/test-git"
+    commit_sha = "c" * 40
+    provider_calls, modes = [], []
+    planner_round = 0
+
+    async def provider(user, provider_name, tool, args):
+        provider_calls.append(tool)
+        if tool == "get_repository":
+            return JSONResponse({"data":[{
+                "full_name":repository,"default_branch":"main","private":False,
+            }]})
+        if tool == "list_directory":
+            return JSONResponse({"data":[{"path":"README.md","name":"README.md","type":"file"}],
+                "pagination":{"page":1,"has_more":False,"incomplete_results":False}})
+        if tool == "create_file":
+            return JSONResponse({"data":[{
+                "operation":"created","repository":repository,"path":"snake_game.py",
+                "branch":"main","commit_sha":commit_sha,"content_sha":"d"*40,
+                "readback_verified":True,
+                "url":"https://github.com/wikia2/test-git/blob/main/snake_game.py",
+            }]})
+        if tool == "create_branch":
+            return JSONResponse({"detail":"GitHub branch creation was rejected by repository rules."},
+                                status_code=409)
+        raise AssertionError("unexpected provider tool: " + tool)
+
+    async def adapter(body, request, client, rid, principal):
+        nonlocal planner_round
+        mode2 = request.scope.get("chat2api_plugin_execution") is True
+        modes.append("mode2" if mode2 else "mode1")
+        if mode2:
+            planner_round += 1
+            plans = {
+                1:[{"name":"github.get_repository","arguments":{"repository":repository}}],
+                2:[{"name":"github.list_directory","arguments":{
+                    "repository":repository,"path":"","ref":"main",
+                }}],
+                3:[{"name":"github.create_file","arguments":{
+                    "repository":repository,"path":"snake_game.py","content":"print('snake')",
+                    "message":"Add snake game","branch":"main",
+                }}],
+                4:[{"name":"github.create_branch","arguments":{
+                    "repository":repository,"branch":"feature/snake","base_ref":"main",
+                }}],
+            }
+            return JSONResponse({"choices":[{"message":{"content":json.dumps({
+                "tool_calls":plans.get(planner_round,[]),
+            })}}]})
+        return JSONResponse({"choices":[{"message":{"content":
+            "已经把 snake_game.py 写入仓库，并成功创建 feature/snake 分支。两个操作都已成功完成。"
+        }}]})
+
+    app = SimpleNamespace(state=SimpleNamespace(
+        web_chat_conversations=store, plugin_oauth_store=object(),
+        execute_plugin_provider_tool=provider, chat_completions_adapter=adapter,
+        telemetry=SimpleNamespace(get=lambda rid:None,get_many_persisted=lambda ids:{}),
+    ))
+    assert asyncio.run(recovery.recover_one(app,key)) is True
+    assert provider_calls == ["get_repository","list_directory","create_file","create_branch"]
+    assert modes == ["mode2","mode2","mode2","mode2","mode1"]
+    answer = store.get_for_user(*key[:2])["messages"][-1]
+    assert answer["recoveryStatus"] == "error"
+    assert "未全部完成" in answer["content"]
+    assert "snake_game.py" in answer["content"]
+    assert commit_sha in answer["content"]
+    assert "已经把 snake_game.py 写入" not in answer["content"]
+    assert "两个操作都已成功完成" not in answer["content"]
+    assert "GitHub 写入未执行或已被拒绝" in answer["content"]
+
+
 def test_github_file_write_journal_supports_file_references_without_inline_binary_payloads():
     file_id = "file_12345678"
     args = {
