@@ -1558,10 +1558,18 @@ def test_server_plugin_thinking_summary_is_durable_and_streamed_to_conversation_
     assert delta_message["thinkingSummary"]==checkpoint["thinking_summary"]
     assert delta_message["thinkingSteps"]==checkpoint["thinking_steps"]
 
+    generation_before_final = store.change_generation("alice")
+    revision_before_final = store.get_for_user("alice",cid)["revision"]
     assert store.finish_plugin_recovery("alice",cid,mid,holder,"PR 审查完成。",success=True)
     saved=store.get_for_user("alice",cid)
     final_message=saved["messages"][-1]
     assert final_message["pending"] is False
+    assert store.change_generation("alice") > generation_before_final
+    final_delta = store.delta_for_user("alice",{cid:revision_before_final})
+    assert len(final_delta) == 1
+    assert final_delta[0]["messages"][-1]["content"] == "PR 审查完成。"
+    assert final_delta[0]["messages"][-1]["pending"] is False
+    assert final_delta[0]["messages"][-1]["recoveryStatus"] == "completed"
     assert final_message["thinkingSummary"]==checkpoint["thinking_summary"]
     assert final_message["thinkingSteps"]==checkpoint["thinking_steps"]
     normalized=normalize_conversation(
