@@ -959,3 +959,10 @@ def test_native_planner_capture_preserves_request_scope_and_exact_code_bytes():
     result = subprocess.run(["node", "tests/request_prompt_echo_boundary_v212.mjs"],
                             cwd=ROOT, capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_worker_ui_mutation_lease_is_advertised():
+    from app.runtime_contract import RUNTIME_FEATURE_REVISION, SERVER_RUNTIME_VERSION, version_contract_payload
+    assert "worker-ui-mutation-lease-v1" in RUNTIME_FEATURE_REVISION
+    payload = version_contract_payload(FastAPI(version=SERVER_RUNTIME_VERSION))
+    assert payload["features"]["worker_ui_mutation_lease_v1"] is True

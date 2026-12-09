@@ -24,6 +24,7 @@
     version: 44, listener: null, recovered: 0, cleanedOnFailure: 0,
     retainedAfterUnconfirmedSubmit: 0, dispatchingRequestId: "",
     humanComposerInteractionAt: 0,
+    uiMutationLease: null,
   };
   globalThis[KEY] = state;
 
@@ -32,6 +33,74 @@
     .replace(/[\u200B-\u200D\uFEFF]/g, "")
     .replace(/\s+/g, " ")
     .trim();
+
+  const UI_MUTATION_LEASE_STALE_MS = 30000;
+  const UI_MUTATION_LEASE_WAIT_MS = 20000;
+
+  function uiMutationLeaseHandle(lease, purpose) {
+    let released = false;
+    return {
+      requestId: lease.requestId,
+      purpose: String(purpose || lease.purpose || "unknown").slice(0, 80),
+      assertActive() {
+        if (released || state.uiMutationLease !== lease) {
+          throw new Error("ChatGPT UI mutation lease is no longer held");
+        }
+        if (lease.cancelRequested) {
+          throw new Error("ChatGPT UI mutation lease was cancelled");
+        }
+        const activeId = String(v5?.active?.requestId || "");
+        if (activeId && activeId !== lease.requestId) {
+          throw new Error("ChatGPT composer is owned by another active request");
+        }
+        lease.updatedAt = Date.now();
+        return true;
+      },
+      release() {
+        if (released) return false;
+        released = true;
+        if (state.uiMutationLease === lease) state.uiMutationLease = null;
+        return true;
+      },
+    };
+  }
+
+  async function acquireUiMutationLease(requestId, purpose = "unknown", timeoutMs = UI_MUTATION_LEASE_WAIT_MS) {
+    const id = String(requestId || "").trim();
+    if (!id) throw new Error("ChatGPT UI mutation lease requires a request ID");
+    const startedAt = Date.now();
+    const maxWait = Math.max(250, Math.min(60000, Number(timeoutMs) || UI_MUTATION_LEASE_WAIT_MS));
+    while (state.uiMutationLease) {
+      const held = state.uiMutationLease;
+      const activeId = String(v5?.active?.requestId || "");
+      const age = Date.now() - Number(held.updatedAt || held.acquiredAt || 0);
+      if ((!activeId || activeId !== held.requestId) && age > UI_MUTATION_LEASE_STALE_MS) {
+        if (state.uiMutationLease === held) state.uiMutationLease = null;
+        continue;
+      }
+      if (Date.now() - startedAt >= maxWait) {
+        throw new Error("ChatGPT composer is busy with another UI mutation");
+      }
+      await delay(25);
+    }
+    const lease = {
+      requestId: id,
+      purpose: String(purpose || "unknown").slice(0, 80),
+      acquiredAt: Date.now(),
+      updatedAt: Date.now(),
+      cancelRequested: false,
+    };
+    state.uiMutationLease = lease;
+    return uiMutationLeaseHandle(lease, purpose);
+  }
+
+  function cancelUiMutationLease(requestId) {
+    const lease = state.uiMutationLease;
+    if (!lease || lease.requestId !== String(requestId || "")) return false;
+    lease.cancelRequested = true;
+    lease.updatedAt = Date.now();
+    return true;
+  }
 
   function visible(element) {
     if (!element) return false;
@@ -273,53 +342,67 @@
 
   async function clearIfStillOwned(expectedText, record, reason) {
     if (!record) return { cleared: false, reason: "no-record" };
-    if (!canClearOwnedDraft(record, reason)) return { cleared: false, reason: "active-request" };
-    if (generating()) return { cleared: false, reason: "generation-active" };
-    const current = composerText();
-    if (normalize(current) !== normalize(expectedText)) return { cleared: false, reason: "text-changed" };
-    const verified = await matchingRecord(current);
-    if (!verified || verified.request_id !== record.request_id) return { cleared: false, reason: "ownership-mismatch" };
-    // The ownership lookup awaited storage: recheck the live editor and
-    // active request before touching it. Never clear a different draft during
-    // retries or a newly dispatched request with identical text.
-    if (!canClearOwnedDraft(record, reason) || generating()
-        || composerText() !== normalize(expectedText)) {
-      return { cleared: false, reason: "ownership-changed" };
+    let lease = null;
+    try {
+      lease = await acquireUiMutationLease(record.request_id, `draft-cleanup:${reason}`);
+    } catch (_) {
+      return { cleared: false, reason: "ui-mutation-lease-busy" };
     }
-    const removedAttachments = removeAutomationAttachmentChips();
-    setComposerText(composer(), "");
-    let emptySamples = 0;
-    for (let attempt = 0; attempt < 24; attempt += 1) {
-      if (!canClearOwnedDraft(record, reason) || generating()) {
-        return { cleared: false, reason: "active-request" };
+    try {
+      lease.assertActive();
+      if (!canClearOwnedDraft(record, reason)) return { cleared: false, reason: "active-request" };
+      if (generating()) return { cleared: false, reason: "generation-active" };
+      const current = composerText();
+      if (normalize(current) !== normalize(expectedText)) return { cleared: false, reason: "text-changed" };
+      const verified = await matchingRecord(current);
+      if (!verified || verified.request_id !== record.request_id) return { cleared: false, reason: "ownership-mismatch" };
+      // The ownership lookup awaited storage: recheck the lease, live editor,
+      // and active request before touching the composer.
+      lease.assertActive();
+      if (!canClearOwnedDraft(record, reason) || generating()
+          || composerText() !== normalize(expectedText)) {
+        return { cleared: false, reason: "ownership-changed" };
       }
-      const observed = composerText();
-      if (observed && observed !== normalize(expectedText)) {
-        return { cleared: false, reason: "text-changed" };
-      }
-      if (!observed && composer()) {
-        if (++emptySamples >= 8) break;
-      } else {
-        emptySamples = 0;
-        if (observed && (attempt === 5 || attempt === 12 || attempt === 19)) {
-          setComposerText(composer(), "");
+      const removedAttachments = removeAutomationAttachmentChips();
+      lease.assertActive();
+      setComposerText(composer(), "");
+      let emptySamples = 0;
+      for (let attempt = 0; attempt < 24; attempt += 1) {
+        lease.assertActive();
+        if (!canClearOwnedDraft(record, reason) || generating()) {
+          return { cleared: false, reason: "active-request" };
         }
+        const observed = composerText();
+        if (observed && observed !== normalize(expectedText)) {
+          return { cleared: false, reason: "text-changed" };
+        }
+        if (!observed && composer()) {
+          if (++emptySamples >= 8) break;
+        } else {
+          emptySamples = 0;
+          if (observed && (attempt === 5 || attempt === 12 || attempt === 19)) {
+            lease.assertActive();
+            setComposerText(composer(), "");
+          }
+        }
+        await delay(75);
       }
-      await delay(75);
+      if (emptySamples < 8 || composerText()) return { cleared: false, reason: "clear-not-confirmed" };
+      await removeRecord(record.request_id);
+      resetLegacyMarkers();
+      state.recovered += 1;
+      return { cleared: true, reason, removedAttachments, requestId: record.request_id };
+    } finally {
+      lease.release();
     }
-    if (emptySamples < 8 || composerText()) return { cleared: false, reason: "clear-not-confirmed" };
-    await removeRecord(record.request_id);
-    resetLegacyMarkers();
-    state.recovered += 1;
-    return { cleared: true, reason, removedAttachments, requestId: record.request_id };
   }
-
   function noteHumanComposerInteraction(event) {
-    if (!event?.isTrusted || state.dispatchingRequestId || v5?.active) return;
+    if (!event?.isTrusted) return;
     const node = composer();
     const target = event.target;
     if (!node || !(target === node || node.contains?.(target))) return;
     state.humanComposerInteractionAt = Date.now();
+    if (state.dispatchingRequestId || v5?.active) return;
     if (event.type !== "pointerdown" && event.type !== "keydown") {
       const current = composerText(node);
       if (current) {
@@ -563,6 +646,8 @@
   };
 
   state.listener = listener;
+  state.acquireUiMutationLease = acquireUiMutationLease;
+  state.cancelUiMutationLease = cancelUiMutationLease;
   state.fingerprint = fingerprint;
   state.matchingRecord = matchingRecord;
   state.markSubmitted = markSubmitted;

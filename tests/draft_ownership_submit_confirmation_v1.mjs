@@ -178,3 +178,56 @@ const ownedDraftResponse = await new Promise(resolve => {
 assert.deepEqual(ownedDraftResponse, {ok: true, controller: "draft-ownership-v44"});
 assert.deepEqual(managedCalls, ["managed", "owner"]);
 assert.equal(managedOverlay.persistentFallbacks, 1);
+
+
+// The composer is a single shared UI resource: write/send and recovery cleanup
+// must serialize through one lease, and cancellation must invalidate the holder.
+const leaseStart = source.indexOf("  const UI_MUTATION_LEASE_STALE_MS = ");
+const leaseEnd = source.indexOf("  function visible(", leaseStart);
+assert.ok(leaseStart >= 0 && leaseEnd > leaseStart, "missing shared UI mutation lease helpers");
+const leaseState = {uiMutationLease: null};
+const leaseV5 = {active: null};
+const leaseContext = {
+  state: leaseState,
+  v5: leaseV5,
+  delay: ms => new Promise(resolve => setTimeout(resolve, ms)),
+};
+vm.runInNewContext(
+  source.slice(leaseStart, leaseEnd) +
+  "\\nthis.leaseProbe = {acquireUiMutationLease, cancelUiMutationLease};",
+  leaseContext,
+);
+const {acquireUiMutationLease, cancelUiMutationLease} = leaseContext.leaseProbe;
+const firstLease = await acquireUiMutationLease("req_write", "write-submit", 1000);
+assert.equal(firstLease.assertActive(), true);
+assert.equal(cancelUiMutationLease("other_request"), false);
+let secondLeaseAcquired = false;
+const secondLeasePromise = acquireUiMutationLease("req_cleanup", "draft-cleanup", 1000)
+  .then(lease => { secondLeaseAcquired = true; return lease; });
+await new Promise(resolve => setTimeout(resolve, 20));
+assert.equal(secondLeaseAcquired, false, "cleanup must wait while write/send owns the composer");
+assert.equal(cancelUiMutationLease("req_write"), true);
+assert.throws(() => firstLease.assertActive(), /cancelled/);
+firstLease.release();
+const secondLease = await secondLeasePromise;
+assert.equal(secondLeaseAcquired, true);
+assert.equal(secondLease.assertActive(), true);
+leaseV5.active = {requestId: "req_other_active"};
+assert.throws(() => secondLease.assertActive(), /another active request/);
+leaseV5.active = null;
+secondLease.release();
+assert.equal(leaseState.uiMutationLease, null);
+assert.ok(source.includes("acquireUiMutationLease(record.request_id"));
+assert.ok(source.includes("state.acquireUiMutationLease = acquireUiMutationLease"));
+assert.ok(requestSource.includes("acquireUiMutationLease?.("));
+assert.ok(requestSource.includes("cancelUiMutationLease?.(message.requestId)"));
+assert.ok(requestSource.includes("assertUiMutationLease(active);"));
+const humanStart = source.indexOf("  function noteHumanComposerInteraction(event) {");
+const humanEnd = source.indexOf("\\n  }", humanStart);
+const humanHandler = source.slice(humanStart, humanEnd);
+assert.ok(
+  humanHandler.indexOf("state.humanComposerInteractionAt = Date.now();")
+    < humanHandler.indexOf("if (state.dispatchingRequestId || v5?.active) return;"),
+  "trusted human interaction during an active request must protect the composer from cleanup",
+);
+console.log("Worker composer write/send/cancel/cleanup now share a request-scoped UI mutation lease");

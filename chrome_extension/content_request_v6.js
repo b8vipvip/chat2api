@@ -168,6 +168,20 @@
     return Boolean(button && visible(button) && !button.disabled && button.getAttribute("aria-disabled") !== "true");
   }
 
+  function assertUiMutationLease(active) {
+    if (active?.cancelled) {
+      throw new Error("ChatGPT request was cancelled before composer mutation completed");
+    }
+    const lease = active?.uiMutationLease;
+    if (!lease || typeof lease.assertActive !== "function") {
+      if (active?.requireUiMutationLease === true) {
+        throw new Error("Worker composer UI mutation lease is unavailable");
+      }
+      return true;
+    }
+    return lease.assertActive();
+  }
+
   function stopButton() {
     for (const selector of [
       "button[data-testid='stop-button']",
@@ -2102,6 +2116,7 @@
   // transactions on the *same* focused selection, never DOM assignment/paste,
   // and verify the exact final composer before any send is enabled.
   async function setComposerTextBatched(active, element, text) {
+    assertUiMutationLease(active);
     if (String(text || "").length < 8192
         || element instanceof HTMLTextAreaElement
         || element instanceof HTMLInputElement) {
@@ -2119,6 +2134,7 @@
     selection.addRange(range);
     let chunks=0;
     for(let offset=0;offset<text.length;) {
+      assertUiMutationLease(active);
       if(active?.cancelled || element.isConnected===false)
         throw new Error("Native editor batch cancelled or detached");
       let end=Math.min(text.length,offset+chunkSize);
@@ -2171,6 +2187,7 @@
         throw error;
       }
     }
+    assertUiMutationLease(active);
     if(!promptMatchesText(composerText(element),active))
       throw new Error("ChatGPT native editor batch failed exact prompt verification");
     const elapsed=Math.round((performance.now()-started)*10)/10;
@@ -2189,9 +2206,12 @@
 
   async function writePrompt(active, prompt) {
     let composer = await ensureComposer();
+    assertUiMutationLease(active);
     const target = normalize(prompt);
     for (let attempt = 1; attempt <= 3; attempt += 1) {
+      assertUiMutationLease(active);
       const native = await setComposerTextBatched(active, composer, prompt);
+      assertUiMutationLease(active);
       // The batch writer verified the editor, but Lexical hydration may
       // temporarily expose a different composer. Don't insert 34K twice.
       const longDraft = prompt.length >= 8192;
@@ -2464,6 +2484,7 @@
       let readySamples = 0;
       const probe = () => {
         if (active.cancelled) return null;
+        assertUiMutationLease(active);
         const current = composerHoldingPrompt(active) || active.promptComposer || findComposer();
         const button = sendButton(current);
         const pageVisibilityState = String(document.visibilityState || "unknown");
@@ -2583,6 +2604,7 @@
         throw new Error("ChatGPT send button did not become ready for the current editor state");
       }
 
+      assertUiMutationLease(active);
       active.promptComposer = ready.current;
       refreshAssistantBaseline(active);
       active.submitStartedAt = Date.now();
@@ -2606,6 +2628,7 @@
 
       let confirmed = await waitAfterSend(active, "click", 6000);
       if (!confirmed && promptStillPresent(active)) {
+        assertUiMutationLease(active);
         dispatchEnter(composerHoldingPrompt(active) || active.promptComposer || findComposer());
         enterFallbackUsed = true;
         // Do not invalidate response evidence that arrived after the first click.
@@ -4253,35 +4276,49 @@
           : null,
       );
 
-      await runDispatchStage(active, "prepare_attachments", async () => {
-        const attachmentSpecs = Array.isArray(message.attachments) ? message.attachments : [];
-        if (!attachmentSpecs.length) return;
-        // The server grants this Worker access only to files attached to this
-        // exact live request; preserve the same request ID through the bridge.
-        const multimodal = globalThis.__CHAT2API_MULTIMODAL_V4__;
-        if (typeof multimodal?.attach !== "function") {
-          throw new Error("The request-scoped multimodal attachment controller is unavailable");
-        }
-        const prepared = await multimodal.attach(attachmentSpecs, {
-          request_id: active.requestId,
+      const draftOwnership = globalThis.__CHAT2API_DRAFT_OWNERSHIP_V44__;
+      active.requireUiMutationLease = true;
+      const uiMutationLease = await draftOwnership?.acquireUiMutationLease?.(
+        active.requestId, "request-compose-submit", 20000,
+      );
+      if (!uiMutationLease) throw new Error("Worker composer UI mutation lease is unavailable");
+      active.uiMutationLease = uiMutationLease;
+      try {
+        assertUiMutationLease(active);
+        await runDispatchStage(active, "prepare_attachments", async () => {
+          const attachmentSpecs = Array.isArray(message.attachments) ? message.attachments : [];
+          if (!attachmentSpecs.length) return;
+          // The server grants this Worker access only to files attached to this
+          // exact live request; preserve the same request ID through the bridge.
+          const multimodal = globalThis.__CHAT2API_MULTIMODAL_V4__;
+          if (typeof multimodal?.attach !== "function") {
+            throw new Error("The request-scoped multimodal attachment controller is unavailable");
+          }
+          const prepared = await multimodal.attach(attachmentSpecs, {
+            request_id: active.requestId,
+          });
+          if (prepared?.attachment_verified !== true
+              || Number(prepared.attachments_count) !== attachmentSpecs.length) {
+            throw new Error("ChatGPT did not verify every attachment for this request");
+          }
+          active.attachmentPrepare = {
+            attachments_count: Number(prepared.attachments_count),
+            attachment_prepare_ms: Number(prepared.attachment_prepare_ms || 0),
+            attachment_verification_revision: Number(prepared.attachment_verification_revision || 0),
+            attachment_names: Array.isArray(prepared.attachment_names) ? prepared.attachment_names : [],
+          };
+          void diagnostic(active, "attachments-prepared", active.attachmentPrepare).catch(() => {});
         });
-        if (prepared?.attachment_verified !== true
-            || Number(prepared.attachments_count) !== attachmentSpecs.length) {
-          throw new Error("ChatGPT did not verify every attachment for this request");
-        }
-        active.attachmentPrepare = {
-          attachments_count: Number(prepared.attachments_count),
-          attachment_prepare_ms: Number(prepared.attachment_prepare_ms || 0),
-          attachment_verification_revision: Number(prepared.attachment_verification_revision || 0),
-          attachment_names: Array.isArray(prepared.attachment_names) ? prepared.attachment_names : [],
-        };
-        void diagnostic(active, "attachments-prepared", active.attachmentPrepare).catch(() => {});
-      });
 
-      await runDispatchStage(active, "write_prompt", async () => {
-        await writePrompt(active, prompt);
-      });
-      await runDispatchStage(active, "submit_and_confirm", () => submitAndConfirm(active));
+        await runDispatchStage(active, "write_prompt", async () => {
+          await writePrompt(active, prompt);
+        });
+        await runDispatchStage(active, "submit_and_confirm", () => submitAndConfirm(active));
+      } finally {
+        try { uiMutationLease.release(); } catch (_) {}
+        if (active.uiMutationLease === uiMutationLease) active.uiMutationLease = null;
+        active.requireUiMutationLease = false;
+      }
       await monitor(active);
     } catch (error) {
       // Clean the exact unsent automation draft before emitting the terminal:
@@ -4365,7 +4402,12 @@
       return false;
     }
     if (message.type === "chat2api.cancel") {
-      if (state.active && state.active.requestId === message.requestId) state.active.cancelled = true;
+      if (state.active && state.active.requestId === message.requestId) {
+        try {
+          globalThis.__CHAT2API_DRAFT_OWNERSHIP_V44__?.cancelUiMutationLease?.(message.requestId);
+        } catch (_) {}
+        state.active.cancelled = true;
+      }
       sendResponse({ ok: true, controller: "request-v6", revision: 69 });
       return false;
     }
