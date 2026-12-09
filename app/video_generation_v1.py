@@ -744,6 +744,12 @@ def install_video_generation_v1(
                     raise ValueError("参考图片不能超过 10 MiB")
                 reference_assets.append((stored.mime_type, payload))
             store.prepare_reference_assets(task["id"], reference_assets)
+            from .video_project_workflow_v2 import VideoProjectWorkflowStore
+            workflow_store = getattr(request.app.state, "video_project_workflow_store", None)
+            if workflow_store is None:
+                workflow_store = VideoProjectWorkflowStore(request.app.state.settings.data_dir)
+                request.app.state.video_project_workflow_store = workflow_store
+            workflow_store.ensure(task, str(user["user_id"]), principal.key_id)
         except KeyError:
             raise HTTPException(status_code=404, detail="reference image not found", headers=_PRIVATE_HEADERS) from None
         except RuntimeError as error:
@@ -985,6 +991,9 @@ def install_video_generation_v1(
             "task_id": task["id"], "scene_spec": task.get("scene_spec"),
             "renderer": "chat2api-video-dsl-v1",
         }, headers=_PRIVATE_HEADERS)
+
+    from .video_project_workflow_v2 import install_video_project_workflow_v2
+    install_video_project_workflow_v2(app, store, identity, task_or_404)
 
     app.state.video_generation_v1_installed = True
     return app
