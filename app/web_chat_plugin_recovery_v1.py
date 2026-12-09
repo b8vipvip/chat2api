@@ -1104,8 +1104,8 @@ def _github_mode1_transcript_echo(value):
     """Reject copied role transcripts, not only a leading 'You said' line."""
     text = str(value or "")
     return bool(re.search(
-        r"(?im)^\\s*(?:#{1,6}\\s*)?(?:You said|你说|你发送|ChatGPT said|ChatGPT\\s*说)\\s*[:：]"
-        r"|^\\s*\\[(?:user|assistant)\\]\\s*",
+        r"(?im)^\s*(?:#{1,6}\s*)?(?:You said|你说|你发送|ChatGPT said|ChatGPT\s*说)\s*[:：]"
+        r"|^\s*\[(?:user|assistant)\]\s*",
         text,
     ))
 
