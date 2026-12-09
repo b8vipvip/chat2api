@@ -2143,6 +2143,64 @@ def _github_verified_mutation_summary(rows):
     return list(dict.fromkeys(summaries))[:36]
 
 
+def _github_mode1_final_covers_verified_mutations(value, rows):
+    """Require a Mode 1 write summary to cite every server-verified mutation."""
+    text = str(value or "")
+    folded = text.casefold()
+    if not text.strip() or not isinstance(rows, list) or not rows:
+        return False
+    if any(name in text for name in _TOOLS if name.startswith("github.")):
+        return False
+    if re.search(r"""(?i)["'](?:tool_calls|provider)["']\s*:""", text):
+        return False
+    for row in rows:
+        if not _github_mutation_verified(row):
+            return False
+        tool = row.get("tool")
+        args = row.get("arguments") if isinstance(row.get("arguments"), dict) else {}
+        result = row.get("result") if isinstance(row.get("result"), dict) else {}
+        body = result.get("body") if isinstance(result.get("body"), dict) else {}
+        data = body.get("data") if isinstance(body.get("data"), list) else []
+        items = [item for item in data if isinstance(item, dict) and item.get("readback_verified") is True]
+        if not items:
+            return False
+        for item in items:
+            repository = item.get("repository") or args.get("repository")
+            if (not isinstance(repository, str) or not _REPO_EXACT.fullmatch(repository)
+                    or repository.casefold() not in folded):
+                return False
+            if tool in {"github.create_file", "github.update_file", "github.delete_file"}:
+                path = item.get("path") or args.get("path")
+                sha = item.get("commit_sha")
+                if (not isinstance(path, str) or not path or path not in text
+                        or not re.fullmatch(r"[0-9a-fA-F]{40}", str(sha or ""))
+                        or sha.casefold() not in folded):
+                    return False
+            elif tool == "github.create_branch":
+                branch = item.get("branch") or args.get("branch")
+                sha = item.get("base_sha")
+                if (not isinstance(branch, str) or not branch or branch.casefold() not in folded
+                        or not re.fullmatch(r"[0-9a-fA-F]{40}", str(sha or ""))
+                        or sha.casefold() not in folded):
+                    return False
+            elif tool == "github.merge_pull_request":
+                number = item.get("pull_number") or item.get("number") or args.get("pull_number")
+                sha = item.get("merge_commit_sha")
+                if (type(number) is not int or number <= 0
+                        or not re.search(r"(?i)\b(?:pr|pull request)\s*#?\s*" + str(number) + r"\b", text)
+                        or not re.fullmatch(r"[0-9a-fA-F]{40}", str(sha or ""))
+                        or sha.casefold() not in folded):
+                    return False
+            else:
+                number = item.get("number") or args.get("pull_number")
+                url = item.get("url")
+                if (type(number) is not int or number <= 0 or not isinstance(url, str)
+                        or not url.startswith("https://github.com/")
+                        or str(number) not in text or url.casefold() not in folded):
+                    return False
+    return True
+
+
 def _provider_result_is_incomplete(result, event=None):
     if not isinstance(result, dict) or result.get("status") != 200:
         return True
