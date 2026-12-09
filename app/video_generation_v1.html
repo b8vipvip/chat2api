@@ -90,6 +90,19 @@
 
             <div class="video-section-divider"></div>
             <div class="video-field-heading">
+              <div><h3>GitHub 工程持久化</h3><p>每次计划和分镜阶段完成后，自动提交源码与工程记录。</p></div>
+            </div>
+            <label class="video-control">目标 GitHub 仓库
+              <input id="videoGithubRepository" type="text" maxlength="205" value="b8vipvip/MP4file" autocomplete="off" spellcheck="false">
+            </label>
+            <label class="video-reuse-toggle"><input id="videoGithubSync" type="checkbox" checked><span>自动提交开发计划和每阶段源码</span></label>
+            <div class="video-github-actions">
+              <button class="video-secondary-button" id="videoGithubAuthorizeButton" type="button">连接 / 授权 GitHub 写入</button>
+              <span id="videoGithubStatus" class="video-project-note">需要 GitHub public_repo 写入授权；不会上传参考图片或 MP4 二进制文件。</span>
+            </div>
+
+            <div class="video-section-divider"></div>
+            <div class="video-field-heading">
               <div><h3>参考图片</h3><p>上传图片帮助 AI 理解人物、场景、构图或视觉风格。</p></div>
               <span class="video-field-count" id="videoReferenceCount">0 / 4</span>
             </div>
@@ -192,8 +205,9 @@
               <section class="video-project-plan" id="videoProjectPlan" hidden aria-live="polite">
                 <div class="video-project-plan-heading"><div><h3 id="videoProjectTitle">视频开发计划</h3><p id="videoProjectSummary">GPT-6 将分多次请求完成开发，每次只推进一个阶段。</p></div><span class="video-project-stage-count" id="videoProjectStageCount">0 / 0</span></div>
                 <ol class="video-project-stage-list" id="videoProjectStageList"></ol>
-                <div class="video-project-actions"><button class="video-secondary-button" id="videoNextStageButton" type="button">继续下一阶段</button><button class="video-secondary-button" id="videoAuditButton" type="button" hidden>最终审查 / 修复</button></div>
+                <div class="video-project-actions"><button class="video-secondary-button" id="videoNextStageButton" type="button">继续下一阶段</button><button class="video-secondary-button" id="videoAuditButton" type="button" hidden>最终审查 / 修复</button><button class="video-secondary-button" id="videoSyncGitHubButton" type="button" hidden>重试 GitHub 同步</button></div>
                 <p class="video-project-note" id="videoProjectNote">每次操作只会发起一条独立 GPT-6 请求，进度会自动保存。</p>
+                <p class="video-project-note" id="videoGithubProjectStatus"></p>
               </section>
               <div class="video-result-actions" id="videoResultActions" hidden>
                 <a class="video-download-button" id="videoDownloadButton" href="#" download>下载 MP4</a>
