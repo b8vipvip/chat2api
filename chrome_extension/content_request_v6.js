@@ -1813,10 +1813,12 @@
       && rendered.rolelessHeaderVerified
       && rendered.reason === "fresh-roleless-compact-div-v248");
     if (rendered.shortTextVerified && !compact) return null;
+    const planner = String(active?.prompt || "").includes(
+      "[chat2api Web Chat plugin-planner system instruction]");
     const node=rendered.node;
     const raw=normalize(node.innerText || node.textContent || "");
     if(raw.length < (compact ? 80 : 240)
-        || raw.length > (compact ? 220 : 12000)
+        || raw.length > (compact ? 220 : planner ? 64000 : 12000)
         || raw !== normalize(rendered.text)
         || (compact && !shortRolelessSourceOverlap(raw,active.networkObservedText))
         || transientText(raw) || internalToolPayload(raw)
