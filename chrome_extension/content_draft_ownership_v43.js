@@ -348,8 +348,12 @@
     } catch (_) {
       return { cleared: false, reason: "ui-mutation-lease-busy" };
     }
+    const leaseIsActive = () => {
+      try { lease.assertActive(); return true; }
+      catch (_) { return false; }
+    };
     try {
-      lease.assertActive();
+      if (!leaseIsActive()) return { cleared: false, reason: "ui-mutation-lease-lost" };
       if (!canClearOwnedDraft(record, reason)) return { cleared: false, reason: "active-request" };
       if (generating()) return { cleared: false, reason: "generation-active" };
       const current = composerText();
@@ -358,17 +362,17 @@
       if (!verified || verified.request_id !== record.request_id) return { cleared: false, reason: "ownership-mismatch" };
       // The ownership lookup awaited storage: recheck the lease, live editor,
       // and active request before touching the composer.
-      lease.assertActive();
+      if (!leaseIsActive()) return { cleared: false, reason: "ui-mutation-lease-lost" };
       if (!canClearOwnedDraft(record, reason) || generating()
           || composerText() !== normalize(expectedText)) {
         return { cleared: false, reason: "ownership-changed" };
       }
       const removedAttachments = removeAutomationAttachmentChips();
-      lease.assertActive();
+      if (!leaseIsActive()) return { cleared: false, reason: "ui-mutation-lease-lost" };
       setComposerText(composer(), "");
       let emptySamples = 0;
       for (let attempt = 0; attempt < 24; attempt += 1) {
-        lease.assertActive();
+        if (!leaseIsActive()) return { cleared: false, reason: "ui-mutation-lease-lost" };
         if (!canClearOwnedDraft(record, reason) || generating()) {
           return { cleared: false, reason: "active-request" };
         }
@@ -381,7 +385,7 @@
         } else {
           emptySamples = 0;
           if (observed && (attempt === 5 || attempt === 12 || attempt === 19)) {
-            lease.assertActive();
+            if (!leaseIsActive()) return { cleared: false, reason: "ui-mutation-lease-lost" };
             setComposerText(composer(), "");
           }
         }
@@ -401,16 +405,16 @@
     const node = composer();
     const target = event.target;
     if (!node || !(target === node || node.contains?.(target))) return;
-    state.humanComposerInteractionAt = Date.now();
-    if (state.dispatchingRequestId || v5?.active) return;
-    if (event.type !== "pointerdown" && event.type !== "keydown") {
-      const current = composerText(node);
-      if (current) {
-        matchingRecord(current).then(record => {
-          if (record) return updateRecord(record.request_id, "human_touched");
-          return null;
-        }).catch(() => {});
-      }
+    const now = Date.now();
+    const persistOwnership = now - Number(state.humanComposerInteractionAt || 0) >= 2500;
+    state.humanComposerInteractionAt = now;
+    if (!persistOwnership) return;
+    const current = composerText(node);
+    if (current) {
+      matchingRecord(current).then(record => {
+        if (record) return updateRecord(record.request_id, "human_touched");
+        return null;
+      }).catch(() => {});
     }
   }
 

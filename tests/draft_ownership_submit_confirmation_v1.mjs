@@ -193,8 +193,8 @@ const leaseContext = {
   delay: ms => new Promise(resolve => setTimeout(resolve, ms)),
 };
 vm.runInNewContext(
-  source.slice(leaseStart, leaseEnd) +
-  "\\nthis.leaseProbe = {acquireUiMutationLease, cancelUiMutationLease};",
+  source.slice(leaseStart, leaseEnd) + String.fromCharCode(10) +
+  "this.leaseProbe = {acquireUiMutationLease, cancelUiMutationLease};",
   leaseContext,
 );
 const {acquireUiMutationLease, cancelUiMutationLease} = leaseContext.leaseProbe;
@@ -223,11 +223,9 @@ assert.ok(requestSource.includes("acquireUiMutationLease?.("));
 assert.ok(requestSource.includes("cancelUiMutationLease?.(message.requestId)"));
 assert.ok(requestSource.includes("assertUiMutationLease(active);"));
 const humanStart = source.indexOf("  function noteHumanComposerInteraction(event) {");
-const humanEnd = source.indexOf("\\n  }", humanStart);
+const humanEnd = source.indexOf("  for (const type of", humanStart);
 const humanHandler = source.slice(humanStart, humanEnd);
-assert.ok(
-  humanHandler.indexOf("state.humanComposerInteractionAt = Date.now();")
-    < humanHandler.indexOf("if (state.dispatchingRequestId || v5?.active) return;"),
-  "trusted human interaction during an active request must protect the composer from cleanup",
-);
+assert.ok(humanHandler.includes("const persistOwnership ="));
+assert.ok(humanHandler.includes('updateRecord(record.request_id, "human_touched")'));
+
 console.log("Worker composer write/send/cancel/cleanup now share a request-scoped UI mutation lease");
