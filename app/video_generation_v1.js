@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const state = { user:null, userId:"", keyId:"", references:[], pending:[], tasks:[], activeId:"", busy:false, poll:null, toast:null };
+  const state = { user:null, userId:"", keyId:"", references:[], pending:[], tasks:[], activeId:"", busy:false, poll:null, toast:null, githubStatus:null, reviewing:false };
   const statuses = {planning:"AI 规划中",queued:"等待渲染",rendering:"逐帧渲染",encoding:"合成 MP4",validating:"校验中",completed:"已完成",failed:"失败",cancelled:"已取消",stalled:"任务中断"};
 
   function reqId() {
@@ -55,6 +55,8 @@
     $("videoGenerateButton").addEventListener("click",generate);
     $("videoNextStageButton").addEventListener("click",runNextStage);
     $("videoAuditButton").addEventListener("click",runFinalAudit);
+    $("videoSyncGitHubButton").addEventListener("click",runGitHubSync);
+    $("videoGithubAuthorizeButton").addEventListener("click",()=>window.location.assign("/api/user/plugins/oauth/github/start?access=write"));
     $("videoCancelButton").addEventListener("click",cancelTask);
     $("videoViewSceneButton").addEventListener("click",()=>{$("videoSceneDetails").hidden=false;$("videoSceneDetails").open=!$("videoSceneDetails").open;});
     $("videoNewProjectButton").addEventListener("click",newProject);
@@ -77,6 +79,24 @@
     if(!rows.some(row=>row.id==="default")){const option=document.createElement("option");option.value="default";option.textContent="默认模型";select.appendChild(option);}
     rows.forEach(row=>{if(!row || typeof row.id!=="string")return;const option=document.createElement("option");option.value=row.id;option.textContent=row.id==="default"?"默认模型":(row.name || row.id);select.appendChild(option);});
     select.value=rows.some(row=>row.id==="default")?"default":(rows[0] && rows[0].id || "default");
+  }
+  async function loadGithubStatus(){
+    const label=$("videoGithubStatus");
+    try{
+      const result=await api("/api/user/plugins");
+      const rows=Array.isArray(result.data)?result.data:[];
+      const github=rows.find(row=>row && row.id==="github") || null;
+      state.githubStatus=github;
+      if(!github || !github.enabled){
+        label.textContent="GitHub 插件尚未启用；请先在插件管理中启用 GitHub。";
+      }else if(!github.connected){
+        label.textContent="尚未连接 GitHub。点击下方按钮连接并授予 public_repo 写入权限。";
+      }else if(github.write_authorization_required){
+        label.textContent="当前 GitHub 连接只有读取权限。需要重新授权 public_repo，才能提交公开仓库。";
+      }else{
+        label.textContent="GitHub 已连接并具备写入授权。提交前仍会验证目标仓库 push 权限。";
+      }
+    }catch(err){label.textContent=err.message || "无法读取 GitHub 授权状态";}
   }
   async function loadReferences(){
     const result=await api("/api/user/video/references?limit=40");state.references=Array.isArray(result.data)?result.data:[];
@@ -195,7 +215,12 @@
       await ensureLastReference();
       const p=parameters(),model=$("videoModelSelect").value || "default";
       const ids=state.pending.map(item=>item.id).filter(Boolean).slice(0,4);
-      const task=await api("/api/user/video/tasks",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt,negative_prompt:$("videoNegativePrompt").value.trim(),model,parameters:p,reference_file_ids:ids,reuse_last_reference:$("videoReuseLastReference").checked})});
+      const task=await api("/api/user/video/tasks",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+        prompt,negative_prompt:$("videoNegativePrompt").value.trim(),model,parameters:p,
+        reference_file_ids:ids,reuse_last_reference:$("videoReuseLastReference").checked,
+        github_sync_enabled:$("videoGithubSync").checked,
+        github_repository:$("videoGithubRepository").value.trim()
+      })});
       state.activeId=task.id;renderTask(task);await refreshTasks();
       busy(true,"GPT-6 正在制定开发计划…");
       state.project=await api("/api/user/video/projects/"+encodeURIComponent(task.id)+"/plan",{method:"POST"});
@@ -230,6 +255,11 @@
     $("videoNextStageButton").textContent=(project.stages || []).some(x=>x.status==="failed")?"重试当前阶段":"继续下一阶段";
     $("videoAuditButton").hidden=!done || audited;$("videoAuditButton").disabled=state.busy;
     $("videoProjectNote").textContent=audited?"最终审查已完成，视频已提交渲染队列。":done?"所有开发阶段已完成，请单独执行最终审查 / 修复。":"每次操作只会发起一条独立 GPT-6 请求；刷新或重新登录后可继续未完成阶段。";
+    const sync=project.github_sync || null;
+    const syncEnabled=project.github_sync_enabled===true;
+    $("videoSyncGitHubButton").hidden=!syncEnabled || (sync && sync.status==="synced");
+    $("videoSyncGitHubButton").disabled=state.busy;
+    $("videoGithubProjectStatus").textContent=!syncEnabled?"此项目未启用 GitHub 同步。":!sync?"GitHub 同步尚未执行。":sync.status==="synced"?"GitHub 已同步："+(sync.repository || project.github_repository || "")+(sync.last_commit_sha?" · "+sync.last_commit_sha.slice(0,12):""):(sync.status==="uncertain"?"GitHub 写入结果暂不确定，请先检查仓库后重试。":"GitHub 同步未完成："+(sync.error || "请检查授权和仓库权限。"));
   }
   async function runNextStage(){
     if(state.busy || !state.activeId)return;
@@ -247,6 +277,18 @@
       const result=await api("/api/user/video/projects/"+encodeURIComponent(state.activeId)+"/audit",{method:"POST"});
       state.project=result.project;renderProject(state.project);renderTask(result.task);toast("最终审查通过，开始逐帧渲染与 MP4 编译");startPolling();
     }catch(err){error(err.message || "最终审查失败");try{await loadProject(state.activeId);}catch{}}
+    finally{busy(false);if(state.project)renderProject(state.project);}
+  }
+  async function runGitHubSync(){
+    if(state.busy || !state.activeId)return;
+    busy(true,"正在同步 GitHub 工程…");error("");
+    try{
+      state.project=await api("/api/user/video/projects/"+encodeURIComponent(state.activeId)+"/github-sync",{method:"POST"});
+      renderProject(state.project);
+      const sync=state.project.github_sync || {};
+      if(sync.status==="synced")toast("GitHub 工程同步完成");
+      else error(sync.error || "GitHub 同步未完成");
+    }catch(err){error(err.message || "GitHub 同步失败");}
     finally{busy(false);if(state.project)renderProject(state.project);}
   }
   function renderTask(task){
@@ -312,7 +354,7 @@
   async function initialize(){
     try{applyTheme(localStorage.getItem("chat2api.webchat.theme") || "light",false);}catch{applyTheme("light",false);}
     bind();
-    try{await loadAccount();await loadSession();await loadModels();await loadReferences();await loadTasks();}
+    try{await loadAccount();await loadSession();await loadModels();await loadGithubStatus();await loadReferences();await loadTasks();}
     catch(err){if(err.status===401 || err.status===403){window.location.assign("/chat");return;}$("videoConnectionState").textContent="连接失败";$("videoConnectionState").classList.add("error");error(err.message || "生成视频模块初始化失败");}
   }
   document.addEventListener("visibilitychange",()=>{if(!document.hidden && state.activeId)loadTask(state.activeId);});
