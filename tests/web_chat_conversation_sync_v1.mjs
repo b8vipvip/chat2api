@@ -216,6 +216,34 @@ test("conversation sync retries transient transport failures with bounded backof
 });
 
 
+test("ordinary sync defers server-owned pending Mode 2 turns until terminal delta", () => {
+  const syncStart = source.indexOf("  function scheduleConversationSync(");
+  const syncEnd = source.indexOf("  async function deleteConversationFromServer(", syncStart);
+  assert.ok(syncStart >= 0 && syncEnd > syncStart);
+  const conversation = {id:"c2a_server_owned_plugin_0001",messages:[
+    {id:"assistant",role:"assistant",content:"",requestId:"",pending:true,recoveryStatus:"tool_planning"},
+  ]};
+  const state = {remoteSyncReady:true,pendingConversationDeletes:new Set(),
+    remoteSyncTimers:new Map(),remoteSyncRetryCounts:new Map(),conversations:[conversation]};
+  const timers = new Map();
+  let nextId = 0;
+  const context = vm.createContext({state,hasPersistableConversation:()=>true,
+    window:{setTimeout(callback,delay){const id=++nextId;timers.set(id,{callback,delay});return id;},
+      clearTimeout(id){timers.delete(id);}},
+  });
+  const schedule = vm.runInContext(source.slice(syncStart,syncEnd)+"\\nscheduleConversationSync",context);
+  schedule(conversation.id);
+  assert.equal(timers.size,0);
+  assert.equal(state.remoteSyncTimers.size,0);
+  conversation.messages[0].pending=false;
+  conversation.messages[0].recoveryStatus="completed";
+  conversation.messages[0].content="已完成并通过回读验证。";
+  schedule(conversation.id);
+  assert.equal(timers.size,1);
+  assert.equal(state.remoteSyncTimers.size,1);
+});
+
+
 test("conversation sync does not retry permanent client errors", async () => {
   const syncStart = source.indexOf("  function scheduleConversationSync(");
   const syncEnd = source.indexOf("  async function deleteConversationFromServer(", syncStart);
@@ -858,7 +886,8 @@ test("outbound sync excludes empty orphan placeholders while retaining valid ter
     {id:"native",role:"assistant",content:"",requestId:"req_native_only_123456",recoveryStatus:"completed"},
     {id:"cancelled",role:"assistant",content:"",requestId:"req_cancelled_123456",recoveryStatus:"cancelled"},
     {id:"refs",role:"assistant",content:"",references:[{url:"https://docs.python.org/3/",title:"source"}]},
-    {id:"pending",role:"assistant",content:"",pending:true,recoveryStatus:"tool_planning"},
+    {id:"pending",role:"assistant",content:"",pending:true,recoveryStatus:"tool_planning",
+      thinkingSummary:"正在读取仓库。",thinkingSteps:["读取仓库","核对文件"]},
     {id:"orphan",role:"assistant",content:"",recoveryStatus:"error"},
     {id:"spaces",role:"assistant",content:"  "},
     {id:"empty-user",role:"user",content:""},
@@ -867,6 +896,10 @@ test("outbound sync excludes empty orphan placeholders while retaining valid ter
   const payload=api.serverConversationPayload(row);
   assert.deepEqual(Array.from(payload.messages,m=>m.id),messages.slice(0,5).map(m=>m.id));
   assert.deepEqual(Array.from(api.normalizeConversationRow(payload).messages,m=>m.id),messages.slice(0,5).map(m=>m.id));
+  assert.equal(payload.messages[4].thinkingSummary,"正在读取仓库。");
+  assert.deepEqual(Array.from(payload.messages[4].thinkingSteps),["读取仓库","核对文件"]);
+  assert.equal(api.normalizeConversationRow(payload).messages[4].thinkingSummary,"正在读取仓库。");
+  assert.deepEqual(Array.from(api.normalizeConversationRow(payload).messages[4].thinkingSteps),["读取仓库","核对文件"]);
   assert.equal(row.messages.length,8);
 });
 
