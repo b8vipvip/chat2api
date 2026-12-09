@@ -356,6 +356,9 @@
       const result=await api("/api/user/video/projects/"+encodeURIComponent(task.id)+"/render-review",{method:"POST"});
       state.project=result.project;renderTask(result.task);renderProject(state.project);
       if(result.review_status==="repair_queued"){
+        // The repaired render is the same task ID; allow its new completed
+        // output to pass through visual review again after re-rendering.
+        state.reviewAttemptedForTask="";
         toast("GPT-6 已修复画面问题，正在重新渲染");
         startPolling();
       }else if(result.review_status==="approved"){
