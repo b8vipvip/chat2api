@@ -1820,6 +1820,7 @@
     const normalizedRaw=normalize(rawSource);
     const normalizedExpected=normalize(rendered.text);
     // Planner JSON may contain source-code indentation inside JSON strings.
+    // Runtime contract: web_chat_github_planner_json_whitespace_preserved_v1.
     // Normalize only for the DOM-boundary comparison; return the exact raw
     // planner text so whitespace inside generated code is never rewritten.
     const raw=planner ? rawSource.trim() : normalizedRaw;
