@@ -834,6 +834,15 @@ test("incremental conversation pull applies tombstones and rejects an in-flight 
 
 
 
+test("queued plugin turn immediately retries a delta skipped while streaming was active", () => {
+  const branch = source.indexOf('if (diagnosticOutcome === "plugin_queued")');
+  assert.ok(branch > 0);
+  const streamingReleased = source.lastIndexOf("state.streaming = false;", branch);
+  const immediatePull = source.indexOf("void pullConversationDelta();", branch);
+  assert.ok(streamingReleased > 0 && immediatePull > streamingReleased,
+    "the plugin enqueue finally block must pull after releasing the local streaming gate");
+});
+
 test("server-finalized Mode 1 answer is delivered over conversation delta", async () => {
   const conversation = {
     id:"c2a_final_delta_0001",title:"GitHub write",updatedAt:"2026-12-09T10:00:00Z",serverRevision:1,

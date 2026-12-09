@@ -8774,6 +8774,11 @@
         // The server has durably accepted this turn and owns its terminal
         // message. Persist locally without scheduling a stale pending PUT.
         persistHistorySnapshot();
+        // A server "changed" event can arrive while this browser turn still
+        // owns the composer, when pullConversationDelta is intentionally gated.
+        // Re-pull immediately after releasing streaming so a fast Mode 1 final
+        // answer is rendered without waiting for the five-second fallback poll.
+        void pullConversationDelta();
       } else {
         conversation.updatedAt = new Date().toISOString();
         saveHistory();
