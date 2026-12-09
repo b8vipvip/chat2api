@@ -177,7 +177,7 @@ def _plugin_recovery_failure_text(stage, error, journal):
     write_failure = next((
         row for row in reversed(journal)
         if isinstance(row, dict) and row.get("tool") in _GITHUB_WRITE_TOOLS
-        and isinstance(row.get("result"), dict) and row["result"].get("status") != 200
+        and isinstance(row.get("result"), dict) and not _github_mutation_verified(row)
     ), None)
     if write_failure:
         result = write_failure["result"]
@@ -185,6 +185,11 @@ def _plugin_recovery_failure_text(stage, error, journal):
         body = result.get("body") if isinstance(result.get("body"), dict) else {}
         detail = _safe_recovery_error_detail(RuntimeError(str(body.get("detail") or "GitHub 未返回成功写入结果")))
         detail_lower = detail.lower()
+        if write_status == 200:
+            return (
+                "GitHub 返回了写入响应，但没有取得完整的服务端回读验证证据。"
+                "实际提交状态未确认，系统已停止后续写入；请先重新读取目标状态后再决定是否重试。"
+            )
         rejected_before_write = write_status in {400, 401, 403, 404, 422, 429} or any(
             marker in detail_lower
             for marker in ("尚未连接", "身份校验失败", "没有 push 权限", "权限不足", "已归档")
@@ -2932,6 +2937,9 @@ async def recover_one(app, key):
                     events = (events + [skipped_event])[-tool_event_limit:]
                     add_progress(skipped_event["output"])
                     await persist_progress()
+                    if tool in _GITHUB_WRITE_TOOLS:
+                        write_chain_failed = True
+                        break
                     continue
                 provider,name = tool.split(".",1)
                 result_key = (*key,holder,rounds,tool,args)
@@ -3000,6 +3008,9 @@ async def recover_one(app, key):
                     break
                 else:
                     incomplete = True
+                    if tool in _GITHUB_WRITE_TOOLS:
+                        write_chain_failed = True
+                        break
                     continue
                 if result.get("connection_binding")!=bindings.get(provider):
                     raise PermissionError("provider result owner mismatch")

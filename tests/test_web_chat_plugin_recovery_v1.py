@@ -2965,7 +2965,17 @@ def test_planner_transport_abort_keeps_saved_results_pending_for_auto_resume(tmp
             "model_response_status":200,
             "model_authority_violation":False,
             "error":"ChatGPT network stream ended without a verified assistant completion",
-            "diagnostics":{},
+            "diagnostics":{
+                "network_stream_phase":"error",
+                "network_stream_error_name":"AbortError",
+                "network_stream_native_signal_abort_observed":True,
+                "network_stream_native_pagehide_during_stream":False,
+                "network_stream_native_visibility_hidden_at_abort":False,
+                "network_stream_abort_visibility":"visible",
+                "network_stream_stale_relative_to_request":False,
+                "network_stream_terminal_marker_seen":True,
+                "network_stream_http_status":200,
+            },
         }
         return JSONResponse({"detail":"upstream stream aborted"},status_code=502)
 
@@ -3122,6 +3132,10 @@ def test_terminal_mode2_planner_abort_retries_once_and_reuses_saved_github_resul
                     "network_stream_phase":"error",
                     "network_stream_error_name":"AbortError",
                     "network_stream_native_signal_abort_observed":True,
+                    "network_stream_native_pagehide_during_stream":False,
+                    "network_stream_native_visibility_hidden_at_abort":False,
+                    "network_stream_abort_visibility":"visible",
+                    "network_stream_stale_relative_to_request":False,
                     "network_stream_terminal_marker_seen":True,
                     "network_stream_http_status":200,
                 },
@@ -3399,11 +3413,11 @@ def test_github_write_prerequisite_does_not_replay_ambiguous_oauth_refresh(tmp_p
     ))
     assert asyncio.run(recovery.recover_one(app, key)) is True
     assert provider_calls == ["get_repository"]
-    assert len(model_calls) == 2
+    assert len(model_calls) == 1, "an ambiguous refresh-token result must stop before Mode 1 or later provider calls"
     answer = store.get_for_user(*key[:2])["messages"][-1]
-    assert "未执行任何 GitHub 写入" in answer["content"]
-    assert "OAuth" not in answer["content"]
-    assert "授权刷新暂时失败" in answer["content"]
+    assert answer["recoveryStatus"] == "error"
+    assert "刷新令牌的消费结果暂不确定" in answer["content"]
+    assert "停止本轮所有后续 GitHub 调用" in answer["content"]
     assert answer["toolEvents"][0]["status"] == "failed"
 
 
