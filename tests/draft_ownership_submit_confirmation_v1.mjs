@@ -94,12 +94,16 @@ assert.equal(guardContext.canClear(owned, "request-failed-before-submit"), true)
 owned.status = "submission_attempted_unconfirmed";
 assert.equal(guardContext.canClear(owned, "request-failed-before-submit"), false);
 assert.equal(guardContext.canClear(owned, "request-ended-before-submit"), false);
+// Even a recovery reason cannot clear a prompt while its request is still active.
+assert.equal(guardContext.canClear(owned, "startup-restored-owned-draft"), false);
+assert.equal(guardContext.canClear(owned, "preflight-owned-draft"), false);
+v5.active = null;
 assert.equal(guardContext.canClear(owned, "startup-restored-owned-draft"), true);
 assert.equal(guardContext.canClear(owned, "preflight-owned-draft"), true);
 guardState.humanComposerInteractionAt = Date.now();
 assert.equal(guardContext.canClear(owned, "startup-restored-owned-draft"), false);
 guardState.humanComposerInteractionAt = 0;
-v5.active.submitStartedAt = 123;
+v5.active = {requestId: "req_old", submitStartedAt: 123};
 assert.equal(guardContext.canClear(owned, "request-failed-before-submit"), false);
 v5.active.submitStartedAt = 0;
 v5.active.submissionConfirmed = true;
