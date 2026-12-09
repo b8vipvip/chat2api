@@ -10,15 +10,18 @@ import base64
 import difflib
 from email.utils import parsedate_to_datetime
 import hashlib
+import io
 import html
 import json
 import re
 import secrets
+import stat
 import sqlite3
 import threading
 import time
+import zipfile
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit
 
@@ -234,6 +237,117 @@ def _github_log_excerpt(value: str, limit: int = 24000) -> tuple[str, list[str],
     if len(excerpt) > limit:
         excerpt = excerpt[-limit:]
     return excerpt, [lines[index][:300] for index in markers[-12:]], len(lines), truncated
+
+
+def _github_artifact_redact(value: str) -> str:
+    value = re.sub(r"\\bgh[pousr]_[A-Za-z0-9_]{20,}\\b", "[REDACTED_GITHUB_TOKEN]", value)
+    value = re.sub(r"\\bgithub_pat_[A-Za-z0-9_]{20,}\\b", "[REDACTED_GITHUB_TOKEN]", value)
+    value = re.sub(r"(?i)(\\bBearer\\s+)[A-Za-z0-9._~+/-]{16,}", r"\\1[REDACTED]", value)
+    value = re.sub(
+        r"""(?im)^(\\s*(?:password|secret|api[_-]?key|access[_-]?token|refresh[_-]?token)\\s*[:=]\\s*)['"]?[^'";,\\s]{8,}""",
+        r"\\1[REDACTED]",
+        value,
+    )
+    value = re.sub(r"\\bAKIA[0-9A-Z]{16}\\b", "[REDACTED_AWS_KEY]", value)
+    return value
+
+
+def _github_artifact_archive_result(
+    archive_bytes: bytes, *, repository: str, run_id: int, artifact_id: int,
+    file_path: str | None = None, offset: int = 0,
+) -> dict[str, Any]:
+    if not isinstance(archive_bytes, bytes) or not archive_bytes or len(archive_bytes) > _GITHUB_MAX_ASSET_BYTES:
+        raise HTTPException(413, "GitHub Actions Artifact ZIP 超出下载大小限制", headers=_PRIVATE_HEADERS)
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive_bytes), "r") as archive:
+            infos = archive.infolist()
+            if len(infos) > 5000:
+                raise HTTPException(413, "GitHub Actions Artifact 文件条目过多", headers=_PRIVATE_HEADERS)
+            total_uncompressed = sum(max(0, int(info.file_size)) for info in infos)
+            if total_uncompressed > 50 * 1024 * 1024:
+                raise HTTPException(413, "GitHub Actions Artifact 解压后体积超出安全限制", headers=_PRIVATE_HEADERS)
+            safe_infos: dict[str, zipfile.ZipInfo] = {}
+            for info in infos[:500]:
+                name = str(info.filename or "")
+                if (info.is_dir() or not name or len(name) > 500 or "\\" in name
+                        or "\x00" in name or "//" in name):
+                    continue
+                member = PurePosixPath(name)
+                if (member.is_absolute() or any(part in {"", ".", ".."} for part in member.parts)
+                        or (member.parts and member.parts[0].endswith(":"))):
+                    continue
+                mode = (int(info.external_attr) >> 16) & 0o170000
+                if stat.S_ISLNK(mode) or (int(info.flag_bits) & 0x1):
+                    continue
+                safe_infos.setdefault(name, info)
+            if file_path is None:
+                if offset != 0:
+                    raise HTTPException(422, "Artifact manifest offset must be zero", headers=_PRIVATE_HEADERS)
+                rows = []
+                for name, info in list(safe_infos.items())[:200]:
+                    suffix = PurePosixPath(name).suffix.lower()
+                    rows.append({
+                        "path": name,
+                        "size_bytes": int(info.file_size),
+                        "compressed_bytes": int(info.compress_size),
+                        "text_candidate": int(info.file_size) <= 2 * 1024 * 1024 and suffix not in {
+                            ".7z", ".avi", ".bmp", ".class", ".dll", ".dylib", ".exe", ".gif",
+                            ".gz", ".ico", ".jar", ".jpeg", ".jpg", ".mp3", ".mp4", ".pdf",
+                            ".png", ".so", ".tar", ".wasm", ".webp", ".zip",
+                        },
+                    })
+                return {
+                    "repository": repository, "run_id": run_id, "artifact_id": artifact_id,
+                    "files": rows, "file_count": len(safe_infos),
+                    "files_truncated": len(safe_infos) > len(rows) or len(infos) > 500,
+                    "downloaded_bytes": len(archive_bytes),
+                    "uncompressed_bytes": total_uncompressed,
+                }
+            safe_path, _ = _github_file_path(file_path)
+            info = safe_infos.get(safe_path)
+            if info is None:
+                raise HTTPException(404, "Artifact 内不存在指定文件", headers=_PRIVATE_HEADERS)
+            if int(info.file_size) > 2 * 1024 * 1024:
+                return {
+                    "repository": repository, "run_id": run_id, "artifact_id": artifact_id,
+                    "file_path": safe_path, "size_bytes": int(info.file_size),
+                    "text_available": False, "reason": "file_too_large_for_text_preview",
+                }
+            raw = archive.read(info)
+            if b"\x00" in raw:
+                return {
+                    "repository": repository, "run_id": run_id, "artifact_id": artifact_id,
+                    "file_path": safe_path, "size_bytes": len(raw),
+                    "text_available": False, "reason": "binary_file",
+                }
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                return {
+                    "repository": repository, "run_id": run_id, "artifact_id": artifact_id,
+                    "file_path": safe_path, "size_bytes": len(raw),
+                    "text_available": False, "reason": "non_utf8_file",
+                }
+            text = _github_artifact_redact(text)
+            bounded_length = min(len(text), 300_000)
+            if type(offset) is not int or not 0 <= offset <= bounded_length:
+                raise HTTPException(422, "Artifact text offset is outside the readable range", headers=_PRIVATE_HEADERS)
+            chunk = text[offset:min(offset + 24_000, bounded_length)]
+            next_offset = offset + len(chunk)
+            has_more = next_offset < bounded_length
+            return {
+                "repository": repository, "run_id": run_id, "artifact_id": artifact_id,
+                "file_path": safe_path, "size_bytes": len(raw), "text_available": True,
+                "text": chunk, "pagination": {
+                    "offset": offset, "next_offset": next_offset if has_more else None,
+                    "has_more": has_more, "total_chars": len(text),
+                    "content_truncated": len(text) > bounded_length,
+                },
+            }
+    except HTTPException:
+        raise
+    except (zipfile.BadZipFile, OSError, RuntimeError, ValueError) as exc:
+        raise HTTPException(502, "GitHub Actions Artifact 不是有效或可读取的 ZIP 文件", headers=_PRIVATE_HEADERS) from exc
 
 
 def _github_offset(value: Any) -> int:
@@ -1465,6 +1579,12 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
         config = store.provider(provider_id)
         if not config or not config.get("enabled"):
             raise HTTPException(403, "插件当前不可用", headers=_PRIVATE_HEADERS)
+        if provider_id == "github" and tool_name in _GITHUB_WRITE_TOOL_NAMES:
+            raise HTTPException(
+                403,
+                "GitHub 写入必须由 Web Chat 服务端 Mode 2 工具计划执行，禁止客户端直接调用写入接口。",
+                headers=_PRIVATE_HEADERS,
+            )
         try:
             payload = await request.json()
         except ValueError:
@@ -3010,6 +3130,53 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                         } for row in raw["artifacts"][:20] if isinstance(row, dict)]
                         pagination = {"page": page, "per_page": 20, "has_more": _github_has_more(response),
                                       "total_count": raw.get("total_count") if type(raw.get("total_count")) is int else None}
+                    elif tool_name == "get_workflow_run_artifact":
+                        repository = _github_repo_name(payload.get("repository"))
+                        run_id = _github_run_id(payload.get("run_id"))
+                        artifact_id = _github_run_id(payload.get("artifact_id"))
+                        file_path = payload.get("file_path")
+                        if file_path is not None:
+                            file_path, _ = _github_file_path(file_path)
+                        offset = _github_offset(payload.get("offset"))
+                        if file_path is None and offset:
+                            raise HTTPException(422, "offset requires a previously listed file_path", headers=_PRIVATE_HEADERS)
+                        metadata_url = (
+                            "https://api.github.com/repos/" + repository
+                            + "/actions/artifacts/" + str(artifact_id)
+                        )
+                        metadata_response = await github_request("GET", metadata_url, headers=github_headers)
+                        metadata_response.raise_for_status()
+                        artifact_metadata = metadata_response.json()
+                        if (not isinstance(artifact_metadata,dict)
+                                or not isinstance(artifact_metadata.get("workflow_run"),dict)
+                                or artifact_metadata["workflow_run"].get("id") != run_id):
+                            raise HTTPException(403, "Artifact does not belong to the requested workflow run", headers=_PRIVATE_HEADERS)
+                        if artifact_metadata.get("expired") is True:
+                            raise HTTPException(410, "GitHub Actions Artifact 已过期", headers=_PRIVATE_HEADERS)
+                        artifact_size = artifact_metadata.get("size_in_bytes")
+                        if type(artifact_size) is int and artifact_size > _GITHUB_MAX_ASSET_BYTES:
+                            raise HTTPException(413, "GitHub Actions Artifact 超出 20 MiB 下载上限", headers=_PRIVATE_HEADERS)
+                        api_url = metadata_url + "/zip"
+                        response = await github_request("GET", api_url, headers=github_headers)
+                        if response.status_code != 302:
+                            response.raise_for_status()
+                            raise HTTPException(502, "GitHub 未返回可用的 Artifact 下载链接", headers=_PRIVATE_HEADERS)
+                        download_url = _github_download_url(response.headers.get("Location"), api_url)
+                        downloaded = bytearray()
+                        async with client.stream("GET", download_url, headers={"Accept":"application/zip"}) as artifact_response:
+                            artifact_response.raise_for_status()
+                            content_length = artifact_response.headers.get("Content-Length")
+                            if content_length and content_length.isdigit() and int(content_length) > _GITHUB_MAX_ASSET_BYTES:
+                                raise HTTPException(413, "GitHub Actions Artifact ZIP 超出 20 MiB 下载上限", headers=_PRIVATE_HEADERS)
+                            async for chunk in artifact_response.aiter_bytes():
+                                if len(downloaded) + len(chunk) > _GITHUB_MAX_ASSET_BYTES:
+                                    raise HTTPException(413, "GitHub Actions Artifact ZIP 超出 20 MiB 下载上限", headers=_PRIVATE_HEADERS)
+                                downloaded.extend(chunk)
+                        artifact_result = _github_artifact_archive_result(
+                            bytes(downloaded), repository=repository, run_id=run_id,
+                            artifact_id=artifact_id, file_path=file_path, offset=offset,
+                        )
+                        data = [artifact_result]
                     elif tool_name == "list_workflow_jobs":
                         repository = _github_repo_name(payload.get("repository"))
                         run_id = _github_run_id(payload.get("run_id"))

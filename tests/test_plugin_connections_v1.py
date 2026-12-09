@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import io
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
@@ -17,7 +19,7 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.control_plane_v1_patch import install_control_plane_v1
 from app.main import create_app
-from app.plugin_connections_v1 import PluginOAuthStore, _github_request_with_retry, _github_write_scope_available, _gmail_body_text, install_plugin_connections_v1, plugin_connection_binding
+from app.plugin_connections_v1 import PluginOAuthStore, _github_artifact_archive_result, _github_request_with_retry, _github_write_scope_available, _gmail_body_text, install_plugin_connections_v1, plugin_connection_binding
 from app.plugin_registry_v1_patch import install_plugin_registry
 from app.user_console_v104_patch import install_user_console_v104_patch
 from app.v17_patch import install_v17_patch
@@ -4575,11 +4577,8 @@ def test_github_oauth_refresh_502_is_not_replayed_and_keeps_connection(tmp_path:
 
 
 
-def test_leased_github_write_uncertain_state_is_returned_without_provider_replay(tmp_path: Path, monkeypatch):
-    from app.web_chat_conversations_v1 import install_web_chat_conversations_v1
-
+def test_direct_github_write_endpoint_is_blocked_even_with_or_without_a_lease(tmp_path: Path, monkeypatch):
     app = make_app(tmp_path)
-    install_web_chat_conversations_v1(app)
     oauth = app.state.plugin_oauth_store
     oauth.save_provider("github", enabled=True, client_id="gh-client",
                         client_secret="gh-secret", private_repos=False)
@@ -4590,36 +4589,61 @@ def test_leased_github_write_uncertain_state_is_returned_without_provider_replay
         raising=False,
     )
     with TestClient(app) as client:
-        user = register(client, "plugin-write-uncertain@example.com")
-        uid = user["user_id"]
-        oauth.save_connection(uid, "github", "42", "octocat", "token", "", ["read:user","public_repo"], None)
+        register(client, "plugin-write-direct-block@example.com")
         login = client.post("/api/user/login",
-            json={"email":"plugin-write-uncertain@example.com","password":PASSWORD},headers=ORIGIN)
+            json={"email":"plugin-write-direct-block@example.com","password":PASSWORD},headers=ORIGIN)
         assert login.status_code == 200
-        store = app.state.web_chat_conversations
-        cid, mid, holder = "c2a_write_uncertain_123", "message_assistant_04", "holder_write_1"
-        assert store.plugin_task(uid,cid,mid,"claim",holder)["granted"]
         args = {"repository":"owner/repo","path":"snake.py","content":"print('snake')",
                 "message":"Add snake","branch":"main"}
-        checkpoint = {"rounds":1,"tool_calls":0,"tool_events":[],
-            "plan":{"request_id":"req_plugin_plan_write_uncertain","model":"gpt-6",
-                    "start_tool_calls":0,"calls":[{"name":"github.create_file","arguments":args}]}}
-        assert store.plugin_task(uid,cid,mid,"checkpoint",holder,checkpoint)["granted"]
-        original = store.plugin_result
-        observed = []
-        def uncertain(*call_args, **kwargs):
-            observed.append(kwargs.get("non_idempotent"))
-            return {"state":"uncertain","result":{
-                "status":409,"write_outcome":"unknown",
-                "body":{"detail":"GitHub 写入可能已执行；禁止重复提交。"},
-            }}
-        monkeypatch.setattr(store,"plugin_result",uncertain)
-        headers = {**ORIGIN,"X-Chat2API-Plugin-Conversation":cid,
-            "X-Chat2API-Plugin-Message":mid,"X-Chat2API-Plugin-Holder":holder,
-            "X-Chat2API-Plugin-Round":"1"}
-        response = client.post("/api/user/plugins/github/tools/create_file",json=args,headers=headers)
-        assert response.status_code == 409, response.text
-        assert response.json()["detail"] == "GitHub 写入可能已执行；禁止重复提交。"
-        assert observed == [True]
+        direct = client.post("/api/user/plugins/github/tools/create_file",json=args,headers=ORIGIN)
+        assert direct.status_code == 403, direct.text
+        assert "Mode 2" in direct.json()["detail"]
+        leased = client.post("/api/user/plugins/github/tools/create_file",json=args,headers={
+            **ORIGIN,"X-Chat2API-Plugin-Conversation":"c2a_direct_block_123",
+            "X-Chat2API-Plugin-Message":"message_assistant_04",
+            "X-Chat2API-Plugin-Holder":"holder_direct_1",
+            "X-Chat2API-Plugin-Round":"1",
+        })
+        assert leased.status_code == 403, leased.text
         assert calls == []
-        monkeypatch.setattr(store,"plugin_result",original)
+
+
+
+
+def test_github_artifact_archive_reader_is_bounded_redacted_and_zip_slip_safe():
+    archive_buffer = io.BytesIO()
+    secret = "ghp_" + "A" * 32
+    long_text = "A" * 24010 + "\npassword=super-secret-value\n" + secret + "\n"
+    with zipfile.ZipFile(archive_buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("reports/results.txt", long_text)
+        archive.writestr("../outside.txt", "must never be exposed")
+        archive.writestr("binary.bin", b"\x00\xff\x00")
+
+    common = {"repository":"owner/repo","run_id":1234,"artifact_id":5678}
+    manifest = _github_artifact_archive_result(archive_buffer.getvalue(), **common)
+    paths = {row["path"] for row in manifest["files"]}
+    assert "reports/results.txt" in paths
+    assert "binary.bin" in paths
+    assert "../outside.txt" not in paths
+
+    first = _github_artifact_archive_result(
+        archive_buffer.getvalue(), **common, file_path="reports/results.txt", offset=0,
+    )
+    assert first["text_available"] is True
+    assert len(first["text"]) <= 24000
+    assert first["pagination"]["has_more"] is True
+    second = _github_artifact_archive_result(
+        archive_buffer.getvalue(), **common, file_path="reports/results.txt",
+        offset=first["pagination"]["next_offset"],
+    )
+    assert "[REDACTED]" in second["text"]
+    assert "[REDACTED_GITHUB_TOKEN]" in second["text"]
+
+    binary = _github_artifact_archive_result(
+        archive_buffer.getvalue(), **common, file_path="binary.bin", offset=0,
+    )
+    assert binary["text_available"] is False
+    with pytest.raises(HTTPException):
+        _github_artifact_archive_result(
+            archive_buffer.getvalue(), **common, file_path="../outside.txt", offset=0,
+        )

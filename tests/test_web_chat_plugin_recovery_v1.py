@@ -4102,3 +4102,81 @@ def test_completed_mode2_plan_prefers_exact_native_json_and_preserves_code_inden
     assert asyncio.run(recovery._completed_mode2_native_plan(app,row,rid,"other")) is None
     row["diagnostics"]["native_snapshot_terminal_complete"] = False
     assert asyncio.run(recovery._completed_mode2_native_plan(app,row,rid,owner)) is None
+
+
+
+
+def test_github_artifact_content_requires_run_artifact_file_and_offset_provenance():
+    repository, run_id, artifact_id = "wikia2/test-git", 1234, 5678
+    user_text = "@github 检查 wikia2/test-git 的 Actions Artifact"
+    bindings = {"github":"binding"}
+    manifest_args = {"repository":repository,"run_id":run_id,"artifact_id":artifact_id}
+    artifact_listing = {
+        "tool":"github.list_workflow_run_artifacts",
+        "arguments":{"repository":repository,"run_id":run_id},
+        "result":{"status":200,"body":{"data":[{
+            "repository":repository,"run_id":run_id,"artifact_id":artifact_id,
+        }]}},
+    }
+    assert not recovery._allowed("github.get_workflow_run_artifact",manifest_args,user_text,[],bindings)
+    assert recovery._allowed("github.get_workflow_run_artifact",manifest_args,user_text,[artifact_listing],bindings)
+    file_args = {**manifest_args,"file_path":"reports/results.txt","offset":0}
+    assert not recovery._allowed("github.get_workflow_run_artifact",file_args,user_text,[artifact_listing],bindings)
+    manifest_result = {
+        "tool":"github.get_workflow_run_artifact","arguments":manifest_args,
+        "result":{"status":200,"body":{"data":[{
+            **manifest_args,"files":[{"path":"reports/results.txt","size_bytes":30000}],
+        }]}},
+    }
+    journal = [artifact_listing,manifest_result]
+    assert recovery._allowed("github.get_workflow_run_artifact",file_args,user_text,journal,bindings)
+    page_result = {
+        "tool":"github.get_workflow_run_artifact","arguments":file_args,
+        "result":{"status":200,"body":{"data":[{
+            **manifest_args,"file_path":"reports/results.txt",
+            "pagination":{"has_more":True,"next_offset":24000},
+        }]}},
+    }
+    assert recovery._allowed(
+        "github.get_workflow_run_artifact",{**file_args,"offset":24000},
+        user_text,journal+[page_result],bindings,
+    )
+    assert not recovery._allowed(
+        "github.get_workflow_run_artifact",{**file_args,"offset":12000},
+        user_text,journal+[page_result],bindings,
+    )
+    assert not recovery._allowed(
+        "github.get_workflow_run_artifact",{**file_args,"file_path":"../secrets.txt"},
+        user_text,journal,bindings,
+    )
+
+
+def test_github_writes_require_an_explicit_or_unique_conversation_repository():
+    repository = "wikia2/test-git"
+    journal = [
+        {"tool":"github.get_repository","arguments":{"repository":repository},
+         "result":{"status":200,"body":{"data":[{"full_name":repository,"default_branch":"main"}]}}},
+        {"tool":"github.list_directory","arguments":{"repository":repository,"path":"","ref":"main"},
+         "result":{"status":200,"body":{"data":[],"pagination":{"page":1,"has_more":False}}}},
+    ]
+    args = {"repository":repository,"path":"snake.py","content":"print('snake')","message":"Add snake"}
+    bindings = {"github":"binding"}
+    assert not recovery._allowed(
+        "github.create_file",args,"@github 把游戏写入某个仓库。",journal,bindings,
+        write_intent_text="@github 把游戏写入某个仓库。",
+    )
+    assert recovery._allowed(
+        "github.create_file",args,
+        "@github 之前明确指定唯一仓库 wikia2/test-git。",journal,bindings,
+        write_intent_text="@github 请继续写入同一仓库。",
+    )
+    assert not recovery._allowed(
+        "github.create_file",args,
+        "@github 之前查看过 wikia2/test-git 和 owner/other。",journal,bindings,
+        write_intent_text="@github 请继续写入。",
+    )
+    assert recovery._allowed(
+        "github.create_file",args,
+        "@github 之前查看过 wikia2/test-git 和 owner/other。",journal,bindings,
+        write_intent_text="@github 请写入 wikia2/test-git。",
+    )

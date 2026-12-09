@@ -56,6 +56,7 @@ _TOOLS = {
     "github.search_issues": {"query","repository","page"},
     "github.list_workflow_jobs": {"repository","run_id","page"},
     "github.list_workflow_run_artifacts": {"repository","run_id","page"},
+    "github.get_workflow_run_artifact": {"repository","run_id","artifact_id","file_path","offset"},
     "github.get_pull_request_file_patch": {"repository","pull_number","path","offset"},
     "github.compare_commits": {"repository","base","head","page","file_offset"},
     "github.get_workflow_job_logs": {"repository","run_id","job_id"},
@@ -1253,7 +1254,12 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False, write
         for r in rows):
         return False
     repos = {repo for repo in _REPO.findall(user_text) if _REPO_EXACT.fullmatch(repo)}
+    if tool in _GITHUB_WRITE_TOOLS:
+        current_repos = {repo for repo in _REPO.findall(str(write_intent_text or "")) if _REPO_EXACT.fullmatch(repo)}
+        if repository not in current_repos and not (len(repos) == 1 and repository in repos):
+            return False
     issues,pulls,mail,refs,files,dirs,commits,runs,jobs,steps,threads,pr_files,patch_offsets,artifacts,linked_issue_cursors,compare_file_offsets = set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set(),set()
+    artifact_files, artifact_offsets = set(), set()
     directory_pages, file_shas, default_branches = {}, set(), {}
     for row in rows:
         body = row["result"].get("body",{})
@@ -1308,7 +1314,7 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False, write
             if source=="github.get_commit" and isinstance(params.get("sha"),str) and re.fullmatch(r"[0-9a-fA-F]{7,40}",params["sha"]):
                 commits.add((hinted_repo,params["sha"].lower()))
                 refs.add((hinted_repo,params["sha"]))
-            if source in {"github.list_workflow_runs","github.list_workflow_jobs","github.list_workflow_run_artifacts","github.get_workflow_job_logs","github.get_workflow_step_logs"} and number(params.get("run_id"),9007199254740991):
+            if source in {"github.list_workflow_runs","github.list_workflow_jobs","github.list_workflow_run_artifacts","github.get_workflow_job_logs","github.get_workflow_step_logs","github.get_workflow_run_artifact"} and number(params.get("run_id"),9007199254740991):
                 runs.add((hinted_repo,params["run_id"]))
         for item in items:
             if not isinstance(item,dict):
@@ -1400,6 +1406,21 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False, write
                 artifact_id=item.get("artifact_id")
                 if number(run_id,9007199254740991) and number(artifact_id,9007199254740991):
                     artifacts.add((repo,run_id,artifact_id))
+            if source=="github.get_workflow_run_artifact":
+                run_id=params.get("run_id")
+                artifact_id=params.get("artifact_id")
+                if number(run_id,9007199254740991) and number(artifact_id,9007199254740991):
+                    if clean(item.get("file_path"),500):
+                        artifact_files.add((repo,run_id,artifact_id,item["file_path"]))
+                    for entry in item.get("files",[]) if isinstance(item.get("files",[]),list) else []:
+                        if isinstance(entry,dict) and clean(entry.get("path"),500):
+                            artifact_files.add((repo,run_id,artifact_id,entry["path"]))
+                    pagination = item.get("pagination")
+                    if isinstance(pagination,dict) and pagination.get("has_more") is True:
+                        next_offset = pagination.get("next_offset")
+                        file_path = item.get("file_path")
+                        if type(next_offset) is int and clean(file_path,500):
+                            artifact_offsets.add((repo,run_id,artifact_id,file_path,next_offset))
             if source=="github.get_pull_request_files":
                 pull_number=params.get("pull_number")
                 path=item.get("filename")
@@ -1523,6 +1544,22 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False, write
         return (clean(base,255) and clean(head,255) and base!=head
                 and ((repository,base) in refs or base in user_text)
                 and ((repository,head) in refs or head in user_text))
+    if tool=="github.get_workflow_run_artifact":
+        run_id,artifact_id=args.get("run_id"),args.get("artifact_id")
+        if (not number(run_id,9007199254740991) or not number(artifact_id,9007199254740991)
+                or (repository,run_id,artifact_id) not in artifacts):
+            return False
+        file_path=args.get("file_path")
+        offset=args.get("offset",0)
+        if type(offset) is not int or not 0<=offset<=300000:
+            return False
+        if file_path is None:
+            return offset==0
+        if (not clean(file_path,500) or file_path.startswith("/")
+                or "\\" in file_path or any(part in {"",".",".."} for part in file_path.split("/"))
+                or (repository,run_id,artifact_id,file_path) not in artifact_files):
+            return False
+        return offset==0 or (repository,run_id,artifact_id,file_path,offset) in artifact_offsets
     if tool=="github.get_workflow_job_logs":
         run_id,job_id=args.get("run_id"),args.get("job_id")
         return number(run_id,9007199254740991) and number(job_id,9007199254740991) and (repository,run_id,job_id) in jobs
@@ -1713,6 +1750,8 @@ def _compact_github_preview_value(value, *, key="", tool="", depth=0):
                 limit = 700 if tool in {"github.list_pull_review_threads", "github.list_pull_review_thread_comments"} else 900
         elif key == "readme_summary":
             limit = 240
+        elif key == "text" and tool == "github.get_workflow_run_artifact":
+            limit = 24000
         elif key == "content":
             limit = 1200
         else:
@@ -1729,6 +1768,8 @@ def _compact_github_preview_value(value, *, key="", tool="", depth=0):
             limit = 1 if tool == "github.list_pull_review_threads" else 8
         elif key in {"linked_issue_refs", "linked_issues"}:
             limit = 30
+        elif key == "files" and tool == "github.get_workflow_run_artifact":
+            limit = 200
         elif key == "files":
             limit = 20
         elif key == "steps":
@@ -1765,6 +1806,7 @@ def _github_event_preview(tool, body, *, limit=None):
         "github.list_pull_review_thread_comments": 1,
         "github.get_pull_request_files": 30,
         "github.list_workflow_run_artifacts": 20,
+        "github.get_workflow_run_artifact": 1,
         "github.list_user_repositories": 50,
         "github.analyze_user_repositories": 10,
     }.get(tool, 20)
@@ -1794,7 +1836,7 @@ def _github_event_preview(tool, body, *, limit=None):
     if len(raw_data) > len(results):
         preview["results_truncated"] = True
     max_chars = limit or (
-        24000 if tool in {"github.get_pull_request_files", "github.compare_commits", "github.list_user_repositories", "github.analyze_user_repositories"}
+        24000 if tool in {"github.get_pull_request_files", "github.compare_commits", "github.list_user_repositories", "github.analyze_user_repositories", "github.get_workflow_run_artifact"}
         else 6000
     )
     encoded = json.dumps(preview, ensure_ascii=False, separators=(",", ":"))
@@ -1870,7 +1912,7 @@ def _github_prior_locator_summary(tool, body):
         "repository","full_name","number","pull_number","issue_number","filename",
         "previous_filename","thread_id","comments_next_cursor","comments_truncated",
         "linked_issue_refs","linked_issue_next_cursor","linked_issues_next_cursor",
-        "linked_issues_has_more","artifact_id","run_id","name","sha","ref","head_sha",
+        "linked_issues_has_more","artifact_id","run_id","file_path","name","sha","ref","head_sha",
         "base_sha","files_has_more","next_file_offset","next_offset","has_more",
         "url","status","page","next_cursor","cursor",
     )
