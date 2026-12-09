@@ -2140,7 +2140,7 @@ def _github_verified_mutation_summary(rows):
                         and isinstance(url, str) and url.startswith("https://github.com/")
                         and not any(ord(char) < 32 or ord(char) == 127 for char in url)):
                     summaries.append(f"- {repository} PR #{number}：{url}")
-    return list(dict.fromkeys(summaries))[:12]
+    return list(dict.fromkeys(summaries))[:36]
 
 
 def _provider_result_is_incomplete(result, event=None):
