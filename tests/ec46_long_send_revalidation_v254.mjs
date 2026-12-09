@@ -12,6 +12,9 @@ function harness({candidate=true,rebound=false}={}) {
  let writes=0;
  const ctx={
   normalize:x=>String(x||"").trim(),
+  // Production supplies this from the shared request-scoped UI lease owner.
+  // This unit harness isolates composer revalidation and does not model leases.
+  assertUiMutationLease:()=>true,
   ensureComposer:async()=>editor,
   findComposer:()=>editor,
   composerCandidates:()=>candidate?[rebound?newEditor:editor]:[],
