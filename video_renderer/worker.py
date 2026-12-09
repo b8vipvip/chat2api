@@ -18,6 +18,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from PIL import Image, ImageDraw, ImageStat
+
 ROOT = Path(os.environ.get("VIDEO_JOBS_DIR", "/var/lib/chat2api/video-generation")).resolve()
 DB_PATH = ROOT / "video_generation.sqlite3"
 POLL_SECONDS = max(1.0, float(os.environ.get("VIDEO_POLL_SECONDS", "2")))
@@ -297,6 +299,85 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def render_dimensions(parameters: dict[str, Any]) -> tuple[int, int]:
+    long_edge = 1280 if parameters["resolution"] == "720p" else 1920
+    ratio = parameters["aspect_ratio"]
+    if ratio == "16:9":
+        return long_edge, int(long_edge * 9 / 16)
+    if ratio == "9:16":
+        return int(long_edge * 9 / 16), long_edge
+    return long_edge, long_edge
+
+
+def inspect_shot_frames(
+    frames_dir: Path, shots: list[dict[str, Any]], parameters: dict[str, Any],
+    contact_sheet_path: Path, manifest_path: Path,
+) -> dict[str, Any]:
+    expected_size = render_dimensions(parameters)
+    tiles: list[Image.Image] = []
+    shot_reports: list[dict[str, Any]] = []
+    for shot in shots:
+        start, end = int(shot["start_frame"]), int(shot["end_frame"])
+        frame_numbers = list(range(start, end + 1))
+        for number in frame_numbers:
+            frame_path = frames_dir / ("frame_%04d.png" % number)
+            if not frame_path.is_file() or frame_path.stat().st_size <= 0:
+                raise RuntimeError("shot %s is missing rendered frame %d" % (shot["id"], number))
+            try:
+                with Image.open(frame_path) as image:
+                    if image.size != expected_size:
+                        raise RuntimeError(
+                            "frame %d has dimensions %s; expected %s"
+                            % (number, image.size, expected_size)
+                        )
+                    image.verify()
+            except (OSError, ValueError) as error:
+                raise RuntimeError("rendered frame %d is corrupt: %s" % (number, error)) from error
+        sample_numbers = sorted({start, (start + end) // 2, end})
+        sample_report = []
+        for number in sample_numbers:
+            frame_path = frames_dir / ("frame_%04d.png" % number)
+            with Image.open(frame_path) as image:
+                sample = image.convert("RGB")
+                deviation = max(ImageStat.Stat(sample).stddev)
+                if deviation < 1.25:
+                    raise RuntimeError(
+                        "shot %s sample frame %d appears blank or uniformly rendered"
+                        % (shot["id"], number)
+                    )
+                sample.thumbnail((320, 180))
+                tile = Image.new("RGB", (320, 218), (12, 16, 24))
+                tile.paste(sample, ((320 - sample.width) // 2, 0))
+                draw = ImageDraw.Draw(tile)
+                draw.text((8, 190), "%s | frame %d" % (shot["id"], number), fill=(235, 240, 248))
+                tiles.append(tile)
+                sample_report.append({
+                    "frame": number, "stddev": round(deviation, 3),
+                    "bytes": frame_path.stat().st_size,
+                })
+        shot_reports.append({
+            "shot_id": shot["id"], "start_frame": start, "end_frame": end,
+            "frame_count": len(frame_numbers), "sample_frames": sample_report,
+            "system_checks": ["all frames exist", "all frames decode", "dimensions match", "sample frames are non-uniform"],
+        })
+    columns = 3
+    rows = max(1, (len(tiles) + columns - 1) // columns)
+    sheet = Image.new("RGB", (columns * 320, rows * 218), (8, 10, 16))
+    for index, tile in enumerate(tiles):
+        sheet.paste(tile, ((index % columns) * 320, (index // columns) * 218))
+    contact_sheet_path.parent.mkdir(parents=True, exist_ok=True)
+    sheet.save(contact_sheet_path, format="JPEG", quality=82, optimize=True)
+    manifest = {
+        "version": 1, "status": "passed", "width": expected_size[0], "height": expected_size[1],
+        "fps": int(parameters["fps"]),
+        "total_frames": sum(item["frame_count"] for item in shot_reports),
+        "shots": shot_reports,
+        "contact_sheet": contact_sheet_path.name,
+    }
+    write_json(manifest_path, manifest)
+    return manifest
+
+
 def process_task(task: dict[str, Any]) -> None:
     task_id = task["id"]
     lease = task["renderer_lease"]
@@ -333,20 +414,59 @@ def process_task(task: dict[str, Any]) -> None:
     try:
         if task_cancel_requested(task_id, lease):
             raise JobCancelled("task cancelled before rendering")
-        update_task(task_id, lease, status="rendering", stage="Blender 正在构建并渲染 3D 场景", progress=20)
-        blender = [
-            "xvfb-run", "--auto-servernum", "blender", "--background", "--factory-startup",
-            "--python-exit-code", "1", "--python", "/opt/chat2api-video-renderer/render_scene.py",
-            "--", "--scene-json", str(scene_path), "--parameters-json", str(parameters_path),
-            "--reference-dir", str(reference_dir), "--output-dir", str(frames_dir),
-        ]
-        run_process(blender, cwd=job_dir, log_path=log_path, cancelled=cancel_event, started=started, label="Blender render")
+        shots = scene_spec.get("shots")
+        if not isinstance(shots, list) or not shots:
+            raise RuntimeError("scene specification contains no shots to render")
+        shot_specs_dir = job_dir / "shot_specs"
+        shot_specs_dir.mkdir(parents=True, exist_ok=True)
+        for index, shot in enumerate(shots):
+            if task_cancel_requested(task_id, lease):
+                raise JobCancelled("task cancelled between independent shot renders")
+            shot_scene = dict(scene_spec)
+            shot_scene["shots"] = [shot]
+            shot_scene_path = shot_specs_dir / ("shot_%02d.json" % (index + 1))
+            write_json(shot_scene_path, shot_scene)
+            start_frame, end_frame = int(shot["start_frame"]), int(shot["end_frame"])
+            progress = 20 + int(45 * index / max(1, len(shots)))
+            update_task(
+                task_id, lease, status="rendering",
+                stage="Blender 独立渲染分镜 %d/%d（%s）" % (index + 1, len(shots), shot.get("id", "")),
+                progress=progress,
+            )
+            blender = [
+                "xvfb-run", "--auto-servernum", "blender", "--background", "--factory-startup",
+                "--python-exit-code", "1", "--python", "/opt/chat2api-video-renderer/render_scene.py",
+                "--", "--scene-json", str(shot_scene_path), "--parameters-json", str(parameters_path),
+                "--reference-dir", str(reference_dir), "--output-dir", str(frames_dir),
+                "--frame-start", str(start_frame), "--frame-end", str(end_frame),
+            ]
+            run_process(
+                blender, cwd=job_dir, log_path=log_path, cancelled=cancel_event,
+                started=started, label="Blender shot %d/%d" % (index + 1, len(shots)),
+            )
+            expected_shot_frames = [
+                frames_dir / ("frame_%04d.png" % number)
+                for number in range(start_frame, end_frame + 1)
+            ]
+            missing = [str(path.name) for path in expected_shot_frames if not path.is_file()]
+            if missing:
+                raise RuntimeError(
+                    "Blender shot %s omitted %d frames: %s"
+                    % (shot.get("id", ""), len(missing), ", ".join(missing[:8]))
+                )
         total_frames = int(parameters["duration_seconds"]) * int(parameters["fps"])
         frames = sorted(frames_dir.glob("frame_*.png"))
         if len(frames) != total_frames:
             raise RuntimeError("Blender produced %d frames; expected %d" % (len(frames), total_frames))
         if task_cancel_requested(task_id, lease):
             raise JobCancelled("task cancelled after rendering")
+
+        update_task(task_id, lease, status="validating", stage="逐镜头帧完整性和画面抽样检查", progress=70)
+        inspect_shot_frames(
+            frames_dir, shots, parameters,
+            job_dir / "review_contact_sheet.jpg",
+            job_dir / "render_manifest.json",
+        )
 
         audio_path = job_dir / "ambience.wav"
         audio_enabled = bool(parameters.get("audio"))
@@ -394,6 +514,7 @@ def process_task(task: dict[str, Any]) -> None:
             progress=100, output_path=output_path, output_sha256=digest, output_bytes=size,
         )
         shutil.rmtree(frames_dir, ignore_errors=True)
+        shutil.rmtree(shot_specs_dir, ignore_errors=True)
         if audio_path.exists():
             audio_path.unlink()
     except JobCancelled as error:
