@@ -3558,8 +3558,8 @@ def test_detached_github_write_runs_read_plan_create_commit_and_mode1_final(tmp_
     provider_calls, model_calls = [], []
     planner_round = 0
     final_answer = (
-        "已将 Python 贪吃蛇游戏写入 wikia2/test-git/snake_game.py。"
-        "Commit: " + commit_sha
+        "你说：请把 Python 贪吃蛇游戏写入 wikia2/test-git。\\n"
+        "ChatGPT 说：已成功写入 snake_game.py。Commit: " + commit_sha
     )
 
     async def provider(user, provider_name, tool, args):
@@ -3654,7 +3654,10 @@ def test_detached_github_write_runs_read_plan_create_commit_and_mode1_final(tmp_
     assert [call["mode1"] for call in model_calls] == [False, False, False, False, True]
     assert all(call["web_chat_target"] for call in model_calls)
     answer = store.get_for_user(*key[:2])["messages"][-1]
-    assert answer["content"] == final_answer
+    assert answer["content"].startswith("GitHub 写入已通过服务端回读验证。")
+    assert "snake_game.py" in answer["content"]
+    assert commit_sha in answer["content"]
+    assert "你说" not in answer["content"] and "ChatGPT 说" not in answer["content"]
     assert answer["pending"] is False and answer["recoveryStatus"] == "completed"
     assert [event["toolName"] for event in answer["toolEvents"]] == [
         "github.get_repository", "github.list_directory", "github.create_file",
