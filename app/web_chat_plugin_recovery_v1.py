@@ -2173,24 +2173,24 @@ def _github_mode1_final_covers_verified_mutations(value, rows):
                 return False
             if tool in {"github.create_file", "github.update_file", "github.delete_file"}:
                 path = item.get("path") or args.get("path")
-                sha = item.get("commit_sha")
+                sha = str(item.get("commit_sha") or "")
                 if (not isinstance(path, str) or not path or path not in text
-                        or not re.fullmatch(r"[0-9a-fA-F]{40}", str(sha or ""))
+                        or not re.fullmatch(r"[0-9a-fA-F]{40}", sha)
                         or sha.casefold() not in folded):
                     return False
             elif tool == "github.create_branch":
                 branch = item.get("branch") or args.get("branch")
-                sha = item.get("base_sha")
+                sha = str(item.get("base_sha") or "")
                 if (not isinstance(branch, str) or not branch or branch.casefold() not in folded
-                        or not re.fullmatch(r"[0-9a-fA-F]{40}", str(sha or ""))
+                        or not re.fullmatch(r"[0-9a-fA-F]{40}", sha)
                         or sha.casefold() not in folded):
                     return False
             elif tool == "github.merge_pull_request":
                 number = item.get("pull_number") or item.get("number") or args.get("pull_number")
-                sha = item.get("merge_commit_sha")
+                sha = str(item.get("merge_commit_sha") or "")
                 if (type(number) is not int or number <= 0
                         or not re.search(r"(?i)\b(?:pr|pull request)\s*#?\s*" + str(number) + r"\b", text)
-                        or not re.fullmatch(r"[0-9a-fA-F]{40}", str(sha or ""))
+                        or not re.fullmatch(r"[0-9a-fA-F]{40}", sha)
                         or sha.casefold() not in folded):
                     return False
             else:
