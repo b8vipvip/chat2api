@@ -1541,7 +1541,7 @@
       state.remoteDeltaInFlight = false;
       // SSE events can arrive while this request is in flight. Do not lose the
       // newest revision when the first response was fetched before that write.
-      drainPendingConversationDelta();
+      if (typeof drainPendingConversationDelta === "function") drainPendingConversationDelta();
     }
   }
 
@@ -1682,7 +1682,7 @@
     } finally {
       inFlight.delete(conversationId);
       if (sameAccount() && state.remoteSyncAgain.delete(conversationId)) scheduleConversationSync(conversationId, 150);
-      if (sameAccount()) drainPendingConversationDelta();
+      if (sameAccount()) if (typeof drainPendingConversationDelta === "function") drainPendingConversationDelta();
     }
   }
 
@@ -1757,7 +1757,7 @@
       pendingDeletes.delete(conversationId);
       if (sameAccount()) {
         renderAll();
-        drainPendingConversationDelta();
+        if (typeof drainPendingConversationDelta === "function") drainPendingConversationDelta();
       }
     }
   }
@@ -7215,7 +7215,7 @@
       saveHistory();
       if (currentConversation()?.id === conversation.id) renderMessages();
       resizeComposer();
-      drainPendingConversationDelta();
+      if (typeof drainPendingConversationDelta === "function") drainPendingConversationDelta();
     }
   }
 
