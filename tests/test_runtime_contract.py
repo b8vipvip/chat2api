@@ -201,6 +201,7 @@ def test_runtime_contract_payload_names_each_version_surface():
     assert payload["features"]["web_chat_github_planner_terminal_request_rotation_v1"] is True
     assert payload["features"]["web_chat_github_planner_completed_result_reuse_v1"] is True
     assert payload["features"]["web_chat_github_planner_native_split_text_recovery_v1"] is True
+    assert payload["features"]["web_chat_github_planner_roleless_fallback_64k_v1"] is True
     assert payload["features"]["web_chat_github_planner_json_budget_64k_v1"] is True
     assert payload["features"]["web_chat_github_partial_write_evidence_only_v1"] is True
     assert payload["features"]["web_chat_github_mode1_transcript_echo_recovery_v1"] is True
