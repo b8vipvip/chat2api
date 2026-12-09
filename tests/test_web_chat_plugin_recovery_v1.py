@@ -4180,3 +4180,19 @@ def test_github_writes_require_an_explicit_or_unique_conversation_repository():
         "@github 之前查看过 wikia2/test-git 和 owner/other。",journal,bindings,
         write_intent_text="@github 请写入 wikia2/test-git。",
     )
+
+
+
+
+def test_prior_artifact_locator_summary_preserves_only_safe_file_paths_and_offsets():
+    body = {"data":[{
+        "repository":"wikia2/test-git","run_id":1234,"artifact_id":5678,
+        "files":[{"path":"reports/results.txt"},{"path":"../secret.txt"},{"path":"/absolute.txt"}],
+        "file_path":"reports/results.txt",
+        "pagination":{"offset":0,"next_offset":24000,"has_more":True,"total_chars":30000},
+    }]}
+    summary = recovery._github_prior_locator_summary("github.get_workflow_run_artifact",body)
+    item = summary["data"][0]
+    assert item["files"] == [{"path":"reports/results.txt"}]
+    assert item["pagination"]["next_offset"] == 24000
+    assert item["pagination"]["has_more"] is True
