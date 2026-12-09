@@ -1089,13 +1089,25 @@ def _github_write_requested(user_text):
 
 
 def _github_write_success_claim(value):
-    """Reject a Mode 1 success claim when the server has not verified the write."""
+    """Detect a positive GitHub write claim that lacks a server receipt."""
     text = re.sub(r"\s+", " ", str(value or "")).strip()
     patterns = (
         r"(?<!未)(?<!没有)(?<!尚未)(?<!未能)(?<!无法)(?:已|已经)?(?:成功写入|写入成功|成功创建|创建成功|文件已创建|代码已写入|已创建(?:文件|代码|分支|PR)|已提交|提交成功|已合并|合并成功)",
         r"(?i)(?<!not )\b(?:successfully\s+(?:created|wrote|updated|deleted|committed|merged)|(?:file|changes?)\s+(?:was|were)\s+(?:successfully\s+)?(?:created|written|updated|deleted|committed))\b",
+        r"(?<!未)(?<!没有)(?<!尚未)(?<!未能)(?<!无法)(?:已|已经)[^。！？\n]{0,48}(?:写入|写进|写到|创建|修改|更新|删除|移除|提交|合并)",
+        r"(?i)\b(?:created|wrote|updated|deleted|committed|merged|pushed)\s+(?:the\s+)?(?:file|files|branch|pull request|pr|changes|code)\b",
     )
     return any(re.search(pattern, text) for pattern in patterns)
+
+
+def _github_mode1_transcript_echo(value):
+    """Reject copied role transcripts, not only a leading 'You said' line."""
+    text = str(value or "")
+    return bool(re.search(
+        r"(?im)^\\s*(?:#{1,6}\\s*)?(?:You said|你说|你发送|ChatGPT said|ChatGPT\\s*说)\\s*[:：]"
+        r"|^\\s*\\[(?:user|assistant)\\]\\s*",
+        text,
+    ))
 
 
 def _planner_prompt(bindings):
@@ -2073,6 +2085,56 @@ def _github_mutation_verified(row):
               and str(item.get("url") or "").startswith("https://github.com/")):
             return True
     return False
+
+
+def _github_verified_mutation_summary(rows):
+    """Describe only mutations whose durable server readback receipt verified."""
+    summaries = []
+    for row in rows:
+        if not _github_mutation_verified(row):
+            continue
+        tool = row.get("tool")
+        args = row.get("arguments") if isinstance(row.get("arguments"), dict) else {}
+        result = row.get("result") if isinstance(row.get("result"), dict) else {}
+        body = result.get("body") if isinstance(result.get("body"), dict) else {}
+        data = body.get("data") if isinstance(body.get("data"), list) else []
+        for item in data:
+            if not isinstance(item, dict) or item.get("readback_verified") is not True:
+                continue
+            repository = item.get("repository") or args.get("repository")
+            if not isinstance(repository, str) or not _REPO_EXACT.fullmatch(repository):
+                continue
+            if tool in {"github.create_file", "github.update_file", "github.delete_file"}:
+                path = item.get("path") or args.get("path")
+                sha = item.get("commit_sha")
+                if (not isinstance(path, str) or not path or len(path) > 500
+                        or any(ord(char) < 32 or ord(char) == 127 for char in path)
+                        or not re.fullmatch(r"[0-9a-fA-F]{40}", str(sha or ""))):
+                    continue
+                summaries.append(f"- {repository}/{path}（Commit {sha}）")
+            elif tool == "github.create_branch":
+                branch = item.get("branch") or args.get("branch")
+                sha = item.get("base_sha")
+                if (not isinstance(branch, str) or not branch or len(branch) > 255
+                        or any(ord(char) < 32 or ord(char) == 127 for char in branch)
+                        or not re.fullmatch(r"[0-9a-fA-F]{40}", str(sha or ""))):
+                    continue
+                summaries.append(f"- {repository} 分支 {branch}（基于 {sha}）")
+            elif tool == "github.merge_pull_request":
+                number = item.get("number")
+                sha = item.get("merge_commit_sha")
+                if (type(number) is not int or number <= 0
+                        or not re.fullmatch(r"[0-9a-fA-F]{40}", str(sha or ""))):
+                    continue
+                summaries.append(f"- {repository} PR #{number}（Merge Commit {sha}）")
+            else:
+                number = item.get("number")
+                url = item.get("url")
+                if (type(number) is int and number > 0
+                        and isinstance(url, str) and url.startswith("https://github.com/")
+                        and not any(ord(char) < 32 or ord(char) == 127 for char in url)):
+                    summaries.append(f"- {repository} PR #{number}：{url}")
+    return list(dict.fromkeys(summaries))[:12]
 
 
 def _provider_result_is_incomplete(result, event=None):
@@ -3368,18 +3430,20 @@ async def recover_one(app, key):
         if len(text)>32000:
             text=text[:31950]+"\n[回复较长，请查看原始请求记录获取完整内容]"
         stage = "conversation_finalization"
-        if re.match(r"\s*(?:#{1,6}\s*)?(?:You said|你说|你发送)\s*[:：]", text, re.I):
+        if _github_mode1_transcript_echo(text):
             if not write_failed:
                 raise ValueError("unverified Mode 1 assistant boundary")
             text = ""
         if write_failed:
-            model_summary = text
-            if (re.match(r"\s*(?:#{1,6}\s*)?(?:You said|你说|你发送|ChatGPT said|ChatGPT\s*说)\s*[:：]", model_summary, re.I)
-                    or _github_write_success_claim(model_summary)):
-                # The model's success claim is not authoritative when the
-                # server has no verified mutation/readback receipt.
-                model_summary = ""
-            if not any(_github_mutation_verified(row) for row in mutation_rows):
+            # No Mode 1 prose can override a missing or partial server write
+            # receipt. In particular, do not append a second model narrative
+            # that could claim all files were written when only some were.
+            if _github_write_success_claim(text):
+                logger.warning("Suppressed unverified Mode 1 GitHub write-success claim")
+            verified_mutations = [
+                row for row in mutation_rows if _github_mutation_verified(row)
+            ]
+            if not verified_mutations:
                 if mutation_rows:
                     text = _plugin_recovery_failure_text("provider_execution", RuntimeError("unverified GitHub write"), journal)
                 else:
@@ -3398,15 +3462,16 @@ async def recover_one(app, key):
                                 "请在插件授权或服务恢复后重新发起任务。")
                     else:
                         text = "本轮未执行任何 GitHub 写入，未产生已验证的 Commit。已保存读取结果；请检查规划结果后继续任务。"
-                # Deliver the generated Mode 1 result as well as the authoritative
-                # failure, rather than discarding the completed answer entirely.
-                # Never display an unverified role transcript from older Workers.
-                if model_summary.strip() and not re.match(r"\s*(?:#{1,6}\s*)?(?:You said|你说|你发送|ChatGPT said|ChatGPT\s*说)\s*[:：]", model_summary, re.I):
-                    text += "\n\n" + model_summary
             else:
-                text = "本轮部分 GitHub 写入未确认成功，不能视为任务全部完成。"
-                if model_summary.strip():
-                    text += "\n\n" + model_summary
+                text = "本轮 GitHub 写入未全部完成：至少一项已通过服务端回读验证，但至少一项未确认成功。不能视为任务全部完成。"
+                verified_summary = _github_verified_mutation_summary(verified_mutations)
+                if verified_summary:
+                    text += "\n\n已验证成功：\n" + "\n".join(verified_summary)
+                failure_summary = _plugin_recovery_failure_text(
+                    "provider_execution", RuntimeError("unverified GitHub write"), journal,
+                )
+                if failure_summary:
+                    text += "\n\n未完成项：\n" + failure_summary
         finalized = await asyncio.to_thread(
             store.finish_plugin_recovery,*key,holder,text,rid,
             success=not write_failed,events=events,
