@@ -702,8 +702,32 @@ def install_video_generation_v1(
         if not isinstance(body, dict) or set(body) - {
             "prompt", "negative_prompt", "model", "parameters",
             "reference_file_ids", "reuse_last_reference",
+            "github_repository", "github_sync_enabled",
         }:
             raise HTTPException(status_code=422, detail="invalid video task fields", headers=_PRIVATE_HEADERS)
+        github_sync_enabled = body.get("github_sync_enabled", False)
+        github_repository = body.get("github_repository", "")
+        if type(github_sync_enabled) is not bool:
+            raise HTTPException(status_code=422, detail="github_sync_enabled must be boolean", headers=_PRIVATE_HEADERS)
+        if github_sync_enabled:
+            if not isinstance(github_repository, str) or not re.fullmatch(
+                r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}", github_repository.strip(),
+            ):
+                raise HTTPException(status_code=422, detail="GitHub 仓库必须使用 owner/repo 格式", headers=_PRIVATE_HEADERS)
+            oauth_store = getattr(request.app.state, "plugin_oauth_store", None)
+            connection = oauth_store.connection(str(user["user_id"]), "github") if oauth_store else None
+            if not connection:
+                raise HTTPException(
+                    status_code=409,
+                    detail="请先连接 GitHub，并授权视频项目写入。点击「授权 GitHub 写入」后继续。",
+                    headers=_PRIVATE_HEADERS,
+                )
+            if not ({"public_repo", "repo"} & set(connection.get("scopes") or [])):
+                raise HTTPException(
+                    status_code=409,
+                    detail="当前 GitHub 连接只有读取权限。请点击「授权 GitHub 写入」并授予 public_repo 权限后继续。",
+                    headers=_PRIVATE_HEADERS,
+                )
         prompt = body.get("prompt")
         negative = body.get("negative_prompt", "")
         model = body.get("model", "default")
@@ -749,7 +773,11 @@ def install_video_generation_v1(
             if workflow_store is None:
                 workflow_store = VideoProjectWorkflowStore(request.app.state.settings.data_dir)
                 request.app.state.video_project_workflow_store = workflow_store
-            workflow_store.ensure(task, str(user["user_id"]), principal.key_id)
+            workflow_store.ensure(
+                task, str(user["user_id"]), principal.key_id,
+                github_repository=github_repository.strip() if github_sync_enabled else "",
+                github_sync_enabled=github_sync_enabled,
+            )
         except KeyError:
             raise HTTPException(status_code=404, detail="reference image not found", headers=_PRIVATE_HEADERS) from None
         except RuntimeError as error:
