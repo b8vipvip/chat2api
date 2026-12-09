@@ -3372,7 +3372,7 @@ def test_partial_verified_github_write_discards_mode1_all_success_claim(tmp_path
     assert commit_sha in answer["content"]
     assert "已经把 snake_game.py 写入" not in answer["content"]
     assert "两个操作都已成功完成" not in answer["content"]
-    assert "GitHub 写入未执行或已被拒绝" in answer["content"]
+    assert "GitHub 写入结果未确认" in answer["content"]
 
 
 def test_github_file_write_journal_supports_file_references_without_inline_binary_payloads():
