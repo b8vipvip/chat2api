@@ -1052,7 +1052,7 @@ test("conversation delta coalesces an SSE event received during an in-flight pul
     ...conversation,revision:2,updatedAt:"2026-12-09T10:01:00Z",
     messages:[
       conversation.messages[0],
-      {id:"assistant",role:"assistant",content:"GitHub 写入已通过服务端回读验证。\\n\\n- owner/repo/game.py（Commit "+"b".repeat(40)+"）",
+      {id:"assistant",role:"assistant",content:"GitHub 写入已通过服务端回读验证。\n\n- owner/repo/game.py（Commit "+"b".repeat(40)+"）",
         requestId:"req_plugin_final_delta_coalesce",pending:false,recoveryStatus:"completed",
         createdAt:"2026-12-09T09:59:01Z"},
     ],
