@@ -66,7 +66,7 @@ assert.equal(recoverableRecordStatus("submitted"), false);
 assert.equal(recoverableRecordStatus("submission_attempted_unconfirmed"), true);
 assert.equal(recoverableRecordStatus("human_touched"), false);
 assert.ok(requestSource.includes("active.submissionConfirmed = true;"));
-assert.ok(requestSource.includes("await globalThis.__CHAT2API_DRAFT_OWNERSHIP_V43__?.markSubmitted?.(active.requestId);"));
+assert.ok(requestSource.includes("await globalThis.__CHAT2API_DRAFT_OWNERSHIP_V44__?.markSubmitted?.(active.requestId);"));
 assert.ok(source.includes("stale_draft_retained_for_recovery"));
 
 console.log("Worker draft ownership now requires request-scoped submit confirmation before releasing recovery state");
