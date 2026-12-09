@@ -8182,8 +8182,18 @@
         phase:"plugin_task",operation:"enqueue",message_id:assistant.id,
         providers:providers.join(","),status:"queued",
       });
-      const accepted = normalizeConversationRow(result.conversation);
-      if (accepted) Object.assign(conversation, mergeConversation(accepted,conversation));
+      // Read back server-added progress limits without replacing the live
+      // message objects still held by stop/cancel callbacks.
+      const acceptedMessage = Array.isArray(result.conversation.messages)
+        ? result.conversation.messages.find(message=>message?.id===assistant.id) : null;
+      if (acceptedMessage) {
+        if (acceptedMessage.toolEventLimit === 36) assistant.toolEventLimit = 36;
+        if (typeof acceptedMessage.thinkingSummary === "string")
+          assistant.thinkingSummary = acceptedMessage.thinkingSummary.slice(0,500);
+        if (Array.isArray(acceptedMessage.thinkingSteps))
+          assistant.thinkingSteps = acceptedMessage.thinkingSteps.filter(step=>typeof step==="string")
+            .slice(-24).map(step=>step.slice(0,220));
+      }
       conversation.serverRevision=Number(result.conversation.revision||0);
       conversation.updatedAt=String(result.conversation.updatedAt||conversation.updatedAt);
       state.remoteSyncFingerprints.set(conversation.id,JSON.stringify(serverConversationPayload(conversation)));
