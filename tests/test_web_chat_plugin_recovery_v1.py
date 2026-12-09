@@ -1936,7 +1936,7 @@ def _native_dom_report(request_id, text, *, scope="verified_native_assistant_sel
         "boundary":boundary,
         "complete":complete,
         "counts":{
-            "nodes":4,"text_chars":len(text),"images":0,"grids":0,"flex":0,
+            "nodes":4,"text_chars":len(text.encode("utf-16-le", errors="surrogatepass")) // 2,"images":0,"grids":0,"flex":0,
             "tables":0,"headings":0,"links":0,"svg":0,"svg_large":0,
             "canvas":0,"canvas_large":0,"opaque_large":0,
             "opaque_large_max_w":0,"opaque_large_max_h":0,
@@ -1984,6 +1984,27 @@ def _native_dom_abort_row(request_id, owner_key_id, mode="mode2"):
         "native_chunk_complete":True,
     })
     return row
+
+
+def test_native_dom_text_length_matches_browser_utf16_for_astral_characters():
+    request_id = "req_plugin_native_dom_utf16_1234567890"
+    code = "def snake():\n    print('🐍🚀')\n    return '中文'\n"
+    candidate = json.dumps({"tool_calls": [{
+        "name": "github.create_file",
+        "arguments": {
+            "repository": "wikia2/test-git", "branch": "main",
+            "path": "snake.py", "message": "Add snake game", "content": code,
+        },
+    }]}, ensure_ascii=False, separators=(",", ":"))
+    report = _native_dom_report(request_id, candidate)
+    browser_length = len(candidate.encode("utf-16-le", errors="surrogatepass")) // 2
+    assert report["counts"]["text_chars"] == browser_length
+    assert recovery._native_dom_single_text(report, max_chars=64000) == candidate
+    assert recovery._valid_planner_json(candidate) == candidate
+
+    report["counts"]["text_chars"] = len(candidate)
+    if len(candidate) != browser_length:
+        assert recovery._native_dom_single_text(report, max_chars=64000) is None
 
 
 def test_model_recovers_complete_native_dom_planner_json_after_clone_abort_without_redispatch(monkeypatch):

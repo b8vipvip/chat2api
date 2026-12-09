@@ -2548,13 +2548,18 @@ def _native_dom_single_text(report, *, max_chars):
     # message into several DOM text nodes. Their ordered concatenation is the
     # exact textContent of the already-verified single-message scope.
     raw = "".join(text_nodes)
+    # Browser String.length counts UTF-16 code units, while Python len() counts
+    # Unicode code points. Match the evidence producer exactly so emoji and
+    # other astral characters do not invalidate an otherwise complete reply.
+    text_chars = len(raw.encode("utf-16-le", errors="surrogatepass")) // 2
     # The evidence tree has one synthetic reply root which is excluded from
     # the provider's rendered-node count.
     if (node_count not in {counts.get("nodes"), counts.get("nodes", -1) + 1}
-            or len(raw) != counts.get("text_chars")):
+            or text_chars != counts.get("text_chars")):
         return None
     candidate = raw.strip()
-    if not candidate or len(candidate) > max_chars:
+    candidate_chars = len(candidate.encode("utf-16-le", errors="surrogatepass")) // 2
+    if not candidate or candidate_chars > max_chars:
         return None
     return candidate
 
