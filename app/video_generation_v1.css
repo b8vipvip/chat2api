@@ -110,3 +110,8 @@
 .video-project-stage.failed{border-color:rgba(239,68,68,.5)}
 .video-project-actions{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
 .video-project-note{margin-top:5px}
+
+.video-github-actions{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;margin-top:10px}
+.video-github-actions .video-project-note{flex:1 1 220px;margin-top:0}
+#videoGithubProjectStatus{overflow-wrap:anywhere}
+.video-control input{font-family:inherit}
