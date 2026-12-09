@@ -2309,7 +2309,7 @@ def _verified_planner_candidate(row, request_id, owner_key_id):
             or "network stream ended without a verified assistant completion" not in str(row.get("error") or "").lower()):
         return None
     candidate = row.get("response_text_provisional")
-    if not isinstance(candidate, str) or not candidate or len(candidate) > 12000:
+    if not isinstance(candidate, str) or not candidate or len(candidate) > 64000:
         return None
     diagnostics = row.get("diagnostics")
     if not isinstance(diagnostics, dict):
