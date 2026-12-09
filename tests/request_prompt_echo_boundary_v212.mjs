@@ -67,3 +67,37 @@ assert.equal(JSON.parse(context.exactPlan(planner,scope)).tool_calls[0].argument
 assert.equal(context.exactPlan(active,scope),"");
 markdown.textContent="#### 你说：\n"+rawPlan;
 assert.equal(context.exactPlan(planner,scope),"");
+
+const fallbackStart=source.indexOf("  function verifiedPlainRolelessCaptureFallback(");
+const fallbackEnd=source.indexOf("\n  function verifiedRolelessRichAbortCandidate",fallbackStart);
+assert.ok(fallbackStart>0 && fallbackEnd>fallbackStart);
+const fallbackContext={
+  normalize:context.normalize,
+  transientText:()=>false,
+  internalToolPayload:()=>false,
+  renderedResponseBoundaryEvidence:()=>({
+    scan_overflow:false,independent_count:0,independent_chars:0,max_independent_chars:0,
+  }),
+  rolelessRichCaptureComplete:()=>true,
+  shortRolelessSourceOverlap:()=>true,
+};
+vm.runInNewContext(
+  source.slice(fallbackStart,fallbackEnd)+"\nthis.plainFallback=verifiedPlainRolelessCaptureFallback;",
+  fallbackContext,
+);
+const fallbackNode={
+  isConnected:true,innerText:longPlan,textContent:longPlan,querySelector:()=>null,
+};
+const fallbackRendered={
+  rolelessRichVerified:true,node:fallbackNode,replyScope:{isConnected:true},text:longPlan,
+};
+assert.equal(
+  fallbackContext.plainFallback({baselineRenderedText:true,prompt:planner.prompt},fallbackRendered,""),
+  longPlan,
+  "the roleless fallback must preserve large planner JSON within the 64 KiB budget",
+);
+assert.equal(
+  fallbackContext.plainFallback({baselineRenderedText:true,prompt:"ordinary chat"},fallbackRendered,""),
+  null,
+  "the larger fallback budget is limited to explicit Mode 2 planner requests",
+);
