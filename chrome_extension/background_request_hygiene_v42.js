@@ -41,14 +41,22 @@
     return "";
   }
 
-  async function externalWarmOwnsTab(tabId) {
-    const stored = await chrome.storage.local.get({ chatgptExternalWarmTabIdV28: null }).catch(() => ({}));
-    return stored.chatgptExternalWarmTabIdV28 === tabId ? "external-warm" : "";
+  async function storedWorkerOwnsTab(tabId) {
+    const stored = await chrome.storage.local.get({
+      boundTabId: null,
+      chatgptExternalWarmTabIdV28: null,
+    }).catch(() => ({}));
+    if (stored.boundTabId === tabId) return "bound";
+    if (stored.chatgptExternalWarmTabIdV28 === tabId) return "external-warm";
+    return "";
   }
 
   async function managedTab(tabId) {
     if (!Number.isInteger(tabId)) return { managed: false, source: "no-tab" };
-    const source = routeOwnsTab(tabId) || warmOwnsTab(tabId) || reserveOwnsTab(tabId) || dispatchOwnsTab(tabId) || await externalWarmOwnsTab(tabId);
+    // Keep this classifier aligned with background_tab_supervisor_v32:
+    // boundTabId remains Worker-owned between route/warm/reserve assignments.
+    const source = routeOwnsTab(tabId) || warmOwnsTab(tabId) || reserveOwnsTab(tabId)
+      || dispatchOwnsTab(tabId) || await storedWorkerOwnsTab(tabId);
     return { managed: Boolean(source), source: source || "manual-or-unowned" };
   }
 

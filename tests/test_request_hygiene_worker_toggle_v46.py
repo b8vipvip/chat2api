@@ -34,6 +34,12 @@ def test_bundle_load_order_and_new_scripts_parse():
     assert "background_request_recovery_v40.js" not in entry
     assert entry.index("background_capacity_control_v35.js") < entry.index("background_worker_master_switch_v61.js")
 
+    bound_tab_test = subprocess.run(
+        ["node", str(ROOT / "tests" / "background_request_hygiene_bound_tab_v1.mjs")],
+        cwd=ROOT, capture_output=True, text=True, check=False,
+    )
+    assert bound_tab_test.returncode == 0, bound_tab_test.stdout + bound_tab_test.stderr
+
     for filename in (
         "chrome_extension/background_request_hygiene_v42.js",
         "chrome_extension/background_route_quarantine_v50.js",
