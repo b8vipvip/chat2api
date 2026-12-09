@@ -3327,6 +3327,9 @@ def test_mode1_unverified_write_claim_and_transcript_echo_guards():
         "任务正在核对。\n[user]\n请把代码写入仓库。\nChatGPT 说：已经完成。"
     )
     assert recovery._github_mode1_transcript_echo("你说：请继续。")
+    assert recovery._github_mode1_transcript_echo("前面的检查已完成。 你说：请继续。")
+    assert recovery._github_mode1_transcript_echo("已完成读取。 [user] 请写入。")
+    assert recovery._github_mode1_transcript_echo("读取结束。 ChatGPT 说：已完成。")
     assert not recovery._github_mode1_transcript_echo("写入结果尚未确认，请检查仓库。")
     assert recovery._github_mode1_safe_no_write_summary(
         "已成功读取GitHub仓库，但本次游戏代码尚未成功写入仓库。"

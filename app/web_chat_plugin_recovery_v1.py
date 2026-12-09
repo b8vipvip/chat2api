@@ -1104,8 +1104,8 @@ def _github_mode1_transcript_echo(value):
     """Reject copied role transcripts, not only a leading 'You said' line."""
     text = str(value or "")
     return bool(re.search(
-        r"(?im)^\s*(?:#{1,6}\s*)?(?:You said|你说|你发送|ChatGPT said|ChatGPT\s*说)\s*[:：]"
-        r"|^\s*\[(?:user|assistant)\]\s*",
+        r"(?im)(?:^|[\s>，,。；;:：])\s*(?:#{1,6}\s*)?(?:You said|你说|你发送|ChatGPT said|ChatGPT\s*说)\s*[:：]"
+        r"|\[(?:user|assistant)\]\s*"
         text,
     ))
 
@@ -1121,7 +1121,7 @@ def _github_mode1_safe_no_write_summary(value):
         return False
     if re.search(r"""(?i)["'](?:tool_calls|provider)["']\s*:""", text):
         return False
-    if re.search(r"(?im)^\s*\[(?:tool|user|assistant)\]\s*", text):
+    if re.search(r"(?i)\[(?:tool|user|assistant)\]\s*", text):
         return False
     if re.search(r"(?i)\b(?:GET|POST|PATCH|DELETE)\s+/repos/", text):
         return False
@@ -1679,7 +1679,13 @@ def _allowed(tool, args, user_text, journal, providers, *, original=False, write
 
 
 def _parse_plan(text, user_text, journal, bindings, remaining, *, original=False, context_journal=None, write_intent_text=None, allowed_file_ids=None):
-    candidate = str(text or "").strip().lstrip("\ufeff")
+    candidate = str(text or "")
+    if len(candidate) > 64000:
+        raise ValueError(
+            "Mode 2 planner JSON exceeds the 64,000-character safety budget; "
+            "split the requested write into smaller files and retry"
+        )
+    candidate = candidate.strip().lstrip("\ufeff")
     if len(candidate) > 64000:
         raise ValueError(
             "Mode 2 planner JSON exceeds the 64,000-character safety budget; "
@@ -2171,6 +2177,9 @@ def _github_mode1_final_covers_verified_mutations(value, rows):
     text = str(value or "")
     folded = text.casefold()
     if not text.strip() or not isinstance(rows, list) or not rows:
+        return False
+    if (_github_mode1_transcript_echo(text)
+            or re.search(r"(?i)\[(?:tool|user|assistant)\]\s*", text)):
         return False
     if not _github_write_success_claim(text):
         return False
