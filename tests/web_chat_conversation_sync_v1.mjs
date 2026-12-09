@@ -847,7 +847,7 @@ test("server-finalized Mode 1 answer is delivered over conversation delta", asyn
     ...conversation,revision:2,updatedAt:"2026-12-09T10:01:00Z",
     messages:[
       conversation.messages[0],
-      {id:"assistant",role:"assistant",content:"GitHub 写入已通过服务端回读验证。\\n\\n- owner/repo/game.py（Commit "+"a".repeat(40)+"）",
+      {id:"assistant",role:"assistant",content:"GitHub 写入已通过服务端回读验证。\n\n- owner/repo/game.py（Commit "+"a".repeat(40)+"）",
         requestId:"req_plugin_final_12345678",pending:false,recoveryStatus:"completed",
         createdAt:"2026-12-09T09:59:01Z"},
     ],
@@ -875,7 +875,7 @@ test("server-finalized Mode 1 answer is delivered over conversation delta", asyn
   const start=source.indexOf("  function canPullConversationDelta(");
   const end=source.indexOf("  function scheduleConversationSync(",start);
   assert.ok(start>=0&&end>start);
-  const pull=vm.runInContext(retentionHelpers+source.slice(start,end)+"\\npullConversationDelta",ctx);
+  const pull=vm.runInContext(retentionHelpers+source.slice(start,end)+"\npullConversationDelta",ctx);
   await pull();
   const delivered=state.conversations[0].messages.find(message=>message.id==="assistant");
   assert.equal(delivered.content,finalRow.messages[1].content);
