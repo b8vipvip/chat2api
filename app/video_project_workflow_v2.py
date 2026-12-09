@@ -5,6 +5,7 @@ Generated outputs are constrained scene-DSL JSON and are never executed as arbit
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import sqlite3
@@ -19,6 +20,7 @@ from fastapi.responses import JSONResponse
 
 from .models import ChatCompletionRequest
 from .video_generation_v1 import _PRIVATE_HEADERS, validate_scene_spec
+from .responses_multimodal_input_v183 import validate_image_file
 
 _TERMINAL = {"completed", "failed", "cancelled", "stalled"}
 
@@ -278,10 +280,20 @@ async def _call_gpt(request: Request, principal: Any, task: dict[str, Any],
     if decision.get("allowed") is not True:
         raise HTTPException(status_code=403, detail="当前账户不允许使用视频工程规划模型",
                             headers=_PRIVATE_HEADERS)
+    user_content: Any = user_prompt
+    if task.get("reference_file_ids"):
+        parts: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
+        for file_id in task["reference_file_ids"]:
+            stored, payload = validate_image_file(request.app.state.file_store, file_id, principal)
+            if stored.size > 10 * 1024 * 1024:
+                raise ValueError("reference image exceeds the 10 MiB limit")
+            data_url = "data:" + stored.mime_type + ";base64," + base64.b64encode(payload).decode("ascii")
+            parts.append({"type": "image_url", "image_url": {"url": data_url}})
+        user_content = parts
     body = ChatCompletionRequest(
         model=task["model"],
         messages=[{"role": "system", "content": system_prompt},
-                  {"role": "user", "content": user_prompt}],
+                  {"role": "user", "content": user_content}],
         stream=False, timeout=900, max_completion_tokens=6000,
     )
     request.scope["chat2api_mode1_web_chat"] = True
@@ -489,7 +501,7 @@ def install_video_project_workflow_v2(app: Any, video_store: Any,
                 "task": updated,
             }, headers=_PRIVATE_HEADERS)
         except Exception as error:
-            workflow.fail(task_id, token, "", str(error))
+            workflow.fail(task_id, token, "__audit__", str(error))
             if isinstance(error, HTTPException):
                 raise
             raise HTTPException(status_code=502, detail=str(error)[:600], headers=_PRIVATE_HEADERS) from None
