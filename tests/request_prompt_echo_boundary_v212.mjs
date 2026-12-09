@@ -47,6 +47,18 @@ assert.equal(inspect(active, localized).text, assistant);
 assert.equal(inspect(active, localized).stripped, true);
 assert.equal(inspect(active, "#### 你说：\n\n" + prompt.slice(0, 45)).pending, true);
 assert.equal(inspect(active, "#### 你说：\n\nUnrelated rendered content\n\n#### ChatGPT 说：\n\n" + assistant).pending, true);
+const bracketed = "[user]\n" + prompt + "\n[assistant]\n" + assistant;
+const bracketedResult = inspect(active, bracketed);
+assert.equal(bracketedResult.text, assistant, "exact [user]/[assistant] transcript wrappers are removed");
+assert.equal(bracketedResult.stripped, true);
+assert.equal(bracketedResult.pending, false);
+const bracketedLocalized = "[user]\n" + prompt + "\nChatGPT 说：\n" + assistant;
+assert.equal(inspect(active, bracketedLocalized).text, assistant);
+assert.equal(inspect(active, "[user]\n" + prompt.slice(0, 45)).pending, true,
+  "partial bracketed prompt echoes remain quarantined");
+const authoredBracketed = "[user]\nUnrelated rendered content\n[assistant]\nSome example output";
+assert.equal(inspect(active, authoredBracketed).text, authoredBracketed,
+  "unrelated user-authored bracketed transcripts are never stripped");
 const planStart=source.indexOf("  function exactNativePlannerText(");
 const planEnd=source.indexOf("  function finalNodeText(",planStart);
 assert.ok(planStart>0 && planEnd>planStart);

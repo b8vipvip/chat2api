@@ -205,6 +205,7 @@ def test_runtime_contract_payload_names_each_version_surface():
     assert payload["features"]["web_chat_github_planner_json_whitespace_preserved_v1"] is True
     assert payload["features"]["web_chat_github_planner_json_budget_64k_v1"] is True
     assert payload["features"]["web_chat_native_dom_utf16_text_count_v1"] is True
+    assert payload["features"]["web_chat_bracketed_transcript_boundary_v1"] is True
     assert payload["features"]["web_chat_github_partial_write_evidence_only_v1"] is True
     assert payload["features"]["web_chat_github_mode1_transcript_echo_recovery_v1"] is True
     assert payload["features"]["web_chat_github_named_branch_authorization_v1"] is True

@@ -467,6 +467,32 @@
   // Incomplete matching prefixes are quarantined until the reply boundary arrives.
   function assistantOnlyReplyText(active, value) {
     const raw = String(value || "");
+    // Some Worker/ChatGPT transcript surfaces use explicit [user]/[assistant]
+    // labels instead of localized "You said"/"ChatGPT said" headings. Strip
+    // them only when the user segment exactly matches this request's prompt;
+    // otherwise preserve user-authored examples and transcripts.
+    const bracketedUser = /^\s*\[user\]\s*[:：]?\s*/i.exec(raw);
+    if (bracketedUser && active?.promptNormalized) {
+      const bracketedRemainder = raw.slice(bracketedUser[0].length);
+      const bracketedBoundary = /(?:^|\n)\s*(?:\[assistant\]\s*[:：]?\s*|(?:#{1,6}\s*)?(?:ChatGPT said|ChatGPT\s*说)\s*[:：]\s*)/i
+        .exec(bracketedRemainder);
+      if (bracketedBoundary) {
+        const echoedPrompt = normalize(bracketedRemainder.slice(0, bracketedBoundary.index));
+        if (echoedPrompt === active.promptNormalized) {
+          const text = bracketedRemainder.slice(
+            bracketedBoundary.index + bracketedBoundary[0].length,
+          ).trimStart();
+          return {text, stripped:true, pending:!text.trim(),
+            boundaryEvidence:"matched-bracketed-role-transcript-v1"};
+        }
+      }
+      const partialEcho = normalize(bracketedRemainder);
+      if (partialEcho && (active.promptNormalized.startsWith(partialEcho)
+          || partialEcho.startsWith(active.promptNormalized))) {
+        return {text:"",stripped:false,pending:true,
+          boundaryEvidence:"incomplete-bracketed-role-transcript-v1"};
+      }
+    }
     const heading = /^\s*(#{2,6})\s+(?:You said|你说|你发送)\s*[:：]\s*/i.exec(raw)
       || /^\s*(?:You said|你说|你发送)\s*[:：]\s*/i.exec(raw);
     if (!heading || !active?.promptNormalized) {
