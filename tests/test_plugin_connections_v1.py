@@ -12,6 +12,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from fastapi import HTTPException
+from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
 from app.config import Settings
@@ -41,6 +43,22 @@ def make_app(tmp_path: Path):
     install_plugin_connections_v1(app)
     return app
 
+
+
+def execute_mode2_tool(app, user: dict, tool_name: str, payload: dict):
+    """Exercise the same server-side provider executor used by Web Chat Mode 2."""
+    try:
+        response = asyncio.run(app.state.execute_plugin_provider_tool(
+            user, "github", tool_name, payload,
+        ))
+    except HTTPException as error:
+        response = JSONResponse(
+            {"detail": error.detail}, status_code=error.status_code,
+            headers=error.headers or {},
+        )
+    return httpx.Response(
+        response.status_code, content=response.body, headers=dict(response.headers),
+    )
 
 def register(client: TestClient, email: str) -> dict:
     response = client.post(
@@ -3339,7 +3357,7 @@ def test_github_create_file_uses_repository_specific_oauth_scope_and_checks_push
     monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
     with TestClient(app) as client:
         user_a = register(client, "github-public-write-a@example.com")
-        register(client, "github-public-write-b@example.com")
+        user_b = register(client, "github-public-write-b@example.com")
         store.save_connection(
             user_a["user_id"], "github", "42", "octocat",
             token, "", granted_scopes, None,
@@ -3350,14 +3368,10 @@ def test_github_create_file_uses_repository_specific_oauth_scope_and_checks_push
             headers=ORIGIN,
         )
         assert login_a.status_code == 200
-        written = client.post(
-            "/api/user/plugins/github/tools/create_file",
-            headers=ORIGIN,
-            json={
+        written = execute_mode2_tool(app, user_a, "create_file", {
                 "repository": "acme/project", "path": "src/hello.py",
                 "content": "print('hello')\n", "message": "Add hello script",
-            },
-        )
+            })
         assert written.status_code == 200, written.text
         row = written.json()["data"][0]
         assert row["operation"] == "created"
@@ -3375,14 +3389,10 @@ def test_github_create_file_uses_repository_specific_oauth_scope_and_checks_push
             headers=ORIGIN,
         )
         assert login_b.status_code == 200
-        denied = client.post(
-            "/api/user/plugins/github/tools/create_file",
-            headers=ORIGIN,
-            json={
+        denied = execute_mode2_tool(app, user_b, "create_file", {
                 "repository": "acme/project", "path": "src/other.py",
                 "content": "print('other')", "message": "Add other script",
-            },
-        )
+            })
         assert denied.status_code == 409
         assert len(calls) == 5
 
@@ -3444,14 +3454,10 @@ def test_github_file_write_does_not_report_success_when_readback_content_mismatc
             headers=ORIGIN,
         )
         assert login.status_code == 200
-        response = client.post(
-            "/api/user/plugins/github/tools/create_file",
-            headers=ORIGIN,
-            json={
+        response = execute_mode2_tool(app, user, "create_file", {
                 "repository": "acme/project", "path": "new.py",
                 "content": "right", "message": "Add file",
-            },
-        )
+            })
         assert response.status_code == 409
         assert "回读内容或 Blob SHA 不一致" in response.json()["detail"]
         assert len(writes) == 1
@@ -3520,14 +3526,10 @@ def test_github_file_write_does_not_report_success_when_commit_readback_mismatch
             headers=ORIGIN,
         )
         assert login.status_code == 200
-        response = client.post(
-            "/api/user/plugins/github/tools/create_file",
-            headers=ORIGIN,
-            json={
+        response = execute_mode2_tool(app, user, "create_file", {
                 "repository": "acme/project", "path": "new.py",
                 "content": "right", "message": "Add file",
-            },
-        )
+            })
         assert response.status_code == 409
         assert "Commit 回读 SHA 不一致" in response.json()["detail"]
         assert len(writes) == 1
@@ -3597,14 +3599,10 @@ def test_github_write_fails_closed_for_private_scope_or_missing_push_permission(
             headers=ORIGIN,
         )
         assert login.status_code == 200
-        response = client.post(
-            "/api/user/plugins/github/tools/create_file",
-            headers=ORIGIN,
-            json={
+        response = execute_mode2_tool(app, user, "create_file", {
                 "repository": "acme/project", "path": "new.py",
                 "content": "print('x')", "message": "Add file",
-            },
-        )
+            })
         assert response.status_code == 403
         assert expected_detail in response.json()["detail"]
         assert all(method == "GET" for method, _url in calls)
@@ -3776,15 +3774,11 @@ def test_github_update_pull_request_patches_metadata_and_verifies_readback(tmp_p
             headers=ORIGIN,
         )
         assert login.status_code == 200
-        response = client.post(
-            "/api/user/plugins/github/tools/update_pull_request",
-            headers=ORIGIN,
-            json={
+        response = execute_mode2_tool(app, user, "update_pull_request", {
                 "repository": "acme/project", "pull_number": 15,
                 "title": "Revised title", "body": "Revised description",
                 "base": "release", "maintainer_can_modify": False,
-            },
-        )
+            })
         assert response.status_code == 200, response.text
         row = response.json()["data"][0]
         assert row["operation"] == "updated_pull_request"
@@ -3867,11 +3861,7 @@ def test_github_update_pull_request_allows_triage_role_to_close_without_push_per
             headers=ORIGIN,
         )
         assert login.status_code == 200
-        response = client.post(
-            "/api/user/plugins/github/tools/update_pull_request",
-            headers=ORIGIN,
-            json={"repository": "acme/project", "pull_number": 16, "state": "closed"},
-        )
+        response = execute_mode2_tool(app, user, "update_pull_request", {"repository": "acme/project", "pull_number": 16, "state": "closed"})
         assert response.status_code == 200, response.text
         row = response.json()["data"][0]
         assert row["operation"] == "updated_pull_request"
@@ -4083,15 +4073,11 @@ def test_github_create_pull_request_from_fork_uses_head_push_and_same_network(
             headers=ORIGIN,
         )
         assert login.status_code == 200
-        response = client.post(
-            "/api/user/plugins/github/tools/create_pull_request",
-            headers=ORIGIN,
-            json={
+        response = execute_mode2_tool(app, user, "create_pull_request", {
                 "repository": "org/upstream", "title": "Fork contribution",
                 "head": "feature/fork-fix", "head_repo": "octocat/upstream-fork",
                 "base": "main", "body": "Change from fork",
-            },
-        )
+            })
         assert response.status_code == expected_status, response.text
         assert len(writes) == expected_write_count
         if expected_status == 200:
@@ -4170,11 +4156,7 @@ def test_github_merge_fails_closed_without_current_merge_evidence(
             headers=ORIGIN,
         )
         assert login.status_code == 200
-        response = client.post(
-            "/api/user/plugins/github/tools/merge_pull_request",
-            headers=ORIGIN,
-            json={"repository": "acme/project", "pull_number": 12, "merge_method": "squash"},
-        )
+        response = execute_mode2_tool(app, user, "merge_pull_request", {"repository": "acme/project", "pull_number": 12, "merge_method": "squash"})
         assert response.status_code == expected_status
         assert expected_detail in response.json()["detail"]
         assert writes == []
@@ -4229,14 +4211,10 @@ def test_github_ambiguous_write_transport_failure_is_not_automatically_retried(t
             headers=ORIGIN,
         )
         assert login.status_code == 200
-        response = client.post(
-            "/api/user/plugins/github/tools/create_file",
-            headers=ORIGIN,
-            json={
+        response = execute_mode2_tool(app, user, "create_file", {
                 "repository": "acme/project", "path": "new.py",
                 "content": "print('x')", "message": "Add file",
-            },
-        )
+            })
         assert response.status_code == 409
         assert "结果暂不确定" in response.json()["detail"]
         assert len(write_attempts) == 1
@@ -4488,14 +4466,10 @@ def test_github_create_file_from_owned_binary_attachment_uses_exact_blob_readbac
             user["user_id"], "github", "42", "octocat",
             token, "", ["read:user", "public_repo"], None,
         )
-        written = client.post(
-            "/api/user/plugins/github/tools/create_file",
-            headers=ORIGIN,
-            json={
+        written = execute_mode2_tool(app, user, "create_file", {
                 "repository": "acme/project", "path": "assets/moon.png",
                 "file_id": item.file_id, "message": "Add generated moon image",
-            },
-        )
+            })
         assert written.status_code == 200, written.text
         row = written.json()["data"][0]
         assert row["operation"] == "created"
@@ -4617,7 +4591,7 @@ def test_leased_github_write_uncertain_state_is_returned_without_provider_replay
         headers = {**ORIGIN,"X-Chat2API-Plugin-Conversation":cid,
             "X-Chat2API-Plugin-Message":mid,"X-Chat2API-Plugin-Holder":holder,
             "X-Chat2API-Plugin-Round":"1"}
-        response = client.post("/api/user/plugins/github/tools/create_file",json=args,headers=headers)
+        response = execute_mode2_tool(app, user, "create_file", args)
         assert response.status_code == 409, response.text
         assert response.json()["detail"] == "GitHub 写入可能已执行；禁止重复提交。"
         assert observed == [True]
