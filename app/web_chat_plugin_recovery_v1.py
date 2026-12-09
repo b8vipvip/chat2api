@@ -1093,7 +1093,7 @@ def _github_write_success_claim(value):
     text = re.sub(r"\s+", " ", str(value or "")).strip()
     patterns = (
         r"(?<!未)(?<!没有)(?<!尚未)(?<!未能)(?<!无法)(?:已|已经)?(?:成功写入|写入成功|成功创建|创建成功|文件已创建|代码已写入|已创建(?:文件|代码|分支|PR)|已提交|提交成功|已合并|合并成功)",
-        r"(?i)(?<!not )\b(?:successfully\s+(?:created|wrote|updated|deleted|committed|merged)|(?:file|changes?)\s+(?:was|were)\s+(?:successfully\s+)?(?:created|written|updated|deleted|committed))\b",
+        r"(?i)(?<!not )\b(?:successfully\s+(?:created|wrote|updated|deleted|committed|merged|pushed)|(?:file|changes?)\s+(?:was|were)\s+(?:successfully\s+)?(?:created|written|updated|deleted|committed))\b",
         r"(?<!未)(?<!没有)(?<!尚未)(?<!未能)(?<!无法)(?:已|已经)[^。！？\n]{0,48}(?:写入|写进|写到|创建|修改|更新|删除|移除|提交|合并)",
         r"(?i)\b(?:created|wrote|updated|deleted|committed|merged|pushed)\s+(?:the\s+)?(?:file|files|branch|pull request|pr|changes|code)\b",
     )
