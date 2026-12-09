@@ -3471,7 +3471,8 @@ async def recover_one(app, key):
                        if json.loads(message["content"]).get("freshness") == "current_turn") < len(journal)):
             incomplete = True
         mutation_rows = [row for row in journal if row.get("tool") in _GITHUB_WRITE_TOOLS]
-        write_verified = bool(mutation_rows) and all(_github_mutation_verified(row) for row in mutation_rows)
+        verified_mutation_summary = _github_verified_mutation_summary(mutation_rows)
+        write_verified = bool(mutation_rows) and all(_github_mutation_verified(row) for row in mutation_rows) and bool(verified_mutation_summary)
         write_failed = write_requested and not write_verified
         if write_failed:
             incomplete = True
