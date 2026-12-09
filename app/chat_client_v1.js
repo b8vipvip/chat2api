@@ -53,6 +53,8 @@
     remoteSyncAgain: new Set(),
     remoteSyncFingerprints: new Map(),
     remoteSyncRetryCounts: new Map(),
+    remoteDeltaInFlight: false,
+    remoteDeltaPending: false,
     remoteSyncWarned: false,
     pendingConversationDeletes: new Set(),
     searchResults: null,
@@ -1439,7 +1441,14 @@
   }
 
   async function pullConversationDelta() {
-    if (state.remoteDeltaInFlight || !canPullConversationDelta()) return;
+    if (!state.user || !state.remoteSyncReady) return;
+    if (state.remoteDeltaInFlight || !canPullConversationDelta()) {
+      // Coalesce events while another pull or a local turn/save owns the
+      // conversation. The pending bit is drained as soon as the gate opens.
+      state.remoteDeltaPending = true;
+      return;
+    }
+    state.remoteDeltaPending = false;
     const owner = String(state.user.user_id);
     const storageKey = state.storageKey;
     const known = Object.fromEntries(state.conversations.map(row => [row.id, Number(row.serverRevision || 0)]));
@@ -1516,6 +1525,12 @@
       recordClientDiagnostic("webchat.conversations.delta_failed", {phase:"conversation_sync"}, "warning");
     } finally {
       state.remoteDeltaInFlight = false;
+      // SSE events can arrive while this request is in flight. Do not lose the
+      // newest revision when the first response was fetched before that write.
+      if (state.remoteDeltaPending && canPullConversationDelta()) {
+        state.remoteDeltaPending = false;
+        void pullConversationDelta();
+      }
     }
   }
 

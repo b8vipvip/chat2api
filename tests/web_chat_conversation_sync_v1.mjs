@@ -1037,3 +1037,75 @@ test("an empty request-bound assistant placeholder alone is not a history conver
   }]}),false);
   assert.equal(hasPersistable({messages:[{id:"user",role:"user",content:"question"}]}),true);
 });
+
+
+test("conversation delta coalesces an SSE event received during an in-flight pull", async () => {
+  const conversation = {
+    id:"c2a_delta_coalesce_0001",title:"GitHub write",updatedAt:"2026-12-09T10:00:00Z",serverRevision:1,
+    messages:[
+      {id:"user",role:"user",content:"@github write the game",createdAt:"2026-12-09T09:59:00Z"},
+      {id:"assistant",role:"assistant",content:"",requestId:"",pending:true,recoveryStatus:"tool_planning",
+        createdAt:"2026-12-09T09:59:01Z"},
+    ],
+  };
+  const finalRow = {
+    ...conversation,revision:2,updatedAt:"2026-12-09T10:01:00Z",
+    messages:[
+      conversation.messages[0],
+      {id:"assistant",role:"assistant",content:"GitHub 写入已通过服务端回读验证。\\n\\n- owner/repo/game.py（Commit "+"b".repeat(40)+"）",
+        requestId:"req_plugin_final_delta_coalesce",pending:false,recoveryStatus:"completed",
+        createdAt:"2026-12-09T09:59:01Z"},
+    ],
+  };
+  const state = {
+    user:{user_id:"alice"},storageKey:"alice",remoteSyncReady:true,
+    remoteDeltaInFlight:false,remoteDeltaPending:false,
+    streaming:false,voiceActive:false,pendingImages:[],pendingFiles:[],
+    recoveryInFlight:new Set(),pendingConversationDeletes:new Set(),
+    remoteSyncInFlight:new Map(),remoteSyncTimers:new Map(),
+    remoteSyncFingerprints:new Map(),remoteSyncRetryCounts:new Map(),
+    conversations:[conversation],activeConversationId:conversation.id,
+    streamingConversationId:"",searchController:null,searchResults:null,sidebarPage:"",
+  };
+  let calls=0,firstReply,secondReply,renders=0,finishSecond;
+  const secondRendered = new Promise(resolve=>{finishSecond=resolve;});
+  const ctx=vm.createContext({
+    state,MAX_CONVERSATIONS:15,mergeConversation,
+    fetchConversationMutation:()=>{
+      calls++;
+      if(calls===1) return new Promise(resolve=>{firstReply=resolve;});
+      if(calls===2) return new Promise(resolve=>{secondReply=resolve;});
+      throw new Error("unexpected extra delta pull");
+    },
+    normalizeConversationRow:row=>({...row,serverRevision:row.revision}),
+    serverConversationPayload:row=>row,
+    persistHistorySnapshot(){},scheduleConversationSync(){},
+    selectAvailableTextModel(){},currentConversation(){return state.conversations[0];},
+    renderAll(){renders++;finishSecond();},hydrateNativeSnapshots(){},
+    recordClientDiagnostic(){},
+  });
+  const start=source.indexOf("  function canPullConversationDelta(");
+  const end=source.indexOf("  function scheduleConversationSync(",start);
+  const pull=vm.runInContext(retentionHelpers+source.slice(start,end)+"\\npullConversationDelta",ctx);
+
+  const first=pull();
+  assert.equal(calls,1);
+  await pull(); // second SSE event arrives while the first delta is still in flight
+  assert.equal(state.remoteDeltaPending,true);
+  assert.equal(calls,1);
+
+  firstReply({response:{ok:true},result:{data:[]}});
+  await first;
+  assert.equal(calls,2,"the pending event must start a follow-up pull after the first one releases its lock");
+  assert.equal(state.remoteDeltaInFlight,true);
+  secondReply({response:{ok:true},result:{data:[finalRow]}});
+  await secondRendered;
+
+  const delivered=state.conversations[0].messages.find(message=>message.id==="assistant");
+  assert.equal(delivered.content,finalRow.messages[1].content);
+  assert.equal(delivered.pending,false);
+  assert.equal(delivered.recoveryStatus,"completed");
+  assert.equal(state.conversations[0].serverRevision,2);
+  assert.equal(state.remoteDeltaPending,false);
+  assert.equal(renders,1);
+});
