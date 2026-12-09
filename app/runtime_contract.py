@@ -96,6 +96,7 @@ def version_contract_payload(app: FastAPI) -> dict[str, Any]:
             "web_chat_github_planner_json_budget_64k_v1": True,
             "web_chat_github_planner_oversize_fail_closed_v1": True,
             "web_chat_conversation_delta_debounce_safe_v1": True,
+            "web_chat_github_mode1_truthful_no_write_delivery_v1": True,
             "web_chat_native_dom_utf16_text_count_v1": True,
             "web_chat_conversation_delta_inflight_coalescing_v1": True,
             "web_chat_bracketed_transcript_boundary_v1": True,

@@ -3325,6 +3325,13 @@ def test_mode1_unverified_write_claim_and_transcript_echo_guards():
     )
     assert recovery._github_mode1_transcript_echo("你说：请继续。")
     assert not recovery._github_mode1_transcript_echo("写入结果尚未确认，请检查仓库。")
+    assert recovery._github_mode1_safe_no_write_summary(
+        "已成功读取GitHub仓库，但本次游戏代码尚未成功写入仓库。"
+    )
+    assert not recovery._github_mode1_safe_no_write_summary("已经成功写入 snake_game.py。")
+    assert not recovery._github_mode1_safe_no_write_summary(
+        "[Tool] github.get_repository\\nChatGPT 说：查询完成。"
+    )
 
 
 def test_github_merge_receipt_uses_pull_number_and_verified_merge_commit():
@@ -3388,9 +3395,10 @@ def test_planner_json_budget_is_enforced_for_normal_and_native_recovery(monkeypa
         "arguments": {"repository": "owner/repo", "padding": "x" * 64000},
     }]}, ensure_ascii=False)
     assert len(oversized) > 64000
-    assert recovery._parse_plan(
-        oversized, "owner/repo", [], {"github": {}}, 3, original=True,
-    ) == []
+    with pytest.raises(ValueError, match="64,000-character safety budget"):
+        recovery._parse_plan(
+            oversized, "owner/repo", [], {"github": {}}, 3, original=True,
+        )
     assert recovery._valid_planner_json(oversized) is None
 
 
@@ -4404,3 +4412,38 @@ def test_oversized_mode2_planner_json_fails_closed_instead_of_becoming_an_empty_
             original=True,
             write_intent_text="@github 帮我把游戏写入 wikia2/test-git 仓库。",
         )
+
+
+
+def test_truthful_mode1_no_write_answer_is_preserved_with_authoritative_server_status(tmp_path, monkeypatch):
+    expected = "已成功读取GitHub仓库，但本次游戏代码尚未成功写入仓库。"
+    _, key, store, _ = _fixture(
+        tmp_path, monkeypatch, initial=True,
+        user_text="@github 帮我把 Python 大鱼吃小鱼游戏写入 wikia2/test-git 仓库。",
+    )
+    modes = []
+
+    async def adapter(body, request, client, request_id, principal):
+        if request.scope.get("chat2api_plugin_execution") is True:
+            modes.append("mode2")
+            return JSONResponse({"choices":[{"message":{"content":"{\\"tool_calls\\":[]}"} }]})
+        modes.append("mode1")
+        return JSONResponse({"choices":[{"message":{"content":expected}}]})
+
+    async def provider(*args):
+        raise AssertionError("no GitHub mutation was planned")
+
+    app = SimpleNamespace(state=SimpleNamespace(
+        web_chat_conversations=store, plugin_oauth_store=object(),
+        execute_plugin_provider_tool=provider, chat_completions_adapter=adapter,
+        telemetry=SimpleNamespace(get=lambda rid:None,get_many_persisted=lambda ids:{}),
+    ))
+    assert asyncio.run(recovery.recover_one(app, key)) is True
+    assert modes == ["mode2", "mode1"]
+    answer = store.get_for_user(*key[:2])["messages"][-1]
+    assert answer["content"].startswith(expected)
+    assert "服务端核验：本轮未执行 GitHub 写入，未产生已验证的 Commit。" in answer["content"]
+    assert answer["pending"] is False
+    assert answer["recoveryStatus"] == "error"
+    assert "github.get_repository" not in answer["content"]
+    assert "[Tool]" not in answer["content"]

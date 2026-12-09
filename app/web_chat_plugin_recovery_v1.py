@@ -1110,6 +1110,24 @@ def _github_mode1_transcript_echo(value):
     ))
 
 
+def _github_mode1_safe_no_write_summary(value):
+    """Accept truthful Mode 1 prose only when it cannot imply an unverified write."""
+    text = str(value or "").strip()
+    if (not text or _github_write_success_claim(text)
+            or _github_mode1_transcript_echo(text)):
+        return False
+    folded = text.casefold()
+    if any(name.casefold() in folded for name in _TOOLS if name.startswith("github.")):
+        return False
+    if re.search(r"""(?i)["'](?:tool_calls|provider)["']\s*:""", text):
+        return False
+    if re.search(r"(?im)^\s*\[(?:tool|user|assistant)\]\s*", text):
+        return False
+    if re.search(r"(?i)\b(?:GET|POST|PATCH|DELETE)\s+/repos/", text):
+        return False
+    return True
+
+
 def _planner_prompt(bindings):
     planner_tools = {name: sorted(fields) for name, fields in _TOOLS.items()
                      if name.split(".", 1)[0] in bindings}
@@ -3537,7 +3555,24 @@ async def recover_one(app, key):
                     failed_reads = [row for row in journal
                                     if row.get("tool", "").startswith("github.")
                                     and row.get("result", {}).get("status") != 200]
-                    if failed_reads:
+                    if _github_mode1_safe_no_write_summary(text):
+                        # Preserve the actual Mode 1 answer when it truthfully
+                        # reports that the requested write did not happen. The
+                        # server appends its authoritative no-write receipt.
+                        text = text.rstrip() + (
+                            "\\n\\n服务端核验：本轮未执行 GitHub 写入，未产生已验证的 Commit。"
+                        )
+                        if failed_reads:
+                            failed = failed_reads[-1]
+                            status = failed["result"].get("status")
+                            detail = _safe_recovery_error_detail(HTTPException(
+                                status_code=status if isinstance(status, int) else 502,
+                                detail=str(failed["result"].get("body", {}).get("detail") or "插件查询失败"),
+                            ))
+                            text += (
+                                f"\\n前置查询 {failed['tool']} 失败（HTTP {status}）：{detail}。"
+                            )
+                    elif failed_reads:
                         failed = failed_reads[-1]
                         status = failed["result"].get("status")
                         detail = _safe_recovery_error_detail(HTTPException(
