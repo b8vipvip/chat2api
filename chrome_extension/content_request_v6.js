@@ -1816,10 +1816,15 @@
     const planner = String(active?.prompt || "").includes(
       "[chat2api Web Chat plugin-planner system instruction]");
     const node=rendered.node;
-    const raw=normalize(node.innerText || node.textContent || "");
+    const rawSource=String(node.innerText || node.textContent || "");
+    const normalizedRaw=normalize(rawSource);
+    // Planner JSON may contain source-code indentation inside JSON strings.
+    // Normalize only for the DOM-boundary comparison; return the exact raw
+    // planner text so whitespace inside generated code is never rewritten.
+    const raw=planner ? rawSource.trim() : normalizedRaw;
     if(raw.length < (compact ? 80 : 240)
         || raw.length > (compact ? 220 : planner ? 64000 : 12000)
-        || raw !== normalize(rendered.text)
+        || normalizedRaw !== normalize(rendered.text)
         || (compact && !shortRolelessSourceOverlap(raw,active.networkObservedText))
         || transientText(raw) || internalToolPayload(raw)
         || node.querySelector?.("img,picture,canvas,video,svg,table,pre,code,math,.katex,a[href],iframe,[role='table']"))
