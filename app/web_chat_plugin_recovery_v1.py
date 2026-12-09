@@ -3431,9 +3431,18 @@ async def recover_one(app, key):
             text=text[:31950]+"\n[回复较长，请查看原始请求记录获取完整内容]"
         stage = "conversation_finalization"
         if _github_mode1_transcript_echo(text):
-            if not write_failed:
+            if write_failed:
+                text = ""
+            elif write_verified:
+                # Preserve a verified successful write even if an older Worker
+                # leaked role labels into Mode 1 prose. Rebuild the final answer
+                # exclusively from durable server readback receipts.
+                verified_summary = _github_verified_mutation_summary(mutation_rows)
+                text = "GitHub 写入已通过服务端回读验证。"
+                if verified_summary:
+                    text += "\n\n" + "\n".join(verified_summary)
+            else:
                 raise ValueError("unverified Mode 1 assistant boundary")
-            text = ""
         if write_failed:
             # No Mode 1 prose can override a missing or partial server write
             # receipt. In particular, do not append a second model narrative
