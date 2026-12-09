@@ -26,6 +26,10 @@ function harness({failAt=0,advance=0}={}) {
     },
     performance:{now(){return now;}},
     delay:async()=>{},
+    // The production request path receives this lease assertion from the
+    // shared draft-ownership module; this isolated controller test supplies
+    // a no-op lease authority so it can focus on bounded native input.
+    assertUiMutationLease:()=>true,
     composerText:e=>e.textContent,
     promptMatchesText:(observed,active)=>observed===active.promptNormalized,
     setComposerText:(e,t)=>{e.textContent=t;writes.push("legacy");},
