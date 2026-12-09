@@ -493,6 +493,26 @@
           boundaryEvidence:"incomplete-bracketed-role-transcript-v1"};
       }
     }
+    // A Worker may render the entire serialized API prompt as one transcript,
+    // including [User] and multiple [Tool] blocks, without a leading "You said"
+    // or [user] heading. Strip it only when the exact normalized prefix matches
+    // this request and a fresh assistant boundary follows it.
+    const fullPrompt = String(active?.promptNormalized || "");
+    if (fullPrompt) {
+      const serializedBoundary = /(?:^|\\n)\\s*(?:\\[(?:assistant|chatgpt)\\]\\s*[:：]?\\s*|(?:#{1,6}\\s*)?(?:ChatGPT said|ChatGPT\\s*说)\\s*[:：]\\s*)/gi;
+      let match;
+      while ((match = serializedBoundary.exec(raw))) {
+        if (normalize(raw.slice(0, match.index)) !== fullPrompt) continue;
+        const text = raw.slice(match.index + match[0].length).trimStart();
+        return { text, stripped:true, pending:!text.trim(),
+          boundaryEvidence:"exact-full-prompt-tool-transcript-v1" };
+      }
+      const normalizedRaw = normalize(raw);
+      if (normalizedRaw === fullPrompt || normalizedRaw.startsWith(fullPrompt)) {
+        return { text:"", stripped:false, pending:true,
+          boundaryEvidence:"incomplete-full-prompt-tool-transcript-v1" };
+      }
+    }
     const heading = /^\s*(#{2,6})\s+(?:You said|你说|你发送)\s*[:：]\s*/i.exec(raw)
       || /^\s*(?:You said|你说|你发送)\s*[:：]\s*/i.exec(raw);
     if (!heading || !active?.promptNormalized) {
