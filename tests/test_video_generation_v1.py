@@ -12,6 +12,7 @@ from app.video_generation_v1 import (
     validate_scene_spec,
     validate_video_parameters,
 )
+from app.video_project_workflow_v2 import VideoProjectWorkflowStore
 
 
 class FakeReference:
@@ -209,3 +210,53 @@ def test_server_side_mode1_planning_persists_scene_without_browser_roundtrip(tmp
     reopened = client.get(f"/api/user/video/tasks/{task_id}")
     assert reopened.status_code == 200
     assert reopened.json()["scene_spec"]["title"] == "Moon settlement"
+
+
+def test_video_project_workflow_persists_plan_stage_code_and_resumes(tmp_path):
+    video_store = VideoGenerationStore(tmp_path)
+    task = video_store.create_task(
+        user_id="user-a", owner_key_id="key-a",
+        prompt="A five-second lunar settlement film", negative_prompt="flicker",
+        model="default", parameters=validate_video_parameters({}),
+        reference_file_ids=[],
+    )
+    workflow = VideoProjectWorkflowStore(tmp_path)
+    workflow.ensure(task, "user-a", "key-a")
+    token = workflow.claim(task["id"], "user-a", "key-a", "plan")
+    plan = {
+        "version": 1,
+        "title": "Lunar settlement",
+        "creative_brief": "A cinematic view of human life on the Moon.",
+        "global_style": "Photorealistic cinematic 3D",
+        "shots": [
+            {"id": "shot_01", "title": "Wide establishing shot", "start_frame": 1,
+             "end_frame": 60, "visual_description": "Lunar habitat and Earth."},
+            {"id": "shot_02", "title": "Astronaut close-up", "start_frame": 61,
+             "end_frame": 120, "visual_description": "Astronaut walking."},
+        ],
+        "stages": [
+            {"id": "S01", "title": "Build lunar environment", "shot_id": "shot_01",
+             "objective": "Create the first shot.", "acceptance": ["valid camera", "valid lighting"]},
+            {"id": "S02", "title": "Build astronaut shot", "shot_id": "shot_02",
+             "objective": "Create the second shot.", "acceptance": ["consistent suit", "continuous motion"]},
+        ],
+    }
+    workflow.save_plan(task["id"], token, plan)
+    project = workflow.get(task["id"], "user-a", "key-a")
+    assert project["total_stages"] == 2
+    assert (tmp_path / "video_generation" / "projects" / task["id"] / "plan.json").is_file()
+    assert (tmp_path / "video_generation" / "projects" / task["id"] / "project.json").is_file()
+
+    token, stage = workflow.claim_next_stage(task["id"], "user-a", "key-a")
+    assert stage["stage_id"] == "S01"
+    workflow.complete_stage(task["id"], token, "S01", {"scene_spec": valid_scene()})
+    project_dir = tmp_path / "video_generation" / "projects" / task["id"]
+    stage_dir = project_dir / "stages" / "S01"
+    assert (stage_dir / "scene_spec.json").is_file()
+    renderer = stage_dir / "render_shot.py"
+    assert renderer.is_file()
+    compile(renderer.read_text(encoding="utf-8"), str(renderer), "exec")
+    assert "render_scene.py" in renderer.read_text(encoding="utf-8")
+    resumed = VideoProjectWorkflowStore(tmp_path).get(task["id"], "user-a", "key-a")
+    assert resumed["completed_stages"] == 1
+    assert resumed["stages"][0]["output"]["scene_spec"]["title"] == "Moon settlement"
