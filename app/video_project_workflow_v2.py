@@ -355,10 +355,24 @@ class VideoProjectWorkflowStore:
     def set_github_sync(self, task_id: str, value: dict[str, Any]) -> None:
         encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
         with self.db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "UPDATE projects SET github_sync_json=?,updated_at=? WHERE task_id=?",
                 (encoded, time.time(), task_id),
             )
+            # Keep a direct commit pointer on each stage as well as the
+            # project-wide sync manifest, so a user can trace a shot to the
+            # exact GitHub commit that persisted its source and scene DSL.
+            for item in value.get("files", []) if isinstance(value.get("files"), list) else []:
+                if not isinstance(item, dict):
+                    continue
+                match = re.search(r"(?:^|/)stages/(S[0-9]{2})/", str(item.get("path") or ""))
+                commit_sha = str(item.get("commit_sha") or "")
+                if match and re.fullmatch(r"[0-9a-fA-F]{40}", commit_sha):
+                    conn.execute(
+                        "UPDATE stages SET commit_sha=?,updated_at=? WHERE task_id=? AND stage_id=?",
+                        (commit_sha, time.time(), task_id, match.group(1)),
+                    )
 
     def claim_review(self, task_id: str, user_id: str, key_id: str) -> tuple[str, int]:
         token = uuid.uuid4().hex
