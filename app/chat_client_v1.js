@@ -1372,7 +1372,11 @@
     const localById = new Map(state.conversations.map((row) => [row.id, row]));
     const merged = [];
     serverActive.forEach((serverRow, conversationId) => {
-      merged.push(mergeConversation(serverRow, localById.get(conversationId)));
+      const mergedRow = mergeConversation(serverRow, localById.get(conversationId));
+      // The local row may have newer unsynced text or metadata, but only the
+      // server snapshot owns the revision used by the next optimistic PUT.
+      mergedRow.serverRevision = serverRow.serverRevision;
+      merged.push(mergedRow);
     });
     localById.forEach((localRow, conversationId) => {
       if (!serverActive.has(conversationId) && !deletedIds.has(conversationId)) {
@@ -1494,6 +1498,9 @@
         }
         remote.serverRevision = row.revision;
         const merged = mergeConversation(remote,local);
+        // mergeConversation can prefer local metadata; never let that carry
+        // an obsolete optimistic-lock revision over the authoritative delta.
+        merged.serverRevision = row.revision;
         byId.set(row.id,merged);
         state.remoteSyncFingerprints.set(row.id,JSON.stringify(serverConversationPayload(remote)));
         changed.add(row.id);
