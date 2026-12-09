@@ -1,0 +1,496 @@
+"""Durable multi-request video project workflow.
+
+Each API call performs exactly one bounded GPT task: planning, one stage, or final audit.
+Generated outputs are constrained scene-DSL JSON and are never executed as arbitrary Python.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import time
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Callable
+
+from fastapi import HTTPException, Request, Response
+from fastapi.responses import JSONResponse
+
+from .models import ChatCompletionRequest
+from .video_generation_v1 import _PRIVATE_HEADERS, validate_scene_spec
+
+_TERMINAL = {"completed", "failed", "cancelled", "stalled"}
+
+
+class VideoProjectWorkflowStore:
+    def __init__(self, data_dir: Path):
+        self.root = Path(data_dir) / "video_generation" / "projects"
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.db_path = self.root / "workflow.sqlite3"
+        with sqlite3.connect(self.db_path, timeout=20) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=FULL")
+            conn.execute("""CREATE TABLE IF NOT EXISTS projects (
+                task_id TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL, owner_key_id TEXT NOT NULL,
+                status TEXT NOT NULL, plan_json TEXT NOT NULL DEFAULT '',
+                audit_json TEXT NOT NULL DEFAULT '', lease_token TEXT NOT NULL DEFAULT '',
+                lease_expires_at REAL NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL, updated_at REAL NOT NULL
+            )""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS stages (
+                task_id TEXT NOT NULL, stage_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+                title TEXT NOT NULL, shot_id TEXT NOT NULL, objective TEXT NOT NULL,
+                acceptance_json TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+                output_json TEXT NOT NULL DEFAULT '', attempts INTEGER NOT NULL DEFAULT 0,
+                lease_token TEXT NOT NULL DEFAULT '', lease_expires_at REAL NOT NULL DEFAULT 0,
+                last_error TEXT NOT NULL DEFAULT '', commit_sha TEXT NOT NULL DEFAULT '',
+                updated_at REAL NOT NULL, PRIMARY KEY(task_id, stage_id)
+            )""")
+            conn.execute("CREATE INDEX IF NOT EXISTS video_project_stage_order_idx ON stages(task_id, ordinal)")
+
+    @contextmanager
+    def db(self):
+        conn = sqlite3.connect(self.db_path, timeout=20)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=20000")
+        try:
+            yield conn
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def ensure(self, task: dict[str, Any], user_id: str, key_id: str) -> None:
+        now = time.time()
+        with self.db() as conn:
+            conn.execute(
+                """INSERT OR IGNORE INTO projects(task_id,owner_user_id,owner_key_id,status,created_at,updated_at)
+                   VALUES(?,?,?,'created',?,?)""",
+                (task["id"], user_id, key_id, now, now),
+            )
+
+    def get(self, task_id: str, user_id: str, key_id: str) -> dict[str, Any] | None:
+        with self.db() as conn:
+            project = conn.execute(
+                "SELECT * FROM projects WHERE task_id=? AND owner_user_id=? AND owner_key_id=?",
+                (task_id, user_id, key_id),
+            ).fetchone()
+            if project is None:
+                return None
+            stages = conn.execute(
+                "SELECT * FROM stages WHERE task_id=? ORDER BY ordinal", (task_id,)
+            ).fetchall()
+        value = dict(project)
+        value["plan"] = json.loads(value.pop("plan_json")) if value.get("plan_json") else None
+        value["audit"] = json.loads(value.pop("audit_json")) if value.get("audit_json") else None
+        value.pop("lease_token", None)
+        value.pop("lease_expires_at", None)
+        value["stages"] = []
+        for row in stages:
+            item = dict(row)
+            item["acceptance"] = json.loads(item.pop("acceptance_json"))
+            item["output"] = json.loads(item.pop("output_json")) if item.get("output_json") else None
+            item.pop("lease_token", None)
+            item.pop("lease_expires_at", None)
+            value["stages"].append(item)
+        value["completed_stages"] = sum(1 for item in value["stages"] if item["status"] == "completed")
+        value["total_stages"] = len(value["stages"])
+        return value
+
+    def claim(self, task_id: str, user_id: str, key_id: str, action: str) -> str:
+        token = uuid.uuid4().hex
+        now = time.time()
+        with self.db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM projects WHERE task_id=? AND owner_user_id=? AND owner_key_id=?",
+                (task_id, user_id, key_id),
+            ).fetchone()
+            if row is None:
+                raise KeyError("video project not found")
+            if row["lease_token"] and float(row["lease_expires_at"]) > now:
+                raise RuntimeError("当前视频开发请求仍在执行，请稍后刷新项目")
+            if action == "plan" and row["status"] not in {"created", "planning"}:
+                raise ValueError("video project has already been planned")
+            if action == "audit" and row["status"] not in {"implementing", "auditing"}:
+                raise ValueError("all implementation stages must finish before final audit")
+            conn.execute(
+                "UPDATE projects SET lease_token=?,lease_expires_at=?,status=?,attempts=attempts+1,updated_at=? WHERE task_id=?",
+                (token, now + 900, "planning" if action == "plan" else "auditing", now, task_id),
+            )
+        return token
+
+    def save_plan(self, task_id: str, token: str, plan: dict[str, Any]) -> None:
+        now = time.time()
+        encoded = json.dumps(plan, ensure_ascii=False, separators=(",", ":"))
+        project_dir = self.root / task_id
+        project_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        temporary = project_dir / "plan.json.tmp"
+        temporary.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(temporary, project_dir / "plan.json")
+        with self.db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT lease_token FROM projects WHERE task_id=?", (task_id,)).fetchone()
+            if row is None or row["lease_token"] != token:
+                raise RuntimeError("planning lease expired; reload and retry")
+            conn.execute("DELETE FROM stages WHERE task_id=?", (task_id,))
+            for index, stage in enumerate(plan["stages"]):
+                conn.execute(
+                    """INSERT INTO stages(task_id,stage_id,ordinal,title,shot_id,objective,acceptance_json,updated_at)
+                       VALUES(?,?,?,?,?,?,?,?)""",
+                    (task_id, stage["id"], index, stage["title"], stage["shot_id"],
+                     stage["objective"], json.dumps(stage["acceptance"], ensure_ascii=False), now),
+                )
+            conn.execute(
+                """UPDATE projects SET plan_json=?,status='planned',lease_token='',lease_expires_at=0,
+                   last_error='',updated_at=? WHERE task_id=? AND lease_token=?""",
+                (encoded, now, task_id, token),
+            )
+
+    def claim_next_stage(self, task_id: str, user_id: str, key_id: str) -> tuple[str, dict[str, Any]]:
+        token = uuid.uuid4().hex
+        now = time.time()
+        with self.db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            project = conn.execute(
+                "SELECT status,lease_token,lease_expires_at,plan_json FROM projects WHERE task_id=? AND owner_user_id=? AND owner_key_id=?",
+                (task_id, user_id, key_id),
+            ).fetchone()
+            if project is None:
+                raise KeyError("video project not found")
+            if not project["plan_json"]:
+                raise ValueError("project plan is not ready")
+            if project["lease_token"] and float(project["lease_expires_at"]) > now:
+                raise RuntimeError("another video development request is running")
+            stage = conn.execute(
+                """SELECT * FROM stages WHERE task_id=? AND status!='completed'
+                   ORDER BY ordinal LIMIT 1""", (task_id,)
+            ).fetchone()
+            if stage is None:
+                raise ValueError("all implementation stages are complete; final audit is required")
+            if stage["status"] == "running" and float(stage["lease_expires_at"]) > now:
+                raise RuntimeError("this stage is already running")
+            conn.execute(
+                "UPDATE stages SET status='running',attempts=attempts+1,lease_token=?,lease_expires_at=?,last_error='',updated_at=? WHERE task_id=? AND stage_id=?",
+                (token, now + 900, now, task_id, stage["stage_id"]),
+            )
+            conn.execute(
+                "UPDATE projects SET status='implementing',lease_token=?,lease_expires_at=?,updated_at=? WHERE task_id=?",
+                (token, now + 900, now, task_id),
+            )
+            result = dict(stage)
+            result["acceptance"] = json.loads(result.pop("acceptance_json"))
+        return token, result
+
+    def complete_stage(self, task_id: str, token: str, stage_id: str, output: dict[str, Any]) -> None:
+        now = time.time()
+        encoded = json.dumps(output, ensure_ascii=False, separators=(",", ":"))
+        project_dir = self.root / task_id / "stages"
+        project_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path = project_dir / (stage_id + ".json")
+        temporary = path.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(output, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(temporary, path)
+        with self.db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            changed = conn.execute(
+                """UPDATE stages SET status='completed',output_json=?,lease_token='',lease_expires_at=0,
+                   last_error='',updated_at=? WHERE task_id=? AND stage_id=? AND lease_token=?""",
+                (encoded, now, task_id, stage_id, token),
+            ).rowcount
+            if not changed:
+                raise RuntimeError("stage lease expired before output could be committed")
+            conn.execute(
+                "UPDATE projects SET status='implementing',lease_token='',lease_expires_at=0,last_error='',updated_at=? WHERE task_id=? AND lease_token=?",
+                (now, task_id, token),
+            )
+
+    def fail(self, task_id: str, token: str, stage_id: str, error: str) -> None:
+        now = time.time()
+        with self.db() as conn:
+            conn.execute(
+                "UPDATE stages SET status='failed',last_error=?,lease_token='',lease_expires_at=0,updated_at=? WHERE task_id=? AND stage_id=? AND lease_token=?",
+                (str(error)[:1200], now, task_id, stage_id, token),
+            )
+            conn.execute(
+                "UPDATE projects SET status='implementing',last_error=?,lease_token='',lease_expires_at=0,updated_at=? WHERE task_id=? AND lease_token=?",
+                (str(error)[:1200], now, task_id, token),
+            )
+
+    def stage_outputs(self, task_id: str) -> list[dict[str, Any]]:
+        with self.db() as conn:
+            rows = conn.execute(
+                "SELECT stage_id,output_json FROM stages WHERE task_id=? ORDER BY ordinal", (task_id,)
+            ).fetchall()
+        return [{"stage_id": row["stage_id"], "output": json.loads(row["output_json"])}
+                for row in rows if row["output_json"]]
+
+    def save_audit(self, task_id: str, token: str, audit: dict[str, Any]) -> None:
+        encoded = json.dumps(audit, ensure_ascii=False, separators=(",", ":"))
+        with self.db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT COUNT(*) AS total, SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END) AS done FROM stages WHERE task_id=?",
+                (task_id,),
+            ).fetchone()
+            if not row or not row["total"] or row["total"] != row["done"]:
+                raise RuntimeError("final audit is blocked until every stage is complete")
+            conn.execute(
+                """UPDATE projects SET audit_json=?,status='audited',lease_token='',lease_expires_at=0,
+                   last_error='',updated_at=? WHERE task_id=? AND lease_token=?""",
+                (encoded, time.time(), task_id, token),
+            )
+
+
+def _response_json(response: Any) -> dict[str, Any]:
+    body = getattr(response, "body", None)
+    if isinstance(body, bytes):
+        payload = json.loads(body.decode("utf-8"))
+    elif isinstance(response, dict):
+        payload = response
+    else:
+        raise RuntimeError("GPT request did not return a JSON response")
+    if int(getattr(response, "status_code", 200)) >= 400:
+        raise RuntimeError("GPT video-development request failed")
+    content = payload.get("choices", [{}])[0].get("message", {}).get("content")
+    if isinstance(content, list):
+        content = "\n".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
+    if not isinstance(content, str):
+        raise RuntimeError("GPT response content is missing")
+    source = content.strip()
+    start, end = source.find("{"), source.rfind("}")
+    if start < 0 or end <= start:
+        raise ValueError("GPT response is not a JSON object")
+    result = json.loads(source[start:end + 1])
+    if not isinstance(result, dict):
+        raise ValueError("GPT response must be a JSON object")
+    return result
+
+
+async def _call_gpt(request: Request, principal: Any, task: dict[str, Any],
+                    system_prompt: str, user_prompt: str, request_id_prefix: str) -> dict[str, Any]:
+    from .web_chat_identity_v1 import web_chat_model_decision
+    decision = web_chat_model_decision(request.app, principal, task["model"])
+    if decision.get("allowed") is not True:
+        raise HTTPException(status_code=403, detail="当前账户不允许使用视频工程规划模型",
+                            headers=_PRIVATE_HEADERS)
+    body = ChatCompletionRequest(
+        model=task["model"],
+        messages=[{"role": "system", "content": system_prompt},
+                  {"role": "user", "content": user_prompt}],
+        stream=False, timeout=900, max_completion_tokens=6000,
+    )
+    request.scope["chat2api_mode1_web_chat"] = True
+    request.scope["chat2api_web_chat_user_id"] = str(task["owner_user_id"])
+    from .telemetry import request_execution_mode_context
+    mode_token = request_execution_mode_context.set("mode1")
+    try:
+        response = await request.app.state.chat_completions_adapter(
+            body, request, None, request_id_prefix + uuid.uuid4().hex, principal,
+        )
+    finally:
+        request_execution_mode_context.reset(mode_token)
+    return _response_json(response)
+
+
+def install_video_project_workflow_v2(app: Any, video_store: Any,
+                                      identity: Callable[..., Any],
+                                      task_or_404: Callable[..., Any]) -> None:
+    if getattr(app.state, "video_project_workflow_v2_installed", False):
+        return
+    workflow = VideoProjectWorkflowStore(app.state.settings.data_dir)
+    app.state.video_project_workflow_store = workflow
+
+    @app.get("/api/user/video/projects/{task_id}")
+    async def get_project(task_id: str, request: Request) -> Response:
+        user, principal = await identity(request)
+        task_or_404(task_id, str(user["user_id"]), principal.key_id)
+        value = workflow.get(task_id, str(user["user_id"]), principal.key_id)
+        if value is None:
+            raise HTTPException(status_code=404, detail="video project not found", headers=_PRIVATE_HEADERS)
+        return JSONResponse(value, headers=_PRIVATE_HEADERS)
+
+    @app.post("/api/user/video/projects/{task_id}/plan")
+    async def create_project_plan(task_id: str, request: Request) -> Response:
+        user, principal = await identity(request, mutation=True)
+        task = task_or_404(task_id, str(user["user_id"]), principal.key_id)
+        workflow.ensure(task, str(user["user_id"]), principal.key_id)
+        try:
+            token = workflow.claim(task_id, str(user["user_id"]), principal.key_id, "plan")
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error), headers=_PRIVATE_HEADERS) from None
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error), headers=_PRIVATE_HEADERS) from None
+        parameters = task["parameters"]
+        prompt = (
+            "Create a production-ready, multi-request code-generation plan for this short video. "
+            "Do not write implementation code and do not render anything in this request. "
+            "Return JSON only with keys version=1,title,creative_brief,global_style,shots,stages. "
+            "Create 2 to 8 shots covering the complete timeline without gaps or overlaps. "
+            "Create exactly one bounded implementation stage per shot. "
+            "Each shot has id,title,start_frame,end_frame,visual_description,camera,motion,acceptance. "
+            "Each stage has id,title,shot_id,objective,acceptance (array of 2 to 6 checks). "
+            "Stage IDs must match S01..S08; shot IDs must match shot_01..shot_08. "
+            "Each stage must be small enough for one GPT request and must generate only its assigned shot's scene DSL. "
+            "No shell commands, arbitrary Python, external model training, or unbounded tasks. "
+            "Total frames: " + str(parameters["duration_seconds"] * parameters["fps"]) +
+            "; FPS: " + str(parameters["fps"]) + "; resolution: " + parameters["resolution"] +
+            "; aspect: " + parameters["aspect_ratio"] + "; style: " + parameters["style"] +
+            "; camera: " + parameters["camera_motion"] + "."
+        )
+        try:
+            plan = await _call_gpt(
+                request, principal, task,
+                "You are a senior film director and software project planner. Output strict JSON only.",
+                "Video brief:\n" + task["prompt"] + "\nNegative prompt:\n" +
+                (task["negative_prompt"] or "none") + "\n" + prompt,
+                "req_vidplan_",
+            )
+            if plan.get("version") != 1 or not isinstance(plan.get("shots"), list) or not isinstance(plan.get("stages"), list):
+                raise ValueError("invalid video project plan schema")
+            shots, stages = plan["shots"], plan["stages"]
+            if not 2 <= len(shots) <= 8 or len(stages) != len(shots):
+                raise ValueError("plan must contain 2-8 shots and one stage per shot")
+            total_frames = parameters["duration_seconds"] * parameters["fps"]
+            expected_start = 1
+            shot_ids = set()
+            for index, shot in enumerate(shots):
+                if not isinstance(shot, dict):
+                    raise ValueError("invalid shot record")
+                shot_id = "shot_%02d" % (index + 1)
+                if shot.get("id") != shot_id or shot.get("start_frame") != expected_start:
+                    raise ValueError("shot timeline must be continuous and ordered")
+                end = shot.get("end_frame")
+                if type(end) is not int or end < expected_start or end > total_frames:
+                    raise ValueError("shot frame range is invalid")
+                if not isinstance(shot.get("title"), str) or not isinstance(shot.get("visual_description"), str):
+                    raise ValueError("shot description is incomplete")
+                shot_ids.add(shot_id)
+                expected_start = end + 1
+            if expected_start != total_frames + 1:
+                raise ValueError("shots do not cover the full video timeline")
+            for index, stage in enumerate(stages):
+                if not isinstance(stage, dict):
+                    raise ValueError("invalid implementation stage")
+                stage_id = "S%02d" % (index + 1)
+                if stage.get("id") != stage_id or stage.get("shot_id") not in shot_ids:
+                    raise ValueError("stage IDs or shot references are invalid")
+                acceptance = stage.get("acceptance")
+                if not isinstance(acceptance, list) or not 2 <= len(acceptance) <= 6:
+                    raise ValueError("each stage requires 2-6 acceptance checks")
+                if not isinstance(stage.get("objective"), str) or len(stage["objective"]) > 1600:
+                    raise ValueError("stage objective is invalid")
+            plan["shots"] = shots
+            plan["stages"] = stages
+            workflow.save_plan(task_id, token, plan)
+            return JSONResponse(workflow.get(task_id, str(user["user_id"]), principal.key_id), headers=_PRIVATE_HEADERS)
+        except HTTPException:
+            workflow.fail(task_id, token, "", "model request rejected")
+            raise
+        except Exception as error:
+            workflow.fail(task_id, token, "", str(error))
+            raise HTTPException(status_code=502, detail=str(error)[:600], headers=_PRIVATE_HEADERS) from None
+
+    @app.post("/api/user/video/projects/{task_id}/stages/next")
+    async def implement_next_stage(task_id: str, request: Request) -> Response:
+        user, principal = await identity(request, mutation=True)
+        task = task_or_404(task_id, str(user["user_id"]), principal.key_id)
+        try:
+            token, stage = workflow.claim_next_stage(task_id, str(user["user_id"]), principal.key_id)
+        except (RuntimeError, ValueError) as error:
+            raise HTTPException(status_code=409, detail=str(error), headers=_PRIVATE_HEADERS) from None
+        project = workflow.get(task_id, str(user["user_id"]), principal.key_id)
+        shot = next(item for item in project["plan"]["shots"] if item["id"] == stage["shot_id"])
+        system = (
+            "You are implementing one bounded shot in a code-generated video project. "
+            "Return strict JSON only: {scene_spec:{version,title,summary,environment,objects,shots,lights,audio}}. "
+            "This is a constrained declarative scene program, not arbitrary Python. "
+            "Never emit shell commands, imports, file paths, network calls or executable source. "
+            "The scene_spec must contain exactly one shot matching the assigned shot id and frame range. "
+            "Use only supported DSL object types: sphere,cube,cylinder,cone,torus,plane,rock,astronaut,habitat,planet,tree,robot,vehicle,solar_panel,text. "
+            "Each object requires id,type,position,scale,rotation,material; material may contain color,metallic,roughness,emission. "
+            "Motion keyframes may contain frame,position,rotation,scale. "
+            "Keep object IDs unique and prefix them with the stage ID. Respect all numeric bounds."
+        )
+        user_prompt = (
+            "Original brief: " + task["prompt"] +
+            "\nGlobal style: " + str(project["plan"].get("global_style", "")) +
+            "\nShot: " + json.dumps(shot, ensure_ascii=False) +
+            "\nImplementation stage: " + json.dumps(stage, ensure_ascii=False) +
+            "\nParameters: " + json.dumps(task["parameters"], ensure_ascii=False) +
+            "\nReference images are visual guidance only; do not invent file paths. "
+            "Create a visually complete shot with all required scene objects and camera."
+        )
+        try:
+            result = await _call_gpt(
+                request, principal, task, system, user_prompt,
+                "req_vidstage_" + stage["stage_id"] + "_",
+            )
+            scene = result.get("scene_spec")
+            if not isinstance(scene, dict):
+                raise ValueError("stage output is missing scene_spec")
+            shot_specs = scene.get("shots")
+            if not isinstance(shot_specs, list) or len(shot_specs) != 1:
+                raise ValueError("each stage must generate exactly one shot")
+            if shot_specs[0].get("id") != shot["id"] or shot_specs[0].get("start_frame") != shot["start_frame"] or shot_specs[0].get("end_frame") != shot["end_frame"]:
+                raise ValueError("generated shot does not match the planned timeline")
+            validated = validate_scene_spec(scene, task["parameters"], len(task["reference_file_ids"]))
+            workflow.complete_stage(task_id, token, stage["stage_id"], {"scene_spec": validated})
+            return JSONResponse(workflow.get(task_id, str(user["user_id"]), principal.key_id), headers=_PRIVATE_HEADERS)
+        except Exception as error:
+            workflow.fail(task_id, token, stage["stage_id"], str(error))
+            if isinstance(error, HTTPException):
+                raise
+            raise HTTPException(status_code=502, detail=str(error)[:600], headers=_PRIVATE_HEADERS) from None
+
+    @app.post("/api/user/video/projects/{task_id}/audit")
+    async def audit_project(task_id: str, request: Request) -> Response:
+        user, principal = await identity(request, mutation=True)
+        task = task_or_404(task_id, str(user["user_id"]), principal.key_id)
+        project = workflow.get(task_id, str(user["user_id"]), principal.key_id)
+        if project is None or not project["stages"] or any(x["status"] != "completed" for x in project["stages"]):
+            raise HTTPException(status_code=409, detail="所有分镜开发阶段完成后才能执行最终审查", headers=_PRIVATE_HEADERS)
+        try:
+            token = workflow.claim(task_id, str(user["user_id"]), principal.key_id, "audit")
+        except (RuntimeError, ValueError) as error:
+            raise HTTPException(status_code=409, detail=str(error), headers=_PRIVATE_HEADERS) from None
+        outputs = workflow.stage_outputs(task_id)
+        system = (
+            "You are the final video project reviewer and integration engineer. "
+            "Merge the supplied per-shot scene DSL outputs into one complete valid scene_spec. "
+            "Check visual continuity, unique object IDs, shot coverage, camera consistency, materials and lighting. "
+            "Repair only concrete integration defects. Return strict JSON only with keys approved,review_notes,scene_spec. "
+            "scene_spec must use the validated DSL and cover the full frame timeline. Do not emit executable code."
+        )
+        user_prompt = (
+            "Original brief: " + task["prompt"] +
+            "\nPlan: " + json.dumps(project["plan"], ensure_ascii=False) +
+            "\nStage outputs: " + json.dumps(outputs, ensure_ascii=False) +
+            "\nParameters: " + json.dumps(task["parameters"], ensure_ascii=False)
+        )
+        try:
+            result = await _call_gpt(request, principal, task, system, user_prompt, "req_vidaudit_")
+            if result.get("approved") is not True or not isinstance(result.get("scene_spec"), dict):
+                raise ValueError("final audit did not approve a complete scene")
+            scene = validate_scene_spec(result["scene_spec"], task["parameters"], len(task["reference_file_ids"]))
+            updated = video_store.set_scene_spec(task_id, str(user["user_id"]), principal.key_id, scene)
+            if updated is None:
+                raise HTTPException(status_code=404, detail="video task not found", headers=_PRIVATE_HEADERS)
+            workflow.save_audit(task_id, token, {
+                "approved": True, "review_notes": str(result.get("review_notes", ""))[:4000],
+                "scene_spec": scene,
+            })
+            return JSONResponse({
+                "project": workflow.get(task_id, str(user["user_id"]), principal.key_id),
+                "task": updated,
+            }, headers=_PRIVATE_HEADERS)
+        except Exception as error:
+            workflow.fail(task_id, token, "", str(error))
+            if isinstance(error, HTTPException):
+                raise
+            raise HTTPException(status_code=502, detail=str(error)[:600], headers=_PRIVATE_HEADERS) from None
+
+    app.state.video_project_workflow_v2_installed = True
