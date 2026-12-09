@@ -133,6 +133,29 @@ class VideoProjectWorkflowStore:
         temporary = project_dir / "plan.json.tmp"
         temporary.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(temporary, project_dir / "plan.json")
+        readme = (
+            "# " + str(plan.get("title") or "Video project") + "\n\n"
+            + str(plan.get("creative_brief") or "") + "\n\n"
+            + "This project is generated in bounded stages. Each stage stores a validated "
+            + "scene specification and a deterministic renderer entrypoint. Generated model "
+            + "output is declarative data; arbitrary model-generated source is never executed.\n"
+        )
+        (project_dir / "README.md").write_text(readme, encoding="utf-8")
+        manifest = {
+            "format": "chat2api-video-project-v2",
+            "task_id": task_id,
+            "version": 1,
+            "plan": "plan.json",
+            "stages": [
+                {"id": item["id"], "shot_id": item["shot_id"],
+                 "scene": "stages/" + item["id"] + "/scene_spec.json",
+                 "renderer": "stages/" + item["id"] + "/render_shot.py"}
+                for item in plan["stages"]
+            ],
+        }
+        (project_dir / "project.json").write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
         with self.db() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT lease_token FROM projects WHERE task_id=?", (task_id,)).fetchone()
@@ -196,6 +219,40 @@ class VideoProjectWorkflowStore:
         temporary = path.with_suffix(".json.tmp")
         temporary.write_text(json.dumps(output, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(temporary, path)
+        stage_dir = project_dir / stage_id
+        stage_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        scene_spec = output.get("scene_spec")
+        if not isinstance(scene_spec, dict):
+            raise ValueError("stage output must contain a validated scene_spec")
+        scene_path = stage_dir / "scene_spec.json"
+        scene_tmp = stage_dir / "scene_spec.json.tmp"
+        scene_tmp.write_text(json.dumps(scene_spec, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(scene_tmp, scene_path)
+        # This generated entrypoint is a deterministic, trusted wrapper. It
+        # never executes model-produced Python; the validated scene DSL is
+        # interpreted by the isolated renderer shipped with Chat2API.
+        renderer_source = (
+            "#!/usr/bin/env python3\\n"
+            "\\"\\"\\"Render this validated shot using the Chat2API trusted renderer.\\n"
+            "The scene specification is data, not executable model output.\\n"
+            "\\"\\"\\"\\n"
+            "from pathlib import Path\\n"
+            "import subprocess\\n"
+            "import sys\\n"
+            "\\n"
+            "PROJECT = Path(__file__).resolve().parents[2]\\n"
+            "SCENE = Path(__file__).with_name('scene_spec.json')\\n"
+            "PARAMETERS = PROJECT / 'parameters.json'\\n"
+            "REFERENCES = PROJECT / 'references'\\n"
+            "OUTPUT = Path(__file__).with_name('frames')\\n"
+            "OUTPUT.mkdir(parents=True, exist_ok=True)\\n"
+            "command = ['blender', '--background', '--factory-startup', '--python-exit-code', '1',\\n"
+            "           '--python', '/opt/chat2api-video-renderer/render_scene.py', '--',\\n"
+            "           '--scene-json', str(SCENE), '--parameters-json', str(PARAMETERS),\\n"
+            "           '--reference-dir', str(REFERENCES), '--output-dir', str(OUTPUT)]\\n"
+            "raise SystemExit(subprocess.call(command))\\n"
+        )
+        (stage_dir / "render_shot.py").write_text(renderer_source, encoding="utf-8")
         with self.db() as conn:
             conn.execute("BEGIN IMMEDIATE")
             changed = conn.execute(
