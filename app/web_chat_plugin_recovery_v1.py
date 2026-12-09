@@ -2412,9 +2412,12 @@ def _native_dom_single_text(report, *, max_chars):
             return False
         return all(visit(child) for child in children)
 
-    if not visit(report.get("root")) or len(text_nodes) != 1:
+    if not visit(report.get("root")) or not text_nodes:
         return None
-    raw = text_nodes[0]
+    # Inline syntax highlighting and renderer spans can split one assistant
+    # message into several DOM text nodes. Their ordered concatenation is the
+    # exact textContent of the already-verified single-message scope.
+    raw = "".join(text_nodes)
     # The evidence tree has one synthetic reply root which is excluded from
     # the provider's rendered-node count.
     if (node_count not in {counts.get("nodes"), counts.get("nodes", -1) + 1}
@@ -2477,7 +2480,7 @@ async def _completed_mode2_native_plan(app, row, request_id, owner_key_id):
         return None
     # Keep the existing bounded native recovery limit. Larger responses
     # continue through the ordinary validated planner path.
-    candidate = _native_dom_single_text(report, max_chars=12000)
+    candidate = _native_dom_single_text(report, max_chars=64000)
     return _valid_planner_json(candidate)
 
 
@@ -2573,7 +2576,7 @@ async def _verified_native_dom_abort_candidate(app, row, request_id, owner_key_i
         return None
     if not isinstance(report, dict) or report.get("request_id") != request_id:
         return None
-    candidate = _native_dom_single_text(report, max_chars=12000 if planner else 32000)
+    candidate = _native_dom_single_text(report, max_chars=64000 if planner else 32000)
     if candidate is None:
         return None
     if planner:

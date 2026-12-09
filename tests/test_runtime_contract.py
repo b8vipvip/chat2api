@@ -200,6 +200,7 @@ def test_runtime_contract_payload_names_each_version_surface():
     assert payload["features"]["web_chat_github_planner_retry_after_abort_v1"] is True
     assert payload["features"]["web_chat_github_planner_terminal_request_rotation_v1"] is True
     assert payload["features"]["web_chat_github_planner_completed_result_reuse_v1"] is True
+    assert payload["features"]["web_chat_github_planner_native_split_text_recovery_v1"] is True
     assert payload["features"]["web_chat_viewport_safe_composer_v1"] is True
     assert payload["features"]["web_chat_composer_tools_menu_portal_v1"] is True
     assert "webchat-composer-tools-menu-portal-v1" in payload["server"]["feature_revision"]

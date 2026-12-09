@@ -419,7 +419,7 @@
     const markdown = scope.querySelector?.("[data-markdown-text-style='assistant-message']");
     if (!markdown || !scope.contains?.(markdown)) return "";
     const raw = String(markdown.textContent || "").trim();
-    if (!raw || raw.length > 12000) return "";
+    if (!raw || raw.length > 64000) return "";
     try {
       const plan = JSON.parse(raw);
       if (!plan || Object.keys(plan).length !== 1 || !Array.isArray(plan.tool_calls)

@@ -4070,16 +4070,25 @@ def test_completed_mode2_plan_prefers_exact_native_json_and_preserves_code_inden
     from app import web_chat_plugin_recovery_v1 as recovery
 
     rid, owner = "req_plugin_plan_native", "plugin_key"
-    code = "def main():\n    return 1\n"
+    code = "def main():\n" + "".join(f"    value_{i} = {i}\n" for i in range(1500)) + "    return value_1499\n"
+    compile(code, "game.py", "exec")
     exact = json.dumps({"tool_calls": [{"name": "github.create_file", "arguments": {
         "repository": "owner/repo", "branch": "main", "path": "game.py",
         "content": code, "message": "Add game"
     }}]})
+    assert len(exact) > 12000
+    parts = [exact[:7000], exact[7000:14000], exact[14000:]]
     report = {"request_id": rid, "schema": "request-native-dom-evidence-v1",
               "scope": "verified_native_assistant_selection",
               "boundary": "same_request_shared_assistant_message_id_v291",
-              "complete": True, "counts": {"nodes": 2, "text_chars": len(exact)},
-              "root": {"tag": "reply", "children": [{"tag": "#text", "text": exact}]}}
+              "complete": True, "counts": {"nodes": 6, "text_chars": len(exact)},
+              "root": {"tag": "reply", "children": [{"tag": "pre", "children": [
+                  {"tag": "code", "children": [
+                      {"tag": "#text", "text": parts[0]},
+                      {"tag": "span", "children": [{"tag": "#text", "text": parts[1]}]},
+                      {"tag": "#text", "text": parts[2]},
+                  ]},
+              ]}]}}
     class Evidence:
         def get(self, request_id, owner_key_id):
             assert (request_id, owner_key_id) == (rid, owner)
