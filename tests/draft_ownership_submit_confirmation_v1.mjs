@@ -64,6 +64,7 @@ assert.equal(recoverableRecordStatus("prepared"), true);
 assert.equal(recoverableRecordStatus("draft_written"), true);
 assert.equal(recoverableRecordStatus("submitted"), false);
 assert.equal(recoverableRecordStatus("submission_attempted_unconfirmed"), true);
+assert.equal(recoverableRecordStatus("human_touched"), false);
 assert.ok(requestSource.includes("active.submissionConfirmed = true;"));
 assert.ok(requestSource.includes("await globalThis.__CHAT2API_DRAFT_OWNERSHIP_V43__?.markSubmitted?.(active.requestId);"));
 assert.ok(source.includes("stale_draft_retained_for_recovery"));
@@ -106,6 +107,7 @@ assert.equal(guardContext.canClear(owned, "request-failed-before-submit"), false
 assert.ok(source.includes('updateRecord(active.requestId, "submission_attempted_unconfirmed")'));
 assert.ok(source.includes('if (saved?.status === "submission_attempted_unconfirmed")'));
 assert.ok(source.includes("humanComposerInteractionAt"));
+assert.ok(source.includes('updateRecord(record.request_id, "human_touched")'));
 assert.ok(source.includes("__CHAT2API_DRAFT_OWNERSHIP_V44__"));
 assert.ok(requestSource.includes("__CHAT2API_DRAFT_OWNERSHIP_V44__"));
 assert.ok(requestSource.includes("submit_attempted: Number(active.submitStartedAt || 0) > 0"));

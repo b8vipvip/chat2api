@@ -258,6 +258,7 @@
   function canClearOwnedDraft(record, reason) {
     if (!record || state.dispatchingRequestId) return false;
     if (Date.now() - Number(state.humanComposerInteractionAt || 0) < 2500) return false;
+    if (String(record.status || "") === "human_touched") return false;
     if (String(record.status || "") === "submission_attempted_unconfirmed"
         && !["startup-restored-owned-draft", "preflight-owned-draft"].includes(reason)) {
       return false;
@@ -319,6 +320,15 @@
     const target = event.target;
     if (!node || !(target === node || node.contains?.(target))) return;
     state.humanComposerInteractionAt = Date.now();
+    if (event.type !== "pointerdown" && event.type !== "keydown") {
+      const current = composerText(node);
+      if (current) {
+        matchingRecord(current).then(record => {
+          if (record) return updateRecord(record.request_id, "human_touched");
+          return null;
+        }).catch(() => {});
+      }
+    }
   }
 
   for (const type of ["beforeinput", "keydown", "paste", "drop", "compositionstart", "pointerdown"]) {
