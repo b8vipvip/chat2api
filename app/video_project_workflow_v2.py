@@ -351,6 +351,18 @@ class VideoProjectWorkflowStore:
 
     def save_audit(self, task_id: str, token: str, audit: dict[str, Any]) -> None:
         encoded = json.dumps(audit, ensure_ascii=False, separators=(",", ":"))
+        project_dir = self.root / task_id
+        integration_dir = project_dir / "integration"
+        integration_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        scene = audit.get("scene_spec")
+        if not isinstance(scene, dict):
+            raise ValueError("audit scene_spec is required")
+        (integration_dir / "scene_spec.json").write_text(
+            json.dumps(scene, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        (project_dir / "audit.json").write_text(
+            json.dumps(audit, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
         with self.db() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
@@ -558,6 +570,20 @@ def install_video_project_workflow_v2(app: Any, video_store: Any,
             raise HTTPException(status_code=404, detail="video project not found", headers=_PRIVATE_HEADERS)
         return JSONResponse(value, headers=_PRIVATE_HEADERS)
 
+    @app.post("/api/user/video/projects/{task_id}/github-sync")
+    async def sync_project_route(task_id: str, request: Request) -> Response:
+        user, principal = await identity(request, mutation=True)
+        task_or_404(task_id, str(user["user_id"]), principal.key_id)
+        project = workflow.get(task_id, str(user["user_id"]), principal.key_id)
+        if project is None:
+            raise HTTPException(404, detail="video project not found", headers=_PRIVATE_HEADERS)
+        if not project.get("github_sync_enabled"):
+            raise HTTPException(409, detail="当前项目未启用 GitHub 同步", headers=_PRIVATE_HEADERS)
+        await sync_project_to_github(
+            request.app, workflow, user, str(user["user_id"]), principal.key_id, task_id,
+        )
+        return JSONResponse(workflow.get(task_id, str(user["user_id"]), principal.key_id), headers=_PRIVATE_HEADERS)
+
     @app.post("/api/user/video/projects/{task_id}/plan")
     async def create_project_plan(task_id: str, request: Request) -> Response:
         user, principal = await identity(request, mutation=True)
@@ -631,6 +657,9 @@ def install_video_project_workflow_v2(app: Any, video_store: Any,
             plan["shots"] = shots
             plan["stages"] = stages
             workflow.save_plan(task_id, token, plan)
+            await sync_project_to_github(
+                request.app, workflow, user, str(user["user_id"]), principal.key_id, task_id,
+            )
             return JSONResponse(workflow.get(task_id, str(user["user_id"]), principal.key_id), headers=_PRIVATE_HEADERS)
         except HTTPException:
             workflow.fail(task_id, token, "", "model request rejected")
@@ -684,6 +713,9 @@ def install_video_project_workflow_v2(app: Any, video_store: Any,
                 raise ValueError("generated shot does not match the planned timeline")
             validated = validate_scene_spec(scene, task["parameters"], len(task["reference_file_ids"]))
             workflow.complete_stage(task_id, token, stage["stage_id"], {"scene_spec": validated})
+            await sync_project_to_github(
+                request.app, workflow, user, str(user["user_id"]), principal.key_id, task_id,
+            )
             return JSONResponse(workflow.get(task_id, str(user["user_id"]), principal.key_id), headers=_PRIVATE_HEADERS)
         except Exception as error:
             workflow.fail(task_id, token, stage["stage_id"], str(error))
@@ -728,6 +760,9 @@ def install_video_project_workflow_v2(app: Any, video_store: Any,
                 "approved": True, "review_notes": str(result.get("review_notes", ""))[:4000],
                 "scene_spec": scene,
             })
+            await sync_project_to_github(
+                request.app, workflow, user, str(user["user_id"]), principal.key_id, task_id,
+            )
             return JSONResponse({
                 "project": workflow.get(task_id, str(user["user_id"]), principal.key_id),
                 "task": updated,
