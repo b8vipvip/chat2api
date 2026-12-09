@@ -2347,7 +2347,7 @@ def _verified_planner_candidate(row, request_id, owner_key_id):
 
 def _valid_planner_json(candidate):
     """Validate a complete allowlisted planner envelope before server-side policy checks."""
-    if not isinstance(candidate, str) or not candidate or len(candidate) > 12000:
+    if not isinstance(candidate, str) or not candidate or len(candidate) > 64000:
         return None
     try:
         parsed = json.loads(candidate)
