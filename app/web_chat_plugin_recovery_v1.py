@@ -3560,7 +3560,7 @@ async def recover_one(app, key):
                         # reports that the requested write did not happen. The
                         # server appends its authoritative no-write receipt.
                         text = text.rstrip() + (
-                            "\\n\\n服务端核验：本轮未执行 GitHub 写入，未产生已验证的 Commit。"
+                            "\n\n服务端核验：本轮未执行 GitHub 写入，未产生已验证的 Commit。"
                         )
                         if failed_reads:
                             failed = failed_reads[-1]
@@ -3570,7 +3570,7 @@ async def recover_one(app, key):
                                 detail=str(failed["result"].get("body", {}).get("detail") or "插件查询失败"),
                             ))
                             text += (
-                                f"\\n前置查询 {failed['tool']} 失败（HTTP {status}）：{detail}。"
+                                f"\n前置查询 {failed['tool']} 失败（HTTP {status}）：{detail}。"
                             )
                     elif failed_reads:
                         failed = failed_reads[-1]
