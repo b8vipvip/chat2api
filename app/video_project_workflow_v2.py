@@ -341,6 +341,64 @@ class VideoProjectWorkflowStore:
                 (encoded, time.time(), task_id),
             )
 
+    def claim_review(self, task_id: str, user_id: str, key_id: str) -> tuple[str, int]:
+        token = uuid.uuid4().hex
+        now = time.time()
+        with self.db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """SELECT status,lease_token,lease_expires_at,review_attempts,review_json
+                   FROM projects WHERE task_id=? AND owner_user_id=? AND owner_key_id=?""",
+                (task_id, user_id, key_id),
+            ).fetchone()
+            if row is None:
+                raise KeyError("video project not found")
+            if row["status"] == "reviewed":
+                raise ValueError("rendered video has already passed visual review")
+            if row["lease_token"] and float(row["lease_expires_at"]) > now:
+                raise RuntimeError("视频画面审查正在执行，请稍后刷新")
+            attempts = int(row["review_attempts"] or 0) + 1
+            if attempts > 3:
+                raise ValueError("视频画面自动修复已达到 3 次上限")
+            conn.execute(
+                """UPDATE projects SET status='reviewing',review_attempts=?,lease_token=?,
+                   lease_expires_at=?,updated_at=? WHERE task_id=?""",
+                (attempts, token, now + 900, now, task_id),
+            )
+        return token, attempts
+
+    def save_review(self, task_id: str, token: str, review: dict[str, Any],
+                    status: str, render_manifest: dict[str, Any] | None = None,
+                    scene_spec: dict[str, Any] | None = None) -> None:
+        if status not in {"reviewed", "repair_queued", "review_failed"}:
+            raise ValueError("invalid visual review status")
+        project_dir = self.root / task_id
+        render_dir = project_dir / "render"
+        render_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        (render_dir / "review.json").write_text(
+            json.dumps(review, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        if isinstance(render_manifest, dict):
+            (render_dir / "render_manifest.json").write_text(
+                json.dumps(render_manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        if isinstance(scene_spec, dict):
+            integration_dir = project_dir / "integration"
+            integration_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            (integration_dir / "scene_spec.json").write_text(
+                json.dumps(scene_spec, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        with self.db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            changed = conn.execute(
+                """UPDATE projects SET review_json=?,status=?,lease_token='',lease_expires_at=0,
+                   last_error='',updated_at=? WHERE task_id=? AND lease_token=?""",
+                (json.dumps(review, ensure_ascii=False, separators=(",", ":")),
+                 status, time.time(), task_id, token),
+            ).rowcount
+            if not changed:
+                raise RuntimeError("visual review lease expired before results could be saved")
+
     def stage_outputs(self, task_id: str) -> list[dict[str, Any]]:
         with self.db() as conn:
             rows = conn.execute(
@@ -518,20 +576,26 @@ def _response_json(response: Any) -> dict[str, Any]:
 
 
 async def _call_gpt(request: Request, principal: Any, task: dict[str, Any],
-                    system_prompt: str, user_prompt: str, request_id_prefix: str) -> dict[str, Any]:
+                    system_prompt: str, user_prompt: str, request_id_prefix: str,
+                    extra_images: list[tuple[str, bytes]] | None = None) -> dict[str, Any]:
     from .web_chat_identity_v1 import web_chat_model_decision
     decision = web_chat_model_decision(request.app, principal, task["model"])
     if decision.get("allowed") is not True:
         raise HTTPException(status_code=403, detail="当前账户不允许使用视频工程规划模型",
                             headers=_PRIVATE_HEADERS)
     user_content: Any = user_prompt
-    if task.get("reference_file_ids"):
+    if task.get("reference_file_ids") or extra_images:
         parts: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
-        for file_id in task["reference_file_ids"]:
+        for file_id in task.get("reference_file_ids") or []:
             stored, payload = validate_image_file(request.app.state.file_store, file_id, principal)
             if stored.size > 10 * 1024 * 1024:
                 raise ValueError("reference image exceeds the 10 MiB limit")
             data_url = "data:" + stored.mime_type + ";base64," + base64.b64encode(payload).decode("ascii")
+            parts.append({"type": "image_url", "image_url": {"url": data_url}})
+        for mime_type, payload in extra_images or []:
+            if mime_type not in {"image/jpeg", "image/png", "image/webp"} or not payload or len(payload) > 5 * 1024 * 1024:
+                raise ValueError("render review image is invalid or exceeds 5 MiB")
+            data_url = "data:" + mime_type + ";base64," + base64.b64encode(payload).decode("ascii")
             parts.append({"type": "image_url", "image_url": {"url": data_url}})
         user_content = parts
     body = ChatCompletionRequest(
