@@ -260,3 +260,51 @@ def test_video_project_workflow_persists_plan_stage_code_and_resumes(tmp_path):
     resumed = VideoProjectWorkflowStore(tmp_path).get(task["id"], "user-a", "key-a")
     assert resumed["completed_stages"] == 1
     assert resumed["stages"][0]["output"]["scene_spec"]["title"] == "Moon settlement"
+
+
+def test_video_project_ensure_preserves_explicit_github_sync_on_recovery(tmp_path):
+    workflow = VideoProjectWorkflowStore(tmp_path)
+    task = {
+        "id": "vid_" + "a" * 32,
+        "prompt": "A cinematic lunar settlement",
+        "negative_prompt": "",
+        "model": "default",
+        "parameters": validate_video_parameters({}),
+        "reference_file_ids": [],
+    }
+    workflow.ensure(
+        task, "user-a", "key-a",
+        github_repository="b8vipvip/MP4file",
+        github_sync_enabled=True,
+    )
+    # The planning endpoint re-enters ensure() without GitHub arguments.
+    # Recovery must not silently clear the target or disable synchronization.
+    workflow.ensure(task, "user-a", "key-a")
+    project = workflow.get(task["id"], "user-a", "key-a")
+    assert project["github_sync_enabled"] is True
+    assert project["github_repository"] == "b8vipvip/MP4file"
+
+
+def test_video_project_ensure_explicitly_disables_github_sync(tmp_path):
+    workflow = VideoProjectWorkflowStore(tmp_path)
+    task = {
+        "id": "vid_" + "b" * 32,
+        "prompt": "A lunar habitat",
+        "negative_prompt": "",
+        "model": "default",
+        "parameters": validate_video_parameters({}),
+        "reference_file_ids": [],
+    }
+    workflow.ensure(
+        task, "user-a", "key-a",
+        github_repository="b8vipvip/MP4file",
+        github_sync_enabled=True,
+    )
+    workflow.ensure(
+        task, "user-a", "key-a",
+        github_repository="",
+        github_sync_enabled=False,
+    )
+    project = workflow.get(task["id"], "user-a", "key-a")
+    assert project["github_sync_enabled"] is False
+    assert project["github_repository"] == ""
