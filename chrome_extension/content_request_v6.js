@@ -499,7 +499,7 @@
     // this request and a fresh assistant boundary follows it.
     const fullPrompt = String(active?.promptNormalized || "");
     if (fullPrompt) {
-      const serializedBoundary = /(?:^|\\n)\\s*(?:\\[(?:assistant|chatgpt)\\]\\s*[:：]?\\s*|(?:#{1,6}\\s*)?(?:ChatGPT said|ChatGPT\\s*说)\\s*[:：]\\s*)/gi;
+      const serializedBoundary = /(?:^|\n)\s*(?:\[(?:assistant|chatgpt)\]\s*[:：]?\s*|(?:#{1,6}\s*)?(?:ChatGPT said|ChatGPT\s*说)\s*[:：]\s*)/gi;
       let match;
       while ((match = serializedBoundary.exec(raw))) {
         if (normalize(raw.slice(0, match.index)) !== fullPrompt) continue;
