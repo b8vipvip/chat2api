@@ -3306,6 +3306,70 @@ def test_mode1_unverified_write_claim_and_transcript_echo_guards():
     assert not recovery._github_mode1_transcript_echo("写入结果尚未确认，请检查仓库。")
 
 
+def test_github_merge_receipt_uses_pull_number_and_verified_merge_commit():
+    merge_sha = "a" * 40
+    row = {
+        "tool": "github.merge_pull_request",
+        "arguments": {"repository": "owner/repo", "pull_number": 12},
+        "result": {"status": 200, "body": {"data": [{
+            "operation": "merged_pull_request", "repository": "owner/repo",
+            "pull_number": 12, "merge_method": "squash",
+            "merge_commit_sha": merge_sha, "readback_verified": True,
+            "url": "https://github.com/owner/repo/pull/12",
+        }]}},
+    }
+    assert recovery._github_mutation_verified(row)
+    summary = recovery._github_verified_mutation_summary([row])
+    assert len(summary) == 1
+    assert "owner/repo" in summary[0] and "PR #12" in summary[0]
+    assert merge_sha in summary[0]
+    assert recovery._github_mode1_final_covers_verified_mutations(
+        "owner/repo 的 PR #12 已合并。Merge Commit: " + merge_sha, [row],
+    )
+
+
+def test_github_final_summary_covers_all_mutations_and_rejects_tool_dumps():
+    rows = []
+    for index in range(13):
+        path = f"src/file_{index}.py"
+        sha = f"{index + 1:040x}"
+        rows.append({
+            "tool": "github.create_file",
+            "arguments": {"repository": "owner/repo", "path": path},
+            "result": {"status": 200, "body": {"data": [{
+                "repository": "owner/repo", "path": path,
+                "commit_sha": sha, "readback_verified": True,
+            }]}},
+        })
+    summary = recovery._github_verified_mutation_summary(rows)
+    assert len(summary) == 13
+    answer = "\\n".join(summary)
+    assert recovery._github_mode1_final_covers_verified_mutations(answer, rows)
+    assert not recovery._github_mode1_final_covers_verified_mutations(
+        answer.replace("src/file_0.py", "src/wrong.py", 1), rows,
+    )
+    assert not recovery._github_mode1_final_covers_verified_mutations(
+        answer + "\\ngithub.get_repository", rows,
+    )
+
+
+def test_planner_json_budget_is_enforced_for_normal_and_native_recovery(monkeypatch):
+    prompt = recovery._planner_prompt({"github": {}})
+    assert "64,000 字符" in prompt
+    assert "12,000 tokens" in prompt
+    assert "512 KiB content 接收上限" in prompt
+    monkeypatch.setattr(recovery, "_allowed", lambda *args, **kwargs: True)
+    oversized = json.dumps({"tool_calls": [{
+        "name": "github.get_repository",
+        "arguments": {"repository": "owner/repo", "padding": "x" * 64000},
+    }]}, ensure_ascii=False)
+    assert len(oversized) > 64000
+    assert recovery._parse_plan(
+        oversized, "owner/repo", [], {"github": {}}, 3, original=True,
+    ) == []
+    assert recovery._valid_planner_json(oversized) is None
+
+
 def test_partial_verified_github_write_discards_mode1_all_success_claim(tmp_path, monkeypatch):
     prompt = "@github 帮我把 snake_game.py 写入 wikia2/test-git，并创建 feature/snake 分支。"
     _, key, store, _binding = _fixture(
