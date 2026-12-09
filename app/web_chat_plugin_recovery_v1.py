@@ -2350,6 +2350,61 @@ def _native_dom_single_text(report, *, max_chars):
     return candidate
 
 
+async def _completed_mode2_native_plan(app, row, request_id, owner_key_id):
+    """Prefer lossless request-owned planner text over a Markdown projection.
+
+    A completed Worker response may include the collapsed user prompt or
+    normalize indentation inside JSON string values. The separately stored
+    assistant selection is authoritative only with an exact owner, terminal
+    receipt and committed native identity. Provider authorization remains in
+    _parse_plan and the executor; this function never executes a tool.
+    """
+    if not isinstance(row, dict) or not owner_key_id:
+        return None
+    if (row.get("request_id") != request_id
+            or row.get("api_key_id") != owner_key_id
+            or row.get("execution_mode") != "mode2"
+            or row.get("web_chat_mode") is True
+            or row.get("status") != "completed"
+            or row.get("model_response_ok") is not True
+            or row.get("model_response_status") != 200
+            or row.get("model_authority_violation") is True):
+        return None
+    d = row.get("diagnostics")
+    required = {
+        "terminal_transport_server_seen": True,
+        "terminal_transport_broker_accepted": True,
+        "server_terminal_receipt_stage": "broker-accepted",
+        "server_terminal_receipt_type": "chat.completed",
+        "native_snapshot_server_committed": True,
+        "native_snapshot_state": "published",
+        "native_snapshot_terminal_complete": True,
+        "native_message_identity_bound": True,
+        "native_message_identity_reason": "verified-native-message-id",
+        "native_message_identity_candidate_count": 1,
+        "native_reply_scope_verified": True,
+        "native_reply_scope_phase": "terminal",
+        "native_chunk_complete": True,
+    }
+    if not isinstance(d, dict) or any(d.get(k) != v for k, v in required.items()):
+        return None
+    if type(d.get("native_snapshot_received_revision")) is not int or d["native_snapshot_received_revision"] < 1:
+        return None
+    getter = getattr(getattr(app.state, "native_dom_evidence", None), "get", None)
+    if not callable(getter):
+        return None
+    try:
+        report = await asyncio.to_thread(getter, request_id, owner_key_id)
+    except Exception:
+        return None
+    if not isinstance(report, dict) or report.get("request_id") != request_id:
+        return None
+    # The planner already supports 512 KiB inline file content. Keep the
+    # native recovery bound finite while not rejecting a legitimate long plan.
+    candidate = _native_dom_single_text(report, max_chars=12000)
+    return _valid_planner_json(candidate)
+
+
 async def _verified_native_dom_abort_candidate(app, row, request_id, owner_key_id, *, planner):
     """Recover a complete single-message capture after a verified SSE marker and clone AbortError.
 
@@ -2559,6 +2614,10 @@ async def _model(
                 else web_principal.key_id
             )
             if row.get("status")=="completed" and isinstance(row.get("response_text"),str):
+                if planner and mode2_owner:
+                    candidate = await _completed_mode2_native_plan(app,row,rid,row_owner_key_id)
+                    if candidate is not None:
+                        return candidate,rid
                 return row["response_text"],rid
             if row.get("status") in {"error","cancelled","stalled","timeout"}:
                 # Never replay a terminal Broker request. First try the narrow
@@ -2660,6 +2719,10 @@ async def _model(
                                mode,rid,len(candidate))
                 return candidate,rid
             raise RuntimeError("model failed")
+        if planner:
+            candidate = await _completed_mode2_native_plan(app,terminal_row,rid,principal.key_id)
+            if candidate is not None:
+                return candidate,rid
         try:
             payload = json.loads(response.body)
             text = payload["choices"][0]["message"]["content"]
@@ -3120,6 +3183,20 @@ async def recover_one(app, key):
                         planner=True,key=key,holder=holder,plugin_principal=plugin_principal,
                         web_principal=web_principal,
                         max_tokens=12000 if _github_write_requested(current_user_text) else 600)
+                # Invalid JSON is not an affirmative decision to stop. Preserve
+                # the read journal and report a recoverable planner failure.
+                if write_requested:
+                    plan_text = str(text or "").strip().lstrip("\ufeff")
+                    if plan_text.startswith("```"):
+                        plan_lines = plan_text.splitlines()
+                        if len(plan_lines) >= 3 and plan_lines[0].strip().lower() in {"```", "```json"} and plan_lines[-1].strip() == "```":
+                            plan_text = "\n".join(plan_lines[1:-1]).strip()
+                    try:
+                        envelope = json.loads(plan_text)
+                    except (ValueError, TypeError):
+                        envelope = None
+                    if not isinstance(envelope, dict) or set(envelope) != {"tool_calls"} or not isinstance(envelope["tool_calls"], list):
+                        raise ValueError("invalid Mode 2 GitHub write planner JSON; saved read evidence retained")
                 planned_calls = _parse_plan(
                     text,user_text,journal,bindings,max_tool_calls-calls,
                     original=next_round==1,context_journal=history_journal,
@@ -3206,7 +3283,12 @@ async def recover_one(app, key):
         if len(text)>32000:
             text=text[:31950]+"\n[回复较长，请查看原始请求记录获取完整内容]"
         stage = "conversation_finalization"
+        if re.match(r"\s*(?:#{1,6}\s*)?(?:You said|你说|你发送)\s*[:：]", text, re.I):
+            if not write_failed:
+                raise ValueError("unverified Mode 1 assistant boundary")
+            text = ""
         if write_failed:
+            model_summary = text
             if not any(_github_mutation_verified(row) for row in mutation_rows):
                 if mutation_rows:
                     text = _plugin_recovery_failure_text("provider_execution", RuntimeError("unverified GitHub write"), journal)
@@ -3226,6 +3308,11 @@ async def recover_one(app, key):
                                 "请在插件授权或服务恢复后重新发起任务。")
                     else:
                         text = "本轮未执行任何 GitHub 写入，未产生已验证的 Commit。已保存读取结果；请检查规划结果后继续任务。"
+                # Deliver the generated Mode 1 result as well as the authoritative
+                # failure, rather than discarding the completed answer entirely.
+                # Never display an unverified role transcript from older Workers.
+                if model_summary.strip() and not re.match(r"\s*(?:#{1,6}\s*)?(?:You said|你说|你发送|ChatGPT said|ChatGPT\s*说)\s*[:：]", model_summary, re.I):
+                    text += "\n\n" + model_summary
             else:
                 text = "本轮部分 GitHub 写入未确认成功，不能视为任务全部完成。\n\n" + text
         return await asyncio.to_thread(store.finish_plugin_recovery,*key,holder,text,rid,success=not write_failed,events=events)

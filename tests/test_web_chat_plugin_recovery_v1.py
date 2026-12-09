@@ -4046,3 +4046,45 @@ def test_ambiguous_github_oauth_refresh_stops_every_later_provider_call(tmp_path
     assert answer["recoveryStatus"] == "error"
     assert "刷新令牌的消费结果暂不确定" in answer["content"]
     assert "停止本轮所有后续 GitHub 调用" in answer["content"]
+
+
+def test_completed_mode2_plan_prefers_exact_native_json_and_preserves_code_indentation():
+    from types import SimpleNamespace
+    import asyncio
+    import json
+    from app import web_chat_plugin_recovery_v1 as recovery
+
+    rid, owner = "req_plugin_plan_native", "plugin_key"
+    code = "def main():\n    return 1\n"
+    exact = json.dumps({"tool_calls": [{"name": "github.create_file", "arguments": {
+        "repository": "owner/repo", "branch": "main", "path": "game.py",
+        "content": code, "message": "Add game"
+    }}]})
+    report = {"request_id": rid, "schema": "request-native-dom-evidence-v1",
+              "scope": "verified_native_assistant_selection",
+              "boundary": "same_request_shared_assistant_message_id_v291",
+              "complete": True, "counts": {"nodes": 2, "text_chars": len(exact)},
+              "root": {"tag": "reply", "children": [{"tag": "#text", "text": exact}]}}
+    class Evidence:
+        def get(self, request_id, owner_key_id):
+            assert (request_id, owner_key_id) == (rid, owner)
+            return report
+    app = SimpleNamespace(state=SimpleNamespace(native_dom_evidence=Evidence()))
+    row = {"request_id": rid, "api_key_id": owner, "execution_mode": "mode2",
+           "web_chat_mode": False, "status": "completed", "model_response_ok": True,
+           "model_response_status": 200, "response_text": "#### 你说：\n[User]\n#### ChatGPT 说：\n" + exact,
+           "diagnostics": {"terminal_transport_server_seen": True,
+               "terminal_transport_broker_accepted": True,
+               "server_terminal_receipt_stage": "broker-accepted",
+               "server_terminal_receipt_type": "chat.completed",
+               "native_snapshot_server_committed": True, "native_snapshot_state": "published",
+               "native_snapshot_terminal_complete": True, "native_message_identity_bound": True,
+               "native_message_identity_reason": "verified-native-message-id",
+               "native_message_identity_candidate_count": 1, "native_reply_scope_verified": True,
+               "native_reply_scope_phase": "terminal", "native_chunk_complete": True,
+               "native_snapshot_received_revision": 1}}
+    candidate = asyncio.run(recovery._completed_mode2_native_plan(app,row,rid,owner))
+    assert json.loads(candidate)["tool_calls"][0]["arguments"]["content"] == code
+    assert asyncio.run(recovery._completed_mode2_native_plan(app,row,rid,"other")) is None
+    row["diagnostics"]["native_snapshot_terminal_complete"] = False
+    assert asyncio.run(recovery._completed_mode2_native_plan(app,row,rid,owner)) is None

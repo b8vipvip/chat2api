@@ -445,22 +445,22 @@
   // Incomplete matching prefixes are quarantined until the reply boundary arrives.
   function assistantOnlyReplyText(active, value) {
     const raw = String(value || "");
-    const heading = /^\s*(#{2,6})\s+You said\s*:\s*/i.exec(raw)
-      || /^\s*You said\s*:\s*/i.exec(raw);
+    const heading = /^\s*(#{2,6})\s+(?:You said|你说|你发送)\s*[:：]\s*/i.exec(raw)
+      || /^\s*(?:You said|你说|你发送)\s*[:：]\s*/i.exec(raw);
     if (!heading || !active?.promptNormalized) {
       // v239: A roleless ChatGPT page may render only the ASSISTANT section
       // in its Markdown capture, omitting the preceding "You said" heading.
       // Strip browser chrome only when BOTH role headings are freshly created
       // after this request's submit baseline. Never remove an authored quote,
       // a user-supplied transcript, or an old conversation's label.
-      const lone = /^\s*#{2,6}\s+ChatGPT said\s*:\s*(?:\r?\n)+/i.exec(raw);
+      const lone = /^\s*#{2,6}\s+(?:ChatGPT said|ChatGPT\s*说)\s*[:：]\s*(?:\r?\n)+/i.exec(raw);
       if (lone && active?.baselineRolelessHeadings && active?.submitStartedAt) {
         const headings = [...document.querySelectorAll(
           "main h4,[role='main'] h4,#thread h4")].filter(visible)
           .filter(node => !active.baselineRolelessHeadings.has(node));
         const headText = node => normalize(node.innerText || node.textContent || "");
-        const user = headings.find(node => /^You said\s*[:：]$/i.test(headText(node)));
-        const assistant = headings.find(node => /^ChatGPT said\s*[:：]$/i.test(headText(node))
+        const user = headings.find(node => /^(?:You said|你说|你发送)\s*[:：]$/i.test(headText(node)));
+        const assistant = headings.find(node => /^(?:ChatGPT said|ChatGPT\s*说)\s*[:：]$/i.test(headText(node))
           && (!user || turnFollows(user, node)));
         if (user && assistant && assistant.isConnected) {
           const text = raw.slice(lone[0].length).trimStart();
@@ -470,9 +470,9 @@
       }
       return { text: raw, stripped: false, pending: false };
     }
-    const isRenderedHeading = /^\s*#{2,6}\s+You said\s*:/i.test(raw);
+    const isRenderedHeading = /^\s*#{2,6}\s+(?:You said|你说|你发送)\s*[:：]/i.test(raw);
     const remainder = raw.slice(heading[0].length);
-    const boundary = /(?:^|\n)\s*(?:#{1,6}\s*)?ChatGPT said\s*:\s*/gi;
+    const boundary = /(?:^|\n)\s*(?:#{1,6}\s*)?(?:ChatGPT said|ChatGPT\s*说)\s*[:：]\s*/gi;
     let found;
     while ((found = boundary.exec(remainder))) {
       if (normalize(remainder.slice(0, found.index)) !== active.promptNormalized) continue;
@@ -485,11 +485,11 @@
     // Correlate its specific H4/H4 structure, not arbitrary role phrases
     // inside normal answers or JSON/code fences.
     const matchesFromHeader = [...remainder.matchAll(
-      /(?:^|\n)\s*(?:#{1,6}\s*)?ChatGPT said\s*:\s*/gi)];
+      /(?:^|\n)\s*(?:#{1,6}\s*)?(?:ChatGPT said|ChatGPT\s*说)\s*[:：]\s*/gi)];
     if (isRenderedHeading && matchesFromHeader.length === 1) {
       const role = matchesFromHeader[0];
       const echo = normalize(remainder.slice(0, role.index));
-      const headingOnly = /^\s*#{2,6}\s+ChatGPT said\s*:/i.test(
+      const headingOnly = /^\s*#{2,6}\s+(?:ChatGPT said|ChatGPT\s*说)\s*[:：]/i.test(
         remainder.slice(role.index).trimStart());
       const body = remainder.slice(role.index + role[0].length).trimStart();
       if (headingOnly && !echo) {
@@ -525,7 +525,7 @@
     // from the submitted prompt (links are expanded, icons become IMG nodes).
     // Correlate multiple *plain sentences* from the actual previous assistant
     // text before trusting the LAST role boundary as the current answer.
-    const matches = [...remainder.matchAll(/(?:^|\n)\s*(?:#{1,6}\s*)?ChatGPT said\s*:\s*/gi)];
+    const matches = [...remainder.matchAll(/(?:^|\n)\s*(?:#{1,6}\s*)?(?:ChatGPT said|ChatGPT\s*说)\s*[:：]\s*/gi)];
     if (matches.length >= 2 && /\[Assistant\]/.test(active.prompt)
         && /\[User\]/.test(active.prompt)) {
       // The current prompt contains a previously generated assistant answer
@@ -1525,8 +1525,8 @@
       .filter(visible);
     const fresh = headings.filter(node => !active.baselineRolelessHeadings.has(node));
     const headingText = node => normalize(node.innerText || node.textContent || "");
-    const isUser = node => /^You said\s*[:：]$/i.test(headingText(node));
-    const isAssistant = node => /^ChatGPT said\s*[:：]$/i.test(headingText(node));
+    const isUser = node => /^(?:You said|你说|你发送)\s*[:：]$/i.test(headingText(node));
+    const isAssistant = node => /^(?:ChatGPT said|ChatGPT\s*说)\s*[:：]$/i.test(headingText(node));
     for (const heading of [...fresh].reverse()) {
       if (!isAssistant(heading) || !heading.isConnected) continue;
       const root = heading.closest?.("main,[role='main'],#thread");
@@ -1589,7 +1589,7 @@
     // prove completion. Keep this check separate from candidate discovery.
     const headings = [...document.querySelectorAll("main h4,[role='main'] h4,#thread h4")];
     const nextUser = headings.find(node => !active.baselineRolelessHeadings.has(node)
-      && /^You said\s*[:：]$/i.test(normalize(node.innerText || node.textContent || ""))
+      && /^(?:You said|你说|你发送)\s*[:：]$/i.test(normalize(node.innerText || node.textContent || ""))
       && turnFollows(current.latest, node));
     const fresh = responseFinishActions().filter(button =>
       !active.baselineFinishActions.has(button)
@@ -1672,8 +1672,8 @@
     const headings = [...document.querySelectorAll("main h4,[role='main'] h4,#thread h4")]
       .filter(visible);
     const fresh = headings.filter(node => !active.baselineRolelessHeadings.has(node));
-    const isUser = node => /^You said\s*[:：]$/i.test(normalize(node.innerText || node.textContent || ""));
-    const isAssistant = node => /^ChatGPT said\s*[:：]$/i.test(normalize(node.innerText || node.textContent || ""));
+    const isUser = node => /^(?:You said|你说|你发送)\s*[:：]$/i.test(normalize(node.innerText || node.textContent || ""));
+    const isAssistant = node => /^(?:ChatGPT said|ChatGPT\s*说)\s*[:：]$/i.test(normalize(node.innerText || node.textContent || ""));
     for (const heading of [...fresh].reverse()) {
       if (!isAssistant(heading) || !heading.isConnected) continue;
       const root = heading.closest?.("main,[role='main'],#thread");
@@ -1752,7 +1752,7 @@
         || upstreamStillWorking()) return null;
     const headings = [...document.querySelectorAll("main h4,[role='main'] h4,#thread h4")];
     const nextUser = headings.find(node => !active.baselineRolelessHeadings.has(node)
-      && /^You said\s*[:：]$/i.test(normalize(node.innerText || node.textContent || ""))
+      && /^(?:You said|你说|你发送)\s*[:：]$/i.test(normalize(node.innerText || node.textContent || ""))
       && turnFollows(current.latest,node));
     const fresh = responseFinishActions().filter(button =>
       !active.baselineFinishActions.has(button) && button.isConnected
@@ -1821,8 +1821,8 @@
     const freshHeadings = active?.baselineRolelessHeadings
       ? headings.filter(node => !active.baselineRolelessHeadings.has(node)) : [];
     const headingText = node => normalize(node.innerText || node.textContent || "");
-    const userHeadings = freshHeadings.filter(node => /^You said\s*[:：]$/i.test(headingText(node)));
-    const assistantHeadings = freshHeadings.filter(node => /^ChatGPT said\s*[:：]$/i.test(headingText(node)));
+    const userHeadings = freshHeadings.filter(node => /^(?:You said|你说|你发送)\s*[:：]$/i.test(headingText(node)));
+    const assistantHeadings = freshHeadings.filter(node => /^(?:ChatGPT said|ChatGPT\s*说)\s*[:：]$/i.test(headingText(node)));
     const freshActions = active?.baselineFinishActions
       ? responseFinishActions().filter(node => !active.baselineFinishActions.has(node)) : [];
     const candidate = rolelessShortReplyCandidate(active);
@@ -3713,14 +3713,25 @@
             for (const part of parts) wrapper.appendChild(part.cloneNode(true));
             // Short replies have one tightly scoped network-correlated node.
             // Do not concatenate duplicate page wrappers into the reply.
-            const capture = rendered.shortTextVerified
-              ? await finalNodeText(rendered.node)
-              : typeof rich?.captureFinalMarkdown === "function"
-                ? await rich.captureFinalMarkdown(wrapper) : {text:""};
+            // A unique request-owned native assistant selection outranks the
+            // generic toolbar ancestor, which can include a collapsed user
+            // prompt in redesigned/localized pages. Serialize only that live
+            // selection; never widen the capture to the conversation wrapper.
+            const identity = globalThis.__CHAT2API_NATIVE_MESSAGE_IDENTITY_V291__
+              ?.resolveRequest?.(active, rendered.node, document, visible);
+            const scopedNode = identity?.ok && identity.candidate_count === 1
+              && identity.node?.isConnected && identity.node.contains?.(rendered.node)
+              ? identity.node : null;
+            const capture = scopedNode
+              ? await finalNodeText(scopedNode)
+              : rendered.shortTextVerified
+                ? await finalNodeText(rendered.node)
+                : typeof rich?.captureFinalMarkdown === "function"
+                  ? await rich.captureFinalMarkdown(wrapper) : {text:""};
             // Redesigned ChatGPT sometimes includes empty role labels in the
             // cloned reply container. Remove ONLY the known leading chrome;
             // never strip an ordinary user-authored heading in the body.
-            const plainFallback=verifiedPlainRolelessCaptureFallback(active,rendered,capture?.text);
+            const plainFallback=scopedNode ? "" : verifiedPlainRolelessCaptureFallback(active,rendered,capture?.text);
             const bounded = assistantOnlyReplyText(active, plainFallback || capture?.text);
             if (bounded.pending) {
               active.abortRecoveryReadOnly = {response_recovery_capture_pending:true};
