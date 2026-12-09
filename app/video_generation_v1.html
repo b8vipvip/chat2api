@@ -189,6 +189,12 @@
                 </ol>
                 <button class="video-cancel-button" id="videoCancelButton" type="button">取消任务</button>
               </div>
+              <section class="video-project-plan" id="videoProjectPlan" hidden aria-live="polite">
+                <div class="video-project-plan-heading"><div><h3 id="videoProjectTitle">视频开发计划</h3><p id="videoProjectSummary">GPT-6 将分多次请求完成开发，每次只推进一个阶段。</p></div><span class="video-project-stage-count" id="videoProjectStageCount">0 / 0</span></div>
+                <ol class="video-project-stage-list" id="videoProjectStageList"></ol>
+                <div class="video-project-actions"><button class="video-secondary-button" id="videoNextStageButton" type="button">继续下一阶段</button><button class="video-secondary-button" id="videoAuditButton" type="button" hidden>最终审查 / 修复</button></div>
+                <p class="video-project-note" id="videoProjectNote">每次操作只会发起一条独立 GPT-6 请求，进度会自动保存。</p>
+              </section>
               <div class="video-result-actions" id="videoResultActions" hidden>
                 <a class="video-download-button" id="videoDownloadButton" href="#" download>下载 MP4</a>
                 <button class="video-secondary-button" id="videoViewSceneButton" type="button">查看场景方案</button>
