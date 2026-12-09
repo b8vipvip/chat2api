@@ -1,5 +1,6 @@
 """Crash continuation through the actual conversation/lease/result SQLite store."""
 import asyncio
+import pytest
 import json
 from contextvars import ContextVar
 from types import SimpleNamespace
@@ -3318,6 +3319,8 @@ def test_mode1_unverified_write_claim_and_transcript_echo_guards():
     assert not recovery._github_write_authorized("github.create_branch", "不用创建 feature/snake 分支。")
     assert not recovery._github_write_authorized("github.create_file", "我不想写入 snake_game.py。")
     assert recovery._github_write_success_claim("已经把 snake_game.py 写入 wikia2/test-git。")
+    assert not recovery._github_write_success_claim("已成功读取GitHub仓库，但本次游戏代码尚未成功写入仓库。")
+    assert not recovery._github_write_success_claim("已读取仓库，但未写入代码。")
     assert recovery._github_write_success_claim("The changes were successfully pushed to GitHub.")
     assert not recovery._github_write_success_claim("尚未成功写入，系统已停止。")
     assert recovery._github_mode1_transcript_echo(
