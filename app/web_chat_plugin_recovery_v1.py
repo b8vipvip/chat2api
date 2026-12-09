@@ -308,10 +308,20 @@ def _retryable_mode2_planner_row(row, request_id, owner_key_id):
     dispatch = dispatch if isinstance(dispatch, dict) else {}
     submit = dispatch.get("submit_and_confirm")
     submit = submit if isinstance(submit, dict) else {}
-    if submit.get("status") == "failed" and response_status is None and response_ok is None:
-        # The Worker never confirmed submission, so no planner output or provider
-        # side effect can exist. A fresh request ID is safe.
-        return True
+    if submit.get("status") == "failed" and response_status is None:
+        # No upstream response is common when the editor disappears before
+        # submission. Production telemetry explicitly initializes response_ok
+        # to False; require the exact accepted Worker error receipt in that case.
+        if response_ok is None:
+            return True
+        if (response_ok is False
+                and diagnostics.get("worker_terminal_event_type") == "chat.error"
+                and diagnostics.get("terminal_transport_server_seen") is True
+                and diagnostics.get("terminal_transport_broker_accepted") is True
+                and diagnostics.get("server_terminal_receipt_stage") == "broker-accepted"
+                and diagnostics.get("server_terminal_receipt_type") == "chat.error"
+                and not diagnostics.get("network_stream_id")):
+            return True
 
     if (
         response_status == 200
@@ -2259,7 +2269,7 @@ def _valid_planner_json(candidate):
     except (TypeError, ValueError):
         return None
     calls = parsed.get("tool_calls") if isinstance(parsed, dict) and set(parsed) == {"tool_calls"} else None
-    if not isinstance(calls, list) or not 1 <= len(calls) <= 3:
+    if not isinstance(calls, list) or len(calls) > 3:
         return None
     for call in calls:
         if not isinstance(call, dict) or set(call) != {"name", "arguments"}:
@@ -2580,15 +2590,24 @@ async def _model(
         from .telemetry import request_execution_mode_context
         from .model_capability_routing_patch import model_target_context
         mode_token = request_execution_mode_context.set(mode)
+        response_error = None
         try:
             # This callback enters the shared adapter directly rather than
             # traversing ASGI middleware. Carry the same model and no-Worker-
             # affinity policy explicitly for Mode 2 and the Mode 1 final call.
             with model_target_context(model, web_chat_request=True):
                 response = await adapter(body,request,None,rid,principal)
+        except HTTPException as error:
+            # Internal adapter calls do not traverse FastAPI's HTTP exception
+            # handler: real Worker failures raise instead of returning a response.
+            # Only transient upstream/transport errors enter evidence recovery.
+            if error.status_code not in {408, 425, 429, 500, 502, 503, 504}:
+                raise
+            response_error = error
+            response = None
         finally:
             request_execution_mode_context.reset(mode_token)
-        if response.status_code != 200:
+        if response_error is not None or response.status_code != 200:
             # The adapter persists terminal telemetry before returning. Re-read
             # the exact reserved ID once; never redispatch an ambiguous request.
             failed_row = telemetry.get(rid)
@@ -2606,6 +2625,8 @@ async def _model(
                 logger.warning("Recovered complete owner-bound native DOM %s after stream abort: request_id=%s chars=%s",
                                mode,rid,len(candidate))
                 return candidate,rid
+            if response_error is not None:
+                raise response_error
             raise RuntimeError("model failed")
         # HTTP 200 is not sufficient proof of completion. The Worker can have
         # received a successful upstream status while its cloned SSE reader
@@ -2613,7 +2634,9 @@ async def _model(
         # error/stalled, ignore any non-empty provisional body and accept only
         # the same request-bound verified recovery candidates used above.
         terminal_row = await _request_telemetry_row(app,rid)
-        if isinstance(terminal_row,dict) and terminal_row.get("status") in {"error","stalled"}:
+        if isinstance(terminal_row,dict) and terminal_row.get("status") == "cancelled":
+            raise PermissionError("original model request cancelled")
+        if isinstance(terminal_row,dict) and terminal_row.get("status") in {"error","stalled","timeout"}:
             if planner:
                 candidate = _verified_planner_candidate(terminal_row,rid,principal.key_id)
                 if candidate is not None:
@@ -3022,7 +3045,7 @@ async def recover_one(app, key):
                         planner=True,key=key,holder=holder,plugin_principal=plugin_principal,
                         web_principal=web_principal,
                         max_tokens=12000 if _github_write_requested(current_user_text) else 600)
-                except (RuntimeError, ValueError):
+                except (RuntimeError, ValueError, HTTPException):
                     # A previous planner reservation is never replayed while
                     # pending/unknown. If its exact Mode 2 row is terminal and
                     # owner-bound, however, it is safe to issue a new planner

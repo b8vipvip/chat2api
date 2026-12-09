@@ -4192,6 +4192,12 @@
       await runDispatchStage(active, "submit_and_confirm", () => submitAndConfirm(active));
       await monitor(active);
     } catch (error) {
+      // Clean the exact unsent automation draft before emitting the terminal:
+      // the background may recycle this window immediately after the error.
+      let draftCleanup = null;
+      try {
+        draftCleanup = await globalThis.__CHAT2API_DRAFT_OWNERSHIP_V43__?.cleanupFailedRequest?.(active);
+      } catch (_) { draftCleanup = { cleared: false, reason: "cleanup-exception" }; }
       await emit({
         type: "chat.error",
         request_id: active.requestId,
@@ -4203,6 +4209,11 @@
           request_v6_dispatch_elapsed_ms: dispatchElapsedMs(active),
           request_v6_dispatch_stage_evidence_v1: { ...(active.dispatchStageEvidence || {}) },
           ...(error?.diagnostics || {}),
+          ...(draftCleanup ? {
+            failed_request_draft_cleared: draftCleanup.cleared === true,
+            failed_request_draft_cleanup_reason: String(draftCleanup.reason || "").slice(0, 80),
+            failed_request_draft_cleanup_pending: draftCleanup.cleanup_pending === true,
+          } : {}),
         },
       });
     } finally {

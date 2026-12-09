@@ -68,3 +68,27 @@ assert.ok(requestSource.includes("await globalThis.__CHAT2API_DRAFT_OWNERSHIP_V4
 assert.ok(source.includes("stale_draft_retained_for_recovery"));
 
 console.log("Worker draft ownership now requires request-scoped submit confirmation before releasing recovery state");
+
+
+// A startup monitor or a previous request's async cleanup must not clear a
+// live editor, even when the next request contains the exact same prompt.
+const guardStart = source.indexOf("  function canClearOwnedDraft(");
+const guardEnd = source.indexOf("  async function clearIfStillOwned(", guardStart);
+assert.ok(guardStart >= 0 && guardEnd > guardStart);
+const guardState = { dispatchingRequestId: "" };
+const v5 = { active: null };
+const guardContext = {state: guardState, v5, submissionConfirmed};
+vm.runInNewContext(source.slice(guardStart, guardEnd) + "\nthis.canClear = canClearOwnedDraft;", guardContext);
+const owned = {request_id: "req_old"};
+assert.equal(guardContext.canClear(owned, "startup-restored-owned-draft"), true);
+guardState.dispatchingRequestId = "req_new";
+assert.equal(guardContext.canClear(owned, "startup-restored-owned-draft"), false);
+guardState.dispatchingRequestId = "";
+v5.active = {requestId: "req_new"};
+assert.equal(guardContext.canClear(owned, "request-failed-before-submit"), false);
+v5.active = {requestId: "req_old"};
+assert.equal(guardContext.canClear(owned, "startup-restored-owned-draft"), false);
+assert.equal(guardContext.canClear(owned, "request-failed-before-submit"), true);
+v5.active.submissionConfirmed = true;
+assert.equal(guardContext.canClear(owned, "request-failed-before-submit"), false);
+assert.ok(requestSource.includes("cleanupFailedRequest?.(active)"));

@@ -15,7 +15,7 @@
   const STARTUP_RECOVERY_MS = 90 * 1000;
   const state = {
     version: 43, listener: null, recovered: 0, cleanedOnFailure: 0,
-    retainedAfterUnconfirmedSubmit: 0,
+    retainedAfterUnconfirmedSubmit: 0, dispatchingRequestId: "",
   };
   globalThis[KEY] = state;
 
@@ -247,20 +247,52 @@
     v4.lastAttachmentNames = [];
   }
 
+  function canClearOwnedDraft(record, reason) {
+    if (!record || state.dispatchingRequestId) return false;
+    const active = v5?.active;
+    if (!active) return true;
+    return reason === "request-failed-before-submit"
+      && String(active.requestId || "") === String(record.request_id || "")
+      && !submissionConfirmed(active);
+  }
+
   async function clearIfStillOwned(expectedText, record, reason) {
     if (!record) return { cleared: false, reason: "no-record" };
+    if (!canClearOwnedDraft(record, reason)) return { cleared: false, reason: "active-request" };
     if (generating()) return { cleared: false, reason: "generation-active" };
     const current = composerText();
     if (normalize(current) !== normalize(expectedText)) return { cleared: false, reason: "text-changed" };
     const verified = await matchingRecord(current);
     if (!verified || verified.request_id !== record.request_id) return { cleared: false, reason: "ownership-mismatch" };
+    // The ownership lookup awaited storage: recheck the live editor and
+    // active request before touching it. Never clear a different draft during
+    // retries or a newly dispatched request with identical text.
+    if (!canClearOwnedDraft(record, reason) || generating()
+        || composerText() !== normalize(expectedText)) {
+      return { cleared: false, reason: "ownership-changed" };
+    }
     const removedAttachments = removeAutomationAttachmentChips();
     setComposerText(composer(), "");
-    for (let attempt = 0; attempt < 20 && composerText(); attempt += 1) {
+    let emptySamples = 0;
+    for (let attempt = 0; attempt < 24; attempt += 1) {
+      if (!canClearOwnedDraft(record, reason) || generating()) {
+        return { cleared: false, reason: "active-request" };
+      }
+      const observed = composerText();
+      if (observed && observed !== normalize(expectedText)) {
+        return { cleared: false, reason: "text-changed" };
+      }
+      if (!observed && composer()) {
+        if (++emptySamples >= 8) break;
+      } else {
+        emptySamples = 0;
+        if (observed && (attempt === 5 || attempt === 12 || attempt === 19)) {
+          setComposerText(composer(), "");
+        }
+      }
       await delay(75);
-      if (attempt === 5 || attempt === 12) setComposerText(composer(), "");
     }
-    if (composerText()) return { cleared: false, reason: "clear-not-confirmed" };
+    if (emptySamples < 8 || composerText()) return { cleared: false, reason: "clear-not-confirmed" };
     await removeRecord(record.request_id);
     resetLegacyMarkers();
     state.recovered += 1;
@@ -381,18 +413,40 @@
     }
   }
 
+  async function cleanupFailedRequest(active) {
+    if (!active?.requestId || submissionConfirmed(active)) return { cleared: false, reason: "submitted" };
+    const record = await getRecord(active.requestId);
+    if (!record || !recoverableRecordStatus(record.status)) {
+      return { cleared: false, reason: "no-record" };
+    }
+    const target = normalize(active.prompt);
+    if (!target || !canClearOwnedDraft(record, "request-failed-before-submit")) {
+      return { cleared: false, reason: "active-request" };
+    }
+    const current = composerText();
+    if (current !== target) {
+      // A rehydrated draft may appear only after the route is recycled.
+      // Preserve its fingerprint without touching unrelated editor content.
+      return { cleared: false, reason: "draft-not-current", cleanup_pending: true };
+    }
+    const result = await clearIfStillOwned(target, record, "request-failed-before-submit");
+    if (result.cleared) state.cleanedOnFailure += 1;
+    return result;
+  }
+
   async function startupRecovery() {
     const deadline = Date.now() + STARTUP_RECOVERY_MS;
-    let lastText = "";
     while (Date.now() < deadline) {
-      if (!generating()) {
+      if (!v5?.active && !state.dispatchingRequestId && !generating()) {
         const current = composerText();
-        if (current && current !== lastText) {
-          lastText = current;
-          const record = await matchingRecord(current);
-          if (record) {
-            const result = await clearIfStillOwned(current, record, "startup-restored-owned-draft");
-            if (result.cleared) return;
+        if (current) {
+          const ownership = await managedOwnership();
+          if (ownership.managed && !v5?.active && !state.dispatchingRequestId) {
+            const record = await matchingRecord(current);
+            if (record) {
+              const result = await clearIfStillOwned(current, record, "startup-restored-owned-draft");
+              if (result.cleared) return;
+            }
           }
         }
       }
@@ -432,13 +486,22 @@
     }
 
     if (message?.type === "chat2api.request") {
+      const requestId = String(message.requestId || "");
+      if (state.dispatchingRequestId) {
+        sendResponse({ ok: false, error: "Another request is being prepared", controller: "draft-ownership-v43" });
+        return false;
+      }
+      state.dispatchingRequestId = requestId;
       (async () => {
-        const requestId = String(message.requestId || "");
-        const prompt = String(message.prompt || "").trim();
-        const record = requestId && prompt ? await saveRecord(requestId, prompt, "prepared") : null;
-        const wrappedResponse = response => sendResponse(response);
-        callListener(priorListener, message, sender, wrappedResponse);
-        monitorRequest(requestId, prompt, record).catch(() => {});
+        try {
+          const prompt = String(message.prompt || "").trim();
+          const record = requestId && prompt ? await saveRecord(requestId, prompt, "prepared") : null;
+          const wrappedResponse = response => sendResponse(response);
+          callListener(priorListener, message, sender, wrappedResponse);
+          monitorRequest(requestId, prompt, record).catch(() => {});
+        } finally {
+          if (state.dispatchingRequestId === requestId) state.dispatchingRequestId = "";
+        }
       })().catch(error => sendResponse({ ok: false, error: String(error?.message || error), controller: "draft-ownership-v43" }));
       return true;
     }
@@ -450,6 +513,8 @@
   state.fingerprint = fingerprint;
   state.matchingRecord = matchingRecord;
   state.markSubmitted = markSubmitted;
+  state.cleanupFailedRequest = cleanupFailedRequest;
+  state.canClearOwnedDraft = canClearOwnedDraft;
   state.submissionConfirmed = submissionConfirmed;
   state.shouldRemoveRecord = shouldRemoveRecord;
   state.recoverableRecordStatus = recoverableRecordStatus;

@@ -3866,3 +3866,67 @@ def test_mode2_planner_timeout_retry_requires_an_accepted_worker_terminal():
     assert recovery._retryable_mode2_planner_row(row,row["request_id"],"plugin-key")
     row["diagnostics"]["terminal_transport_broker_accepted"] = False
     assert not recovery._retryable_mode2_planner_row(row,row["request_id"],"plugin-key")
+
+
+
+def test_windows_pre_submit_false_response_ok_retries_only_with_accepted_error():
+    row = _mode2_retry_row()
+    row["model_response_ok"] = False
+    row["diagnostics"] = {
+        "request_v6_dispatch_stage_evidence_v1": {"submit_and_confirm": {"status": "failed"}},
+        "worker_terminal_event_type": "chat.error",
+        "terminal_transport_server_seen": True,
+        "terminal_transport_broker_accepted": True,
+        "server_terminal_receipt_stage": "broker-accepted",
+        "server_terminal_receipt_type": "chat.error",
+    }
+    assert recovery._retryable_mode2_planner_row(row, row["request_id"], "plugin-key")
+    row["diagnostics"]["terminal_transport_broker_accepted"] = False
+    assert not recovery._retryable_mode2_planner_row(row, row["request_id"], "plugin-key")
+    row["diagnostics"]["terminal_transport_broker_accepted"] = True
+    row["diagnostics"]["network_stream_id"] = "unverified-stream"
+    assert not recovery._retryable_mode2_planner_row(row, row["request_id"], "plugin-key")
+
+
+def test_recover_empty_planner_envelope_is_valid_no_more_tools():
+    assert recovery._valid_planner_json('{"tool_calls":[]}') == '{"tool_calls":[]}'
+    assert recovery._valid_planner_json('{"tool_calls":[], "extra":true}') is None
+    assert recovery._valid_planner_json('{"tool_calls":null}') is None
+
+
+def test_internal_adapter_raised_http_502_recovers_exact_native_dom(monkeypatch):
+    request_id = "req_plugin_native_dom_http_error_123456"
+    candidate = '{"tool_calls":[]}'
+    row = _native_dom_abort_row(request_id, "plugin-key", "mode2")
+    report = _native_dom_report(request_id, candidate)
+    rows = {}
+    calls = []
+
+    async def adapter(*args):
+        calls.append(args[3])
+        rows[request_id] = row
+        raise HTTPException(502, "Worker stream interrupted")
+
+    telemetry = SimpleNamespace(get=rows.get, get_many_persisted=lambda ids: {
+        rid: rows[rid] for rid in ids if rid in rows
+    })
+    evidence = SimpleNamespace(get=lambda rid, owner: report if (
+        rid == request_id and owner == "plugin-key"
+    ) else None)
+    plugin = SimpleNamespace(key_id="plugin-key", name="Web Chat plugin", kind="managed",
+                             scopes=("chat", "models"), auth_key_id="")
+    web = SimpleNamespace(key_id="owner-key", name="Web Chat", kind="web_chat",
+                          scopes=("chat", "models"), auth_key_id="shared-key")
+    app = SimpleNamespace(state=SimpleNamespace(
+        telemetry=telemetry, native_dom_evidence=evidence, chat_completions_adapter=adapter,
+    ))
+    monkeypatch.setattr(recovery, "_account", lambda app, uid: {"user_id": uid, "enabled": True})
+    monkeypatch.setattr(recovery, "web_chat_model_decision", lambda *args: {"allowed": True})
+    recovered, recovered_id = asyncio.run(recovery._model(
+        app, "alice", {"apiKeyId": "owner-key"}, "gpt-6",
+        {"request_id": request_id, "new": True},
+        [{"role": "user", "content": "continue"}], planner=True,
+        plugin_principal=plugin, web_principal=web,
+    ))
+    assert (recovered, recovered_id) == (candidate, request_id)
+    assert calls == [request_id]
