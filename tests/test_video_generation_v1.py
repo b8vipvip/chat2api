@@ -308,3 +308,67 @@ def test_video_project_ensure_explicitly_disables_github_sync(tmp_path):
     project = workflow.get(task["id"], "user-a", "key-a")
     assert project["github_sync_enabled"] is False
     assert project["github_repository"] == ""
+
+
+def test_video_project_github_sync_writes_files_and_requires_verified_commit(tmp_path):
+    from fastapi import FastAPI
+    from fastapi.responses import JSONResponse
+    from app.video_project_workflow_v2 import sync_project_to_github
+
+    workflow = VideoProjectWorkflowStore(tmp_path)
+    task = {
+        "id": "vid_" + "c" * 32,
+        "prompt": "A cinematic lunar settlement",
+        "negative_prompt": "",
+        "model": "default",
+        "parameters": validate_video_parameters({}),
+        "reference_file_ids": [],
+    }
+    workflow.ensure(
+        task, "user-a", "key-a",
+        github_repository="b8vipvip/MP4file",
+        github_sync_enabled=True,
+    )
+    token = workflow.claim(task["id"], "user-a", "key-a", "plan")
+    plan = {
+        "version": 1, "title": "Lunar settlement",
+        "creative_brief": "A lunar habitat film.",
+        "global_style": "cinematic",
+        "shots": [{"id": "shot_01", "title": "Establishing", "start_frame": 1,
+                   "end_frame": 120, "visual_description": "Habitat on the Moon."}],
+        "stages": [{"id": "S01", "title": "Build shot", "shot_id": "shot_01",
+                    "objective": "Build one shot.",
+                    "acceptance": ["visible habitat", "camera framed"]}],
+    }
+    workflow.save_plan(task["id"], token, plan)
+    token, _ = workflow.claim_next_stage(task["id"], "user-a", "key-a")
+    workflow.complete_stage(task["id"], token, "S01", {"scene_spec": valid_scene()})
+
+    app = FastAPI()
+    calls = []
+    commit_sha = "d" * 40
+
+    async def fake_executor(_user, provider, tool_name, payload):
+        assert provider == "github"
+        calls.append((tool_name, payload["path"]))
+        if tool_name == "get_file_contents":
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        assert tool_name == "create_file"
+        return JSONResponse({"data": [{
+            "operation": "created", "commit_sha": commit_sha,
+            "readback_verified": True, "branch": "main",
+        }]})
+
+    app.state.execute_plugin_provider_tool = fake_executor
+    state = __import__("asyncio").run(
+        sync_project_to_github(app, workflow, {"user_id": "user-a"},
+                                "user-a", "key-a", task["id"])
+    )
+    assert state["status"] == "synced"
+    assert state["repository"] == "b8vipvip/MP4file"
+    assert state["branch"] == "main"
+    assert state["last_commit_sha"] == commit_sha
+    assert state["files"]
+    assert all(item["readback_verified"] for item in state["files"])
+    assert any(path.endswith("stages/S01/scene_spec.json") for _, path in calls)
+    assert any(path.endswith("stages/S01/render_shot.py") for _, path in calls)
