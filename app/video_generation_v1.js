@@ -53,6 +53,8 @@
     $("videoAddHistoricalReference").addEventListener("click",addHistoricalReference);
     $("videoEnhancePromptButton").addEventListener("click",enhancePrompt);
     $("videoGenerateButton").addEventListener("click",generate);
+    $("videoNextStageButton").addEventListener("click",runNextStage);
+    $("videoAuditButton").addEventListener("click",runFinalAudit);
     $("videoCancelButton").addEventListener("click",cancelTask);
     $("videoViewSceneButton").addEventListener("click",()=>{$("videoSceneDetails").hidden=false;$("videoSceneDetails").open=!$("videoSceneDetails").open;});
     $("videoNewProjectButton").addEventListener("click",newProject);
@@ -188,20 +190,64 @@
   async function generate(){
     if(state.busy)return;
     const prompt=$("videoPrompt").value.trim();if(!prompt){error("请先填写视频提示词");$("videoPrompt").focus();return;}
-    error("");busy(true,"正在创建任务…");
+    error("");busy(true,"正在创建视频工程…");
     try{
       await ensureLastReference();
       const p=parameters(),model=$("videoModelSelect").value || "default";
       const ids=state.pending.map(item=>item.id).filter(Boolean).slice(0,4);
       const task=await api("/api/user/video/tasks",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt,negative_prompt:$("videoNegativePrompt").value.trim(),model,parameters:p,reference_file_ids:ids,reuse_last_reference:$("videoReuseLastReference").checked})});
       state.activeId=task.id;renderTask(task);await refreshTasks();
-      busy(true,"AI 正在规划分镜…");
-      const planned=await api("/api/user/video/tasks/"+encodeURIComponent(task.id)+"/plan",{method:"POST"});
-      renderTask(planned);await refreshTasks();toast("分镜和场景方案已保存，正在进入视频渲染流程");startPolling();
+      busy(true,"GPT-6 正在制定开发计划…");
+      state.project=await api("/api/user/video/projects/"+encodeURIComponent(task.id)+"/plan",{method:"POST"});
+      renderProject(state.project);toast("开发计划已保存。请逐阶段点击「继续下一阶段」");
     }catch(err){
-      try{await refreshTasks();}catch{}
-      error(err.message || "视频任务创建失败");
+      try{await refreshTasks();if(state.activeId)await loadProject(state.activeId);}catch{}
+      error(err.message || "视频工程创建失败");
     }finally{busy(false);}
+  }
+  async function loadProject(id){
+    try{state.project=await api("/api/user/video/projects/"+encodeURIComponent(id));renderProject(state.project);}
+    catch(err){if(err.status!==404)throw err;state.project=null;renderProject(null);}
+  }
+  function renderProject(project){
+    $("videoProjectPlan").hidden=!project;if(!project)return;
+    const plan=project.plan || {};
+    $("videoProjectTitle").textContent=plan.title || "视频开发计划";
+    $("videoProjectSummary").textContent=plan.creative_brief || "GPT-6 已创建项目计划。";
+    $("videoProjectStageCount").textContent=(project.completed_stages || 0)+" / "+(project.total_stages || 0)+" 阶段完成";
+    const list=$("videoProjectStageList");list.replaceChildren();
+    (project.stages || []).forEach(stage=>{
+      const item=document.createElement("li");item.className="video-project-stage "+stage.status;
+      const heading=document.createElement("strong");heading.textContent=stage.stage_id+" · "+stage.title;
+      const detail=document.createElement("span");detail.textContent=stage.objective;
+      const label=document.createElement("small");label.textContent=({pending:"等待执行",running:"正在执行",completed:"已完成",failed:"失败，可重试"}[stage.status] || stage.status);
+      item.append(heading,detail,label);list.appendChild(item);
+    });
+    const done=project.total_stages>0 && project.completed_stages===project.total_stages;
+    const audited=project.status==="audited" || Boolean(project.audit);
+    $("videoNextStageButton").hidden=done || audited;
+    $("videoNextStageButton").disabled=state.busy || project.status==="planning";
+    $("videoNextStageButton").textContent=(project.stages || []).some(x=>x.status==="failed")?"重试当前阶段":"继续下一阶段";
+    $("videoAuditButton").hidden=!done || audited;$("videoAuditButton").disabled=state.busy;
+    $("videoProjectNote").textContent=audited?"最终审查已完成，视频已提交渲染队列。":done?"所有开发阶段已完成，请单独执行最终审查 / 修复。":"每次操作只会发起一条独立 GPT-6 请求；刷新或重新登录后可继续未完成阶段。";
+  }
+  async function runNextStage(){
+    if(state.busy || !state.activeId)return;
+    busy(true,"GPT-6 正在开发当前阶段…");error("");
+    try{
+      state.project=await api("/api/user/video/projects/"+encodeURIComponent(state.activeId)+"/stages/next",{method:"POST"});
+      renderProject(state.project);toast("当前阶段已完成，开发结果已保存");await refreshTasks();
+    }catch(err){error(err.message || "当前开发阶段失败");try{await loadProject(state.activeId);}catch{}}
+    finally{busy(false);if(state.project)renderProject(state.project);}
+  }
+  async function runFinalAudit(){
+    if(state.busy || !state.activeId)return;
+    busy(true,"GPT-6 正在进行最终审查与修复…");error("");
+    try{
+      const result=await api("/api/user/video/projects/"+encodeURIComponent(state.activeId)+"/audit",{method:"POST"});
+      state.project=result.project;renderProject(state.project);renderTask(result.task);toast("最终审查通过，开始逐帧渲染与 MP4 编译");startPolling();
+    }catch(err){error(err.message || "最终审查失败");try{await loadProject(state.activeId);}catch{}}
+    finally{busy(false);if(state.project)renderProject(state.project);}
   }
   function renderTask(task){
     if(!task){
@@ -240,17 +286,9 @@
   }
   async function loadTask(id){
     try{
-      let task=await api("/api/user/video/tasks/"+encodeURIComponent(id));
-      state.activeId=id;renderTaskList();renderTask(task);
-      if(task.status==="planning"){
-        try{
-          task=await api("/api/user/video/tasks/"+encodeURIComponent(id)+"/plan",{method:"POST"});
-          renderTask(task);await refreshTasks();
-        }catch(planError){
-          if(planError.status!==409)error(planError.message || "场景规划恢复失败");
-        }
-      }
-      if(["completed","failed","cancelled","stalled"].includes(task.status))stopPolling();else startPolling();
+      const task=await api("/api/user/video/tasks/"+encodeURIComponent(id));
+      state.activeId=id;renderTaskList();renderTask(task);await loadProject(id);
+      if(["queued","rendering","encoding","validating"].includes(task.status))startPolling();else stopPolling();
     }catch(err){error(err.message || "无法读取视频任务");}
   }
   async function cancelTask(){
@@ -269,7 +307,7 @@
   function newProject(){
     $("videoPrompt").value="";$("videoNegativePrompt").value="";$("videoPromptCount").textContent="0 / 8000";
     state.pending.forEach(item=>{if(item.objectUrl)URL.revokeObjectURL(item.objectUrl);});state.pending=[];state.activeId="";
-    $("videoReuseLastReference").checked=false;renderReferences();renderTask(null);renderTaskList();error("");$("videoPrompt").focus();
+    $("videoReuseLastReference").checked=false;state.project=null;renderProject(null);renderReferences();renderTask(null);renderTaskList();error("");$("videoPrompt").focus();
   }
   async function initialize(){
     try{applyTheme(localStorage.getItem("chat2api.webchat.theme") || "light",false);}catch{applyTheme("light",false);}
