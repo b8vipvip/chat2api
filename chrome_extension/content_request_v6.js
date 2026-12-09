@@ -1818,13 +1818,14 @@
     const node=rendered.node;
     const rawSource=String(node.innerText || node.textContent || "");
     const normalizedRaw=normalize(rawSource);
+    const normalizedExpected=normalize(rendered.text);
     // Planner JSON may contain source-code indentation inside JSON strings.
     // Normalize only for the DOM-boundary comparison; return the exact raw
     // planner text so whitespace inside generated code is never rewritten.
     const raw=planner ? rawSource.trim() : normalizedRaw;
     if(raw.length < (compact ? 80 : 240)
         || raw.length > (compact ? 220 : planner ? 64000 : 12000)
-        || normalizedRaw !== normalize(rendered.text)
+        || normalizedRaw !== normalizedExpected
         || (compact && !shortRolelessSourceOverlap(raw,active.networkObservedText))
         || transientText(raw) || internalToolPayload(raw)
         || node.querySelector?.("img,picture,canvas,video,svg,table,pre,code,math,.katex,a[href],iframe,[role='table']"))

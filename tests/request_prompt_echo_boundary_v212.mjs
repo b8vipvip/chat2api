@@ -96,6 +96,11 @@ assert.equal(
   longPlan,
   "the roleless fallback must preserve large planner JSON within the 64 KiB budget",
 );
+const recoveredLongPlan=fallbackContext.plainFallback(
+  {baselineRenderedText:true,prompt:planner.prompt},fallbackRendered,"",
+);
+assert.ok(recoveredLongPlan.includes("\\n    value_0 = 0\\n    value_1 = 1"),
+  "JSON string indentation must remain byte-for-byte intact");
 assert.equal(
   fallbackContext.plainFallback({baselineRenderedText:true,prompt:"ordinary chat"},fallbackRendered,""),
   null,
