@@ -807,7 +807,8 @@ def test_full_catalog_enforces_pagination_path_ref_run_and_review_cursor_provena
     ]
     def allowed(name,params):
         return recovery._allowed(name,params,prompt,history,bindings)
-    assert len(recovery._TOOLS)==41
+    assert len(recovery._TOOLS)==42
+    assert "github.get_workflow_run_artifact" in recovery._TOOLS
     assert {
         "github.create_file","github.update_file","github.delete_file","github.create_branch",
         "github.create_pull_request","github.update_pull_request","github.merge_pull_request",

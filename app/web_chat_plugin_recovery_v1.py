@@ -1088,6 +1088,16 @@ def _github_write_requested(user_text):
     return any(_github_write_authorized(tool, user_text) for tool in _GITHUB_WRITE_TOOLS)
 
 
+def _github_write_success_claim(value):
+    """Reject a Mode 1 success claim when the server has not verified the write."""
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    patterns = (
+        r"(?<!未)(?<!没有)(?<!尚未)(?<!未能)(?<!无法)(?:已|已经)?(?:成功写入|写入成功|成功创建|创建成功|文件已创建|代码已写入|已创建(?:文件|代码|分支|PR)|已提交|提交成功|已合并|合并成功)",
+        r"(?i)(?<!not )\b(?:successfully\s+(?:created|wrote|updated|deleted|committed|merged)|(?:file|changes?)\s+(?:was|were)\s+(?:successfully\s+)?(?:created|written|updated|deleted|committed))\b",
+    )
+    return any(re.search(pattern, text) for pattern in patterns)
+
+
 def _planner_prompt(bindings):
     planner_tools = {name: sorted(fields) for name, fields in _TOOLS.items()
                      if name.split(".", 1)[0] in bindings}
@@ -3361,6 +3371,11 @@ async def recover_one(app, key):
             text = ""
         if write_failed:
             model_summary = text
+            if (re.match(r"\s*(?:#{1,6}\s*)?(?:You said|你说|你发送|ChatGPT said|ChatGPT\s*说)\s*[:：]", model_summary, re.I)
+                    or _github_write_success_claim(model_summary)):
+                # The model's success claim is not authoritative when the
+                # server has no verified mutation/readback receipt.
+                model_summary = ""
             if not any(_github_mutation_verified(row) for row in mutation_rows):
                 if mutation_rows:
                     text = _plugin_recovery_failure_text("provider_execution", RuntimeError("unverified GitHub write"), journal)
@@ -3386,8 +3401,19 @@ async def recover_one(app, key):
                 if model_summary.strip() and not re.match(r"\s*(?:#{1,6}\s*)?(?:You said|你说|你发送|ChatGPT said|ChatGPT\s*说)\s*[:：]", model_summary, re.I):
                     text += "\n\n" + model_summary
             else:
-                text = "本轮部分 GitHub 写入未确认成功，不能视为任务全部完成。\n\n" + text
-        return await asyncio.to_thread(store.finish_plugin_recovery,*key,holder,text,rid,success=not write_failed,events=events)
+                text = "本轮部分 GitHub 写入未确认成功，不能视为任务全部完成。"
+                if model_summary.strip():
+                    text += "\n\n" + model_summary
+        finalized = await asyncio.to_thread(
+            store.finish_plugin_recovery,*key,holder,text,rid,
+            success=not write_failed,events=events,
+        )
+        if not finalized:
+            logger.warning(
+                "Web Chat plugin final answer was not persisted: request_id=%s holder_fenced=true",
+                rid,
+            )
+        return finalized
     except PendingOriginal:
         # The lease will expire and a later scan may reconcile the original
         # request from durable telemetry; never submit the reserved ID twice.

@@ -1,13 +1,6 @@
 (() => {
-  const KEY = "__CHAT2API_DRAFT_OWNERSHIP_V44__";
+  const KEY = "__CHAT2API_DRAFT_OWNERSHIP_V43__";
   if (globalThis[KEY]) return;
-  const previousOwnership = globalThis.__CHAT2API_DRAFT_OWNERSHIP_V43__;
-  if (previousOwnership && typeof previousOwnership === "object") {
-    // Prevent the previous overlay's pending monitor/startup tasks from clearing
-    // drafts after v44 takes ownership, and remove its message listener.
-    previousOwnership.dispatchingRequestId = "__superseded-by-draft-ownership-v44__";
-    try { chrome.runtime.onMessage.removeListener(previousOwnership.listener); } catch (_) {}
-  }
 
   const hygiene = globalThis.__CHAT2API_REQUEST_HYGIENE_V42__;
   const priorListener = hygiene?.listener;
@@ -21,9 +14,8 @@
   const POLL_MS = 125;
   const STARTUP_RECOVERY_MS = 90 * 1000;
   const state = {
-    version: 44, listener: null, recovered: 0, cleanedOnFailure: 0,
+    version: 43, listener: null, recovered: 0, cleanedOnFailure: 0,
     retainedAfterUnconfirmedSubmit: 0, dispatchingRequestId: "",
-    humanComposerInteractionAt: 0,
   };
   globalThis[KEY] = state;
 
@@ -204,7 +196,7 @@
   }
 
   function recoverableRecordStatus(status) {
-    return ["prepared", "draft_written", "submission_attempted_unconfirmed"].includes(String(status || ""));
+    return ["prepared", "draft_written"].includes(String(status || ""));
   }
 
   async function getRecord(requestId) {
@@ -257,12 +249,6 @@
 
   function canClearOwnedDraft(record, reason) {
     if (!record || state.dispatchingRequestId) return false;
-    if (Date.now() - Number(state.humanComposerInteractionAt || 0) < 2500) return false;
-    if (String(record.status || "") === "human_touched") return false;
-    if (String(record.status || "") === "submission_attempted_unconfirmed"
-        && !["startup-restored-owned-draft", "preflight-owned-draft"].includes(reason)) {
-      return false;
-    }
     const active = v5?.active;
     if (!active) return true;
     return reason === "request-failed-before-submit"
@@ -314,27 +300,6 @@
     return { cleared: true, reason, removedAttachments, requestId: record.request_id };
   }
 
-  function noteHumanComposerInteraction(event) {
-    if (!event?.isTrusted || state.dispatchingRequestId || v5?.active) return;
-    const node = composer();
-    const target = event.target;
-    if (!node || !(target === node || node.contains?.(target))) return;
-    state.humanComposerInteractionAt = Date.now();
-    if (event.type !== "pointerdown" && event.type !== "keydown") {
-      const current = composerText(node);
-      if (current) {
-        matchingRecord(current).then(record => {
-          if (record) return updateRecord(record.request_id, "human_touched");
-          return null;
-        }).catch(() => {});
-      }
-    }
-  }
-
-  for (const type of ["beforeinput", "keydown", "paste", "drop", "compositionstart", "pointerdown"]) {
-    document.addEventListener(type, noteHumanComposerInteraction, true);
-  }
-
   async function emitDiagnostic(requestId, diagnostics) {
     if (!requestId) return;
     try {
@@ -353,7 +318,7 @@
     const result = await clearIfStillOwned(current, record, "preflight-owned-draft");
     if (!result.cleared) throw new Error(`Persistent chat2api draft could not be recovered (${result.reason})`);
     await emitDiagnostic(message?.requestId, {
-      request_controller_overlay: "draft-ownership-v44",
+      request_controller_overlay: "draft-ownership-v43",
       persistent_draft_ownership: true,
       stale_draft_recovered: true,
       stale_draft_chars: current.length,
@@ -396,11 +361,6 @@
 
       if (sawWritten && !activeMatches) {
         const saved = await getRecord(requestId);
-        if (saved?.status === "submission_attempted_unconfirmed") {
-          if (current && current !== target) await removeRecord(requestId);
-          else state.retainedAfterUnconfirmedSubmit += 1;
-          return;
-        }
         if (current === target) {
           if (saved?.status === "submitted") {
             await removeRecord(requestId);
@@ -411,7 +371,7 @@
           if (result.cleared) {
             state.cleanedOnFailure += 1;
             await emitDiagnostic(requestId, {
-              request_controller_overlay: "draft-ownership-v44",
+              request_controller_overlay: "draft-ownership-v43",
               persistent_draft_ownership: true,
               stale_draft_recovered: true,
               stale_draft_chars: target.length,
@@ -430,7 +390,7 @@
           state.retainedAfterUnconfirmedSubmit += 1;
           await updateRecord(requestId, "draft_written");
           await emitDiagnostic(requestId, {
-            request_controller_overlay: "draft-ownership-v44",
+            request_controller_overlay: "draft-ownership-v43",
             persistent_draft_ownership: true,
             stale_draft_retained_for_recovery: true,
             stale_draft_chars: target.length,
@@ -445,10 +405,6 @@
 
     const current = composerText();
     const saved = await getRecord(requestId);
-    if (saved?.status === "submission_attempted_unconfirmed") {
-      if (current && current !== target) await removeRecord(requestId);
-      return;
-    }
     if (current === target && saved?.status !== "submitted") {
       const verified = await matchingRecord(current);
       const result = await clearIfStillOwned(current, verified, "request-monitor-timeout-before-submit");
@@ -513,7 +469,7 @@
       if (returned !== true && returned !== false && returned !== undefined) return Boolean(returned);
       return returned;
     } catch (error) {
-      sendResponse({ ok: false, error: String(error?.message || error), controller: "draft-ownership-v44" });
+      sendResponse({ ok: false, error: String(error?.message || error), controller: "draft-ownership-v43" });
       return false;
     }
   }
@@ -528,20 +484,20 @@
         }
         const recovered = await recoverOwnedPreflight(message);
         if (recovered) {
-          sendResponse({ ok: true, data: recovered, controller: "draft-ownership-v44" });
+          sendResponse({ ok: true, data: recovered, controller: "draft-ownership-v43" });
           return;
         }
         // Non-owned text is treated as a possible human draft. Bypass v42's broad
         // managed-tab cleanup and retain the older conservative v5/v4 preflight.
         callListener(legacyListener, message, sender, sendResponse);
-      })().catch(error => sendResponse({ ok: false, error: String(error?.message || error), controller: "draft-ownership-v44" }));
+      })().catch(error => sendResponse({ ok: false, error: String(error?.message || error), controller: "draft-ownership-v43" }));
       return true;
     }
 
     if (message?.type === "chat2api.request") {
       const requestId = String(message.requestId || "");
       if (state.dispatchingRequestId) {
-        sendResponse({ ok: false, error: "Another request is being prepared", controller: "draft-ownership-v44" });
+        sendResponse({ ok: false, error: "Another request is being prepared", controller: "draft-ownership-v43" });
         return false;
       }
       state.dispatchingRequestId = requestId;
@@ -555,7 +511,7 @@
         } finally {
           if (state.dispatchingRequestId === requestId) state.dispatchingRequestId = "";
         }
-      })().catch(error => sendResponse({ ok: false, error: String(error?.message || error), controller: "draft-ownership-v44" }));
+      })().catch(error => sendResponse({ ok: false, error: String(error?.message || error), controller: "draft-ownership-v43" }));
       return true;
     }
 

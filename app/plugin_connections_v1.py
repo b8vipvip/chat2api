@@ -244,7 +244,7 @@ def _github_artifact_redact(value: str) -> str:
     value = re.sub(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b", "[REDACTED_GITHUB_TOKEN]", value)
     value = re.sub(r"(?i)(\bBearer\s+)[A-Za-z0-9._~+/-]{16,}", r"\1[REDACTED]", value)
     value = re.sub(
-        r"""(?i)(["']?(?:password|secret|client[_-]?secret|private[_-]?key|api[_-]?key|access[_-]?token|refresh[_-]?token|github[_-]?token|aws[_-]?secret[_-]?access[_-]?key)["']?\s*[:=]\s*["']?)[^"' ,;}]{8,}""",
+        r"""(?i)(["']?(?:password|secret|client[_-]?secret|private[_-]?key|api[_-]?key|access[_-]?token|refresh[_-]?token|github[_-]?token|aws[_-]?secret[_-]?access[_-]?key)["']?\s*[:=]\s*["']?)[^"' ,;}\r\n]{8,}""",
         r"\1[REDACTED]",
         value,
     )

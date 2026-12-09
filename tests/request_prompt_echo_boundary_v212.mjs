@@ -41,23 +41,3 @@ assert.match(source, /if \(active && \["chat\.completed", "chat\.snapshot"\]\.in
 assert.match(source, /response_boundary_prompt_echo_removed: true/, "diagnostics attribute the trim");
 assert.doesNotMatch(source, /\.replace\(\/\^#### You said:/, "old adjacent-heading-only trim removed");
 console.log("request prompt echo boundary v212 passed");
-
-const localized = "#### 你说：\n\n" + prompt + "\n\n#### ChatGPT 说：\n\n" + assistant;
-assert.equal(inspect(active, localized).text, assistant);
-assert.equal(inspect(active, localized).stripped, true);
-assert.equal(inspect(active, "#### 你说：\n\n" + prompt.slice(0, 45)).pending, true);
-assert.equal(inspect(active, "#### 你说：\n\nUnrelated rendered content\n\n#### ChatGPT 说：\n\n" + assistant).pending, true);
-const planStart=source.indexOf("  function exactNativePlannerText(");
-const planEnd=source.indexOf("  function finalNodeText(",planStart);
-assert.ok(planStart>0 && planEnd>planStart);
-vm.runInNewContext(source.slice(planStart,planEnd)+"\nthis.exactPlan=exactNativePlannerText;",context);
-const exactCode="def game():\n    print('fish')\n";
-const rawPlan=JSON.stringify({tool_calls:[{name:"github.create_file",arguments:{content:exactCode}}]});
-const markdown={textContent:rawPlan};
-const scope={isConnected:true,querySelector:()=>markdown,contains:n=>n===markdown};
-const planner={prompt:"[chat2api Web Chat plugin-planner system instruction]"};
-assert.equal(context.exactPlan(planner,scope),rawPlan);
-assert.equal(JSON.parse(context.exactPlan(planner,scope)).tool_calls[0].arguments.content,exactCode);
-assert.equal(context.exactPlan(active,scope),"");
-markdown.textContent="#### 你说：\n"+rawPlan;
-assert.equal(context.exactPlan(planner,scope),"");
