@@ -928,3 +928,16 @@ def test_runtime_contract_advertises_web_chat_and_user_admin_features():
     assert payload["features"]["web_chat_guest_sessions_v1"] is True
     assert payload["features"]["web_chat_inline_login_v1"] is True
     assert payload["features"]["admin_user_password_reset_v1"] is True
+
+
+def test_native_planner_capture_preserves_request_scope_and_exact_code_bytes():
+    """Planner JSON must not be reconstructed from a mixed-turn Markdown wrapper."""
+    import subprocess
+    worker = (ROOT / "chrome_extension" / "content_request_v6.js").read_text(encoding="utf-8")
+    assert "const exactPlan = scopedNode ? exactNativePlannerText(active, scopedNode)" in worker
+    assert "identity.candidate_count === 1" in worker
+    assert "identity.node.contains?.(rendered.node)" in worker
+    assert "const plainFallback=scopedNode ?" in worker
+    result = subprocess.run(["node", "tests/request_prompt_echo_boundary_v212.mjs"],
+                            cwd=ROOT, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stdout + result.stderr
