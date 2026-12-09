@@ -69,7 +69,7 @@ markdown.textContent="#### 你说：\n"+rawPlan;
 assert.equal(context.exactPlan(planner,scope),"");
 
 const fallbackStart=source.indexOf("  function verifiedPlainRolelessCaptureFallback(");
-const fallbackEnd=source.indexOf("\n  function verifiedRolelessRichAbortCandidate",fallbackStart);
+const fallbackEnd=source.indexOf("\n  function shortAbortGateEvidence",fallbackStart);
 assert.ok(fallbackStart>0 && fallbackEnd>fallbackStart);
 const fallbackContext={
   normalize:context.normalize,
