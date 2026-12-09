@@ -59,6 +59,17 @@ assert.equal(inspect(active, "[user]\n" + prompt.slice(0, 45)).pending, true,
 const authoredBracketed = "[user]\nUnrelated rendered content\n[assistant]\nSome example output";
 assert.equal(inspect(active, authoredBracketed).text, authoredBracketed,
   "unrelated user-authored bracketed transcripts are never stripped");
+const serializedToolPrompt = "External account-connected apps are disabled.\n\n[User]\n请把代码写入 wikia2/test-git。\n\n[Tool]\n{\"name\":\"github.get_repository\",\"status\":200}\n\n[Tool]\n{\"name\":\"github.list_directory\",\"status\":200}";
+const serializedToolActive = {promptNormalized: context.normalize(serializedToolPrompt)};
+const serializedToolTranscript = serializedToolPrompt + "\n\nChatGPT 说：\n\n" + assistant;
+const serializedToolResult = inspect(serializedToolActive, serializedToolTranscript);
+assert.equal(serializedToolResult.text, assistant,
+  "an exact full prompt echo containing multiple [Tool] blocks is stripped before delivery");
+assert.equal(serializedToolResult.stripped, true);
+assert.equal(serializedToolResult.pending, false);
+const incompleteSerializedToolEcho = inspect(serializedToolActive, serializedToolPrompt);
+assert.equal(incompleteSerializedToolEcho.pending, true,
+  "a full prompt echo without a verified assistant boundary must remain pending");
 const planStart=source.indexOf("  function exactNativePlannerText(");
 const planEnd=source.indexOf("  function finalNodeText(",planStart);
 assert.ok(planStart>0 && planEnd>planStart);
