@@ -1103,7 +1103,14 @@
         const content = normalizeMessageContent(message.content, message.role);
         const requestId = typeof message.requestId === "string" ? message.requestId : "";
         const pending = message.pending === true;
-        if (!hasPersistableMessageContent(message.role, content, pending, requestId, toolEvents, references)) return null;
+        const thinkingSummary = message.role === "assistant" && typeof message.thinkingSummary === "string"
+          ? message.thinkingSummary.replace(/[\\u0000-\\u001f\\u007f]/g," ").trim().slice(0,500) : "";
+        const thinkingSteps = message.role === "assistant" && Array.isArray(message.thinkingSteps)
+          ? message.thinkingSteps.slice(-24).filter(step=>typeof step==="string")
+            .map(step=>step.replace(/[\\u0000-\\u001f\\u007f]/g," ").trim().slice(0,220)).filter(Boolean)
+          : [];
+        if (!hasPersistableMessageContent(message.role, content, pending, requestId, toolEvents, references,
+          thinkingSummary, thinkingSteps)) return null;
         return {
           id: String(message.id || id()),
           role: message.role,
@@ -1117,6 +1124,8 @@
           ...(toolEvents.length ? {toolEvents} : {}),
           ...(toolEventLimit === 36 ? {toolEventLimit:36} : {}),
           ...(references.length ? {references} : {}),
+          ...(thinkingSummary ? {thinkingSummary} : {}),
+          ...(thinkingSteps.length ? {thinkingSteps} : {}),
           ...(message.role==="assistant" && message.requestId && normalizeMediaPlayback(message.mediaPlayback).length
             ? {mediaPlayback:normalizeMediaPlayback(message.mediaPlayback)} : {}),
         };
@@ -1514,6 +1523,12 @@
     if (!state.remoteSyncReady || !conversationId || state.pendingConversationDeletes?.has(conversationId)) return;
     const conversation = state.conversations.find((row) => row.id === conversationId);
     if (!conversation || !hasPersistableConversation(conversation)) return;
+    // A queued Mode 2 turn is owned by the server until its terminal receipt
+    // arrives. Ordinary browser PUTs of its pending placeholder can race the
+    // final Mode 1 writeback and needlessly block conversation-delta delivery.
+    if ((conversation.messages || []).some(message =>
+      message?.role === "assistant" && message.pending === true
+      && message.recoveryStatus === "tool_planning" && !message.requestId)) return;
     // A fresh user edit starts a new retry budget; automatic backoff calls use
     // a distinct delay and preserve the accumulated retry count.
     if (delay === 450) state.remoteSyncRetryCounts.delete(conversationId);
@@ -8167,9 +8182,11 @@
         phase:"plugin_task",operation:"enqueue",message_id:assistant.id,
         providers:providers.join(","),status:"queued",
       });
+      const accepted = normalizeConversationRow(result.conversation);
+      if (accepted) Object.assign(conversation, mergeConversation(accepted,conversation));
       conversation.serverRevision=Number(result.conversation.revision||0);
       conversation.updatedAt=String(result.conversation.updatedAt||conversation.updatedAt);
-      state.remoteSyncFingerprints.set(conversation.id,JSON.stringify({...payload,updatedAt:conversation.updatedAt}));
+      state.remoteSyncFingerprints.set(conversation.id,JSON.stringify(serverConversationPayload(conversation)));
       persistHistorySnapshot();
       if(transport?.signal.aborted) await stopServerPluginTurn(conversation,assistant);
       return true;
@@ -8743,8 +8760,14 @@
       state.abortController = null;
       state.recoveryController = null;
       state.activeRequestRecord = null;
-      conversation.updatedAt = new Date().toISOString();
-      saveHistory();
+      if (diagnosticOutcome === "plugin_queued") {
+        // The server has durably accepted this turn and owns its terminal
+        // message. Persist locally without scheduling a stale pending PUT.
+        persistHistorySnapshot();
+      } else {
+        conversation.updatedAt = new Date().toISOString();
+        saveHistory();
+      }
       if (state.webChatKeyId) renderAll();
       else showOnly(state.user ? "serviceUnavailable" : "authRequired");
       $("stopButton").classList.add("hidden");
