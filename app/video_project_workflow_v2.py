@@ -79,11 +79,16 @@ class VideoProjectWorkflowStore:
             conn.close()
 
     def ensure(self, task: dict[str, Any], user_id: str, key_id: str, *,
-               github_repository: str = "", github_sync_enabled: bool = False) -> None:
-        repository = str(github_repository or "").strip()
-        if github_sync_enabled and not _GITHUB_REPO_RE.fullmatch(repository):
+               github_repository: str | None = None,
+               github_sync_enabled: bool | None = None) -> None:
+        # None means "leave an existing project setting unchanged". The plan
+        # endpoint calls ensure() again for recovery; default arguments must
+        # never erase the GitHub target chosen when the task was created.
+        repository = None if github_repository is None else str(github_repository or "").strip()
+        enabled = None if github_sync_enabled is None else bool(github_sync_enabled)
+        if enabled is True and (repository is None or not _GITHUB_REPO_RE.fullmatch(repository)):
             raise ValueError("GitHub 同步仓库必须使用 owner/repo 格式")
-        if not github_sync_enabled:
+        if enabled is False:
             repository = ""
         now = time.time()
         project_dir = self.root / task["id"]
@@ -106,13 +111,27 @@ class VideoProjectWorkflowStore:
                 """INSERT OR IGNORE INTO projects
                    (task_id,owner_user_id,owner_key_id,status,github_repository,github_sync_enabled,created_at,updated_at)
                    VALUES(?,?,?,'created',?,?,?,?)""",
-                (task["id"], user_id, key_id, repository, int(bool(github_sync_enabled)), now, now),
+                (task["id"], user_id, key_id, repository or "", int(enabled is True), now, now),
             )
-            conn.execute(
-                """UPDATE projects SET github_repository=?,github_sync_enabled=?,updated_at=?
-                   WHERE task_id=? AND owner_user_id=? AND owner_key_id=? AND status='created'""",
-                (repository, int(bool(github_sync_enabled)), now, task["id"], user_id, key_id),
-            )
+            if repository is not None or enabled is not None:
+                row = conn.execute(
+                    """SELECT github_repository,github_sync_enabled FROM projects
+                       WHERE task_id=? AND owner_user_id=? AND owner_key_id=?""",
+                    (task["id"], user_id, key_id),
+                ).fetchone()
+                if row is None:
+                    raise RuntimeError("video project ownership record could not be initialized")
+                next_enabled = bool(row["github_sync_enabled"]) if enabled is None else enabled
+                next_repository = str(row["github_repository"] or "") if repository is None else repository
+                if next_enabled and not _GITHUB_REPO_RE.fullmatch(next_repository):
+                    raise ValueError("GitHub 同步仓库必须使用 owner/repo 格式")
+                if not next_enabled:
+                    next_repository = ""
+                conn.execute(
+                    """UPDATE projects SET github_repository=?,github_sync_enabled=?,updated_at=?
+                       WHERE task_id=? AND owner_user_id=? AND owner_key_id=? AND status='created'""",
+                    (next_repository, int(next_enabled), now, task["id"], user_id, key_id),
+                )
 
     def get(self, task_id: str, user_id: str, key_id: str) -> dict[str, Any] | None:
         with self.db() as conn:
@@ -531,14 +550,19 @@ async def sync_project_to_github(app: Any, workflow: VideoProjectWorkflowStore,
             rows = result.get("data") if isinstance(result.get("data"), list) else []
             item = rows[0] if rows and isinstance(rows[0], dict) else {}
             commit_sha = str(item.get("commit_sha") or "")
-            if commit_sha:
-                last_commit = commit_sha
+            if not re.fullmatch(r"[0-9a-fA-F]{40}", commit_sha):
+                raise HTTPException(502, "GitHub 写入没有返回有效 Commit SHA：" + remote_path)
+            if item.get("readback_verified") is not True:
+                raise HTTPException(502, "GitHub 写入尚未通过内容回读验证：" + remote_path)
+            last_commit = commit_sha
             synced_files.append({
                 "path": remote_path, "status": item.get("operation") or "written",
-                "commit_sha": commit_sha, "readback_verified": item.get("readback_verified") is True,
+                "commit_sha": commit_sha, "readback_verified": True,
+                "branch": str(item.get("branch") or ""),
             })
         state = {
-            "status": "synced", "repository": repository, "branch": "default",
+            "status": "synced", "repository": repository,
+            "branch": next((item["branch"] for item in reversed(synced_files) if item.get("branch")), ""),
             "last_commit_sha": last_commit, "files": synced_files,
             "updated_at": time.time(),
         }
