@@ -25,6 +25,7 @@ const ctx = {
   composerHoldingPrompt:()=>editor, findComposer:()=>editor,
   sendButton:()=>button,
   buttonReady:()=>true,
+  assertUiMutationLease:()=>true,
   promptMatchesComposer:(node, active)=>text===active.promptNormalized,
   promptMatchEvidence:(value, active)=>value===active.promptNormalized?"exact":"none",
   promptDriftSummary:()=>({send_prompt_drift_kind:"content_changed"}),
