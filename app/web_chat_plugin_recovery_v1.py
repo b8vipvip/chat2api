@@ -1105,7 +1105,7 @@ def _github_mode1_transcript_echo(value):
     text = str(value or "")
     return bool(re.search(
         r"(?im)(?:^|[\s>，,。；;:：])\s*(?:#{1,6}\s*)?(?:You said|你说|你发送|ChatGPT said|ChatGPT\s*说)\s*[:：]"
-        r"|\[(?:user|assistant)\]\s*"
+        r"|\[(?:user|assistant)\]\s*",
         text,
     ))
 
@@ -1686,11 +1686,6 @@ def _parse_plan(text, user_text, journal, bindings, remaining, *, original=False
             "split the requested write into smaller files and retry"
         )
     candidate = candidate.strip().lstrip("\ufeff")
-    if len(candidate) > 64000:
-        raise ValueError(
-            "Mode 2 planner JSON exceeds the 64,000-character safety budget; "
-            "split the requested write into smaller files and retry"
-        )
     if candidate.startswith("```"):
         lines = candidate.splitlines()
         fence = lines[0].strip().lower()
