@@ -50,7 +50,7 @@ test("no fresh connected reply or same-request scope, no recovery",()=>{
  assert.equal(f.recover(),null);
 });
 test("only existing request-v6 branch emits chat.completed",()=>{
- assert.match(src,/plainFallback=verifiedPlainRolelessCaptureFallback/);
+ assert.match(src,/const plainFallback=scopedNode \? "" : verifiedPlainRolelessCaptureFallback/);
  assert.match(src,/response_terminal_plain_roleless_fallback/);
  assert.match(src,/!generating && !upstreamStillWorking\(\)/);
  assert.match(src,/rendered.finishAction\?\.isConnected/);
