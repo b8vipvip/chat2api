@@ -3330,7 +3330,7 @@ def test_mode1_unverified_write_claim_and_transcript_echo_guards():
     )
     assert not recovery._github_mode1_safe_no_write_summary("已经成功写入 snake_game.py。")
     assert not recovery._github_mode1_safe_no_write_summary(
-        "[Tool] github.get_repository\\nChatGPT 说：查询完成。"
+        "[Tool] github.get_repository\nChatGPT 说：查询完成."
     )
 
 
@@ -4426,7 +4426,7 @@ def test_truthful_mode1_no_write_answer_is_preserved_with_authoritative_server_s
     async def adapter(body, request, client, request_id, principal):
         if request.scope.get("chat2api_plugin_execution") is True:
             modes.append("mode2")
-            return JSONResponse({"choices":[{"message":{"content":"{\\"tool_calls\\":[]}"} }]})
+            return JSONResponse({"choices":[{"message":{"content":'{"tool_calls":[]}'}}]})
         modes.append("mode1")
         return JSONResponse({"choices":[{"message":{"content":expected}}]})
 
