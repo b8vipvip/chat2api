@@ -588,7 +588,6 @@ class VideoGenerationStore:
         if job_dir.is_symlink() or not job_dir.is_dir():
             raise ValueError("video task directory is invalid")
         temporary = job_dir / "scene_spec.json.tmp"
-        os.replace(temporary, job_dir / "scene_spec.json") if temporary.exists() else None
         temporary.write_text(encoded, encoding="utf-8")
         os.replace(temporary, job_dir / "scene_spec.json")
         now = _now()
