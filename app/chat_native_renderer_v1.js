@@ -1723,12 +1723,10 @@
     return [top,"min("+right+", 5%)",bottom,"min("+left+", 5%)"]
       .map(item=>item.replace(/min\(0, 5%\)/g,"0")).join(" ");
   }
-  function nativeNodeHasPresentation(value,depth) {
+  function nativeNodeHasPresentation(value) {
     const style=value?.style && typeof value.style==="object" ? value.style : {};
     const borderWidth=Number.parseFloat(String(style.borderWidth || "0"));
-    const background=String(style.backgroundColor || "").trim().toLowerCase().replace(/\s+/g,"");
-    const themeRootBackground=depth===0 && ["#fff","#ffffff","white","#000","#000000","black","rgb(255,255,255)","rgb(0,0,0)"].includes(background);
-    const hasBackground=Boolean(style.backgroundColor) && !themeRootBackground;
+    const hasBackground=Boolean(style.backgroundColor);
     const hasBorder=Number.isFinite(borderWidth) && borderWidth>0 && Boolean(style.borderColor);
     const hasPadding=typeof style.padding==="string"
       && style.padding.split(/\s+/).some(part=>Number.parseFloat(part)>0);
@@ -1737,15 +1735,30 @@
     return hasBackground || hasBorder || hasPadding || style.colorSource==="authored";
   }
 
+  function isWorkerViewportEnvelope(value,depth) {
+    if(depth!==0 || value?.tag!=="div" || value.control || value.interaction_id) return false;
+    const style=value.style && typeof value.style==="object" ? value.style : {};
+    if(style.colorSource==="authored") return false;
+    const children=Array.isArray(value.children) ? value.children : [];
+    if(children.length<2) return false;
+    const number=key=>Number.parseFloat(String(style[key] || "0")) || 0;
+    const wide=number("width")>=900 || number("maxWidth")>=1100;
+    const offset=number("marginLeft")>=100 || number("marginRight")>=100;
+    const oversizedPadding=String(style.padding || "").split(/\s+/).some(part=>(Number.parseFloat(part)||0)>=48);
+    const rowShell=style.display==="flex" && style.flexDirection==="row";
+    return (wide && (offset || oversizedPadding || rowShell || number("height")>=50)) ||
+      (rowShell && oversizedPadding) || (offset && children.length>=2);
+  }
+
   function applyCapturedStyle(element,value,depth,context) {
     const tag=value.tag;
     const layout=context.layouts.get(value);
     const shell=layout?.tableShell;
-    const hasPresentation=nativeNodeHasPresentation(value,depth);
-    // A styled root DIV may itself be ChatGPT's answer card. Keep its
-    // background, border, radius, padding and authored text color.
+    const hasPresentation=nativeNodeHasPresentation(value);
+    // Large measured Worker viewport wrappers are not authored answer cards:
+    // discard their fixed geometry and shell decoration, retaining inner cards.
     const envelope=depth===0 && tag==="div" && !value.control && !value.interaction_id
-      && !hasPresentation;
+      && (!hasPresentation || isWorkerViewportEnvelope(value,depth));
     const layoutContainer=tag==="div" && !shell && !envelope;
     const flow=TEXT_FLOW_TAGS.has(tag) || (tag==="div" && (depth===0 || layout?.prose));
     // Inline-block citation/text fragments also inherit measured Worker
