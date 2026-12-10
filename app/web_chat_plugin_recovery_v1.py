@@ -168,6 +168,15 @@ def _plugin_recovery_failure_text(stage, error, journal):
         )
     if any(
         isinstance(row, dict) and isinstance(row.get("result"), dict)
+        and row["result"].get("oauth_reauthorization_required") is True
+        for row in journal
+    ):
+        return (
+            "GitHub OAuth 授权已失效。系统已停止本轮所有后续 GitHub 调用，"
+            "请重新连接 GitHub 账户后再继续任务。"
+        )
+    if any(
+        isinstance(row, dict) and isinstance(row.get("result"), dict)
         and row["result"].get("oauth_refresh_outcome") == "unknown"
         for row in journal
     ):
@@ -3034,6 +3043,7 @@ async def recover_one(app, key):
     write_outcome_uncertain = False
     write_chain_failed = False
     oauth_refresh_outcome_uncertain = False
+    oauth_reauthorization_required = False
     try:
         if not checkpoint.get("auto_resume") or not conversation:
             raise PermissionError("turn not authorized for recovery")
@@ -3199,9 +3209,12 @@ async def recover_one(app, key):
                             if isinstance(error.headers, dict):
                                 if error.headers.get("X-Chat2API-OAuth-Refresh-Outcome") == "unknown":
                                     result["oauth_refresh_outcome"] = "unknown"
+                                if error.headers.get("X-Chat2API-OAuth-Reauthorization-Required") == "true":
+                                    result["oauth_reauthorization_required"] = True
                                 if error.headers.get("X-Chat2API-GitHub-Write-Outcome") == "unknown":
                                     result["write_outcome"] = "unknown"
                         if (result.get("oauth_refresh_outcome") == "unknown"
+                                or result.get("oauth_reauthorization_required")
                                 or result["status"] not in {408, 425, 500, 502, 503, 504}
                                 or attempt + 1 >= attempts):
                             if result.get("oauth_refresh_outcome") == "unknown":
@@ -3255,6 +3268,8 @@ async def recover_one(app, key):
                     incomplete = True
                 if result.get("oauth_refresh_outcome") == "unknown":
                     oauth_refresh_outcome_uncertain = True
+                if result.get("oauth_reauthorization_required"):
+                    oauth_reauthorization_required = True
                 if result.get("write_outcome") == "unknown":
                     write_outcome_uncertain = True
                 if tool in _GITHUB_WRITE_TOOLS and not _github_mutation_verified(journal[-1]):
@@ -3265,7 +3280,8 @@ async def recover_one(app, key):
                 calls = max(calls,plan["start_tool_calls"]+call_index+1)
                 stage = "provider_progress_persistence"
                 await persist_progress()
-                if oauth_refresh_outcome_uncertain or write_outcome_uncertain or write_chain_failed:
+                if (oauth_refresh_outcome_uncertain or oauth_reauthorization_required
+                        or write_outcome_uncertain or write_chain_failed):
                     break
             if oauth_refresh_outcome_uncertain:
                 # A rotating refresh token may already have been consumed.
@@ -3274,6 +3290,17 @@ async def recover_one(app, key):
                 stage = "conversation_finalization"
                 failure_text = _plugin_recovery_failure_text(
                     "provider_execution", RuntimeError("GitHub OAuth refresh outcome unknown"), journal,
+                )
+                return await asyncio.to_thread(
+                    store.finish_plugin_recovery,*key,holder,failure_text,
+                    success=False,events=events,
+                )
+            if oauth_reauthorization_required:
+                # A definite invalid/expired refresh token also ends this
+                # plan; do not spend more GitHub calls on an unusable grant.
+                stage = "conversation_finalization"
+                failure_text = _plugin_recovery_failure_text(
+                    "provider_execution", RuntimeError("GitHub OAuth authorization invalid"), journal,
                 )
                 return await asyncio.to_thread(
                     store.finish_plugin_recovery,*key,holder,failure_text,

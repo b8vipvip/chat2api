@@ -4692,8 +4692,23 @@ def test_github_bad_refresh_token_is_treated_as_expired_not_ambiguous(tmp_path: 
         assert response.status_code == 409, response.text
         assert "授权已失效" in response.json()["detail"]
         assert response.headers.get("X-Chat2API-OAuth-Refresh-Outcome") is None
-        assert store.connection(user["user_id"], "github") is None
+        assert response.headers.get("X-Chat2API-OAuth-Reauthorization-Required") == "true"
+        saved = store.connection(user["user_id"], "github")
+        assert saved is not None
+        assert saved["refresh_status"] == "invalid"
+        assert saved["refresh_token"] == "expired-refresh-token"
+        second = client.post(
+            "/api/user/plugins/github/tools/search_repositories",
+            headers=ORIGIN,
+            json={"query": "another/repository"},
+        )
+        assert second.status_code == 409
+        assert second.headers.get("X-Chat2API-OAuth-Reauthorization-Required") == "true"
         assert calls == [("POST", "https://github.com/login/oauth/access_token")]
+        catalog = client.get("/api/user/plugins")
+        github = next(row for row in catalog.json()["data"] if row["id"] == "github")
+        assert github["reauthorization_required"] is True
+        assert github["reauthorization_mode"] == "reconnect"
 
 
 def test_plugin_oauth_store_quarantines_interrupted_refresh_after_restart(tmp_path: Path):

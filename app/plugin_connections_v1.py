@@ -1011,6 +1011,32 @@ class PluginOAuthStore:
             secure_private_sqlite_files(self.path)
         return True
 
+    def mark_refresh_invalid(
+        self, user_id: str, provider_id: str, expected_refresh_token: str,
+    ) -> bool:
+        """Persist a definite provider rejection without deleting account identity."""
+        with self.lock:
+            row = self.db.execute("""
+                SELECT refresh_token_cipher, refresh_status
+                FROM plugin_user_connections
+                WHERE user_id=? AND provider_id=?
+            """, (user_id, provider_id)).fetchone()
+            if row is None or self._decrypt(row["refresh_token_cipher"]) != str(expected_refresh_token or ""):
+                return False
+            status = str(row["refresh_status"] or "ready")
+            if status == "invalid":
+                return True
+            if status not in {"ready", "refreshing"}:
+                return False
+            with self.db:
+                self.db.execute("""
+                    UPDATE plugin_user_connections
+                    SET refresh_status='invalid', updated_at=?
+                    WHERE user_id=? AND provider_id=? AND refresh_status=?
+                """, (_now_iso(), user_id, provider_id, status))
+            secure_private_sqlite_files(self.path)
+        return True
+
     def reset_refresh_attempt(
         self, user_id: str, provider_id: str, expected_refresh_token: str,
     ) -> bool:
@@ -1288,12 +1314,17 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
             public["reauthorization_required"] = False
             public["reauthorization_mode"] = ""
             public["reauthorization_reason"] = ""
-            if connection and str(connection.get("refresh_status") or "ready") == "unknown":
+            refresh_status = str(connection.get("refresh_status") or "ready") if connection else "ready"
+            if connection and refresh_status in {"unknown", "invalid"}:
                 public["reauthorization_required"] = True
-                public["reauthorization_mode"] = "refresh_unknown"
+                public["reauthorization_mode"] = (
+                    "refresh_unknown" if refresh_status == "unknown" else "reconnect"
+                )
                 public["reauthorization_reason"] = (
                     f"{public['name']} OAuth 刷新令牌的消费结果暂不确定；"
                     "旧令牌已暂停复用，请重新连接账户。"
+                    if refresh_status == "unknown"
+                    else f"{public['name']} OAuth 授权已失效，请重新连接账户。"
                 )
             if provider_id == "github":
                 public["private_access_reauthorization_required"] = bool(
@@ -1635,10 +1666,19 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                 **_PRIVATE_HEADERS,
                 "X-Chat2API-OAuth-Refresh-Outcome": "unknown",
             }
+            reauthorization_headers = {
+                **_PRIVATE_HEADERS,
+                "X-Chat2API-OAuth-Reauthorization-Required": "true",
+            }
 
             # Check the durable quarantine before considering the cached
             # access-token expiry. A 401-triggered refresh can be ambiguous
             # even while expires_at still lies in the future.
+            if refresh_status == "invalid":
+                raise HTTPException(
+                    409, f"{provider_name} 授权已失效，请重新连接账户",
+                    headers=reauthorization_headers,
+                )
             if refresh_status != "ready":
                 if refresh_status == "refreshing":
                     try:
@@ -1657,8 +1697,11 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
             if not force_refresh and (not expires_at or int(expires_at) > int(time.time()) + 60):
                 return current_access_token
             if not refresh_token:
-                store.disconnect(user_id, provider_id)
-                raise HTTPException(409, "插件授权已过期，请重新连接账户", headers=_PRIVATE_HEADERS)
+                store.mark_refresh_invalid(user_id, provider_id, refresh_token)
+                raise HTTPException(
+                    409, f"{provider_name} 授权已过期，请重新连接账户",
+                    headers=reauthorization_headers,
+                )
 
             config = store.provider(provider_id)
             if not config or not config.get("enabled"):
@@ -1729,10 +1772,13 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                     latest_token = latest_valid_access_token()
                     if latest_token:
                         return latest_token
-                    store.disconnect(user_id, provider_id)
+                    # The provider has definitively rejected this refresh
+                    # token. Preserve the account row and mark it invalid so
+                    # the current Mode 2 task can stop cleanly before reauth.
+                    store.mark_refresh_invalid(user_id, provider_id, refresh_token)
                     raise HTTPException(
                         409, f"{provider_name} 授权已失效，请重新连接账户",
-                        headers=_PRIVATE_HEADERS,
+                        headers=reauthorization_headers,
                     )
                 if error_code in {
                     "invalid_client", "incorrect_client_credentials",

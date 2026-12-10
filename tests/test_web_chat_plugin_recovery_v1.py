@@ -4260,6 +4260,41 @@ def test_ambiguous_github_oauth_refresh_stops_every_later_provider_call(tmp_path
     assert "停止本轮所有后续 GitHub 调用" in answer["content"]
 
 
+def test_invalid_github_oauth_refresh_stops_every_later_provider_call(tmp_path, monkeypatch):
+    prompt = "@github 查看 wikia2/test-git 的文件列表。"
+    _, key, store, _binding = _fixture(
+        tmp_path, monkeypatch, initial=True, tool_event_limit=36, user_text=prompt,
+    )
+    provider_calls, modes = [], []
+
+    async def provider(user, provider_name, tool, args):
+        provider_calls.append(tool)
+        raise HTTPException(
+            409, "GitHub 授权已失效，请重新连接账户",
+            headers={"X-Chat2API-OAuth-Reauthorization-Required":"true"},
+        )
+
+    async def adapter(body, request, client, rid, principal):
+        modes.append("mode2" if request.scope.get("chat2api_plugin_execution") else "mode1")
+        return JSONResponse({"choices":[{"message":{"content":json.dumps({"tool_calls":[
+            {"name":"github.get_repository","arguments":{"repository":"wikia2/test-git"}},
+            {"name":"github.list_directory","arguments":{"repository":"wikia2/test-git","path":""}},
+        ]})}}]})
+
+    app = SimpleNamespace(state=SimpleNamespace(
+        web_chat_conversations=store, plugin_oauth_store=object(),
+        execute_plugin_provider_tool=provider, chat_completions_adapter=adapter,
+        telemetry=SimpleNamespace(get=lambda rid:None,get_many_persisted=lambda ids:{}),
+    ))
+    assert asyncio.run(recovery.recover_one(app,key)) is True
+    assert provider_calls == ["get_repository"]
+    assert modes == ["mode2"]
+    answer = store.get_for_user(*key[:2])["messages"][-1]
+    assert answer["recoveryStatus"] == "error"
+    assert "授权已失效" in answer["content"]
+    assert "停止本轮所有后续 GitHub 调用" in answer["content"]
+
+
 def test_completed_mode2_plan_prefers_exact_native_json_and_preserves_code_indentation():
     from types import SimpleNamespace
     import asyncio
