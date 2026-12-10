@@ -2,6 +2,8 @@ import re
 import sys
 from pathlib import Path
 
+from app.runtime_contract import RELEASE_VERSION
+
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -132,4 +134,4 @@ def test_admin_disables_login_until_proxy_is_recorded_and_preflights_before_moda
 def test_runtime_and_chrome_bridge_versions_are_aligned():
     runtime = (ROOT / "app" / "runtime_contract.py").read_text(encoding="utf-8")
     assert _runtime_version(runtime) >= (0, 22, 8)
-    assert 'CHROME_BRIDGE_VERSION = "0.22.341"' in runtime
+    assert f'CHROME_BRIDGE_VERSION = "{RELEASE_VERSION}"' in runtime.splitlines()
