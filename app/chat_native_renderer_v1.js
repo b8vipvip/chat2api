@@ -1726,7 +1726,7 @@
   function nativeNodeHasPresentation(value,depth) {
     const style=value?.style && typeof value.style==="object" ? value.style : {};
     const borderWidth=Number.parseFloat(String(style.borderWidth || "0"));
-    const background=String(style.backgroundColor || "").trim().toLowerCase().replace(/\\s+/g,"");
+    const background=String(style.backgroundColor || "").trim().toLowerCase().replace(/\s+/g,"");
     const themeRootBackground=depth===0 && ["#fff","#ffffff","white","#000","#000000","black","rgb(255,255,255)","rgb(0,0,0)"].includes(background);
     const hasBackground=Boolean(style.backgroundColor) && !themeRootBackground;
     const hasBorder=Number.isFinite(borderWidth) && borderWidth>0 && Boolean(style.borderColor);
