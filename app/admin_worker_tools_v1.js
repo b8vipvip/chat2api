@@ -46,6 +46,7 @@
   let resourceWorkers = [];
   let resourceTimer = null;
   let resourceToolReady = false;
+  let resourceJobActive = false;
   const resourceHealthLabels = {normal:"正常",warning:"压力升高",critical:"严重压力",unknown:"未知"};
   function resourceMessage(value,bad=false){const n=$("resourceToolStatus");if(n){n.textContent=String(value||"");n.style.color=bad?"#ef9d9d":"#9cb5d4";}}
   function resourceProgress(value){const n=$("resourceToolProgress");if(n)n.textContent=String(value||"");}
@@ -95,7 +96,7 @@
     const detail=!r.online?"Worker 离线，无法读取本机工具版本":!t.installed?"诊断工具尚未安装，请点击「更新诊断工具」":same?"诊断工具已是最新版本 "+(t.version||""):"本机版本 "+(t.version||"未知")+"，可更新到 "+(latest.version||"最新版本");
     resourceToolReady=Boolean(r.online&&r.controller_compatible!==false&&t.installed&&same);
     resourceMessage(detail,Boolean(r.online&&t.installed&&!same));
-    $("resourceToolStart").disabled=!resourceToolReady;return r;
+    $("resourceToolStart").disabled=!resourceToolReady||resourceJobActive;return r;
   }
   async function resourceToolUpdate(){
     const w=resourceWorker();if(!w)throw new Error("请先选择 Linux Worker");if(!w.online)throw new Error("Worker 离线，无法更新诊断工具");if(Number(w.controller_revision||0)<128)throw new Error("请先到「Worker 管理」更新该设备的 Worker 控制器至 r128，再更新独立诊断工具。");
@@ -104,7 +105,7 @@
       if(!r.tool?.sha256||r.tool.sha256!==r.latest?.sha256)throw new Error("工具安装摘要校验失败");
       resourceToolReady=true;
       resourceMessage("资源取证工具已更新到 "+r.tool.version+(r.tool.updated===false?"（已是最新）":"，SHA-256 校验通过")+"。不会重启 Chrome 或打断请求。");
-      $("resourceToolStart").disabled=false;
+      $("resourceToolStart").disabled=resourceJobActive;
     }finally{b.disabled=false;b.textContent="更新诊断工具";}
   }
   function resourceSummary(item){
@@ -135,6 +136,7 @@
       row.append(actions);target.append(row);
     }
     if(!rows.length){const row=elem("tr"),cell=elem("td","暂无资源取证记录");cell.colSpan=6;row.append(cell);target.append(row);}
+    resourceJobActive=active;
     const startButton=$("resourceToolStart");if(startButton){startButton.disabled=active||!resourceToolReady;startButton.textContent=active?"取证中…":"开始资源取证";}
     if(resourceTimer){clearTimeout(resourceTimer);resourceTimer=null;}
     if(active&&root.classList.contains("active")&&!$("resourceToolPanel").classList.contains("hidden"))resourceTimer=setTimeout(()=>resourceToolRecords().catch(e=>resourceMessage(e.message,true)),2200);
