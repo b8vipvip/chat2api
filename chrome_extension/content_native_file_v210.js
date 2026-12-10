@@ -17,10 +17,11 @@
     zip:"application/zip", json:"application/json", pdf:"application/pdf",
     csv:"text/csv", txt:"text/plain", md:"text/markdown",
     py:"text/x-python", js:"text/javascript", ts:"application/typescript", html:"text/html",
+    png:"image/png", jpg:"image/jpeg", jpeg:"image/jpeg", webp:"image/webp", gif:"image/gif",
     mp3:"audio/mpeg", wav:"audio/wav", m4a:"audio/mp4", ogg:"audio/ogg",
     opus:"audio/ogg", flac:"audio/flac", mp4:"video/mp4", webm:"video/webm",
   });
-  const FILENAME = /([^\s\n<>:"\/\\|?*]{1,135}\.(?:xlsx|pptx|docx|zip|json|pdf|csv|txt|md|py|js|ts|html|mp3|wav|m4a|ogg|opus|flac|mp4|webm))(?=$|[\s）),;])/ig;
+  const FILENAME = /([^\s\n<>:"\/\\|?*]{1,135}\.(?:xlsx|pptx|docx|zip|json|pdf|csv|txt|md|py|js|ts|html|png|jpg|jpeg|webp|gif|mp3|wav|m4a|ogg|opus|flac|mp4|webm))(?=$|[\s）),;?#\]])/ig;
   let session = null;
   const visible = node => {
     try {const rect=node.getBoundingClientRect(),css=getComputedStyle(node);
@@ -29,7 +30,8 @@
   };
   function filenames(node) {
     const labels = [...(node?.querySelectorAll?.("a,[aria-label],[title]") || [])].slice(0,40)
-      .map(el=>[el.getAttribute("aria-label"),el.getAttribute("title"),el.textContent].filter(Boolean).join(" "));
+      .map(el=>[el.getAttribute("aria-label"),el.getAttribute("title"),
+        el.getAttribute("download"),el.getAttribute("href"),el.textContent].filter(Boolean).join(" "));
     labels.push(String(node?.innerText || node?.textContent || ""));
     return [...new Set(labels.flatMap(label =>
       [...String(label).slice(0,1800).matchAll(FILENAME)].map(m=>m[1])))].slice(0,10);
@@ -39,7 +41,16 @@
     for(let depth=0;ancestor && depth<7;depth++,ancestor=ancestor.parentElement) {
       const names=filenames(ancestor);
       if(names.length===1) return names[0];
-      if(names.length>1) return "";
+      if(names.length>1) {
+        // Two sibling download cards can share a reply-level wrapper. Resolve
+        // the filename from this button's nearest child branch rather than
+        // rejecting both cards because the common ancestor contains two names.
+        let branch=button;
+        while(branch?.parentElement && branch.parentElement!==ancestor) branch=branch.parentElement;
+        const branchNames=filenames(branch);
+        if(branchNames.length===1) return branchNames[0];
+        if(branchNames.length>1) return "";
+      }
     }
     return "";
   }
@@ -71,7 +82,7 @@
             const parsed=new URL(href,location.href);
             sameOriginFileLink=(parsed.origin===location.origin)
               && (Boolean(button.hasAttribute?.("download"))
-                || /\.(?:xlsx|pptx|docx|zip|json|pdf|csv|txt|md|py|js|ts|html|mp3|wav|m4a|ogg|opus|flac|mp4|webm)(?:[?#]|$)/i.test(parsed.pathname)
+                || /\.(?:xlsx|pptx|docx|zip|json|pdf|csv|txt|md|py|js|ts|html|png|jpg|jpeg|webp|gif|mp3|wav|m4a|ogg|opus|flac|mp4|webm)(?:[?#]|$)/i.test(parsed.pathname)
                 || label.includes(filename));
           } catch (_) {}
         }
@@ -127,6 +138,17 @@
   }
   function signedBytes(filename,bytes) {
     const ext=filename.split(".").pop().toLowerCase();
+    if (ext==="png") return bytes.length>=8
+      && [137,80,78,71,13,10,26,10].every((value,index)=>bytes[index]===value);
+    if (ext==="jpg" || ext==="jpeg") return bytes.length>=4
+      && bytes[0]===255 && bytes[1]===216 && bytes[2]===255;
+    if (ext==="webp") return bytes.length>=12
+      && String.fromCharCode(...bytes.slice(0,4))==="RIFF"
+      && String.fromCharCode(...bytes.slice(8,12))==="WEBP";
+    if (ext==="gif") {
+      const signature=String.fromCharCode(...bytes.slice(0,6));
+      return bytes.length>=6 && (signature==="GIF87a" || signature==="GIF89a");
+    }
     if (["xlsx","pptx","docx","zip"].includes(ext))
       return bytes[0]===80 && bytes[1]===75 && bytes[2]===3 && bytes[3]===4;
     if (ext==="pdf") return bytes[0]===37 && bytes[1]===80 && bytes[2]===68

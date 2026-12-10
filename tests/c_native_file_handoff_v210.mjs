@@ -10,8 +10,9 @@ const manifest=JSON.parse(readFileSync("chrome_extension/manifest.json","utf8"))
 
 async function harness({bytes=new Uint8Array([80,75,3,4,0,1]),
   precreated=false, typedButtonOnly=false, mime="", fileName="Bookkeeping.xlsx",
-  wrongFirstName=null}={}) {
+  fileNames=null, wrongFirstName=null}={}) {
   let clicked=0, next=0, precreatedUrl=null;
+  const names=Array.isArray(fileNames)&&fileNames.length?fileNames:[fileName];
   const listeners=new Map();
   const pageOrigin="https://chatgpt.com";
   const window={
@@ -33,9 +34,9 @@ async function harness({bytes=new Uint8Array([80,75,3,4,0,1]),
   class FakeURL extends URL {}
   FakeURL.createObjectURL=()=> "blob:"+pageOrigin+"/"+(++next);
   FakeURL.revokeObjectURL=()=>{};
-  const button={
+  const buttons=names.map(currentFileName=>({
     disabled:false,getAttribute(name){return name==="aria-label"?"Download":"";},
-    parentElement:{parentElement:null,innerText:fileName,querySelectorAll:()=>[]},
+    parentElement:{parentElement:null,innerText:currentFileName,querySelectorAll:()=>[]},
     getBoundingClientRect:()=>({width:140,height:40}),
     click(){
       clicked++;
@@ -47,13 +48,13 @@ async function harness({bytes=new Uint8Array([80,75,3,4,0,1]),
         unrelated.download=wrongFirstName;unrelated.href=uri;unrelated.click();
       }
       const anchor=new FakeAnchor();
-      anchor.download=fileName;anchor.href=uri;anchor.click();
+      anchor.download=currentFileName;anchor.href=uri;anchor.click();
     },
-  };
+  }));
   const scope={
     isConnected:true,
     closest:()=>({}),
-    querySelectorAll(selector){return selector==="button,[role='button'],a[href],a[download]"?[button]:[];},
+    querySelectorAll(selector){return selector==="button,[role='button'],a[href],a[download]"?buttons:[];},
   };
   const context={
     window,document:{addEventListener(){}},location:{origin:pageOrigin,href:pageOrigin+"/c/demo"},
@@ -65,7 +66,7 @@ async function harness({bytes=new Uint8Array([80,75,3,4,0,1]),
   runInNewContext(mainCode,context);
   if (precreated) precreatedUrl=FakeURL.createObjectURL(new Blob([bytes]));
   runInNewContext(contentCode,context);
-  return {content:context.__CHAT2API_NATIVE_FILE_V210__,scope,clicked:()=>clicked};
+  return {content:context.__CHAT2API_NATIVE_FILE_V210__,scope,clicked:()=>clicked,buttons};
 }
 
 test("current reply native click returns signed XLSX bytes and no stale replay",async()=>{
@@ -229,4 +230,36 @@ test("audio/video file names do not admit mismatched media bytes",async()=>{
   const result=await h.content.capture(h.scope,"req_media_bad_signature");
   assert.equal(result.count,0);
   assert.equal(result.failure_stages.mp4,"new-blob-signature-invalid");
+});
+
+
+test("verified PNG/JPEG/WebP/GIF download cards preserve file MIME and signatures",async()=>{
+  const samples=[
+    ["design.png","image/png",new Uint8Array([137,80,78,71,13,10,26,10,1,2])],
+    ["design.jpg","image/jpeg",new Uint8Array([255,216,255,224,0,1])],
+    ["design.webp","image/webp",new TextEncoder().encode("RIFF0000WEBP")],
+    ["design.gif","image/gif",new TextEncoder().encode("GIF89a01")],
+  ];
+  for(const [fileName,mime,bytes] of samples){
+    const h=await harness({typedButtonOnly:true,fileName,mime,bytes});
+    const result=await h.content.capture(h.scope,"req_image_file_"+fileName);
+    assert.equal(result.count,1,fileName);
+    assert.equal(result.bytes,bytes.length,fileName);
+    assert.deepEqual(Array.from(result.captured_types),[fileName.split(".").pop()]);
+    assert.ok(result.text.includes("data:"+mime+";base64,"),fileName);
+    assert.equal(h.clicked(),1,fileName);
+  }
+});
+
+
+test("two sibling PNG design cards are captured as two independent files",async()=>{
+  const bytes=new Uint8Array([137,80,78,71,13,10,26,10,1,2]);
+  const h=await harness({typedButtonOnly:true,
+    fileNames:["design-a.png","design-b.png"],mime:"image/png",bytes});
+  const result=await h.content.capture(h.scope,"req_png_design_pair");
+  assert.equal(result.count,2);
+  assert.equal(result.bytes,bytes.length*2);
+  assert.ok(result.text.includes("![📎 design-a.png]"));
+  assert.ok(result.text.includes("![📎 design-b.png]"));
+  assert.equal(h.clicked(),2);
 });

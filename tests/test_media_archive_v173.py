@@ -45,6 +45,18 @@ def test_generated_image_is_locally_archived_with_distinct_thumbnail_and_opaque_
         store.load(media_id, "wrong")
 
 
+def test_generated_png_file_marker_is_left_for_generated_file_archive(tmp_path: Path):
+    store = MediaArchive(tmp_path, "master")
+    raw = example_image()
+    marker = "![📎 design.png](data:image/png;base64," + base64.b64encode(raw).decode() + ")"
+    rewritten, rows = store.rewrite_markdown(
+        marker, "owner", "req-png-file-marker", "https://chat2api.example"
+    )
+    assert rewritten == marker
+    assert rows == []
+    assert store.public_config()["count"] == 0
+
+
 def test_storage_config_secrets_are_encrypted_redacted_and_require_https(tmp_path: Path):
     store = MediaArchive(tmp_path, "master")
     config = store.configure({"backend": "local", "public_base_url": "https://chat2api.example"})

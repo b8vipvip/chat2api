@@ -315,6 +315,30 @@ assert.ok(!forbiddenStyle.root.style.backgroundColor);
 assert.ok(!forbiddenStyle.root.style.color);
 assert.ok(!forbiddenStyle.root.style.borderColor);
 
+// Absolute card overlays must keep their original containing block and
+// bounded offsets; dropping position makes image captions and file-card text
+// flow over one another in the Web Chat reconstruction.
+const positionedChild=new Element("DIV",[{nodeType:3,nodeValue:"positioned overlay"}]);
+const positionedRoot=new Element("DIV",[positionedChild]);
+positionedRoot.getBoundingClientRect=()=>({left:100,top:100,right:600,bottom:500,width:500,height:400});
+positionedChild.getBoundingClientRect=()=>({left:110,top:120,right:190,bottom:150,width:80,height:30});
+positionedChild.offsetParent=positionedRoot;
+const positionedCtx={...ctx,getComputedStyle:element=>({
+  display:"block",visibility:"visible",
+  position:element===positionedChild?"absolute":"static",
+  left:"auto",top:"auto",right:"auto",bottom:"auto",
+})};
+delete positionedCtx.__CHAT2API_NATIVE_CONTENT_V1__;
+runInNewContext(code,positionedCtx);
+const positionedSnapshot=positionedCtx.__CHAT2API_NATIVE_CONTENT_V1__.snapshot({
+  requestId:"req_positionedcard123",submitStartedAt:Date.now(),lastCandidateNode:positionedRoot
+});
+assert.equal(positionedSnapshot.root.style.position,"relative",
+  "the serialized containing block must establish the original absolute-position context");
+assert.equal(positionedSnapshot.root.children[0].style.position,"absolute");
+assert.equal(positionedSnapshot.root.children[0].style.left,"10px");
+assert.equal(positionedSnapshot.root.children[0].style.top,"20px");
+
 // Windows v1.0.4: 42 table cells have multi-side padding; 57 have CSS
 // fractional widths. Linux v1.3.11: 372 and 648, respectively. Without
 // this allowlist, all these visual styles silently disappear in delivery.

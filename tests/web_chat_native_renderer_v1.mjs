@@ -234,6 +234,32 @@ assert.equal(restoredRootCard.style.borderRadius,"12px");
 assert.equal(restoredRootCard.style.padding,"16px 18px");
 assert.equal(restoredRootCard.style.color,"#202124");
 
+const positionedCardSnapshot={
+  version:1,revision:10,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",style:{
+    position:"relative",backgroundColor:"#ffffff",borderColor:"#d7dee8",
+    borderWidth:"1px",borderStyle:"solid",padding:"12px"
+  },children:[{
+    tag:"a",href:"https://example.org/design.png",
+    style:{position:"absolute",top:"12px",right:"8px",bottom:"4px",left:"16px"},
+    text:"下载设计稿"
+  }]}
+};
+assert.equal(renderer.validateSnapshot(positionedCardSnapshot),true);
+const positionedCardHost=new FakeElement("host");
+assert.equal(renderer.renderNativeSnapshot(positionedCardHost,positionedCardSnapshot),true);
+const positionedCard=findClass(positionedCardHost,"native-layout-container");
+const positionedLink=findTag(positionedCardHost,"a");
+assert.equal(positionedCard.style.position,"relative");
+assert.equal(positionedLink.style.position,"absolute");
+assert.equal(positionedLink.style.top,"12px");
+assert.equal(positionedLink.style.right,"8px");
+assert.equal(positionedLink.style.bottom,"4px");
+assert.equal(positionedLink.style.left,"16px");
+const unsafePositionedCard=structuredClone(positionedCardSnapshot);
+unsafePositionedCard.root.children[0].style.position="fixed";
+assert.equal(renderer.validateSnapshot(unsafePositionedCard),false);
+
 const typographyOnlySnapshot={
   version:1,revision:8,finality:"verified-final",assets:[],files:[],
   root:{tag:"div",style:{

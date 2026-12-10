@@ -24,6 +24,8 @@
     version: 44, listener: null, recovered: 0, cleanedOnFailure: 0,
     retainedAfterUnconfirmedSubmit: 0, dispatchingRequestId: "",
     humanComposerInteractionAt: 0,
+    tabId: null, windowId: null, managed: false, managedSource: "",
+    identityCheckedAt: 0, terminalRecoveryScheduled: false,
     uiMutationLease: null,
   };
   globalThis[KEY] = state;
@@ -211,12 +213,30 @@
 
   const storageKey = requestId => `${STORAGE_PREFIX}${String(requestId || "")}`;
 
-  async function managedOwnership() {
+  async function managedOwnership(force = false) {
+    if (!force && state.identityCheckedAt && Date.now() - state.identityCheckedAt < 1000) {
+      return {ok:true,managed:state.managed,source:state.managedSource,
+        tab_id:state.tabId,window_id:state.windowId};
+    }
     try {
       const response = await chrome.runtime.sendMessage({ type: "chat2api.automation-tab.query" });
-      return response?.ok ? response : { managed: false, source: "query-failed" };
+      if (response?.ok) {
+        state.tabId = Number.isInteger(response.tab_id) ? response.tab_id : null;
+        state.windowId = Number.isInteger(response.window_id) ? response.window_id : null;
+        state.managed = response.managed === true;
+        state.managedSource = String(response.source || "");
+        state.identityCheckedAt = Date.now();
+        return response;
+      }
+      state.managed = false;
+      state.managedSource = String(response?.source || "query-failed");
+      state.identityCheckedAt = Date.now();
+      return response || {managed:false,source:"query-failed"};
     } catch (_) {
-      return { managed: false, source: "query-failed" };
+      state.managed = false;
+      state.managedSource = "query-failed";
+      state.identityCheckedAt = Date.now();
+      return {managed:false,source:"query-failed"};
     }
   }
 
@@ -239,6 +259,8 @@
       updated_at: now,
       automation_owned: true,
       automation_source: String(ownership.source || (ownership.managed ? "managed" : "request-dispatch")),
+      origin_tab_id: Number.isInteger(ownership.tab_id) ? ownership.tab_id : state.tabId,
+      origin_window_id: Number.isInteger(ownership.window_id) ? ownership.window_id : state.windowId,
       page_origin: location.origin,
       page_path: location.pathname,
     };
@@ -251,7 +273,10 @@
     const stored = await chrome.storage.local.get(key).catch(() => ({}));
     const record = stored?.[key];
     if (!record) return null;
-    const next = { ...record, status: String(status || record.status || ""), updated_at: Date.now() };
+    const nextStatus = String(status || record.status || "");
+    if (record.status === "human_touched" && nextStatus !== "human_touched") return record;
+    if (record.status === "terminal" && !["terminal","human_touched"].includes(nextStatus)) return record;
+    const next = { ...record, status: nextStatus, updated_at: Date.now() };
     await chrome.storage.local.set({ [key]: next }).catch(() => {});
     return next;
   }
@@ -267,12 +292,13 @@
   function shouldRemoveRecord(active, activeMatches, current, target, recordStatus = "") {
     const currentText = normalize(current);
     const targetText = normalize(target);
+    if (["submitted","terminal"].includes(String(recordStatus || ""))) return false;
     // Empty is not proof of a durable clear: ChatGPT may rehydrate its draft.
     return Boolean(currentText && currentText !== targetText);
   }
 
   function recoverableRecordStatus(status) {
-    return ["prepared", "draft_written", "submitted", "submission_attempted_unconfirmed"].includes(String(status || ""));
+    return ["prepared", "draft_written", "submitted", "submission_attempted_unconfirmed", "terminal"].includes(String(status || ""));
   }
 
   async function getRecord(requestId) {
@@ -296,11 +322,13 @@
   async function matchingRecord(text) {
     const normalized = normalize(text);
     if (!normalized) return null;
+    await managedOwnership();
     const digest = await fingerprint(normalized);
     const all = await chrome.storage.local.get(null).catch(() => ({}));
     const now = Date.now();
     const expired = [];
     let match = null;
+    let humanTouched = false;
     for (const [key, value] of Object.entries(all || {})) {
       if (!key.startsWith(STORAGE_PREFIX) || !value || typeof value !== "object") continue;
       const updatedAt = Number(value.updated_at || value.created_at || 0);
@@ -308,11 +336,25 @@
         expired.push(key);
         continue;
       }
-      if (!value.automation_owned || !recoverableRecordStatus(value.status)) continue;
+      if (!value.automation_owned) continue;
       if (Number(value.chars || 0) !== normalized.length || String(value.fingerprint || "") !== digest) continue;
-      if (!match || updatedAt > Number(match.updated_at || match.created_at || 0)) match = { ...value, storage_key: key };
+      if (value.status === "human_touched") {
+        humanTouched = true;
+        continue;
+      }
+      if (!recoverableRecordStatus(value.status)) continue;
+      const sameTab = Number.isInteger(state.tabId)
+        && Number(value.origin_tab_id) === state.tabId;
+      // Cross-window cleanup is allowed only for an exact terminal fingerprint
+      // on a tab the persistent Worker pool can prove it owns.
+      const terminalPoolRecovery = state.managed === true && value.status === "terminal";
+      if (!sameTab && !terminalPoolRecovery) continue;
+      if (!match || updatedAt > Number(match.updated_at || match.created_at || 0)) {
+        match = { ...value, storage_key: key };
+      }
     }
     if (expired.length) chrome.storage.local.remove(expired).catch(() => {});
+    if (humanTouched) return null;
     return match;
   }
 
@@ -327,6 +369,9 @@
     if (!record || state.dispatchingRequestId) return false;
     if (Date.now() - Number(state.humanComposerInteractionAt || 0) < 2500) return false;
     if (String(record.status || "") === "human_touched") return false;
+    const sameTab = Number.isInteger(state.tabId)
+      && Number(record.origin_tab_id) === state.tabId;
+    if (!sameTab && !(state.managed === true && record.status === "terminal")) return false;
     if (String(record.status || "") === "submission_attempted_unconfirmed"
         && !["startup-restored-owned-draft", "preflight-owned-draft"].includes(reason)) {
       return false;
@@ -391,7 +436,9 @@
         await delay(75);
       }
       if (emptySamples < 8 || composerText()) return { cleared: false, reason: "clear-not-confirmed" };
-      await removeRecord(record.request_id);
+      // Keep the terminal fingerprint until TTL so other pool tabs can clear
+      // exact duplicate composer restorations independently.
+      await updateRecord(record.request_id, "terminal");
       resetLegacyMarkers();
       state.recovered += 1;
       return { cleared: true, reason, removedAttachments, requestId: record.request_id };
@@ -487,6 +534,22 @@
           else state.retainedAfterUnconfirmedSubmit += 1;
           return;
         }
+        if (saved?.status === "terminal") {
+          if (current === target) {
+            const verified = await matchingRecord(current);
+            const result = await clearIfStillOwned(current, verified, "request-ended-after-confirmed-submit");
+            if (result.cleared) {
+              state.cleanedOnFailure += 1;
+              await emitDiagnostic(requestId, {
+                request_controller_overlay: "draft-ownership-v44",
+                persistent_draft_ownership: true,
+                terminal_draft_recovered: true,
+                stale_draft_chars: target.length,
+              });
+            }
+          }
+          return;
+        }
         if (saved?.status === "submitted") {
           if (current === target) {
             const verified = await matchingRecord(current);
@@ -502,15 +565,12 @@
               });
               return;
             }
-          } else if (current && current !== target) {
-            await removeRecord(requestId);
-            return;
           }
-          // The editor may be temporarily empty and later rehydrate the sent
-          // prompt. Keep its confirmed ownership record and continue observing.
+          // The prompt may be empty or rehydrated later. The terminal storage
+          // event and composer observer own future recovery; do not keep a
+          // long-lived polling loop for every completed request.
           state.retainedAfterUnconfirmedSubmit += 1;
-          await delay(POLL_MS);
-          continue;
+          return;
         }
         if (current === target) {
           const verified = await matchingRecord(current);
@@ -550,12 +610,17 @@
       if (current && current !== target) await removeRecord(requestId);
       return;
     }
+    if (saved?.status === "terminal") {
+      if (current === target) {
+        const verified = await matchingRecord(current);
+        await clearIfStillOwned(current, verified, "request-ended-after-confirmed-submit");
+      }
+      return;
+    }
     if (saved?.status === "submitted") {
       if (current === target) {
         const verified = await matchingRecord(current);
         await clearIfStillOwned(current, verified, "request-ended-after-confirmed-submit");
-      } else if (current && current !== target) {
-        await removeRecord(requestId);
       }
       return;
     }
@@ -563,7 +628,8 @@
       const verified = await matchingRecord(current);
       const result = await clearIfStillOwned(current, verified, "request-monitor-timeout-before-submit");
       if (result.cleared) state.cleanedOnFailure += 1;
-    } else if (saved?.status === "submitted" || (current && current !== target)) {
+    } else if (current && current !== target
+        && !["submitted","terminal"].includes(String(saved?.status || ""))) {
       await removeRecord(requestId);
     }
   }
@@ -603,12 +669,18 @@
       if (!v5?.active && !state.dispatchingRequestId && !generating()) {
         const current = composerText();
         if (current) {
-          const ownership = await managedOwnership();
-          if (ownership.managed && !v5?.active && !state.dispatchingRequestId) {
-            const record = await matchingRecord(current);
-            if (record) {
-              const result = await clearIfStillOwned(current, record, "startup-restored-owned-draft");
-              if (result.cleared) return;
+          const record = await matchingRecord(current);
+          if (record && !v5?.active && !state.dispatchingRequestId) {
+            const result = await clearIfStillOwned(current, record, "startup-restored-owned-draft");
+            if (result.cleared) {
+              state.cleanedOnFailure += 1;
+              await emitDiagnostic(record.request_id, {
+                request_controller_overlay: "draft-ownership-v44",
+                persistent_draft_ownership: true,
+                terminal_draft_recovered: true,
+                stale_draft_chars: current.length,
+                recovery_reason: "startup-restored-owned-draft",
+              });
             }
           }
         }
@@ -616,6 +688,55 @@
       await delay(500);
     }
   }
+
+  function scheduleTerminalRecovery() {
+    if (state.terminalRecoveryScheduled) return;
+    state.terminalRecoveryScheduled = true;
+    setTimeout(async () => {
+      try {
+        if (v5?.active || state.dispatchingRequestId || generating()) return;
+        const current = composerText();
+        if (!current) return;
+        const record = await matchingRecord(current);
+        if (!record || !["submitted","terminal"].includes(record.status)) return;
+        const result = await clearIfStillOwned(current, record, "startup-restored-owned-draft");
+        if (result.cleared) {
+          state.cleanedOnFailure += 1;
+          await emitDiagnostic(record.request_id, {
+            request_controller_overlay: "draft-ownership-v44",
+            persistent_draft_ownership: true,
+            terminal_draft_recovered: true,
+            stale_draft_chars: current.length,
+            recovery_reason: "terminal-storage-or-composer-change",
+          });
+        }
+      } finally {
+        state.terminalRecoveryScheduled = false;
+      }
+    }, 120);
+  }
+
+  try {
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName !== "local") return;
+      if (Object.entries(changes || {}).some(([key, change]) =>
+        key.startsWith(STORAGE_PREFIX) && ["submitted","terminal"].includes(change?.newValue?.status))) {
+        scheduleTerminalRecovery();
+      }
+    });
+  } catch (_) {}
+
+  try {
+    if (typeof MutationObserver === "function" && document.documentElement) {
+      const observer = new MutationObserver(() => {
+        if (!v5?.active && !state.dispatchingRequestId && composerText()) {
+          scheduleTerminalRecovery();
+        }
+      });
+      observer.observe(document.documentElement, {subtree:true,childList:true,characterData:true});
+      state.terminalRecoveryObserver = observer;
+    }
+  } catch (_) {}
 
   function callListener(listener, message, sender, sendResponse) {
     try {

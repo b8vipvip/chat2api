@@ -3,9 +3,10 @@
   if (globalThis[KEY]) return;
 
   const state = {
-    version: 42,
+    version: 43,
     queries: 0,
     managedQueries: 0,
+    persistentPoolQueries: 0,
   };
   globalThis[KEY] = state;
 
@@ -51,13 +52,28 @@
     return "";
   }
 
-  async function managedTab(tabId) {
-    if (!Number.isInteger(tabId)) return { managed: false, source: "no-tab" };
-    // Keep this classifier aligned with background_tab_supervisor_v32:
-    // boundTabId remains Worker-owned between route/warm/reserve assignments.
-    const source = routeOwnsTab(tabId) || warmOwnsTab(tabId) || reserveOwnsTab(tabId)
+  async function managedTab(tabId, windowId = null) {
+    if (!Number.isInteger(tabId)) {
+      return { managed: false, source: "no-tab", tab_id: null, window_id: null };
+    }
+    // A completed route can already have been released while its composer
+    // draft is rehydrated in an idle persistent-pool window.
+    let source = routeOwnsTab(tabId) || warmOwnsTab(tabId) || reserveOwnsTab(tabId)
       || dispatchOwnsTab(tabId) || await storedWorkerOwnsTab(tabId);
-    return { managed: Boolean(source), source: source || "manual-or-unowned" };
+    if (!source) {
+      const pool = globalThis.__CHAT2API_PERSISTENT_WINDOW_POOL_V132__;
+      if (typeof pool?.ownsTab === "function") {
+        const pooled = await pool.ownsTab(tabId).catch(() => false);
+        if (pooled) {
+          source = "persistent-pool";
+          state.persistentPoolQueries += 1;
+        }
+      }
+    }
+    return {
+      managed: Boolean(source), source: source || "manual-or-unowned",
+      tab_id: tabId, window_id: Number.isInteger(windowId) ? windowId : null,
+    };
   }
 
   state.managedTab = managedTab;
@@ -65,10 +81,15 @@
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message?.type !== "chat2api.automation-tab.query") return false;
     state.queries += 1;
-    managedTab(sender?.tab?.id).then(result => {
+    managedTab(sender?.tab?.id, sender?.tab?.windowId).then(result => {
       if (result.managed) state.managedQueries += 1;
-      sendResponse({ ok: true, ...result, version: 42 });
-    }).catch(error => sendResponse({ ok: false, managed: false, source: "query-error", error: String(error?.message || error), version: 42 }));
+      sendResponse({ ok: true, ...result, version: 43 });
+    }).catch(error => sendResponse({
+      ok: false, managed: false, source: "query-error",
+      tab_id: Number.isInteger(sender?.tab?.id) ? sender.tab.id : null,
+      window_id: Number.isInteger(sender?.tab?.windowId) ? sender.tab.windowId : null,
+      error: String(error?.message || error), version: 43,
+    }));
     return true;
   });
 })();

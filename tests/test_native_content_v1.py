@@ -58,6 +58,28 @@ def test_native_image_layout_styles_are_bounded_and_round_trip():
             validate_native_snapshot(invalid)
 
 
+def test_native_positioned_card_styles_are_bounded_and_round_trip():
+    payload = snapshot()
+    styles = {
+        "position": "relative",
+        "top": "-2px",
+        "right": "0px",
+        "bottom": "12.5px",
+        "left": "10px",
+    }
+    payload["root"]["style"].update(styles)
+    validated = validate_native_snapshot(payload)
+    for key, value in styles.items():
+        assert validated["root"]["style"][key] == value
+
+    for key, value in (("position", "fixed"), ("top", "calc(100% - 1px)"),
+                       ("left", "-12345px")):
+        invalid = snapshot()
+        invalid["root"]["style"][key] = value
+        with pytest.raises(ValueError, match="Unsupported CSS property"):
+            validate_native_snapshot(invalid)
+
+
 def test_native_typography_provenance_is_bounded_and_round_trips():
     payload = snapshot()
     styles = {

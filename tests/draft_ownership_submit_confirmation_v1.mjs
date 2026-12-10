@@ -61,8 +61,8 @@ assert.equal(
 );
 assert.equal(
   shouldRemoveRecord(null, false, "different human draft", "long planner prompt", "submitted"),
-  true,
-  "a different non-empty composer releases the submitted request's ownership record",
+  false,
+  "submitted ownership remains until terminal settlement; human interaction marks a separate veto",
 );
 
 assert.equal(recoverableRecordStatus("prepared"), true);
@@ -70,6 +70,7 @@ assert.equal(recoverableRecordStatus("draft_written"), true);
 assert.equal(recoverableRecordStatus("submitted"), true,
   "confirmed submitted drafts remain eligible for exact-match stale-draft recovery");
 assert.equal(recoverableRecordStatus("submission_attempted_unconfirmed"), true);
+assert.equal(recoverableRecordStatus("terminal"), true);
 assert.equal(recoverableRecordStatus("human_touched"), false);
 assert.ok(requestSource.includes("active.submissionConfirmed = true;"));
 assert.ok(requestSource.includes("await globalThis.__CHAT2API_DRAFT_OWNERSHIP_V44__?.markSubmitted?.(active.requestId);"));
@@ -85,11 +86,11 @@ console.log("Worker draft ownership now requires request-scoped submit confirmat
 const guardStart = source.indexOf("  function canClearOwnedDraft(");
 const guardEnd = source.indexOf("  async function clearIfStillOwned(", guardStart);
 assert.ok(guardStart >= 0 && guardEnd > guardStart);
-const guardState = { dispatchingRequestId: "" };
+const guardState = { dispatchingRequestId: "", humanComposerInteractionAt: 0, tabId: 11, managed: true };
 const v5 = { active: null };
 const guardContext = {state: guardState, v5, submissionConfirmed};
 vm.runInNewContext(source.slice(guardStart, guardEnd) + "\nthis.canClear = canClearOwnedDraft;", guardContext);
-const owned = {request_id: "req_old", status: "draft_written"};
+const owned = {request_id: "req_old", status: "draft_written", origin_tab_id: 11};
 assert.equal(guardContext.canClear(owned, "startup-restored-owned-draft"), true);
 guardState.dispatchingRequestId = "req_new";
 assert.equal(guardContext.canClear(owned, "startup-restored-owned-draft"), false);
@@ -116,6 +117,21 @@ assert.equal(guardContext.canClear(owned, "request-failed-before-submit"), false
 v5.active.submitStartedAt = 0;
 v5.active.submissionConfirmed = true;
 assert.equal(guardContext.canClear(owned, "request-failed-before-submit"), false);
+v5.active = null;
+guardState.tabId = 22;
+guardState.managed = true;
+const crossTabTerminal = {request_id:"req_terminal",status:"terminal",origin_tab_id:11};
+assert.equal(guardContext.canClear(crossTabTerminal,"startup-restored-owned-draft"),true);
+crossTabTerminal.status = "submitted";
+assert.equal(guardContext.canClear(crossTabTerminal,"startup-restored-owned-draft"),false);
+crossTabTerminal.status = "terminal";
+guardState.managed = false;
+assert.equal(guardContext.canClear(crossTabTerminal,"startup-restored-owned-draft"),false);
+assert.ok(source.includes("origin_tab_id"));
+assert.ok(source.includes("terminalPoolRecovery"));
+assert.ok(source.includes("chrome.storage.onChanged"));
+assert.ok(source.includes("terminalRecoveryObserver"));
+assert.ok(source.includes('updateRecord(record.request_id, "terminal")'));
 assert.ok(source.includes('updateRecord(active.requestId, "submission_attempted_unconfirmed")'));
 assert.ok(source.includes('if (saved?.status === "submission_attempted_unconfirmed")'));
 assert.ok(source.includes("humanComposerInteractionAt"));
@@ -237,3 +253,19 @@ assert.ok(humanHandler.includes("const persistOwnership ="));
 assert.ok(humanHandler.includes('updateRecord(record.request_id, "human_touched")'));
 
 console.log("Worker composer write/send/cancel/cleanup now share a request-scoped UI mutation lease");
+
+
+// Pool ownership authorizes only fingerprinted terminal recovery; unknown
+// composer text on an idle pool tab must still use the conservative owner.
+managedContext.__CHAT2API_DRAFT_OWNERSHIP_V44__.managedSource = "persistent-pool";
+managedContext.__CHAT2API_DRAFT_OWNERSHIP_V44__.matchingRecord = async () => null;
+const poolUnknownDraftResponse = await new Promise(resolve => {
+  managedOverlay.listener({type:"chat2api.request.preflight"}, {}, resolve);
+});
+assert.deepEqual(poolUnknownDraftResponse, {ok:true,controller:"draft-ownership-v44"});
+assert.deepEqual(managedCalls, ["managed","owner","owner"]);
+assert.equal(managedOverlay.persistentFallbacks, 2);
+
+const routingSource = readFileSync("chrome_extension/conversation_routing.js", "utf8");
+assert.ok(routingSource.includes("markDraftOwnershipTerminal"));
+assert.ok(routingSource.includes('status: "terminal"'));

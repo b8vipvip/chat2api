@@ -132,6 +132,7 @@
   const SAFE_TAGS = new Set([...HTML_TAGS,...MATH_TAGS,...SVG_TAGS]);
   const SVG_ATTRS = new Set(["viewBox","width","height","preserveAspectRatio","x","y","dx","dy","x1","x2","y1","y2","cx","cy","r","rx","ry","d","points","transform","fill","stroke","stroke-width","stroke-linecap","stroke-linejoin","stroke-dasharray","opacity","fill-opacity","stroke-opacity","text-anchor","dominant-baseline","font-size","font-weight","id","clip-path"]);
   const SAFE_STYLES = {
+    position:["relative","absolute"],
     display:["block","inline","inline-block","flex","inline-flex","grid","block math","inline math"],
     flexDirection:["row","row-reverse","column","column-reverse"],flexWrap:["wrap","nowrap"],
     justifyContent:["start","center","end","space-between","space-around"],
@@ -151,8 +152,10 @@
     colorSource:["authored"],typographySource:["authored"]
   };
   const LENGTH_STYLES = new Set(["gap","rowGap","columnGap","padding","marginTop","marginBottom","marginLeft","marginRight","width","minWidth","maxWidth","height","minHeight","maxHeight","borderRadius","borderWidth","letterSpacing","fontSize","lineHeight","flexBasis"]);
+  const INSET_STYLES = new Set(["top","right","bottom","left"]);
   const COLOR_STYLES = new Set(["color","backgroundColor","borderColor"]);
   const LENGTH = /^(?:0|(?:\d{1,4}(?:\.\d{1,6})?)(?:px|rem|%))$/;
+  const INSET_LENGTH = /^-?(?:0|(?:\d{1,4}(?:\.\d{1,6})?)(?:px|rem|%))$/;
   const PADDING = /^(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%))(?:\s+(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%))){0,3}$/;
   const BORDER_SPACING = /^(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%))(?:\s+(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%)))?$/;
   const GRID_COLUMNS = /^(?:\d{1,4}(?:\.\d{1,6})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,6})?px,\s*1fr\)|1fr)(?:\s+(?:\d{1,4}(?:\.\d{1,6})?(?:px|%)|minmax\(\d{1,4}(?:\.\d{1,6})?px,\s*1fr\)|1fr)){0,5}$/;
@@ -775,6 +778,7 @@
     // Horizontal margins and flex-basis accept both allowlisted keywords
     // and the bounded lengths used by the Worker and server validators.
     if (LENGTH_STYLES.has(key) && LENGTH.test(value) && value.length <= 16) return true;
+    if (INSET_STYLES.has(key) && INSET_LENGTH.test(value) && value.length <= 16) return true;
     if (SAFE_STYLES[key]) return false;
     if (key === "padding") return value.length <= 64 && PADDING.test(value);
     if (key === "borderSpacing" && tag === "table") return value.length <= 36 && BORDER_SPACING.test(value);

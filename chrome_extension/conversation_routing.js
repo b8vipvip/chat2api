@@ -527,6 +527,25 @@
   state.liveTabForRequest = liveTabForRequest;
   state.finishLiveSession = finishLiveSession;
 
+  async function markDraftOwnershipTerminal(requestId, eventType) {
+    const id = String(requestId || "").trim();
+    if (!/^[A-Za-z0-9._:-]{1,128}$/.test(id)) return false;
+    const key = "chat2apiDraftOwnershipV43:" + id;
+    const stored = await chrome.storage.local.get(key).catch(() => ({}));
+    const record = stored?.[key];
+    if (!record || String(record.request_id || "") !== id
+        || record.automation_owned !== true || record.status === "human_touched") return false;
+    if (record.status === "terminal") return true;
+    await chrome.storage.local.set({ [key]: {
+      ...record,
+      status: "terminal",
+      terminal_type: String(eventType || "").slice(0, 40),
+      terminal_at: Date.now(),
+      updated_at: Date.now(),
+    }});
+    return true;
+  }
+
   async function completeRequest(event, sender) {
     const requestId = String(event?.request_id || "");
     if (!requestId) return;
@@ -587,6 +606,10 @@
       return false;
     }
     if (SUCCESS_TYPES.has(event.type) || FAILURE_TYPES.has(event.type)) {
+      // Publish terminal ownership before the route is recycled. The content
+      // script on the original or another persistent pool window can then
+      // clear only an exact fingerprint match.
+      markDraftOwnershipTerminal(requestId, event.type).catch(() => {});
       enqueueTerminalSettlement(event, sender);
     }
     return false;

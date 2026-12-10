@@ -928,6 +928,18 @@
     return next;
   }
 
+  async function ownsTab(tabId) {
+    const id = Number(tabId);
+    if (!Number.isInteger(id)) return false;
+    await ensureLoaded();
+    // The pool itself enumerates the physical ChatGPT windows it can lease.
+    // Only tabs in a configured pool count; an ordinary ChatGPT page outside
+    // the Worker's window target remains an unowned native assistant surface.
+    if (!normalizeTarget(state.target)) return false;
+    const rows = await physicalWindows().catch(() => []);
+    return rows.some(row => Number(row?.tab_id) === id);
+  }
+
   async function routeLiveTab(route) {
     if (!Number.isInteger(route?.tab_id)) return null;
     try {
@@ -1149,6 +1161,7 @@
 
   state.setTarget = setTarget;
   state.reconcile = reconcile;
+  state.ownsTab = ownsTab;
   state.snapshot = snapshot;
   state.claimSlotForRequest = claimSlotForRequest;
   state.scheduleReconcile = scheduleReconcile;

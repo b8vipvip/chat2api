@@ -74,12 +74,17 @@
         return;
       }
 
-      // The production regression was here: v44 bypassed v42 and sent unknown
-      // text straight to the conservative v4 preflight. That is correct for a
-      // human/unowned ChatGPT tab, but wrong for a dedicated route/warm/reserve/
-      // dispatch Worker tab where v42 can prove automation ownership. Delegate
-      // unknown text back to v42; v42 itself still refuses to clear it unless the
-      // background tab classifier says the tab is managed.
+      // Persistent-pool membership is enough to recover a fingerprinted
+      // terminal automation prompt, but it is NOT proof that arbitrary composer
+      // text is automation-owned. Keep unknown text on the conservative owner
+      // path so a human draft in an idle standby window is never cleared.
+      if (ownership.managedSource === "persistent-pool") {
+        state.persistentFallbacks += 1;
+        call(previous, message, sender, sendResponse);
+        return;
+      }
+      // Route/warm/reserve/dispatch tabs retain the existing v42 recovery path;
+      // manual/unowned tabs continue to use the conservative v4 preflight.
       state.managedFallbacks += 1;
       call(managedListener, message, sender, sendResponse);
     })().catch(error => sendResponse({

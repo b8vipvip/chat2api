@@ -90,12 +90,13 @@
       result += String.fromCharCode(...bytes.subarray(at, at + 16384));
     return btoa(result);
   };
-  const validName = text => /^[^\/\\\r\n]{1,140}\.(?:xlsx|pptx|docx|zip|json|pdf|csv|txt|md|py|js|ts|html|mp3|wav|m4a|ogg|opus|flac|mp4|webm)$/i.test(text);
+  const validName = text => /^[^\/\\\r\n]{1,140}\.(?:xlsx|pptx|docx|zip|json|pdf|csv|txt|md|py|js|ts|html|png|jpg|jpeg|webp|gif|mp3|wav|m4a|ogg|opus|flac|mp4|webm)$/i.test(text);
   const mimeForName = filename => ({
     xlsx:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     pptx:"application/vnd.openxmlformats-officedocument.presentationml.presentation",
     docx:"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     zip:"application/zip",
+    png:"image/png",jpg:"image/jpeg",jpeg:"image/jpeg",webp:"image/webp",gif:"image/gif",
     pdf:"application/pdf",
     json:"application/json",
     py:"text/x-python",js:"text/javascript",
@@ -125,6 +126,17 @@
   const validBytes = (bytes, filename) => {
     if (!bytes || bytes.length < 4 || bytes.length > MAX_BYTES) return false;
     const ext = String(filename || "").split(".").pop().toLowerCase();
+    if (ext === "png") return bytes.length >= 8
+      && [137,80,78,71,13,10,26,10].every((value,index)=>bytes[index]===value);
+    if (ext === "jpg" || ext === "jpeg") return bytes.length >= 4
+      && bytes[0]===255 && bytes[1]===216 && bytes[2]===255;
+    if (ext === "webp") return bytes.length >= 12
+      && String.fromCharCode(...bytes.slice(0,4)) === "RIFF"
+      && String.fromCharCode(...bytes.slice(8,12)) === "WEBP";
+    if (ext === "gif") {
+      const signature=String.fromCharCode(...bytes.slice(0,6));
+      return bytes.length >= 6 && (signature==="GIF87a" || signature==="GIF89a");
+    }
     if (["xlsx","pptx","zip","docx"].includes(ext))
       return bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 3 && bytes[3] === 4;
     if (ext === "json") {
@@ -184,7 +196,7 @@
     // armed by one verified reply button; ordinary preview/navigation links
     // must never be read as binary file handoffs.
     const path = new URL(raw, location.href).pathname.toLowerCase();
-    const fileEndpoint = /\.(?:xlsx|pptx|docx|zip|json|pdf|csv|txt|md|py|js|ts|html|mp3|wav|m4a|ogg|opus|flac|mp4|webm)$/.test(path)
+    const fileEndpoint = /\.(?:xlsx|pptx|docx|zip|json|pdf|csv|txt|md|py|js|ts|html|png|jpg|jpeg|webp|gif|mp3|wav|m4a|ogg|opus|flac|mp4|webm)$/.test(path)
       || /\/(?:download|files?\/download)(?:\/|$)/.test(path);
     if (!blob && !anchor?.hasAttribute?.("download") && !fileEndpoint) {
       stage(session, "download-action-is-preview"); return;
@@ -244,7 +256,7 @@
           || (ext === "xlsx" && type.includes("spreadsheetml.sheet"))
           || (ext === "pptx" && type.includes("presentationml.presentation"))
           || (ext === "json" && type.includes("application/json") && /attachment/i.test(disposition))
-          || (["mp3","wav","m4a","ogg","opus","flac","mp4","webm"].includes(ext)
+          || (["png","jpg","jpeg","webp","gif","mp3","wav","m4a","ogg","opus","flac","mp4","webm"].includes(ext)
               && type.split(";")[0].trim() === expectedMime && /attachment/i.test(disposition));
         const rawName = /filename\*\s*=\s*utf-8''([^;]+)/i.exec(disposition)?.[1]
           || /filename\s*=\s*"?([^";]+)"?/i.exec(disposition)?.[1] || "";

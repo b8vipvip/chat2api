@@ -502,6 +502,11 @@ class MediaArchive:
             for match in MEDIA_PATTERN.finditer(source):
                 if stop is not None:
                     stop.checkpoint()
+                # 📎 is the generated-file handoff namespace. An image MIME
+                # does not make it an inline image: preserve the marker for
+                # GeneratedFileArchive so PNG downloads become file cards.
+                if str(match.group(1) or "").strip().startswith("📎"):
+                    continue
                 image_url = match.group(2)
                 try:
                     if image_url.startswith("data:image/"):

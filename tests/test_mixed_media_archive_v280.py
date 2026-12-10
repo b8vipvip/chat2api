@@ -29,6 +29,10 @@ def file_marker() -> str:
     return "![📎 result.json](data:application/json;base64," + payload + ")"
 
 
+def image_file_marker(filename: str = "design.png") -> str:
+    return f"![📎 {filename}](data:image/png;base64," + base64.b64encode(png()).decode() + ")"
+
+
 class FailingFiles:
     def __init__(self):
         self.calls = []
@@ -133,3 +137,33 @@ def test_formal_terminal_path_calls_cross_media_fail_closed_helper():
     assert "return archive_mixed_reply(" in source
     assert "async def archive_verified_terminal(" in source
     assert "return await archive_once(" in source
+
+
+
+def test_png_download_marker_is_archived_as_a_file_not_an_inline_image(tmp_path):
+    store = MediaArchive(tmp_path, "master")
+    generated = GeneratedFileArchive(store)
+    deferred = DeferredGeneratedFiles(generated)
+    try:
+        result, media, files = archive_mixed_reply(
+            "preview\n" + picture() + "\n" + image_file_marker("design-a.png")
+            + "\n" + image_file_marker("design-b.png"),
+            "owner", "req-png-file", "https://public.example",
+            media_archive=store, deferred_generated_files=deferred,
+        )
+        assert len(media) == 1, "only the ordinary preview belongs to the image archive"
+        assert len(files) == 2, "both 📎 PNGs must become independent downloadable file cards"
+        assert "/api/media/" in result
+        assert "/api/generated-files/pending/" in result
+        assert "data:image/" not in result
+        deferred.pool.shutdown(wait=True)
+        restored = []
+        for file in files:
+            file_id, token = file["url"].rsplit("/", 2)[-2:]
+            restored.append(deferred.read(file_id, token))
+        assert {filename for _, _, filename in restored} == {"design-a.png", "design-b.png"}
+        assert all(content == png() and mime == "image/png"
+                   for content, mime, _ in restored)
+        assert store.public_config()["count"] == 1
+    finally:
+        deferred.pool.shutdown(wait=True)

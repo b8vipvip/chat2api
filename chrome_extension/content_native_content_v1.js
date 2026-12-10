@@ -101,6 +101,7 @@
   }
   const banned = "button,script,style,nav,header,footer,aside,textarea,iframe,canvas,[contenteditable='true']";
   const styleKeys = {
+    position: ["relative","absolute"],
     display: ["block","inline","inline-block","flex","inline-flex","grid","block math","inline math"],
     flexDirection: ["row","row-reverse","column","column-reverse"],
     flexWrap: ["wrap","nowrap"],
@@ -128,6 +129,10 @@
     "marginLeft","marginRight","width","minWidth","maxWidth","height","minHeight",
     "maxHeight","borderRadius","borderWidth","letterSpacing","fontSize","lineHeight"]);
   const length = /^(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%))$/;
+  const insetStyleKeys = new Set(["top","right","bottom","left"]);
+  const insetLength = /^-?(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%))$/;
+  let activePositionedStyles = null;
+  let activeRelativePositionParents = null;
   // Actual table cells in the 2026-11-05 Windows/Linux evidence use
   // e.g. padding:8px 8px 8px 0px. Keep at most four safe length tokens.
   const paddingShorthand = /^(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%))(?:\s+(?:0|\d{1,4}(?:\.\d{1,6})?(?:px|rem|%))){0,3}$/;
@@ -143,7 +148,8 @@
   // Server validates at most 32 style keys per element. Chromium may emit
   // more, so prioritize actual visual styling before optional dimensions.
   const cssList = [...new Set([
-    "display","gridTemplateColumns","flexDirection","flexWrap","gridAutoFlow",
+    "display","position","top","right","bottom","left",
+    "gridTemplateColumns","flexDirection","flexWrap","gridAutoFlow",
     "justifyContent","alignItems","alignContent","justifyItems","objectFit","objectPosition","aspectRatio","textAlign",
     "gridRowStart","gridRowEnd","gridColumnStart","gridColumnEnd","flexGrow","flexShrink","flexBasis","order",
     "color","backgroundColor","borderColor","fontWeight",
@@ -196,16 +202,29 @@
     });
     const markerSlots=Number(hasAuthoredColor)+Number(hasAuthoredTypography);
     const hasBorder=visibleBorder(css);
+    const positionedStyle=activePositionedStyles?.get(element) || null;
     for (const key of cssList) {
       // Reserve bounded slots for the authored color/typography provenance.
       if (Object.keys(obj).length >= (32-markerSlots)) break;
-      const value = String(css[key] || "").trim();
+      let value = String(css[key] || "").trim();
+      if(key==="position") {
+        if(positionedStyle) value="absolute";
+        else if(activeRelativePositionParents?.has(element) || value==="relative") value="relative";
+        else continue;
+      }
+      if(insetStyleKeys.has(key)) {
+        const captured=positionedStyle?.[key]
+          || (css.position==="relative" && insetLength.test(value) ? value : "");
+        if(!captured)continue;
+        value=captured;
+      }
       if(["fontSize","lineHeight","letterSpacing"].includes(key) && !hasAuthoredTypography)continue;
       if(key==="color" && parentColor && value===parentColor && !hasAuthoredColor)continue;
       if(key==="backgroundColor" && transparentColor(value))continue;
       if(key==="borderColor" && !hasBorder)continue;
       if (styleKeys[key]?.includes(value) ||
           allowedLength.has(key) && value.length <= 16 && length.test(value) ||
+          insetStyleKeys.has(key) && value.length <= 16 && insetLength.test(value) ||
           key === "padding" && value.length <= 64 && paddingShorthand.test(value) ||
           key === "borderSpacing" && element.tagName?.toLowerCase()==="table"
             && value.length <= 36 && borderSpacing.test(value) ||
@@ -1900,6 +1919,51 @@
     }
     let root = null;
     const openPortalOwnersForContext=new Map();
+    const previousPositionedStyles=activePositionedStyles;
+    const previousRelativePositionParents=activeRelativePositionParents;
+    const positionScopeRoots=[...(scopedRoots?.length?scopedRoots:[reply]),...portalDialogOwners.keys()];
+    const positionedStyles=new WeakMap();
+    const relativePositionParents=new WeakSet();
+    for(const scopeNode of positionScopeRoots) {
+      const positionedNodes=composedFind(scopeNode,node=>{
+        try{return getComputedStyle(node).position==="absolute";}catch(_){return false;}
+      },128);
+      for(const node of positionedNodes) {
+        const offsetParent=node.offsetParent;
+        const parentInScope=offsetParent instanceof Element
+          && (offsetParent===scopeNode || scopeNode.contains?.(offsetParent));
+        const captureParent=parentInScope ? offsetParent : scopeNode;
+        let rect=null,parentRect=null;
+        try {rect=node.getBoundingClientRect?.();parentRect=captureParent.getBoundingClientRect?.();} catch(_){}
+        const left=Number(rect?.left),top=Number(rect?.top);
+        const parentLeft=Number(parentRect?.left),parentTop=Number(parentRect?.top);
+        if(![left,top,parentLeft,parentTop].every(Number.isFinite))continue;
+        const css=getComputedStyle(node);
+        const useComputed=parentInScope && offsetParent===captureParent;
+        const inset=(primary,secondary,delta)=>{
+          if(useComputed) {
+            for(const key of [primary,secondary]) {
+              const raw=String(css[key]||"").trim();
+              if(raw!=="auto" && insetLength.test(raw))return {[key]:raw};
+            }
+          }
+          if(!Number.isFinite(delta) || Math.abs(delta)>4096)return {};
+          return {[primary]:String(Number(delta.toFixed(3)))+"px"};
+        };
+        const safe={
+          ...inset("left","right",left-parentLeft),
+          ...inset("top","bottom",top-parentTop),
+        };
+        if(!safe.left&&!safe.right || !safe.top&&!safe.bottom)continue;
+        positionedStyles.set(node,safe);
+        let parentPosition="static";
+        try{parentPosition=String(getComputedStyle(captureParent).position||"static");}catch(_){}
+        if(parentPosition==="static")relativePositionParents.add(captureParent);
+      }
+    }
+    activePositionedStyles=positionedStyles;
+    activeRelativePositionParents=relativePositionParents;
+    try {
     if (scopedRoots?.length) {
       const children = [];
       const baseRoots=[...scopedRoots];
@@ -1948,6 +2012,10 @@
       }
     } else {
       root = build(reply, 0);
+    }
+    } finally {
+      activePositionedStyles=previousPositionedStyles;
+      activeRelativePositionParents=previousRelativePositionParents;
     }
     // A partially serialized tree would silently replace the complete
     // canonical Markdown in MV3C. Reject it rather than publish a lie.

@@ -11,7 +11,16 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from .generated_files_v196 import FILE_MARKER
+
 LOG = logging.getLogger(__name__)
+
+
+def _has_unarchived_image_data(text: str) -> bool:
+    # PNG/JPEG/WebP/GIF generated-file markers deliberately share data:image
+    # MIME types with inline pictures. Remove only a fully valid file marker
+    # before checking for image payloads that the media archive failed to own.
+    return "data:image/" in FILE_MARKER.sub("", str(text or ""))
 
 
 def archive_mixed_reply(
@@ -34,7 +43,7 @@ def archive_mixed_reply(
         # Image rewrite must finish completely before starting asynchronous
         # file staging; otherwise pending file jobs could run for a reply that
         # must ultimately be rejected because of leftover image bytes.
-        if "data:image/" in rewritten:
+        if _has_unarchived_image_data(rewritten):
             raise ValueError("Incomplete generated attachment payload")
         if stop is None:
             rewritten, files = deferred_generated_files.rewrite(
@@ -44,7 +53,7 @@ def archive_mixed_reply(
             rewritten, files = deferred_generated_files.rewrite(
                 rewritten, owner, request_id, base_url, stop=stop
             )
-        if "data:image/" in rewritten or "![📎 " in rewritten:
+        if _has_unarchived_image_data(rewritten) or "![📎 " in rewritten:
             raise ValueError("Incomplete generated attachment payload")
         return rewritten, media, files
     except Exception:
