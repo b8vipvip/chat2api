@@ -110,12 +110,13 @@ def test_resource_tool_manifest_and_worker_command_allowlist_are_fixed() -> None
         assert f'"{command}"' in linux_workers
         assert f'"{command}"' in controller_source
     assert "linux_worker_resource_tool_control.py" in dockerfile
+    assert "COPY scripts/linux_worker_resource_diagnostic.py ./scripts/linux_worker_resource_diagnostic.py" in dockerfile
     assert "!scripts/linux_worker_resource_tool_control.py" in ignore
     assert 'resource-diagnostics) resource_diagnostics ;;' in helper
     assert "/bootstrap/worker-resource-diagnostic.json" in control.__file__ or "worker-resource-diagnostic.json" in (
         root / "scripts" / "linux_worker_resource_tool_control.py"
     ).read_text(encoding="utf-8")
-    assert 'id="resourceToolPanel"' in ui_patch or 'id="resourceToolPanel"' not in ui_patch
+    assert 'id="resourceToolPanel"' in ui_patch
     assert 'id="resourceToolWorker"' in ui_patch
     assert 'id="resourceToolStart"' in ui_patch
     assert 'data-worker-tool-select="resource"' in ui_patch

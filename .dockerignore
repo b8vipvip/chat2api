@@ -23,6 +23,7 @@ scripts/*
 !scripts/linux_worker_device_controller.py
 !scripts/linux_worker_resource_tool_control.py
 !scripts/linux_worker_resource_probe.py
+!scripts/linux_worker_resource_diagnostic.py
 !scripts/native_page_diagnostic_v1.py
 !scripts/native_page_tool_control.py
 !scripts/linux_worker_extension_pair.py
