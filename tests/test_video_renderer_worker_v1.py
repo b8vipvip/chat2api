@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image, ImageDraw
@@ -163,3 +165,61 @@ def test_terminal_shot_cache_retention_preserves_recent_and_active_jobs(tmp_path
     assert (old_job / "render_manifest.json").is_file()
     assert (recent_job / "frames").is_dir()
     assert (active_job / "frames").is_dir()
+
+
+def test_renderer_device_auto_selects_visible_nvidia_gpu(monkeypatch):
+    monkeypatch.setenv("VIDEO_RENDER_DEVICE", "auto")
+    monkeypatch.setenv("LIBGL_ALWAYS_SOFTWARE", "1")
+    monkeypatch.setattr(
+        worker.subprocess, "run",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            stdout="OpenGL vendor string: NVIDIA Corporation\nOpenGL renderer string: NVIDIA GeForce RTX 4090",
+            stderr="", returncode=0,
+        ),
+    )
+    result = worker.detect_render_device()
+    assert result["device"] == "gpu"
+    assert result["vendor"] == "NVIDIA Corporation"
+    assert "RTX 4090" in result["renderer"]
+    assert "LIBGL_ALWAYS_SOFTWARE" not in os.environ
+
+
+def test_renderer_device_auto_falls_back_to_llvmpipe(monkeypatch):
+    monkeypatch.setenv("VIDEO_RENDER_DEVICE", "auto")
+    monkeypatch.delenv("LIBGL_ALWAYS_SOFTWARE", raising=False)
+    monkeypatch.setattr(
+        worker.subprocess, "run",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            stdout="OpenGL vendor string: Mesa\nOpenGL renderer string: llvmpipe (LLVM 20.1.0, 256 bits)",
+            stderr="", returncode=0,
+        ),
+    )
+    result = worker.detect_render_device()
+    assert result["device"] == "cpu"
+    assert "llvmpipe" in result["renderer"]
+    assert os.environ["LIBGL_ALWAYS_SOFTWARE"] == "1"
+
+
+def test_renderer_device_gpu_mode_fails_closed_without_hardware(monkeypatch):
+    monkeypatch.setenv("VIDEO_RENDER_DEVICE", "gpu")
+    monkeypatch.setattr(
+        worker.subprocess, "run",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            stdout="OpenGL renderer string: llvmpipe (LLVM software rasterizer)",
+            stderr="", returncode=0,
+        ),
+    )
+    with pytest.raises(RuntimeError, match="GPU rendering was explicitly requested"):
+        worker.detect_render_device()
+
+
+def test_renderer_device_cpu_mode_does_not_probe_display(monkeypatch):
+    monkeypatch.setenv("VIDEO_RENDER_DEVICE", "cpu")
+    monkeypatch.setattr(
+        worker.subprocess, "run",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("display probe should be skipped")),
+    )
+    result = worker.detect_render_device()
+    assert result["device"] == "cpu"
+    assert result["renderer"] == "software fallback"
+    assert os.environ["LIBGL_ALWAYS_SOFTWARE"] == "1"

@@ -112,6 +112,12 @@ def main():
             return result
 
         first = run_attempt("smoke-lease-1", scene)
+        manifest = json.loads((job / "render_manifest.json").read_text(encoding="utf-8"))
+        renderer = manifest.get("renderer")
+        if not isinstance(renderer, dict) or renderer.get("device") not in {"cpu", "gpu"}:
+            raise RuntimeError("renderer did not record its selected CPU/GPU device")
+        if not renderer.get("renderer"):
+            raise RuntimeError("renderer did not record its OpenGL renderer identity")
         frames = job / "frames"
         checkpoints = job / "shot_checkpoints"
         previews = job / "shot_previews"

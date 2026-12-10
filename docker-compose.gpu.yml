@@ -1,0 +1,9 @@
+services:
+  video-renderer:
+    # Optional NVIDIA runtime overlay. Install NVIDIA Container Toolkit on the host
+    # before using this file; the default compose stack remains CPU-safe.
+    gpus: all
+    environment:
+      VIDEO_RENDER_DEVICE: gpu
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: graphics,compute,utility,display

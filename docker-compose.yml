@@ -39,6 +39,7 @@ services:
       VIDEO_JOBS_DIR: /var/lib/chat2api/video-generation
       VIDEO_POLL_SECONDS: "2"
       VIDEO_MAX_JOB_SECONDS: "1800"
+      VIDEO_RENDER_DEVICE: ${VIDEO_RENDER_DEVICE:-auto}
       HOME: /tmp
       TMPDIR: /tmp
     volumes:

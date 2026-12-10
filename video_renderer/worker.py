@@ -37,6 +37,53 @@ SHOT_PREVIEW_RETENTION_SECONDS = max(
 SHUTDOWN = threading.Event()
 
 
+def detect_render_device() -> dict[str, str]:
+    """Select hardware OpenGL when visible; otherwise use an explicit software fallback."""
+    requested = str(os.environ.get("VIDEO_RENDER_DEVICE", "auto") or "auto").strip().lower()
+    if requested not in {"auto", "gpu", "cpu"}:
+        raise RuntimeError("VIDEO_RENDER_DEVICE must be auto, gpu, or cpu")
+    renderer = ""
+    vendor = ""
+    if requested != "cpu":
+        try:
+            probe = subprocess.run(
+                ["xvfb-run", "--auto-servernum", "glxinfo", "-B"],
+                capture_output=True, text=True, timeout=15, check=False,
+            )
+            report = (probe.stdout or "") + "\n" + (probe.stderr or "")
+            for line in report.splitlines():
+                if "OpenGL renderer string:" in line:
+                    renderer = line.split(":", 1)[1].strip()
+                elif "OpenGL vendor string:" in line:
+                    vendor = line.split(":", 1)[1].strip()
+        except (OSError, subprocess.SubprocessError):
+            renderer = ""
+            vendor = ""
+    software_renderer = any(
+        marker in renderer.lower()
+        for marker in ("llvmpipe", "softpipe", "swrast", "lavapipe", "software rasterizer")
+    )
+    hardware_available = bool(renderer) and not software_renderer
+    if requested == "gpu" and not hardware_available:
+        raise RuntimeError(
+            "GPU rendering was explicitly requested but no hardware OpenGL renderer is visible; "
+            "install NVIDIA Container Toolkit and start with docker-compose.gpu.yml"
+        )
+    if requested == "cpu" or not hardware_available:
+        os.environ["LIBGL_ALWAYS_SOFTWARE"] = "1"
+        device = "cpu"
+    else:
+        os.environ.pop("LIBGL_ALWAYS_SOFTWARE", None)
+        device = "gpu"
+    return {
+        "requested": requested,
+        "device": device,
+        "engine": "BLENDER_EEVEE_NEXT",
+        "vendor": vendor[:160],
+        "renderer": renderer[:240] or ("software fallback" if device == "cpu" else "unknown"),
+    }
+
+
 class JobCancelled(Exception):
     pass
 
@@ -481,6 +528,7 @@ def _process_task_locked(task: dict[str, Any]) -> None:
     job_dir.mkdir(parents=True, exist_ok=True)
     scene_spec = json.loads(task["scene_spec_json"])
     parameters = json.loads(task["parameters_json"])
+    renderer_device = detect_render_device()
     scene_path = job_dir / "scene_spec.json"
     parameters_path = job_dir / "parameters.json"
     write_json(scene_path, scene_spec)
@@ -584,12 +632,14 @@ def _process_task_locked(task: dict[str, Any]) -> None:
             raise JobCancelled("task cancelled after rendering")
 
         update_task(task_id, lease, status="validating", stage="逐镜头帧完整性和画面抽样检查", progress=70)
-        inspect_shot_frames(
+        render_manifest = inspect_shot_frames(
             frames_dir, shots, parameters,
             job_dir / "review_contact_sheet.jpg",
             job_dir / "render_manifest.json",
             preview_dir,
         )
+        render_manifest["renderer"] = renderer_device
+        write_json(job_dir / "render_manifest.json", render_manifest)
 
         audio_path = job_dir / "ambience.wav"
         audio_enabled = bool(parameters.get("audio"))
