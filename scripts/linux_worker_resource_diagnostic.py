@@ -134,6 +134,8 @@ def _chrome_type(comm: str, cmdline: str) -> str | None:
     name = comm.strip().lower()
     if name not in CHROME_NAMES and "chrome" not in name:
         return None
+    if "crashpad" in name:
+        return "crashpad"
     match = re.search(r"(?:^|\x00)--type=([a-zA-Z0-9_-]{1,48})(?:\x00|$)", cmdline)
     if match:
         value = match.group(1).lower()
@@ -202,13 +204,17 @@ def _process_snapshot(proc_root: Path = Path("/proc")) -> dict[str, Any]:
         candidates.append(row)
         if chrome_type:
             chrome_rows.append(row)
-    selected_ids = {row["pid"] for row in sorted(candidates, key=lambda x: x["rss_bytes"], reverse=True)[:60]}
-    selected_ids.update(row["pid"] for row in chrome_rows)
-    selected_ids = set(sorted(selected_ids)[:MAX_PROCESSES] if len(selected_ids) > MAX_PROCESSES else selected_ids)
-    by_pid = {row["pid"]: row for row in candidates}
+    top_rows = sorted(candidates, key=lambda x: x["rss_bytes"], reverse=True)[:60]
+    chrome_sorted = sorted(chrome_rows, key=lambda x: x["rss_bytes"], reverse=True)
+    ordered_rows = []
+    seen_ids = set()
+    for candidate in top_rows + chrome_sorted:
+        if candidate["pid"] in seen_ids or len(ordered_rows) >= MAX_PROCESSES:
+            continue
+        seen_ids.add(candidate["pid"])
+        ordered_rows.append(candidate)
     selected: list[dict[str, Any]] = []
-    for pid in selected_ids:
-        row = by_pid.get(pid)
+    for row in ordered_rows:
         if not row:
             continue
         memory = _parse_smaps_rollup(_read(row["_path"] / "smaps_rollup", 160_000))
@@ -387,6 +393,47 @@ def _cdp_snapshot(slot: int) -> dict[str, Any]:
     return result
 
 
+def _cpu_utilization(sample_seconds: float = 0.25) -> float | None:
+    def counters():
+        line = (_read(Path("/proc/stat"), 4000).splitlines() or [""])[0]
+        parts = line.split()
+        if not parts or parts[0] != "cpu":
+            return None
+        try:
+            values = [int(value) for value in parts[1:]]
+        except ValueError:
+            return None
+        if len(values) < 4:
+            return None
+        return sum(values), values[3] + (values[4] if len(values) > 4 else 0)
+    first = counters()
+    if not first:
+        return None
+    time.sleep(max(0.05, min(0.5, sample_seconds)))
+    second = counters()
+    if not second:
+        return None
+    total_delta = second[0] - first[0]
+    idle_delta = second[1] - first[1]
+    if total_delta <= 0:
+        return None
+    return round(max(0.0, min(100.0, (total_delta - idle_delta) * 100.0 / total_delta)), 2)
+
+
+def _vmstat_snapshot() -> dict[str, int]:
+    allowed = {"pswpin", "pswpout", "pgmajfault", "pgscan_kswapd", "pgscan_direct",
+               "pgsteal_kswapd", "pgsteal_direct", "oom_kill"}
+    result = {}
+    for line in _read(Path("/proc/vmstat"), 80_000).splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] in allowed:
+            try:
+                result[parts[0]] = max(0, int(parts[1]))
+            except ValueError:
+                pass
+    return result
+
+
 def _host_snapshot(slot: int) -> dict[str, Any]:
     mem = _parse_meminfo(_read(Path("/proc/meminfo"), 100_000))
     total = mem.get("MemTotal")
@@ -413,7 +460,9 @@ def _host_snapshot(slot: int) -> dict[str, Any]:
         "boot_id": _read(Path("/proc/sys/kernel/random/boot_id"), 100).strip(),
         "uptime_seconds": max(0, int(uptime)),
         "cpu_count": os.cpu_count() or 0,
+        "cpu_utilization_percent_sample": _cpu_utilization(),
         "load_average": load,
+        "vmstat_counters": _vmstat_snapshot(),
         "memory_total_bytes": total,
         "memory_available_bytes": available,
         "memory_available_percent": round(available * 100.0 / total, 2) if total else None,
