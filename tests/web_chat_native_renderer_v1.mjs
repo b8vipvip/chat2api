@@ -242,9 +242,9 @@ const typographyOnlySnapshot={
   },children:[{tag:"p",text:"原生字体层级和行距"}]}
 };
 assert.equal(renderer.validateSnapshot(typographyOnlySnapshot),true);
-const typographyHost=new FakeElement("host");
-assert.equal(renderer.renderNativeSnapshot(typographyHost,typographyOnlySnapshot),true);
-const typographyRoot=findClass(typographyHost,"native-layout-container");
+const rootAuthoredTypographyHost=new FakeElement("host");
+assert.equal(renderer.renderNativeSnapshot(rootAuthoredTypographyHost,typographyOnlySnapshot),true);
+const typographyRoot=findClass(rootAuthoredTypographyHost,"native-layout-container");
 assert.ok(typographyRoot,"authored typography on the root must prevent wrapper flattening");
 assert.equal(typographyRoot.classList.contains("native-reply-flow"),false);
 assert.equal(typographyRoot.style.fontSize,"14px");
