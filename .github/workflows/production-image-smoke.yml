@@ -221,9 +221,9 @@ jobs:
           resource_ui_patch = Path("/app/app/worker_probe_ui_patch.py").read_text()
           resource_ui = Path("/app/app/admin_worker_tools_v1.js").read_text()
           assert "MIN_CONTROLLER_REVISION = 129" in resource_api
-          assert '@app.post("/api/admin/worker-tools/resource/jobs/{job_id}/cancel")' in resource_api
-          assert 'id="resourceToolStop"' in resource_ui_patch
-          assert 'id="resourceToolExport"' in resource_ui_patch
+          assert "@app.post(\"/api/admin/worker-tools/resource/jobs/{job_id}/cancel\")" in resource_api
+          assert "id=\"resourceToolStop\"" in resource_ui_patch
+          assert "id=\"resourceToolExport\"" in resource_ui_patch
           assert "resourceToolStop" in resource_ui and "resourceToolExportLatest" in resource_ui
           assert "helper_exit_code" in controller
           assert "provision) provision" in controller_helper and "chat2api-xray.service" in controller_helper
