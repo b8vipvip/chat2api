@@ -59,6 +59,7 @@
     $("videoReviewRenderButton").addEventListener("click",()=>maybeReviewRenderedTask(state.activeTask,true));
     $("videoGithubAuthorizeButton").addEventListener("click",()=>window.location.assign("/api/user/plugins/oauth/github/start?access=write"));
     $("videoCancelButton").addEventListener("click",cancelTask);
+    $("videoRetryRenderButton").addEventListener("click",retryRender);
     $("videoViewSceneButton").addEventListener("click",()=>{$("videoSceneDetails").hidden=false;$("videoSceneDetails").open=!$("videoSceneDetails").open;});
     $("videoNewProjectButton").addEventListener("click",newProject);
   }
@@ -318,6 +319,8 @@
     const activeIndex=order.indexOf(stage);
     document.querySelectorAll("#videoProgressSteps li").forEach(item=>{const index=order.indexOf(item.dataset.stage);item.classList.toggle("active",index===activeIndex && task.status!=="completed");item.classList.toggle("done",task.status==="completed" || (activeIndex>=0 && index<activeIndex));});
     $("videoCancelButton").hidden=!active;
+    $("videoRetryRenderButton").hidden=!(["failed","stalled"].includes(task.status) && task.scene_spec && !task.cancel_requested && task.stage!=="最终画面检查未通过");
+    $("videoRetryRenderButton").disabled=state.busy;
     $("videoResultActions").hidden=task.status!=="completed";
     $("videoSceneDetails").hidden=!task.scene_spec;
     if(task.scene_spec)$("videoSceneSpec").textContent=JSON.stringify(task.scene_spec,null,2);
@@ -339,6 +342,19 @@
       else if(task.status==="completed"){stopPolling();await maybeReviewRenderedTask(task);}
       else stopPolling();
     }catch(err){error(err.message || "无法读取视频任务");}
+  }
+  async function retryRender(){
+    if(!state.activeId || state.busy)return;
+    const id=state.activeId;
+    busy(true,"正在恢复分镜…");error("");
+    try{
+      const task=await api("/api/user/video/tasks/"+encodeURIComponent(id)+"/retry-render",{method:"POST"});
+      if(state.activeId!==id)return;
+      state.reviewAttemptedForTask="";renderTask(task);await loadProject(id);
+      if(state.activeId!==id)return;
+      startPolling();await refreshTasks();toast("已恢复渲染，优先复用通过校验的分镜");
+    }catch(err){error(err.message || "恢复分镜失败");}
+    finally{busy(false);if(state.activeTask)renderTask(state.activeTask);}
   }
   async function cancelTask(){
     if(!state.activeId)return;

@@ -635,6 +635,28 @@ class VideoGenerationStore:
             updated = conn.execute("SELECT * FROM video_tasks WHERE id=?", (task_id,)).fetchone()
         return self._task(updated)
 
+    def retry_render(self, task_id: str, user_id: str, owner_key_id: str) -> dict[str, Any] | None:
+        with self._db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM video_tasks WHERE id=? AND owner_user_id=? AND owner_key_id=?",
+                (task_id, user_id, owner_key_id),
+            ).fetchone()
+            if row is None:
+                return None
+            if (row["status"] not in {"failed", "stalled"} or not row["scene_spec_json"]
+                    or row["cancel_requested"] or row["renderer_lease"]
+                    or row["stage"] == "最终画面检查未通过"):
+                raise ValueError("当前任务没有可重试的渲染阶段")
+            conn.execute(
+                """UPDATE video_tasks SET status='queued',stage='等待恢复未完成分镜',
+                   progress=12,error='',output_relpath='',output_sha256='',output_bytes=0,
+                   completed_at='',lease_expires_at=0,updated_at=? WHERE id=?""",
+                (_now(), task_id),
+            )
+            updated = conn.execute("SELECT * FROM video_tasks WHERE id=?", (task_id,)).fetchone()
+        return self._task(updated)
+
     def cancel_task(self, task_id: str, user_id: str, owner_key_id: str) -> dict[str, Any] | None:
         now = _now()
         with self._db() as conn:
@@ -979,6 +1001,18 @@ def install_video_generation_v1(
         if updated is None:
             raise HTTPException(status_code=404, detail="video task not found", headers=_PRIVATE_HEADERS)
         return JSONResponse(updated, headers=_PRIVATE_HEADERS)
+
+    @app.post("/api/user/video/tasks/{task_id}/retry-render")
+    async def user_video_retry_render(task_id: str, request: Request) -> Response:
+        user, principal = await identity(request, mutation=True)
+        task_or_404(task_id, str(user["user_id"]), principal.key_id)
+        try:
+            task = store.retry_render(task_id, str(user["user_id"]), principal.key_id)
+        except ValueError as error:
+            raise HTTPException(409, detail=str(error), headers=_PRIVATE_HEADERS) from None
+        if task is None:
+            raise HTTPException(404, detail="video task not found", headers=_PRIVATE_HEADERS)
+        return JSONResponse(task, headers=_PRIVATE_HEADERS)
 
     @app.post("/api/user/video/tasks/{task_id}/cancel")
     async def user_video_cancel_task(task_id: str, request: Request) -> Response:

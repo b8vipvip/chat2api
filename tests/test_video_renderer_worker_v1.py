@@ -74,3 +74,42 @@ def test_inspect_shot_frames_rejects_missing_frame(tmp_path, monkeypatch):
             tmp_path / "review_contact_sheet.jpg",
             tmp_path / "render_manifest.json",
         )
+
+
+def test_shot_checkpoint_reuses_only_verified_identical_frames(tmp_path, monkeypatch):
+    frames = tmp_path / "frames"
+    frames.mkdir()
+    refs = tmp_path / "references"
+    refs.mkdir()
+    reference = refs / "ref.png"
+    reference.write_bytes(b"reference v1")
+    monkeypatch.setattr(worker, "render_dimensions", lambda _parameters: (64, 36))
+    shot = {"id": "shot_01", "start_frame": 1, "end_frame": 3}
+    scene = {"shots": [shot], "objects": []}
+    parameters = {"fps": 24}
+    for number in range(1, 4):
+        _write_frame(frames / ("frame_%04d.png" % number))
+    checkpoint = tmp_path / "shot_01.json"
+    key = worker.shot_fingerprint(scene, parameters, refs, "renderer-v1")
+    assert not worker.load_shot_checkpoint(checkpoint, key, frames, shot)
+    worker.save_shot_checkpoint(checkpoint, key, frames, shot, parameters)
+    assert worker.load_shot_checkpoint(checkpoint, key, frames, shot)
+    assert not worker.load_shot_checkpoint(checkpoint, "different-key", frames, shot)
+    assert key != worker.shot_fingerprint(scene, {"fps": 30}, refs, "renderer-v1")
+    assert key != worker.shot_fingerprint(scene, parameters, refs, "renderer-v2")
+    reference.write_bytes(b"reference v2")
+    assert key != worker.shot_fingerprint(scene, parameters, refs, "renderer-v1")
+    (frames / "frame_0002.png").write_bytes(b"corrupt")
+    assert not worker.load_shot_checkpoint(checkpoint, key, frames, shot)
+
+
+def test_failed_shot_never_publishes_checkpoint(tmp_path, monkeypatch):
+    frames = tmp_path / "frames"
+    frames.mkdir()
+    monkeypatch.setattr(worker, "render_dimensions", lambda _parameters: (64, 36))
+    _write_frame(frames / "frame_0001.png")
+    shot = {"id": "shot_01", "start_frame": 1, "end_frame": 2}
+    checkpoint = tmp_path / "shot_01.json"
+    with pytest.raises(RuntimeError, match="missing rendered frame"):
+        worker.save_shot_checkpoint(checkpoint, "key", frames, shot, {"fps": 24})
+    assert not checkpoint.exists()

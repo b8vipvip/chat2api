@@ -378,7 +378,80 @@ def inspect_shot_frames(
     return manifest
 
 
+def shot_fingerprint(scene: dict[str, Any], parameters: dict[str, Any],
+                     reference_dir: Path, renderer_version: str) -> str:
+    references = []
+    for path in sorted(reference_dir.iterdir()):
+        if path.is_symlink() or not path.is_file():
+            raise RuntimeError("unexpected reference asset")
+        references.append([path.name, sha256_file(path)])
+    return hashlib.sha256(json.dumps(
+        [renderer_version, scene, parameters, references],
+        sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+    ).encode("utf-8")).hexdigest()
+
+
+def shot_frame_paths(frames_dir: Path, shot: dict[str, Any]) -> list[Path]:
+    return [frames_dir / ("frame_%04d.png" % n)
+            for n in range(int(shot["start_frame"]), int(shot["end_frame"]) + 1)]
+
+
+def load_shot_checkpoint(checkpoint: Path, fingerprint: str,
+                         frames_dir: Path, shot: dict[str, Any]) -> bool:
+    try:
+        if checkpoint.is_symlink() or not checkpoint.is_file():
+            return False
+        data = json.loads(checkpoint.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("fingerprint") != fingerprint:
+            return False
+        paths = shot_frame_paths(frames_dir, shot)
+        hashes = data.get("frames")
+        if not isinstance(hashes, dict) or set(hashes) != {p.name for p in paths}:
+            return False
+        return all(not p.is_symlink() and p.is_file() and p.stat().st_size > 0
+                   and sha256_file(p) == hashes[p.name] for p in paths)
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def save_shot_checkpoint(checkpoint: Path, fingerprint: str,
+                         frames_dir: Path, shot: dict[str, Any],
+                         parameters: dict[str, Any]) -> None:
+    inspect_shot_frames(frames_dir, [shot], parameters,
+                        checkpoint.with_suffix(".jpg"), checkpoint.with_suffix(".report.json"))
+    write_json(checkpoint, {
+        "fingerprint": fingerprint,
+        "frames": {p.name: sha256_file(p) for p in shot_frame_paths(frames_dir, shot)},
+    })
+
+
 def process_task(task: dict[str, Any]) -> None:
+    # The renderer runs in Linux. Fence a prior worker whose DB lease expired.
+    import fcntl
+    task_id, lease = task["id"], task["renderer_lease"]
+    job_dir = ROOT / "jobs" / task_id
+    try:
+        if job_dir.is_symlink() or not job_dir.resolve().is_relative_to((ROOT / "jobs").resolve()):
+            raise RuntimeError("unsafe video task directory")
+        job_dir.mkdir(parents=True, exist_ok=True)
+        with (job_dir / ".render.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                update_task(task_id, lease, status="queued", stage="等待上一渲染进程退出", progress=12)
+                SHUTDOWN.wait(POLL_SECONDS)
+                return
+            if task_cancel_requested(task_id, lease):
+                update_task(task_id, lease, status="cancelled", stage="任务已取消", progress=0)
+                return
+            _process_task_locked(task)
+    except Exception as error:
+        update_task(task_id, lease, status="failed", stage="渲染初始化失败", progress=0, error=str(error))
+    finally:
+        _current_lease[0] = ""
+
+
+def _process_task_locked(task: dict[str, Any]) -> None:
     task_id = task["id"]
     lease = task["renderer_lease"]
     _current_lease[0] = lease
@@ -396,9 +469,18 @@ def process_task(task: dict[str, Any]) -> None:
     reference_dir = job_dir / "references"
     reference_dir.mkdir(parents=True, exist_ok=True)
     frames_dir = job_dir / "frames"
-    if frames_dir.exists():
-        shutil.rmtree(frames_dir)
-    frames_dir.mkdir(parents=True)
+    checkpoints = job_dir / "shot_checkpoints"
+    for directory in (frames_dir, checkpoints):
+        if directory.is_symlink():
+            raise RuntimeError("unsafe shot cache directory")
+        directory.mkdir(parents=True, exist_ok=True)
+    renderer_version = sha256_file(Path(__file__)) + ":" + sha256_file(
+        Path(__file__).with_name("render_scene.py")
+    )
+    blender_binary = Path(shutil.which("blender") or "/usr/bin/blender").stat()
+    renderer_version += ":%s:%s" % (blender_binary.st_size, blender_binary.st_mtime_ns)
+    for name in ("review_contact_sheet.jpg", "render_manifest.json"):
+        (job_dir / name).unlink(missing_ok=True)
     output_path = job_dir / "output.mp4"
     if output_path.exists():
         output_path.unlink()
@@ -428,6 +510,16 @@ def process_task(task: dict[str, Any]) -> None:
             write_json(shot_scene_path, shot_scene)
             start_frame, end_frame = int(shot["start_frame"]), int(shot["end_frame"])
             progress = 20 + int(45 * index / max(1, len(shots)))
+            checkpoint = checkpoints / ("shot_%02d.json" % (index + 1))
+            fingerprint = shot_fingerprint(shot_scene, parameters, reference_dir, renderer_version)
+            if load_shot_checkpoint(checkpoint, fingerprint, frames_dir, shot):
+                update_task(task_id, lease, status="rendering",
+                            stage="复用已校验分镜 %d/%d（%s）" % (index + 1, len(shots), shot.get("id", "")),
+                            progress=progress)
+                continue
+            checkpoint.unlink(missing_ok=True)
+            for frame in shot_frame_paths(frames_dir, shot):
+                frame.unlink(missing_ok=True)
             update_task(
                 task_id, lease, status="rendering",
                 stage="Blender 独立渲染分镜 %d/%d（%s）" % (index + 1, len(shots), shot.get("id", "")),
@@ -454,7 +546,14 @@ def process_task(task: dict[str, Any]) -> None:
                     "Blender shot %s omitted %d frames: %s"
                     % (shot.get("id", ""), len(missing), ", ".join(missing[:8]))
                 )
+            if task_cancel_requested(task_id, lease):
+                raise JobCancelled("task cancelled before shot checkpoint")
+            save_shot_checkpoint(checkpoint, fingerprint, frames_dir, shot, parameters)
         total_frames = int(parameters["duration_seconds"]) * int(parameters["fps"])
+        expected_names = {"frame_%04d.png" % n for n in range(1, total_frames + 1)}
+        for stale in frames_dir.glob("frame_*.png"):
+            if stale.name not in expected_names:
+                stale.unlink()
         frames = sorted(frames_dir.glob("frame_*.png"))
         if len(frames) != total_frames:
             raise RuntimeError("Blender produced %d frames; expected %d" % (len(frames), total_frames))
@@ -514,6 +613,7 @@ def process_task(task: dict[str, Any]) -> None:
             progress=100, output_path=output_path, output_sha256=digest, output_bytes=size,
         )
         shutil.rmtree(frames_dir, ignore_errors=True)
+        shutil.rmtree(checkpoints, ignore_errors=True)
         shutil.rmtree(shot_specs_dir, ignore_errors=True)
         if audio_path.exists():
             audio_path.unlink()

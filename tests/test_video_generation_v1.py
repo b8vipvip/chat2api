@@ -374,3 +374,25 @@ def test_video_project_github_sync_writes_files_and_requires_verified_commit(tmp
     assert any(path.endswith("stages/S01/render_shot.py") for _, path in calls)
     persisted = workflow.get(task["id"], "user-a", "key-a")
     assert persisted["stages"][0]["commit_sha"] == commit_sha
+
+
+def test_retry_failed_render_keeps_scene_and_owner_scope(tmp_path):
+    store = VideoGenerationStore(tmp_path)
+    task = store.create_task(
+        user_id="user-a", owner_key_id="key-a", prompt="Moon", negative_prompt="",
+        model="default", parameters=validate_video_parameters({}), reference_file_ids=[],
+    )
+    task_id = task["id"]
+    scene = validate_scene_spec(valid_scene(), task["parameters"])
+    store.set_scene_spec(task_id, "user-a", "key-a", scene)
+    store.set_renderer_progress(task_id, status="failed", stage="渲染失败", progress=0, error="timeout")
+    assert store.retry_render(task_id, "user-b", "key-b") is None
+    restored = store.retry_render(task_id, "user-a", "key-a")
+    assert restored["status"] == "queued"
+    assert restored["scene_spec"] == scene
+    assert not restored["error"]
+    with pytest.raises(ValueError):
+        store.retry_render(task_id, "user-a", "key-a")
+    store.set_renderer_progress(task_id, status="failed", stage="最终画面检查未通过", progress=0)
+    with pytest.raises(ValueError):
+        store.retry_render(task_id, "user-a", "key-a")
