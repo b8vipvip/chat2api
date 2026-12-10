@@ -1,8 +1,9 @@
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from fastapi.testclient import TestClient
 from app.config import Settings
-from app.main import create_app
+from app.main import create_app, _publish_worker_event_with_native_snapshot_persistence
 
 def _publish_verified_native_fixture(app, request_id, owner, snapshot):
     """These route tests exercise authenticated display, not finality failure.
@@ -24,6 +25,43 @@ def _publish_verified_native_fixture(app, request_id, owner, snapshot):
             })
         asyncio.run(record_ack())
     return app.state.native_content.publish(request_id, owner, snapshot)
+
+
+
+def test_native_snapshot_is_persisted_before_broker_releases_completed_request():
+    request_id = "req_native_terminal_order123"
+    state = SimpleNamespace(
+        diagnostics={}, terminal_event_type=None, completed_mono=None,
+    )
+    order = []
+
+    class Telemetry:
+        def get(self, rid):
+            assert rid == request_id
+            return {"api_key_id": "key_native_owner"}
+
+    class NativeContent:
+        def persist(self, rid, owner):
+            order.append(("persist", rid, owner))
+            return True
+
+    class Broker:
+        async def publish_worker_event(self, rid, message, **kwargs):
+            assert rid == request_id
+            assert message["type"] == "chat.completed"
+            assert state.diagnostics["native_snapshot_persisted"] is True
+            order.append(("broker", rid))
+            return True
+
+    accepted = asyncio.run(_publish_worker_event_with_native_snapshot_persistence(
+        Broker(), NativeContent(), Telemetry(), request_id, state,
+        "chat.completed", {"type": "chat.completed", "text": "final reply"},
+    ))
+    assert accepted is True
+    assert order == [
+        ("persist", request_id, "key_native_owner"),
+        ("broker", request_id),
+    ]
 
 
 def test_native_sidecar_is_authenticated_and_independent_of_terminal(tmp_path: Path):

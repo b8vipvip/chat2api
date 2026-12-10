@@ -151,10 +151,45 @@ def _native_snapshot_persist_best_effort(
     except Exception:
         diagnostics["native_snapshot_persist_error"] = "persistence-failed"
         logger.exception(
-            "Broker accepted terminal but native snapshot persistence failed request_id=%s",
+            "Native snapshot persistence failed request_id=%s",
             request_id,
         )
         return False
+
+
+async def _publish_worker_event_with_native_snapshot_persistence(
+    broker: Any,
+    native_content: Any,
+    telemetry: Any,
+    request_id: str,
+    active_state: Any,
+    message_type: str,
+    message: dict[str, Any],
+    **publish_kwargs: Any,
+) -> bool:
+    """Persist a completed request's native sidecar before Broker wakes its waiter.
+
+    The Worker has already committed the request-owned snapshot before sending
+    chat.completed. Persist it before publish_worker_event resolves the request
+    future; otherwise the API handler can compute native finality while this
+    disk-persistence proof is still pending.
+    """
+    if (
+        message_type == "chat.completed"
+        and active_state is not None
+        and getattr(active_state, "terminal_event_type", None) is None
+        and getattr(active_state, "completed_mono", None) is None
+    ):
+        row = telemetry.get(request_id) or {}
+        owner = str(row.get("api_key_id") or "")
+        diagnostics = getattr(active_state, "diagnostics", None)
+        if isinstance(diagnostics, dict):
+            diagnostics["native_snapshot_persisted"] = _native_snapshot_persist_best_effort(
+                native_content, request_id, owner, diagnostics,
+            )
+    return await broker.publish_worker_event(
+        request_id, message, **publish_kwargs,
+    )
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -5431,8 +5466,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                     )
                             # The Broker repeats the socket/assignment check at
                             # its publication boundary; the lock is already held.
-                            accepted = await broker.publish_worker_event(
+                            accepted = await _publish_worker_event_with_native_snapshot_persistence(
+                                broker,
+                                native_content,
+                                telemetry,
                                 request_id,
+                                active_state,
+                                message_type,
                                 message,
                                 client_id=client_id,
                                 websocket=websocket,
@@ -5537,17 +5577,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             ),
                             "recovered": False,
                         })
-                    if accepted and message_type == "chat.completed" and active_state:
-                        row = telemetry.get(request_id) or {}
-                        owner = str(row.get("api_key_id") or "")
-                        # This is the actual disk-persistence proof; the
-                        # earlier per-chunk ACK establishes only validated,
-                        # in-memory publication. Neither result owns terminal.
-                        active_state.diagnostics["native_snapshot_persisted"] = (
-                            _native_snapshot_persist_best_effort(
-                                native_content, request_id, owner, active_state.diagnostics,
-                            )
-                        )
                     if record_terminal_receipt:
                         active_state.diagnostics["terminal_transport_broker_accepted"] = bool(accepted)
                         # Persist acknowledgement as an observation, never as

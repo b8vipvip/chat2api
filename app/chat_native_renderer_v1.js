@@ -1723,14 +1723,27 @@
     return [top,"min("+right+", 5%)",bottom,"min("+left+", 5%)"]
       .map(item=>item.replace(/min\(0, 5%\)/g,"0")).join(" ");
   }
+  function nativeNodeHasPresentation(value) {
+    const style=value?.style && typeof value.style==="object" ? value.style : {};
+    const borderWidth=Number.parseFloat(String(style.borderWidth || "0"));
+    const hasBackground=Boolean(style.backgroundColor);
+    const hasBorder=Number.isFinite(borderWidth) && borderWidth>0 && Boolean(style.borderColor);
+    const hasPadding=typeof style.padding==="string"
+      && style.padding.split(/\s+/).some(part=>Number.parseFloat(part)>0);
+    // Root wrappers are flattened only when they carry no visible surface,
+    // meaningful inset, or authored foreground color.
+    return hasBackground || hasBorder || hasPadding || style.colorSource==="authored";
+  }
+
   function applyCapturedStyle(element,value,depth,context) {
     const tag=value.tag;
     const layout=context.layouts.get(value);
     const shell=layout?.tableShell;
-    // The reply root is a transport envelope, not an authored element.
-    // Do not replay its computed styles; child elements retain their authored
-    // colors, layout and borders where the native renderer allows them.
-    const envelope=depth===0 && tag==="div" && !value.control && !value.interaction_id;
+    const hasPresentation=nativeNodeHasPresentation(value);
+    // A styled root DIV may itself be ChatGPT's answer card. Keep its
+    // background, border, radius, padding and authored text color.
+    const envelope=depth===0 && tag==="div" && !value.control && !value.interaction_id
+      && !hasPresentation;
     const layoutContainer=tag==="div" && !shell && !envelope;
     const flow=TEXT_FLOW_TAGS.has(tag) || (tag==="div" && (depth===0 || layout?.prose));
     // Inline-block citation/text fragments also inherit measured Worker
@@ -1778,7 +1791,10 @@
       if (layout?.prose && ["p","ul","ol","li","h1","h2","h3","h4","blockquote","pre"].includes(tag) &&
           ["marginTop","marginBottom"].includes(key)) continue;
       if (tag==="pre" && ["whiteSpace","wordBreak","overflowWrap","padding","boxSizing"].includes(key)) continue;
-      if (tag==="div" && layout?.prose && ["padding","boxSizing","alignSelf","justifySelf","whiteSpace"].includes(key)) continue;
+      if (tag==="div" && layout?.prose && key==="padding" && !hasPresentation) continue;
+      if (tag==="div" && layout?.prose && ["boxSizing","alignSelf","justifySelf","whiteSpace"].includes(key)) continue;
+      // A prose-shaped DIV can still be a real native card. Preserve its
+      // inset when the captured node carries its own presentation.
       if (TABLE_TAGS.has(tag) && TABLE_GEOMETRY.has(key)) continue;
       element.style[key]=item;
     }

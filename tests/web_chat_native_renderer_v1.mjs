@@ -207,6 +207,51 @@ assert.equal(restoredLabel.style.color,"#008000");
 assert.equal(restoredLabel.style.backgroundColor,"#e6f4ea");
 
 assert.equal(restoredLabel.style.borderColor,"#b7dfc2");
+assert.ok(findClass(renderedHost,"native-reply-flow"),
+  "an unstyled top-level DIV remains a transport envelope");
+
+// A native card can be the top-level reply node or a nested prose-shaped DIV.
+// Both forms must retain their real border, background and padding.
+const rootCardSnapshot={
+  version:1,revision:6,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",style:{
+    backgroundColor:"#f8fafc",borderColor:"#d7dee8",borderWidth:"1px",
+    borderStyle:"solid",borderRadius:"12px",padding:"16px 18px",
+    color:"#202124",colorSource:"authored"
+  },children:[{tag:"p",text:"已成功写入 GitHub"}]}
+};
+assert.equal(renderer.validateSnapshot(rootCardSnapshot),true);
+const rootCardHost=new FakeElement("host");
+assert.equal(renderer.renderNativeSnapshot(rootCardHost,rootCardSnapshot),true);
+const restoredRootCard=findClass(rootCardHost,"native-layout-container");
+assert.ok(restoredRootCard,"styled root DIV must be rendered as a native card");
+assert.equal(restoredRootCard.classList.contains("native-reply-flow"),false);
+assert.equal(restoredRootCard.style.backgroundColor,"#f8fafc");
+assert.equal(restoredRootCard.style.borderColor,"#d7dee8");
+assert.equal(restoredRootCard.style.borderWidth,"1px");
+assert.equal(restoredRootCard.style.borderStyle,"solid");
+assert.equal(restoredRootCard.style.borderRadius,"12px");
+assert.equal(restoredRootCard.style.padding,"16px 18px");
+assert.equal(restoredRootCard.style.color,"#202124");
+
+const nestedCardSnapshot={
+  version:1,revision:7,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:[{
+    tag:"div",style:{
+      backgroundColor:"#ffffff",borderColor:"#e2e8f0",borderWidth:"1px",
+      borderStyle:"solid",borderRadius:"10px",padding:"14px 16px"
+    },children:[{tag:"p",text:"项目文件：大鱼吃小鱼.py"}]
+  }]}
+};
+assert.equal(renderer.validateSnapshot(nestedCardSnapshot),true);
+const nestedCardHost=new FakeElement("host");
+assert.equal(renderer.renderNativeSnapshot(nestedCardHost,nestedCardSnapshot),true);
+const nestedCard=findClass(nestedCardHost,"native-layout-container");
+assert.ok(nestedCard);
+assert.equal(nestedCard.style.backgroundColor,"#ffffff");
+assert.equal(nestedCard.style.borderColor,"#e2e8f0");
+assert.equal(nestedCard.style.borderRadius,"10px");
+assert.equal(nestedCard.style.padding,"14px 16px");
 
 // Match the request-native DOM evidence: three 251px images occupy one
 // 768px row with 8px gaps. A rejected fractional track used to collapse the
