@@ -160,7 +160,11 @@ def test_resource_tool_manifest_and_worker_command_allowlist_are_fixed() -> None
     assert 'id="resourceToolStop"' not in ui_patch
     assert 'data-worker-tool-select="resource"' in ui_patch
     assert 'resource_diagnostic_collect' in api
-    assert 'resource_diagnostic_cancel' in api
+    # Stopping the monitor uses the authenticated API and then collects evidence.
+    # The legacy cancel command remains allowlisted in the controller, not dispatched by this API.
+    assert 'resource_diagnostic_cancel' not in api
+    assert '"stop_requested": True, "stop_reason": "operator_requested"' in api
+    assert 'if latest.get("stop_requested"):' in api
     assert '@app.post("/api/admin/worker-tools/resource/jobs/{job_id}/cancel")' in api
     assert 'resource-diagnostics-cancel' in helper
     assert 'resource_diagnostic_cancel' in controller_source

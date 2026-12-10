@@ -979,10 +979,14 @@ def test_worker_resource_diagnostic_stop_export_contract_is_advertised():
     helper = (ROOT / "scripts" / "linux_worker_device_controller_helper.sh").read_text(encoding="utf-8")
     ui_patch = (ROOT / "app" / "worker_probe_ui_patch.py").read_text(encoding="utf-8")
     ui = (ROOT / "app" / "admin_worker_tools_v1.js").read_text(encoding="utf-8")
-    assert "MIN_CONTROLLER_REVISION = 129" in api
-    assert '"device_controller_revision": 129' in controller
+    assert "MIN_CONTROLLER_REVISION = 130" in api
+    assert '"device_controller_revision": 130' in controller
     assert "resource-diagnostics-cancel" in helper
     assert '@app.post("/api/admin/worker-tools/resource/jobs/{job_id}/cancel")' in api
-    assert 'id="resourceToolStop"' in ui_patch
+    assert 'id="resourceToolToggle"' in ui_patch
+    assert 'id="resourceToolStop"' not in ui_patch
     assert 'id="resourceToolExport"' in ui_patch
-    assert "resourceToolStop" in ui and "resourceToolExportLatest" in ui
+    assert 'if(resourceActiveJob)return resourceToolStopMonitoring(resourceActiveJob);' in ui
+    assert 'return resourceToolStart();' in ui
+    assert 'encodeURIComponent(item.job_id)+"/cancel",{method:"POST"}' in ui
+    assert 'await resourceToolDownload(resourceLatestCompletedJob);' in ui
