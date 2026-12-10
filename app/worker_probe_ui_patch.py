@@ -71,7 +71,7 @@ PANEL = r'''
     <button class="action" id="resourceToolVersion">检查版本</button>
     <button class="action" id="resourceToolUpdate">更新诊断工具</button>
     <button class="action" id="resourceToolRefresh">刷新</button>
-    <button class="action good" id="resourceToolStart">开始资源取证</button>
+    <button class="action good" id="resourceToolStart" disabled>开始资源取证</button>
   </div>
   <p id="resourceToolStatus" class="muted" role="status">请选择 Linux Worker。首次使用先在「Worker 管理」更新该设备控制器至 r128，再点击「更新诊断工具」；工具更新仅替换采集脚本，不重启 Chrome。</p>
   <div id="resourceToolMetrics">
