@@ -143,10 +143,11 @@
       await resourceToolRecords();
     }finally{b.disabled=false;b.textContent="开始资源取证";await resourceToolVersion().catch(()=>{});}
   }
-  function selectWorkerTool(name){
+  function selectWorkerTool(name,refresh=true){
     const panels={resource:$("resourceToolPanel"),"native-page":$("nativePageToolPanel"),probes:$("workerProbeToolsPanel")};
     for(const [key,panel] of Object.entries(panels))if(panel)panel.classList.toggle("hidden",key!==name);
     document.querySelectorAll("[data-worker-tool-select]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.workerToolSelect===name?"true":"false"));
+    if(!refresh)return;
     if(name==="resource"){resourceToolWorkers().catch(e=>resourceMessage(e.message,true));resourceToolRecords().catch(e=>resourceMessage(e.message,true));}
     else if(name==="native-page"){nativePageWorkers().catch(e=>nativePageMessage(e.message,true));nativePageRecords().catch(e=>nativePageMessage(e.message,true));}
     else{$("workerProbePolicyDetails")?.setAttribute("open","");$("workerProbeHistoryDetails")?.setAttribute("open","");loadPolicy().catch(e=>status(e.message,true));refreshRuns().catch(e=>status(e.message,true));}
@@ -333,7 +334,7 @@
   $("resourceToolUpdate")?.addEventListener("click",()=>resourceToolUpdate().catch(e=>resourceMessage(e.message,true)));
   $("resourceToolRefresh")?.addEventListener("click",()=>Promise.all([resourceToolWorkers(),resourceToolRecords()]).catch(e=>resourceMessage(e.message,true)));
   $("resourceToolStart")?.addEventListener("click",()=>resourceToolStart().catch(e=>resourceMessage(e.message,true)));
-  selectWorkerTool("resource");
+  selectWorkerTool("resource",false);
   // Independent, request-bound, versioned Native Page Diagnosis. This tool
   // does not take part in request-v6 completion or per-request probe policies.
   let nativePageTimer = null;
