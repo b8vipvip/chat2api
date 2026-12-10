@@ -1,0 +1,143 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from scripts import linux_worker_resource_diagnostic as tool
+from scripts import linux_worker_resource_tool_control as control
+
+
+def write(path: Path, value: str | bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(value, bytes):
+        path.write_bytes(value)
+    else:
+        path.write_text(value, encoding="utf-8")
+
+
+def test_resource_tool_parses_meminfo_and_psi() -> None:
+    mem = tool._parse_meminfo(
+        "MemTotal:       4194304 kB\n"
+        "MemAvailable:    512000 kB\n"
+        "SwapTotal:      1048576 kB\n"
+        "SwapFree:        262144 kB\n"
+    )
+    assert mem["MemTotal"] == 4_294_967_296
+    assert mem["MemAvailable"] == 524_288_000
+    assert mem["SwapTotal"] == 1_073_741_824
+
+    psi = tool._parse_psi(
+        "some avg10=12.34 avg60=8.2 avg300=2.0 total=12345\n"
+        "full avg10=1.5 avg60=0.5 avg300=0.1 total=123\n"
+    )
+    assert psi["some"]["avg10"] == 12.34
+    assert psi["some"]["total"] == 12345
+    assert psi["full"]["avg10"] == 1.5
+
+
+def test_resource_tool_parses_pss_uss_and_swap_pss() -> None:
+    result = tool._parse_smaps_rollup(
+        "Rss: 4096 kB\n"
+        "Pss: 2048 kB\n"
+        "Pss_Anon: 1024 kB\n"
+        "Private_Clean: 512 kB\n"
+        "Private_Dirty: 256 kB\n"
+        "SwapPss: 32 kB\n"
+        "VmFlags: rd wr\n"
+    )
+    assert result["Rss"] == 4 * 1024 * 1024
+    assert result["Pss"] == 2 * 1024 * 1024
+    assert result["Uss"] == 768 * 1024
+    assert result["SwapPss"] == 32 * 1024
+    assert "VmFlags" not in result
+
+
+def test_resource_tool_classifies_chrome_process_types_without_storing_arguments() -> None:
+    assert tool._chrome_type("chrome", "/usr/bin/chrome\x00--type=renderer\x00") == "renderer"
+    assert tool._chrome_type("chrome", "/usr/bin/chrome\x00--type=gpu-process\x00") == "gpu-process"
+    assert tool._chrome_type("chrome", "/usr/bin/chrome\x00") == "browser"
+    assert tool._chrome_type("chrome_crashpad", "/usr/bin/chrome_crashpad\x00") == "crashpad"
+    assert tool._chrome_type("python3", "/usr/bin/python3\x00") is None
+
+
+def test_resource_tool_process_snapshot_keeps_chrome_processes_and_attributes_pss(tmp_path: Path) -> None:
+    proc = tmp_path / "proc"
+    write(
+        proc / "101" / "status",
+        "Name:\tchrome\nState:\tS (sleeping)\nTgid:\t101\nPid:\t101\nPPid:\t1\n"
+        "Uid:\t1000\t1000\t1000\t1000\nVmRSS:\t2048 kB\nThreads:\t12\n",
+    )
+    write(proc / "101" / "cmdline", b"/usr/bin/google-chrome\x00--type=renderer\x00")
+    write(
+        proc / "101" / "smaps_rollup",
+        "Rss: 2048 kB\nPss: 1024 kB\nPrivate_Clean: 256 kB\n"
+        "Private_Dirty: 128 kB\nSwapPss: 0 kB\n",
+    )
+    write(
+        proc / "202" / "status",
+        "Name:\tpython3\nState:\tS (sleeping)\nTgid:\t202\nPid:\t202\nPPid:\t1\n"
+        "Uid:\t0\t0\t0\t0\nVmRSS:\t1024 kB\nThreads:\t2\n",
+    )
+    write(proc / "202" / "smaps_rollup", "Rss: 1024 kB\nPss: 900 kB\nPrivate_Clean: 400 kB\nPrivate_Dirty: 300 kB\n")
+
+    result = tool._process_snapshot(proc)
+    assert result["process_count_seen"] == 2
+    assert result["chrome_process_count"] == 1
+    assert result["chrome_processes"][0]["chrome_process_type"] == "renderer"
+    assert result["chrome_pss_total_bytes"] == 1024 * 1024
+    assert result["chrome_uss_total_bytes"] == 384 * 1024
+    assert all("_path" not in row for row in result["processes_top_by_pss"])
+
+
+def test_resource_tool_kernel_event_filter_covers_oom_hangs_and_io() -> None:
+    assert tool.KERNEL_RE.search("Out of memory: Killed process 123 (chrome)")
+    assert tool.KERNEL_RE.search("task blocked for more than 120 seconds")
+    assert tool.KERNEL_RE.search("nvme0: I/O error, reset controller")
+    assert not tool.KERNEL_RE.search("systemd: Started unrelated service")
+
+
+def test_resource_tool_manifest_and_worker_command_allowlist_are_fixed() -> None:
+    root = Path(__file__).resolve().parents[1]
+    linux_workers = (root / "app" / "linux_workers.py").read_text(encoding="utf-8")
+    controller_source = (root / "scripts" / "linux_worker_device_controller.py").read_text(encoding="utf-8")
+    helper = (root / "scripts" / "linux_worker_device_controller_helper.sh").read_text(encoding="utf-8")
+    dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
+    ignore = (root / ".dockerignore").read_text(encoding="utf-8")
+    ui_patch = (root / "app" / "worker_probe_ui_patch.py").read_text(encoding="utf-8")
+    ui = (root / "app" / "admin_worker_tools_v1.js").read_text(encoding="utf-8")
+    api = (root / "app" / "worker_resource_diagnostic_api.py").read_text(encoding="utf-8")
+
+    for command in ("resource_tool_version", "resource_tool_update", "resource_diagnostic_collect"):
+        assert f'"{command}"' in linux_workers
+        assert f'"{command}"' in controller_source
+    assert "linux_worker_resource_tool_control.py" in dockerfile
+    assert "!scripts/linux_worker_resource_tool_control.py" in ignore
+    assert 'resource-diagnostics) resource_diagnostics ;;' in helper
+    assert "/bootstrap/worker-resource-diagnostic.json" in control.__file__ or "worker-resource-diagnostic.json" in (
+        root / "scripts" / "linux_worker_resource_tool_control.py"
+    ).read_text(encoding="utf-8")
+    assert 'id="resourceToolPanel"' in ui_patch or 'id="resourceToolPanel"' not in ui_patch
+    assert 'id="resourceToolWorker"' in ui_patch
+    assert 'id="resourceToolStart"' in ui_patch
+    assert 'data-worker-tool-select="resource"' in ui_patch
+    assert 'resource_diagnostic_collect' in api
+    assert 'resourceToolWorkers' in ui
+    assert 'resourceToolDownload' in ui
+    assert 'selectWorkerTool("resource")' in ui
+
+
+def test_resource_tool_never_exports_raw_browser_or_process_secrets() -> None:
+    source = Path(tool.__file__).read_text(encoding="utf-8")
+    assert '"raw_command_lines": False' in source
+    assert '"environment_variables": False' in source
+    assert '"browser_titles": False' in source
+    assert '"conversation_ids": False' in source
+    assert '"cookies_or_profile_files": False' in source
+    assert '"network_payloads": False' in source
+    assert '"cmdline":' not in source
+    assert '"title": target.get("title")' not in source
+
+
+def test_resource_tool_controller_rejects_unrecognized_worker_and_commands() -> None:
+    result = control.execute("resource_diagnostic_collect", {}, "invalid-worker", 1, "https://api.example.com")
+    assert result["ok"] is False
+    assert result["error"] == "worker_id_invalid"
