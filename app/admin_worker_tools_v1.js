@@ -105,7 +105,7 @@
     }finally{b.disabled=false;b.textContent="更新诊断工具";}
   }
   function resourceSummary(item){
-    const x=item.summary||[],p=[];
+    const x=item.summary||{},p=[];
     if(x.memory_available_percent!=null)p.push("可用内存 "+Number(x.memory_available_percent).toFixed(1)+"%");
     if(x.swap_used_percent!=null)p.push("Swap "+Number(x.swap_used_percent).toFixed(1)+"%");
     if(x.chrome_pss_total_bytes!=null)p.push("Chrome PSS "+resourceBytes(x.chrome_pss_total_bytes));
@@ -133,7 +133,7 @@
     }
     if(!rows.length){const row=elem("tr"),cell=elem("td","暂无资源取证记录");cell.colSpan=6;row.append(cell);target.append(row);}
     if(resourceTimer){clearTimeout(resourceTimer);resourceTimer=null;}
-    if(active&&root.classList.contains("active"))resourceTimer=setTimeout(()=>resourceToolRecords().catch(e=>resourceMessage(e.message,true)),2200);
+    if(active&&root.classList.contains("active")&&!$("resourceToolPanel").classList.contains("hidden"))resourceTimer=setTimeout(()=>resourceToolRecords().catch(e=>resourceMessage(e.message,true)),2200);
   }
   async function resourceToolStart(){
     const w=resourceWorker();if(!w)throw new Error("请先选择 Linux Worker");if(!w.online)throw new Error("Worker 当前离线");if(Number(w.controller_revision||0)<128)throw new Error("Worker 控制器需要先更新到 r128");
@@ -632,7 +632,7 @@
     }
     nativePageExportButtons();
     if (nativePageTimer) { clearTimeout(nativePageTimer); nativePageTimer = null; }
-    if (active && $("view-worker-tools").classList.contains("active")) {
+    if (active && $("view-worker-tools").classList.contains("active") && !$("nativePageToolPanel").classList.contains("hidden")) {
       nativePageTimer = setTimeout(() => nativePageRecords().catch(
         error => nativePageMessage(error.message, true)), 2200);
     }
