@@ -113,3 +113,49 @@ def test_failed_shot_never_publishes_checkpoint(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="missing rendered frame"):
         worker.save_shot_checkpoint(checkpoint, "key", frames, shot, {"fps": 24})
     assert not checkpoint.exists()
+
+
+def test_terminal_shot_cache_retention_preserves_recent_and_active_jobs(tmp_path, monkeypatch):
+    import datetime
+    import sqlite3
+
+    root = tmp_path / "video"
+    jobs = root / "jobs"
+    jobs.mkdir(parents=True)
+    db_path = root / "video_generation.sqlite3"
+    now = 2_000_000_000.0
+    old = datetime.datetime.fromtimestamp(
+        now - worker.SHOT_CACHE_RETENTION_SECONDS - 60, datetime.timezone.utc,
+    ).strftime("%Y-%m-%dT%H:%M:%SZ")
+    recent = datetime.datetime.fromtimestamp(
+        now - 60, datetime.timezone.utc,
+    ).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE video_tasks (id TEXT PRIMARY KEY, status TEXT, updated_at TEXT)")
+        conn.executemany("INSERT INTO video_tasks VALUES(?,?,?)", [
+            ("vid_" + "a" * 32, "completed", old),
+            ("vid_" + "b" * 32, "failed", recent),
+            ("vid_" + "c" * 32, "rendering", old),
+        ])
+    for suffix in "abc":
+        job = jobs / ("vid_" + suffix * 32)
+        for name in ("frames", "shot_checkpoints", "shot_specs"):
+            (job / name).mkdir(parents=True)
+            (job / name / "keep.bin").write_bytes(b"cache")
+        (job / ".render.lock").touch()
+        (job / "output.mp4").write_bytes(b"mp4")
+        (job / "render_manifest.json").write_text('{"status":"passed"}', encoding="utf-8")
+    monkeypatch.setattr(worker, "ROOT", root)
+    monkeypatch.setattr(worker, "DB_PATH", db_path)
+
+    removed = worker.prune_terminal_shot_caches(now=now)
+    assert removed == 3
+    old_job = jobs / ("vid_" + "a" * 32)
+    recent_job = jobs / ("vid_" + "b" * 32)
+    active_job = jobs / ("vid_" + "c" * 32)
+    assert not (old_job / "frames").exists()
+    assert not (old_job / "shot_checkpoints").exists()
+    assert (old_job / "output.mp4").read_bytes() == b"mp4"
+    assert (old_job / "render_manifest.json").is_file()
+    assert (recent_job / "frames").is_dir()
+    assert (active_job / "frames").is_dir()

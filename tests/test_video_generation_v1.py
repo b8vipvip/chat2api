@@ -435,3 +435,72 @@ def test_multi_stage_download_requires_visual_review(tmp_path):
         conn.execute("UPDATE projects SET review_json=? WHERE task_id=?",
                      ('{"approved":true,"output_sha256":"stale"}', task_id))
     assert client.get(url + "/download").status_code == 409
+
+
+def test_render_review_endpoint_remains_owner_bound_after_scheduler_refactor(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    from app import video_project_workflow_v2 as workflow_module
+
+    async def fake_call_gpt(_request, _principal, _task, _system, _prompt, _prefix, extra_images=None):
+        assert extra_images and extra_images[0][0] == "image/jpeg"
+        return {"approved": True, "review_notes": "All shots are visually consistent.", "issues": []}
+
+    monkeypatch.setattr(workflow_module, "_call_gpt", fake_call_gpt)
+    app = FastAPI()
+    app.state.settings = SimpleNamespace(data_dir=tmp_path)
+
+    async def resolve_chat_identity(_request):
+        return ({"user_id": "user-a", "is_guest": False, "enabled": True},
+                SimpleNamespace(key_id="key-a", scopes=("chat", "models", "files")))
+
+    install_video_generation_v1(app, resolve_chat_identity, lambda _request: True)
+    client = TestClient(app)
+    store = app.state.video_generation_store
+    workflow = app.state.video_project_workflow_store
+    task = client.post("/api/user/video/tasks", json={"prompt": "Moon settlement"}).json()
+    task_id = task["id"]
+    with workflow.db() as conn:
+        conn.execute(
+            "UPDATE projects SET plan_json=?,audit_json=?,status='audited' WHERE task_id=?",
+            ('{"title":"Moon"}', '{"approved":true}', task_id),
+        )
+    job = store.jobs_dir / task_id
+    (job / "review_contact_sheet.jpg").write_bytes(b"synthetic contact sheet")
+    (job / "render_manifest.json").write_text(
+        json.dumps({"status": "passed", "shots": [{"shot_id": "shot_01"}]}),
+        encoding="utf-8",
+    )
+    output = job / "output.mp4"
+    output.write_bytes(b"valid test mp4 bytes")
+    digest = hashlib.sha256(output.read_bytes()).hexdigest()
+    store.set_completed(task_id, output, digest, output.stat().st_size)
+
+    response = client.post(f"/api/user/video/projects/{task_id}/render-review")
+    assert response.status_code == 200
+    assert response.json()["review_status"] == "approved"
+    assert response.json()["project"]["review"]["output_sha256"] == digest
+    assert response.json()["task"]["delivery_status"] == "approved"
+
+
+def test_video_auto_review_scheduler_lifecycle_callbacks(tmp_path):
+    import asyncio
+
+    app = FastAPI()
+    app.state.settings = SimpleNamespace(data_dir=tmp_path)
+
+    async def resolve_chat_identity(_request):
+        return ({"user_id": "user-a", "is_guest": False},
+                SimpleNamespace(key_id="key-a", scopes=("chat", "models", "files")))
+
+    install_video_generation_v1(app, resolve_chat_identity, lambda _request: True)
+
+    async def exercise():
+        await app.state.start_video_review_scheduler()
+        task = app.state.video_review_scheduler_task
+        assert task is not None and not task.done()
+        await app.state.stop_video_review_scheduler()
+        assert app.state.video_review_scheduler_task is None
+        assert task.done()
+
+    asyncio.run(exercise())

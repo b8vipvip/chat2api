@@ -518,9 +518,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         native_video_cleanup_start = getattr(app.state, "start_native_video_cleanup", None)
         if callable(native_video_cleanup_start):
             await native_video_cleanup_start()
+        video_review_start = getattr(app.state, "start_video_review_scheduler", None)
+        if callable(video_review_start):
+            await video_review_start()
         try:
             yield
         finally:
+            video_review_stop = getattr(app.state, "stop_video_review_scheduler", None)
+            if callable(video_review_stop):
+                await video_review_stop()
             native_video_cleanup_stop = getattr(app.state, "stop_native_video_cleanup", None)
             if callable(native_video_cleanup_stop):
                 await native_video_cleanup_stop()

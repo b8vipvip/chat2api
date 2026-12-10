@@ -5,8 +5,10 @@ Generated outputs are constrained scene-DSL JSON and are never executed as arbit
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
+import logging
 import os
 import re
 import shutil
@@ -26,6 +28,7 @@ from .responses_multimodal_input_v183 import validate_image_file
 
 _TERMINAL = {"completed", "failed", "cancelled", "stalled"}
 _GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
+logger = logging.getLogger(__name__)
 
 
 class VideoProjectWorkflowStore:
@@ -883,9 +886,8 @@ def install_video_project_workflow_v2(app: Any, video_store: Any,
                 raise
             raise HTTPException(status_code=502, detail=str(error)[:600], headers=_PRIVATE_HEADERS) from None
 
-    @app.post("/api/user/video/projects/{task_id}/render-review")
-    async def review_rendered_project(task_id: str, request: Request) -> Response:
-        user, principal = await identity(request, mutation=True)
+    async def process_render_review(task_id: str, request: Request,
+                                    user: dict[str, Any], principal: Any) -> Response:
         task = task_or_404(task_id, str(user["user_id"]), principal.key_id)
         project = workflow.get(task_id, str(user["user_id"]), principal.key_id)
         if project is None:
@@ -1022,9 +1024,131 @@ def install_video_project_workflow_v2(app: Any, video_store: Any,
             }, headers=_PRIVATE_HEADERS)
         except HTTPException:
             workflow.fail_review(task_id, token, "视觉审查请求失败")
+            current = workflow.get(task_id, str(user["user_id"]), principal.key_id)
+            if attempt >= 3 and not (
+                current and isinstance(current.get("review"), dict)
+                and current["review"].get("approved") is True
+            ):
+                video_store.fail_visual_review(
+                    task_id, str(user["user_id"]), principal.key_id,
+                    "视觉审查连续失败，自动审查次数已用尽",
+                )
             raise
         except Exception as error:
             workflow.fail_review(task_id, token, str(error))
+            current = workflow.get(task_id, str(user["user_id"]), principal.key_id)
+            if attempt >= 3 and not (
+                current and isinstance(current.get("review"), dict)
+                and current["review"].get("approved") is True
+            ):
+                video_store.fail_visual_review(
+                    task_id, str(user["user_id"]), principal.key_id,
+                    "视觉审查连续失败，自动审查次数已用尽：" + str(error)[:600],
+                )
             raise HTTPException(status_code=502, detail=str(error)[:600], headers=_PRIVATE_HEADERS) from None
+
+    @app.post("/api/user/video/projects/{task_id}/render-review")
+    async def review_rendered_project(task_id: str, request: Request) -> Response:
+        user, principal = await identity(request, mutation=True)
+        return await process_render_review(task_id, request, user, principal)
+
+    async def run_video_review_scheduler() -> None:
+        while True:
+            await asyncio.sleep(10)
+            try:
+                candidates = await asyncio.to_thread(workflow.pending_render_reviews, 8, 20.0)
+                for candidate in candidates:
+                    task_id = str(candidate.get("task_id") or "")
+                    user_id = str(candidate.get("owner_user_id") or "")
+                    key_id = str(candidate.get("owner_key_id") or "")
+                    task = await asyncio.to_thread(video_store.get_task, task_id, user_id, key_id)
+                    if not task or task.get("status") != "completed":
+                        continue
+                    output = await asyncio.to_thread(video_store.output_for_task, task)
+                    if output is None:
+                        continue
+                    accounts = getattr(app.state, "user_accounts", None)
+                    if accounts is None:
+                        continue
+                    with accounts.lock:
+                        row = accounts.users.get(user_id)
+                        user = accounts.public(row) if row else None
+                    if not user or user.get("enabled") is not True or user.get("is_guest"):
+                        continue
+                    try:
+                        from .web_chat_identity_v1 import resolve_owned_web_chat_principal
+                        user, principal = await resolve_owned_web_chat_principal(app, user, key_id)
+                    except HTTPException as error:
+                        if error.status_code not in {401, 403, 404}:
+                            logger.warning(
+                                "Video review owner resolution deferred task_id=%s status=%s",
+                                task_id, error.status_code,
+                            )
+                        continue
+                    path = "/api/user/video/projects/" + task_id + "/render-review"
+                    request = Request({
+                        "type": "http",
+                        "asgi": {"version": "3.0", "spec_version": "2.3"},
+                        "http_version": "1.1",
+                        "method": "POST",
+                        "scheme": "http",
+                        "path": path,
+                        "raw_path": path.encode("ascii"),
+                        "query_string": b"",
+                        "root_path": "",
+                        "headers": [
+                            (b"host", b"localhost"),
+                            (b"x-chat2api-user-id", user_id.encode("utf-8")),
+                            (b"x-chat2api-user-key-id", key_id.encode("utf-8")),
+                        ],
+                        "server": ("localhost", 80),
+                        "client": ("127.0.0.1", 0),
+                        "state": {},
+                        "app": app,
+                    })
+                    try:
+                        response = await process_render_review(task_id, request, user, principal)
+                        logger.info(
+                            "Video auto-review completed task_id=%s status=%s",
+                            task_id, getattr(response, "status_code", 200),
+                        )
+                    except HTTPException as error:
+                        if error.status_code not in {404, 409}:
+                            logger.warning(
+                                "Video auto-review deferred task_id=%s status=%s detail=%s",
+                                task_id, error.status_code, str(error.detail)[:240],
+                            )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        logger.exception("Video auto-review failed task_id=%s", task_id)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Video auto-review scheduler iteration failed")
+
+    async def start_video_review_scheduler() -> None:
+        task = getattr(app.state, "video_review_scheduler_task", None)
+        if task is None or task.done():
+            app.state.video_review_scheduler_task = asyncio.create_task(
+                run_video_review_scheduler(), name="chat2api-video-auto-review",
+            )
+
+    async def stop_video_review_scheduler() -> None:
+        task = getattr(app.state, "video_review_scheduler_task", None)
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            app.state.video_review_scheduler_task = None
+
+    app.state.start_video_review_scheduler = start_video_review_scheduler
+    app.state.stop_video_review_scheduler = stop_video_review_scheduler
+    router = getattr(app, "router", None)
+    startup_handlers = getattr(router, "on_startup", None)
+    shutdown_handlers = getattr(router, "on_shutdown", None)
+    if isinstance(startup_handlers, list):
+        startup_handlers.append(start_video_review_scheduler)
+    if isinstance(shutdown_handlers, list):
+        shutdown_handlers.append(stop_video_review_scheduler)
 
     app.state.video_project_workflow_v2_installed = True

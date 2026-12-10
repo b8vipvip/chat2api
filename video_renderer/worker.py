@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 import hashlib
 from contextlib import contextmanager
 import json
@@ -26,6 +27,9 @@ POLL_SECONDS = max(1.0, float(os.environ.get("VIDEO_POLL_SECONDS", "2")))
 LEASE_SECONDS = 120
 MAX_JOB_SECONDS = max(60, int(os.environ.get("VIDEO_MAX_JOB_SECONDS", "1800")))
 MAX_OUTPUT_BYTES = 300 * 1024 * 1024
+SHOT_CACHE_RETENTION_SECONDS = max(
+    3600, int(os.environ.get("VIDEO_SHOT_CACHE_RETENTION_SECONDS", str(7 * 86400)))
+)
 SHUTDOWN = threading.Event()
 
 
@@ -612,8 +616,8 @@ def _process_task_locked(task: dict[str, Any]) -> None:
             task_id, lease, status="completed", stage="视频已完成",
             progress=100, output_path=output_path, output_sha256=digest, output_bytes=size,
         )
-        shutil.rmtree(frames_dir, ignore_errors=True)
-        shutil.rmtree(checkpoints, ignore_errors=True)
+        # Keep validated frames/checkpoints for a possible GPT visual-repair
+        # pass. The bounded retention sweep removes them after seven days.
         shutil.rmtree(shot_specs_dir, ignore_errors=True)
         if audio_path.exists():
             audio_path.unlink()
@@ -629,6 +633,75 @@ def _process_task_locked(task: dict[str, Any]) -> None:
         heartbeat_stop.set()
         heartbeat_thread.join(timeout=2)
         _current_lease[0] = ""
+
+
+def prune_terminal_shot_caches(now: float | None = None) -> int:
+    """Remove only old terminal-task frame caches, never MP4 or review evidence."""
+    if not DB_PATH.is_file():
+        return 0
+    import fcntl
+    current_time = time.time() if now is None else float(now)
+    cutoff = current_time - SHOT_CACHE_RETENTION_SECONDS
+    jobs_root = ROOT / "jobs"
+    if jobs_root.is_symlink() or not jobs_root.is_dir():
+        return 0
+    with connect() as conn:
+        rows = conn.execute(
+            """SELECT id,updated_at FROM video_tasks
+               WHERE status IN ('completed','failed','cancelled','stalled')"""
+        ).fetchall()
+    removed = 0
+    for row in rows:
+        task_id = str(row["id"] or "")
+        if len(task_id) != 36 or not task_id.startswith("vid_") or any(
+            char not in "0123456789abcdef" for char in task_id[4:]
+        ):
+            continue
+        try:
+            stamp = str(row["updated_at"] or "")
+            parsed = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+            if parsed.timestamp() >= cutoff:
+                continue
+            job = jobs_root / task_id
+            if job.is_symlink() or not job.resolve().is_relative_to(jobs_root.resolve()):
+                continue
+            if not job.is_dir():
+                continue
+            lock_path = job / ".render.lock"
+            if lock_path.is_symlink():
+                continue
+            with lock_path.open("a") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                with connect() as conn:
+                    latest = conn.execute(
+                        "SELECT status,updated_at FROM video_tasks WHERE id=?", (task_id,)
+                    ).fetchone()
+                if latest is None or latest["status"] not in {
+                    "completed", "failed", "cancelled", "stalled",
+                }:
+                    continue
+                latest_stamp = datetime.datetime.fromisoformat(
+                    str(latest["updated_at"] or "").replace("Z", "+00:00")
+                )
+                if latest_stamp.tzinfo is None:
+                    latest_stamp = latest_stamp.replace(tzinfo=datetime.timezone.utc)
+                if latest_stamp.timestamp() >= cutoff:
+                    continue
+                for name in ("frames", "shot_checkpoints", "shot_specs"):
+                    target = job / name
+                    if target.is_symlink():
+                        continue
+                    if target.is_dir():
+                        shutil.rmtree(target, ignore_errors=True)
+                        removed += 1
+        except (OSError, ValueError, TypeError, sqlite3.Error):
+            continue
+    return removed
 
 
 def signal_shutdown(_signum, _frame):
@@ -660,8 +733,17 @@ def main() -> int:
     signal.signal(signal.SIGTERM, signal_shutdown)
     signal.signal(signal.SIGINT, signal_shutdown)
     print("Chat2API video renderer started; jobs directory: " + str(ROOT), flush=True)
+    next_cache_sweep = 0.0
     while not SHUTDOWN.is_set():
         recover_expired_leases()
+        if time.monotonic() >= next_cache_sweep:
+            try:
+                pruned = prune_terminal_shot_caches()
+                if pruned:
+                    print("Pruned %d expired video shot-cache directories" % pruned, flush=True)
+            except sqlite3.Error:
+                pass
+            next_cache_sweep = time.monotonic() + 300
         task = claim_next_task()
         if task is None:
             SHUTDOWN.wait(POLL_SECONDS)
