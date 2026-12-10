@@ -1723,10 +1723,12 @@
     return [top,"min("+right+", 5%)",bottom,"min("+left+", 5%)"]
       .map(item=>item.replace(/min\(0, 5%\)/g,"0")).join(" ");
   }
-  function nativeNodeHasPresentation(value) {
+  function nativeNodeHasPresentation(value,depth) {
     const style=value?.style && typeof value.style==="object" ? value.style : {};
     const borderWidth=Number.parseFloat(String(style.borderWidth || "0"));
-    const hasBackground=Boolean(style.backgroundColor);
+    const background=String(style.backgroundColor || "").trim().toLowerCase().replace(/\\s+/g,"");
+    const themeRootBackground=depth===0 && ["#fff","#ffffff","white","#000","#000000","black","rgb(255,255,255)","rgb(0,0,0)"].includes(background);
+    const hasBackground=Boolean(style.backgroundColor) && !themeRootBackground;
     const hasBorder=Number.isFinite(borderWidth) && borderWidth>0 && Boolean(style.borderColor);
     const hasPadding=typeof style.padding==="string"
       && style.padding.split(/\s+/).some(part=>Number.parseFloat(part)>0);
@@ -1739,7 +1741,7 @@
     const tag=value.tag;
     const layout=context.layouts.get(value);
     const shell=layout?.tableShell;
-    const hasPresentation=nativeNodeHasPresentation(value);
+    const hasPresentation=nativeNodeHasPresentation(value,depth);
     // A styled root DIV may itself be ChatGPT's answer card. Keep its
     // background, border, radius, padding and authored text color.
     const envelope=depth===0 && tag==="div" && !value.control && !value.interaction_id
