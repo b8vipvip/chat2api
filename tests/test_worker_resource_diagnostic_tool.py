@@ -116,6 +116,10 @@ def test_resource_tool_manifest_and_worker_command_allowlist_are_fixed() -> None
     assert "COPY scripts/linux_worker_resource_diagnostic.py ./scripts/linux_worker_resource_diagnostic.py" in dockerfile
     assert "!scripts/linux_worker_resource_tool_control.py" in ignore
     assert 'resource-diagnostics) resource_diagnostics ;;' in helper
+    assert 'resource-diagnostics-cancel) resource_diagnostics_cancel ;;' in helper
+    assert '/usr/bin/setsid /usr/bin/python3 "$TOOL"' in helper
+    assert 'kill -TERM -- "-$COLLECTOR_PID"' in helper
+    assert r"\${" not in helper
     assert "/bootstrap/worker-resource-diagnostic.json" in tool_control_source
     assert "MIN_CONTROLLER_REVISION = 129" in resource_api_source
     assert "install_worker_resource_diagnostics(app)" in entry_source

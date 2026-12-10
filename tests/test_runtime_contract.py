@@ -34,7 +34,7 @@ def test_python_package_versions_are_aligned():
 def test_chrome_bridge_contract_matches_manifest_bundle():
     manifest = json.loads((ROOT / "chrome_extension" / "manifest.json").read_text(encoding="utf-8"))
     assert RELEASE_VERSION == SERVER_RUNTIME_VERSION == CHROME_BRIDGE_VERSION == CHROME_BRIDGE_BUNDLE_VERSION
-    assert RELEASE_VERSION == "0.22.342"
+    assert RELEASE_VERSION == "0.22.343"
     assert manifest["version"] == RELEASE_VERSION
 
 
@@ -45,12 +45,12 @@ def test_v324_worker_bundle_markers_and_preflight_share_the_release_contract():
     contract = (ROOT / "chrome_extension" / "content_runtime_contract_v48.js").read_text(encoding="utf-8")
     contract_v71 = (ROOT / "chrome_extension" / "content_runtime_contract_v71.js").read_text(encoding="utf-8")
     preflight = (ROOT / "chrome_extension" / "background_runtime_preflight_v48.js").read_text(encoding="utf-8")
-    assert manifest["version"] == SERVER_RUNTIME_VERSION == CHROME_BRIDGE_BUNDLE_VERSION == "0.22.342"
-    assert 'bundle: "0.22.342"' in marker
-    assert 'bundle: "0.22.342"' in marker_v71
-    assert 'REQUIRED_BUNDLE = "0.22.342"' in contract
-    assert 'REQUIRED_BUNDLE = "0.22.342"' in contract_v71
-    assert 'REQUIRED_BUNDLE = "0.22.342"' in preflight
+    assert manifest["version"] == SERVER_RUNTIME_VERSION == CHROME_BRIDGE_BUNDLE_VERSION == "0.22.343"
+    assert 'bundle: "0.22.343"' in marker
+    assert 'bundle: "0.22.343"' in marker_v71
+    assert 'REQUIRED_BUNDLE = "0.22.343"' in contract
+    assert 'REQUIRED_BUNDLE = "0.22.343"' in contract_v71
+    assert 'REQUIRED_BUNDLE = "0.22.343"' in preflight
     assert "webchat-github-planner-write-policy-v1" in RUNTIME_FEATURE_REVISION
     assert "webchat-github-planner-immediate-abort-retry-v1" in RUNTIME_FEATURE_REVISION
     assert "webchat-github-write-chain-stop-v1" in RUNTIME_FEATURE_REVISION
@@ -118,7 +118,7 @@ def test_native_content_compatibility_hotfix_features_are_advertised():
 
 def test_v0_22_311_request_recovery_and_request_history_features_are_advertised():
     from app.runtime_contract import RUNTIME_FEATURE_REVISION
-    assert SERVER_RUNTIME_VERSION == RELEASE_VERSION == "0.22.342"
+    assert SERVER_RUNTIME_VERSION == RELEASE_VERSION == "0.22.343"
     assert "webchat-github-mutation-outcome-fence-v1" in RUNTIME_FEATURE_REVISION
     assert "github-commit-object-readback-v1" in RUNTIME_FEATURE_REVISION
     assert "mode1-citation-source-popover-interaction-v1" in RUNTIME_FEATURE_REVISION
@@ -159,7 +159,7 @@ def test_realtime_protocol_contract_matches_live_bridge():
 def test_v148_release_contract_keeps_broker_terminal_authority():
     from pathlib import Path
     from app.runtime_contract import RELEASE_VERSION, CHROME_BRIDGE_BUNDLE_VERSION
-    assert RELEASE_VERSION == "0.22.342"
+    assert RELEASE_VERSION == "0.22.343"
     assert CHROME_BRIDGE_BUNDLE_VERSION == RELEASE_VERSION
     root = Path(__file__).resolve().parents[1]
     watchdog = (root / "app/request_stall_patch.py").read_text(encoding="utf-8")
@@ -265,7 +265,7 @@ def test_runtime_contract_is_final_admin_version_owner():
     client = TestClient(runtime)
     html = client.get("/admin").text
     assert f'<script src="{ADMIN_VERSION_ASSET}"></script>' in html
-    assert f'<script src="{ADMIN_EXTENSION_COLUMNS_ASSET}?v=0.22.342"></script>' in html
+    assert f'<script src="{ADMIN_EXTENSION_COLUMNS_ASSET}?v=0.22.343"></script>' in html
     assert html.index('/assets/historical.js') < html.index(ADMIN_VERSION_ASSET) < html.index(ADMIN_EXTENSION_COLUMNS_ASSET)
 
     developers_html = client.get("/developers").text
@@ -930,7 +930,7 @@ def test_windows_platform_os_normalization_is_advertised():
 
 
 def test_v0_22_311_release_contract_preserves_live_video_features():
-    assert SERVER_RUNTIME_VERSION == RELEASE_VERSION == "0.22.342"
+    assert SERVER_RUNTIME_VERSION == RELEASE_VERSION == "0.22.343"
     assert "web-chat-shared-api-key-v1" in RUNTIME_FEATURE_REVISION
     assert "webchat-live-video-track-v1" in RUNTIME_FEATURE_REVISION
     assert "live-video-frame-budget-v1" in RUNTIME_FEATURE_REVISION
@@ -966,3 +966,23 @@ def test_worker_ui_mutation_lease_is_advertised():
     assert "worker-ui-mutation-lease-v1" in RUNTIME_FEATURE_REVISION
     payload = version_contract_payload(FastAPI(version=SERVER_RUNTIME_VERSION))
     assert payload["features"]["worker_ui_mutation_lease_v1"] is True
+
+
+def test_worker_resource_diagnostic_stop_export_contract_is_advertised():
+    payload = version_contract_payload(FastAPI(version=SERVER_RUNTIME_VERSION))
+    assert SERVER_RUNTIME_VERSION == RELEASE_VERSION == "0.22.343"
+    assert payload["features"]["worker_resource_diagnostic_v1"] is True
+    assert payload["features"]["worker_resource_diagnostic_stop_v1"] is True
+    assert "worker-resource-diagnostic-stop-export-v1" in payload["server"]["feature_revision"]
+    api = (ROOT / "app" / "worker_resource_diagnostic_api.py").read_text(encoding="utf-8")
+    controller = (ROOT / "scripts" / "linux_worker_device_controller.py").read_text(encoding="utf-8")
+    helper = (ROOT / "scripts" / "linux_worker_device_controller_helper.sh").read_text(encoding="utf-8")
+    ui_patch = (ROOT / "app" / "worker_probe_ui_patch.py").read_text(encoding="utf-8")
+    ui = (ROOT / "app" / "admin_worker_tools_v1.js").read_text(encoding="utf-8")
+    assert "MIN_CONTROLLER_REVISION = 129" in api
+    assert '"device_controller_revision": 129' in controller
+    assert "resource-diagnostics-cancel" in helper
+    assert '@app.post("/api/admin/worker-tools/resource/jobs/{job_id}/cancel")' in api
+    assert 'id="resourceToolStop"' in ui_patch
+    assert 'id="resourceToolExport"' in ui_patch
+    assert "resourceToolStop" in ui and "resourceToolExportLatest" in ui
