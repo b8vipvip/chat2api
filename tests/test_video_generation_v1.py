@@ -1006,3 +1006,18 @@ def test_visual_requeue_checks_owner_before_replacing_scene_file(tmp_path):
     )
     assert updated["status"] == "queued"
     assert json.loads(scene_path.read_text(encoding="utf-8"))["title"] == "Moon settlement"
+
+
+def test_video_client_keeps_polling_until_server_visual_review_finishes():
+    from pathlib import Path
+    source = Path(__file__).resolve().parents[1] / "app" / "video_generation_v1.js"
+    client = source.read_text(encoding="utf-8")
+    polling = client.split("  function startPolling(){", 1)[1].split(
+        "  function stopPolling()", 1
+    )[0]
+    assert 'task.status==="completed" && task.delivery_status==="review_pending"' in polling
+    assert "Keep polling while the" in polling
+    assert "state.pollInFlight" in polling
+    assert "if(state.activeId!==taskId)return;" in polling
+    assert 'if(task.delivery_status==="review_pending")startPolling();' in client
+    assert 'project.status==="reviewing"' in client

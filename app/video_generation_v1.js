@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const state = { user:null, userId:"", keyId:"", references:[], pending:[], tasks:[], activeId:"", busy:false, poll:null, toast:null, githubStatus:null, reviewing:false, activeTask:null, reviewAttemptedForTask:"", shotPreviewKey:"" };
+  const state = { user:null, userId:"", keyId:"", references:[], pending:[], tasks:[], activeId:"", busy:false, poll:null, pollInFlight:false, toast:null, githubStatus:null, reviewing:false, activeTask:null, reviewAttemptedForTask:"", shotPreviewKey:"" };
   const statuses = {planning:"AI 规划中",queued:"等待渲染",rendering:"逐帧渲染",encoding:"合成 MP4",validating:"校验中",completed:"已完成",failed:"失败",cancelled:"已取消",stalled:"任务中断"};
 
   function reqId() {
@@ -259,7 +259,7 @@
     const reviewApproved=Boolean(project.review && project.review.approved===true);
     $("videoProjectNote").textContent=reviewApproved?"GPT-6 视觉审查已通过，最终 MP4 可以交付。":state.reviewing?"渲染完成，GPT-6 正在检查每个镜头的画面…":audited?"最终场景已集成，等待渲染与视觉审查。":done?"所有开发阶段已完成，请单独执行最终审查 / 修复。":"每次操作只会发起一条独立 GPT-6 请求；进度会自动保存。";
     $("videoReviewRenderButton").hidden=!project.audit || reviewApproved || !state.activeTask || state.activeTask.status!=="completed";
-    $("videoReviewRenderButton").disabled=state.busy || state.reviewing;
+    $("videoReviewRenderButton").disabled=state.busy || state.reviewing || project.status==="reviewing";
     const sync=project.github_sync || null;
     const syncEnabled=project.github_sync_enabled===true;
     $("videoSyncGitHubButton").hidden=!syncEnabled || (sync && sync.status==="synced");
@@ -379,8 +379,11 @@
       const task=await api("/api/user/video/tasks/"+encodeURIComponent(id));
       state.activeId=id;renderTaskList();renderTask(task);await loadProject(id);
       if(["queued","rendering","encoding","validating"].includes(task.status))startPolling();
-      else if(task.status==="completed"){stopPolling();await maybeReviewRenderedTask(task);}
-      else stopPolling();
+      else if(task.status==="completed"){
+        if(task.delivery_status==="review_pending")startPolling();
+        else stopPolling();
+        await maybeReviewRenderedTask(task);
+      }else stopPolling();
     }catch(err){error(err.message || "无法读取视频任务");}
   }
   async function retryRender(){
@@ -403,6 +406,7 @@
   }
   async function maybeReviewRenderedTask(task,force){
     if(!task || task.status!=="completed" || !state.project || !state.project.audit)return;
+    if(state.project.status==="reviewing")return;
     if(state.project.review && state.project.review.approved===true && task.delivery_status!=="review_pending")return;
     if(state.reviewing)return;
     if(!force && state.reviewAttemptedForTask===task.id)return;
@@ -434,17 +438,28 @@
   }
   function startPolling(){
     stopPolling();state.poll=window.setInterval(async()=>{
-      if(!state.activeId || document.hidden)return;
+      if(!state.activeId || document.hidden || state.pollInFlight)return;
+      const taskId=state.activeId;
+      state.pollInFlight=true;
       try{
-        const task=await api("/api/user/video/tasks/"+encodeURIComponent(state.activeId));
+        const task=await api("/api/user/video/tasks/"+encodeURIComponent(taskId));
+        if(state.activeId!==taskId)return;
         renderTask(task);
-        if(task.status==="completed"){
-          stopPolling();await loadProject(state.activeId);
-          await maybeReviewRenderedTask(task);await refreshTasks();
+        if(task.status==="completed" && task.delivery_status==="review_pending"){
+          // Rendering is complete, but delivery is not. Keep polling while the
+          // server-side reviewer owns the lease or performs a visual repair.
+          await loadProject(taskId);
+          if(state.activeId!==taskId)return;
+          await maybeReviewRenderedTask(task);
+        }else if(task.status==="completed"){
+          stopPolling();await loadProject(taskId);
+          if(state.activeId!==taskId)return;
+          await refreshTasks();
         }else if(["failed","cancelled","stalled"].includes(task.status)){
           stopPolling();await refreshTasks();
         }
       }catch{}
+      finally{state.pollInFlight=false;}
     },2200);
   }
   function stopPolling(){if(state.poll!==null)window.clearInterval(state.poll);state.poll=null;}
