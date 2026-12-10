@@ -62,6 +62,8 @@ class VideoProjectWorkflowStore:
                 ("github_sync_json", "TEXT NOT NULL DEFAULT ''"),
                 ("review_json", "TEXT NOT NULL DEFAULT ''"),
                 ("review_attempts", "INTEGER NOT NULL DEFAULT 0"),
+                ("github_sync_lease_token", "TEXT NOT NULL DEFAULT ''"),
+                ("github_sync_lease_expires_at", "REAL NOT NULL DEFAULT 0"),
             ):
                 existing = {row[1] for row in conn.execute("PRAGMA table_info(projects)").fetchall()}
                 if column not in existing:
@@ -156,6 +158,8 @@ class VideoProjectWorkflowStore:
         value["github_sync_enabled"] = bool(value.get("github_sync_enabled"))
         value.pop("lease_token", None)
         value.pop("lease_expires_at", None)
+        value.pop("github_sync_lease_token", None)
+        value.pop("github_sync_lease_expires_at", None)
         value["stages"] = []
         for row in stages:
             item = dict(row)
@@ -356,14 +360,50 @@ class VideoProjectWorkflowStore:
                 (project_status, str(error)[:1200], now, task_id, token),
             )
 
-    def set_github_sync(self, task_id: str, value: dict[str, Any]) -> None:
-        encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    def claim_github_sync(self, task_id: str, user_id: str, key_id: str) -> str:
+        token = uuid.uuid4().hex
+        now = time.time()
         with self.db() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """SELECT github_sync_enabled,github_sync_lease_token,github_sync_lease_expires_at
+                   FROM projects WHERE task_id=? AND owner_user_id=? AND owner_key_id=?""",
+                (task_id, user_id, key_id),
+            ).fetchone()
+            if row is None:
+                raise KeyError("video project not found")
+            if not row["github_sync_enabled"]:
+                raise ValueError("GitHub project sync is disabled")
+            if row["github_sync_lease_token"] and float(row["github_sync_lease_expires_at"]) > now:
+                raise RuntimeError("GitHub 工程同步正在执行")
             conn.execute(
-                "UPDATE projects SET github_sync_json=?,updated_at=? WHERE task_id=?",
-                (encoded, time.time(), task_id),
+                """UPDATE projects SET github_sync_lease_token=?,github_sync_lease_expires_at=?,
+                   updated_at=? WHERE task_id=? AND owner_user_id=? AND owner_key_id=?""",
+                (token, now + 900, now, task_id, user_id, key_id),
             )
+        return token
+
+    def set_github_sync(self, task_id: str, value: dict[str, Any], *,
+                        lease_token: str | None = None, release: bool = False) -> None:
+        encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        now = time.time()
+        with self.db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if lease_token:
+                changed = conn.execute(
+                    """UPDATE projects SET github_sync_json=?,github_sync_lease_token=?,
+                       github_sync_lease_expires_at=?,updated_at=?
+                       WHERE task_id=? AND github_sync_lease_token=?""",
+                    (encoded, "" if release else lease_token,
+                     0 if release else now + 900, now, task_id, lease_token),
+                ).rowcount
+                if not changed:
+                    raise RuntimeError("GitHub sync lease expired; reload project before continuing")
+            else:
+                conn.execute(
+                    "UPDATE projects SET github_sync_json=?,updated_at=? WHERE task_id=?",
+                    (encoded, now, task_id),
+                )
             # Keep a direct commit pointer on each stage as well as the
             # project-wide sync manifest, so a user can trace a shot to the
             # exact GitHub commit that persisted its source and scene DSL.
@@ -569,15 +609,23 @@ async def sync_project_to_github(app: Any, workflow: VideoProjectWorkflowStore,
     candidates.sort(key=lambda item: item[0])
     synced_files = []
     last_commit = str((project.get("github_sync") or {}).get("last_commit_sha") or "")
+    try:
+        sync_token = workflow.claim_github_sync(task_id, user_id, key_id)
+    except RuntimeError:
+        current = workflow.get(task_id, user_id, key_id) or {}
+        return current.get("github_sync") or {
+            "status": "syncing", "repository": repository,
+            "error": "GitHub 工程同步正在执行",
+        }
     def persist_sync_progress(status: str, error: str = "") -> None:
         workflow.set_github_sync(task_id, {
             "status": status, "repository": repository,
             "last_commit_sha": last_commit, "files": list(synced_files),
             "total_files": len(candidates), "completed_files": len(synced_files),
             "error": error[:1000], "updated_at": time.time(),
-        })
-    persist_sync_progress("syncing")
+        }, lease_token=sync_token)
     try:
+        persist_sync_progress("syncing")
         for relative, path in candidates:
             content = path.read_text(encoding="utf-8")
             if len(content.encode("utf-8")) > 512 * 1024:
@@ -650,7 +698,7 @@ async def sync_project_to_github(app: Any, workflow: VideoProjectWorkflowStore,
             "total_files": len(candidates), "completed_files": len(synced_files),
             "updated_at": time.time(),
         }
-    workflow.set_github_sync(task_id, state)
+    workflow.set_github_sync(task_id, state, lease_token=sync_token, release=True)
     return state
 
 

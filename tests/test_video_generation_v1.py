@@ -737,3 +737,43 @@ def test_legacy_approved_review_without_output_hash_must_be_rechecked(tmp_path, 
     assert response.json()["review_status"] == "approved"
     assert response.json()["project"]["review"]["output_sha256"] == digest
     assert response.json()["task"]["delivery_status"] == "approved"
+
+
+def test_github_sync_lease_fences_concurrent_writers_and_reclaims_expired_owner(tmp_path):
+    import time
+    workflow = VideoProjectWorkflowStore(tmp_path)
+    task = {
+        "id": "vid_" + "f" * 32, "prompt": "Moon", "negative_prompt": "",
+        "model": "default", "parameters": validate_video_parameters({}),
+        "reference_file_ids": [],
+    }
+    workflow.ensure(
+        task, "user-a", "key-a", github_repository="b8vipvip/MP4file",
+        github_sync_enabled=True,
+    )
+    first = workflow.claim_github_sync(task["id"], "user-a", "key-a")
+    with pytest.raises(RuntimeError, match="正在执行"):
+        workflow.claim_github_sync(task["id"], "user-a", "key-a")
+    workflow.set_github_sync(
+        task["id"], {"status": "syncing", "completed_files": 1},
+        lease_token=first,
+    )
+    with workflow.db() as conn:
+        conn.execute(
+            "UPDATE projects SET github_sync_lease_expires_at=? WHERE task_id=?",
+            (time.time() - 1, task["id"]),
+        )
+    second = workflow.claim_github_sync(task["id"], "user-a", "key-a")
+    with pytest.raises(RuntimeError, match="lease expired"):
+        workflow.set_github_sync(
+            task["id"], {"status": "uncertain", "error": "stale writer"},
+            lease_token=first, release=True,
+        )
+    workflow.set_github_sync(
+        task["id"], {"status": "synced", "completed_files": 2},
+        lease_token=second, release=True,
+    )
+    project = workflow.get(task["id"], "user-a", "key-a")
+    assert project["github_sync"]["status"] == "synced"
+    assert "github_sync_lease_token" not in project
+    assert "github_sync_lease_expires_at" not in project
