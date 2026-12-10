@@ -267,13 +267,12 @@
   function shouldRemoveRecord(active, activeMatches, current, target, recordStatus = "") {
     const currentText = normalize(current);
     const targetText = normalize(target);
-    if (currentText && currentText !== targetText) return true;
-    if (String(recordStatus || "") === "submitted") return true;
-    return Boolean(activeMatches && !currentText && submissionConfirmed(active));
+    // Empty is not proof of a durable clear: ChatGPT may rehydrate its draft.
+    return Boolean(currentText && currentText !== targetText);
   }
 
   function recoverableRecordStatus(status) {
-    return ["prepared", "draft_written", "submission_attempted_unconfirmed"].includes(String(status || ""));
+    return ["prepared", "draft_written", "submitted", "submission_attempted_unconfirmed"].includes(String(status || ""));
   }
 
   async function getRecord(requestId) {
@@ -488,11 +487,32 @@
           else state.retainedAfterUnconfirmedSubmit += 1;
           return;
         }
-        if (current === target) {
-          if (saved?.status === "submitted") {
+        if (saved?.status === "submitted") {
+          if (current === target) {
+            const verified = await matchingRecord(current);
+            const result = await clearIfStillOwned(current, verified, "request-ended-after-confirmed-submit");
+            if (result.cleared) {
+              state.cleanedOnFailure += 1;
+              await emitDiagnostic(requestId, {
+                request_controller_overlay: "draft-ownership-v44",
+                persistent_draft_ownership: true,
+                stale_draft_recovered: true,
+                stale_draft_chars: target.length,
+                cleanup_after_confirmed_submit: true,
+              });
+              return;
+            }
+          } else if (current && current !== target) {
             await removeRecord(requestId);
             return;
           }
+          // The editor may be temporarily empty and later rehydrate the sent
+          // prompt. Keep its confirmed ownership record and continue observing.
+          state.retainedAfterUnconfirmedSubmit += 1;
+          await delay(POLL_MS);
+          continue;
+        }
+        if (current === target) {
           const verified = await matchingRecord(current);
           const result = await clearIfStillOwned(current, verified, "request-ended-before-submit");
           if (result.cleared) {
@@ -505,15 +525,9 @@
               cleanup_after_request_end: true,
             });
           }
-        } else if (current || saved?.status === "submitted") {
-          // A different non-empty value may be human-authored; never clear it.
-          // A submitted record is no longer eligible for stale-draft recovery.
+        } else if (current) {
           await removeRecord(requestId);
         } else {
-          // An empty composer is NOT proof of submission. ChatGPT can clear the
-          // editor during a React rebind and restore its persisted draft later.
-          // Keep the request fingerprint so the next managed window can remove
-          // only this exact unsubmitted prompt if it rehydrates.
           state.retainedAfterUnconfirmedSubmit += 1;
           await updateRecord(requestId, "draft_written");
           await emitDiagnostic(requestId, {
@@ -536,7 +550,16 @@
       if (current && current !== target) await removeRecord(requestId);
       return;
     }
-    if (current === target && saved?.status !== "submitted") {
+    if (saved?.status === "submitted") {
+      if (current === target) {
+        const verified = await matchingRecord(current);
+        await clearIfStillOwned(current, verified, "request-ended-after-confirmed-submit");
+      } else if (current && current !== target) {
+        await removeRecord(requestId);
+      }
+      return;
+    }
+    if (current === target) {
       const verified = await matchingRecord(current);
       const result = await clearIfStillOwned(current, verified, "request-monitor-timeout-before-submit");
       if (result.cleared) state.cleanedOnFailure += 1;

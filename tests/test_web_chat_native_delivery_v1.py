@@ -10,9 +10,42 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.control_plane_v1_patch import install_control_plane_v1
 from app.main import create_app
+from app.web_chat_integration_v1 import _web_chat_native_snapshot_same_origin
 from app.user_commerce import USER_SESSION_COOKIE
 from app.user_console_v104_patch import install_user_console_v104_patch
 from app.web_chat_integration_v1 import install_web_chat_features_v1
+
+
+
+def test_web_chat_native_snapshot_rewrites_only_owned_media_routes_to_same_origin() -> None:
+    snapshot = {
+        "assets": [
+            "https://api.example.test/api/media/med_123456/token_12345678",
+            "/api/media/med_abcdef/token_abcdefgh",
+            "https://evil.example.test/private/image.png",
+            "https://api.example.test/api/media/med_123456/token_12345678?download=1",
+        ],
+        "files": [
+            {"filename": "game.mp4", "status": "ready",
+             "url": "https://api.example.test/api/generated-files/file_123456/token_12345678"},
+            {"filename": "pending.bin", "status": "processing",
+             "url": "https://api.example.test/api/generated-files/pending/pgen_0123456789abcdef0123456789abcdef/token_12345678"},
+            {"filename": "external.bin", "status": "ready",
+             "url": "https://evil.example.test/download"},
+        ],
+    }
+    result = _web_chat_native_snapshot_same_origin(snapshot)
+    assert result is not snapshot
+    assert result["assets"] == [
+        "/api/media/med_123456/token_12345678",
+        "/api/media/med_abcdef/token_abcdefgh",
+        "https://evil.example.test/private/image.png",
+        "https://api.example.test/api/media/med_123456/token_12345678?download=1",
+    ]
+    assert result["files"][0]["url"] == "/api/generated-files/file_123456/token_12345678"
+    assert result["files"][1]["url"] == "/api/generated-files/pending/pgen_0123456789abcdef0123456789abcdef/token_12345678"
+    assert result["files"][2]["url"] == "https://evil.example.test/download"
+    assert snapshot["assets"][0].startswith("https://api.example.test/")
 
 
 def _install_shared_web_chat(app):

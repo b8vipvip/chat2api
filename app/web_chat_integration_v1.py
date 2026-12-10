@@ -11,6 +11,7 @@ import time
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -50,6 +51,46 @@ _KATEX_FONT_RE = re.compile(r"^KaTeX_[A-Za-z0-9_-]+\.(?:woff2|woff|ttf)$")
 
 _REQUEST_ID_RE = re.compile(r"^req_[A-Za-z0-9_-]{8,120}$")
 _PRIVATE_HEADERS = {"Cache-Control": "private, no-store", "Vary": "Cookie"}
+
+_NATIVE_MEDIA_ROUTE = re.compile(r"^/api/media/[A-Za-z0-9_-]{6,100}/[A-Za-z0-9_-]{8,150}$")
+_NATIVE_GENERATED_ROUTE = re.compile(
+    r"^/api/generated-files/(?:pending/pgen_[a-f0-9]{32}/[A-Za-z0-9_-]{16,150}|"
+    r"[A-Za-z0-9_-]{6,100}/[A-Za-z0-9_-]{8,150})$"
+)
+
+
+def _web_chat_native_snapshot_same_origin(snapshot: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Rewrite archived media URLs to validated relative routes for split-origin Web Chat."""
+    if not isinstance(snapshot, dict):
+        return snapshot
+
+    def route_path(value: Any, pattern: re.Pattern[str]) -> Any:
+        if not isinstance(value, str) or not value or len(value) > 2048:
+            return value
+        try:
+            parsed = urlsplit(value)
+            if (parsed.scheme not in {"", "http", "https"} or parsed.username
+                    or parsed.password or parsed.query or parsed.fragment
+                    or (parsed.netloc and not parsed.scheme)):
+                return value
+            return parsed.path if pattern.fullmatch(parsed.path) else value
+        except ValueError:
+            return value
+
+    result = dict(snapshot)
+    assets = snapshot.get("assets")
+    if isinstance(assets, list):
+        result["assets"] = [route_path(item, _NATIVE_MEDIA_ROUTE) for item in assets]
+    generated = snapshot.get("files")
+    if isinstance(generated, list):
+        result["files"] = [
+            ({**item, "url": route_path(item.get("url"), _NATIVE_GENERATED_ROUTE)}
+             if isinstance(item, dict) and "url" in item else item)
+            for item in generated
+        ]
+    return result
+
+
 _NATIVE_TERMINAL = {"completed", "error", "cancelled", "stalled"}
 
 
@@ -362,11 +403,12 @@ def install_web_chat_features_v1(app: Any) -> Any:
                                    watch_pending_archive: bool = False):
         _, _, owner = owned_request(request_id, request)
         loader = request.app.state.native_response_snapshot
-        return await loader(
+        snapshot = await loader(
             request_id, owner,
             watch_pending_archive=watch_pending_archive,
             preserve_native_tree=True,
         )
+        return _web_chat_native_snapshot_same_origin(snapshot)
 
     def native_video_channels(snapshot: dict[str, Any]) -> list[dict[str, int]]:
         stack = [snapshot.get("root")]
@@ -1162,6 +1204,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
                         request_id, owner, watch_pending_archive=True,
                         preserve_native_tree=True,
                     )
+                    current = _web_chat_native_snapshot_same_origin(current)
                     pending_archive_pollable = bool(
                         current and current.pop("_pending_archive_pollable", False))
                     signature = (

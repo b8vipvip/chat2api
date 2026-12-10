@@ -51,23 +51,31 @@ const confirmed = {
 assert.equal(submissionConfirmed(confirmed), true);
 assert.equal(
   shouldRemoveRecord(confirmed, true, "", "long planner prompt", "draft_written"),
-  true,
-  "a confirmed send may release its draft ownership record",
+  false,
+  "a confirmed send must retain ownership while the editor is empty",
 );
 assert.equal(
   shouldRemoveRecord(null, false, "", "long planner prompt", "submitted"),
+  false,
+  "an empty composer after a confirmed send must retain ownership in case ChatGPT rehydrates the draft",
+);
+assert.equal(
+  shouldRemoveRecord(null, false, "different human draft", "long planner prompt", "submitted"),
   true,
-  "persisted submitted state is not a stale-draft recovery candidate",
+  "a different non-empty composer releases the submitted request's ownership record",
 );
 
 assert.equal(recoverableRecordStatus("prepared"), true);
 assert.equal(recoverableRecordStatus("draft_written"), true);
-assert.equal(recoverableRecordStatus("submitted"), false);
+assert.equal(recoverableRecordStatus("submitted"), true,
+  "confirmed submitted drafts remain eligible for exact-match stale-draft recovery");
 assert.equal(recoverableRecordStatus("submission_attempted_unconfirmed"), true);
 assert.equal(recoverableRecordStatus("human_touched"), false);
 assert.ok(requestSource.includes("active.submissionConfirmed = true;"));
 assert.ok(requestSource.includes("await globalThis.__CHAT2API_DRAFT_OWNERSHIP_V44__?.markSubmitted?.(active.requestId);"));
 assert.ok(source.includes("stale_draft_retained_for_recovery"));
+assert.ok(source.includes("request-ended-after-confirmed-submit"));
+assert.ok(source.includes("cleanup_after_confirmed_submit"));
 
 console.log("Worker draft ownership now requires request-scoped submit confirmation before releasing recovery state");
 
