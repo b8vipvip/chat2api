@@ -347,6 +347,8 @@
     if(section)section.hidden=true;
     const list=$("videoShotPreviewList");
     if(list)list.replaceChildren();
+    const rendererInfo=$("videoRendererInfo");
+    if(rendererInfo)rendererInfo.textContent="";
   }
   async function loadShotPreviews(task){
     const key=task.id+":"+(task.output_sha256 || "");
@@ -359,6 +361,15 @@
       const result=await api("/api/user/video/tasks/"+encodeURIComponent(task.id)+"/shots");
       if(state.activeId!==task.id || !state.activeTask || state.activeTask.output_sha256!==task.output_sha256)return;
       const shots=Array.isArray(result.data)?result.data:[];
+      const renderer=result.renderer && typeof result.renderer==="object"?result.renderer:{};
+      const rendererInfo=$("videoRendererInfo");
+      if(rendererInfo){
+        if(renderer.device==="gpu"){
+          rendererInfo.textContent="GPU 渲染 · "+[renderer.vendor,renderer.renderer].filter(Boolean).join(" · ");
+        }else if(renderer.device==="cpu"){
+          rendererInfo.textContent="CPU 软件渲染 · "+[renderer.vendor,renderer.renderer].filter(Boolean).join(" · ");
+        }else rendererInfo.textContent="渲染设备信息不可用";
+      }
       if(!shots.length){state.shotPreviewKey="";return;}
       shots.forEach(shot=>{
         const card=document.createElement("article");card.className="video-shot-preview-card";

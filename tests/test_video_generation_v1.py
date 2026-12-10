@@ -530,6 +530,10 @@ def test_shot_preview_api_is_private_and_returns_only_verified_task_assets(tmp_p
     (preview_dir / "shot_01.jpg").write_bytes(b"jpeg preview")
     (job / "render_manifest.json").write_text(json.dumps({
         "status": "passed",
+        "renderer": {
+            "device": "gpu", "engine": "BLENDER_EEVEE_NEXT",
+            "vendor": "NVIDIA Corporation", "renderer": "NVIDIA GeForce RTX 4090",
+        },
         "shots": [{"shot_id": "shot_01", "start_frame": 1, "end_frame": 120,
                    "frame_count": 120, "preview": "shot_01.jpg"}],
     }), encoding="utf-8")
@@ -541,6 +545,9 @@ def test_shot_preview_api_is_private_and_returns_only_verified_task_assets(tmp_p
     response = client.get(f"/api/user/video/tasks/{task_id}/shots")
     assert response.status_code == 200
     assert response.json()["output_sha256"] == digest
+    assert response.json()["renderer"]["device"] == "gpu"
+    assert response.json()["renderer"]["vendor"] == "NVIDIA Corporation"
+    assert response.json()["renderer"]["renderer"] == "NVIDIA GeForce RTX 4090"
     assert response.json()["data"][0]["shot_id"] == "shot_01"
     preview = client.get(response.json()["data"][0]["preview_url"])
     assert preview.status_code == 200

@@ -1165,9 +1165,17 @@ def install_video_generation_v1(
                 })
         except (OSError, ValueError, TypeError, json.JSONDecodeError):
             raise HTTPException(status_code=409, detail="分镜预览清单损坏", headers=_PRIVATE_HEADERS) from None
+        renderer = manifest.get("renderer") if isinstance(manifest.get("renderer"), dict) else {}
+        renderer_info = {
+            "device": renderer.get("device") if renderer.get("device") in {"cpu", "gpu"} else "unknown",
+            "engine": str(renderer.get("engine") or "")[:80],
+            "vendor": str(renderer.get("vendor") or "")[:160],
+            "renderer": str(renderer.get("renderer") or "")[:240],
+        }
         return JSONResponse({
             "task_id": task_id, "output_sha256": task.get("output_sha256"),
-            "delivery_status": task.get("delivery_status", "completed"), "data": data,
+            "delivery_status": task.get("delivery_status", "completed"),
+            "renderer": renderer_info, "data": data,
         }, headers=_PRIVATE_HEADERS)
 
     @app.get("/api/user/video/tasks/{task_id}/shots/{shot_index}/preview")
