@@ -1174,11 +1174,15 @@ def test_github_invalid_oauth_token_does_not_expire_web_chat_login(tmp_path: Pat
             headers=ORIGIN, json={"query": "chat2api"},
         )
         assert failed_tool.status_code == 409
-        assert failed_tool.json()["detail"] == "插件授权已过期，请重新连接账户"
-        assert store.connection(user["user_id"], "github") is None
+        assert failed_tool.json()["detail"] == "GitHub 授权已过期，请重新连接账户"
+        assert failed_tool.headers.get("X-Chat2API-OAuth-Reauthorization-Required") == "true"
+        saved = store.connection(user["user_id"], "github")
+        assert saved is not None
+        assert saved["refresh_status"] == "invalid"
         refreshed_catalog = client.get("/api/user/plugins")
         github = next(row for row in refreshed_catalog.json()["data"] if row["id"] == "github")
-        assert github["connected"] is False
+        assert github["connected"] is True
+        assert github["reauthorization_required"] is True
 
         # A provider-token failure must not clear the separate Web Chat account session.
         session = client.get("/api/user/me")
@@ -1186,7 +1190,7 @@ def test_github_invalid_oauth_token_does_not_expire_web_chat_login(tmp_path: Pat
         assert session.json()["user"]["user_id"] == user["user_id"]
 
 
-def test_expired_github_token_without_refresh_is_cleared_for_reconnect(tmp_path: Path):
+def test_expired_github_token_without_refresh_is_quarantined_for_reconnect(tmp_path: Path):
     app = make_app(tmp_path)
     store: PluginOAuthStore = app.state.plugin_oauth_store
     store.save_provider(
@@ -1211,8 +1215,11 @@ def test_expired_github_token_without_refresh_is_cleared_for_reconnect(tmp_path:
             headers=ORIGIN, json={"query": "chat2api"},
         )
         assert failed_tool.status_code == 409
-        assert "插件授权已过期" in failed_tool.json()["detail"]
-        assert store.connection(user["user_id"], "github") is None
+        assert "GitHub 授权已过期" in failed_tool.json()["detail"]
+        assert failed_tool.headers.get("X-Chat2API-OAuth-Reauthorization-Required") == "true"
+        saved = store.connection(user["user_id"], "github")
+        assert saved is not None
+        assert saved["refresh_status"] == "invalid"
         assert client.get("/api/user/me").status_code == 200
 
 

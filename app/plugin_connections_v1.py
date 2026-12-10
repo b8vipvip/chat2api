@@ -1697,11 +1697,14 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
             if not force_refresh and (not expires_at or int(expires_at) > int(time.time()) + 60):
                 return current_access_token
             if not refresh_token:
-                store.mark_refresh_invalid(user_id, provider_id, refresh_token)
-                raise HTTPException(
-                    409, f"{provider_name} 授权已过期，请重新连接账户",
-                    headers=reauthorization_headers,
-                )
+                if provider_id == "github":
+                    store.mark_refresh_invalid(user_id, provider_id, refresh_token)
+                    raise HTTPException(
+                        409, f"{provider_name} 授权已过期，请重新连接账户",
+                        headers=reauthorization_headers,
+                    )
+                store.disconnect(user_id, provider_id)
+                raise HTTPException(409, "插件授权已过期，请重新连接账户", headers=_PRIVATE_HEADERS)
 
             config = store.provider(provider_id)
             if not config or not config.get("enabled"):
@@ -1772,13 +1775,19 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                     latest_token = latest_valid_access_token()
                     if latest_token:
                         return latest_token
-                    # The provider has definitively rejected this refresh
-                    # token. Preserve the account row and mark it invalid so
-                    # the current Mode 2 task can stop cleanly before reauth.
-                    store.mark_refresh_invalid(user_id, provider_id, refresh_token)
+                    # GitHub's rotating refresh-token rejection is definitive.
+                    # Preserve its account row and mark it invalid so Mode 2
+                    # can stop cleanly without changing the connection binding.
+                    if provider_id == "github":
+                        store.mark_refresh_invalid(user_id, provider_id, refresh_token)
+                        raise HTTPException(
+                            409, f"{provider_name} 授权已失效，请重新连接账户",
+                            headers=reauthorization_headers,
+                        )
+                    store.disconnect(user_id, provider_id)
                     raise HTTPException(
                         409, f"{provider_name} 授权已失效，请重新连接账户",
-                        headers=reauthorization_headers,
+                        headers=_PRIVATE_HEADERS,
                     )
                 if error_code in {
                     "invalid_client", "incorrect_client_credentials",
