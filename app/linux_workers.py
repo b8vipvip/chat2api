@@ -241,7 +241,7 @@ class LinuxWorkerStore:
                         sample["vmstat_counters"] = safe_vmstat
                     cgroups = resources.get("cgroups") if isinstance(resources.get("cgroups"), dict) else {}
                     safe_cgroups = {}
-                    for unit, group in list(cgroups.items())[:40]:
+                    for unit, group in list(cgroups.items())[:80]:
                         if not isinstance(unit, str) or not unit.startswith("chat2api-") or not unit.endswith(".service") or not isinstance(group, dict):
                             continue
                         safe_group = {}

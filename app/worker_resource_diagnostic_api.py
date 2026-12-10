@@ -161,7 +161,7 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
         groups = row.get("cgroups")
         if isinstance(groups, dict):
             safe_groups = {}
-            for unit, group in list(groups.items())[:40]:
+            for unit, group in list(groups.items())[:80]:
                 if not re.fullmatch(r"chat2api-[A-Za-z0-9_-]{1,80}[.]service", str(unit)) or not isinstance(group, dict):
                     continue
                 item = {}

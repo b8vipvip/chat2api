@@ -158,7 +158,34 @@ def test_critical_resource_heartbeat_degrades_worker_and_keeps_recent_history(tm
     assert recovered["metadata"]["host_resources"]["health"] == "normal"
 
 
-def test_linux_worker_bundle_and_diagnostics_include_host_resource_evidence() -> None:
+def test_device_resource_history_retains_every_slot_cgroup_event_counter(tmp_path: Path) -> None:
+    store = LinuxWorkerStore(tmp_path)
+    enrollment = store.create_enrollment("tx-03a")
+    credentials = store.enroll(enrollment["code"], {"platform": "linux", "hostname": "tx-03a"})
+    worker_id = credentials["worker_id"]
+    groups = {}
+    for slot in range(1, 33):
+        chrome_name = "chat2api-chrome.service" if slot == 1 else f"chat2api-chrome-slot{slot}.service"
+        xvfb_name = "chat2api-xvfb.service" if slot == 1 else f"chat2api-xvfb-slot{slot}.service"
+        groups[chrome_name] = {"current_bytes": slot * 100, "events": {"oom_kill": slot}}
+        groups[xvfb_name] = {"current_bytes": slot * 10, "events": {"high": slot}}
+    groups["chat2api-worker-agent.service"] = {"current_bytes": 100, "events": {"high": 1}}
+    groups["chat2api-xray.service"] = {"current_bytes": 200, "events": {"high": 2}}
+    result = store.heartbeat(worker_id, {
+        "status": "ready",
+        "metadata": {"host_resources": {
+            "sampled_at_epoch": 600, "health": "normal",
+            "memory_available_percent": 50.0, "swap_used_percent": 1.0,
+            "cgroups": groups,
+        }},
+    })
+    history = result["metadata"]["host_resources_history"]
+    assert len(history[-1]["cgroups"]) == 66
+    assert history[-1]["cgroups"]["chat2api-chrome-slot32.service"]["events"]["oom_kill"] == 32
+    assert history[-1]["cgroups"]["chat2api-xvfb-slot32.service"]["events"]["high"] == 32
+
+
+def test_linux_worker_bundle_and_diagnostics_include_host_resource_evidence() -> None
     controller = (ROOT / "scripts/linux_worker_device_controller.py").read_text(encoding="utf-8")
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     dockerignore = (ROOT / ".dockerignore").read_text(encoding="utf-8")
