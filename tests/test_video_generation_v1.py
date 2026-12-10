@@ -860,3 +860,46 @@ def test_server_scheduler_reviews_completed_video_without_browser_request(tmp_pa
     assert project["review"]["output_sha256"] == digest
     completed = store.get_task(task["id"], "user-a", "key-a")
     assert completed["status"] == "completed"
+
+
+def test_pending_render_review_candidates_are_owner_bound_and_lease_recoverable(tmp_path):
+    import time
+    store = VideoGenerationStore(tmp_path)
+    workflow = VideoProjectWorkflowStore(tmp_path)
+
+    def make_task(owner, key):
+        task = store.create_task(
+            user_id=owner, owner_key_id=key, prompt="Moon", negative_prompt="",
+            model="default", parameters=validate_video_parameters({}), reference_file_ids=[],
+        )
+        workflow.ensure(task, owner, key)
+        return task
+
+    ready = make_task("user-a", "key-a")
+    no_audit = make_task("user-b", "key-b")
+    old = time.time() - 120
+    with workflow.db() as conn:
+        conn.execute(
+            "UPDATE projects SET audit_json=?,status='audited',updated_at=? WHERE task_id=?",
+            ('{"approved":true}', old, ready["id"]),
+        )
+        conn.execute(
+            "UPDATE projects SET status='audited',updated_at=? WHERE task_id=?",
+            (old, no_audit["id"]),
+        )
+    candidates = workflow.pending_render_reviews(min_age_seconds=10)
+    assert [item["task_id"] for item in candidates] == [ready["id"]]
+    assert candidates[0]["owner_user_id"] == "user-a"
+    assert candidates[0]["owner_key_id"] == "key-a"
+
+    token, attempt = workflow.claim_review(ready["id"], "user-a", "key-a")
+    assert attempt == 1
+    assert workflow.pending_render_reviews(min_age_seconds=10) == []
+    with workflow.db() as conn:
+        conn.execute(
+            "UPDATE projects SET lease_expires_at=?,updated_at=? WHERE task_id=? AND lease_token=?",
+            (time.time() - 1, old, ready["id"], token),
+        )
+    recovered = workflow.pending_render_reviews(min_age_seconds=10)
+    assert len(recovered) == 1
+    assert recovered[0]["task_id"] == ready["id"]

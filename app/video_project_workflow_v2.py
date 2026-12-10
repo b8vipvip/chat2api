@@ -453,6 +453,28 @@ class VideoProjectWorkflowStore:
             )
             return True
 
+    def pending_render_reviews(self, limit: int = 8, min_age_seconds: float = 20.0) -> list[dict[str, Any]]:
+        """Return owner-bound review candidates; the render DB is checked separately."""
+        now = time.time()
+        eligible_before = now - max(5.0, min(300.0, float(min_age_seconds)))
+        with self.db() as conn:
+            rows = conn.execute(
+                """SELECT task_id,owner_user_id,owner_key_id,status,review_attempts,
+                          lease_expires_at,updated_at
+                   FROM projects
+                   WHERE audit_json!=''
+                     AND (
+                       status IN ('audited','repair_queued','review_failed','reviewing')
+                       OR (status='reviewed' AND review_json NOT LIKE '%"output_sha256":"%')
+                     )
+                     AND (status='reviewed' OR review_attempts < 3)
+                     AND (lease_token='' OR lease_expires_at<=?)
+                     AND updated_at<=?
+                   ORDER BY updated_at ASC LIMIT ?""",
+                (now, eligible_before, max(1, min(int(limit), 25))),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def claim_review(self, task_id: str, user_id: str, key_id: str) -> tuple[str, int]:
         token = uuid.uuid4().hex
         now = time.time()
@@ -999,7 +1021,7 @@ def install_video_project_workflow_v2(app: Any, video_store: Any,
             raise HTTPException(409, detail="最终工程审查尚未完成", headers=_PRIVATE_HEADERS)
         if task.get("status") != "completed" or video_store.output_for_task(task) is None:
             raise HTTPException(409, detail="MP4 尚未完成或未通过文件完整性校验", headers=_PRIVATE_HEADERS)
-        if project.get("review") and project["review"].get("approved") is True:
+        if project.get("status") == "reviewed":
             if task.get("delivery_status") == "approved":
                 return JSONResponse({
                     "project": project, "task": task, "review_status": "approved",
@@ -1178,6 +1200,17 @@ def install_video_project_workflow_v2(app: Any, video_store: Any,
                     task = await asyncio.to_thread(video_store.get_task, task_id, user_id, key_id)
                     if not task or task.get("status") != "completed":
                         continue
+                    project = await asyncio.to_thread(workflow.get, task_id, user_id, key_id)
+                    if project is None:
+                        continue
+                    review = project.get("review") if isinstance(project.get("review"), dict) else {}
+                    if (
+                        project.get("status") == "reviewed"
+                        and review.get("approved") is True
+                        and task.get("output_sha256")
+                        and review.get("output_sha256") == task.get("output_sha256")
+                    ):
+                        continue
                     output = await asyncio.to_thread(video_store.output_for_task, task)
                     if output is None:
                         video_store.fail_visual_review(
@@ -1205,10 +1238,6 @@ def install_video_project_workflow_v2(app: Any, video_store: Any,
                             "逐镜头渲染检查证据无效：" + str(error)[:500],
                         )
                         continue
-                    project = await asyncio.to_thread(workflow.get, task_id, user_id, key_id)
-                    if project is None:
-                        continue
-                    review = project.get("review") if isinstance(project.get("review"), dict) else {}
                     pending_repair = (
                         project.get("status") == "repair_queued"
                         and review.get("repair_queued") is True
