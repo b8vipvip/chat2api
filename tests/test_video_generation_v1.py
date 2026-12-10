@@ -777,3 +777,86 @@ def test_github_sync_lease_fences_concurrent_writers_and_reclaims_expired_owner(
     assert project["github_sync"]["status"] == "synced"
     assert "github_sync_lease_token" not in project
     assert "github_sync_lease_expires_at" not in project
+
+
+def test_server_scheduler_reviews_completed_video_without_browser_request(tmp_path, monkeypatch):
+    import asyncio
+    import hashlib
+    import json
+    import threading
+    import time
+    from app import video_project_workflow_v2 as workflow_module
+    from app import web_chat_identity_v1 as identity_module
+
+    async def fake_call_gpt(_request, _principal, _task, _system, _prompt, _prefix, extra_images=None):
+        assert extra_images
+        return {"approved": True, "review_notes": "Server-side review passed.", "issues": []}
+
+    async def fake_resolve(_app, user, key_id):
+        return user, SimpleNamespace(key_id=key_id, scopes=("chat", "models", "files"))
+
+    monkeypatch.setattr(workflow_module, "_call_gpt", fake_call_gpt)
+    monkeypatch.setattr(identity_module, "resolve_owned_web_chat_principal", fake_resolve)
+    app = FastAPI()
+    app.state.settings = SimpleNamespace(data_dir=tmp_path)
+    app.state.user_accounts = SimpleNamespace(
+        lock=threading.RLock(),
+        users={"user-a": {"user_id": "user-a", "enabled": True, "is_guest": False}},
+        public=lambda row: row,
+    )
+
+    async def resolve_chat_identity(_request):
+        return ({"user_id": "user-a", "is_guest": False},
+                SimpleNamespace(key_id="key-a", scopes=("chat", "models", "files")))
+
+    install_video_generation_v1(app, resolve_chat_identity, lambda _request: True)
+    store = app.state.video_generation_store
+    workflow = app.state.video_project_workflow_store
+    task = store.create_task(
+        user_id="user-a", owner_key_id="key-a", prompt="Moon",
+        negative_prompt="", model="default", parameters=validate_video_parameters({}),
+        reference_file_ids=[],
+    )
+    workflow.ensure(task, "user-a", "key-a")
+    with workflow.db() as conn:
+        conn.execute(
+            "UPDATE projects SET plan_json=?,audit_json=?,status='audited',updated_at=? WHERE task_id=?",
+            ('{"title":"Moon"}', '{"approved":true}', time.time() - 120, task["id"]),
+        )
+    job = store.jobs_dir / task["id"]
+    (job / "review_contact_sheet.jpg").write_bytes(b"contact sheet")
+    (job / "render_manifest.json").write_text(
+        json.dumps({"status": "passed", "shots": [{"shot_id": "shot_01"}]}),
+        encoding="utf-8",
+    )
+    output = job / "output.mp4"
+    output.write_bytes(b"completed MP4")
+    digest = hashlib.sha256(output.read_bytes()).hexdigest()
+    store.set_completed(task["id"], output, digest, output.stat().st_size)
+
+    calls = {"sleep": 0}
+    async def one_scheduler_iteration_then_stop(_delay):
+        calls["sleep"] += 1
+        if calls["sleep"] == 1:
+            return
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(workflow_module.asyncio, "sleep", one_scheduler_iteration_then_stop)
+
+    async def exercise():
+        await app.state.start_video_review_scheduler()
+        scheduler = app.state.video_review_scheduler_task
+        try:
+            await scheduler
+        except asyncio.CancelledError:
+            pass
+        finally:
+            await app.state.stop_video_review_scheduler()
+
+    asyncio.run(exercise())
+    project = workflow.get(task["id"], "user-a", "key-a")
+    assert project["status"] == "reviewed"
+    assert project["review"]["approved"] is True
+    assert project["review"]["output_sha256"] == digest
+    completed = store.get_task(task["id"], "user-a", "key-a")
+    assert completed["status"] == "completed"
