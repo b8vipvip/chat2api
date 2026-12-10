@@ -1152,7 +1152,7 @@ def install_video_generation_v1(
     async def user_video_shot_preview(task_id: str, shot_index: int, request: Request) -> Response:
         user, principal = await identity(request)
         task = task_or_404(task_id, str(user["user_id"]), principal.key_id)
-        if task.get("status") != "completed" or store.output_for_task(task) is None:
+        if task.get("status") != "completed":
             raise HTTPException(status_code=409, detail="分镜预览尚未生成", headers=_PRIVATE_HEADERS)
         if shot_index < 1 or shot_index > 8:
             raise HTTPException(status_code=404, detail="分镜预览不存在", headers=_PRIVATE_HEADERS)

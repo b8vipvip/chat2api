@@ -264,7 +264,8 @@
     const syncEnabled=project.github_sync_enabled===true;
     $("videoSyncGitHubButton").hidden=!syncEnabled || (sync && sync.status==="synced");
     $("videoSyncGitHubButton").disabled=state.busy;
-    $("videoGithubProjectStatus").textContent=!syncEnabled?"此项目未启用 GitHub 同步。":!sync?"GitHub 同步尚未执行。":sync.status==="synced"?"GitHub 已同步："+(sync.repository || project.github_repository || "")+(sync.last_commit_sha?" · "+sync.last_commit_sha.slice(0,12):""):(sync.status==="uncertain"?"GitHub 写入结果暂不确定，请先检查仓库后重试。":"GitHub 同步未完成："+(sync.error || "请检查授权和仓库权限。"));
+    $("videoSyncGitHubButton").textContent=sync && sync.status==="syncing"?"继续同步 GitHub 工程":"重试 GitHub 同步";
+    $("videoGithubProjectStatus").textContent=!syncEnabled?"此项目未启用 GitHub 同步。":!sync?"GitHub 同步尚未执行。":sync.status==="syncing"?"GitHub 工程同步中："+(sync.completed_files || 0)+"/"+(sync.total_files || 0)+" 个文件已回读验证。":sync.status==="synced"?"GitHub 已同步："+(sync.repository || project.github_repository || "")+(sync.last_commit_sha?" · "+sync.last_commit_sha.slice(0,12):""):(sync.status==="uncertain"?"GitHub 写入结果暂不确定，请检查仓库后继续同步。":"GitHub 同步未完成："+(sync.error || "请检查授权和仓库权限。"));
   }
   async function runNextStage(){
     if(state.busy || !state.activeId)return;

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -533,12 +534,21 @@ async def sync_project_to_github(app: Any, workflow: VideoProjectWorkflowStore,
     candidates.sort(key=lambda item: item[0])
     synced_files = []
     last_commit = str((project.get("github_sync") or {}).get("last_commit_sha") or "")
+    def persist_sync_progress(status: str, error: str = "") -> None:
+        workflow.set_github_sync(task_id, {
+            "status": status, "repository": repository,
+            "last_commit_sha": last_commit, "files": list(synced_files),
+            "total_files": len(candidates), "completed_files": len(synced_files),
+            "error": error[:1000], "updated_at": time.time(),
+        })
+    persist_sync_progress("syncing")
     try:
         for relative, path in candidates:
             content = path.read_text(encoding="utf-8")
             if len(content.encode("utf-8")) > 512 * 1024:
                 raise HTTPException(413, "项目文件超过 GitHub 文本写入限制：" + relative)
             remote_path = "projects/" + task_id + "/" + relative
+            content_sha256 = hashlib.sha256(content.encode("utf-8")).hexdigest()
             try:
                 current = await _github_tool(app, user, "get_file_contents", {
                     "repository": repository, "path": remote_path,
@@ -548,7 +558,11 @@ async def sync_project_to_github(app: Any, workflow: VideoProjectWorkflowStore,
                     raise HTTPException(502, "GitHub 文件回读缺少内容元数据：" + remote_path)
                 remote = rows[0]
                 if not remote.get("truncated") and remote.get("content") == content:
-                    synced_files.append({"path": remote_path, "status": "unchanged"})
+                    synced_files.append({
+                        "path": remote_path, "status": "unchanged",
+                        "readback_verified": True, "content_sha256": content_sha256,
+                    })
+                    persist_sync_progress("syncing")
                     continue
                 sha = str(remote.get("sha") or "")
                 if not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
@@ -575,12 +589,15 @@ async def sync_project_to_github(app: Any, workflow: VideoProjectWorkflowStore,
             synced_files.append({
                 "path": remote_path, "status": item.get("operation") or "written",
                 "commit_sha": commit_sha, "readback_verified": True,
+                "content_sha256": content_sha256,
                 "branch": str(item.get("branch") or ""),
             })
+            persist_sync_progress("syncing")
         state = {
             "status": "synced", "repository": repository,
             "branch": next((item["branch"] for item in reversed(synced_files) if item.get("branch")), ""),
             "last_commit_sha": last_commit, "files": synced_files,
+            "total_files": len(candidates), "completed_files": len(synced_files),
             "updated_at": time.time(),
         }
     except HTTPException as error:
@@ -588,12 +605,15 @@ async def sync_project_to_github(app: Any, workflow: VideoProjectWorkflowStore,
             "status": "uncertain" if error.status_code in {409, 502, 503, 504} else "failed",
             "repository": repository, "last_commit_sha": last_commit,
             "files": synced_files, "error": str(error.detail)[:1000],
+            "total_files": len(candidates), "completed_files": len(synced_files),
             "updated_at": time.time(),
         }
     except (OSError, UnicodeError, ValueError) as error:
         state = {
             "status": "failed", "repository": repository, "last_commit_sha": last_commit,
-            "files": synced_files, "error": str(error)[:1000], "updated_at": time.time(),
+            "files": synced_files, "error": str(error)[:1000],
+            "total_files": len(candidates), "completed_files": len(synced_files),
+            "updated_at": time.time(),
         }
     workflow.set_github_sync(task_id, state)
     return state

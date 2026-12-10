@@ -549,3 +549,79 @@ def test_shot_preview_api_is_private_and_returns_only_verified_task_assets(tmp_p
     identity["user_id"] = "user-b"
     assert client.get(f"/api/user/video/tasks/{task_id}/shots").status_code == 404
     assert client.get(f"/api/user/video/tasks/{task_id}/shots/1/preview").status_code == 404
+
+
+def test_github_sync_persists_file_progress_and_resumes_idempotently(tmp_path):
+    import asyncio
+    from fastapi import FastAPI
+    from fastapi.responses import JSONResponse
+    from app.video_project_workflow_v2 import sync_project_to_github
+
+    workflow = VideoProjectWorkflowStore(tmp_path)
+    task = {
+        "id": "vid_" + "e" * 32, "prompt": "Moon settlement", "negative_prompt": "",
+        "model": "default", "parameters": validate_video_parameters({}),
+        "reference_file_ids": [],
+    }
+    workflow.ensure(
+        task, "user-a", "key-a", github_repository="b8vipvip/MP4file",
+        github_sync_enabled=True,
+    )
+    token = workflow.claim(task["id"], "user-a", "key-a", "plan")
+    plan = {
+        "version": 1, "title": "Moon", "creative_brief": "Lunar habitat",
+        "global_style": "cinematic",
+        "shots": [{"id": "shot_01", "title": "Wide", "start_frame": 1,
+                   "end_frame": 120, "visual_description": "A lunar habitat."}],
+        "stages": [{"id": "S01", "title": "Build", "shot_id": "shot_01",
+                    "objective": "Build one shot.", "acceptance": ["habitat visible", "camera valid"]}],
+    }
+    workflow.save_plan(task["id"], token, plan)
+    token, _ = workflow.claim_next_stage(task["id"], "user-a", "key-a")
+    workflow.complete_stage(task["id"], token, "S01", {"scene_spec": valid_scene()})
+
+    app = FastAPI()
+    remote = {}
+    failed_once = {"value": False}
+    commit_sha = "f" * 40
+
+    async def fake_executor(_user, provider, tool_name, payload):
+        assert provider == "github"
+        path = payload["path"]
+        if tool_name == "get_file_contents":
+            if path not in remote:
+                return JSONResponse({"detail": "Not Found"}, status_code=404)
+            return JSONResponse({"data": [{
+                "content": remote[path], "sha": "a" * 40, "truncated": False,
+            }]})
+        if tool_name in {"create_file", "update_file"}:
+            if not failed_once["value"] and path.endswith("brief.json"):
+                failed_once["value"] = True
+                return JSONResponse({"detail": "temporary upstream failure"}, status_code=503)
+            remote[path] = payload["content"]
+            return JSONResponse({"data": [{
+                "operation": "created", "commit_sha": commit_sha,
+                "readback_verified": True, "branch": "main",
+            }]})
+        raise AssertionError("unexpected GitHub tool: " + tool_name)
+
+    app.state.execute_plugin_provider_tool = fake_executor
+    first = asyncio.run(sync_project_to_github(
+        app, workflow, {"user_id": "user-a"}, "user-a", "key-a", task["id"],
+    ))
+    assert first["status"] == "uncertain"
+    assert first["completed_files"] == 1
+    assert first["total_files"] > 1
+    assert len(first["files"]) == 1
+    assert len(first["files"][0]["content_sha256"]) == 64
+    persisted = workflow.get(task["id"], "user-a", "key-a")["github_sync"]
+    assert persisted["status"] == "uncertain"
+    assert persisted["completed_files"] == 1
+
+    resumed = asyncio.run(sync_project_to_github(
+        app, workflow, {"user_id": "user-a"}, "user-a", "key-a", task["id"],
+    ))
+    assert resumed["status"] == "synced"
+    assert resumed["completed_files"] == resumed["total_files"]
+    assert all(item["readback_verified"] for item in resumed["files"])
+    assert all(len(item["content_sha256"]) == 64 for item in resumed["files"])
