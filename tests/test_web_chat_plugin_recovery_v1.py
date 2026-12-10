@@ -3483,6 +3483,94 @@ def test_partial_verified_github_write_discards_mode1_all_success_claim(tmp_path
     assert "GitHub 写入结果未确认" in answer["content"]
 
 
+def test_large_github_write_budget_exhaustion_is_not_reported_as_complete(tmp_path, monkeypatch):
+    prompt = "@github 请将完整小游戏项目写入 wikia2/test-git 仓库。"
+    clock, key, store, _binding = _fixture(
+        tmp_path, monkeypatch, initial=True, tool_event_limit=6, user_text=prompt,
+    )
+    provider_calls, write_paths, modes = [], [], []
+    planner_round = 0
+    repository = "wikia2/test-git"
+
+    async def provider(user, provider_name, tool, args):
+        provider_calls.append(tool)
+        if tool == "get_repository":
+            return JSONResponse({"data":[{
+                "full_name":repository,"default_branch":"main","private":False,
+            }]})
+        if tool == "list_directory":
+            return JSONResponse({"data":[],"pagination":{
+                "page":1,"has_more":False,"incomplete_results":False,
+            }})
+        if tool == "create_file":
+            path = args["path"]
+            write_paths.append(path)
+            index = int(path.rsplit("_", 1)[1].split(".", 1)[0])
+            commit_sha = f"{index + 1:040x}"
+            return JSONResponse({"data":[{
+                "operation":"created","repository":repository,"path":path,
+                "branch":"main","commit_sha":commit_sha,"content_sha":"d" * 40,
+                "readback_verified":True,
+                "url":f"https://github.com/{repository}/blob/main/{path}",
+            }]})
+        raise AssertionError("unexpected provider tool: " + tool)
+
+    async def adapter(body, request, client, rid, principal):
+        nonlocal planner_round
+        mode2 = request.scope.get("chat2api_plugin_execution") is True
+        modes.append("mode2" if mode2 else "mode1")
+        if mode2:
+            planner_round += 1
+            if planner_round == 1:
+                calls = [{"name":"github.get_repository","arguments":{"repository":repository}}]
+            elif planner_round == 2:
+                calls = [{"name":"github.list_directory","arguments":{
+                    "repository":repository,"path":"","ref":"main",
+                }}]
+            else:
+                start = (planner_round - 3) * 3
+                calls = [{
+                    "name":"github.create_file",
+                    "arguments":{
+                        "repository":repository,
+                        "path":f"src/module_{index}.py",
+                        "content":f"print('module {index}')",
+                        "message":f"Add module {index}",
+                        "branch":"main",
+                    },
+                } for index in range(start, start + 3)]
+            return JSONResponse({"choices":[{"message":{"content":json.dumps({
+                "tool_calls":calls,
+            })}}]})
+        return JSONResponse({"choices":[{"message":{"content":
+            "所有模块已经写入，整个工程任务全部完成。"
+        }}]})
+
+    app = SimpleNamespace(state=SimpleNamespace(
+        web_chat_conversations=store, plugin_oauth_store=object(),
+        execute_plugin_provider_tool=provider, chat_completions_adapter=adapter,
+        telemetry=SimpleNamespace(get=lambda rid:None,get_many_persisted=lambda ids:{}),
+    ))
+    monkeypatch.setattr(recovery, "_allowed", lambda *args, **kwargs: True)
+
+    assert asyncio.run(recovery.recover_one(app, key)) is True
+    assert len(provider_calls) == 36
+    assert provider_calls[:2] == ["get_repository","list_directory"]
+    assert len(write_paths) == 34
+    assert planner_round == 14
+    assert modes == ["mode2"] * 14 + ["mode1"]
+
+    saved = store.get_for_user(*key[:2])
+    answer = saved["messages"][-1]
+    assert answer["recoveryStatus"] == "error"
+    assert "未完整完成" in answer["content"]
+    assert "36 轮或 36 次工具调用" in answer["content"]
+    assert "module_0.py" in answer["content"]
+    assert "module_33.py" in answer["content"]
+    assert "整个工程任务全部完成" not in answer["content"]
+    assert store.plugin_task(*key, "status")["state"] == "interrupted"
+
+
 def test_github_file_write_journal_supports_file_references_without_inline_binary_payloads():
     file_id = "file_12345678"
     args = {
