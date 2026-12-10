@@ -34,7 +34,7 @@ KERNEL_RE = re.compile(
 )
 CHROME_NAMES = {"chrome", "chromium", "google-chrome", "chrome_crashpad"}
 MAX_PROCESSES = 100
-MAX_KERNEL_LINES = 180
+MAX_KERNEL_LINES = 100
 
 
 def _read(path: Path, limit: int = 2_000_000) -> str:
@@ -334,7 +334,7 @@ def _kernel_events() -> dict[str, Any]:
         matches = []
         for line in run.get("stdout", "").splitlines():
             if KERNEL_RE.search(line):
-                matches.append(line[:900])
+                matches.append(line[:650])
         result[f"boot_{boot}_kernel_events"] = {
             "returncode": run.get("returncode"),
             "matched_lines": matches[-MAX_KERNEL_LINES:],
@@ -346,9 +346,9 @@ def _kernel_events() -> dict[str, Any]:
     oomd = _run(["journalctl", "-u", "systemd-oomd", "--since", "-7 days",
                  "--no-pager", "-n", "300", "-o", "short-iso"], timeout=8, limit=160_000)
     result["systemd_oomd_events"] = [
-        line[:900] for line in oomd.get("stdout", "").splitlines()
+        line[:650] for line in oomd.get("stdout", "").splitlines()
         if re.search(r"kill|pressure|memory|swap|failed|oom", line, re.IGNORECASE)
-    ][-100:]
+    ][-50:]
     return result
 
 
