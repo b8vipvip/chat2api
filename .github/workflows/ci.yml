@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # Static and VM checks run here; the full Python suite is sharded below.
     timeout-minutes: 25
     steps:
@@ -370,7 +370,7 @@ jobs:
   python-test-plan:
     name: Plan complete Python test shards
     needs: test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -397,7 +397,7 @@ jobs:
   python-tests:
     name: Python tests (shard ${{ matrix.shard }})
     needs: python-test-plan
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false

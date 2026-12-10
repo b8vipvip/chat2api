@@ -211,12 +211,10 @@ def test_worker_event_ingress_requires_exact_request_client_and_socket() -> None
     assert not state.owns_dispatch_socket("ext_r06", dispatched_socket, replacement_socket)
 
     source = (ROOT / "app/main.py").read_text(encoding="utf-8")
-    ingress_start = source.index(
-        'if request_id and message_type in {\n                    "chat.diagnostics", "chat.started"'
-    )
+    ingress_start = source.index("if request_id and message_type in {")
     ingress = source[ingress_start:]
     ownership_gate = ingress.index("active_state.owns_dispatch_socket(")
-    broker_publish = ingress.index("await broker.publish_worker_event(")
+    broker_publish = ingress.index("await _publish_worker_event_with_native_snapshot_persistence(")
     assert ownership_gate < broker_publish
     assert "current_socket = registry.sockets.get(client_id)" in ingress
 

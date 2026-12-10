@@ -234,6 +234,39 @@ assert.equal(restoredRootCard.style.borderRadius,"12px");
 assert.equal(restoredRootCard.style.padding,"16px 18px");
 assert.equal(restoredRootCard.style.color,"#202124");
 
+const typographyOnlySnapshot={
+  version:1,revision:8,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",style:{
+    fontSize:"14px",lineHeight:"21px",letterSpacing:"0.2px",
+    fontWeight:"600",typographySource:"authored"
+  },children:[{tag:"p",text:"原生字体层级和行距"}]}
+};
+assert.equal(renderer.validateSnapshot(typographyOnlySnapshot),true);
+const typographyHost=new FakeElement("host");
+assert.equal(renderer.renderNativeSnapshot(typographyHost,typographyOnlySnapshot),true);
+const typographyRoot=findClass(typographyHost,"native-layout-container");
+assert.ok(typographyRoot,"authored typography on the root must prevent wrapper flattening");
+assert.equal(typographyRoot.classList.contains("native-reply-flow"),false);
+assert.equal(typographyRoot.style.fontSize,"14px");
+assert.equal(typographyRoot.style.lineHeight,"21px");
+assert.equal(typographyRoot.style.letterSpacing,"0.2px");
+assert.equal(typographyRoot.style.fontWeight,"600");
+
+const inheritedTypographySnapshot={
+  version:1,revision:9,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",style:{fontSize:"16px",lineHeight:"24px"},children:[
+    {tag:"p",text:"继承的 Worker 字体尺寸"},
+    {tag:"p",text:"不应固定到 Web Chat"}
+  ]}
+};
+assert.equal(renderer.validateSnapshot(inheritedTypographySnapshot),true);
+const inheritedTypographyHost=new FakeElement("host");
+assert.equal(renderer.renderNativeSnapshot(inheritedTypographyHost,inheritedTypographySnapshot),true);
+const inheritedRoot=findClass(inheritedTypographyHost,"native-reply-flow");
+assert.ok(inheritedRoot,"unmarked computed typography remains a transport envelope");
+assert.equal(inheritedRoot.style.fontSize,undefined);
+assert.equal(inheritedRoot.style.lineHeight,undefined);
+
 const nestedCardSnapshot={
   version:1,revision:7,finality:"verified-final",assets:[],files:[],
   root:{tag:"div",children:[{

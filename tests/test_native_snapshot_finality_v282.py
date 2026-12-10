@@ -1,8 +1,9 @@
 """Regression for v0.22.259 request 3a882: old rev12 survived failed final capture."""
 import asyncio
+from types import SimpleNamespace
 from fastapi.testclient import TestClient
 from app.config import Settings
-from app.main import create_app
+from app.main import create_app, _publish_worker_event_with_native_snapshot_persistence
 from app.native_snapshot_finality_v282 import native_snapshot_finality
 
 RID="req_3a882bb5690442c48a9df887a0fd7ad9"
@@ -21,6 +22,38 @@ def test_positive_final_proof_and_missing_legacy_data_are_distinct():
     assert native_snapshot_finality({"status":"completed","diagnostics":GOOD},SNAP)=="verified-final"
     assert native_snapshot_finality({"status":"completed","diagnostics":{}},SNAP)=="unverified-final"
     assert native_snapshot_finality({"status":"running","diagnostics":BAD},SNAP)=="live-provisional"
+
+def test_completed_native_snapshot_is_persisted_before_broker_publication():
+    events = []
+    state = SimpleNamespace(
+        terminal_event_type=None, completed_mono=None, diagnostics={}
+    )
+
+    class NativeContent:
+        def persist(self, request_id, owner):
+            events.append(("persist", request_id, owner))
+            return True
+
+    class Telemetry:
+        def get(self, request_id):
+            return {"api_key_id": "master"}
+
+    class Broker:
+        async def publish_worker_event(self, request_id, message, **kwargs):
+            assert state.diagnostics.get("native_snapshot_persisted") is True
+            events.append(("publish", request_id, message["type"]))
+            return True
+
+    accepted = asyncio.run(_publish_worker_event_with_native_snapshot_persistence(
+        Broker(), NativeContent(), Telemetry(), RID, state, "chat.completed",
+        {"type": "chat.completed"},
+    ))
+    assert accepted is True
+    assert events == [
+        ("persist", RID, "master"),
+        ("publish", RID, "chat.completed"),
+    ]
+
 
 def test_revision_mismatch_and_failed_terminal_reject():
     assert native_snapshot_finality({"status":"completed","diagnostics":{

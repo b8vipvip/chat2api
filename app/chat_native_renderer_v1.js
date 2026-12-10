@@ -148,7 +148,7 @@
     gridAutoFlow:["row","column","dense","row dense","column dense"],
     flexBasis:["auto","content","min-content","max-content"],
     marginLeft:["auto"],marginRight:["auto"],
-    colorSource:["authored"]
+    colorSource:["authored"],typographySource:["authored"]
   };
   const LENGTH_STYLES = new Set(["gap","rowGap","columnGap","padding","marginTop","marginBottom","marginLeft","marginRight","width","minWidth","maxWidth","height","minHeight","maxHeight","borderRadius","borderWidth","letterSpacing","fontSize","lineHeight","flexBasis"]);
   const COLOR_STYLES = new Set(["color","backgroundColor","borderColor"]);
@@ -1731,14 +1731,15 @@
     const hasPadding=typeof style.padding==="string"
       && style.padding.split(/\s+/).some(part=>Number.parseFloat(part)>0);
     // Root wrappers are flattened only when they carry no visible surface,
-    // meaningful inset, or authored foreground color.
-    return hasBackground || hasBorder || hasPadding || style.colorSource==="authored";
+    // meaningful inset, authored foreground color, or authored typography.
+    return hasBackground || hasBorder || hasPadding
+      || style.colorSource==="authored" || style.typographySource==="authored";
   }
 
   function isWorkerViewportEnvelope(value,depth) {
     if(depth!==0 || value?.tag!=="div" || value.control || value.interaction_id) return false;
     const style=value.style && typeof value.style==="object" ? value.style : {};
-    if(style.colorSource==="authored") return false;
+    if(style.colorSource==="authored" || style.typographySource==="authored") return false;
     const children=Array.isArray(value.children) ? value.children : [];
     if(children.length<2) return false;
     const number=key=>Number.parseFloat(String(style[key] || "0")) || 0;
@@ -1769,7 +1770,7 @@
     else if (layoutContainer) element.className=layout?.prose ? "native-prose-flow native-layout-container" : "native-layout-container";
     for (const [key,item] of Object.entries(value.style || {})) {
       if (!validStyle(key,item,tag)) continue;
-      if (key==="colorSource" || envelope) continue;
+      if (key==="colorSource" || key==="typographySource" || envelope) continue;
       // Worker capture omits inherited text colors and transparent fills.
       // Preserve all remaining validated authored foreground, surface and border colors.
       if (shell && SHELL_GEOMETRY.has(key)) continue;
@@ -1794,15 +1795,17 @@
         continue;
       }
       const authoredColor=value.style?.colorSource==="authored";
+      const authoredTypography=value.style?.typographySource==="authored";
       if ((flow || inlineText) && key==="color" && item===context.replyPalette?.color && !authoredColor) continue;
       if ((tag==="td" || tag==="th") && key==="color" && !authoredColor &&
           (item===context.replyPalette?.color || ["#000","#000000","black","rgb(0,0,0)","rgba(0,0,0,1)"].includes(
             typeof item==="string" ? item.trim().toLowerCase().replace(/\s+/g,"") : ""))) continue;
       if ((flow || inlineText) && FLOW_DIMENSIONS.has(key)) continue;
       if ((flow || inlineText) && tag!=="pre" && key==="whiteSpace" && item==="nowrap") continue;
-      // Normal text should reflow at the client's type scale. Preserve
-      // emphasis and component-specific typography, not Worker zoom pixels.
-      if (layout?.prose && ["fontSize","lineHeight"].includes(key)) continue;
+      // Inherited Worker viewport pixels are omitted at capture time. Preserve
+      // explicit or component-authored typography so native text hierarchy,
+      // compact labels and card typography survive the round trip.
+      if (layout?.prose && ["fontSize","lineHeight","letterSpacing"].includes(key) && !authoredTypography) continue;
       if (layout?.prose && ["p","ul","ol","li","h1","h2","h3","h4","blockquote","pre"].includes(tag) &&
           ["marginTop","marginBottom"].includes(key)) continue;
       if (tag==="pre" && ["whiteSpace","wordBreak","overflowWrap","padding","boxSizing"].includes(key)) continue;

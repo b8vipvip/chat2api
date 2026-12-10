@@ -331,6 +331,7 @@ SAFE_STYLES = {
     "marginLeft": {"auto"},
     "marginRight": {"auto"},
     "colorSource": {"authored"},
+    "typographySource": {"authored"},
 }
 LENGTH_STYLES = {"gap", "rowGap", "columnGap", "padding", "marginTop", "marginBottom",
                  "marginLeft", "marginRight", "width", "minWidth", "maxWidth", "height",

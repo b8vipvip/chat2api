@@ -39,6 +39,7 @@ function harness(rows=[job()],download=()=>new Response(archive(),{headers:{"Con
     "nativePageStart","nativePageVersion","nativePageUpdate","nativePageReload"]){const e=new Element();ids.set(id,e);root.append(e);}
   const timers=new Map(),objects=new Map(),revoked=[],saves=[],requests=[],events={};let sequence=0;
   const document={body,getElementById:id=>ids.get(id)||null,querySelector:()=>null,
+    querySelectorAll:selector=>body.querySelectorAll(selector),
     createElement:tag=>{const e=new Element(tag);if(tag==="a")e.click=()=>{assert.ok(e.isConnected,"save anchor must be attached");assert.ok(objects.has(e.href),"save URL must be alive");saves.push({url:e.href,name:e.download});return e.onclick?.();};return e;},
     createTextNode:text=>new Element("#text",text)};
   const context={document,location:{hash:""},sessionStorage:{getItem:()=>"test-admin-key"},key:()=>"test-admin-key",

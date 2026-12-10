@@ -304,7 +304,7 @@ def test_extension_websocket_routes_all_request_events_through_worker_binding() 
     event_handler = source.split('if request_id and message_type in {', 1)[1].split(
         "except WebSocketDisconnect:", 1
     )[0]
-    assert "broker.publish_worker_event(" in event_handler
+    assert "_publish_worker_event_with_native_snapshot_persistence(" in event_handler
     assert "await broker.publish(request_id, message)" not in event_handler
 
     # The only direct Broker publication in this socket handler is the
@@ -704,7 +704,7 @@ def test_mode1_journal_write_and_worker_publish_share_voice_resume_lock() -> Non
     end = source.index('worker_event_id = str(message.get("worker_event_id")', start)
     protected = source[start:end]
     assert "event_journal.append_worker_event(" in protected
-    assert "broker.publish_worker_event(" in protected
+    assert "_publish_worker_event_with_native_snapshot_persistence(" in protected
     assert "lock_held=True" in protected
     assert "current_socket_check=lambda: registry.sockets.get(client_id) is websocket" in protected
     assert "current_socket_check=lambda: registry.sockets.get(client_id) is websocket" in source

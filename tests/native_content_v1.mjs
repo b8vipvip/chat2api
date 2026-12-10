@@ -172,13 +172,19 @@ const styleCtx={...ctx,getComputedStyle:()=>({
 })};
 delete styleCtx.__CHAT2API_NATIVE_CONTENT_V1__;
 runInNewContext(code,styleCtx);
+const styledNode=new Element("DIV",[{nodeType:3,nodeValue:"styled"}]);
+styledNode.style.fontSize="16px";
+styledNode.style.lineHeight="20px";
 const styleTree=styleCtx.__CHAT2API_NATIVE_CONTENT_V1__.snapshot({
   requestId:"req_stylebudget12345",submitStartedAt:Date.now(),
-  lastCandidateNode:new Element("DIV",[{nodeType:3,nodeValue:"styled"}]),
+  lastCandidateNode:styledNode,
 });
 assert.ok(styleTree);
 assert.ok(Object.keys(styleTree.root.style).length<=32);
 assert.equal(styleTree.root.style.color,"#123456");
+assert.equal(styleTree.root.style.fontSize,"16px");
+assert.equal(styleTree.root.style.lineHeight,"20px");
+assert.equal(styleTree.root.style.typographySource,"authored");
 assert.equal(styleTree.root.style.backgroundColor,"#abcdef");
 assert.equal(styleTree.root.style.gridTemplateColumns,"1fr 1fr");
 assert.equal(styleTree.root.style.objectPosition,"50% 50%");
@@ -186,6 +192,25 @@ assert.equal(styleTree.root.style.aspectRatio,"1 / 1");
 assert.equal(styleTree.root.style.gridAutoFlow,"row dense");
 assert.equal(styleTree.root.style.gridColumnStart,"2");
 assert.equal(styleTree.root.style.flexBasis,"0px");
+
+// Computed typography identical to the parent is inherited Worker viewport
+// scale, not authored answer styling, and must not be captured.
+const inheritedParent=new Element("DIV");
+const inheritedNode=new Element("DIV",[{nodeType:3,nodeValue:"inherited"}]);
+inheritedNode.parentElement=inheritedParent;
+const inheritedCtx={...ctx,getComputedStyle:()=>({
+  display:"block",fontSize:"16px",lineHeight:"20px",letterSpacing:"normal"
+})};
+delete inheritedCtx.__CHAT2API_NATIVE_CONTENT_V1__;
+runInNewContext(code,inheritedCtx);
+const inheritedTree=inheritedCtx.__CHAT2API_NATIVE_CONTENT_V1__.snapshot({
+  requestId:"req_inheritedtypography123",submitStartedAt:Date.now(),
+  lastCandidateNode:inheritedNode,
+});
+assert.ok(inheritedTree);
+assert.equal(inheritedTree.root.style.fontSize,undefined);
+assert.equal(inheritedTree.root.style.lineHeight,undefined);
+assert.equal(inheritedTree.root.style.typographySource,undefined);
 
 const subpixelGridCtx={...ctx,getComputedStyle:()=>({
   display:"grid",visibility:"visible",

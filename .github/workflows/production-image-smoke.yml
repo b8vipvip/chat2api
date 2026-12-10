@@ -210,7 +210,7 @@ jobs:
           assert "Runtime.evaluate" in pairer and "extension_pairing_code" in pairer
           assert "worker.heartbeat" in controller and "target_worker_id" in controller
           assert "provision_worker" in controller and "shared_proxy_via_primary_only" in controller
-          assert "AGENT_VERSION = \"0.3.10\"" in controller
+          assert "AGENT_VERSION = \"0.3.11\"" in controller
           assert "helper_exit_code" in controller
           assert "provision) provision" in controller_helper and "chat2api-xray.service" in controller_helper
           assert Path("/app/app/linux_worker_device_authority_v124_patch.py").is_file()

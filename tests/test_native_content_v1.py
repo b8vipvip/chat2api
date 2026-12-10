@@ -58,6 +58,21 @@ def test_native_image_layout_styles_are_bounded_and_round_trip():
             validate_native_snapshot(invalid)
 
 
+def test_native_typography_provenance_is_bounded_and_round_trips():
+    payload = snapshot()
+    styles = {
+        "fontSize": "14px",
+        "lineHeight": "21px",
+        "letterSpacing": "0.2px",
+        "fontWeight": "600",
+        "typographySource": "authored",
+    }
+    payload["root"]["style"].update(styles)
+    validated = validate_native_snapshot(payload)
+    for key, value in styles.items():
+        assert validated["root"]["style"][key] == value
+
+
 def test_native_snapshot_accepts_valid_css_color4_foreground_surface_and_border():
     payload = snapshot()
     colors = {

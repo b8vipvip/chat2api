@@ -172,18 +172,36 @@
   }
   function safeStyle(element) {
     const css = getComputedStyle(element), obj = {};
-    const parentColor=element.parentElement
-      ? String(getComputedStyle(element.parentElement).color || "").trim() : "";
-    // Computed colors equal to the parent are normally inherited. Keep them
-    // only when the node explicitly authors a foreground color inline.
+    const parentStyle=element.parentElement ? getComputedStyle(element.parentElement) : null;
+    const parentColor=String(parentStyle?.color || "").trim();
+    // A computed color that differs from its parent is a deliberate CSS
+    // foreground, even when ChatGPT authored it through a class rather than
+    // an inline style. Do not replay merely inherited theme colors.
     const inlineColor=String(element.style?.getPropertyValue?.("color") || element.style?.color || "").trim();
-    const hasExplicitColor=Boolean(inlineColor) || element.hasAttribute?.("color")===true;
+    const computedColor=String(css.color || "").trim();
+    const hasAuthoredColor=Boolean(inlineColor) || element.hasAttribute?.("color")===true
+      || Boolean(parentColor && computedColor && computedColor!==parentColor);
+    const inlineTypography=(key,property)=>String(
+      element.style?.getPropertyValue?.(property) || element.style?.[key] || ""
+    ).trim();
+    // Font pixels inherited from the Worker viewport are not portable. Keep
+    // typography only when it is explicitly set or differs from its parent.
+    const hasAuthoredTypography=[
+      ["fontSize","font-size"],["lineHeight","line-height"],["letterSpacing","letter-spacing"]
+    ].some(([key,property])=>{
+      const value=String(css[key] || "").trim();
+      const parentValue=String(parentStyle?.[key] || "").trim();
+      return Boolean(inlineTypography(key,property))
+        || Boolean(parentValue && value && value!==parentValue);
+    });
+    const markerSlots=Number(hasAuthoredColor)+Number(hasAuthoredTypography);
     const hasBorder=visibleBorder(css);
     for (const key of cssList) {
-      // Reserve one bounded style slot for the color provenance marker.
-      if (Object.keys(obj).length >= (hasExplicitColor ? 31 : 32)) break;
+      // Reserve bounded slots for the authored color/typography provenance.
+      if (Object.keys(obj).length >= (32-markerSlots)) break;
       const value = String(css[key] || "").trim();
-      if(key==="color" && parentColor && value===parentColor && !hasExplicitColor)continue;
+      if(["fontSize","lineHeight","letterSpacing"].includes(key) && !hasAuthoredTypography)continue;
+      if(key==="color" && parentColor && value===parentColor && !hasAuthoredColor)continue;
       if(key==="backgroundColor" && transparentColor(value))continue;
       if(key==="borderColor" && !hasBorder)continue;
       if (styleKeys[key]?.includes(value) ||
@@ -199,9 +217,10 @@
           ["flexGrow","flexShrink"].includes(key) && flexFactor.test(value) ||
           key === "order" && order.test(value)) {
         obj[key] = value;
-        if(key==="color" && hasExplicitColor)obj.colorSource="authored";
+        if(key==="color" && hasAuthoredColor)obj.colorSource="authored";
       }
     }
+    if(hasAuthoredTypography)obj.typographySource="authored";
     if(element.tagName?.toLowerCase()==="img") {
       // Keep the source's rendered image slot as a responsive upper bound.
       // Dropping it entirely lets standalone images grow to their intrinsic
