@@ -32,6 +32,25 @@ _GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
 logger = logging.getLogger(__name__)
 
 
+def _atomic_write_text(path: Path, content: str) -> None:
+    """Atomically replace a private workflow artifact without following a target symlink."""
+    if path.is_symlink():
+        raise ValueError("video workflow artifact path is a symlink")
+    temporary = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
+    descriptor = os.open(str(temporary), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
+
+
 class VideoProjectWorkflowStore:
     def __init__(self, data_dir: Path):
         self.root = Path(data_dir) / "video_generation" / "projects"
@@ -465,7 +484,19 @@ class VideoProjectWorkflowStore:
                    WHERE audit_json!=''
                      AND (
                        status IN ('audited','repair_queued','review_failed','reviewing')
-                       OR (status='reviewed' AND review_json NOT LIKE '%"output_sha256":"%')
+                       OR (
+                         status='reviewed'
+                         AND CASE
+                           WHEN json_valid(review_json) THEN
+                             CASE
+                               WHEN typeof(json_extract(review_json,'$.output_sha256'))!='text' THEN 1
+                               WHEN length(json_extract(review_json,'$.output_sha256'))!=64 THEN 1
+                               WHEN json_extract(review_json,'$.output_sha256') GLOB '*[^0-9a-fA-F]*' THEN 1
+                               ELSE 0
+                             END
+                           ELSE 1
+                         END=1
+                       )
                      )
                      AND (status='reviewed' OR review_attempts < 3)
                      AND (lease_token='' OR lease_expires_at<=?)
@@ -494,11 +525,15 @@ class VideoProjectWorkflowStore:
             attempts = int(row["review_attempts"] or 0) + 1
             if attempts > 3:
                 raise ValueError("视频画面自动修复已达到 3 次上限")
-            conn.execute(
+            changed = conn.execute(
                 """UPDATE projects SET status='reviewing',review_attempts=?,lease_token=?,
-                   lease_expires_at=?,updated_at=? WHERE task_id=?""",
-                (attempts, token, now + 900, now, task_id),
-            )
+                   lease_expires_at=?,updated_at=?
+                   WHERE task_id=? AND owner_user_id=? AND owner_key_id=?
+                     AND (lease_token='' OR lease_expires_at<=?) AND status!='reviewed'""",
+                (attempts, token, now + 900, now, task_id, user_id, key_id, now),
+            ).rowcount
+            if not changed:
+                raise RuntimeError("视频画面审查租约已被其他任务取得")
         return token, attempts
 
     def save_review(self, task_id: str, token: str, review: dict[str, Any],
@@ -506,39 +541,83 @@ class VideoProjectWorkflowStore:
                     scene_spec: dict[str, Any] | None = None) -> None:
         if status not in {"reviewed", "repair_queued", "review_failed"}:
             raise ValueError("invalid visual review status")
+        if status == "reviewed" and (
+            review.get("approved") is not True
+            or not re.fullmatch(r"[0-9a-fA-F]{64}", str(review.get("output_sha256") or ""))
+        ):
+            raise ValueError("approved visual review must be bound to a valid MP4 SHA-256")
+        if status == "repair_queued" and (
+            review.get("repair_queued") is not True or not isinstance(scene_spec, dict)
+            or not re.fullmatch(r"[0-9a-fA-F]{64}", str(review.get("source_output_sha256") or ""))
+            or not review.get("source_completed_at")
+            or not re.fullmatch(r"[0-9a-fA-F]{64}", str(review.get("scene_spec_sha256") or ""))
+        ):
+            raise ValueError("visual repair must be bound to its source MP4 and corrected scene")
+        if status == "review_failed" and review.get("approved") is True:
+            raise ValueError("failed visual review cannot be approved")
         project_dir = self.root / task_id
+        if (
+            project_dir.is_symlink() or not project_dir.is_dir()
+            or not project_dir.resolve().is_relative_to(self.root.resolve())
+        ):
+            raise ValueError("video project artifact directory is missing or unsafe")
         render_dir = project_dir / "render"
+        if render_dir.is_symlink():
+            raise ValueError("video render artifact directory is a symlink")
         render_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        (render_dir / "review.json").write_text(
-            json.dumps(review, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        if isinstance(render_manifest, dict):
-            (render_dir / "render_manifest.json").write_text(
-                json.dumps(render_manifest, ensure_ascii=False, indent=2), encoding="utf-8"
-            )
+        integration_dir = project_dir / "integration"
         if isinstance(scene_spec, dict):
-            integration_dir = project_dir / "integration"
+            if integration_dir.is_symlink():
+                raise ValueError("video integration artifact directory is a symlink")
             integration_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-            (integration_dir / "scene_spec.json").write_text(
-                json.dumps(scene_spec, ensure_ascii=False, indent=2), encoding="utf-8"
-            )
+        if not render_dir.resolve().is_relative_to(project_dir.resolve()):
+            raise ValueError("video render artifact directory escapes the project")
+        if isinstance(scene_spec, dict) and not integration_dir.resolve().is_relative_to(project_dir.resolve()):
+            raise ValueError("video integration artifact directory escapes the project")
+        encoded_review = json.dumps(review, ensure_ascii=False, separators=(",", ":"))
         with self.db() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT status,lease_token,lease_expires_at FROM projects WHERE task_id=?",
+                (task_id,),
+            ).fetchone()
+            now = time.time()
+            if (
+                row is None or row["status"] != "reviewing"
+                or row["lease_token"] != token or float(row["lease_expires_at"]) <= now
+            ):
+                raise RuntimeError("visual review lease expired before results could be saved")
+            _atomic_write_text(
+                render_dir / "review.json",
+                json.dumps(review, ensure_ascii=False, indent=2),
+            )
+            if isinstance(render_manifest, dict):
+                _atomic_write_text(
+                    render_dir / "render_manifest.json",
+                    json.dumps(render_manifest, ensure_ascii=False, indent=2),
+                )
+            if isinstance(scene_spec, dict):
+                _atomic_write_text(
+                    integration_dir / "scene_spec.json",
+                    json.dumps(scene_spec, ensure_ascii=False, indent=2),
+                )
             changed = conn.execute(
                 """UPDATE projects SET review_json=?,status=?,lease_token='',lease_expires_at=0,
-                   last_error='',updated_at=? WHERE task_id=? AND lease_token=?""",
-                (json.dumps(review, ensure_ascii=False, separators=(",", ":")),
-                 status, time.time(), task_id, token),
+                   last_error='',updated_at=? WHERE task_id=? AND lease_token=?
+                     AND lease_expires_at>? AND status='reviewing'""",
+                (encoded_review, status, time.time(), task_id, token, time.time()),
             ).rowcount
             if not changed:
                 raise RuntimeError("visual review lease expired before results could be saved")
 
     def fail_review(self, task_id: str, token: str, error: str) -> None:
+        now = time.time()
         with self.db() as conn:
             conn.execute(
                 """UPDATE projects SET status='review_failed',last_error=?,lease_token='',
-                   lease_expires_at=0,updated_at=? WHERE task_id=? AND lease_token=?""",
-                (str(error)[:1200], time.time(), task_id, token),
+                   lease_expires_at=0,updated_at=?
+                   WHERE task_id=? AND lease_token=? AND lease_expires_at>? AND status='reviewing'""",
+                (str(error)[:1200], now, task_id, token, now),
             )
 
     def stage_outputs(self, task_id: str) -> list[dict[str, Any]]:

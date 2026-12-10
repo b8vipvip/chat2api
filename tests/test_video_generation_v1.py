@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -903,3 +904,105 @@ def test_pending_render_review_candidates_are_owner_bound_and_lease_recoverable(
     recovered = workflow.pending_render_reviews(min_age_seconds=10)
     assert len(recovered) == 1
     assert recovered[0]["task_id"] == ready["id"]
+
+
+def test_review_scheduler_uses_json_hash_not_compact_json_text_matching(tmp_path):
+    import time
+    store = VideoGenerationStore(tmp_path)
+    workflow = VideoProjectWorkflowStore(tmp_path)
+    now = time.time() - 120
+
+    def add_review(task_id, review_json):
+        task = {
+            "id": task_id, "prompt": "Moon", "negative_prompt": "",
+            "model": "default", "parameters": validate_video_parameters({}),
+            "reference_file_ids": [],
+        }
+        workflow.ensure(task, "user-a", "key-a")
+        with workflow.db() as conn:
+            conn.execute(
+                "UPDATE projects SET audit_json=?,status='reviewed',review_json=?,updated_at=? WHERE task_id=?",
+                ('{"approved":true}', review_json, now, task_id),
+            )
+        return task_id
+
+    valid_hash = "a" * 64
+    valid = add_review(
+        "vid_" + "a" * 32,
+        json.dumps({"approved": True, "output_sha256": valid_hash}, indent=2),
+    )
+    missing = add_review(
+        "vid_" + "b" * 32,
+        json.dumps({"approved": True, "review_notes": "legacy record"}, indent=2),
+    )
+    malformed = add_review("vid_" + "c" * 32, "{broken json")
+    candidates = workflow.pending_render_reviews(min_age_seconds=10)
+    candidate_ids = {item["task_id"] for item in candidates}
+    assert valid not in candidate_ids
+    assert missing in candidate_ids
+    assert malformed in candidate_ids
+
+
+def test_expired_visual_review_lease_cannot_overwrite_new_owner_artifacts(tmp_path):
+    import time
+    store = VideoGenerationStore(tmp_path)
+    workflow = VideoProjectWorkflowStore(tmp_path)
+    task = {
+        "id": "vid_" + "d" * 32, "prompt": "Moon", "negative_prompt": "",
+        "model": "default", "parameters": validate_video_parameters({}),
+        "reference_file_ids": [],
+    }
+    workflow.ensure(task, "user-a", "key-a")
+    with workflow.db() as conn:
+        conn.execute(
+            "UPDATE projects SET audit_json=?,status='audited' WHERE task_id=?",
+            ('{"approved":true}', task["id"]),
+        )
+    stale_token, _ = workflow.claim_review(task["id"], "user-a", "key-a")
+    with workflow.db() as conn:
+        conn.execute(
+            "UPDATE projects SET lease_expires_at=?,updated_at=? WHERE task_id=?",
+            (time.time() - 1, time.time() - 120, task["id"]),
+        )
+    current_token, _ = workflow.claim_review(task["id"], "user-a", "key-a")
+    render_dir = workflow.root / task["id"] / "render"
+    render_dir.mkdir(parents=True, exist_ok=True)
+    review_path = render_dir / "review.json"
+    review_path.write_text('{"owner":"current"}', encoding="utf-8")
+    stale_review = {"approved": True, "output_sha256": "a" * 64, "review_notes": "stale"}
+    with pytest.raises(RuntimeError, match="lease expired"):
+        workflow.save_review(task["id"], stale_token, stale_review, "reviewed")
+    assert review_path.read_text(encoding="utf-8") == '{"owner":"current"}'
+    workflow.save_review(
+        task["id"], current_token,
+        {"approved": True, "output_sha256": "b" * 64, "review_notes": "current"},
+        "reviewed",
+    )
+    assert json.loads(review_path.read_text(encoding="utf-8"))["output_sha256"] == "b" * 64
+
+
+def test_visual_requeue_checks_owner_before_replacing_scene_file(tmp_path):
+    import hashlib
+    store = VideoGenerationStore(tmp_path)
+    task = store.create_task(
+        user_id="user-a", owner_key_id="key-a", prompt="Moon", negative_prompt="",
+        model="default", parameters=validate_video_parameters({}), reference_file_ids=[],
+    )
+    job = store.jobs_dir / task["id"]
+    scene_path = job / "scene_spec.json"
+    scene_path.write_text('{"owner":"original"}', encoding="utf-8")
+    output = job / "output.mp4"
+    output.write_bytes(b"completed render")
+    digest = hashlib.sha256(output.read_bytes()).hexdigest()
+    store.set_completed(task["id"], output, digest, output.stat().st_size)
+
+    assert store.requeue_after_visual_review(
+        task["id"], "user-b", "key-b", valid_scene(),
+    ) is None
+    assert scene_path.read_text(encoding="utf-8") == '{"owner":"original"}'
+
+    updated = store.requeue_after_visual_review(
+        task["id"], "user-a", "key-a", valid_scene(),
+    )
+    assert updated["status"] == "queued"
+    assert json.loads(scene_path.read_text(encoding="utf-8"))["title"] == "Moon settlement"

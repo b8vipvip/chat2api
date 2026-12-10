@@ -583,13 +583,18 @@ class VideoGenerationStore:
     def requeue_after_visual_review(
         self, task_id: str, user_id: str, owner_key_id: str, scene_spec: dict[str, Any],
     ) -> dict[str, Any] | None:
+        if not _TASK_ID_RE.fullmatch(task_id):
+            raise ValueError("video task directory is invalid")
         encoded = json.dumps(scene_spec, ensure_ascii=False, separators=(",", ":"))
         job_dir = self.jobs_dir / task_id
-        if job_dir.is_symlink() or not job_dir.is_dir():
+        if (
+            job_dir.is_symlink() or not job_dir.is_dir()
+            or not job_dir.resolve().is_relative_to(self.jobs_dir.resolve())
+        ):
             raise ValueError("video task directory is invalid")
-        temporary = job_dir / "scene_spec.json.tmp"
-        temporary.write_text(encoded, encoding="utf-8")
-        os.replace(temporary, job_dir / "scene_spec.json")
+        scene_path = job_dir / "scene_spec.json"
+        if scene_path.is_symlink():
+            raise ValueError("video scene specification path is a symlink")
         now = _now()
         with self._db() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -602,14 +607,29 @@ class VideoGenerationStore:
                 return None
             if row["status"] != "completed" or bool(row["cancel_requested"]):
                 raise ValueError("only a completed, non-cancelled render can be requeued for visual repair")
-            conn.execute(
+            temporary = job_dir / ("scene_spec." + uuid.uuid4().hex + ".tmp")
+            try:
+                with temporary.open("x", encoding="utf-8") as handle:
+                    handle.write(encoded)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temporary, scene_path)
+            finally:
+                try:
+                    temporary.unlink()
+                except FileNotFoundError:
+                    pass
+            changed = conn.execute(
                 """UPDATE video_tasks SET scene_spec_json=?,status='queued',
                    stage='GPT 画面审查已修复场景，等待逐镜头重新渲染',
                    progress=12,error='',output_relpath='',output_sha256='',output_bytes=0,
                    cancel_requested=0,renderer_lease='',lease_expires_at=0,
-                   completed_at='',updated_at=? WHERE id=? AND owner_user_id=? AND owner_key_id=?""",
-                (encoded, now, task_id, user_id, owner_key_id),
-            )
+                   completed_at='',updated_at=? WHERE id=? AND owner_user_id=? AND owner_key_id=?
+                     AND status='completed' AND cancel_requested=0""",
+                (encoded, _now(), task_id, user_id, owner_key_id),
+            ).rowcount
+            if not changed:
+                raise RuntimeError("video task changed before visual repair could be queued")
             updated = conn.execute("SELECT * FROM video_tasks WHERE id=?", (task_id,)).fetchone()
         return self._task(updated)
 
