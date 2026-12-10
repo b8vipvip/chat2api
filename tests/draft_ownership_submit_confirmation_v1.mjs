@@ -86,7 +86,7 @@ console.log("Worker draft ownership now requires request-scoped submit confirmat
 const guardStart = source.indexOf("  function canClearOwnedDraft(");
 const guardEnd = source.indexOf("  async function clearIfStillOwned(", guardStart);
 assert.ok(guardStart >= 0 && guardEnd > guardStart);
-const guardState = { dispatchingRequestId: "", humanComposerInteractionAt: 0, tabId: 11, managed: true };
+const guardState = { dispatchingRequestId: "", humanComposerInteractionAt: 0, tabId: 11, managed: true, managedSource: "bound" };
 const v5 = { active: null };
 const guardContext = {state: guardState, v5, submissionConfirmed};
 vm.runInNewContext(source.slice(guardStart, guardEnd) + "\nthis.canClear = canClearOwnedDraft;", guardContext);
@@ -120,15 +120,20 @@ assert.equal(guardContext.canClear(owned, "request-failed-before-submit"), false
 v5.active = null;
 guardState.tabId = 22;
 guardState.managed = true;
+guardState.managedSource = "persistent-pool";
 const crossTabTerminal = {request_id:"req_terminal",status:"terminal",origin_tab_id:11};
 assert.equal(guardContext.canClear(crossTabTerminal,"startup-restored-owned-draft"),true);
 crossTabTerminal.status = "submitted";
 assert.equal(guardContext.canClear(crossTabTerminal,"startup-restored-owned-draft"),false);
 crossTabTerminal.status = "terminal";
+guardState.managedSource = "bound";
+assert.equal(guardContext.canClear(crossTabTerminal,"startup-restored-owned-draft"),false,
+  "a non-pool managed tab cannot clear another tab's terminal prompt");
 guardState.managed = false;
 assert.equal(guardContext.canClear(crossTabTerminal,"startup-restored-owned-draft"),false);
 assert.ok(source.includes("origin_tab_id"));
 assert.ok(source.includes("terminalPoolRecovery"));
+assert.ok(source.includes('state.managedSource === "persistent-pool"'));
 assert.ok(source.includes("chrome.storage.onChanged"));
 assert.ok(source.includes("terminalRecoveryObserver"));
 assert.ok(source.includes('updateRecord(record.request_id, "terminal")'));

@@ -347,7 +347,9 @@
         && Number(value.origin_tab_id) === state.tabId;
       // Cross-window cleanup is allowed only for an exact terminal fingerprint
       // on a tab the persistent Worker pool can prove it owns.
-      const terminalPoolRecovery = state.managed === true && value.status === "terminal";
+      const terminalPoolRecovery = state.managed === true
+        && state.managedSource === "persistent-pool"
+        && value.status === "terminal";
       if (!sameTab && !terminalPoolRecovery) continue;
       if (!match || updatedAt > Number(match.updated_at || match.created_at || 0)) {
         match = { ...value, storage_key: key };
@@ -371,7 +373,9 @@
     if (String(record.status || "") === "human_touched") return false;
     const sameTab = Number.isInteger(state.tabId)
       && Number(record.origin_tab_id) === state.tabId;
-    if (!sameTab && !(state.managed === true && record.status === "terminal")) return false;
+    if (!sameTab && !(state.managed === true
+        && state.managedSource === "persistent-pool"
+        && record.status === "terminal")) return false;
     if (String(record.status || "") === "submission_attempted_unconfirmed"
         && !["startup-restored-owned-draft", "preflight-owned-draft"].includes(reason)) {
       return false;
