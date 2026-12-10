@@ -121,6 +121,8 @@ def main():
             raise RuntimeError("per-shot preview images were not generated")
         first_frame_hash = sha256_file(frames / "frame_0001.png")
         second_frame_hash = sha256_file(frames / "frame_0061.png")
+        first_checkpoint = json.loads((checkpoints / "shot_01.json").read_text(encoding="utf-8"))
+        second_checkpoint = json.loads((checkpoints / "shot_02.json").read_text(encoding="utf-8"))
 
         # Simulate a visual repair that changes only shot 2. The worker must
         # reuse shot 1's validated frames and render shot 2 again.
@@ -131,6 +133,12 @@ def main():
             raise RuntimeError("unchanged shot 1 was not reused from its checkpoint")
         if sha256_file(frames / "frame_0061.png") == second_frame_hash:
             raise RuntimeError("repaired shot 2 was not re-rendered")
+        refreshed_first = json.loads((checkpoints / "shot_01.json").read_text(encoding="utf-8"))
+        refreshed_second = json.loads((checkpoints / "shot_02.json").read_text(encoding="utf-8"))
+        if refreshed_first.get("fingerprint") != first_checkpoint.get("fingerprint"):
+            raise RuntimeError("unchanged shot 1 checkpoint was unexpectedly invalidated")
+        if refreshed_second.get("fingerprint") == second_checkpoint.get("fingerprint"):
+            raise RuntimeError("repaired shot 2 checkpoint fingerprint was not refreshed")
         if int(second["output_bytes"]) <= 0 or len(str(second["output_sha256"])) != 64:
             raise RuntimeError("worker did not persist final MP4 integrity metadata")
         print(
