@@ -584,6 +584,7 @@ def test_github_sync_persists_file_progress_and_resumes_idempotently(tmp_path):
     app = FastAPI()
     remote = {}
     failed_once = {"value": False}
+    queued_dirty = {"value": False}
     commit_sha = "f" * 40
 
     async def fake_executor(_user, provider, tool_name, payload):
@@ -599,6 +600,12 @@ def test_github_sync_persists_file_progress_and_resumes_idempotently(tmp_path):
             if not failed_once["value"] and path.endswith("brief.json"):
                 failed_once["value"] = True
                 return JSONResponse({"detail": "temporary upstream failure"}, status_code=503)
+            if failed_once["value"] and not queued_dirty["value"]:
+                late_file = workflow.root / task["id"] / "audit.json"
+                late_file.write_text('{"approved":true}', encoding="utf-8")
+                with pytest.raises(RuntimeError, match="正在执行"):
+                    workflow.claim_github_sync(task["id"], "user-a", "key-a")
+                queued_dirty["value"] = True
             remote[path] = payload["content"]
             return JSONResponse({"data": [{
                 "operation": "created", "commit_sha": commit_sha,
@@ -626,6 +633,8 @@ def test_github_sync_persists_file_progress_and_resumes_idempotently(tmp_path):
     assert resumed["completed_files"] == resumed["total_files"]
     assert all(item["readback_verified"] for item in resumed["files"])
     assert all(len(item["content_sha256"]) == 64 for item in resumed["files"])
+    assert queued_dirty["value"] is True
+    assert "projects/" + task["id"] + "/audit.json" in remote
 
 
 def test_visual_repair_persists_source_output_identity_for_crash_recovery(tmp_path, monkeypatch):
@@ -1021,3 +1030,58 @@ def test_video_client_keeps_polling_until_server_visual_review_finishes():
     assert "if(state.activeId!==taskId)return;" in polling
     assert 'if(task.delivery_status==="review_pending")startPolling();' in client
     assert 'project.status==="reviewing"' in client
+
+
+def test_concurrent_github_sync_requests_are_drained_before_releasing_lease(tmp_path):
+    workflow = VideoProjectWorkflowStore(tmp_path)
+    task = {
+        "id": "vid_" + "e" * 32, "prompt": "Moon", "negative_prompt": "",
+        "model": "default", "parameters": validate_video_parameters({}),
+        "reference_file_ids": [],
+    }
+    workflow.ensure(
+        task, "user-a", "key-a", github_repository="b8vipvip/MP4file",
+        github_sync_enabled=True,
+    )
+    token = workflow.claim_github_sync(task["id"], "user-a", "key-a")
+    with pytest.raises(RuntimeError, match="正在执行"):
+        workflow.claim_github_sync(task["id"], "user-a", "key-a")
+    with workflow.db() as conn:
+        row = conn.execute(
+            "SELECT github_sync_requested,github_sync_lease_token FROM projects WHERE task_id=?",
+            (task["id"],),
+        ).fetchone()
+    assert row["github_sync_requested"] == 1
+    assert row["github_sync_lease_token"] == token
+
+    first_state = {"status": "synced", "completed_files": 2}
+    assert workflow.set_github_sync(
+        task["id"], first_state, lease_token=token, release=True,
+    ) is True
+    with workflow.db() as conn:
+        row = conn.execute(
+            "SELECT github_sync_requested,github_sync_lease_token FROM projects WHERE task_id=?",
+            (task["id"],),
+        ).fetchone()
+    assert row["github_sync_requested"] == 0
+    assert row["github_sync_lease_token"] == token
+
+    with pytest.raises(RuntimeError, match="正在执行"):
+        workflow.claim_github_sync(task["id"], "user-a", "key-a")
+    second_state = {"status": "synced", "completed_files": 3}
+    assert workflow.set_github_sync(
+        task["id"], second_state, lease_token=token, release=True,
+    ) is True
+    assert workflow.set_github_sync(
+        task["id"], second_state, lease_token=token, release=True,
+    ) is False
+    with workflow.db() as conn:
+        row = conn.execute(
+            "SELECT github_sync_requested,github_sync_lease_token FROM projects WHERE task_id=?",
+            (task["id"],),
+        ).fetchone()
+    assert row["github_sync_requested"] == 0
+    assert row["github_sync_lease_token"] == ""
+    project = workflow.get(task["id"], "user-a", "key-a")
+    assert project["github_sync"]["completed_files"] == 3
+    assert "github_sync_requested" not in project

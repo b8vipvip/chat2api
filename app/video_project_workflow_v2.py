@@ -83,6 +83,7 @@ class VideoProjectWorkflowStore:
                 ("review_attempts", "INTEGER NOT NULL DEFAULT 0"),
                 ("github_sync_lease_token", "TEXT NOT NULL DEFAULT ''"),
                 ("github_sync_lease_expires_at", "REAL NOT NULL DEFAULT 0"),
+                ("github_sync_requested", "INTEGER NOT NULL DEFAULT 0"),
             ):
                 existing = {row[1] for row in conn.execute("PRAGMA table_info(projects)").fetchall()}
                 if column not in existing:
@@ -179,6 +180,7 @@ class VideoProjectWorkflowStore:
         value.pop("lease_expires_at", None)
         value.pop("github_sync_lease_token", None)
         value.pop("github_sync_lease_expires_at", None)
+        value.pop("github_sync_requested", None)
         value["stages"] = []
         for row in stages:
             item = dict(row)
@@ -382,6 +384,7 @@ class VideoProjectWorkflowStore:
     def claim_github_sync(self, task_id: str, user_id: str, key_id: str) -> str:
         token = uuid.uuid4().hex
         now = time.time()
+        busy = False
         with self.db() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
@@ -394,28 +397,60 @@ class VideoProjectWorkflowStore:
             if not row["github_sync_enabled"]:
                 raise ValueError("GitHub project sync is disabled")
             if row["github_sync_lease_token"] and float(row["github_sync_lease_expires_at"]) > now:
-                raise RuntimeError("GitHub 工程同步正在执行")
-            conn.execute(
-                """UPDATE projects SET github_sync_lease_token=?,github_sync_lease_expires_at=?,
-                   updated_at=? WHERE task_id=? AND owner_user_id=? AND owner_key_id=?""",
-                (token, now + 900, now, task_id, user_id, key_id),
-            )
+                conn.execute(
+                    """UPDATE projects SET github_sync_requested=1,updated_at=?
+                       WHERE task_id=? AND owner_user_id=? AND owner_key_id=?""",
+                    (now, task_id, user_id, key_id),
+                )
+                busy = True
+            else:
+                conn.execute(
+                    """UPDATE projects SET github_sync_lease_token=?,github_sync_lease_expires_at=?,
+                       github_sync_requested=0,updated_at=?
+                       WHERE task_id=? AND owner_user_id=? AND owner_key_id=?""",
+                    (token, now + 900, now, task_id, user_id, key_id),
+                )
+        if busy:
+            raise RuntimeError("GitHub 工程同步正在执行")
         return token
 
     def set_github_sync(self, task_id: str, value: dict[str, Any], *,
-                        lease_token: str | None = None, release: bool = False) -> None:
+                        lease_token: str | None = None, release: bool = False,
+                        drain_requested: bool = True) -> bool:
         encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
         now = time.time()
+        drain_again = False
         with self.db() as conn:
             conn.execute("BEGIN IMMEDIATE")
             if lease_token:
-                changed = conn.execute(
-                    """UPDATE projects SET github_sync_json=?,github_sync_lease_token=?,
-                       github_sync_lease_expires_at=?,updated_at=?
+                row = conn.execute(
+                    """SELECT github_sync_requested FROM projects
                        WHERE task_id=? AND github_sync_lease_token=?""",
-                    (encoded, "" if release else lease_token,
-                     0 if release else now + 900, now, task_id, lease_token),
-                ).rowcount
+                    (task_id, lease_token),
+                ).fetchone()
+                if row is None:
+                    raise RuntimeError("GitHub sync lease expired; reload project before continuing")
+                drain_again = bool(release and drain_requested and row["github_sync_requested"])
+                if release and drain_again:
+                    changed = conn.execute(
+                        """UPDATE projects SET github_sync_json=?,github_sync_requested=0,
+                           github_sync_lease_expires_at=?,updated_at=?
+                           WHERE task_id=? AND github_sync_lease_token=?""",
+                        (encoded, now + 900, now, task_id, lease_token),
+                    ).rowcount
+                elif release:
+                    changed = conn.execute(
+                        """UPDATE projects SET github_sync_json=?,github_sync_lease_token='',
+                           github_sync_lease_expires_at=0,github_sync_requested=0,updated_at=?
+                           WHERE task_id=? AND github_sync_lease_token=?""",
+                        (encoded, now, task_id, lease_token),
+                    ).rowcount
+                else:
+                    changed = conn.execute(
+                        """UPDATE projects SET github_sync_json=?,github_sync_lease_expires_at=?,
+                           updated_at=? WHERE task_id=? AND github_sync_lease_token=?""",
+                        (encoded, now + 900, now, task_id, lease_token),
+                    ).rowcount
                 if not changed:
                     raise RuntimeError("GitHub sync lease expired; reload project before continuing")
             else:
@@ -691,115 +726,151 @@ async def sync_project_to_github(app: Any, workflow: VideoProjectWorkflowStore,
         workflow.set_github_sync(task_id, state)
         return state
     project_dir = workflow.root / task_id
+    if (
+        project_dir.is_symlink() or not project_dir.is_dir()
+        or not project_dir.resolve().is_relative_to(workflow.root.resolve())
+    ):
+        state = {"status": "failed", "error": "视频工程目录无效", "repository": repository}
+        workflow.set_github_sync(task_id, state)
+        return state
     allowed = {
         "README.md", "brief.json", "parameters.json", "plan.json", "project.json",
         "audit.json", "integration/scene_spec.json", "render/render_manifest.json",
         "render/review.json",
     }
-    candidates = []
-    for path in project_dir.rglob("*"):
-        if not path.is_file() or path.is_symlink() or path.name.endswith(".tmp"):
-            continue
-        relative = path.relative_to(project_dir).as_posix()
-        if relative in allowed or (
-            relative.startswith("stages/") and path.name in {
-                "stage.json", "scene_spec.json", "render_shot.py",
-            }
-        ):
-            candidates.append((relative, path))
-    candidates.sort(key=lambda item: item[0])
-    synced_files = []
+
+    def collect_candidates() -> list[tuple[str, Path]]:
+        candidates = []
+        for path in project_dir.rglob("*"):
+            if not path.is_file() or path.is_symlink() or path.name.endswith(".tmp"):
+                continue
+            relative = path.relative_to(project_dir).as_posix()
+            if relative in allowed or (
+                relative.startswith("stages/") and path.name in {
+                    "stage.json", "scene_spec.json", "render_shot.py",
+                }
+            ):
+                candidates.append((relative, path))
+        candidates.sort(key=lambda item: item[0])
+        return candidates
+
+    synced_files: list[dict[str, Any]] = []
     last_commit = str((project.get("github_sync") or {}).get("last_commit_sha") or "")
+    last_branch = str((project.get("github_sync") or {}).get("branch") or "")
     try:
         sync_token = workflow.claim_github_sync(task_id, user_id, key_id)
     except RuntimeError:
         current = workflow.get(task_id, user_id, key_id) or {}
         return current.get("github_sync") or {
             "status": "syncing", "repository": repository,
-            "error": "GitHub 工程同步正在执行",
+            "error": "GitHub 工程同步正在执行，最新改动已排队",
         }
+
+    candidates: list[tuple[str, Path]] = []
+
     def persist_sync_progress(status: str, error: str = "") -> None:
         workflow.set_github_sync(task_id, {
             "status": status, "repository": repository,
-            "last_commit_sha": last_commit, "files": list(synced_files),
-            "total_files": len(candidates), "completed_files": len(synced_files),
-            "error": error[:1000], "updated_at": time.time(),
-        }, lease_token=sync_token)
-    try:
-        persist_sync_progress("syncing")
-        for relative, path in candidates:
-            content = path.read_text(encoding="utf-8")
-            if len(content.encode("utf-8")) > 512 * 1024:
-                raise HTTPException(413, "项目文件超过 GitHub 文本写入限制：" + relative)
-            remote_path = "projects/" + task_id + "/" + relative
-            content_sha256 = hashlib.sha256(content.encode("utf-8")).hexdigest()
-            try:
-                current = await _github_tool(app, user, "get_file_contents", {
-                    "repository": repository, "path": remote_path,
-                })
-                rows = current.get("data") if isinstance(current.get("data"), list) else []
-                if not rows or not isinstance(rows[0], dict):
-                    raise HTTPException(502, "GitHub 文件回读缺少内容元数据：" + remote_path)
-                remote = rows[0]
-                if not remote.get("truncated") and remote.get("content") == content:
-                    synced_files.append({
-                        "path": remote_path, "status": "unchanged",
-                        "readback_verified": True, "content_sha256": content_sha256,
-                    })
-                    persist_sync_progress("syncing")
-                    continue
-                sha = str(remote.get("sha") or "")
-                if not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
-                    raise HTTPException(502, "GitHub 文件回读缺少有效 Blob SHA：" + remote_path)
-                result = await _github_tool(app, user, "update_file", {
-                    "repository": repository, "path": remote_path, "content": content,
-                    "sha": sha, "message": "video " + task_id + ": update " + relative[:120],
-                })
-            except HTTPException as read_error:
-                if read_error.status_code != 404:
-                    raise
-                result = await _github_tool(app, user, "create_file", {
-                    "repository": repository, "path": remote_path, "content": content,
-                    "message": "video " + task_id + ": add " + relative[:120],
-                })
-            rows = result.get("data") if isinstance(result.get("data"), list) else []
-            item = rows[0] if rows and isinstance(rows[0], dict) else {}
-            commit_sha = str(item.get("commit_sha") or "")
-            if not re.fullmatch(r"[0-9a-fA-F]{40}", commit_sha):
-                raise HTTPException(502, "GitHub 写入没有返回有效 Commit SHA：" + remote_path)
-            if item.get("readback_verified") is not True:
-                raise HTTPException(502, "GitHub 写入尚未通过内容回读验证：" + remote_path)
-            last_commit = commit_sha
-            synced_files.append({
-                "path": remote_path, "status": item.get("operation") or "written",
-                "commit_sha": commit_sha, "readback_verified": True,
-                "content_sha256": content_sha256,
-                "branch": str(item.get("branch") or ""),
-            })
-            persist_sync_progress("syncing")
-        state = {
-            "status": "synced", "repository": repository,
-            "branch": next((item["branch"] for item in reversed(synced_files) if item.get("branch")), ""),
-            "last_commit_sha": last_commit, "files": synced_files,
-            "total_files": len(candidates), "completed_files": len(synced_files),
+            "last_commit_sha": last_commit, "branch": last_branch,
+            "files": list(synced_files), "total_files": len(candidates),
+            "completed_files": len(synced_files), "error": error[:1000],
             "updated_at": time.time(),
-        }
+        }, lease_token=sync_token)
+
+    try:
+        while True:
+            # A concurrent stage completion or manual sync sets a durable dirty
+            # bit. Re-scan the project after each pass so files created during
+            # an in-flight GitHub write are not silently omitted.
+            candidates = collect_candidates()
+            synced_files = []
+            persist_sync_progress("syncing")
+            for relative, path in candidates:
+                content = path.read_text(encoding="utf-8")
+                if len(content.encode("utf-8")) > 512 * 1024:
+                    raise HTTPException(413, "项目文件超过 GitHub 文本写入限制：" + relative)
+                remote_path = "projects/" + task_id + "/" + relative
+                content_sha256 = hashlib.sha256(content.encode("utf-8")).hexdigest()
+                try:
+                    current = await _github_tool(app, user, "get_file_contents", {
+                        "repository": repository, "path": remote_path,
+                    })
+                    rows = current.get("data") if isinstance(current.get("data"), list) else []
+                    if not rows or not isinstance(rows[0], dict):
+                        raise HTTPException(502, "GitHub 文件回读缺少内容元数据：" + remote_path)
+                    remote = rows[0]
+                    if not remote.get("truncated") and remote.get("content") == content:
+                        synced_files.append({
+                            "path": remote_path, "status": "unchanged",
+                            "readback_verified": True, "content_sha256": content_sha256,
+                        })
+                        persist_sync_progress("syncing")
+                        continue
+                    sha = str(remote.get("sha") or "")
+                    if not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
+                        raise HTTPException(502, "GitHub 文件回读缺少有效 Blob SHA：" + remote_path)
+                    result = await _github_tool(app, user, "update_file", {
+                        "repository": repository, "path": remote_path, "content": content,
+                        "sha": sha, "message": "video " + task_id + ": update " + relative[:120],
+                    })
+                except HTTPException as read_error:
+                    if read_error.status_code != 404:
+                        raise
+                    result = await _github_tool(app, user, "create_file", {
+                        "repository": repository, "path": remote_path, "content": content,
+                        "message": "video " + task_id + ": add " + relative[:120],
+                    })
+                rows = result.get("data") if isinstance(result.get("data"), list) else []
+                item = rows[0] if rows and isinstance(rows[0], dict) else {}
+                commit_sha = str(item.get("commit_sha") or "")
+                if not re.fullmatch(r"[0-9a-fA-F]{40}", commit_sha):
+                    raise HTTPException(502, "GitHub 写入没有返回有效 Commit SHA：" + remote_path)
+                if item.get("readback_verified") is not True:
+                    raise HTTPException(502, "GitHub 写入尚未通过内容回读验证：" + remote_path)
+                last_commit = commit_sha
+                if item.get("branch"):
+                    last_branch = str(item.get("branch") or "")
+                synced_files.append({
+                    "path": remote_path, "status": item.get("operation") or "written",
+                    "commit_sha": commit_sha, "readback_verified": True,
+                    "content_sha256": content_sha256, "branch": last_branch,
+                })
+                persist_sync_progress("syncing")
+            state = {
+                "status": "synced", "repository": repository, "branch": last_branch,
+                "last_commit_sha": last_commit, "files": synced_files,
+                "total_files": len(candidates), "completed_files": len(synced_files),
+                "updated_at": time.time(),
+            }
+            # True means another writer requested a rescan while this lease was
+            # active. The lease remains ours; the next pass is still fenced.
+            if not workflow.set_github_sync(
+                task_id, state, lease_token=sync_token, release=True,
+            ):
+                return state
     except HTTPException as error:
         state = {
             "status": "uncertain" if error.status_code in {409, 502, 503, 504} else "failed",
-            "repository": repository, "last_commit_sha": last_commit,
+            "repository": repository, "last_commit_sha": last_commit, "branch": last_branch,
             "files": synced_files, "error": str(error.detail)[:1000],
             "total_files": len(candidates), "completed_files": len(synced_files),
             "updated_at": time.time(),
         }
-    except (OSError, UnicodeError, ValueError) as error:
+    except Exception as error:
         state = {
             "status": "failed", "repository": repository, "last_commit_sha": last_commit,
-            "files": synced_files, "error": str(error)[:1000],
+            "branch": last_branch, "files": synced_files, "error": str(error)[:1000],
             "total_files": len(candidates), "completed_files": len(synced_files),
             "updated_at": time.time(),
         }
-    workflow.set_github_sync(task_id, state, lease_token=sync_token, release=True)
+    try:
+        workflow.set_github_sync(
+            task_id, state, lease_token=sync_token, release=True, drain_requested=False,
+        )
+    except RuntimeError:
+        # A newer sync owner has already reclaimed the lease; stale work must
+        # not overwrite its state.
+        pass
     return state
 
 
