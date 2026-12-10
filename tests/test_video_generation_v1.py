@@ -625,3 +625,60 @@ def test_github_sync_persists_file_progress_and_resumes_idempotently(tmp_path):
     assert resumed["completed_files"] == resumed["total_files"]
     assert all(item["readback_verified"] for item in resumed["files"])
     assert all(len(item["content_sha256"]) == 64 for item in resumed["files"])
+
+
+def test_visual_repair_persists_source_output_identity_for_crash_recovery(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    from app import video_project_workflow_v2 as workflow_module
+
+    async def fake_call_gpt(_request, _principal, _task, _system, _prompt, _prefix, extra_images=None):
+        return {
+            "approved": False, "review_notes": "The camera framing needs correction.",
+            "issues": [{"shot_id": "shot_01", "severity": "medium", "problem": "Camera too wide."}],
+            "scene_spec": valid_scene(),
+        }
+
+    monkeypatch.setattr(workflow_module, "_call_gpt", fake_call_gpt)
+    app = FastAPI()
+    app.state.settings = SimpleNamespace(data_dir=tmp_path)
+
+    async def resolve_chat_identity(_request):
+        return ({"user_id": "user-a", "is_guest": False},
+                SimpleNamespace(key_id="key-a", scopes=("chat", "models", "files")))
+
+    install_video_generation_v1(app, resolve_chat_identity, lambda _request: True)
+    client = TestClient(app)
+    store = app.state.video_generation_store
+    workflow = app.state.video_project_workflow_store
+    task = client.post("/api/user/video/tasks", json={"prompt": "Moon"}).json()
+    task_id = task["id"]
+    with workflow.db() as conn:
+        conn.execute(
+            "UPDATE projects SET plan_json=?,audit_json=?,status='audited' WHERE task_id=?",
+            ('{"title":"Moon"}', '{"approved":true}', task_id),
+        )
+    job = store.jobs_dir / task_id
+    (job / "review_contact_sheet.jpg").write_bytes(b"contact sheet")
+    (job / "render_manifest.json").write_text(
+        json.dumps({"status": "passed", "shots": [{"shot_id": "shot_01"}]}),
+        encoding="utf-8",
+    )
+    output = job / "output.mp4"
+    output.write_bytes(b"first render")
+    source_sha = hashlib.sha256(output.read_bytes()).hexdigest()
+    store.set_completed(task_id, output, source_sha, output.stat().st_size)
+
+    response = client.post(f"/api/user/video/projects/{task_id}/render-review")
+    assert response.status_code == 200
+    assert response.json()["review_status"] == "repair_queued"
+    assert response.json()["task"]["status"] == "queued"
+    project = workflow.get(task_id, "user-a", "key-a")
+    assert project["review"]["source_output_sha256"] == source_sha
+    assert project["review"]["source_completed_at"]
+    assert project["review"]["scene_spec_sha256"]
+    repaired = json.loads(
+        (workflow.root / task_id / "integration" / "scene_spec.json").read_text(encoding="utf-8")
+    )
+    assert repaired["title"] == "Moon settlement"
+    assert repaired["shots"][0]["id"] == "wide"

@@ -1022,7 +1022,9 @@ def install_video_project_workflow_v2(app: Any, video_store: Any,
             review = {
                 "approved": False, "attempt": attempt, "review_notes": notes,
                 "issues": issues, "repair_queued": True, "reviewed_at": time.time(),
-                "scene_spec_sha256": __import__("hashlib").sha256(
+                "source_output_sha256": task.get("output_sha256"),
+                "source_completed_at": task.get("completed_at"),
+                "scene_spec_sha256": hashlib.sha256(
                     json.dumps(repaired_scene, ensure_ascii=False, sort_keys=True).encode("utf-8")
                 ).hexdigest(),
             }
@@ -1087,6 +1089,16 @@ def install_video_project_workflow_v2(app: Any, video_store: Any,
                     output = await asyncio.to_thread(video_store.output_for_task, task)
                     if output is None:
                         continue
+                    project = await asyncio.to_thread(workflow.get, task_id, user_id, key_id)
+                    if project is None:
+                        continue
+                    review = project.get("review") if isinstance(project.get("review"), dict) else {}
+                    pending_repair = (
+                        project.get("status") == "repair_queued"
+                        and review.get("repair_queued") is True
+                        and review.get("source_output_sha256") == task.get("output_sha256")
+                        and review.get("source_completed_at") == task.get("completed_at")
+                    )
                     accounts = getattr(app.state, "user_accounts", None)
                     if accounts is None:
                         continue
@@ -1104,6 +1116,40 @@ def install_video_project_workflow_v2(app: Any, video_store: Any,
                                 "Video review owner resolution deferred task_id=%s status=%s",
                                 task_id, error.status_code,
                             )
+                        continue
+                    if pending_repair:
+                        project_dir = workflow.root / task_id
+                        scene_path = project_dir / "integration" / "scene_spec.json"
+                        try:
+                            if (
+                                project_dir.is_symlink() or scene_path.is_symlink()
+                                or not scene_path.is_file() or scene_path.stat().st_size > 512 * 1024
+                                or not scene_path.resolve().is_relative_to(project_dir.resolve())
+                            ):
+                                raise ValueError("persisted visual-repair scene is missing or unsafe")
+                            repaired_scene = validate_scene_spec(
+                                json.loads(scene_path.read_text(encoding="utf-8")),
+                                task["parameters"], len(task["reference_file_ids"]),
+                            )
+                            scene_digest = hashlib.sha256(
+                                json.dumps(repaired_scene, ensure_ascii=False, sort_keys=True).encode("utf-8")
+                            ).hexdigest()
+                            if scene_digest != review.get("scene_spec_sha256"):
+                                raise ValueError("persisted visual-repair scene hash mismatch")
+                            recovered_task = await asyncio.to_thread(
+                                video_store.requeue_after_visual_review,
+                                task_id, user_id, key_id, repaired_scene,
+                            )
+                            if recovered_task is None:
+                                raise ValueError("video task disappeared during visual-repair recovery")
+                            await sync_project_to_github(app, workflow, user, user_id, key_id, task_id)
+                            logger.info("Recovered interrupted video visual-repair handoff task_id=%s", task_id)
+                        except (OSError, ValueError, TypeError, json.JSONDecodeError) as error:
+                            video_store.fail_visual_review(
+                                task_id, user_id, key_id,
+                                "无法恢复已保存的视觉修复：" + str(error)[:600],
+                            )
+                            logger.error("Video visual-repair recovery failed task_id=%s", task_id)
                         continue
                     path = "/api/user/video/projects/" + task_id + "/render-review"
                     request = Request({
