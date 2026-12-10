@@ -165,7 +165,7 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
         rows.sort(key=lambda row: (row["name"].lower(), row["worker_slot"]))
         return rows
 
-    def resolve_worker(value: str) -> tuple[str, str, dict]:
+    def resolve_worker(value: str, *, require_online: bool = True) -> tuple[str, str, dict]:
         value = str(value or "").strip()
         if WORKER_ID.fullmatch(value):
             canonical = value
@@ -187,7 +187,8 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
         client = str(entry.get("extension_client_id") or "")
         display = client if EXT_WORKER_ID.fullmatch(client) else canonical
         controller_id = str(metadata.get("controller_worker_id") or canonical)
-        if controller_id not in getattr(app.state, "worker_sockets", {}):
+        online = controller_id in getattr(app.state, "worker_sockets", {})
+        if require_online and not online:
             raise HTTPException(409, "Worker device controller is offline")
         try:
             slot = int(metadata.get("worker_slot") or 1)
@@ -195,7 +196,7 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
             slot = 1
         if not 1 <= slot <= 32:
             raise HTTPException(409, "Worker slot metadata is invalid")
-        return canonical, display, {"entry": entry, "metadata": metadata, "slot": slot}
+        return canonical, display, {"entry": entry, "metadata": metadata, "slot": slot, "online": online}
 
     async def worker_command(worker_id: str, command_name: str, arguments: dict, timeout: int):
         try:
@@ -397,9 +398,9 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
     @app.get("/api/admin/worker-tools/resource/workers/{worker_id}/version")
     async def resource_tool_version(worker_id: str, request: Request):
         authorize(request)
-        canonical, display, info = resolve_worker(worker_id)
+        canonical, display, info = resolve_worker(worker_id, require_online=False)
         _, manifest = tool_source()
-        if info["entry"].get("status") == "offline" or info["entry"].get("revoked_at"):
+        if not info["online"]:
             return {"worker_id": display, "online": False,
                     "tool": {"installed": False, "version": None, "sha256": None},
                     "latest": manifest}

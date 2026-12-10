@@ -119,6 +119,7 @@ from .worker_text_model_management_v146_patch import install_worker_text_model_m
 from .worker_model_tasks_v147_patch import install_manual_worker_text_model_tasks_v147_patch
 from .worker_probe_ui_patch import install_worker_probe_ui_v1
 from .native_page_diagnostic_api import install_native_page_diagnostics
+from .worker_resource_diagnostic_api import install_worker_resource_diagnostics
 
 install_voice_patch(app)
 install_live_voice_patch(app)
@@ -338,6 +339,8 @@ install_legacy_mini_default_alias(app)
 install_worker_probe_ui_v1(app)
 # Standalone diagnosis has its own audit trail, not the request terminal.
 install_native_page_diagnostics(app)
+# Resource forensics are a separate on-demand tool and never invoke page probes.
+install_worker_resource_diagnostics(app)
 # One production composition owner wires the independent C-track services only
 # after user accounts, Worker/model routing and the legacy admin auth stack exist.
 install_control_plane_features_v1(app)
