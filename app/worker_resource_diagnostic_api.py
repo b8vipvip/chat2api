@@ -30,6 +30,7 @@ REPOSITORY = "b8vipvip/chat2api"
 MAX_TOOL_BYTES = 300_000
 MAX_ARCHIVE_BYTES = 20 * 1024 * 1024
 MAX_RESULT_BYTES = 450_000
+MIN_CONTROLLER_REVISION = 128
 
 
 def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
@@ -139,6 +140,20 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
                 result[key] = value
         return result
 
+    def controller_revision(metadata: dict) -> int:
+        try:
+            return max(0, int(metadata.get("device_controller_revision") or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def require_controller_compatibility(info: dict) -> int:
+        revision = controller_revision(info.get("metadata") or {})
+        if revision < MIN_CONTROLLER_REVISION:
+            raise HTTPException(409,
+                f"Worker 控制器当前为 r{revision}，资源取证需要 r{MIN_CONTROLLER_REVISION}。"
+                "请先到「Worker 管理」更新该设备的 Worker 控制器，再回来更新独立诊断工具。")
+        return revision
+
     def worker_rows() -> list[dict]:
         store = app.state.linux_workers
         records = store.data.get("workers", {}) if isinstance(store.data, dict) else {}
@@ -159,6 +174,7 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
                 "online": controller_id in getattr(app.state, "worker_sockets", {}),
                 "status": str(entry.get("status") or "unknown")[:24],
                 "worker_slot": safe_number(metadata.get("worker_slot"), integer=True) or 1,
+                "controller_revision": controller_revision(metadata),
                 "host_resources": safe_current(metadata.get("host_resources")),
                 "history": safe_history(metadata.get("host_resources_history")),
             })
@@ -400,8 +416,15 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
         authorize(request)
         canonical, display, info = resolve_worker(worker_id, require_online=False)
         _, manifest = tool_source()
+        revision = controller_revision(info["metadata"])
+        if revision < MIN_CONTROLLER_REVISION:
+            return {"worker_id": display, "online": info["online"],
+                    "controller_revision": revision, "controller_compatible": False,
+                    "tool": {"installed": False, "version": None, "sha256": None},
+                    "latest": manifest}
         if not info["online"]:
             return {"worker_id": display, "online": False,
+                    "controller_revision": revision, "controller_compatible": True,
                     "tool": {"installed": False, "version": None, "sha256": None},
                     "latest": manifest}
         try:
@@ -413,13 +436,15 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
                         "latest": manifest, "latest_error": str(exc.detail)[:160]}
             raise
         return {"worker_id": display, "online": True,
+                "controller_revision": revision, "controller_compatible": True,
                 "tool": {key: result.get(key) for key in ("installed", "version", "sha256", "bytes")},
                 "latest": manifest}
 
     @app.post("/api/admin/worker-tools/resource/workers/{worker_id}/update")
     async def resource_tool_update(worker_id: str, request: Request):
         authorize(request)
-        canonical, display, _ = resolve_worker(worker_id)
+        canonical, display, info = resolve_worker(worker_id)
+        require_controller_compatibility(info)
         if canonical in locks:
             raise HTTPException(409, "该 Worker 正在执行资源取证，请完成后再更新工具")
         _, manifest = tool_source()
@@ -437,6 +462,7 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
         authorize(request)
         body = await request.json()
         canonical, display, info = resolve_worker(str(body.get("worker_id") or ""))
+        require_controller_compatibility(info)
         if canonical in locks:
             raise HTTPException(409, "该 Worker 已有资源取证任务正在运行")
         # Verify the independently installed collector before creating a job.
