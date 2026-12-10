@@ -213,18 +213,20 @@ jobs:
           assert "worker.heartbeat" in controller and "target_worker_id" in controller
           assert "provision_worker" in controller and "shared_proxy_via_primary_only" in controller
           assert "AGENT_VERSION = \"0.3.12\"" in controller
-          assert "\"device_controller_revision\": 129" in controller
+          assert "\"device_controller_revision\": 130" in controller
           assert "resource_diagnostic_cancel" in controller
           assert "resource_diagnostic_cancel" in resource_tool_control
           assert "resource-diagnostics-cancel" in controller_helper
           resource_api = Path("/app/app/worker_resource_diagnostic_api.py").read_text()
           resource_ui_patch = Path("/app/app/worker_probe_ui_patch.py").read_text()
           resource_ui = Path("/app/app/admin_worker_tools_v1.js").read_text()
-          assert "MIN_CONTROLLER_REVISION = 129" in resource_api
+          assert "MIN_CONTROLLER_REVISION = 130" in resource_api
           assert "@app.post(\"/api/admin/worker-tools/resource/jobs/{job_id}/cancel\")" in resource_api
-          assert "id=\"resourceToolStop\"" in resource_ui_patch
+          assert "id=\"resourceToolToggle\"" in resource_ui_patch
+          assert "id=\"resourceToolStart\"" not in resource_ui_patch
+          assert "id=\"resourceToolStop\"" not in resource_ui_patch
           assert "id=\"resourceToolExport\"" in resource_ui_patch
-          assert "resourceToolStop" in resource_ui and "resourceToolExportLatest" in resource_ui
+          assert "resourceToolToggle" in resource_ui and "resourceToolStopMonitoring" in resource_ui and "resourceToolExportLatest" in resource_ui
           assert "helper_exit_code" in controller
           assert "provision) provision" in controller_helper and "chat2api-xray.service" in controller_helper
           assert Path("/app/app/linux_worker_device_authority_v124_patch.py").is_file()

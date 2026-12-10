@@ -392,9 +392,14 @@ async def main() -> None:
                     now = time.monotonic()
                     if now >= next_heartbeat:
                         async with send_lock:
-                            await ws.send(json.dumps({"type": "heartbeat", "data": _health(1)}))
+                            primary_health = _health(1)
+                            device_resources = (primary_health.get("metadata") or {}).get("host_resources")
+                            await ws.send(json.dumps({"type": "heartbeat", "data": primary_health}))
                             for child in _registry_rows():
-                                await ws.send(json.dumps({"type": "worker.heartbeat", "worker_id": child["worker_id"], "data": _health(int(child["worker_slot"]))}))
+                                child_health = _health(int(child["worker_slot"]))
+                                if isinstance(device_resources, dict):
+                                    child_health.setdefault("metadata", {})["host_resources"] = device_resources
+                                await ws.send(json.dumps({"type": "worker.heartbeat", "worker_id": child["worker_id"], "data": child_health}))
                         next_heartbeat = now + HEARTBEAT_SECONDS
 
                     timeout = max(0.05, next_heartbeat - time.monotonic())
