@@ -40,6 +40,117 @@
     return node;
   };
 
+
+  // Resource forensics is an independent on-demand tool. Page load only reads
+  // heartbeat metadata and prior runs; collection starts only after a click.
+  let resourceWorkers = [];
+  let resourceTimer = null;
+  const resourceHealthLabels = {normal:"正常",warning:"压力升高",critical:"严重压力",unknown:"未知"};
+  function resourceMessage(value,bad=false){const n=$("resourceToolStatus");if(n){n.textContent=String(value||"");n.style.color=bad?"#ef9d9d":"#9cb5d4";}}
+  function resourceProgress(value){const n=$("resourceToolProgress");if(n)n.textContent=String(value||"");}
+  function resourceBytes(value){const n=Number(value);if(!Number.isFinite(n)||n<0)return "—";if(n<1024)return Math.round(n)+" B";const u=["KiB","MiB","GiB","TiB"];let x=n/1024,i=0;while(x>=1024&&i<u.length-1){x/=1024;i++;}return x.toFixed(x>=100?0:1)+" "+u[i];}
+  function resourceTime(value){const n=Number(value);return Number.isFinite(n)&&n>0?new Date(n*1000).toLocaleString():"—";}
+  function resourceWorker(){const id=$("resourceToolWorker")?.value||"";return resourceWorkers.find(x=>x.worker_id===id)||null;}
+  function resourceRenderWorker(){
+    const w=resourceWorker(),start=$("resourceToolStart"),h=w?.history||[],last=h[h.length-1]||{};
+    const cur=w?.host_resources||{},available=last.memory_available_percent??cur.memory_available_percent;
+    const swap=last.swap_used_percent??cur.swap_used_percent,psi=last.memory_psi_some_avg10_percent??cur.memory_psi_some_avg10_percent;
+    $("resourceMetricMemory").textContent=available==null?"—":Number(available).toFixed(1)+"%";
+    $("resourceMetricMemoryTime").textContent=last.sampled_at_epoch?resourceTime(last.sampled_at_epoch):"尚无心跳采样";
+    $("resourceMetricSwap").textContent=swap==null?"—":Number(swap).toFixed(1)+"%";
+    $("resourceMetricPsi").textContent=psi==null?"—":Number(psi).toFixed(2)+"%";
+    $("resourceMetricChrome").textContent=last.chrome_cgroup_memory_current_bytes==null?"—":resourceBytes(last.chrome_cgroup_memory_current_bytes);
+    $("resourceMetricOom").textContent="Chrome OOM Kill："+(last.chrome_cgroup_oom_kill==null?"—":last.chrome_cgroup_oom_kill);
+    const target=$("resourceToolHistoryRows");target.replaceChildren();
+    for(const x of [...h].reverse().slice(0,40)){
+      const row=elem("tr");
+      row.append(elem("td",resourceTime(x.sampled_at_epoch)),elem("td",resourceHealthLabels[x.health]||x.health||"未知"),
+        elem("td",x.memory_available_percent==null?"—":Number(x.memory_available_percent).toFixed(1)+"%"),
+        elem("td",x.swap_used_percent==null?"—":Number(x.swap_used_percent).toFixed(1)+"%"),
+        elem("td",x.memory_psi_some_avg10_percent==null?"—":Number(x.memory_psi_some_avg10_percent).toFixed(2)+"%"),
+        elem("td",x.chrome_cgroup_memory_current_bytes==null?"—":resourceBytes(x.chrome_cgroup_memory_current_bytes)),
+        elem("td",x.chrome_cgroup_oom_kill==null?"—":String(x.chrome_cgroup_oom_kill)));
+      target.append(row);
+    }
+    if(!h.length){const row=elem("tr"),cell=elem("td","尚无资源心跳历史；请确认 Worker 控制器已更新并成功上报。");cell.colSpan=7;row.append(cell);target.append(row);}
+    if(start)start.disabled=!w||w.online!==true;
+    if(!w)resourceMessage("请选择 Linux Worker。");
+    else if(!w.online)resourceMessage("Worker 当前离线；仍可查看历史采样，但不能启动即时取证。",true);
+    else resourceMessage("已选择 "+w.name+" · "+w.worker_id+" · Slot "+w.worker_slot+" · "+h.length+" 条历史采样");
+  }
+  async function resourceToolWorkers(){
+    const result=await json("/api/admin/worker-tools/resource/workers"),picker=$("resourceToolWorker");
+    resourceWorkers=result.data||[];if(!picker)return;
+    const old=picker.value;picker.replaceChildren();const none=elem("option","请选择 Linux Worker");none.value="";picker.append(none);
+    for(const w of resourceWorkers){const o=elem("option",w.name+" · "+w.worker_id+" · "+(w.online?"在线":"离线")+" · Slot "+w.worker_slot);o.value=w.worker_id;picker.append(o);}
+    if([...picker.options].some(o=>o.value===old))picker.value=old;else if(resourceWorkers.length===1)picker.value=resourceWorkers[0].worker_id;
+    resourceRenderWorker();if(picker.value)await resourceToolVersion().catch(e=>resourceMessage(e.message,true));
+  }
+  async function resourceToolVersion(){
+    const w=resourceWorker();if(!w)throw new Error("请先选择 Linux Worker");
+    const r=await json("/api/admin/worker-tools/resource/workers/"+encodeURIComponent(w.worker_id)+"/version");
+    const t=r.tool||{},latest=r.latest||{},same=Boolean(t.sha256&&latest.sha256&&t.sha256===latest.sha256);
+    const detail=!r.online?"Worker 离线，无法读取本机工具版本":!t.installed?"诊断工具尚未安装，请点击「更新诊断工具」":same?"诊断工具已是最新版本 "+(t.version||""):"本机版本 "+(t.version||"未知")+"，可更新到 "+(latest.version||"最新版本");
+    resourceMessage(detail,Boolean(r.online&&t.installed&&!same));
+    $("resourceToolStart").disabled=r.online!==true||!t.installed||!same;return r;
+  }
+  async function resourceToolUpdate(){
+    const w=resourceWorker();if(!w)throw new Error("请先选择 Linux Worker");if(!w.online)throw new Error("Worker 离线，无法更新诊断工具");
+    const b=$("resourceToolUpdate");b.disabled=true;b.textContent="更新中…";resourceMessage("正在更新资源取证脚本并验证 SHA-256…");
+    try{const r=await json("/api/admin/worker-tools/resource/workers/"+encodeURIComponent(w.worker_id)+"/update",{method:"POST"});
+      if(!r.tool?.sha256||r.tool.sha256!==r.latest?.sha256)throw new Error("工具安装摘要校验失败");
+      resourceMessage("资源取证工具已更新到 "+r.tool.version+(r.tool.updated===false?"（已是最新）":"，SHA-256 校验通过")+"。不会重启 Chrome 或打断请求。");
+      $("resourceToolStart").disabled=false;
+    }finally{b.disabled=false;b.textContent="更新诊断工具";}
+  }
+  function resourceSummary(item){
+    const x=item.summary||[],p=[];
+    if(x.memory_available_percent!=null)p.push("可用内存 "+Number(x.memory_available_percent).toFixed(1)+"%");
+    if(x.swap_used_percent!=null)p.push("Swap "+Number(x.swap_used_percent).toFixed(1)+"%");
+    if(x.chrome_pss_total_bytes!=null)p.push("Chrome PSS "+resourceBytes(x.chrome_pss_total_bytes));
+    if(x.kernel_previous_boot_matches!=null)p.push("上次启动内核事件 "+x.kernel_previous_boot_matches);
+    if(x.server_heartbeat_samples!=null)p.push("心跳 "+x.server_heartbeat_samples+" 条");
+    return p.join(" · ")||"完整证据已打包";
+  }
+  async function resourceToolDownload(item){
+    const r=await apiRequest("/api/admin/worker-tools/resource/jobs/"+encodeURIComponent(item.job_id)+"/download"),blob=await r.blob();
+    if(!blob.size||blob.size>20*1024*1024)throw new Error("诊断包大小异常");
+    const url=URL.createObjectURL(blob),link=elem("a");link.href=url;link.download="chat2api-worker-resource-"+item.job_id.slice(0,8)+".zip";link.click();setTimeout(()=>URL.revokeObjectURL(url),5000);
+    resourceMessage("资源取证 ZIP 已下载，请将 ZIP 原样上传到对话中分析。");
+  }
+  async function resourceToolRecords(){
+    const r=await json("/api/admin/worker-tools/resource/jobs?limit=40"),rows=r.data||[],target=$("resourceToolRecordRows");target.replaceChildren();let active=false;
+    for(const item of rows){const state=String(item.status||"");active||=state==="running";
+      const label=state==="completed"?"已完成":state==="running"?"取证中":state==="failed"?"失败":state==="interrupted"?"中断":state||"未知";
+      const row=elem("tr");row.append(elem("td",resourceTime(item.created_at)),elem("td",item.worker_id||"—"),
+        elem("td",label+(state==="running"?" · "+(item.stage||"")+" "+(item.percent||0)+"%":"")),
+        elem("td",item.elapsed_ms==null?"—":(Number(item.elapsed_ms)/1000).toFixed(1)+" 秒"),
+        elem("td",state==="completed"?resourceSummary(item):item.error||"—"));
+      const actions=elem("td");if(state==="completed"){const b=elem("button","导出 ZIP","action");b.onclick=()=>resourceToolDownload(item).catch(e=>resourceMessage(e.message,true));actions.append(b);}
+      else actions.append(elem("span",state==="running"?"正在采集":"无可下载文件","muted"));
+      row.append(actions);target.append(row);
+    }
+    if(!rows.length){const row=elem("tr"),cell=elem("td","暂无资源取证记录");cell.colSpan=6;row.append(cell);target.append(row);}
+    if(resourceTimer){clearTimeout(resourceTimer);resourceTimer=null;}
+    if(active&&root.classList.contains("active"))resourceTimer=setTimeout(()=>resourceToolRecords().catch(e=>resourceMessage(e.message,true)),2200);
+  }
+  async function resourceToolStart(){
+    const w=resourceWorker();if(!w)throw new Error("请先选择 Linux Worker");if(!w.online)throw new Error("Worker 当前离线");
+    const b=$("resourceToolStart");b.disabled=true;b.textContent="取证中…";
+    try{const r=await json("/api/admin/worker-tools/resource/jobs",{method:"POST",body:{worker_id:w.worker_id}});
+      resourceProgress("任务 "+String(r.job?.job_id||"").slice(0,12)+" 已创建：正在采集主机资源、进程 PSS、Chrome 进程、cgroup 和内核事件…");
+      await resourceToolRecords();
+    }finally{b.disabled=false;b.textContent="开始资源取证";await resourceToolVersion().catch(()=>{});}
+  }
+  function selectWorkerTool(name){
+    const panels={resource:$("resourceToolPanel"),"native-page":$("nativePageToolPanel"),probes:$("workerProbeToolsPanel")};
+    for(const [key,panel] of Object.entries(panels))if(panel)panel.classList.toggle("hidden",key!==name);
+    document.querySelectorAll("[data-worker-tool-select]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.workerToolSelect===name?"true":"false"));
+    if(name==="resource"){resourceToolWorkers().catch(e=>resourceMessage(e.message,true));resourceToolRecords().catch(e=>resourceMessage(e.message,true));}
+    else if(name==="native-page"){nativePageWorkers().catch(e=>nativePageMessage(e.message,true));nativePageRecords().catch(e=>nativePageMessage(e.message,true));}
+    else{$("workerProbePolicyDetails")?.setAttribute("open","");$("workerProbeHistoryDetails")?.setAttribute("open","");loadPolicy().catch(e=>status(e.message,true));refreshRuns().catch(e=>status(e.message,true));}
+  }
+
   function renderCatalog() {
     // Catalog and effective policy deliberately share one compact table.
     renderPolicy();
@@ -203,6 +314,8 @@
       await refreshRuns();
       await nativePageWorkers();
       await nativePageRecords();
+      await resourceToolWorkers();
+      await resourceToolRecords();
     } catch (error) { status(error.message, true); }
   }
 
@@ -213,6 +326,13 @@
   $("workerToolsRefreshRuns").addEventListener("click", refreshRuns);
   $("workerToolsInspect").addEventListener("click", () => inspectRequest());
   $("workerToolsDownload").addEventListener("click", () => downloadRequest());
+  document.querySelectorAll("[data-worker-tool-select]").forEach(b=>b.addEventListener("click",()=>selectWorkerTool(b.dataset.workerToolSelect)));
+  $("resourceToolWorker")?.addEventListener("change",()=>{resourceRenderWorker();resourceToolVersion().catch(e=>resourceMessage(e.message,true));});
+  $("resourceToolVersion")?.addEventListener("click",()=>resourceToolVersion().catch(e=>resourceMessage(e.message,true)));
+  $("resourceToolUpdate")?.addEventListener("click",()=>resourceToolUpdate().catch(e=>resourceMessage(e.message,true)));
+  $("resourceToolRefresh")?.addEventListener("click",()=>Promise.all([resourceToolWorkers(),resourceToolRecords()]).catch(e=>resourceMessage(e.message,true)));
+  $("resourceToolStart")?.addEventListener("click",()=>resourceToolStart().catch(e=>resourceMessage(e.message,true)));
+  selectWorkerTool("resource");
   // Independent, request-bound, versioned Native Page Diagnosis. This tool
   // does not take part in request-v6 completion or per-request probe policies.
   let nativePageTimer = null;
