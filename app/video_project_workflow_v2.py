@@ -1088,6 +1088,30 @@ def install_video_project_workflow_v2(app: Any, video_store: Any,
                         continue
                     output = await asyncio.to_thread(video_store.output_for_task, task)
                     if output is None:
+                        video_store.fail_visual_review(
+                            task_id, user_id, key_id,
+                            "MP4 文件完整性校验失败，无法进行最终画面审查",
+                        )
+                        continue
+                    job_dir = video_store.jobs_dir / task_id
+                    contact_sheet = job_dir / "review_contact_sheet.jpg"
+                    manifest_path = job_dir / "render_manifest.json"
+                    try:
+                        if (
+                            job_dir.is_symlink() or contact_sheet.is_symlink() or manifest_path.is_symlink()
+                            or not contact_sheet.is_file() or not manifest_path.is_file()
+                            or contact_sheet.stat().st_size <= 0
+                            or contact_sheet.stat().st_size > 5 * 1024 * 1024
+                        ):
+                            raise ValueError("render review evidence is missing or unsafe")
+                        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                        if not isinstance(manifest, dict) or manifest.get("status") != "passed":
+                            raise ValueError("render manifest did not pass system checks")
+                    except (OSError, ValueError, TypeError, json.JSONDecodeError) as error:
+                        video_store.fail_visual_review(
+                            task_id, user_id, key_id,
+                            "逐镜头渲染检查证据无效：" + str(error)[:500],
+                        )
                         continue
                     project = await asyncio.to_thread(workflow.get, task_id, user_id, key_id)
                     if project is None:
@@ -1105,7 +1129,7 @@ def install_video_project_workflow_v2(app: Any, video_store: Any,
                     with accounts.lock:
                         row = accounts.users.get(user_id)
                         user = accounts.public(row) if row else None
-                    if not user or user.get("enabled") is not True or user.get("is_guest"):
+                    if not user or not user.get("enabled") or user.get("is_guest"):
                         continue
                     try:
                         from .web_chat_identity_v1 import resolve_owned_web_chat_principal
