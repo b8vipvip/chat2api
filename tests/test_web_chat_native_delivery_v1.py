@@ -20,16 +20,16 @@ from app.web_chat_integration_v1 import install_web_chat_features_v1
 def test_web_chat_native_snapshot_rewrites_only_owned_media_routes_to_same_origin() -> None:
     snapshot = {
         "assets": [
-            "https://api.example.test/api/media/med_123456/token_12345678",
+            "https://api.example.test/api/media/med_123456/token_123456789012",
             "/api/media/med_abcdef/token_abcdefgh",
             "https://evil.example.test/private/image.png",
-            "https://api.example.test/api/media/med_123456/token_12345678?download=1",
+            "https://api.example.test/api/media/med_123456/token_123456789012?download=1",
         ],
         "files": [
             {"filename": "game.mp4", "status": "ready",
-             "url": "https://api.example.test/api/generated-files/file_123456/token_12345678"},
+             "url": "https://api.example.test/api/generated-files/file_123456/token_123456789012"},
             {"filename": "pending.bin", "status": "processing",
-             "url": "https://api.example.test/api/generated-files/pending/pgen_0123456789abcdef0123456789abcdef/token_12345678"},
+             "url": "https://api.example.test/api/generated-files/pending/pgen_0123456789abcdef0123456789abcdef/token_123456789012"},
             {"filename": "external.bin", "status": "ready",
              "url": "https://evil.example.test/download"},
         ],
@@ -37,13 +37,13 @@ def test_web_chat_native_snapshot_rewrites_only_owned_media_routes_to_same_origi
     result = _web_chat_native_snapshot_same_origin(snapshot)
     assert result is not snapshot
     assert result["assets"] == [
-        "/api/media/med_123456/token_12345678",
+        "/api/media/med_123456/token_123456789012",
         "/api/media/med_abcdef/token_abcdefgh",
         "https://evil.example.test/private/image.png",
-        "https://api.example.test/api/media/med_123456/token_12345678?download=1",
+        "https://api.example.test/api/media/med_123456/token_123456789012?download=1",
     ]
-    assert result["files"][0]["url"] == "/api/generated-files/file_123456/token_12345678"
-    assert result["files"][1]["url"] == "/api/generated-files/pending/pgen_0123456789abcdef0123456789abcdef/token_12345678"
+    assert result["files"][0]["url"] == "/api/generated-files/file_123456/token_123456789012"
+    assert result["files"][1]["url"] == "/api/generated-files/pending/pgen_0123456789abcdef0123456789abcdef/token_123456789012"
     assert result["files"][2]["url"] == "https://evil.example.test/download"
     assert snapshot["assets"][0].startswith("https://api.example.test/")
 
@@ -632,7 +632,7 @@ def test_web_chat_native_sse_emits_ready_archive_before_terminal_marker(tmp_path
             "version":1,"revision":4,"finality":"verified-final",
             "assets":[],
             "files":[{"filename":"report.xlsx",
-                "url":"https://files.example.test/api/generated-files/pending/pgen_abcdef/token_12345678",
+                "url":"https://files.example.test/api/generated-files/pending/pgen_abcdef/token_123456789012",
                 "bytes":128,"mime_type":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 "status":status}],
             "root":{"tag":"p","text":"原生内容已完成，文件归档仍在进行"},

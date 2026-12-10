@@ -56,7 +56,7 @@ def test_server_websocket_records_receipt_and_broker_acceptance_only():
     assert 'terminal_transport_broker_accepted' in source
     # Worker-originated events must pass the current-socket and
     # Broker-assignment identity gate before reaching the terminal queue.
-    assert 'accepted = await broker.publish_worker_event(' in source
+    assert 'accepted = await _publish_worker_event_with_native_snapshot_persistence(' in source
     assert 'current_socket=registry.sockets.get(client_id)' in source
     assert 'accepted = await broker.publish(request_id, message)' not in source
     assert 'terminal_transport_payload_chars' in source

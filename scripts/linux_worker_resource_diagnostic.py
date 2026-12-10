@@ -124,7 +124,7 @@ def _parse_smaps_rollup(text: str) -> dict[str, int]:
             continue
         if len(parts) > 1 and parts[1].lower() == "kb":
             value *= 1024
-        result[key.strip()] = max(0, value * 1024)
+        result[key.strip()] = max(0, value)
     if "Pss" in result:
         result["Uss"] = result.get("Private_Clean", 0) + result.get("Private_Dirty", 0)
     return result
