@@ -75,3 +75,8 @@ Worker 工具页面采用工具目录 + 独立工具面板。管理员每次只�
 Chrome 进程、Chrome cgroup 和 CDP 标签页只作为资源归因辅助数据，不能限制监控范围。监控样本由设备控制器心跳提供，约每 15 秒一条；每个会话最多保存 720 条（约 3 小时），超过时自动停止并生成证据包。服务器重启导致会话中断时，保留已采样数据并生成部分证据包。
 
 本次设备级 CPU、vmstat 和所有 slot cgroup 心跳字段要求 Linux Worker Device Controller r130。资源诊断脚本仍通过独立 SHA-256 更新；控制器版本不满足 r130 时，界面会阻止启动，避免把旧版的局部数据误报为完整设备监控。
+
+
+### 多 slot 设备身份归并
+
+同一物理设备上的各 Worker slot 共用主控制器的 host heartbeat。资源监控以 controller_worker_id 作为设备锁和心跳来源，避免选择非主 slot 时失去整机指标，也避免从两个 slot 同时启动重复的整机监控。每个 slot 的历史心跳保存主机 CPU/PSI/磁盘/vmstat 与所有 chat2api slot cgroup 计数。

@@ -116,12 +116,23 @@ def test_critical_resource_heartbeat_degrades_worker_and_keeps_recent_history(tm
         "load_average_1m": 1.2,
         "memory_psi_some_avg10_percent": 20.0,
         "memory_psi_full_avg10_percent": 0.0,
+        "cpu_utilization_percent": 88.5,
+        "cpu_psi_some_avg10_percent": 12.0,
+        "io_psi_some_avg10_percent": 4.0,
+        "disk_root": {"total_bytes": 1000, "used_bytes": 800, "free_bytes": 200, "used_percent": 80.0},
+        "vmstat_counters": {"oom_kill": 2, "pswpin": 30, "pswpout": 40},
         "cgroups": {
             "chat2api-chrome.service": {
                 "current_bytes": 2_000_000_000,
                 "max_bytes": None,
                 "events": {"oom_kill": 1},
-            }
+            },
+            "chat2api-chrome-slot2.service": {
+                "current_bytes": 500_000_000,
+                "peak_bytes": 600_000_000,
+                "max_bytes": None,
+                "events": {"oom_kill": 0, "high": 3},
+            },
         },
     }
     degraded = store.heartbeat(
@@ -140,6 +151,10 @@ def test_critical_resource_heartbeat_degrades_worker_and_keeps_recent_history(tm
     assert len(history) == 2
     assert history[0]["health"] == "critical"
     assert history[1]["health"] == "normal"
+    assert history[0]["cpu_utilization_percent"] == 88.5
+    assert history[0]["disk_root"]["used_percent"] == 80.0
+    assert history[0]["vmstat_counters"]["oom_kill"] == 2
+    assert history[0]["cgroups"]["chat2api-chrome-slot2.service"]["events"]["high"] == 3
     assert recovered["metadata"]["host_resources"]["health"] == "normal"
 
 

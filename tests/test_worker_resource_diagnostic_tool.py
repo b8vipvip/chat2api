@@ -4,6 +4,7 @@ from pathlib import Path
 
 from scripts import linux_worker_resource_diagnostic as tool
 from scripts import linux_worker_resource_tool_control as control
+from app.worker_resource_diagnostic_api import monitor_event_deltas
 
 
 def write(path: Path, value: str | bytes) -> None:
@@ -163,3 +164,29 @@ def test_resource_tool_controller_rejects_unrecognized_worker_and_commands() -> 
     result = control.execute("resource_diagnostic_collect", {}, "invalid-worker", 1, "https://api.example.com")
     assert result["ok"] is False
     assert result["error"] == "worker_id_invalid"
+
+
+
+def test_device_monitor_event_deltas_compare_host_and_all_slot_counters() -> None:
+    samples = [
+        {
+            "vmstat_counters": {"oom_kill": 2, "pswpin": 10, "pswpout": 20, "pgmajfault": 30},
+            "cgroups": {
+                "chat2api-chrome.service": {"events": {"oom": 1, "oom_kill": 1, "high": 2}},
+            },
+        },
+        {
+            "vmstat_counters": {"oom_kill": 3, "pswpin": 13, "pswpout": 24, "pgmajfault": 35},
+            "cgroups": {
+                "chat2api-chrome.service": {"events": {"oom": 2, "oom_kill": 2, "high": 5}},
+                "chat2api-chrome-slot2.service": {"events": {"oom": 0, "oom_kill": 0, "high": 4}},
+            },
+        },
+    ]
+    result = monitor_event_deltas(samples)
+    assert result["vmstat"]["oom_kill"] == 1
+    assert result["vmstat"]["pswpin"] == 3
+    assert result["vmstat"]["pswpout"] == 4
+    assert result["cgroups"]["chat2api-chrome.service"]["high"] == 3
+    assert result["cgroups"]["chat2api-chrome-slot2.service"]["high"] == 4
+    assert result["observed_event_count"] == 1

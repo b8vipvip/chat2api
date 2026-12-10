@@ -139,7 +139,7 @@ def _cpu_counters(proc_root: Path) -> tuple[int, int] | None:
         return None
     if len(values) < 4:
         return None
-    return sum(values), values[3] + (values[4] if len(values) > 4 else 0)
+    return sum(values[:8]), values[3] + (values[4] if len(values) > 4 else 0)
 
 
 def _cpu_utilization_percent(proc_root: Path = Path("/proc")) -> float | None:

@@ -67,15 +67,19 @@ def monitor_event_deltas(samples: list[dict]) -> dict:
         after = last_groups.get(unit) if isinstance(last_groups.get(unit), dict) else {}
         events = {}
         for key in MONITOR_CGROUP_EVENTS:
-            value = delta((before.get("events") or {}).get(key),
-                          (after.get("events") or {}).get(key))
+            before_events = before.get("events") if isinstance(before.get("events"), dict) else {}
+            after_events = after.get("events") if isinstance(after.get("events"), dict) else {}
+            value = delta(before_events.get(key, 0), after_events.get(key, 0))
             if value is not None:
                 events[key] = value
         if events:
             cgroups[unit] = events
-    observed = int(vmstat.get("oom_kill") or 0)
-    for events in cgroups.values():
-        observed += int(events.get("oom") or 0) + int(events.get("oom_kill") or 0)
+    # Prefer the host kernel OOM counter. Cgroup oom_kill is a corroborating
+    # source and must not be added again to the same system-wide event count.
+    observed = vmstat.get("oom_kill")
+    if observed is None:
+        observed = sum(int(events.get("oom_kill") or 0) for events in cgroups.values())
+    observed = int(observed or 0)
     return {"sample_count": len(samples), "vmstat": vmstat,
             "cgroups": cgroups, "observed_event_count": observed}
 
@@ -238,7 +242,10 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
             return 0
 
     def require_controller_compatibility(info: dict) -> int:
-        revision = controller_revision(info.get("metadata") or {})
+        revision = max(
+            controller_revision(info.get("metadata") or {}),
+            controller_revision(info.get("controller_metadata") or {}),
+        )
         if revision < MIN_CONTROLLER_REVISION:
             raise HTTPException(409,
                 f"Worker 控制器当前为 r{revision}，资源取证需要 r{MIN_CONTROLLER_REVISION}。"
@@ -257,6 +264,10 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
             metadata = entry.get("metadata") if isinstance(entry.get("metadata"), dict) else {}
             client_id = str(entry.get("extension_client_id") or "")
             controller_id = str(metadata.get("controller_worker_id") or worker_id)
+            controller_entry = records.get(controller_id) if isinstance(records.get(controller_id), dict) else {}
+            controller_metadata = controller_entry.get("metadata") if isinstance(controller_entry.get("metadata"), dict) else {}
+            resource_metadata = controller_metadata if isinstance(controller_metadata.get("host_resources"), dict) else metadata
+            revision = max(controller_revision(metadata), controller_revision(controller_metadata))
             rows.append({
                 "worker_id": client_id if EXT_WORKER_ID.fullmatch(client_id) else worker_id,
                 "canonical_worker_id": worker_id,
@@ -265,9 +276,9 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
                 "online": controller_id in getattr(app.state, "worker_sockets", {}),
                 "status": str(entry.get("status") or "unknown")[:24],
                 "worker_slot": safe_number(metadata.get("worker_slot"), integer=True) or 1,
-                "controller_revision": controller_revision(metadata),
-                "host_resources": safe_current(metadata.get("host_resources")),
-                "history": safe_history(metadata.get("host_resources_history")),
+                "controller_revision": revision,
+                "host_resources": safe_current(resource_metadata.get("host_resources")),
+                "history": safe_history(resource_metadata.get("host_resources_history")),
             })
         rows.sort(key=lambda row: (row["name"].lower(), row["worker_slot"]))
         return rows
@@ -294,6 +305,8 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
         client = str(entry.get("extension_client_id") or "")
         display = client if EXT_WORKER_ID.fullmatch(client) else canonical
         controller_id = str(metadata.get("controller_worker_id") or canonical)
+        controller_entry = app.state.linux_workers.data.get("workers", {}).get(controller_id) or {}
+        controller_metadata = controller_entry.get("metadata") if isinstance(controller_entry.get("metadata"), dict) else {}
         online = controller_id in getattr(app.state, "worker_sockets", {})
         if require_online and not online:
             raise HTTPException(409, "Worker device controller is offline")
@@ -303,7 +316,10 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
             slot = 1
         if not 1 <= slot <= 32:
             raise HTTPException(409, "Worker slot metadata is invalid")
-        return canonical, display, {"entry": entry, "metadata": metadata, "slot": slot, "online": online}
+        return canonical, display, {
+            "entry": entry, "metadata": metadata, "controller_id": controller_id,
+            "controller_metadata": controller_metadata, "slot": slot, "online": online,
+        }
 
     async def worker_command(worker_id: str, command_name: str, arguments: dict, timeout: int):
         try:
@@ -349,14 +365,27 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
         )
         result = {key: record.get(key) for key in keys}
         if include_samples:
-            result["monitor_samples"] = list(record.get("monitor_samples") or [])[-120:]
+            # The latest row carries all slot cgroup detail; history rows stay compact.
+            result["monitor_samples"] = [
+                {key: value for key, value in row.items() if key != "cgroups"}
+                for row in list(record.get("monitor_samples") or [])[-120:]
+            ]
         return result
 
+    def device_resource_metadata(worker_id: str) -> dict:
+        records = app.state.linux_workers.data.get("workers", {})
+        entry = records.get(worker_id) if isinstance(records, dict) else None
+        metadata = entry.get("metadata") if isinstance(entry, dict) and isinstance(entry.get("metadata"), dict) else {}
+        controller_id = str(metadata.get("controller_worker_id") or worker_id)
+        controller_entry = records.get(controller_id) if isinstance(records, dict) else None
+        controller_metadata = controller_entry.get("metadata") if isinstance(controller_entry, dict) and isinstance(controller_entry.get("metadata"), dict) else {}
+        return controller_metadata if isinstance(controller_metadata.get("host_resources"), dict) else metadata
+
     def heartbeat_history(worker_id: str) -> dict:
-        entry = app.state.linux_workers.data.get("workers", {}).get(worker_id) or {}
-        metadata = entry.get("metadata") if isinstance(entry.get("metadata"), dict) else {}
+        metadata = device_resource_metadata(worker_id)
         return {
-            "source": "server-side Worker heartbeat history",
+            "source": "device controller host heartbeat history",
+            "scope": "whole-linux-device",
             "sample_interval_seconds": 15,
             "retained_samples_max": 120,
             "samples": safe_history(metadata.get("host_resources_history")),
@@ -480,8 +509,7 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
         return result, summary
 
     def device_heartbeat_samples(worker_id: str) -> list[dict]:
-        entry = app.state.linux_workers.data.get("workers", {}).get(worker_id) or {}
-        metadata = entry.get("metadata") if isinstance(entry.get("metadata"), dict) else {}
+        metadata = device_resource_metadata(worker_id)
         rows = safe_history(metadata.get("host_resources_history"))
         current = safe_current(metadata.get("host_resources"))
         stamp = current.get("sampled_at_epoch")
@@ -597,7 +625,8 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
             })
             write_job(latest)
         finally:
-            locks.pop(worker_id, None)
+            lock_key = str(record.get("controller_worker_id") or worker_id)
+            locks.pop(lock_key, None)
             tasks.pop(job_id, None)
 
     @app.get("/bootstrap/worker-resource-diagnostic.json", include_in_schema=False)
@@ -631,7 +660,7 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
         authorize(request)
         canonical, display, info = resolve_worker(worker_id, require_online=False)
         _, manifest = tool_source()
-        revision = controller_revision(info["metadata"])
+        revision = max(controller_revision(info["metadata"]), controller_revision(info.get("controller_metadata") or {}))
         if revision < MIN_CONTROLLER_REVISION:
             return {"worker_id": display, "online": info["online"],
                     "controller_revision": revision, "controller_compatible": False,
@@ -660,8 +689,9 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
         authorize(request)
         canonical, display, info = resolve_worker(worker_id)
         require_controller_compatibility(info)
-        if canonical in locks:
-            raise HTTPException(409, "该 Worker 正在执行资源取证，请完成后再更新工具")
+        lock_key = str(info.get("controller_id") or canonical)
+        if lock_key in locks:
+            raise HTTPException(409, "该设备正在执行资源监控，请停止监控后再更新工具")
         _, manifest = tool_source()
         result = await worker_command(canonical, "resource_tool_update", {}, timeout=60)
         if result.get("sha256") != manifest["sha256"]:
@@ -678,8 +708,9 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
         body = await request.json()
         canonical, display, info = resolve_worker(str(body.get("worker_id") or ""))
         require_controller_compatibility(info)
-        if canonical in locks:
-            raise HTTPException(409, "该 Worker 已有资源取证任务正在运行")
+        lock_key = str(info.get("controller_id") or canonical)
+        if lock_key in locks:
+            raise HTTPException(409, "该设备已有资源监控会话正在运行")
         # Verify the independently installed collector before creating a job.
         installed = await worker_command(canonical, "resource_tool_version", {}, timeout=15)
         _, manifest = tool_source()
@@ -689,6 +720,7 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
         now = int(time.time())
         record = {
             "job_id": job_id, "canonical_worker_id": canonical,
+            "controller_worker_id": lock_key,
             "worker_id": display,
             "device_name": str(info["entry"].get("name") or info["entry"].get("hostname") or display)[:80],
             "worker_slot": info["slot"],
@@ -699,7 +731,7 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
             "tool_version": installed.get("version"),
         }
         write_job(record)
-        locks[canonical] = job_id
+        locks[lock_key] = job_id
         tasks[job_id] = asyncio.create_task(run_job(job_id))
         return {"job": public(record)}
 

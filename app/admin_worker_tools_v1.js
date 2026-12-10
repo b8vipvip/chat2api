@@ -105,7 +105,7 @@
         :"系统事件：监控启动后比较 vmstat 与所有 chat2api cgroup 的累计计数；停止时补充读取内核 OOM、阻塞任务、磁盘 I/O 与 systemd-oomd 日志。";
   }
   function resourceRenderWorker(){
-    const w=resourceWorker(),h=w?.history||[],last=h[h.length-1]||w?.host_resources||{};
+    const w=resourceWorker(),h=w?.history||[],last={...(h[h.length-1]||{}),...(w?.host_resources||{})};
     resourceRenderMetrics(last);
     resourceRenderHistory(h);
     resourceRenderSystemEvents(null);

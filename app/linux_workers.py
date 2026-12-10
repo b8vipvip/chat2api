@@ -199,7 +199,9 @@ class LinuxWorkerStore:
                     }
                     for key in (
                         "memory_available_percent", "swap_used_percent", "load_average_1m",
+                        "cpu_utilization_percent", "cpu_psi_some_avg10_percent", "cpu_psi_full_avg10_percent",
                         "memory_psi_some_avg10_percent", "memory_psi_full_avg10_percent",
+                        "io_psi_some_avg10_percent", "io_psi_full_avg10_percent",
                     ):
                         value = resources.get(key)
                         try:
@@ -208,7 +210,63 @@ class LinuxWorkerStore:
                             continue
                         if math.isfinite(number):
                             sample[key] = round(number, 2)
+                    for key in ("memory_total_bytes", "memory_available_bytes", "swap_total_bytes", "swap_free_bytes"):
+                        try:
+                            number = int(resources.get(key))
+                        except (TypeError, ValueError):
+                            continue
+                        if number >= 0:
+                            sample[key] = number
+                    disk = resources.get("disk_root") if isinstance(resources.get("disk_root"), dict) else {}
+                    safe_disk = {}
+                    for key in ("total_bytes", "used_bytes", "free_bytes", "used_percent"):
+                        try:
+                            number = int(disk.get(key)) if key.endswith("_bytes") else float(disk.get(key))
+                        except (TypeError, ValueError):
+                            continue
+                        if math.isfinite(number) and number >= 0:
+                            safe_disk[key] = round(number, 2) if isinstance(number, float) else number
+                    if safe_disk:
+                        sample["disk_root"] = safe_disk
+                    vmstat = resources.get("vmstat_counters") if isinstance(resources.get("vmstat_counters"), dict) else {}
+                    safe_vmstat = {}
+                    for key in ("pswpin", "pswpout", "pgmajfault", "pgscan_kswapd", "pgscan_direct", "pgsteal_kswapd", "pgsteal_direct", "oom_kill"):
+                        try:
+                            number = int(vmstat.get(key))
+                        except (TypeError, ValueError):
+                            continue
+                        if number >= 0:
+                            safe_vmstat[key] = number
+                    if safe_vmstat:
+                        sample["vmstat_counters"] = safe_vmstat
                     cgroups = resources.get("cgroups") if isinstance(resources.get("cgroups"), dict) else {}
+                    safe_cgroups = {}
+                    for unit, group in list(cgroups.items())[:40]:
+                        if not isinstance(unit, str) or not unit.startswith("chat2api-") or not unit.endswith(".service") or not isinstance(group, dict):
+                            continue
+                        safe_group = {}
+                        for key in ("current_bytes", "peak_bytes", "max_bytes"):
+                            try:
+                                number = int(group.get(key))
+                            except (TypeError, ValueError):
+                                continue
+                            if number >= 0:
+                                safe_group[key] = number
+                        events = group.get("events") if isinstance(group.get("events"), dict) else {}
+                        safe_events = {}
+                        for key in ("low", "high", "max", "oom", "oom_kill", "oom_group_kill"):
+                            try:
+                                number = int(events.get(key))
+                            except (TypeError, ValueError):
+                                continue
+                            if number >= 0:
+                                safe_events[key] = number
+                        if safe_events:
+                            safe_group["events"] = safe_events
+                        if safe_group:
+                            safe_cgroups[unit[:120]] = safe_group
+                    if safe_cgroups:
+                        sample["cgroups"] = safe_cgroups
                     chrome = cgroups.get("chat2api-chrome.service") if isinstance(cgroups.get("chat2api-chrome.service"), dict) else {}
                     events = chrome.get("events") if isinstance(chrome.get("events"), dict) else {}
                     for source_key, target_key in (("current_bytes", "chrome_cgroup_memory_current_bytes"), ("max_bytes", "chrome_cgroup_memory_max_bytes")):
