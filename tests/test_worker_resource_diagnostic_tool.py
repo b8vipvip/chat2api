@@ -99,6 +99,9 @@ def test_resource_tool_manifest_and_worker_command_allowlist_are_fixed() -> None
     root = Path(__file__).resolve().parents[1]
     linux_workers = (root / "app" / "linux_workers.py").read_text(encoding="utf-8")
     controller_source = (root / "scripts" / "linux_worker_device_controller.py").read_text(encoding="utf-8")
+    tool_control_source = (root / "scripts" / "linux_worker_resource_tool_control.py").read_text(encoding="utf-8")
+    resource_api_source = (root / "app" / "worker_resource_diagnostic_api.py").read_text(encoding="utf-8")
+    entry_source = (root / "app" / "entry.py").read_text(encoding="utf-8")
     helper = (root / "scripts" / "linux_worker_device_controller_helper.sh").read_text(encoding="utf-8")
     dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
     ignore = (root / ".dockerignore").read_text(encoding="utf-8")
@@ -113,9 +116,9 @@ def test_resource_tool_manifest_and_worker_command_allowlist_are_fixed() -> None
     assert "COPY scripts/linux_worker_resource_diagnostic.py ./scripts/linux_worker_resource_diagnostic.py" in dockerfile
     assert "!scripts/linux_worker_resource_tool_control.py" in ignore
     assert 'resource-diagnostics) resource_diagnostics ;;' in helper
-    assert "/bootstrap/worker-resource-diagnostic.json" in control.__file__ or "worker-resource-diagnostic.json" in (
-        root / "scripts" / "linux_worker_resource_tool_control.py"
-    ).read_text(encoding="utf-8")
+    assert "/bootstrap/worker-resource-diagnostic.json" in tool_control_source
+    assert "MIN_CONTROLLER_REVISION = 128" in resource_api_source
+    assert "install_worker_resource_diagnostics(app)" in entry_source
     assert 'id="resourceToolPanel"' in ui_patch
     assert 'id="resourceToolWorker"' in ui_patch
     assert 'id="resourceToolStart"' in ui_patch
