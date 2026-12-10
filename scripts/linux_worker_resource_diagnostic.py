@@ -23,7 +23,7 @@ from urllib.error import URLError
 from urllib.request import urlopen
 from urllib.parse import urlsplit
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 JOB_RE = re.compile(r"^[a-f0-9]{32}$")
 KERNEL_RE = re.compile(
     r"out of memory|oom-kill|oom killer|killed process|memory cgroup out of memory|"
@@ -245,17 +245,31 @@ def _process_snapshot(proc_root: Path = Path("/proc")) -> dict[str, Any]:
     }
 
 
-def _cgroup_snapshot(slot: int) -> dict[str, Any]:
-    if slot == 1:
-        units = ["chat2api-chrome.service", "chat2api-worker-agent.service",
-                 "chat2api-xray.service", "chat2api-xvfb.service"]
-    else:
-        units = [f"chat2api-chrome-slot{slot}.service", "chat2api-worker-agent.service",
-                 "chat2api-xray.service", f"chat2api-xvfb-slot{slot}.service"]
+def _device_service_units(root: Path = Path("/sys/fs/cgroup")) -> list[str]:
+    units = {
+        "chat2api-worker-agent.service",
+        "chat2api-xray.service",
+        "chat2api-chrome.service",
+        "chat2api-xvfb.service",
+    }
+    system_slice = root / "system.slice"
+    try:
+        for entry in system_slice.iterdir():
+            if entry.is_dir() and re.fullmatch(
+                r"chat2api-(?:chrome|xvfb)-slot(?:[2-9]|[12][0-9]|3[0-2])[.]service",
+                entry.name,
+            ):
+                units.add(entry.name)
+    except OSError:
+        pass
+    return sorted(units)
+
+
+def _cgroup_snapshot(slot: int, cgroup_root: Path = Path("/sys/fs/cgroup")) -> dict[str, Any]:
+    # Keep slot in the CLI signature for compatibility; evidence scope is device-wide.
     result: dict[str, Any] = {}
-    root = Path("/sys/fs/cgroup")
-    for unit in units:
-        directory = root / "system.slice" / unit
+    for unit in _device_service_units(cgroup_root):
+        directory = cgroup_root / "system.slice" / unit
         row: dict[str, Any] = {}
         for filename, key in (("memory.current", "current_bytes"),
                               ("memory.peak", "peak_bytes"),
@@ -278,6 +292,19 @@ def _cgroup_snapshot(slot: int) -> dict[str, Any]:
                     pass
         if events:
             row["memory_events"] = events
+        cpu_stat = {}
+        for line in _read(directory / "cpu.stat", 4000).splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[0] in {
+                "usage_usec", "user_usec", "system_usec", "nr_periods",
+                "nr_throttled", "throttled_usec",
+            }:
+                try:
+                    cpu_stat[parts[0]] = max(0, int(parts[1]))
+                except ValueError:
+                    pass
+        if cpu_stat:
+            row["cpu_stat"] = cpu_stat
         stat = {}
         for line in _read(directory / "memory.stat", 12000).splitlines():
             parts = line.split()
@@ -298,12 +325,8 @@ def _cgroup_snapshot(slot: int) -> dict[str, Any]:
 
 
 def _systemd_snapshot(slot: int) -> dict[str, Any]:
-    if slot == 1:
-        units = ["chat2api-worker-agent.service", "chat2api-chrome.service",
-                 "chat2api-xray.service", "chat2api-xvfb.service"]
-    else:
-        units = ["chat2api-worker-agent.service", f"chat2api-chrome-slot{slot}.service",
-                 "chat2api-xray.service", f"chat2api-xvfb-slot{slot}.service"]
+    # Keep slot in the CLI signature for compatibility; enumerate all device services.
+    units = _device_service_units()
     properties = [
         "ActiveState", "SubState", "MainPID", "ExecMainStatus", "NRestarts",
         "MemoryCurrent", "MemoryPeak", "MemoryHigh", "MemoryMax",
@@ -497,6 +520,8 @@ def collect(slot: int, job_id: str) -> dict[str, Any]:
         "tool_id": "worker-resource-diagnostic",
         "tool_version": VERSION,
         "job_id": job_id,
+        "monitor_scope": "whole-linux-device",
+        "selected_slot_attribution_only": slot,
         "generated_at_epoch": int(time.time()),
         "worker_slot": slot,
         "host": _host_snapshot(slot),

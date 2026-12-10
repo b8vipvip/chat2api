@@ -89,6 +89,27 @@ def test_resource_tool_process_snapshot_keeps_chrome_processes_and_attributes_ps
     assert all("_path" not in row for row in result["processes_top_by_pss"])
 
 
+def test_resource_tool_cgroup_snapshot_covers_all_device_slots(tmp_path: Path) -> None:
+    for unit, current, peak, oom in (
+        ("chat2api-chrome.service", 100, 150, 0),
+        ("chat2api-chrome-slot2.service", 200, 300, 1),
+        ("chat2api-xvfb-slot3.service", 50, 75, 0),
+    ):
+        directory = tmp_path / "system.slice" / unit
+        write(directory / "memory.current", f"{current}\n")
+        write(directory / "memory.peak", f"{peak}\n")
+        write(directory / "memory.events", f"oom_kill {oom}\nhigh 2\n")
+        write(directory / "cpu.stat", "usage_usec 500\nnr_throttled 2\n")
+    units = tool._device_service_units(tmp_path)
+    assert "chat2api-chrome-slot2.service" in units
+    assert "chat2api-xvfb-slot3.service" in units
+    snapshot = tool._cgroup_snapshot(1, tmp_path)
+    assert snapshot["chat2api-chrome-slot2.service"]["current_bytes"] == 200
+    assert snapshot["chat2api-chrome-slot2.service"]["memory_events"]["oom_kill"] == 1
+    assert snapshot["chat2api-chrome-slot2.service"]["cpu_stat"]["usage_usec"] == 500
+    assert snapshot["chat2api-xvfb-slot3.service"]["peak_bytes"] == 75
+
+
 def test_resource_tool_kernel_event_filter_covers_oom_hangs_and_io() -> None:
     assert tool.KERNEL_RE.search("Out of memory: Killed process 123 (chrome)")
     assert tool.KERNEL_RE.search("task blocked for more than 120 seconds")
@@ -123,6 +144,8 @@ def test_resource_tool_manifest_and_worker_command_allowlist_are_fixed() -> None
     assert r"\${" not in helper
     assert "/bootstrap/worker-resource-diagnostic.json" in tool_control_source
     assert "MIN_CONTROLLER_REVISION = 130" in resource_api_source
+    assert "MONITOR_STALE_SECONDS = 60" in resource_api_source
+    assert "def _device_service_units" in Path(tool.__file__).read_text(encoding="utf-8")
     assert '"device_controller_revision": 130' in controller_source
     assert "whole-linux-device" in resource_api_source
     assert "monitor_event_deltas" in resource_api_source

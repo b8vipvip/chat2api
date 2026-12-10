@@ -114,13 +114,13 @@
     if(!w)resourceMessage("请选择 Linux 设备。");
     else if(!w.online)resourceMessage("设备当前离线；仍可查看历史采样，但不能启动实时监控。",true);
     else if(Number(w.controller_revision||0)<130)resourceMessage("当前设备控制器为 r"+(w.controller_revision||0)+"；设备级事件监控需要 r130。请先到「Worker 管理」更新设备控制器。",true);
-    else resourceMessage("已选择设备 "+w.name+" · "+w.worker_id+" · Slot "+w.worker_slot+"；监控范围为整台 Linux 主机。");
+    else resourceMessage("已选择设备 "+w.name+" · "+(w.slots?.length||1)+" 个 Worker Slot；监控范围为整台 Linux 主机。");
   }
   async function resourceToolWorkers(){
     const result=await json("/api/admin/worker-tools/resource/workers"),picker=$("resourceToolWorker");
     resourceWorkers=result.data||[];if(!picker)return;
-    const old=picker.value;picker.replaceChildren();const none=elem("option","请选择 Linux Worker");none.value="";picker.append(none);
-    for(const w of resourceWorkers){const o=elem("option",w.name+" · "+w.worker_id+" · "+(w.online?"在线":"离线")+" · Slot "+w.worker_slot+" · 控制器 r"+(w.controller_revision||0));o.value=w.worker_id;picker.append(o);}
+    const old=picker.value;picker.replaceChildren();const none=elem("option","请选择 Linux 设备");none.value="";picker.append(none);
+    for(const w of resourceWorkers){const slots=(w.slots||[w.worker_slot||1]).join(",");const o=elem("option",w.name+" · "+(w.online?"在线":"离线")+" · Slots "+slots+" · 控制器 r"+(w.controller_revision||0));o.value=w.worker_id;picker.append(o);}
     if([...picker.options].some(o=>o.value===old))picker.value=old;else if(resourceWorkers.length===1)picker.value=resourceWorkers[0].worker_id;
     resourceRenderWorker();if(picker.value)await resourceToolVersion().catch(e=>resourceMessage(e.message,true));
   }

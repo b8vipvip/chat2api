@@ -39,6 +39,7 @@ MIN_CONTROLLER_REVISION = 130
 MAX_MONITOR_SAMPLES = 720
 MAX_MONITOR_SECONDS = 3 * 60 * 60
 MONITOR_INTERVAL_SECONDS = 15
+MONITOR_STALE_SECONDS = 60
 
 
 def monitor_event_deltas(samples: list[dict]) -> dict:
@@ -255,32 +256,60 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
     def worker_rows() -> list[dict]:
         store = app.state.linux_workers
         records = store.data.get("workers", {}) if isinstance(store.data, dict) else {}
-        rows = []
+        grouped: dict[str, list[tuple[str, dict, dict]]] = {}
         for worker_id, entry in records.items():
             if not isinstance(entry, dict) or entry.get("revoked_at"):
                 continue
             if not WORKER_ID.fullmatch(str(worker_id)):
                 continue
             metadata = entry.get("metadata") if isinstance(entry.get("metadata"), dict) else {}
-            client_id = str(entry.get("extension_client_id") or "")
             controller_id = str(metadata.get("controller_worker_id") or worker_id)
-            controller_entry = records.get(controller_id) if isinstance(records.get(controller_id), dict) else {}
-            controller_metadata = controller_entry.get("metadata") if isinstance(controller_entry.get("metadata"), dict) else {}
-            resource_metadata = controller_metadata if isinstance(controller_metadata.get("host_resources"), dict) else metadata
-            revision = max(controller_revision(metadata), controller_revision(controller_metadata))
+            grouped.setdefault(controller_id, []).append((worker_id, entry, metadata))
+
+        rows = []
+        for controller_id, members in grouped.items():
+            controller_entry = records.get(controller_id)
+            if not isinstance(controller_entry, dict) or controller_entry.get("revoked_at"):
+                chosen_id, controller_entry, controller_metadata = sorted(
+                    members,
+                    key=lambda item: int(item[2].get("worker_slot") or 99)
+                    if str(item[2].get("worker_slot") or "").isdigit() else 99,
+                )[0]
+            else:
+                chosen_id = controller_id
+                controller_metadata = controller_entry.get("metadata") if isinstance(controller_entry.get("metadata"), dict) else {}
+            slots = []
+            revision = controller_revision(controller_metadata)
+            for _, _, metadata in members:
+                try:
+                    slot = int(metadata.get("worker_slot") or 1)
+                except (TypeError, ValueError):
+                    slot = 1
+                if 1 <= slot <= 32 and slot not in slots:
+                    slots.append(slot)
+                revision = max(revision, controller_revision(metadata))
+            slots.sort()
+            resource_metadata = controller_metadata
+            if not isinstance(resource_metadata.get("host_resources"), dict):
+                for _, _, metadata in members:
+                    if isinstance(metadata.get("host_resources"), dict):
+                        resource_metadata = metadata
+                        break
             rows.append({
-                "worker_id": client_id if EXT_WORKER_ID.fullmatch(client_id) else worker_id,
-                "canonical_worker_id": worker_id,
-                "name": str(entry.get("name") or entry.get("hostname") or worker_id)[:80],
+                "worker_id": chosen_id,
+                "canonical_worker_id": chosen_id,
+                "name": str(controller_entry.get("name") or controller_entry.get("hostname") or chosen_id)[:80],
                 "platform": "linux",
                 "online": controller_id in getattr(app.state, "worker_sockets", {}),
-                "status": str(entry.get("status") or "unknown")[:24],
-                "worker_slot": safe_number(metadata.get("worker_slot"), integer=True) or 1,
+                "status": str(controller_entry.get("status") or "unknown")[:24],
+                "worker_slot": 1 if chosen_id == controller_id else int(controller_metadata.get("worker_slot") or 1),
+                "slots": slots,
                 "controller_revision": revision,
                 "host_resources": safe_current(resource_metadata.get("host_resources")),
                 "history": safe_history(resource_metadata.get("host_resources_history")),
+                "monitor_scope": "whole-linux-device",
             })
-        rows.sort(key=lambda row: (row["name"].lower(), row["worker_slot"]))
+        rows.sort(key=lambda row: row["name"].lower())
         return rows
 
     def resolve_worker(value: str, *, require_online: bool = True) -> tuple[str, str, dict]:
@@ -361,7 +390,7 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
             "tool_version", "created_at", "updated_at", "elapsed_ms", "size",
             "sha256", "summary", "error", "cancel_requested", "monitor_scope",
             "monitor_sample_count", "monitor_latest", "monitor_event_deltas",
-            "started_at", "stopped_at", "final_diagnostic_status",
+            "started_at", "stopped_at", "final_diagnostic_status", "stop_reason",
         )
         result = {key: record.get(key) for key in keys}
         if include_samples:
@@ -409,6 +438,7 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
             "started_at_epoch": started_at,
             "stopped_at_epoch": stopped_at,
             "duration_seconds": max(0, stopped_at - started_at),
+            "stop_reason": record.get("stop_reason") or "operator_requested",
             "sample_count": len(monitor_samples),
             "samples": monitor_samples,
             "event_counter_deltas": event_deltas,
@@ -529,6 +559,7 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
             "updated_at": int(time.time()), "size": len(archive),
             "sha256": hashlib.sha256(archive).hexdigest(), "summary": summary,
             "error": str(reason)[:180],
+            "monitor_event_deltas": monitor_event_deltas(record.get("monitor_samples") or []),
         })
         write_job(record)
         return record
@@ -563,10 +594,18 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
                 latest["monitor_samples"] = samples
                 latest["monitor_sample_count"] = len(samples)
                 latest["monitor_latest"] = samples[-1] if samples else None
-                latest["updated_at"] = int(time.time())
-                if time.time() - int(latest.get("started_at") or latest.get("created_at") or 0) >= MAX_MONITOR_SECONDS:
+                now = int(time.time())
+                elapsed = now - int(latest.get("started_at") or latest.get("created_at") or now)
+                if elapsed >= MAX_MONITOR_SECONDS or len(samples) >= MAX_MONITOR_SAMPLES:
                     latest["stop_requested"] = True
                     latest["stop_reason"] = "maximum_monitor_duration_reached"
+                elif last_epoch and now - last_epoch > MONITOR_STALE_SECONDS:
+                    latest["stop_requested"] = True
+                    latest["stop_reason"] = "device_heartbeat_stale"
+                elif not last_epoch and elapsed > MONITOR_STALE_SECONDS:
+                    latest["stop_requested"] = True
+                    latest["stop_reason"] = "device_heartbeat_unavailable"
+                latest["updated_at"] = now
                 write_job(latest)
                 if latest.get("stop_requested"):
                     record = latest
@@ -617,12 +656,26 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
             write_job(record)
         except Exception as exc:
             latest = read_job(job_id)
-            latest.update({
-                "status": "failed", "stage": "failed", "percent": 100,
-                "updated_at": int(time.time()),
-                "elapsed_ms": int((time.monotonic() - started) * 1000),
-                "error": type(exc).__name__ + ":" + str(exc)[:180],
-            })
+            try:
+                latest["stopped_at"] = int(latest.get("stopped_at") or time.time())
+                latest["final_diagnostic_status"] = "unavailable"
+                latest["final_diagnostic_error"] = type(exc).__name__ + ":" + str(exc)[:160]
+                history = heartbeat_history(str(latest.get("canonical_worker_id") or worker_id))
+                archive, summary = build_archive(latest, {}, history)
+                write_private_bytes_atomic(root / (job_id + ".zip"), archive)
+                latest.update({
+                    "status": "interrupted", "stage": "interrupted", "percent": 100,
+                    "updated_at": int(time.time()), "size": len(archive),
+                    "sha256": hashlib.sha256(archive).hexdigest(), "summary": summary,
+                    "error": latest["final_diagnostic_error"],
+                    "monitor_event_deltas": monitor_event_deltas(latest.get("monitor_samples") or []),
+                })
+            except Exception as archive_exc:
+                latest.update({
+                    "status": "failed", "stage": "failed", "percent": 100,
+                    "updated_at": int(time.time()),
+                    "error": type(archive_exc).__name__ + ":" + str(archive_exc)[:160],
+                })
             write_job(latest)
         finally:
             lock_key = str(record.get("controller_worker_id") or worker_id)
@@ -757,8 +810,7 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
                 with os.fdopen(fd, "r", encoding="utf-8") as handle:
                     item = json.load(handle)
                 if item.get("status") in {"running", "stopping", "cancelling"} and item.get("job_id") not in tasks:
-                    if time.time() - int(item.get("updated_at") or 0) > 120:
-                        finalize_partial_archive(item, "device_monitor_interrupted_by_server_restart")
+                    finalize_partial_archive(item, "device_monitor_interrupted_by_server_restart")
                 records.append(public(item, include_samples=item.get("status") in {"running", "stopping"}))
             except (ValueError, OSError, RuntimeError, KeyError):
                 continue
@@ -778,7 +830,8 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
             return {"job": public(record)}
         record.update({
             "status": "stopping", "stage": "stopping",
-            "stop_requested": True, "updated_at": int(time.time()),
+            "stop_requested": True, "stop_reason": "operator_requested",
+            "updated_at": int(time.time()),
         })
         write_job(record)
         task = tasks.get(job_id)
