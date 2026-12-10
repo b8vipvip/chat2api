@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import math
+import re
+import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -15,6 +17,11 @@ CGROUP_UNITS = (
     "chat2api-xray.service",
     "chat2api-xvfb.service",
 )
+SYSTEM_EVENT_COUNTERS = frozenset({
+    "pswpin", "pswpout", "pgmajfault", "pgscan_kswapd",
+    "pgscan_direct", "pgsteal_kswapd", "pgsteal_direct", "oom_kill",
+})
+_CPU_PREVIOUS: dict[str, tuple[int, int]] = {}
 
 
 def _read_text(path: Path) -> str:
@@ -93,11 +100,74 @@ def _read_cgroup(cgroup_root: Path, unit: str) -> dict[str, Any] | None:
     raw_max = _read_text(directory / "memory.max").strip()
     maximum = _parse_integer(raw_max) if raw_max and raw_max != "max" else None
     events = _parse_key_values(_read_text(directory / "memory.events"))
+    peak = _parse_integer(_read_text(directory / "memory.peak").strip())
     return {
         "current_bytes": current,
+        "peak_bytes": peak,
         "max_bytes": maximum,
         "events": events,
     }
+
+
+def _device_cgroup_units(cgroup_root: Path) -> list[str]:
+    """Discover all chat2api slot cgroups, not only the selected Chrome slot."""
+    units = set(CGROUP_UNITS)
+    root = cgroup_root / "system.slice"
+    try:
+        for entry in root.iterdir():
+            name = entry.name
+            if entry.is_dir() and re.fullmatch(
+                r"chat2api-(?:chrome(?:-slot[0-9]{1,2})?|xvfb(?:-slot[0-9]{1,2})?|worker-agent|xray)[.]service",
+                name,
+            ):
+                units.add(name)
+    except OSError:
+        pass
+    return sorted(units)
+
+
+def _cpu_counters(proc_root: Path) -> tuple[int, int] | None:
+    lines = _read_text(proc_root / "stat").splitlines()
+    if not lines:
+        return None
+    parts = lines[0].split()
+    if not parts or parts[0] != "cpu":
+        return None
+    try:
+        values = [int(value) for value in parts[1:]]
+    except ValueError:
+        return None
+    if len(values) < 4:
+        return None
+    return sum(values), values[3] + (values[4] if len(values) > 4 else 0)
+
+
+def _cpu_utilization_percent(proc_root: Path = Path("/proc")) -> float | None:
+    """Calculate host-wide CPU busy percentage from successive /proc/stat samples."""
+    key = str(proc_root)
+    current = _cpu_counters(proc_root)
+    if current is None:
+        return None
+    previous = _CPU_PREVIOUS.get(key)
+    _CPU_PREVIOUS[key] = current
+    if previous is None:
+        return None
+    total_delta = current[0] - previous[0]
+    idle_delta = current[1] - previous[1]
+    if total_delta <= 0 or idle_delta < 0:
+        return None
+    return round(max(0.0, min(100.0, (total_delta - idle_delta) * 100.0 / total_delta)), 2)
+
+
+def _vmstat_counters(proc_root: Path = Path("/proc")) -> dict[str, int]:
+    result: dict[str, int] = {}
+    for line in _read_text(proc_root / "vmstat").splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] in SYSTEM_EVENT_COUNTERS:
+            value = _parse_integer(parts[1])
+            if value is not None:
+                result[parts[0]] = value
+    return result
 
 
 def _percent(numerator: int | None, denominator: int | None) -> float | None:
@@ -134,11 +204,22 @@ def collect_host_resources(
 
     memory_psi = _parse_psi(_read_text(proc_root / "pressure" / "memory"))
     io_psi = _parse_psi(_read_text(proc_root / "pressure" / "io"))
+    cpu_psi = _parse_psi(_read_text(proc_root / "pressure" / "cpu"))
     cgroups: dict[str, Any] = {}
-    for unit in CGROUP_UNITS:
+    for unit in _device_cgroup_units(cgroup_root):
         item = _read_cgroup(cgroup_root, unit)
         if item is not None:
             cgroups[unit] = item
+    try:
+        disk = shutil.disk_usage("/")
+        disk_root = {
+            "total_bytes": int(disk.total),
+            "used_bytes": int(disk.used),
+            "free_bytes": int(disk.free),
+            "used_percent": round(disk.used * 100.0 / disk.total, 2) if disk.total else None,
+        }
+    except OSError:
+        disk_root = {}
 
     reasons: list[str] = []
     critical = False
@@ -204,10 +285,15 @@ def collect_host_resources(
         "swap_free_bytes": swap_free,
         "swap_used_percent": swap_used_percent,
         "load_average_1m": load_1m,
+        "cpu_utilization_percent": _cpu_utilization_percent(proc_root),
+        "cpu_psi_some_avg10_percent": cpu_psi.get("some_avg10_percent"),
+        "cpu_psi_full_avg10_percent": cpu_psi.get("full_avg10_percent"),
         "memory_psi_some_avg10_percent": memory_some,
         "memory_psi_full_avg10_percent": memory_full,
         "io_psi_some_avg10_percent": io_psi.get("some_avg10_percent"),
         "io_psi_full_avg10_percent": io_psi.get("full_avg10_percent"),
+        "disk_root": disk_root,
+        "vmstat_counters": _vmstat_counters(proc_root),
         "cgroups": cgroups,
     }
 

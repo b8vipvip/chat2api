@@ -59,3 +59,19 @@ Worker 工具页面采用工具目录 + 独立工具面板。管理员每次只�
 ## 解释边界
 
 单次采样能定位“当前哪个进程占用最多”，心跳历史能还原最近约 30 分钟的内存压力趋势，cgroup 和内核日志能识别部分 OOM / 阻塞原因。若设备在没有持久化 journald 的情况下已经重启，或故障发生前 Worker 长时间无法上报，某些历史峰值仍可能不可恢复；诊断包应明确标注缺失证据，不推断为“没有发生 OOM”。
+
+
+## 设备级持续监控与单按钮启停（r130）
+
+资源占用取证现采用设备级监控会话：按钮空闲时显示“启动”，监控运行时同一个按钮显示“停止监控”。不再提供独立的“停止工具运行”按钮，也不在记录表格中提供第二套停止入口。
+
+监控范围是整台 Linux 设备：
+- 主机 CPU 使用率、load、CPU/Memory/I/O PSI；
+- MemAvailable、Swap、根分区容量；
+- /proc/vmstat 中的换页、major fault、direct reclaim 与 OOM 累计计数；
+- 所有 chat2api-chrome*、chat2api-xvfb*、Worker Agent 与 Xray cgroup 的内存和 memory.events；
+- 停止监控时补采全设备进程 RSS/PSS/USS、内核 OOM/阻塞/I/O 错误与 systemd-oomd 事件。
+
+Chrome 进程、Chrome cgroup 和 CDP 标签页只作为资源归因辅助数据，不能限制监控范围。监控样本由设备控制器心跳提供，约每 15 秒一条；每个会话最多保存 720 条（约 3 小时），超过时自动停止并生成证据包。服务器重启导致会话中断时，保留已采样数据并生成部分证据包。
+
+本次设备级 CPU、vmstat 和所有 slot cgroup 心跳字段要求 Linux Worker Device Controller r130。资源诊断脚本仍通过独立 SHA-256 更新；控制器版本不满足 r130 时，界面会阻止启动，避免把旧版的局部数据误报为完整设备监控。

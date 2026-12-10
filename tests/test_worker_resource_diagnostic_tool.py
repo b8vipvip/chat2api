@@ -121,11 +121,16 @@ def test_resource_tool_manifest_and_worker_command_allowlist_are_fixed() -> None
     assert 'kill -TERM -- "-$COLLECTOR_PID"' in helper
     assert r"\${" not in helper
     assert "/bootstrap/worker-resource-diagnostic.json" in tool_control_source
-    assert "MIN_CONTROLLER_REVISION = 129" in resource_api_source
+    assert "MIN_CONTROLLER_REVISION = 130" in resource_api_source
+    assert '"device_controller_revision": 130' in controller_source
+    assert "whole-linux-device" in resource_api_source
+    assert "monitor_event_deltas" in resource_api_source
     assert "install_worker_resource_diagnostics(app)" in entry_source
     assert 'id="resourceToolPanel"' in ui_patch
     assert 'id="resourceToolWorker"' in ui_patch
-    assert 'id="resourceToolStart"' in ui_patch
+    assert 'id="resourceToolToggle"' in ui_patch
+    assert 'id="resourceToolStart"' not in ui_patch
+    assert 'id="resourceToolStop"' not in ui_patch
     assert 'data-worker-tool-select="resource"' in ui_patch
     assert 'resource_diagnostic_collect' in api
     assert 'resource_diagnostic_cancel' in api
@@ -133,10 +138,13 @@ def test_resource_tool_manifest_and_worker_command_allowlist_are_fixed() -> None
     assert 'resource-diagnostics-cancel' in helper
     assert 'resource_diagnostic_cancel' in controller_source
     assert 'if command_name == "resource_diagnostic_cancel"' in controller_source
-    assert 'id="resourceToolStop"' in ui_patch
+    assert 'id="resourceToolToggle"' in ui_patch
     assert 'id="resourceToolExport"' in ui_patch
-    assert 'resourceToolStop' in ui and 'resourceToolExportLatest' in ui
+    assert 'resourceToolToggle' in ui and 'resourceToolStopMonitoring' in ui
+    assert '停止工具运行' not in ui_patch
+    assert 'resourceToolStop")?.addEventListener' not in ui
     assert 'selectWorkerTool("resource",false)' in ui
+    assert "Chrome / CDP 不决定监控范围" in ui_patch
 
 
 def test_resource_tool_never_exports_raw_browser_or_process_secrets() -> None:

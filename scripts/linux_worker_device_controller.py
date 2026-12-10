@@ -193,7 +193,7 @@ def _health(slot: int) -> dict[str, Any]:
         proxy_summary = None
     has_proxy = isinstance(proxy_summary, dict)
     status = "degraded" if not (xray and xvfb and chrome) else ("waiting_login" if has_proxy else "waiting_proxy")
-    metadata: dict[str, Any] = {"services": {"xray": xray, "xvfb": xvfb, "chrome": chrome}, "device_controller_revision": 129, "worker_slot": slot}
+    metadata: dict[str, Any] = {"services": {"xray": xray, "xvfb": xvfb, "chrome": chrome}, "device_controller_revision": 130, "worker_slot": slot}
     if slot == 1 and callable(collect_host_resources):
         try:
             metadata["host_resources"] = collect_host_resources()

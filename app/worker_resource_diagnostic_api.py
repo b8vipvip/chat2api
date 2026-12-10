@@ -24,13 +24,60 @@ from .private_storage import (
 WORKER_ID = re.compile(r"^wrk_[A-Za-z0-9_-]{6,100}$")
 EXT_WORKER_ID = re.compile(r"^ext_[A-Za-z0-9_-]{5,120}$")
 JOB_ID = re.compile(r"^[a-f0-9]{32}$")
+MONITOR_VMSTAT_COUNTERS = (
+    "pswpin", "pswpout", "pgmajfault", "pgscan_kswapd",
+    "pgscan_direct", "pgsteal_kswapd", "pgsteal_direct", "oom_kill",
+)
+MONITOR_CGROUP_EVENTS = ("high", "max", "oom", "oom_kill", "oom_group_kill")
 VERSION = re.compile(rb'(?m)^VERSION\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"')
 TOOL_ID = "worker-resource-diagnostic"
 REPOSITORY = "b8vipvip/chat2api"
 MAX_TOOL_BYTES = 300_000
 MAX_ARCHIVE_BYTES = 20 * 1024 * 1024
 MAX_RESULT_BYTES = 450_000
-MIN_CONTROLLER_REVISION = 129
+MIN_CONTROLLER_REVISION = 130
+MAX_MONITOR_SAMPLES = 720
+MAX_MONITOR_SECONDS = 3 * 60 * 60
+MONITOR_INTERVAL_SECONDS = 15
+
+
+def monitor_event_deltas(samples: list[dict]) -> dict:
+    """Compare cumulative host/kernel counters across a device-monitor session."""
+    if not isinstance(samples, list) or len(samples) < 2:
+        return {"sample_count": len(samples) if isinstance(samples, list) else 0,
+                "vmstat": {}, "cgroups": {}, "observed_event_count": 0}
+    first, last = samples[0], samples[-1]
+    def delta(a, b):
+        try:
+            start, end = int(a), int(b)
+        except (TypeError, ValueError):
+            return None
+        return end - start if end >= start else None
+    vmstat = {}
+    for key in MONITOR_VMSTAT_COUNTERS:
+        value = delta((first.get("vmstat_counters") or {}).get(key),
+                      (last.get("vmstat_counters") or {}).get(key))
+        if value is not None:
+            vmstat[key] = value
+    cgroups = {}
+    first_groups = first.get("cgroups") if isinstance(first.get("cgroups"), dict) else {}
+    last_groups = last.get("cgroups") if isinstance(last.get("cgroups"), dict) else {}
+    for unit in sorted(set(first_groups) | set(last_groups)):
+        before = first_groups.get(unit) if isinstance(first_groups.get(unit), dict) else {}
+        after = last_groups.get(unit) if isinstance(last_groups.get(unit), dict) else {}
+        events = {}
+        for key in MONITOR_CGROUP_EVENTS:
+            value = delta((before.get("events") or {}).get(key),
+                          (after.get("events") or {}).get(key))
+            if value is not None:
+                events[key] = value
+        if events:
+            cgroups[unit] = events
+    observed = int(vmstat.get("oom_kill") or 0)
+    for events in cgroups.values():
+        observed += int(events.get("oom") or 0) + int(events.get("oom_kill") or 0)
+    return {"sample_count": len(samples), "vmstat": vmstat,
+            "cgroups": cgroups, "observed_event_count": observed}
 
 
 def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
@@ -90,17 +137,58 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
             return round(number, 2)
         return number if number >= 0 else None
 
+    def safe_nested_resources(row: dict) -> dict:
+        result = {}
+        vmstat = row.get("vmstat_counters")
+        if isinstance(vmstat, dict):
+            result["vmstat_counters"] = {
+                key: safe_number(value, integer=True)
+                for key, value in vmstat.items()
+                if key in MONITOR_VMSTAT_COUNTERS and safe_number(value, integer=True) is not None
+            }
+        disk = row.get("disk_root")
+        if isinstance(disk, dict):
+            result["disk_root"] = {
+                key: safe_number(disk.get(key), integer=key.endswith("_bytes"))
+                for key in ("total_bytes", "used_bytes", "free_bytes", "used_percent")
+                if safe_number(disk.get(key), integer=key.endswith("_bytes")) is not None
+            }
+        groups = row.get("cgroups")
+        if isinstance(groups, dict):
+            safe_groups = {}
+            for unit, group in list(groups.items())[:40]:
+                if not re.fullmatch(r"chat2api-[A-Za-z0-9_-]{1,80}[.]service", str(unit)) or not isinstance(group, dict):
+                    continue
+                item = {}
+                for key in ("current_bytes", "peak_bytes", "max_bytes"):
+                    value = safe_number(group.get(key), integer=True)
+                    if value is not None:
+                        item[key] = value
+                events = group.get("events")
+                if isinstance(events, dict):
+                    item["events"] = {
+                        key: safe_number(value, integer=True)
+                        for key, value in events.items()
+                        if key in MONITOR_CGROUP_EVENTS + ("low",) and safe_number(value, integer=True) is not None
+                    }
+                if item:
+                    safe_groups[str(unit)] = item
+            result["cgroups"] = safe_groups
+        return result
+
     def safe_history(rows) -> list[dict]:
         result = []
         if not isinstance(rows, list):
             return result
         allowed_float = (
             "memory_available_percent", "swap_used_percent", "load_average_1m",
+            "cpu_utilization_percent", "cpu_psi_some_avg10_percent", "cpu_psi_full_avg10_percent",
             "memory_psi_some_avg10_percent", "memory_psi_full_avg10_percent",
+            "io_psi_some_avg10_percent", "io_psi_full_avg10_percent",
         )
         allowed_int = (
-            "sampled_at_epoch", "chrome_cgroup_memory_current_bytes",
-            "chrome_cgroup_memory_max_bytes", "chrome_cgroup_oom_kill",
+            "sampled_at_epoch", "memory_total_bytes", "memory_available_bytes",
+            "swap_total_bytes", "swap_free_bytes",
         )
         for row in rows[-120:]:
             if not isinstance(row, dict):
@@ -114,6 +202,7 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
                 value = safe_number(row.get(key), integer=True)
                 if value is not None:
                     item[key] = value
+            item.update(safe_nested_resources(row))
             if item.get("sampled_at_epoch"):
                 result.append(item)
         return result
@@ -125,7 +214,8 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
             "schema_version", "sampled_at_epoch", "health", "reasons",
             "memory_total_bytes", "memory_available_bytes", "memory_available_percent",
             "memory_available_source", "swap_total_bytes", "swap_free_bytes",
-            "swap_used_percent", "load_average_1m",
+            "swap_used_percent", "load_average_1m", "cpu_utilization_percent",
+            "cpu_psi_some_avg10_percent", "cpu_psi_full_avg10_percent",
             "memory_psi_some_avg10_percent", "memory_psi_full_avg10_percent",
             "io_psi_some_avg10_percent", "io_psi_full_avg10_percent",
         )
@@ -138,6 +228,7 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
                 result[key] = str(value or "unknown")[:16]
             elif isinstance(value, (int, float, str)) or value is None:
                 result[key] = value
+        result.update(safe_nested_resources(resources))
         return result
 
     def controller_revision(metadata: dict) -> int:
@@ -248,13 +339,18 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
         payload = json.dumps(record, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
         write_private_bytes_atomic(job_path(record["job_id"]), payload)
 
-    def public(record: dict) -> dict:
+    def public(record: dict, *, include_samples: bool = False) -> dict:
         keys = (
-            "job_id", "worker_id", "worker_slot", "status", "stage", "percent",
+            "job_id", "worker_id", "device_name", "worker_slot", "status", "stage", "percent",
             "tool_version", "created_at", "updated_at", "elapsed_ms", "size",
-            "sha256", "summary", "error", "cancel_requested",
+            "sha256", "summary", "error", "cancel_requested", "monitor_scope",
+            "monitor_sample_count", "monitor_latest", "monitor_event_deltas",
+            "started_at", "stopped_at", "final_diagnostic_status",
         )
-        return {key: record.get(key) for key in keys}
+        result = {key: record.get(key) for key in keys}
+        if include_samples:
+            result["monitor_samples"] = list(record.get("monitor_samples") or [])[-120:]
+        return result
 
     def heartbeat_history(worker_id: str) -> dict:
         entry = app.state.linux_workers.data.get("workers", {}).get(worker_id) or {}
@@ -268,10 +364,37 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
         }
 
     def build_archive(record: dict, payload: dict, history: dict) -> tuple[bytes, dict]:
+        payload = payload if isinstance(payload, dict) else {}
         host = payload.get("host") if isinstance(payload.get("host"), dict) else {}
         process = payload.get("process_memory") if isinstance(payload.get("process_memory"), dict) else {}
         kernel = payload.get("kernel_events") if isinstance(payload.get("kernel_events"), dict) else {}
+        monitor_samples = list(record.get("monitor_samples") or [])[-MAX_MONITOR_SAMPLES:]
+        event_deltas = monitor_event_deltas(monitor_samples)
+        started_at = int(record.get("started_at") or record.get("created_at") or time.time())
+        stopped_at = int(record.get("stopped_at") or time.time())
+        monitor_document = {
+            "schema": "chat2api-device-system-monitor-v1",
+            "scope": "whole-linux-device",
+            "sampling_source": "Linux Worker controller host heartbeat (/proc and /sys/fs/cgroup), not a browser tab",
+            "sample_interval_seconds": MONITOR_INTERVAL_SECONDS,
+            "started_at_epoch": started_at,
+            "stopped_at_epoch": stopped_at,
+            "duration_seconds": max(0, stopped_at - started_at),
+            "sample_count": len(monitor_samples),
+            "samples": monitor_samples,
+            "event_counter_deltas": event_deltas,
+            "final_diagnostic_status": record.get("final_diagnostic_status") or "not_collected",
+        }
         files: dict[str, bytes] = {
+            "device-system-monitor.json": json.dumps(monitor_document, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8"),
+            "device-system-events.json": json.dumps({
+                "scope": "whole-linux-device",
+                "counter_deltas": event_deltas,
+                "kernel_events": kernel,
+                "systemd_memory": payload.get("systemd_memory") or {},
+                "final_diagnostic_status": record.get("final_diagnostic_status") or "not_collected",
+                "final_diagnostic_error": record.get("final_diagnostic_error") or "",
+            }, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8"),
             "worker-resource-diagnostic.json": json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8"),
             "server-heartbeat-history.json": json.dumps(history, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8"),
             "host-resources.json": json.dumps(host, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8"),
@@ -298,20 +421,30 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
             "generated_at": datetime.fromtimestamp(int(payload.get("generated_at_epoch") or time.time()), timezone.utc).isoformat(),
             "job_id": record["job_id"],
             "worker_id": record["worker_id"],
+            "device_name": record.get("device_name") or "",
             "worker_slot": record["worker_slot"],
+            "monitor_scope": "whole-linux-device",
+            "monitor_started_at_epoch": started_at,
+            "monitor_stopped_at_epoch": stopped_at,
+            "monitor_sample_count": len(monitor_samples),
             "tool_id": TOOL_ID,
             "tool_version": record.get("tool_version"),
             "server_heartbeat_samples": len(history.get("samples") or []),
             "files_sha256": checksums,
-            "privacy": payload.get("privacy") or {},
+            "privacy": payload.get("privacy") or {
+                "raw_command_lines": False, "environment_variables": False,
+                "browser_titles": False, "conversation_ids": False,
+                "cookies_or_profile_files": False, "network_payloads": False,
+            },
         }
         files["manifest.json"] = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
         files["README.txt"] = (
-            "chat2api Worker 资源占用取证包\n\n"
-            "本包由管理员主动触发的单一资源取证工具生成，不会执行页面诊断或请求探针。\n"
-            "主要内容：主机内存/Swap/PSI、进程 RSS/PSS/USS、Chrome 进程分类、"
-            "systemd/cgroup 内存、Chrome CDP 标签页计数、当前与上一启动周期的内核 OOM/阻塞事件，"
-            "以及服务端保留的最近 Worker 心跳资源采样。\n\n"
+            "chat2api Linux 设备级资源监控与取证包\n\n"
+            "本包的主监控范围是整台 Linux 设备，而不是单个 Chrome 标签页或 Worker 浏览器。\n"
+            "主要内容：CPU、内存、Swap、CPU/Memory/I/O PSI、磁盘、vmstat 累计事件、"
+            "所有 chat2api Chrome/Xvfb slot 与系统服务 cgroup、全设备进程 RSS/PSS/USS，"
+            "以及内核 OOM、阻塞任务、磁盘 I/O 错误和 systemd-oomd 事件。\n"
+            "Chrome/CDP 数据只用于进程归因，是辅助信息，不是监控范围边界。\n\n"
             "隐私边界：不包含原始进程命令行、环境变量、浏览器标题、会话 ID、Cookie、"
             "浏览器配置目录文件或网络请求正文。\n"
         ).encode("utf-8")
@@ -322,105 +455,147 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
         result = output.getvalue()
         if not result or len(result) > MAX_ARCHIVE_BYTES:
             raise RuntimeError("resource_diagnostic_archive_size_invalid")
+        available_values = [
+            float(row["memory_available_percent"]) for row in monitor_samples
+            if row.get("memory_available_percent") is not None
+        ]
         summary = {
+            "monitor_scope": "whole-linux-device",
+            "monitor_sample_count": len(monitor_samples),
+            "monitor_duration_seconds": max(0, stopped_at - started_at),
             "memory_available_percent": host.get("memory_available_percent"),
+            "memory_available_min_percent": min(available_values) if available_values else None,
             "swap_used_percent": host.get("swap_used_percent"),
+            "cpu_utilization_percent": host.get("cpu_utilization_percent"),
+            "system_oom_kill_delta": (event_deltas.get("vmstat") or {}).get("oom_kill"),
+            "system_event_count": event_deltas.get("observed_event_count", 0),
             "chrome_process_count": process.get("chrome_process_count"),
             "chrome_pss_total_bytes": process.get("chrome_pss_total_bytes"),
             "process_count_seen": process.get("process_count_seen"),
             "kernel_previous_boot_matches": (kernel.get("boot_-1_kernel_events") or {}).get("matched_count_in_window"),
             "kernel_current_boot_matches": (kernel.get("boot_0_kernel_events") or {}).get("matched_count_in_window"),
+            "final_diagnostic_status": record.get("final_diagnostic_status") or "not_collected",
             "server_heartbeat_samples": len(history.get("samples") or []),
         }
         return result, summary
+
+    def device_heartbeat_samples(worker_id: str) -> list[dict]:
+        entry = app.state.linux_workers.data.get("workers", {}).get(worker_id) or {}
+        metadata = entry.get("metadata") if isinstance(entry.get("metadata"), dict) else {}
+        rows = safe_history(metadata.get("host_resources_history"))
+        current = safe_current(metadata.get("host_resources"))
+        stamp = current.get("sampled_at_epoch")
+        if stamp and not any(row.get("sampled_at_epoch") == stamp for row in rows):
+            rows.append(current)
+        return sorted(rows, key=lambda row: int(row.get("sampled_at_epoch") or 0))
+
+    def finalize_partial_archive(record: dict, reason: str) -> dict:
+        worker_id = str(record.get("canonical_worker_id") or "")
+        record["stopped_at"] = int(record.get("stopped_at") or time.time())
+        record["final_diagnostic_status"] = "unavailable"
+        record["final_diagnostic_error"] = str(reason)[:180]
+        archive, summary = build_archive(record, {}, heartbeat_history(worker_id) if worker_id else {})
+        write_private_bytes_atomic(root / (record["job_id"] + ".zip"), archive)
+        record.update({
+            "status": "interrupted", "stage": "interrupted", "percent": 100,
+            "updated_at": int(time.time()), "size": len(archive),
+            "sha256": hashlib.sha256(archive).hexdigest(), "summary": summary,
+            "error": str(reason)[:180],
+        })
+        write_job(record)
+        return record
 
     async def run_job(job_id: str) -> None:
         record = read_job(job_id)
         worker_id = record["canonical_worker_id"]
         started = time.monotonic()
         try:
-            record.update({"stage": "collecting", "percent": 15, "updated_at": int(time.time())})
+            rows = device_heartbeat_samples(worker_id)
+            if rows:
+                baseline = dict(rows[-1])
+                baseline["sample_role"] = "pre-monitor-baseline"
+                record["monitor_samples"] = [baseline]
+            record["monitor_sample_count"] = len(record.get("monitor_samples") or [])
+            record["monitor_latest"] = (record.get("monitor_samples") or [None])[-1]
+            record["stage"] = "monitoring"
+            record["updated_at"] = int(time.time())
             write_job(record)
-            result = await worker_command(
-                worker_id, "resource_diagnostic_collect", {"job_id": job_id}, timeout=100,
-            )
-            payload = result.get("data")
-            if not isinstance(payload, dict) or payload.get("job_id") != job_id:
-                raise RuntimeError("resource_diagnostic_payload_invalid")
-            encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
-            if len(encoded) > MAX_RESULT_BYTES:
-                raise RuntimeError("resource_diagnostic_payload_too_large")
-            latest = read_job(job_id)
-            if latest.get("cancel_requested"):
-                record.update(latest)
-                record.update({
-                    "status": "cancelled", "stage": "cancelled", "percent": 100,
-                    "updated_at": int(time.time()),
-                    "elapsed_ms": int((time.monotonic() - started) * 1000),
-                    "error": "operator_cancelled",
-                })
-                write_job(record)
-                return
+
+            while True:
+                latest = read_job(job_id)
+                samples = list(latest.get("monitor_samples") or [])
+                last_epoch = max((int(row.get("sampled_at_epoch") or 0) for row in samples), default=0)
+                for row in device_heartbeat_samples(worker_id):
+                    stamp = int(row.get("sampled_at_epoch") or 0)
+                    if stamp > last_epoch:
+                        samples.append(row)
+                        last_epoch = stamp
+                if len(samples) > MAX_MONITOR_SAMPLES:
+                    samples = samples[-MAX_MONITOR_SAMPLES:]
+                latest["monitor_samples"] = samples
+                latest["monitor_sample_count"] = len(samples)
+                latest["monitor_latest"] = samples[-1] if samples else None
+                latest["updated_at"] = int(time.time())
+                if time.time() - int(latest.get("started_at") or latest.get("created_at") or 0) >= MAX_MONITOR_SECONDS:
+                    latest["stop_requested"] = True
+                    latest["stop_reason"] = "maximum_monitor_duration_reached"
+                write_job(latest)
+                if latest.get("stop_requested"):
+                    record = latest
+                    break
+                await asyncio.sleep(5)
+
+            record["status"] = "stopping"
+            record["stage"] = "final_system_event_capture"
+            record["percent"] = 90
+            record["stopped_at"] = int(time.time())
+            record["updated_at"] = int(time.time())
+            write_job(record)
+
+            payload = {}
+            try:
+                result = await worker_command(
+                    worker_id, "resource_diagnostic_collect", {"job_id": job_id}, timeout=100,
+                )
+                candidate = result.get("data")
+                if not isinstance(candidate, dict) or candidate.get("job_id") != job_id:
+                    raise RuntimeError("resource_diagnostic_payload_invalid")
+                encoded = json.dumps(candidate, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+                if len(encoded) > MAX_RESULT_BYTES:
+                    raise RuntimeError("resource_diagnostic_payload_too_large")
+                payload = candidate
+                record["tool_version"] = str(candidate.get("tool_version") or result.get("tool_version") or "")[:32]
+                record["final_diagnostic_status"] = "captured"
+                record["final_diagnostic_error"] = ""
+            except Exception as exc:
+                record["final_diagnostic_status"] = "unavailable"
+                record["final_diagnostic_error"] = type(exc).__name__ + ":" + str(exc)[:160]
+
             history = heartbeat_history(worker_id)
             record["stage"] = "building_archive"
-            record["percent"] = 80
+            record["percent"] = 96
             record["updated_at"] = int(time.time())
             write_job(record)
             archive, summary = build_archive(record, payload, history)
-            latest = read_job(job_id)
-            if latest.get("cancel_requested"):
-                record.update(latest)
-                record.update({
-                    "status": "cancelled", "stage": "cancelled", "percent": 100,
-                    "updated_at": int(time.time()),
-                    "elapsed_ms": int((time.monotonic() - started) * 1000),
-                    "error": "operator_cancelled",
-                })
-                write_job(record)
-                return
-            archive_path = root / (job_id + ".zip")
-            write_private_bytes_atomic(archive_path, archive)
+            write_private_bytes_atomic(root / (job_id + ".zip"), archive)
             record.update({
                 "status": "completed", "stage": "completed", "percent": 100,
-                "tool_version": str(payload.get("tool_version") or result.get("tool_version") or "")[:32],
                 "updated_at": int(time.time()),
                 "elapsed_ms": int((time.monotonic() - started) * 1000),
                 "size": len(archive), "sha256": hashlib.sha256(archive).hexdigest(),
                 "summary": summary, "error": None,
+                "monitor_event_deltas": monitor_event_deltas(record.get("monitor_samples") or []),
             })
-            write_job(record)
-        except HTTPException as exc:
-            latest = read_job(job_id)
-            if latest.get("cancel_requested") or "resource_diagnostic_cancelled" in str(exc.detail):
-                record.update(latest)
-                record.update({
-                    "status": "cancelled", "stage": "cancelled", "percent": 100,
-                    "updated_at": int(time.time()), "elapsed_ms": int((time.monotonic() - started) * 1000),
-                    "error": "operator_cancelled",
-                })
-            else:
-                record.update({
-                    "status": "failed", "stage": "failed", "percent": 100,
-                    "updated_at": int(time.time()), "elapsed_ms": int((time.monotonic() - started) * 1000),
-                    "error": str(exc.detail)[:240],
-                })
             write_job(record)
         except Exception as exc:
             latest = read_job(job_id)
-            if latest.get("cancel_requested"):
-                record.update(latest)
-                record.update({
-                    "status": "cancelled", "stage": "cancelled", "percent": 100,
-                    "updated_at": int(time.time()), "elapsed_ms": int((time.monotonic() - started) * 1000),
-                    "error": "operator_cancelled",
-                })
-            else:
-                record.update({
-                    "status": "failed", "stage": "failed", "percent": 100,
-                    "updated_at": int(time.time()), "elapsed_ms": int((time.monotonic() - started) * 1000),
-                    "error": type(exc).__name__ + ":" + str(exc)[:180],
-                })
-            write_job(record)
+            latest.update({
+                "status": "failed", "stage": "failed", "percent": 100,
+                "updated_at": int(time.time()),
+                "elapsed_ms": int((time.monotonic() - started) * 1000),
+                "error": type(exc).__name__ + ":" + str(exc)[:180],
+            })
+            write_job(latest)
         finally:
             locks.pop(worker_id, None)
             tasks.pop(job_id, None)
@@ -514,10 +689,14 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
         now = int(time.time())
         record = {
             "job_id": job_id, "canonical_worker_id": canonical,
-            "worker_id": display, "worker_slot": info["slot"],
-            "status": "running", "stage": "queued", "percent": 1,
+            "worker_id": display,
+            "device_name": str(info["entry"].get("name") or info["entry"].get("hostname") or display)[:80],
+            "worker_slot": info["slot"],
+            "status": "running", "stage": "monitoring", "percent": 1,
+            "monitor_scope": "whole-linux-device",
+            "monitor_samples": [], "monitor_sample_count": 0, "monitor_latest": None,
+            "started_at": now, "created_at": now, "updated_at": now,
             "tool_version": installed.get("version"),
-            "created_at": now, "updated_at": now,
         }
         write_job(record)
         locks[canonical] = job_id
@@ -545,18 +724,10 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
                 fd = open_private_regular_file(path, os.O_RDONLY)
                 with os.fdopen(fd, "r", encoding="utf-8") as handle:
                     item = json.load(handle)
-                if item.get("status") in {"running", "cancelling"} and item.get("job_id") not in tasks:
+                if item.get("status") in {"running", "stopping", "cancelling"} and item.get("job_id") not in tasks:
                     if time.time() - int(item.get("updated_at") or 0) > 120:
-                        cancelled = bool(item.get("cancel_requested")) and not bool(item.get("cancel_error"))
-                        item.update({
-                            "status": "cancelled" if cancelled else "interrupted",
-                            "stage": "cancelled" if cancelled else "server-restarted",
-                            "percent": 100,
-                            "error": "operator_cancelled" if cancelled else "diagnostic_interrupted_by_server_restart",
-                            "updated_at": int(time.time()),
-                        })
-                        write_job(item)
-                records.append(public(item))
+                        finalize_partial_archive(item, "device_monitor_interrupted_by_server_restart")
+                records.append(public(item, include_samples=item.get("status") in {"running", "stopping"}))
             except (ValueError, OSError, RuntimeError, KeyError):
                 continue
         return {"data": records, "tool_id": TOOL_ID}
@@ -568,47 +739,27 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
 
     @app.post("/api/admin/worker-tools/resource/jobs/{job_id}/cancel")
     async def cancel_resource_job(job_id: str, request: Request):
+        """Gracefully stop the device monitor; the same UI toggle starts/stops it."""
         authorize(request)
         record = read_job(job_id)
-        if record.get("status") not in {"running", "cancelling"}:
+        if record.get("status") not in {"running", "stopping"}:
             return {"job": public(record)}
         record.update({
-            "status": "cancelling", "stage": "cancelling",
-            "cancel_requested": True, "updated_at": int(time.time()),
+            "status": "stopping", "stage": "stopping",
+            "stop_requested": True, "updated_at": int(time.time()),
         })
         write_job(record)
-        worker_id = str(record.get("canonical_worker_id") or "")
-        try:
-            await worker_command(
-                worker_id, "resource_diagnostic_cancel", {"job_id": job_id}, timeout=15,
-            )
-        except HTTPException as exc:
-            latest = read_job(job_id)
-            latest["cancel_error"] = str(exc.detail)[:180]
-            latest["updated_at"] = int(time.time())
-            write_job(latest)
         task = tasks.get(job_id)
-        if task is not None:
-            try:
-                await asyncio.wait_for(asyncio.shield(task), timeout=12)
-            except asyncio.TimeoutError:
-                pass
-        else:
-            latest = read_job(job_id)
-            if latest.get("status") == "cancelling" and not latest.get("cancel_error"):
-                latest.update({
-                    "status": "cancelled", "stage": "cancelled", "percent": 100,
-                    "updated_at": int(time.time()), "error": "operator_cancelled",
-                })
-                write_job(latest)
-        return {"job": public(read_job(job_id))}
+        if task is None:
+            record = finalize_partial_archive(record, "device_monitor_task_not_running")
+        return {"job": public(record, include_samples=True)}
 
     @app.get("/api/admin/worker-tools/resource/jobs/{job_id}/download")
     async def download_resource_job(job_id: str, request: Request):
         authorize(request)
         record = read_job(job_id)
-        if record.get("status") != "completed":
-            raise HTTPException(409, "Resource diagnostic archive is not ready")
+        if record.get("status") not in {"completed", "interrupted"} or not record.get("size"):
+            raise HTTPException(409, "Device resource monitor archive is not ready")
         path = root / (job_id + ".zip")
         try:
             fd = open_private_regular_file(path, os.O_RDONLY)

@@ -34,6 +34,9 @@ def make_proc_tree(root: Path, *, available_kb: int, swap_free_kb: int = 900_000
         ) + "\n",
     )
     write(proc / "loadavg", "0.42 0.31 0.25 1/120 999\n")
+    write(proc / "stat", "cpu 100 0 50 850 0 0 0 0\n")
+    write(proc / "vmstat", "pswpin 10\npswpout 20\npgmajfault 30\noom_kill 2\n")
+    write(proc / "pressure" / "cpu", "some avg10=1.25 avg60=0.5 avg300=0.1 total=100\n")
     write(
         proc / "pressure" / "memory",
         f"some avg10={memory_some} avg60=0.20 avg300=0.10 total=1000\n"
@@ -54,6 +57,10 @@ def test_resource_probe_reports_memavailable_swap_psi_and_chrome_cgroup(tmp_path
     write(chrome / "memory.current", "123456789\n")
     write(chrome / "memory.max", "2000000000\n")
     write(chrome / "memory.events", "low 0\nhigh 2\nmax 0\noom 0\noom_kill 1\n")
+    chrome_slot2 = cgroup / "system.slice" / "chat2api-chrome-slot2.service"
+    write(chrome_slot2 / "memory.current", "234567890\n")
+    write(chrome_slot2 / "memory.peak", "345678901\n")
+    write(chrome_slot2 / "memory.events", "high 3\noom 0\noom_kill 0\n")
 
     result = collect_host_resources(proc_root=proc, cgroup_root=cgroup, sampled_at_epoch=1234)
 
@@ -65,6 +72,12 @@ def test_resource_probe_reports_memavailable_swap_psi_and_chrome_cgroup(tmp_path
     assert result["memory_psi_some_avg10_percent"] == 12.0
     assert result["cgroups"]["chat2api-chrome.service"]["current_bytes"] == 123456789
     assert result["cgroups"]["chat2api-chrome.service"]["events"]["oom_kill"] == 1
+    assert result["cgroups"]["chat2api-chrome-slot2.service"]["current_bytes"] == 234567890
+    assert result["cgroups"]["chat2api-chrome-slot2.service"]["peak_bytes"] == 345678901
+    assert result["vmstat_counters"]["oom_kill"] == 2
+    assert result["vmstat_counters"]["pgmajfault"] == 30
+    assert result["cpu_psi_some_avg10_percent"] == 1.25
+    assert result["disk_root"]["total_bytes"] > 0
     assert result["health"] == "critical"
 
 

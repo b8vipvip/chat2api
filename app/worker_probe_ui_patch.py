@@ -36,6 +36,7 @@ PANEL = r'''
 #view-worker-tools .worker-tool-card strong {font-size:14px}
 #view-worker-tools .worker-tool-card small {color:var(--muted);line-height:1.5}
 #resourceToolMetrics {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:12px 0}
+#resourceToolSystemEvents {border:1px solid var(--line);border-radius:10px;padding:10px;margin:10px 0;line-height:1.6}
 #resourceToolMetrics .card {min-width:0}
 #resourceToolMetrics .n {font-size:22px;overflow-wrap:anywhere}
 #resourceToolHistory,#resourceToolRecords {max-height:360px;overflow:auto}
@@ -49,7 +50,7 @@ PANEL = r'''
   <p class="muted">按需选择一个工具并单独执行。工具之间相互隔离；开始某项诊断不会自动运行其它工具，也不会抢占 Worker 请求窗口。</p>
   <div class="worker-tool-grid" role="group" aria-label="选择 Worker 工具">
     <button type="button" class="worker-tool-card" data-worker-tool-select="resource" aria-pressed="true">
-      <strong>资源占用取证</strong><small>Linux · 内存 / Swap / PSI / 进程 PSS / Chrome / cgroup / OOM 与系统卡顿证据</small><span class="pill ok">本次使用</span>
+      <strong>资源占用取证</strong><small>Linux 设备级 · CPU / 内存 / Swap / PSI / 磁盘 / 全部 slot cgroup / 内核 OOM 与系统事件</small><span class="pill ok">本次使用</span>
     </button>
     <button type="button" class="worker-tool-card" data-worker-tool-select="native-page" aria-pressed="false">
       <strong>原生页面诊断</strong><small>Windows / Linux · 指定请求或 ChatGPT 历史链接，单独采集页面 DOM 与渲染证据</small><span class="pill">按需执行</span>
@@ -61,38 +62,42 @@ PANEL = r'''
 </div>
 <div class="panel" id="resourceToolPanel" style="margin-top:10px">
   <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-    <h2 style="margin:0">资源占用取证 <span class="muted" style="font-size:12px;font-weight:normal">独立 Linux Worker 工具</span></h2>
-    <span class="pill">只读采集 · 不重启服务</span>
+    <h2 style="margin:0">资源占用取证 <span class="muted" style="font-size:12px;font-weight:normal">Linux 设备级系统监控</span></h2>
+    <span class="pill">整机只读监控 · 不操作浏览器</span>
   </div>
-  <p class="muted">采集当前主机内存、Swap、CPU / I/O / Memory PSI、全部重点进程 RSS / PSS / USS、Chrome 子进程分类、systemd / cgroup 峰值、CDP 标签页计数，以及当前和上一启动周期的 OOM、阻塞任务与磁盘错误。另附服务端保留的最近 120 次心跳资源采样。</p>
+  <p class="muted">监控整台 Linux 设备，而不是某个 Worker 浏览器或 Chrome 标签页：CPU、内存、Swap、CPU/Memory/I/O PSI、根分区、vmstat 系统事件，以及所有 chat2api Chrome/Xvfb slot 和系统服务 cgroup。Chrome / CDP 只作为进程归因辅助信息。</p>
   <div class="native-tool-bar">
-    <label for="resourceToolWorker">目标 Worker</label>
-    <select id="resourceToolWorker"><option value="">选择 Linux Worker</option></select>
+    <label for="resourceToolWorker">目标设备</label>
+    <select id="resourceToolWorker"><option value="">选择 Linux 设备</option></select>
     <button class="action" id="resourceToolVersion">检查版本</button>
     <button class="action" id="resourceToolUpdate">更新诊断工具</button>
     <button class="action" id="resourceToolRefresh">刷新</button>
-    <button class="action good" id="resourceToolStart" disabled>开始资源取证</button>
-    <button class="action" id="resourceToolStop" disabled>停止工具运行</button>
-    <button class="action" id="resourceToolExport" disabled>导出诊断结果包（完成后可用）</button>
+    <button class="action good" id="resourceToolToggle" disabled>启动</button>
+    <button class="action" id="resourceToolExport" disabled>导出诊断结果包（监控结束后可用）</button>
   </div>
-  <p id="resourceToolStatus" class="muted" role="status">请选择 Linux Worker。首次使用先在「Worker 管理」更新设备控制器至 r129，再点击「更新诊断工具」。开始取证后可随时停止；完成后可导出完整 ZIP。工具更新和资源采集均不会重启 Chrome 或改变窗口数量。</p>
+  <p id="resourceToolStatus" class="muted" role="status">请选择 Linux 设备。首次使用先在「Worker 管理」更新设备控制器至 r130，再点击「更新诊断工具」。启动后持续采集设备系统资源；再次点击同一个按钮停止监控并整理系统事件。不会停止 Chrome、Worker 或其它设备服务。</p>
   <div id="resourceToolMetrics">
-    <div class="card"><div class="muted">最近可用内存</div><div class="n" id="resourceMetricMemory">—</div><div class="muted" id="resourceMetricMemoryTime">尚无心跳采样</div></div>
-    <div class="card"><div class="muted">Swap 使用率</div><div class="n" id="resourceMetricSwap">—</div><div class="muted">主机级</div></div>
+    <div class="card"><div class="muted">设备 CPU 使用率</div><div class="n" id="resourceMetricCpu">—</div><div class="muted">全主机 /proc/stat</div></div>
+    <div class="card"><div class="muted">可用内存</div><div class="n" id="resourceMetricMemory">—</div><div class="muted" id="resourceMetricMemoryTime">尚无设备心跳</div></div>
+    <div class="card"><div class="muted">Swap 使用率</div><div class="n" id="resourceMetricSwap">—</div><div class="muted">设备级</div></div>
     <div class="card"><div class="muted">Memory PSI some</div><div class="n" id="resourceMetricPsi">—</div><div class="muted">avg10</div></div>
-    <div class="card"><div class="muted">Chrome cgroup 内存</div><div class="n" id="resourceMetricChrome">—</div><div class="muted" id="resourceMetricOom">OOM kill：—</div></div>
+    <div class="card"><div class="muted">I/O PSI some</div><div class="n" id="resourceMetricIoPsi">—</div><div class="muted">avg10</div></div>
+    <div class="card"><div class="muted">根分区使用率</div><div class="n" id="resourceMetricDisk">—</div><div class="muted">设备级磁盘</div></div>
+    <div class="card"><div class="muted">内核 OOM Kill 计数</div><div class="n" id="resourceMetricOom">—</div><div class="muted">/proc/vmstat</div></div>
+    <div class="card"><div class="muted">Chrome cgroup 内存（辅助）</div><div class="n" id="resourceMetricChrome">—</div><div class="muted">仅进程归因</div></div>
   </div>
+  <div id="resourceToolSystemEvents">系统事件：监控启动后比较 vmstat 与所有 chat2api cgroup 的累计计数；停止时补充读取内核 OOM、阻塞任务、磁盘 I/O 与 systemd-oomd 日志。</div>
   <div class="panel" style="margin-top:10px">
-    <h3 style="margin:0 0 6px">最近 30 分钟资源心跳</h3>
-    <p class="muted">每约 15 秒一条，最多保留 120 条。这是轻量心跳采样；要查看进程 PSS/USS、Chrome 子进程、cgroup 峰值和内核事件，请点击上方「开始资源取证」。</p>
-    <div id="resourceToolHistory" class="scroll"><table><thead><tr><th>采样时间</th><th>健康</th><th>可用内存</th><th>Swap</th><th>Memory PSI</th><th>Chrome cgroup</th><th>OOM Kill</th></tr></thead><tbody id="resourceToolHistoryRows"><tr><td colspan="7">尚无资源心跳历史</td></tr></tbody></table></div>
+    <h3 style="margin:0 0 6px">最近 30 分钟设备级资源采样</h3>
+    <p class="muted">每约 15 秒一条，最多保留 120 条历史心跳。监控会话会单独保存本次完整采样序列；不是浏览器页面监控。</p>
+    <div id="resourceToolHistory" class="scroll"><table><thead><tr><th>采样时间</th><th>健康</th><th>CPU</th><th>可用内存</th><th>Swap</th><th>Memory PSI</th><th>I/O PSI</th><th>根分区</th><th>OOM Kill</th></tr></thead><tbody id="resourceToolHistoryRows"><tr><td colspan="9">尚无设备资源心跳</td></tr></tbody></table></div>
   </div>
-  <div id="resourceToolProgress" aria-live="polite">尚未开始资源取证。</div>
+  <div id="resourceToolProgress" aria-live="polite">设备资源监控尚未启动。</div>
   <div class="panel" style="margin-top:10px">
-    <h3 style="margin:0 0 6px">资源取证运行记录</h3>
-    <div id="resourceToolRecords" class="scroll"><table><thead><tr><th>时间</th><th>Worker</th><th>状态</th><th>耗时</th><th>关键摘要</th><th>操作</th></tr></thead><tbody id="resourceToolRecordRows"><tr><td colspan="6">暂无资源取证记录</td></tr></tbody></table></div>
+    <h3 style="margin:0 0 6px">设备资源监控会话</h3>
+    <div id="resourceToolRecords" class="scroll"><table><thead><tr><th>开始时间</th><th>设备</th><th>状态</th><th>时长</th><th>系统级摘要</th><th>操作</th></tr></thead><tbody id="resourceToolRecordRows"><tr><td colspan="6">暂无监控记录</td></tr></tbody></table></div>
   </div>
-  <p class="muted">隐私边界：不采集浏览器标题、会话 ID、Cookie、环境变量、原始进程命令行或网络请求正文；不会执行页面探针、模型请求或自动修复。</p>
+  <p class="muted">隐私边界：不采集浏览器标题、会话 ID、Cookie、环境变量、原始进程命令行或网络请求正文；只读读取设备 /proc、/sys/fs/cgroup 与系统日志。Chrome / CDP 不决定监控范围。</p>
 </div>
 <div class="panel hidden" id="nativePageToolPanel">
   <h2 style="margin:0 0 4px">原生页面诊断 <span class="muted" style="font-size:12px;font-weight:normal">独立 Worker 工具</span></h2>
