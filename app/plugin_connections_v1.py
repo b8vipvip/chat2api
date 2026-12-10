@@ -1624,13 +1624,6 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                 raise HTTPException(409, "请先连接此插件账户", headers=_PRIVATE_HEADERS)
             current_access_token = str(connection["access_token"])
             expires_at = connection.get("expires_at")
-            if rejected_access_token and current_access_token != rejected_access_token and (
-                not expires_at or int(expires_at) > int(time.time()) + 60
-            ):
-                return current_access_token
-            if not force_refresh and (not expires_at or int(expires_at) > int(time.time()) + 60):
-                return current_access_token
-
             refresh_token = str(connection.get("refresh_token") or "")
             refresh_status = str(connection.get("refresh_status") or "ready")
             provider_name = str(PROVIDERS.get(provider_id, {}).get("name") or "插件")
@@ -1643,6 +1636,9 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                 "X-Chat2API-OAuth-Refresh-Outcome": "unknown",
             }
 
+            # Check the durable quarantine before considering the cached
+            # access-token expiry. A 401-triggered refresh can be ambiguous
+            # even while expires_at still lies in the future.
             if refresh_status != "ready":
                 if refresh_status == "refreshing":
                     try:
@@ -1654,6 +1650,12 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                             provider_id,
                         )
                 raise HTTPException(409, unknown_detail, headers=unknown_headers)
+            if rejected_access_token and current_access_token != rejected_access_token and (
+                not expires_at or int(expires_at) > int(time.time()) + 60
+            ):
+                return current_access_token
+            if not force_refresh and (not expires_at or int(expires_at) > int(time.time()) + 60):
+                return current_access_token
             if not refresh_token:
                 store.disconnect(user_id, provider_id)
                 raise HTTPException(409, "插件授权已过期，请重新连接账户", headers=_PRIVATE_HEADERS)

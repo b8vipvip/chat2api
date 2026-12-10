@@ -4567,6 +4567,77 @@ def test_github_oauth_refresh_502_is_not_replayed_and_keeps_connection(tmp_path:
         assert len([call for call in calls if call[0] == "GET"]) >= 1
 
 
+def test_github_unknown_refresh_blocks_even_when_cached_access_expiry_is_future(tmp_path: Path, monkeypatch):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider(
+        "github", enabled=True, client_id="gh-client",
+        client_secret="gh-secret", private_repos=False,
+    )
+    calls = []
+
+    class FakeResponse:
+        def __init__(self, status, payload=None):
+            self.status_code = status
+            self.payload = payload or {}
+            self.headers = {}
+        def json(self):
+            return self.payload
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                request = httpx.Request("GET", "https://api.github.com/mock")
+                response = httpx.Response(self.status_code, request=request, json=self.payload)
+                raise httpx.HTTPStatusError("mock GitHub failure", request=request, response=response)
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def get(self, url, **kwargs):
+            calls.append(("GET", url))
+            return FakeResponse(401, {"message": "Bad credentials"})
+        async def post(self, url, **kwargs):
+            calls.append(("POST", url))
+            return FakeResponse(502, {"message": "Bad Gateway"})
+
+    monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+    with TestClient(app) as client:
+        user = register(client, "github-refresh-future-expiry@example.com")
+        store.save_connection(
+            user["user_id"], "github", "42", "octocat",
+            "old-access-token", "rotating-refresh-token",
+            ["read:user", "public_repo"], int(time.time()) + 3600,
+        )
+        login = client.post(
+            "/api/user/login",
+            json={"email": "github-refresh-future-expiry@example.com", "password": PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+
+        first = client.post(
+            "/api/user/plugins/github/tools/search_repositories",
+            headers=ORIGIN, json={"query": "owner/repo"},
+        )
+        assert first.status_code == 502, first.text
+        assert first.headers.get("X-Chat2API-OAuth-Refresh-Outcome") == "unknown"
+        assert len([call for call in calls if call[0] == "GET"]) == 1
+        assert len([call for call in calls if call[0] == "POST"]) == 1
+
+        second = client.post(
+            "/api/user/plugins/github/tools/search_repositories",
+            headers=ORIGIN, json={"query": "another/repository"},
+        )
+        assert second.status_code == 409, second.text
+        assert second.headers.get("X-Chat2API-OAuth-Refresh-Outcome") == "unknown"
+        # The quarantined token is rejected before another API request or refresh.
+        assert len([call for call in calls if call[0] == "GET"]) == 1
+        assert len([call for call in calls if call[0] == "POST"]) == 1
+
+
 def test_github_bad_refresh_token_is_treated_as_expired_not_ambiguous(tmp_path: Path, monkeypatch):
     app = make_app(tmp_path)
     store: PluginOAuthStore = app.state.plugin_oauth_store
