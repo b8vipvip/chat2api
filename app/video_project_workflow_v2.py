@@ -471,6 +471,7 @@ class VideoProjectWorkflowStore:
                         "UPDATE stages SET commit_sha=?,updated_at=? WHERE task_id=? AND stage_id=?",
                         (commit_sha, time.time(), task_id, match.group(1)),
                     )
+        return drain_again
 
     def reset_stale_review(self, task_id: str, user_id: str, key_id: str,
                            current_output_sha256: str) -> bool:
