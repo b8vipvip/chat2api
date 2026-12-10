@@ -145,6 +145,7 @@ def test_resource_tool_manifest_and_worker_command_allowlist_are_fixed() -> None
     assert "/bootstrap/worker-resource-diagnostic.json" in tool_control_source
     assert "MIN_CONTROLLER_REVISION = 130" in resource_api_source
     assert "MONITOR_STALE_SECONDS = 60" in resource_api_source
+    assert 'latest["monitor_event_deltas"] = monitor_event_deltas(samples)' in resource_api_source
     assert "def _device_service_units" in Path(tool.__file__).read_text(encoding="utf-8")
     assert "list(cgroups.items())[:80]" in linux_workers
     assert "list(groups.items())[:80]" in resource_api_source

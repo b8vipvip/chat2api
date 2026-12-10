@@ -605,6 +605,7 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
                 elif not last_epoch and elapsed > MONITOR_STALE_SECONDS:
                     latest["stop_requested"] = True
                     latest["stop_reason"] = "device_heartbeat_unavailable"
+                latest["monitor_event_deltas"] = monitor_event_deltas(samples)
                 latest["updated_at"] = now
                 write_job(latest)
                 if latest.get("stop_requested"):
