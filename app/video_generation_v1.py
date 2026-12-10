@@ -764,10 +764,12 @@ def install_video_generation_v1(
         project = workflow.get(task["id"], user_id, owner_key_id) if workflow else None
         if project and (project.get("plan") or project.get("audit")):
             review = project.get("review") or {}
-            approved = bool(project.get("audit")) and review.get("approved") is True
-            reviewed_sha = review.get("output_sha256")
-            if reviewed_sha and reviewed_sha != task.get("output_sha256"):
-                approved = False
+            approved = (
+                bool(project.get("audit"))
+                and review.get("approved") is True
+                and bool(task.get("output_sha256"))
+                and review.get("output_sha256") == task.get("output_sha256")
+            )
             if not approved:
                 task = {**task, "download_url": None, "delivery_status": "review_pending"}
             else:

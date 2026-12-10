@@ -378,6 +378,41 @@ class VideoProjectWorkflowStore:
                         (commit_sha, time.time(), task_id, match.group(1)),
                     )
 
+    def reset_stale_review(self, task_id: str, user_id: str, key_id: str,
+                           current_output_sha256: str) -> bool:
+        """Invalidate legacy approval records that are not bound to this MP4."""
+        with self.db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """SELECT status,review_json,lease_token,lease_expires_at
+                   FROM projects WHERE task_id=? AND owner_user_id=? AND owner_key_id=?""",
+                (task_id, user_id, key_id),
+            ).fetchone()
+            if row is None:
+                return False
+            if row["lease_token"] and float(row["lease_expires_at"]) > time.time():
+                raise RuntimeError("视频画面审查正在执行，请稍后刷新")
+            if row["status"] != "reviewed" or not row["review_json"]:
+                return False
+            try:
+                review = json.loads(row["review_json"])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                review = {}
+            if (
+                isinstance(review, dict)
+                and review.get("approved") is True
+                and current_output_sha256
+                and review.get("output_sha256") == current_output_sha256
+            ):
+                return False
+            conn.execute(
+                """UPDATE projects SET status='audited',review_json='',review_attempts=0,
+                   lease_token='',lease_expires_at=0,last_error='',updated_at=?
+                   WHERE task_id=? AND owner_user_id=? AND owner_key_id=?""",
+                (time.time(), task_id, user_id, key_id),
+            )
+            return True
+
     def claim_review(self, task_id: str, user_id: str, key_id: str) -> tuple[str, int]:
         token = uuid.uuid4().hex
         now = time.time()
@@ -921,7 +956,16 @@ def install_video_project_workflow_v2(app: Any, video_store: Any,
                 return JSONResponse({
                     "project": project, "task": task, "review_status": "approved",
                 }, headers=_PRIVATE_HEADERS)
-            raise HTTPException(409, detail="审查记录与当前视频不一致", headers=_PRIVATE_HEADERS)
+            try:
+                reset = workflow.reset_stale_review(
+                    task_id, str(user["user_id"]), principal.key_id,
+                    str(task.get("output_sha256") or ""),
+                )
+            except RuntimeError as error:
+                raise HTTPException(409, detail=str(error), headers=_PRIVATE_HEADERS) from None
+            if not reset:
+                raise HTTPException(409, detail="审查记录与当前视频不一致", headers=_PRIVATE_HEADERS)
+            project = workflow.get(task_id, str(user["user_id"]), principal.key_id) or project
         job_dir = video_store.jobs_dir / task_id
         contact_sheet = job_dir / "review_contact_sheet.jpg"
         manifest_path = job_dir / "render_manifest.json"

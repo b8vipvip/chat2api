@@ -682,3 +682,58 @@ def test_visual_repair_persists_source_output_identity_for_crash_recovery(tmp_pa
     )
     assert repaired["title"] == "Moon settlement"
     assert repaired["shots"][0]["id"] == "wide"
+
+
+def test_legacy_approved_review_without_output_hash_must_be_rechecked(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    from app import video_project_workflow_v2 as workflow_module
+
+    async def fake_call_gpt(_request, _principal, _task, _system, _prompt, _prefix, extra_images=None):
+        return {"approved": True, "review_notes": "Rechecked against the current MP4.", "issues": []}
+
+    monkeypatch.setattr(workflow_module, "_call_gpt", fake_call_gpt)
+    app = FastAPI()
+    app.state.settings = SimpleNamespace(data_dir=tmp_path)
+
+    async def resolve_chat_identity(_request):
+        return ({"user_id": "user-a", "is_guest": False},
+                SimpleNamespace(key_id="key-a", scopes=("chat", "models", "files")))
+
+    install_video_generation_v1(app, resolve_chat_identity, lambda _request: True)
+    client = TestClient(app)
+    store = app.state.video_generation_store
+    workflow = app.state.video_project_workflow_store
+    task = client.post("/api/user/video/tasks", json={"prompt": "Legacy moon project"}).json()
+    task_id = task["id"]
+    with workflow.db() as conn:
+        conn.execute(
+            "UPDATE projects SET plan_json=?,audit_json=? WHERE task_id=?",
+            ('{"title":"Moon"}', '{"approved":true}', task_id),
+        )
+    job = store.jobs_dir / task_id
+    (job / "review_contact_sheet.jpg").write_bytes(b"contact sheet")
+    (job / "render_manifest.json").write_text(
+        json.dumps({"status": "passed", "shots": [{"shot_id": "shot_01"}]}),
+        encoding="utf-8",
+    )
+    output = job / "output.mp4"
+    output.write_bytes(b"legacy output")
+    digest = hashlib.sha256(output.read_bytes()).hexdigest()
+    store.set_completed(task_id, output, digest, output.stat().st_size)
+    with workflow.db() as conn:
+        conn.execute(
+            "UPDATE projects SET status='reviewed',review_json=? WHERE task_id=?",
+            ('{"approved":true,"review_notes":"old approval without a file hash"}', task_id),
+        )
+
+    task_view = client.get(f"/api/user/video/tasks/{task_id}").json()
+    assert task_view["delivery_status"] == "review_pending"
+    assert task_view["download_url"] is None
+    assert client.get(f"/api/user/video/tasks/{task_id}/download").status_code == 409
+
+    response = client.post(f"/api/user/video/projects/{task_id}/render-review")
+    assert response.status_code == 200
+    assert response.json()["review_status"] == "approved"
+    assert response.json()["project"]["review"]["output_sha256"] == digest
+    assert response.json()["task"]["delivery_status"] == "approved"
