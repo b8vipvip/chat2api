@@ -25,13 +25,14 @@ import websockets
 
 import linux_worker_agent_v44 as legacy
 import native_page_tool_control
+import linux_worker_resource_tool_control
 
 try:
     from linux_worker_resource_probe import collect_host_resources
 except Exception:  # Keep older or partially upgraded Worker bundles diagnosable.
     collect_host_resources = None
 
-AGENT_VERSION = "0.3.10"
+AGENT_VERSION = "0.3.11"
 CONFIG = Path(os.environ.get("CHAT2API_WORKER_CONFIG", "/etc/chat2api-worker/worker.json"))
 REGISTRY = Path(os.environ.get("CHAT2API_DEVICE_WORKERS", "/var/lib/chat2api-worker/controller/workers.json"))
 CONTROLLER_HELPER = Path(os.environ.get("CHAT2API_DEVICE_CONTROLLER_HELPER", "/usr/local/sbin/chat2api-device-controller"))
@@ -192,7 +193,7 @@ def _health(slot: int) -> dict[str, Any]:
         proxy_summary = None
     has_proxy = isinstance(proxy_summary, dict)
     status = "degraded" if not (xray and xvfb and chrome) else ("waiting_login" if has_proxy else "waiting_proxy")
-    metadata: dict[str, Any] = {"services": {"xray": xray, "xvfb": xvfb, "chrome": chrome}, "device_controller_revision": 127, "worker_slot": slot}
+    metadata: dict[str, Any] = {"services": {"xray": xray, "xvfb": xvfb, "chrome": chrome}, "device_controller_revision": 128, "worker_slot": slot}
     if slot == 1 and callable(collect_host_resources):
         try:
             metadata["host_resources"] = collect_host_resources()
@@ -246,6 +247,10 @@ def _diagnostics(slot: int) -> dict[str, Any]:
 def _execute(config: dict[str, Any], target: dict[str, Any], command: str, arguments: dict[str, Any]) -> dict[str, Any]:
     slot = int(target["worker_slot"])
     primary = slot == 1
+    if command in {"resource_tool_version", "resource_tool_update", "resource_diagnostic_collect"}:
+        server = _server_from_websocket(str(config.get("websocket_url") or ""))
+        return linux_worker_resource_tool_control.execute(
+            command, arguments, str(target["worker_id"]), slot, server)
     if command in {"native_page_version", "native_page_update",
                    "native_page_start", "native_page_status", "native_page_chunk"}:
         server = _server_from_websocket(str(config.get("websocket_url") or ""))

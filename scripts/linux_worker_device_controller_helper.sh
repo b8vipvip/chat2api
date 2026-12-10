@@ -3,6 +3,7 @@ set -euo pipefail
 
 ACTION="${1:-}"
 SLOT="${2:-}"
+JOB_ID="${3:-}"
 ENV_FILE="/etc/default/chat2api-worker-controller"
 [[ -r "$ENV_FILE" ]] || { echo "controller environment missing" >&2; exit 1; }
 # shellcheck disable=SC1090
@@ -136,11 +137,19 @@ diagnostics() {
   ps -u chat2api -o pid=,etimes=,args= | grep -F -- "--user-data-dir=${PROFILE_DIR}" | tail -20 || true
 }
 
+resource_diagnostics() {
+  [[ "$JOB_ID" =~ ^[a-f0-9]{32}$ ]] || { echo "invalid resource diagnostic job id" >&2; exit 2; }
+  TOOL="/var/lib/chat2api-worker/controller/worker_resource_diagnostic.py"
+  [[ -r "$TOOL" ]] || { echo "resource diagnostic tool not installed" >&2; exit 3; }
+  exec /usr/bin/python3 "$TOOL" --collect --slot "$SLOT" --job-id "$JOB_ID"
+}
+
 case "$ACTION" in
   provision) provision ;;
   initialize) initialize ;;
   restart-chrome) restart_chrome ;;
   restart-xvfb) restart_xvfb ;;
   diagnostics) diagnostics ;;
+  resource-diagnostics) resource_diagnostics ;;
   *) echo "unsupported controller action" >&2; exit 2 ;;
 esac
