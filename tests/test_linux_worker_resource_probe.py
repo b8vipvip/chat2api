@@ -185,7 +185,7 @@ def test_device_resource_history_retains_every_slot_cgroup_event_counter(tmp_pat
     assert history[-1]["cgroups"]["chat2api-xvfb-slot32.service"]["events"]["high"] == 32
 
 
-def test_linux_worker_bundle_and_diagnostics_include_host_resource_evidence() -> None
+def test_linux_worker_bundle_and_diagnostics_include_host_resource_evidence() -> None:
     controller = (ROOT / "scripts/linux_worker_device_controller.py").read_text(encoding="utf-8")
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     dockerignore = (ROOT / ".dockerignore").read_text(encoding="utf-8")
