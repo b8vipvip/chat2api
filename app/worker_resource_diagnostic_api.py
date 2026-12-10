@@ -30,7 +30,7 @@ REPOSITORY = "b8vipvip/chat2api"
 MAX_TOOL_BYTES = 300_000
 MAX_ARCHIVE_BYTES = 20 * 1024 * 1024
 MAX_RESULT_BYTES = 450_000
-MIN_CONTROLLER_REVISION = 128
+MIN_CONTROLLER_REVISION = 129
 
 
 def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
@@ -252,7 +252,7 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
         keys = (
             "job_id", "worker_id", "worker_slot", "status", "stage", "percent",
             "tool_version", "created_at", "updated_at", "elapsed_ms", "size",
-            "sha256", "summary", "error",
+            "sha256", "summary", "error", "cancel_requested",
         )
         return {key: record.get(key) for key in keys}
 
@@ -350,12 +350,34 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
             encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
             if len(encoded) > MAX_RESULT_BYTES:
                 raise RuntimeError("resource_diagnostic_payload_too_large")
+            latest = read_job(job_id)
+            if latest.get("cancel_requested"):
+                record.update(latest)
+                record.update({
+                    "status": "cancelled", "stage": "cancelled", "percent": 100,
+                    "updated_at": int(time.time()),
+                    "elapsed_ms": int((time.monotonic() - started) * 1000),
+                    "error": "operator_cancelled",
+                })
+                write_job(record)
+                return
             history = heartbeat_history(worker_id)
             record["stage"] = "building_archive"
             record["percent"] = 80
             record["updated_at"] = int(time.time())
             write_job(record)
             archive, summary = build_archive(record, payload, history)
+            latest = read_job(job_id)
+            if latest.get("cancel_requested"):
+                record.update(latest)
+                record.update({
+                    "status": "cancelled", "stage": "cancelled", "percent": 100,
+                    "updated_at": int(time.time()),
+                    "elapsed_ms": int((time.monotonic() - started) * 1000),
+                    "error": "operator_cancelled",
+                })
+                write_job(record)
+                return
             archive_path = root / (job_id + ".zip")
             write_private_bytes_atomic(archive_path, archive)
             record.update({
@@ -368,18 +390,36 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
             })
             write_job(record)
         except HTTPException as exc:
-            record.update({
-                "status": "failed", "stage": "failed", "percent": 100,
-                "updated_at": int(time.time()), "elapsed_ms": int((time.monotonic() - started) * 1000),
-                "error": str(exc.detail)[:240],
-            })
+            latest = read_job(job_id)
+            if latest.get("cancel_requested") or "resource_diagnostic_cancelled" in str(exc.detail):
+                record.update(latest)
+                record.update({
+                    "status": "cancelled", "stage": "cancelled", "percent": 100,
+                    "updated_at": int(time.time()), "elapsed_ms": int((time.monotonic() - started) * 1000),
+                    "error": "operator_cancelled",
+                })
+            else:
+                record.update({
+                    "status": "failed", "stage": "failed", "percent": 100,
+                    "updated_at": int(time.time()), "elapsed_ms": int((time.monotonic() - started) * 1000),
+                    "error": str(exc.detail)[:240],
+                })
             write_job(record)
         except Exception as exc:
-            record.update({
-                "status": "failed", "stage": "failed", "percent": 100,
-                "updated_at": int(time.time()), "elapsed_ms": int((time.monotonic() - started) * 1000),
-                "error": type(exc).__name__ + ":" + str(exc)[:180],
-            })
+            latest = read_job(job_id)
+            if latest.get("cancel_requested"):
+                record.update(latest)
+                record.update({
+                    "status": "cancelled", "stage": "cancelled", "percent": 100,
+                    "updated_at": int(time.time()), "elapsed_ms": int((time.monotonic() - started) * 1000),
+                    "error": "operator_cancelled",
+                })
+            else:
+                record.update({
+                    "status": "failed", "stage": "failed", "percent": 100,
+                    "updated_at": int(time.time()), "elapsed_ms": int((time.monotonic() - started) * 1000),
+                    "error": type(exc).__name__ + ":" + str(exc)[:180],
+                })
             write_job(record)
         finally:
             locks.pop(worker_id, None)
@@ -505,11 +545,16 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
                 fd = open_private_regular_file(path, os.O_RDONLY)
                 with os.fdopen(fd, "r", encoding="utf-8") as handle:
                     item = json.load(handle)
-                if item.get("status") == "running" and item.get("job_id") not in tasks:
+                if item.get("status") in {"running", "cancelling"} and item.get("job_id") not in tasks:
                     if time.time() - int(item.get("updated_at") or 0) > 120:
-                        item.update({"status": "interrupted", "stage": "server-restarted",
-                                     "percent": 100, "error": "diagnostic_interrupted_by_server_restart",
-                                     "updated_at": int(time.time())})
+                        cancelled = bool(item.get("cancel_requested")) and not bool(item.get("cancel_error"))
+                        item.update({
+                            "status": "cancelled" if cancelled else "interrupted",
+                            "stage": "cancelled" if cancelled else "server-restarted",
+                            "percent": 100,
+                            "error": "operator_cancelled" if cancelled else "diagnostic_interrupted_by_server_restart",
+                            "updated_at": int(time.time()),
+                        })
                         write_job(item)
                 records.append(public(item))
             except (ValueError, OSError, RuntimeError, KeyError):
@@ -519,6 +564,43 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
     @app.get("/api/admin/worker-tools/resource/jobs/{job_id}")
     async def resource_job_detail(job_id: str, request: Request):
         authorize(request)
+        return {"job": public(read_job(job_id))}
+
+    @app.post("/api/admin/worker-tools/resource/jobs/{job_id}/cancel")
+    async def cancel_resource_job(job_id: str, request: Request):
+        authorize(request)
+        record = read_job(job_id)
+        if record.get("status") not in {"running", "cancelling"}:
+            return {"job": public(record)}
+        record.update({
+            "status": "cancelling", "stage": "cancelling",
+            "cancel_requested": True, "updated_at": int(time.time()),
+        })
+        write_job(record)
+        worker_id = str(record.get("canonical_worker_id") or "")
+        try:
+            await worker_command(
+                worker_id, "resource_diagnostic_cancel", {"job_id": job_id}, timeout=15,
+            )
+        except HTTPException as exc:
+            latest = read_job(job_id)
+            latest["cancel_error"] = str(exc.detail)[:180]
+            latest["updated_at"] = int(time.time())
+            write_job(latest)
+        task = tasks.get(job_id)
+        if task is not None:
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=12)
+            except asyncio.TimeoutError:
+                pass
+        else:
+            latest = read_job(job_id)
+            if latest.get("status") == "cancelling" and not latest.get("cancel_error"):
+                latest.update({
+                    "status": "cancelled", "stage": "cancelled", "percent": 100,
+                    "updated_at": int(time.time()), "error": "operator_cancelled",
+                })
+                write_job(latest)
         return {"job": public(read_job(job_id))}
 
     @app.get("/api/admin/worker-tools/resource/jobs/{job_id}/download")

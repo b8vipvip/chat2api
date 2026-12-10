@@ -29,6 +29,7 @@ ALLOWED_COMMANDS = frozenset({
     "native_page_version", "native_page_update", "native_page_start",
     "native_page_status", "native_page_chunk",
     "resource_tool_version", "resource_tool_update", "resource_diagnostic_collect",
+    "resource_diagnostic_cancel",
 })
 
 

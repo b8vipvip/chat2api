@@ -75,4 +75,4 @@ def test_v127_release_contract() -> None:
     assert '"linux_worker_shared_device_proxy_v127": True' in runtime
     assert '"linux_worker_profile_only_isolation_v127": True' in runtime
     assert manifest["version"] == RELEASE_VERSION
-    assert 'AGENT_VERSION = "0.3.11"' in controller.splitlines()
+    assert 'AGENT_VERSION = "0.3.12"' in controller.splitlines()

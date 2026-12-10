@@ -47,6 +47,8 @@
   let resourceTimer = null;
   let resourceToolReady = false;
   let resourceJobActive = false;
+  let resourceActiveJob = null;
+  let resourceLatestCompletedJob = null;
   const resourceHealthLabels = {normal:"正常",warning:"压力升高",critical:"严重压力",unknown:"未知"};
   function resourceMessage(value,bad=false){const n=$("resourceToolStatus");if(n){n.textContent=String(value||"");n.style.color=bad?"#ef9d9d":"#9cb5d4";}}
   function resourceProgress(value){const n=$("resourceToolProgress");if(n)n.textContent=String(value||"");}
@@ -75,7 +77,7 @@
       target.append(row);
     }
     if(!h.length){const row=elem("tr"),cell=elem("td","尚无资源心跳历史；请确认 Worker 控制器已更新并成功上报。");cell.colSpan=7;row.append(cell);target.append(row);}
-    if(start)start.disabled=!w||w.online!==true||Number(w.controller_revision||0)<128;
+    if(start)start.disabled=!w||w.online!==true||Number(w.controller_revision||0)<129;
     if(!w)resourceMessage("请选择 Linux Worker。");
     else if(!w.online)resourceMessage("Worker 当前离线；仍可查看历史采样，但不能启动即时取证。",true);
     else resourceMessage("已选择 "+w.name+" · "+w.worker_id+" · Slot "+w.worker_slot+" · "+h.length+" 条历史采样");
@@ -90,7 +92,7 @@
   }
   async function resourceToolVersion(){
     const w=resourceWorker();if(!w)throw new Error("请先选择 Linux Worker");
-    if(Number(w.controller_revision||0)<128){resourceMessage("当前 Worker 控制器为 r"+(w.controller_revision||0)+"，资源取证需要 r128。请先到「Worker 管理」更新该设备，然后刷新本页。此步骤不会改变五窗口配置。",true);$("resourceToolStart").disabled=true;return {online:w.online,controller_compatible:false};}
+    if(Number(w.controller_revision||0)<129){resourceMessage("当前 Worker 控制器为 r"+(w.controller_revision||0)+"，资源取证需要 r129。请先到「Worker 管理」更新该设备，然后刷新本页。此步骤不会改变五窗口配置。",true);$("resourceToolStart").disabled=true;return {online:w.online,controller_compatible:false};}
     const r=await json("/api/admin/worker-tools/resource/workers/"+encodeURIComponent(w.worker_id)+"/version");
     const t=r.tool||{},latest=r.latest||{},same=Boolean(t.sha256&&latest.sha256&&t.sha256===latest.sha256);
     const detail=!r.online?"Worker 离线，无法读取本机工具版本":!t.installed?"诊断工具尚未安装，请点击「更新诊断工具」":same?"诊断工具已是最新版本 "+(t.version||""):"本机版本 "+(t.version||"未知")+"，可更新到 "+(latest.version||"最新版本");
@@ -99,7 +101,7 @@
     $("resourceToolStart").disabled=!resourceToolReady||resourceJobActive;return r;
   }
   async function resourceToolUpdate(){
-    const w=resourceWorker();if(!w)throw new Error("请先选择 Linux Worker");if(!w.online)throw new Error("Worker 离线，无法更新诊断工具");if(Number(w.controller_revision||0)<128)throw new Error("请先到「Worker 管理」更新该设备的 Worker 控制器至 r128，再更新独立诊断工具。");
+    const w=resourceWorker();if(!w)throw new Error("请先选择 Linux Worker");if(!w.online)throw new Error("Worker 离线，无法更新诊断工具");if(Number(w.controller_revision||0)<129)throw new Error("请先到「Worker 管理」更新该设备的 Worker 控制器至 r129，再更新独立诊断工具。");
     const b=$("resourceToolUpdate");b.disabled=true;b.textContent="更新中…";resourceMessage("正在更新资源取证脚本并验证 SHA-256…");
     try{const r=await json("/api/admin/worker-tools/resource/workers/"+encodeURIComponent(w.worker_id)+"/update",{method:"POST"});
       if(!r.tool?.sha256||r.tool.sha256!==r.latest?.sha256)throw new Error("工具安装摘要校验失败");
@@ -125,29 +127,64 @@
   }
   async function resourceToolRecords(){
     const r=await json("/api/admin/worker-tools/resource/jobs?limit=40"),rows=r.data||[],target=$("resourceToolRecordRows");target.replaceChildren();let active=false;
-    for(const item of rows){const state=String(item.status||"");active||=state==="running";
-      const label=state==="completed"?"已完成":state==="running"?"取证中":state==="failed"?"失败":state==="interrupted"?"中断":state||"未知";
+    for(const item of rows){const state=String(item.status||"");active||=state==="running"||state==="cancelling";
+      const label=state==="completed"?"已完成":state==="running"?"取证中":state==="cancelling"?"停止中":state==="cancelled"?"已停止":state==="failed"?"失败":state==="interrupted"?"中断":state||"未知";
       const row=elem("tr");row.append(elem("td",resourceTime(item.created_at)),elem("td",item.worker_id||"—"),
         elem("td",label+(state==="running"?" · "+(item.stage||"")+" "+(item.percent||0)+"%":"")),
         elem("td",item.elapsed_ms==null?"—":(Number(item.elapsed_ms)/1000).toFixed(1)+" 秒"),
         elem("td",state==="completed"?resourceSummary(item):item.error||"—"));
-      const actions=elem("td");if(state==="completed"){const b=elem("button","导出 ZIP","action");b.onclick=()=>resourceToolDownload(item).catch(e=>resourceMessage(e.message,true));actions.append(b);}
-      else actions.append(elem("span",state==="running"?"正在采集":"无可下载文件","muted"));
+      const actions=elem("td");
+      if(state==="completed"){
+        const b=elem("button","导出诊断包","action");
+        b.onclick=()=>resourceToolDownload(item).catch(e=>resourceMessage(e.message,true));
+        actions.append(b);
+      }else if(state==="running"||state==="cancelling"){
+        const stop=elem("button",state==="cancelling"?"重试停止":"停止","action");
+        stop.onclick=()=>resourceToolStop(item).catch(e=>resourceMessage(e.message,true));
+        actions.append(stop);
+      }else actions.append(elem("span",state==="cancelled"?"已停止":"无可下载文件","muted"));
       row.append(actions);target.append(row);
     }
     if(!rows.length){const row=elem("tr"),cell=elem("td","暂无资源取证记录");cell.colSpan=6;row.append(cell);target.append(row);}
     resourceJobActive=active;
-    const startButton=$("resourceToolStart");if(startButton){startButton.disabled=active||!resourceToolReady;startButton.textContent=active?"取证中…":"开始资源取证";}
+    resourceActiveJob=rows.find(item=>["running","cancelling"].includes(String(item.status||"")))||null;
+    resourceLatestCompletedJob=rows.find(item=>String(item.status||"")==="completed")||null;
+    const startButton=$("resourceToolStart");
+    if(startButton){startButton.disabled=active||!resourceToolReady;startButton.textContent=active?"取证中…":"开始资源取证";}
+    const stopButton=$("resourceToolStop");
+    if(stopButton){stopButton.disabled=!resourceActiveJob;stopButton.textContent=resourceActiveJob?.status==="cancelling"?"重试停止":"停止工具运行";}
+    const exportButton=$("resourceToolExport");
+    if(exportButton){exportButton.disabled=!resourceLatestCompletedJob;exportButton.textContent=resourceLatestCompletedJob?"导出诊断结果包":"导出诊断结果包（完成后可用）";}
     if(resourceTimer){clearTimeout(resourceTimer);resourceTimer=null;}
     if(active&&root.classList.contains("active")&&!$("resourceToolPanel").classList.contains("hidden"))resourceTimer=setTimeout(()=>resourceToolRecords().catch(e=>resourceMessage(e.message,true)),2200);
   }
+  async function resourceToolStop(item=resourceActiveJob){
+    if(!item?.job_id)throw new Error("当前没有正在运行的资源取证任务");
+    const b=$("resourceToolStop");if(b){b.disabled=true;b.textContent="正在停止…";}
+    resourceMessage("正在向目标 Worker 发送停止指令；不会重启 Chrome 或其它 Worker 服务。");
+    try{
+      const r=await json("/api/admin/worker-tools/resource/jobs/"+encodeURIComponent(item.job_id)+"/cancel",{method:"POST"});
+      const state=String(r.job?.status||"");
+      resourceMessage(state==="cancelled"?"资源取证已停止。":state==="completed"?"取证已先于停止指令完成，可以导出诊断包。":"已请求停止，正在等待 Worker 确认终止…");
+    }finally{
+      await resourceToolRecords().catch(e=>resourceMessage(e.message,true));
+    }
+  }
+  async function resourceToolExportLatest(){
+    if(!resourceLatestCompletedJob)throw new Error("尚无已完成的诊断包；请先完成一次资源取证");
+    await resourceToolDownload(resourceLatestCompletedJob);
+  }
   async function resourceToolStart(){
-    const w=resourceWorker();if(!w)throw new Error("请先选择 Linux Worker");if(!w.online)throw new Error("Worker 当前离线");if(Number(w.controller_revision||0)<128)throw new Error("Worker 控制器需要先更新到 r128");
+    const w=resourceWorker();if(!w)throw new Error("请先选择 Linux Worker");if(!w.online)throw new Error("Worker 当前离线");if(Number(w.controller_revision||0)<129)throw new Error("Worker 控制器需要先更新到 r129");
     const b=$("resourceToolStart");b.disabled=true;b.textContent="取证中…";
-    try{const r=await json("/api/admin/worker-tools/resource/jobs",{method:"POST",body:{worker_id:w.worker_id}});
-      resourceProgress("任务 "+String(r.job?.job_id||"").slice(0,12)+" 已创建：正在采集主机资源、进程 PSS、Chrome 进程、cgroup 和内核事件…");
+    try{
+      const r=await json("/api/admin/worker-tools/resource/jobs",{method:"POST",body:{worker_id:w.worker_id}});
+      resourceProgress("任务 "+String(r.job?.job_id||"").slice(0,12)+" 已创建：正在采集主机内存、进程 RSS/PSS/USS、Chrome 分类、cgroup 峰值、CPU/I/O/Memory PSI、CDP 与内核事件…");
       await resourceToolRecords();
-    }finally{b.disabled=false;b.textContent="开始资源取证";await resourceToolVersion().catch(()=>{});}
+    }finally{
+      await resourceToolRecords().catch(e=>resourceMessage(e.message,true));
+      if(!resourceJobActive)await resourceToolVersion().catch(()=>{});
+    }
   }
   function selectWorkerTool(name,refresh=true){
     const panels={resource:$("resourceToolPanel"),"native-page":$("nativePageToolPanel"),probes:$("workerProbeToolsPanel")};
@@ -340,6 +377,8 @@
   $("resourceToolUpdate")?.addEventListener("click",()=>resourceToolUpdate().catch(e=>resourceMessage(e.message,true)));
   $("resourceToolRefresh")?.addEventListener("click",()=>Promise.all([resourceToolWorkers(),resourceToolRecords()]).catch(e=>resourceMessage(e.message,true)));
   $("resourceToolStart")?.addEventListener("click",()=>resourceToolStart().catch(e=>resourceMessage(e.message,true)));
+  $("resourceToolStop")?.addEventListener("click",()=>resourceToolStop().catch(e=>resourceMessage(e.message,true)));
+  $("resourceToolExport")?.addEventListener("click",()=>resourceToolExportLatest().catch(e=>resourceMessage(e.message,true)));
   selectWorkerTool("resource",false);
   // Independent, request-bound, versioned Native Page Diagnosis. This tool
   // does not take part in request-v6 completion or per-request probe policies.

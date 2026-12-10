@@ -109,7 +109,7 @@ def test_resource_tool_manifest_and_worker_command_allowlist_are_fixed() -> None
     ui = (root / "app" / "admin_worker_tools_v1.js").read_text(encoding="utf-8")
     api = (root / "app" / "worker_resource_diagnostic_api.py").read_text(encoding="utf-8")
 
-    for command in ("resource_tool_version", "resource_tool_update", "resource_diagnostic_collect"):
+    for command in ("resource_tool_version", "resource_tool_update", "resource_diagnostic_collect", "resource_diagnostic_cancel"):
         assert f'"{command}"' in linux_workers
         assert f'"{command}"' in controller_source
     assert "linux_worker_resource_tool_control.py" in dockerfile
@@ -117,15 +117,21 @@ def test_resource_tool_manifest_and_worker_command_allowlist_are_fixed() -> None
     assert "!scripts/linux_worker_resource_tool_control.py" in ignore
     assert 'resource-diagnostics) resource_diagnostics ;;' in helper
     assert "/bootstrap/worker-resource-diagnostic.json" in tool_control_source
-    assert "MIN_CONTROLLER_REVISION = 128" in resource_api_source
+    assert "MIN_CONTROLLER_REVISION = 129" in resource_api_source
     assert "install_worker_resource_diagnostics(app)" in entry_source
     assert 'id="resourceToolPanel"' in ui_patch
     assert 'id="resourceToolWorker"' in ui_patch
     assert 'id="resourceToolStart"' in ui_patch
     assert 'data-worker-tool-select="resource"' in ui_patch
     assert 'resource_diagnostic_collect' in api
-    assert 'resourceToolWorkers' in ui
-    assert 'resourceToolDownload' in ui
+    assert 'resource_diagnostic_cancel' in api
+    assert '@app.post("/api/admin/worker-tools/resource/jobs/{job_id}/cancel")' in api
+    assert 'resource-diagnostics-cancel' in helper
+    assert 'resource_diagnostic_cancel' in controller_source
+    assert 'if command_name == "resource_diagnostic_cancel"' in controller_source
+    assert 'id="resourceToolStop"' in ui_patch
+    assert 'id="resourceToolExport"' in ui_patch
+    assert 'resourceToolStop' in ui and 'resourceToolExportLatest' in ui
     assert 'selectWorkerTool("resource",false)' in ui
 
 

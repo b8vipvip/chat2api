@@ -83,6 +83,7 @@ def test_command_allowlist_has_no_arbitrary_execution():
         "native_page_version", "native_page_update", "native_page_start",
         "native_page_status", "native_page_chunk",
         "resource_tool_version", "resource_tool_update", "resource_diagnostic_collect",
+        "resource_diagnostic_cancel",
     }
     assert ALLOWED_COMMANDS == required
     assert not {"exec_shell", "run_command", "bash"} & ALLOWED_COMMANDS

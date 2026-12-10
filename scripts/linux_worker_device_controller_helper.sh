@@ -137,11 +137,91 @@ diagnostics() {
   ps -u chat2api -o pid=,etimes=,args= | grep -F -- "--user-data-dir=${PROFILE_DIR}" | tail -20 || true
 }
 
-resource_diagnostics() {
+resource_diagnostic_paths() {
   [[ "$JOB_ID" =~ ^[a-f0-9]{32}$ ]] || { echo "invalid resource diagnostic job id" >&2; exit 2; }
+  install -d -o root -g root -m 700 /run/chat2api-resource-diagnostics
+  RESOURCE_PID_FILE="/run/chat2api-resource-diagnostics/${SLOT}-${JOB_ID}.pid"
+  RESOURCE_CANCEL_FILE="/run/chat2api-resource-diagnostics/${SLOT}-${JOB_ID}.cancel"
+}
+
+resource_diagnostics() {
+  resource_diagnostic_paths
   TOOL="/var/lib/chat2api-worker/controller/worker_resource_diagnostic.py"
   [[ -r "$TOOL" ]] || { echo "resource diagnostic tool not installed" >&2; exit 3; }
-  exec /usr/bin/python3 "$TOOL" --collect --slot "$SLOT" --job-id "$JOB_ID"
+  if [[ -e "$RESOURCE_CANCEL_FILE" ]]; then
+    rm -f "$RESOURCE_CANCEL_FILE"
+    printf '{"ok":false,"error":"resource_diagnostic_cancelled"}\n'
+    return 130
+  fi
+  /usr/bin/setsid /usr/bin/python3 "$TOOL" --collect --slot "$SLOT" --job-id "$JOB_ID" &
+  COLLECTOR_PID=$!
+  printf '%s\n' "$COLLECTOR_PID" > "$RESOURCE_PID_FILE"
+  chmod 600 "$RESOURCE_PID_FILE"
+  if [[ -e "$RESOURCE_CANCEL_FILE" ]]; then
+    kill -TERM -- "-$COLLECTOR_PID" 2>/dev/null || true
+  fi
+  if wait "$COLLECTOR_PID"; then
+    COLLECTOR_RC=0
+  else
+    COLLECTOR_RC=$?
+  fi
+  rm -f "$RESOURCE_PID_FILE"
+  if [[ -e "$RESOURCE_CANCEL_FILE" ]]; then
+    rm -f "$RESOURCE_CANCEL_FILE"
+    printf '{"ok":false,"error":"resource_diagnostic_cancelled"}\n'
+    return 130
+  fi
+  return "$COLLECTOR_RC"
+}
+
+resource_diagnostics_cancel() {
+  resource_diagnostic_paths
+  touch "$RESOURCE_CANCEL_FILE"
+  chmod 600 "$RESOURCE_CANCEL_FILE"
+  COLLECTOR_PID=""
+  for _ in $(seq 1 20); do
+    if [[ -r "$RESOURCE_PID_FILE" ]]; then
+      COLLECTOR_PID="$(cat "$RESOURCE_PID_FILE" 2>/dev/null || true)"
+      break
+    fi
+    sleep 0.1
+  done
+  if [[ ! "$COLLECTOR_PID" =~ ^[0-9]+$ ]]; then
+    rm -f "$RESOURCE_CANCEL_FILE"
+    printf '{"ok":true,"cancel_requested":false,"already_finished":true}\n'
+    return 0
+  fi
+  if [[ ! -r "/proc/${COLLECTOR_PID}/cmdline" ]]; then
+    rm -f "$RESOURCE_PID_FILE" "$RESOURCE_CANCEL_FILE"
+    printf '{"ok":true,"cancel_requested":false,"already_finished":true}\n'
+    return 0
+  fi
+  CMDLINE="$(tr '\0' ' ' < "/proc/${COLLECTOR_PID}/cmdline" 2>/dev/null || true)"
+  PGID="$(ps -o pgid= -p "$COLLECTOR_PID" 2>/dev/null | tr -d '[:space:]' || true)"
+  SESSION="$(ps -o sid= -p "$COLLECTOR_PID" 2>/dev/null | tr -d '[:space:]' || true)"
+  if [[ "$PGID" != "$COLLECTOR_PID" || "$SESSION" != "$COLLECTOR_PID" ||
+        "$CMDLINE" != *"linux_worker_resource_diagnostic.py"* ||
+        "$CMDLINE" != *"--job-id $JOB_ID"* || "$CMDLINE" != *"--slot $SLOT"* ]]; then
+    rm -f "$RESOURCE_PID_FILE" "$RESOURCE_CANCEL_FILE"
+    printf '{"ok":true,"cancel_requested":false,"already_finished":true}\n'
+    return 0
+  fi
+  kill -TERM -- "-$COLLECTOR_PID" 2>/dev/null || true
+  for _ in $(seq 1 50); do
+    STATE="$(ps -o stat= -p "$COLLECTOR_PID" 2>/dev/null | tr -d '[:space:]' || true)"
+    [[ -z "$STATE" || "$STATE" == Z* ]] && break
+    sleep 0.1
+  done
+  STATE="$(ps -o stat= -p "$COLLECTOR_PID" 2>/dev/null | tr -d '[:space:]' || true)"
+  if [[ -n "$STATE" && "$STATE" != Z* ]]; then
+    CMDLINE="$(tr '\0' ' ' < "/proc/${COLLECTOR_PID}/cmdline" 2>/dev/null || true)"
+    PGID="$(ps -o pgid= -p "$COLLECTOR_PID" 2>/dev/null | tr -d '[:space:]' || true)"
+    if [[ "$PGID" == "$COLLECTOR_PID" && "$CMDLINE" == *"linux_worker_resource_diagnostic.py"* &&
+          "$CMDLINE" == *"--job-id $JOB_ID"* && "$CMDLINE" == *"--slot $SLOT"* ]]; then
+      kill -KILL -- "-$COLLECTOR_PID" 2>/dev/null || true
+    fi
+  fi
+  printf '{"ok":true,"cancel_requested":true}\n'
 }
 
 case "$ACTION" in
@@ -151,5 +231,6 @@ case "$ACTION" in
   restart-xvfb) restart_xvfb ;;
   diagnostics) diagnostics ;;
   resource-diagnostics) resource_diagnostics ;;
+  resource-diagnostics-cancel) resource_diagnostics_cancel ;;
   *) echo "unsupported controller action" >&2; exit 2 ;;
 esac

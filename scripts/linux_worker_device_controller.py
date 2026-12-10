@@ -32,7 +32,7 @@ try:
 except Exception:  # Keep older or partially upgraded Worker bundles diagnosable.
     collect_host_resources = None
 
-AGENT_VERSION = "0.3.11"
+AGENT_VERSION = "0.3.12"
 CONFIG = Path(os.environ.get("CHAT2API_WORKER_CONFIG", "/etc/chat2api-worker/worker.json"))
 REGISTRY = Path(os.environ.get("CHAT2API_DEVICE_WORKERS", "/var/lib/chat2api-worker/controller/workers.json"))
 CONTROLLER_HELPER = Path(os.environ.get("CHAT2API_DEVICE_CONTROLLER_HELPER", "/usr/local/sbin/chat2api-device-controller"))
@@ -193,7 +193,7 @@ def _health(slot: int) -> dict[str, Any]:
         proxy_summary = None
     has_proxy = isinstance(proxy_summary, dict)
     status = "degraded" if not (xray and xvfb and chrome) else ("waiting_login" if has_proxy else "waiting_proxy")
-    metadata: dict[str, Any] = {"services": {"xray": xray, "xvfb": xvfb, "chrome": chrome}, "device_controller_revision": 128, "worker_slot": slot}
+    metadata: dict[str, Any] = {"services": {"xray": xray, "xvfb": xvfb, "chrome": chrome}, "device_controller_revision": 129, "worker_slot": slot}
     if slot == 1 and callable(collect_host_resources):
         try:
             metadata["host_resources"] = collect_host_resources()
@@ -247,7 +247,7 @@ def _diagnostics(slot: int) -> dict[str, Any]:
 def _execute(config: dict[str, Any], target: dict[str, Any], command: str, arguments: dict[str, Any]) -> dict[str, Any]:
     slot = int(target["worker_slot"])
     primary = slot == 1
-    if command in {"resource_tool_version", "resource_tool_update", "resource_diagnostic_collect"}:
+    if command in {"resource_tool_version", "resource_tool_update", "resource_diagnostic_collect", "resource_diagnostic_cancel"}:
         server = _server_from_websocket(str(config.get("websocket_url") or ""))
         return linux_worker_resource_tool_control.execute(
             command, arguments, str(target["worker_id"]), slot, server)
@@ -375,6 +375,9 @@ async def main() -> None:
             async with websockets.connect(config["websocket_url"], additional_headers=headers, ping_interval=20) as ws:
                 delay = 2
                 next_heartbeat = 0.0
+                command_lock = asyncio.Lock()
+                send_lock = asyncio.Lock()
+                command_tasks: set[asyncio.Task] = set()
                 while True:
                     targets = [{"worker_id": primary_id, "worker_slot": 1, "device_name": str(config.get("extension_name") or "")}, *_registry_rows()]
                     for target in targets:
@@ -388,9 +391,10 @@ async def main() -> None:
 
                     now = time.monotonic()
                     if now >= next_heartbeat:
-                        await ws.send(json.dumps({"type": "heartbeat", "data": _health(1)}))
-                        for child in _registry_rows():
-                            await ws.send(json.dumps({"type": "worker.heartbeat", "worker_id": child["worker_id"], "data": _health(int(child["worker_slot"]))}))
+                        async with send_lock:
+                            await ws.send(json.dumps({"type": "heartbeat", "data": _health(1)}))
+                            for child in _registry_rows():
+                                await ws.send(json.dumps({"type": "worker.heartbeat", "worker_id": child["worker_id"], "data": _health(int(child["worker_slot"]))}))
                         next_heartbeat = now + HEARTBEAT_SECONDS
 
                     timeout = max(0.05, next_heartbeat - time.monotonic())
@@ -401,13 +405,40 @@ async def main() -> None:
                     message = json.loads(raw)
                     if message.get("type") != "command":
                         continue
-                    target_id = str(message.get("target_worker_id") or primary_id)
-                    target = _target(config, target_id)
-                    if not target:
-                        result = {"ok": False, "error": "unknown_target_worker"}
-                    else:
-                        result = await asyncio.to_thread(_execute, config, target, str(message.get("command") or ""), dict(message.get("arguments") or {}))
-                    await ws.send(json.dumps({"type": "command.result", "request_id": message.get("request_id"), "result": result}))
+                    async def dispatch_command(command_message):
+                        target_id = str(command_message.get("target_worker_id") or primary_id)
+                        command_name = str(command_message.get("command") or "")
+                        target = _target(config, target_id)
+                        if not target:
+                            result = {"ok": False, "error": "unknown_target_worker"}
+                        else:
+                            try:
+                                if command_name == "resource_diagnostic_cancel":
+                                    result = await asyncio.to_thread(
+                                        _execute, config, target, command_name,
+                                        dict(command_message.get("arguments") or {}),
+                                    )
+                                else:
+                                    async with command_lock:
+                                        result = await asyncio.to_thread(
+                                            _execute, config, target, command_name,
+                                            dict(command_message.get("arguments") or {}),
+                                        )
+                            except Exception as exc:
+                                result = {"ok": False, "error": "worker_command_failed",
+                                          "detail": type(exc).__name__[:80]}
+                        try:
+                            async with send_lock:
+                                await ws.send(json.dumps({
+                                    "type": "command.result",
+                                    "request_id": command_message.get("request_id"),
+                                    "result": result,
+                                }))
+                        except Exception:
+                            pass
+                    task = asyncio.create_task(dispatch_command(message))
+                    command_tasks.add(task)
+                    task.add_done_callback(command_tasks.discard)
         except Exception as exc:
             print(f"device controller connection unavailable: {type(exc).__name__}", flush=True)
             await asyncio.sleep(delay)

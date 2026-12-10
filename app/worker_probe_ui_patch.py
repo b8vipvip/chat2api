@@ -72,8 +72,10 @@ PANEL = r'''
     <button class="action" id="resourceToolUpdate">更新诊断工具</button>
     <button class="action" id="resourceToolRefresh">刷新</button>
     <button class="action good" id="resourceToolStart" disabled>开始资源取证</button>
+    <button class="action" id="resourceToolStop" disabled>停止工具运行</button>
+    <button class="action" id="resourceToolExport" disabled>导出诊断结果包（完成后可用）</button>
   </div>
-  <p id="resourceToolStatus" class="muted" role="status">请选择 Linux Worker。首次使用先在「Worker 管理」更新该设备控制器至 r128，再点击「更新诊断工具」；工具更新仅替换采集脚本，不重启 Chrome。</p>
+  <p id="resourceToolStatus" class="muted" role="status">请选择 Linux Worker。首次使用先在「Worker 管理」更新设备控制器至 r129，再点击「更新诊断工具」。开始取证后可随时停止；完成后可导出完整 ZIP。工具更新和资源采集均不会重启 Chrome 或改变窗口数量。</p>
   <div id="resourceToolMetrics">
     <div class="card"><div class="muted">最近可用内存</div><div class="n" id="resourceMetricMemory">—</div><div class="muted" id="resourceMetricMemoryTime">尚无心跳采样</div></div>
     <div class="card"><div class="muted">Swap 使用率</div><div class="n" id="resourceMetricSwap">—</div><div class="muted">主机级</div></div>
@@ -82,7 +84,7 @@ PANEL = r'''
   </div>
   <div class="panel" style="margin-top:10px">
     <h3 style="margin:0 0 6px">最近 30 分钟资源心跳</h3>
-    <p class="muted">每约 15 秒一条，最多保留 120 条。设备离线前已到达服务端的采样仍可导出。</p>
+    <p class="muted">每约 15 秒一条，最多保留 120 条。这是轻量心跳采样；要查看进程 PSS/USS、Chrome 子进程、cgroup 峰值和内核事件，请点击上方「开始资源取证」。</p>
     <div id="resourceToolHistory" class="scroll"><table><thead><tr><th>采样时间</th><th>健康</th><th>可用内存</th><th>Swap</th><th>Memory PSI</th><th>Chrome cgroup</th><th>OOM Kill</th></tr></thead><tbody id="resourceToolHistoryRows"><tr><td colspan="7">尚无资源心跳历史</td></tr></tbody></table></div>
   </div>
   <div id="resourceToolProgress" aria-live="polite">尚未开始资源取证。</div>

@@ -143,6 +143,7 @@ jobs:
                   "scripts/linux_worker_agent_v44.py",
                   "scripts/linux_worker_device_controller.py",
                   "scripts/linux_worker_device_controller_helper.sh",
+                  "scripts/linux_worker_resource_tool_control.py",
                   "scripts/linux_worker_extension_pair.py",
                   "scripts/linux_worker_remote_clipboard_v45.py",
                   "scripts/linux_worker_slot_chrome_launcher.sh",
@@ -165,6 +166,7 @@ jobs:
               pairer = archive.extractfile("scripts/linux_worker_extension_pair.py").read().decode("utf-8")
               controller = archive.extractfile("scripts/linux_worker_device_controller.py").read().decode("utf-8")
               controller_helper = archive.extractfile("scripts/linux_worker_device_controller_helper.sh").read().decode("utf-8")
+              resource_tool_control = archive.extractfile("scripts/linux_worker_resource_tool_control.py").read().decode("utf-8")
           expected_bundle = next(line.split(chr(34))[1] for line in Path("/app/app/runtime_contract.py").read_text().splitlines() if line.startswith("CHROME_BRIDGE_BUNDLE_VERSION = "))
           assert manifest["version"] == expected_bundle
           main_scripts = manifest["content_scripts"][0]["js"]
@@ -210,7 +212,19 @@ jobs:
           assert "Runtime.evaluate" in pairer and "extension_pairing_code" in pairer
           assert "worker.heartbeat" in controller and "target_worker_id" in controller
           assert "provision_worker" in controller and "shared_proxy_via_primary_only" in controller
-          assert "AGENT_VERSION = \"0.3.11\"" in controller
+          assert "AGENT_VERSION = \"0.3.12\"" in controller
+          assert "\"device_controller_revision\": 129" in controller
+          assert "resource_diagnostic_cancel" in controller
+          assert "resource_diagnostic_cancel" in resource_tool_control
+          assert "resource-diagnostics-cancel" in controller_helper
+          resource_api = Path("/app/app/worker_resource_diagnostic_api.py").read_text()
+          resource_ui_patch = Path("/app/app/worker_probe_ui_patch.py").read_text()
+          resource_ui = Path("/app/app/admin_worker_tools_v1.js").read_text()
+          assert "MIN_CONTROLLER_REVISION = 129" in resource_api
+          assert '@app.post("/api/admin/worker-tools/resource/jobs/{job_id}/cancel")' in resource_api
+          assert 'id="resourceToolStop"' in resource_ui_patch
+          assert 'id="resourceToolExport"' in resource_ui_patch
+          assert "resourceToolStop" in resource_ui and "resourceToolExportLatest" in resource_ui
           assert "helper_exit_code" in controller
           assert "provision) provision" in controller_helper and "chat2api-xray.service" in controller_helper
           assert Path("/app/app/linux_worker_device_authority_v124_patch.py").is_file()
@@ -240,6 +254,8 @@ jobs:
           assert "\"linux_worker_profile_only_isolation_v127\": True" in runtime
           assert "\"linux_worker_device_controller_provision_rw_v128\": True" in runtime
           assert "\"linux_worker_device_diagnostics_v128\": True" in runtime
+          assert "\"worker_resource_diagnostic_v1\": True" in runtime
+          assert "\"worker_resource_diagnostic_stop_v1\": True" in runtime
           assert "\"qnbot_stale_route_recovery_v136\": True" in runtime
           assert "\"qnbot_orphan_owner_recovery_v140\": True" in runtime
           assert "\"chatgpt_choice_policy_v143\": True" in runtime
@@ -276,7 +292,7 @@ jobs:
           assert "增加 Worker" in device_ui
           assert "install_linux_worker_device_console_v122_patch" not in presentation
           assert "install_linux_worker_console_v123_patch" not in presentation
-          print(json.dumps({"bundle_version": manifest["version"], "linux_device_authority_v124": True, "public_https_origin_v125": True, "device_controller_v127": True, "controller_provision_rw_v128": True, "device_diagnostics_v128": True, "qnbot_recovery_v136": True, "qnbot_orphan_owner_recovery_v140": True, "chatgpt_choice_policy_v143": True, "model_evidence_v144": True, "worker_runtime_preflight_repair_v145": True, "routable_standby_semantics_v145": True, "persistent_window_runtime_preflight_v146": True, "runtime_ready_standby_semantics_v146": True, "login_ready_admission_v137": True, "extension_autopair": True, "sha256": digest}))
+          print(json.dumps({"bundle_version": manifest["version"], "linux_device_authority_v124": True, "public_https_origin_v125": True, "device_controller_v127": True, "controller_provision_rw_v128": True, "device_diagnostics_v128": True, "worker_resource_diagnostic_v1": True, "worker_resource_diagnostic_stop_v1": True, "qnbot_recovery_v136": True, "qnbot_orphan_owner_recovery_v140": True, "chatgpt_choice_policy_v143": True, "model_evidence_v144": True, "worker_runtime_preflight_repair_v145": True, "routable_standby_semantics_v145": True, "persistent_window_runtime_preflight_v146": True, "runtime_ready_standby_semantics_v146": True, "login_ready_admission_v137": True, "extension_autopair": True, "sha256": digest}))
           '
       - name: Verify pinned KaTeX runtime and fonts
         run: |
@@ -352,6 +368,8 @@ jobs:
           assert payload['features']['linux_worker_profile_only_isolation_v127'] is True
           assert payload['features']['linux_worker_device_controller_provision_rw_v128'] is True
           assert payload['features']['linux_worker_device_diagnostics_v128'] is True
+          assert payload['features']['worker_resource_diagnostic_v1'] is True
+          assert payload['features']['worker_resource_diagnostic_stop_v1'] is True
           assert payload['features']['linux_worker_device_console_v122'] is False
           assert payload['features']['linux_worker_console_v123'] is False
           assert payload['features']['linux_worker_same_host_slots_v1'] is False
@@ -383,7 +401,7 @@ jobs:
           assert 'data-diagnostics=' not in manager
           assert 'data-login-worker=' in worker_rows
           assert '增加 Worker' in v124
-          print(json.dumps({'runtime': payload['server']['runtime_version'], 'worker_bundle': payload['chrome_bridge']['bundle_version'], 'qnbot_recovery_v136': True, 'qnbot_orphan_owner_recovery_v140': True, 'chatgpt_choice_policy_v143': True, 'model_evidence_v144': True, 'worker_runtime_preflight_repair_v145': True, 'routable_standby_semantics_v145': True, 'persistent_window_runtime_preflight_v146': True, 'runtime_ready_standby_semantics_v146': True, 'login_ready_admission_v137': True, 'linux_device_authority_v124': True, 'public_https_origin_v125': True, 'device_controller_v127': True, 'controller_provision_rw_v128': True, 'device_diagnostics_v128': True, 'admin_linux_assets': assets}))
+          print(json.dumps({'runtime': payload['server']['runtime_version'], 'worker_bundle': payload['chrome_bridge']['bundle_version'], 'qnbot_recovery_v136': True, 'qnbot_orphan_owner_recovery_v140': True, 'chatgpt_choice_policy_v143': True, 'model_evidence_v144': True, 'worker_runtime_preflight_repair_v145': True, 'routable_standby_semantics_v145': True, 'persistent_window_runtime_preflight_v146': True, 'runtime_ready_standby_semantics_v146': True, 'login_ready_admission_v137': True, 'linux_device_authority_v124': True, 'public_https_origin_v125': True, 'device_controller_v127': True, 'controller_provision_rw_v128': True, 'device_diagnostics_v128': True, 'worker_resource_diagnostic_v1': True, 'worker_resource_diagnostic_stop_v1': True, 'admin_linux_assets': assets}))
           PY
 
       - name: P-01 same-volume Docker exclusion, shutdown and backup recovery

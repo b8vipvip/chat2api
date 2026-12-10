@@ -161,6 +161,31 @@ def execute(command: str, arguments: dict, worker_id: str, slot: int, server: st
             return {"ok": False, "error": "verified_resource_tool_update_failed",
                     "detail": type(exc).__name__ + ":" + str(exc)[:120]}
 
+    if command == "resource_diagnostic_cancel":
+        job_id = str(arguments.get("job_id") or "")
+        if not JOB_ID.fullmatch(job_id):
+            return {"ok": False, "error": "resource_diagnostic_job_id_invalid"}
+        try:
+            result = subprocess.run(
+                ["sudo", "-n", str(HELPER), "resource-diagnostics-cancel", str(slot), job_id],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=12, check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": "resource_diagnostic_cancel_timeout"}
+        except OSError:
+            return {"ok": False, "error": "resource_diagnostic_cancel_helper_unavailable"}
+        if result.returncode != 0:
+            return {"ok": False, "error": "resource_diagnostic_cancel_failed",
+                    "detail": (result.stderr or result.stdout or "")[-240:]}
+        try:
+            payload = json.loads((result.stdout or "").strip())
+        except ValueError:
+            return {"ok": False, "error": "resource_diagnostic_cancel_result_invalid"}
+        if not isinstance(payload, dict) or payload.get("ok") is not True:
+            return {"ok": False, "error": "resource_diagnostic_cancel_result_invalid"}
+        return payload
+
     if command == "resource_diagnostic_collect":
         job_id = str(arguments.get("job_id") or "")
         if not JOB_ID.fullmatch(job_id):
@@ -180,6 +205,8 @@ def execute(command: str, arguments: dict, worker_id: str, slot: int, server: st
             return {"ok": False, "error": "resource_diagnostic_helper_unavailable"}
         if result.returncode != 0:
             detail = (result.stderr or result.stdout or "")[-320:]
+            if "resource_diagnostic_cancelled" in detail:
+                return {"ok": False, "error": "resource_diagnostic_cancelled"}
             return {"ok": False, "error": "resource_diagnostic_failed",
                     "detail": detail[:320]}
         raw = (result.stdout or "").strip()
