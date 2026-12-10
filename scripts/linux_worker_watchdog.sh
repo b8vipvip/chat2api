@@ -112,7 +112,7 @@ capture_resource_snapshot() {
   fi
   [[ -n "${output}" ]] || return 0
   mkdir -p "${STATE_DIR}"
-  temp="${RESOURCE_HEALTH_FILE}.tmp.$"
+  temp="$(mktemp "${RESOURCE_HEALTH_FILE}.tmp.XXXXXX")" || return 0
   printf '%s\n' "${output}" >"${temp}"
   chmod 644 "${temp}" 2>/dev/null || true
   mv -f "${temp}" "${RESOURCE_HEALTH_FILE}"

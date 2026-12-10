@@ -133,12 +133,14 @@ def test_critical_resource_heartbeat_degrades_worker_and_keeps_recent_history(tm
 def test_linux_worker_bundle_and_diagnostics_include_host_resource_evidence() -> None:
     controller = (ROOT / "scripts/linux_worker_device_controller.py").read_text(encoding="utf-8")
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    dockerignore = (ROOT / ".dockerignore").read_text(encoding="utf-8")
     diagnostics = (ROOT / "scripts/linux_worker_diagnostics.sh").read_text(encoding="utf-8")
     watchdog = (ROOT / "scripts/linux_worker_watchdog.sh").read_text(encoding="utf-8")
 
     assert "from linux_worker_resource_probe import collect_host_resources" in controller
     assert 'metadata["host_resources"] = collect_host_resources()' in controller
     assert "scripts/linux_worker_resource_probe.py" in dockerfile
+    assert "!scripts/linux_worker_resource_probe.py" in dockerignore
     assert 'journalctl -b "$boot" -k' in diagnostics
     assert "MemoryCurrent" in diagnostics
     assert "RESOURCE_PROBE" in watchdog
@@ -156,3 +158,6 @@ def test_linux_worker_systemd_units_enable_accounting_without_hard_memory_caps()
         source = (ROOT / path).read_text(encoding="utf-8")
         assert "MemoryAccounting=true" in source
         assert "MemoryMax=" not in source
+    bootstrap = (ROOT / "scripts/bootstrap_linux_worker.sh").read_text(encoding="utf-8")
+    assert "Storage=persistent" in bootstrap
+    assert "SystemMaxUse=100M" in bootstrap

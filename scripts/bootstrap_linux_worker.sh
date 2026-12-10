@@ -401,6 +401,23 @@ chat2api ALL=(root) NOPASSWD: /bin/systemctl restart chat2api-chrome.service, /b
 SUDO
 chmod 440 /etc/sudoers.d/chat2api-worker
 visudo -cf /etc/sudoers.d/chat2api-worker
+
+# Keep previous-boot kernel OOM and hung-task evidence after a host restart.
+install -d -m 0755 /etc/systemd/journald.conf.d
+cat >/etc/systemd/journald.conf.d/chat2api-worker.conf <<'JOURNAL'
+[Journal]
+Storage=persistent
+SystemMaxUse=100M
+SystemKeepFree=1G
+MaxRetentionSec=14day
+JOURNAL
+if getent group systemd-journal >/dev/null 2>&1; then
+  install -d -o root -g systemd-journal -m 2755 /var/log/journal
+else
+  install -d -m 2755 /var/log/journal
+fi
+systemd-tmpfiles --create --prefix /var/log/journal >/dev/null 2>&1 || true
+systemctl restart systemd-journald
 systemctl daemon-reload
 systemctl reset-failed chat2api-chrome.service chat2api-worker-agent.service >/dev/null 2>&1 || true
 # Enable all units first, then start/restart them in dependency order. This
