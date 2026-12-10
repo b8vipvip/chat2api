@@ -1101,6 +1101,76 @@ def install_video_generation_v1(
             available.append(row)
         return JSONResponse({"data": available}, headers=_PRIVATE_HEADERS)
 
+    @app.get("/api/user/video/tasks/{task_id}/shots")
+    async def user_video_shots(task_id: str, request: Request) -> Response:
+        user, principal = await identity(request)
+        task = task_or_404(task_id, str(user["user_id"]), principal.key_id)
+        if task.get("status") != "completed" or store.output_for_task(task) is None:
+            raise HTTPException(status_code=409, detail="分镜预览尚未生成", headers=_PRIVATE_HEADERS)
+        job_dir = store.jobs_dir / task_id
+        manifest_path = job_dir / "render_manifest.json"
+        preview_dir = job_dir / "shot_previews"
+        if (
+            job_dir.is_symlink() or manifest_path.is_symlink() or preview_dir.is_symlink()
+            or not manifest_path.is_file() or not preview_dir.is_dir()
+        ):
+            raise HTTPException(status_code=404, detail="分镜预览暂不可用", headers=_PRIVATE_HEADERS)
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if not isinstance(manifest, dict) or manifest.get("status") != "passed":
+                raise ValueError("invalid shot preview manifest")
+            shots = manifest.get("shots")
+            if not isinstance(shots, list) or len(shots) > 8:
+                raise ValueError("invalid shot preview manifest")
+            data = []
+            for index, shot in enumerate(shots, start=1):
+                if not isinstance(shot, dict):
+                    continue
+                filename = "shot_%02d.jpg" % index
+                preview = preview_dir / filename
+                if (
+                    preview.is_symlink() or not preview.is_file()
+                    or preview.stat().st_size <= 0 or preview.stat().st_size > 5 * 1024 * 1024
+                    or not preview.resolve().is_relative_to(preview_dir.resolve())
+                ):
+                    continue
+                data.append({
+                    "index": index, "shot_id": str(shot.get("shot_id") or "shot_%02d" % index),
+                    "start_frame": int(shot.get("start_frame") or 0),
+                    "end_frame": int(shot.get("end_frame") or 0),
+                    "frame_count": int(shot.get("frame_count") or 0),
+                    "preview_url": "/api/user/video/tasks/" + task_id + "/shots/" + str(index) + "/preview",
+                })
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            raise HTTPException(status_code=409, detail="分镜预览清单损坏", headers=_PRIVATE_HEADERS) from None
+        return JSONResponse({
+            "task_id": task_id, "output_sha256": task.get("output_sha256"),
+            "delivery_status": task.get("delivery_status", "completed"), "data": data,
+        }, headers=_PRIVATE_HEADERS)
+
+    @app.get("/api/user/video/tasks/{task_id}/shots/{shot_index}/preview")
+    async def user_video_shot_preview(task_id: str, shot_index: int, request: Request) -> Response:
+        user, principal = await identity(request)
+        task = task_or_404(task_id, str(user["user_id"]), principal.key_id)
+        if task.get("status") != "completed" or store.output_for_task(task) is None:
+            raise HTTPException(status_code=409, detail="分镜预览尚未生成", headers=_PRIVATE_HEADERS)
+        if shot_index < 1 or shot_index > 8:
+            raise HTTPException(status_code=404, detail="分镜预览不存在", headers=_PRIVATE_HEADERS)
+        job_dir = store.jobs_dir / task_id
+        preview_dir = job_dir / "shot_previews"
+        path = preview_dir / ("shot_%02d.jpg" % shot_index)
+        if (
+            job_dir.is_symlink() or preview_dir.is_symlink() or path.is_symlink()
+            or not path.is_file() or path.stat().st_size <= 0
+            or path.stat().st_size > 5 * 1024 * 1024
+            or not path.resolve().is_relative_to(preview_dir.resolve())
+        ):
+            raise HTTPException(status_code=404, detail="分镜预览不存在", headers=_PRIVATE_HEADERS)
+        return FileResponse(
+            path, media_type="image/jpeg",
+            headers={**_PRIVATE_HEADERS, "X-Content-Type-Options": "nosniff"},
+        )
+
     @app.get("/api/user/video/tasks/{task_id}/download")
     async def user_video_download(task_id: str, request: Request) -> Response:
         user, principal = await identity(request)

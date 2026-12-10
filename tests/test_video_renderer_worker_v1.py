@@ -33,6 +33,7 @@ def test_inspect_shot_frames_checks_every_frame_and_builds_contact_sheet(tmp_pat
         {"fps": 24},
         tmp_path / "review_contact_sheet.jpg",
         tmp_path / "render_manifest.json",
+        tmp_path / "shot_previews",
     )
     assert manifest["status"] == "passed"
     assert manifest["total_frames"] == 6
@@ -40,6 +41,9 @@ def test_inspect_shot_frames_checks_every_frame_and_builds_contact_sheet(tmp_pat
     assert all(shot["frame_count"] == 3 for shot in manifest["shots"])
     assert (tmp_path / "review_contact_sheet.jpg").is_file()
     assert (tmp_path / "render_manifest.json").is_file()
+    assert (tmp_path / "shot_previews" / "shot_01.jpg").is_file()
+    assert (tmp_path / "shot_previews" / "shot_02.jpg").is_file()
+    assert manifest["shots"][0]["preview"] == "shot_01.jpg"
 
 
 def test_inspect_shot_frames_rejects_blank_visual_sample(tmp_path, monkeypatch):

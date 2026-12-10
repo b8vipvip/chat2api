@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const state = { user:null, userId:"", keyId:"", references:[], pending:[], tasks:[], activeId:"", busy:false, poll:null, toast:null, githubStatus:null, reviewing:false, activeTask:null, reviewAttemptedForTask:"" };
+  const state = { user:null, userId:"", keyId:"", references:[], pending:[], tasks:[], activeId:"", busy:false, poll:null, toast:null, githubStatus:null, reviewing:false, activeTask:null, reviewAttemptedForTask:"", shotPreviewKey:"" };
   const statuses = {planning:"AI 规划中",queued:"等待渲染",rendering:"逐帧渲染",encoding:"合成 MP4",validating:"校验中",completed:"已完成",failed:"失败",cancelled:"已取消",stalled:"任务中断"};
 
   function reqId() {
@@ -305,7 +305,7 @@
       $("videoOutputTitle").textContent="视频预览";$("videoOutputSubtitle").textContent="生成完成后会在这里播放和下载。";
       $("videoTaskStatus").textContent="等待创作";$("videoTaskStatus").className="video-status-pill idle";
       $("videoProgressBlock").hidden=true;$("videoResultActions").hidden=true;$("videoSceneDetails").hidden=true;
-      $("videoPreview").hidden=true;$("videoPreview").removeAttribute("src");$("videoPreviewEmpty").hidden=false;return;
+      $("videoPreview").hidden=true;$("videoPreview").removeAttribute("src");$("videoPreviewEmpty").hidden=false;clearShotPreviews();return;
     }
     $("videoOutputTitle").textContent=String((task.scene_spec && task.scene_spec.title) || task.prompt || "视频项目").slice(0,120);
     $("videoOutputSubtitle").textContent=task.stage || statuses[task.status] || "视频任务";
@@ -336,6 +336,41 @@
       $("videoPreview").hidden=true;$("videoPreview").removeAttribute("src");delete $("videoPreview").dataset.taskId;$("videoPreviewEmpty").hidden=false;
       $("videoPreviewEmpty").querySelector("strong").textContent=task.delivery_status==="review_pending"?"MP4 已渲染，等待 GPT 画面审查":task.status==="queued"?"场景方案已保存，等待渲染器":(task.status==="failed"?"视频生成失败":(task.status==="cancelled"?"任务已取消":"正在制作你的视频"));
       $("videoPreviewEmpty").querySelector("span").textContent=task.error || task.stage || "任务会保存在账户中";
+    }
+    if(task.status==="completed")void loadShotPreviews(task);
+    else clearShotPreviews();
+  }
+  function clearShotPreviews(){
+    state.shotPreviewKey="";
+    const section=$("videoShotPreviewSection");
+    if(section)section.hidden=true;
+    const list=$("videoShotPreviewList");
+    if(list)list.replaceChildren();
+  }
+  async function loadShotPreviews(task){
+    const key=task.id+":"+(task.output_sha256 || "");
+    if(state.shotPreviewKey===key)return;
+    state.shotPreviewKey=key;
+    const section=$("videoShotPreviewSection");
+    const list=$("videoShotPreviewList");
+    section.hidden=true;list.replaceChildren();
+    try{
+      const result=await api("/api/user/video/tasks/"+encodeURIComponent(task.id)+"/shots");
+      if(state.activeId!==task.id || !state.activeTask || state.activeTask.output_sha256!==task.output_sha256)return;
+      const shots=Array.isArray(result.data)?result.data:[];
+      if(!shots.length){state.shotPreviewKey="";return;}
+      shots.forEach(shot=>{
+        const card=document.createElement("article");card.className="video-shot-preview-card";
+        const image=document.createElement("img");image.loading="lazy";image.alt=String(shot.shot_id || "分镜画面");
+        image.src=shot.preview_url+"?v="+encodeURIComponent(result.output_sha256 || "");
+        const details=document.createElement("div");details.className="video-shot-preview-details";
+        const title=document.createElement("strong");title.textContent=String(shot.shot_id || "分镜");
+        const meta=document.createElement("span");meta.textContent="第 "+shot.start_frame+"–"+shot.end_frame+" 帧 · "+shot.frame_count+" 帧";
+        details.append(title,meta);card.append(image,details);list.appendChild(card);
+      });
+      section.hidden=false;
+    }catch{
+      if(state.activeId===task.id){state.shotPreviewKey="";section.hidden=true;}
     }
   }
   async function loadTask(id){

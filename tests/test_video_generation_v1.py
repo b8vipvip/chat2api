@@ -504,3 +504,48 @@ def test_video_auto_review_scheduler_lifecycle_callbacks(tmp_path):
         assert task.done()
 
     asyncio.run(exercise())
+
+
+def test_shot_preview_api_is_private_and_returns_only_verified_task_assets(tmp_path):
+    import hashlib
+    import json
+
+    app = FastAPI()
+    app.state.settings = SimpleNamespace(data_dir=tmp_path)
+    identity = {"user_id": "user-a"}
+
+    async def resolve_chat_identity(_request):
+        return ({"user_id": identity["user_id"], "is_guest": False},
+                SimpleNamespace(key_id="key-a", scopes=("chat", "models", "files")))
+
+    install_video_generation_v1(app, resolve_chat_identity, lambda _request: True)
+    client = TestClient(app)
+    store = app.state.video_generation_store
+    task = client.post("/api/user/video/tasks", json={"prompt": "Moon"}).json()
+    task_id = task["id"]
+    job = store.jobs_dir / task_id
+    preview_dir = job / "shot_previews"
+    preview_dir.mkdir()
+    (preview_dir / "shot_01.jpg").write_bytes(b"jpeg preview")
+    (job / "render_manifest.json").write_text(json.dumps({
+        "status": "passed",
+        "shots": [{"shot_id": "shot_01", "start_frame": 1, "end_frame": 120,
+                   "frame_count": 120, "preview": "shot_01.jpg"}],
+    }), encoding="utf-8")
+    output = job / "output.mp4"
+    output.write_bytes(b"mp4")
+    digest = hashlib.sha256(output.read_bytes()).hexdigest()
+    store.set_completed(task_id, output, digest, output.stat().st_size)
+
+    response = client.get(f"/api/user/video/tasks/{task_id}/shots")
+    assert response.status_code == 200
+    assert response.json()["output_sha256"] == digest
+    assert response.json()["data"][0]["shot_id"] == "shot_01"
+    preview = client.get(response.json()["data"][0]["preview_url"])
+    assert preview.status_code == 200
+    assert preview.headers["content-type"] == "image/jpeg"
+    assert preview.content == b"jpeg preview"
+
+    identity["user_id"] = "user-b"
+    assert client.get(f"/api/user/video/tasks/{task_id}/shots").status_code == 404
+    assert client.get(f"/api/user/video/tasks/{task_id}/shots/1/preview").status_code == 404

@@ -30,6 +30,10 @@ MAX_OUTPUT_BYTES = 300 * 1024 * 1024
 SHOT_CACHE_RETENTION_SECONDS = max(
     3600, int(os.environ.get("VIDEO_SHOT_CACHE_RETENTION_SECONDS", str(7 * 86400)))
 )
+SHOT_PREVIEW_RETENTION_SECONDS = max(
+    SHOT_CACHE_RETENTION_SECONDS,
+    int(os.environ.get("VIDEO_SHOT_PREVIEW_RETENTION_SECONDS", str(30 * 86400))),
+)
 SHUTDOWN = threading.Event()
 
 
@@ -316,6 +320,7 @@ def render_dimensions(parameters: dict[str, Any]) -> tuple[int, int]:
 def inspect_shot_frames(
     frames_dir: Path, shots: list[dict[str, Any]], parameters: dict[str, Any],
     contact_sheet_path: Path, manifest_path: Path,
+    preview_dir: Path | None = None,
 ) -> dict[str, Any]:
     expected_size = render_dimensions(parameters)
     tiles: list[Image.Image] = []
@@ -339,6 +344,7 @@ def inspect_shot_frames(
                 raise RuntimeError("rendered frame %d is corrupt: %s" % (number, error)) from error
         sample_numbers = sorted({start, (start + end) // 2, end})
         sample_report = []
+        shot_tiles: list[Image.Image] = []
         for number in sample_numbers:
             frame_path = frames_dir / ("frame_%04d.png" % number)
             with Image.open(frame_path) as image:
@@ -355,13 +361,22 @@ def inspect_shot_frames(
                 draw = ImageDraw.Draw(tile)
                 draw.text((8, 190), "%s | frame %d" % (shot["id"], number), fill=(235, 240, 248))
                 tiles.append(tile)
+                shot_tiles.append(tile.copy())
                 sample_report.append({
                     "frame": number, "stddev": round(deviation, 3),
                     "bytes": frame_path.stat().st_size,
                 })
+        preview_name = "shot_%02d.jpg" % (len(shot_reports) + 1)
+        if preview_dir is not None:
+            preview_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            preview = Image.new("RGB", (320, 218 * len(shot_tiles)), (8, 10, 16))
+            for preview_index, tile in enumerate(shot_tiles):
+                preview.paste(tile, (0, preview_index * 218))
+            preview.save(preview_dir / preview_name, format="JPEG", quality=80, optimize=True)
         shot_reports.append({
             "shot_id": shot["id"], "start_frame": start, "end_frame": end,
             "frame_count": len(frame_numbers), "sample_frames": sample_report,
+            "preview": preview_name if preview_dir is not None else "",
             "system_checks": ["all frames exist", "all frames decode", "dimensions match", "sample frames are non-uniform"],
         })
     columns = 3
@@ -485,6 +500,10 @@ def _process_task_locked(task: dict[str, Any]) -> None:
     renderer_version += ":%s:%s" % (blender_binary.st_size, blender_binary.st_mtime_ns)
     for name in ("review_contact_sheet.jpg", "render_manifest.json"):
         (job_dir / name).unlink(missing_ok=True)
+    preview_dir = job_dir / "shot_previews"
+    if preview_dir.is_symlink():
+        raise RuntimeError("unsafe shot preview directory")
+    shutil.rmtree(preview_dir, ignore_errors=True)
     output_path = job_dir / "output.mp4"
     if output_path.exists():
         output_path.unlink()
@@ -569,6 +588,7 @@ def _process_task_locked(task: dict[str, Any]) -> None:
             frames_dir, shots, parameters,
             job_dir / "review_contact_sheet.jpg",
             job_dir / "render_manifest.json",
+            preview_dir,
         )
 
         audio_path = job_dir / "ambience.wav"
@@ -698,6 +718,11 @@ def prune_terminal_shot_caches(now: float | None = None) -> int:
                         continue
                     if target.is_dir():
                         shutil.rmtree(target, ignore_errors=True)
+                        removed += 1
+                if latest_stamp.timestamp() < current_time - SHOT_PREVIEW_RETENTION_SECONDS:
+                    previews = job / "shot_previews"
+                    if not previews.is_symlink() and previews.is_dir():
+                        shutil.rmtree(previews, ignore_errors=True)
                         removed += 1
         except (OSError, ValueError, TypeError, sqlite3.Error):
             continue
