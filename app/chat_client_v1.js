@@ -4575,13 +4575,16 @@
       event.status = "failed";
       event.resultId = callId + "_result";
       event.output = String(error?.message || "插件调用失败").slice(0,500);
-      if (error?.status === 409 && definition?.provider) {
+      if ([409,502].includes(error?.status) && definition?.provider) {
         const providerId = definition.provider;
-        if (/授权已失效|授权已过期/.test(String(error?.message || ""))) {
+        const pluginErrorMessage = String(error?.message || "");
+        const refreshOutcomeUnknown = /刷新令牌.*不确定|消费结果.*不确定/.test(pluginErrorMessage);
+        if (/授权已失效|授权已过期|刷新令牌.*不确定|消费结果.*不确定/.test(pluginErrorMessage)) {
           const providerName = providerId === "github" ? "GitHub" : "Gmail";
           state.pluginCatalog = state.pluginCatalog.map(plugin => plugin?.id === providerId
-            ? {...plugin,reauthorization_required:true,reauthorization_mode:"reconnect",
-              reauthorization_reason:providerName + " 授权已失效，请重新连接账户"}
+            ? {...plugin,reauthorization_required:true,
+              reauthorization_mode:refreshOutcomeUnknown ? "refresh_unknown" : "reconnect",
+              reauthorization_reason:pluginErrorMessage.slice(0,300) || providerName + " 授权已失效，请重新连接账户"}
             : plugin);
           state.selectedPlugins = state.selectedPlugins.filter(value => value !== providerId);
           persistPluginSelection();

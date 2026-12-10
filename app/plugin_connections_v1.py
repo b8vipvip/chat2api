@@ -726,6 +726,7 @@ class PluginOAuthStore:
               account_label TEXT NOT NULL,
               access_token_cipher TEXT NOT NULL,
               refresh_token_cipher TEXT NOT NULL DEFAULT '',
+              refresh_status TEXT NOT NULL DEFAULT 'ready',
               scopes_json TEXT NOT NULL,
               expires_at INTEGER,
               created_at TEXT NOT NULL,
@@ -733,6 +734,21 @@ class PluginOAuthStore:
               PRIMARY KEY(user_id, provider_id)
             );
         """)
+        columns = {
+            str(row["name"])
+            for row in self.db.execute("PRAGMA table_info(plugin_user_connections)").fetchall()
+        }
+        if "refresh_status" not in columns:
+            self.db.execute(
+                "ALTER TABLE plugin_user_connections "
+                "ADD COLUMN refresh_status TEXT NOT NULL DEFAULT 'ready'"
+            )
+        # A process that stopped after sending a rotating refresh token but
+        # before persisting the replacement pair must never replay that token.
+        self.db.execute(
+            "UPDATE plugin_user_connections SET refresh_status='unknown' "
+            "WHERE refresh_status='refreshing'"
+        )
         self.db.commit()
         secure_private_sqlite_files(self.path)
 
@@ -882,8 +898,17 @@ class PluginOAuthStore:
     ) -> None:
         if provider_id not in PROVIDERS or not user_id or not access_token:
             raise PluginConnectionError("Invalid plugin connection")
+        # GitHub refresh tokens are single-use and rotate on every successful
+        # refresh. A new OAuth authorization must not inherit an old token
+        # whose consumption outcome was uncertain. Google/Slack retain their
+        # existing refresh token when their provider omits a replacement.
         existing = self.connection(user_id, provider_id)
-        refresh = str(refresh_token or (existing or {}).get("refresh_token") or "")
+        existing_refresh = (
+            str((existing or {}).get("refresh_token") or "")
+            if existing and str(existing.get("refresh_status") or "ready") == "ready"
+            and provider_id != "github" else ""
+        )
+        refresh = str(refresh_token or existing_refresh or "")
         now = _now_iso()
         with self.lock:
             with self.db:
@@ -891,8 +916,8 @@ class PluginOAuthStore:
                     INSERT INTO plugin_user_connections
                       (user_id, provider_id, provider_subject, account_label,
                        access_token_cipher, refresh_token_cipher, scopes_json,
-                       expires_at, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       expires_at, created_at, updated_at, refresh_status)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready')
                     ON CONFLICT(user_id, provider_id) DO UPDATE SET
                       provider_subject=excluded.provider_subject,
                       account_label=excluded.account_label,
@@ -900,7 +925,9 @@ class PluginOAuthStore:
                       refresh_token_cipher=excluded.refresh_token_cipher,
                       scopes_json=excluded.scopes_json,
                       expires_at=excluded.expires_at,
-                      updated_at=excluded.updated_at
+                      created_at=excluded.created_at,
+                      updated_at=excluded.updated_at,
+                      refresh_status='ready'
                 """, (
                     user_id, provider_id, str(provider_subject)[:256],
                     str(account_label)[:256], self._encrypt(access_token),
@@ -926,29 +953,125 @@ class PluginOAuthStore:
             "provider_subject": row["provider_subject"], "account_label": row["account_label"],
             "access_token": self._decrypt(row["access_token_cipher"]),
             "refresh_token": self._decrypt(row["refresh_token_cipher"]),
+            "refresh_status": str(row["refresh_status"] or "ready"),
             "scopes": _scope_list(scopes), "expires_at": row["expires_at"],
             "created_at": row["created_at"], "updated_at": row["updated_at"],
         }
 
-    def update_access_token(
-        self, user_id: str, provider_id: str, access_token: str,
-        refresh_token: str | None, expires_at: int | None,
-    ) -> None:
-        current = self.connection(user_id, provider_id)
-        if current is None:
-            raise PluginConnectionError("Plugin account is not connected")
-        refresh = str(refresh_token or current["refresh_token"] or "")
+    def begin_refresh(
+        self, user_id: str, provider_id: str, expected_refresh_token: str,
+    ) -> str:
+        """Durably claim one rotating refresh token before making the remote POST."""
         with self.lock:
+            row = self.db.execute("""
+                SELECT refresh_token_cipher, refresh_status
+                FROM plugin_user_connections
+                WHERE user_id=? AND provider_id=?
+            """, (user_id, provider_id)).fetchone()
+            if row is None:
+                return "missing"
+            current_refresh = self._decrypt(row["refresh_token_cipher"])
+            if current_refresh != str(expected_refresh_token or ""):
+                return "changed"
+            status = str(row["refresh_status"] or "ready")
+            if status != "ready":
+                return status
             with self.db:
                 self.db.execute("""
                     UPDATE plugin_user_connections
-                    SET access_token_cipher=?, refresh_token_cipher=?, expires_at=?, updated_at=?
+                    SET refresh_status='refreshing', updated_at=?
+                    WHERE user_id=? AND provider_id=? AND refresh_status='ready'
+                """, (_now_iso(), user_id, provider_id))
+            secure_private_sqlite_files(self.path)
+        return "claimed"
+
+    def mark_refresh_unknown(
+        self, user_id: str, provider_id: str, expected_refresh_token: str,
+    ) -> bool:
+        """Quarantine the exact refresh token after an ambiguous remote outcome."""
+        with self.lock:
+            row = self.db.execute("""
+                SELECT refresh_token_cipher, refresh_status
+                FROM plugin_user_connections
+                WHERE user_id=? AND provider_id=?
+            """, (user_id, provider_id)).fetchone()
+            if row is None or self._decrypt(row["refresh_token_cipher"]) != str(expected_refresh_token or ""):
+                return False
+            status = str(row["refresh_status"] or "ready")
+            if status == "unknown":
+                return True
+            if status != "refreshing":
+                return False
+            with self.db:
+                self.db.execute("""
+                    UPDATE plugin_user_connections
+                    SET refresh_status='unknown', updated_at=?
+                    WHERE user_id=? AND provider_id=? AND refresh_status='refreshing'
+                """, (_now_iso(), user_id, provider_id))
+            secure_private_sqlite_files(self.path)
+        return True
+
+    def reset_refresh_attempt(
+        self, user_id: str, provider_id: str, expected_refresh_token: str,
+    ) -> bool:
+        """Release a refresh claim only when the provider connection was not consumed."""
+        with self.lock:
+            row = self.db.execute("""
+                SELECT refresh_token_cipher, refresh_status
+                FROM plugin_user_connections
+                WHERE user_id=? AND provider_id=?
+            """, (user_id, provider_id)).fetchone()
+            if row is None or self._decrypt(row["refresh_token_cipher"]) != str(expected_refresh_token or ""):
+                return False
+            if str(row["refresh_status"] or "ready") != "refreshing":
+                return False
+            with self.db:
+                self.db.execute("""
+                    UPDATE plugin_user_connections
+                    SET refresh_status='ready', updated_at=?
+                    WHERE user_id=? AND provider_id=? AND refresh_status='refreshing'
+                """, (_now_iso(), user_id, provider_id))
+            secure_private_sqlite_files(self.path)
+        return True
+
+    def update_access_token(
+        self, user_id: str, provider_id: str, access_token: str,
+        refresh_token: str | None, expires_at: int | None,
+        *, expected_refresh_token: str | None = None,
+    ) -> bool:
+        with self.lock:
+            row = self.db.execute("""
+                SELECT refresh_token_cipher, refresh_status
+                FROM plugin_user_connections
+                WHERE user_id=? AND provider_id=?
+            """, (user_id, provider_id)).fetchone()
+            if row is None:
+                raise PluginConnectionError("Plugin account is not connected")
+            current_refresh = self._decrypt(row["refresh_token_cipher"])
+            current_status = str(row["refresh_status"] or "ready")
+            if expected_refresh_token is not None and (
+                current_refresh != expected_refresh_token or current_status != "refreshing"
+            ):
+                return False
+            # GitHub invalidates the previous refresh token on successful
+            # rotation. Never preserve it when a replacement is omitted.
+            refresh = (
+                str(refresh_token or "")
+                if provider_id == "github"
+                else str(refresh_token or current_refresh or "")
+            )
+            with self.db:
+                self.db.execute("""
+                    UPDATE plugin_user_connections
+                    SET access_token_cipher=?, refresh_token_cipher=?, expires_at=?,
+                        refresh_status='ready', updated_at=?
                     WHERE user_id=? AND provider_id=?
                 """, (
                     self._encrypt(access_token), self._encrypt(refresh), expires_at,
                     _now_iso(), user_id, provider_id,
                 ))
             secure_private_sqlite_files(self.path)
+        return True
 
     def list_connections(self, user_id: str) -> dict[str, dict[str, Any]]:
         with self.lock:
@@ -1165,6 +1288,13 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
             public["reauthorization_required"] = False
             public["reauthorization_mode"] = ""
             public["reauthorization_reason"] = ""
+            if connection and str(connection.get("refresh_status") or "ready") == "unknown":
+                public["reauthorization_required"] = True
+                public["reauthorization_mode"] = "refresh_unknown"
+                public["reauthorization_reason"] = (
+                    f"{public['name']} OAuth 刷新令牌的消费结果暂不确定；"
+                    "旧令牌已暂停复用，请重新连接账户。"
+                )
             if provider_id == "github":
                 public["private_access_reauthorization_required"] = bool(
                     connection and scope_transition == "upgrade"
@@ -1486,9 +1616,8 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
         lock = token_refresh_locks.get((user_id, provider_id))
         if lock is None:
             lock = token_refresh_locks.setdefault((user_id, provider_id), asyncio.Lock())
-        # Keep the lock through the provider request and durable token update.
-        # GitHub refresh tokens may rotate on every successful refresh; releasing
-        # the lock before POST lets concurrent 401s consume the same old token.
+        # Keep the lock through provider I/O and durable persistence. The DB
+        # claim below also survives a process crash between rotation and save.
         async with lock:
             connection = store.connection(user_id, provider_id)
             if not connection:
@@ -1501,26 +1630,128 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                 return current_access_token
             if not force_refresh and (not expires_at or int(expires_at) > int(time.time()) + 60):
                 return current_access_token
-            if not connection.get("refresh_token"):
+
+            refresh_token = str(connection.get("refresh_token") or "")
+            refresh_status = str(connection.get("refresh_status") or "ready")
+            provider_name = str(PROVIDERS.get(provider_id, {}).get("name") or "插件")
+            unknown_detail = (
+                f"{provider_name} OAuth 刷新令牌的消费结果暂不确定，"
+                "已持久化暂停复用旧令牌；本轮不会自动重试，请重新连接账户后再继续任务。"
+            )
+            unknown_headers = {
+                **_PRIVATE_HEADERS,
+                "X-Chat2API-OAuth-Refresh-Outcome": "unknown",
+            }
+
+            if refresh_status != "ready":
+                if refresh_status == "refreshing":
+                    try:
+                        store.mark_refresh_unknown(user_id, provider_id, refresh_token)
+                    except Exception:
+                        import logging
+                        logging.getLogger(__name__).exception(
+                            "Plugin OAuth stale refresh claim could not be finalized: provider=%s",
+                            provider_id,
+                        )
+                raise HTTPException(409, unknown_detail, headers=unknown_headers)
+            if not refresh_token:
                 store.disconnect(user_id, provider_id)
                 raise HTTPException(409, "插件授权已过期，请重新连接账户", headers=_PRIVATE_HEADERS)
+
             config = store.provider(provider_id)
             if not config or not config.get("enabled"):
                 raise HTTPException(403, "插件已由管理员停用", headers=_PRIVATE_HEADERS)
-            oauth_refresh_headers = {
-                **_PRIVATE_HEADERS,
-                # Internal scheduler signal: the rotating refresh-token POST may
-                # have reached GitHub, but no usable response was committed.
-                # Do not replay this refresh token automatically.
-                "X-Chat2API-OAuth-Refresh-Outcome": "unknown",
-            }
+
             try:
-                async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=5.0), follow_redirects=False) as client:
+                claim = store.begin_refresh(user_id, provider_id, refresh_token)
+            except Exception as exc:
+                # No provider request has been sent yet, so a failed local
+                # preflight is safe to retry. If the DB committed the claim
+                # before its post-commit hardening failed, release it best-effort.
+                try:
+                    store.reset_refresh_attempt(user_id, provider_id, refresh_token)
+                except Exception:
+                    pass
+                raise HTTPException(
+                    503, "无法安全记录 OAuth 刷新状态，尚未向 GitHub 发送刷新请求，请稍后重试。",
+                    headers={**_PRIVATE_HEADERS, "Retry-After": "2"},
+                ) from exc
+
+            def latest_valid_access_token() -> str | None:
+                latest = store.connection(user_id, provider_id)
+                if not latest or str(latest.get("refresh_status") or "ready") != "ready":
+                    return None
+                changed = (
+                    str(latest.get("access_token") or "") != current_access_token
+                    or str(latest.get("refresh_token") or "") != refresh_token
+                    or str(latest.get("created_at") or "") != str(connection.get("created_at") or "")
+                )
+                latest_expiry = latest.get("expires_at")
+                if changed and (
+                    not latest_expiry or int(latest_expiry) > int(time.time()) + 60
+                ):
+                    return str(latest.get("access_token") or "") or None
+                return None
+
+            if claim != "claimed":
+                latest_token = latest_valid_access_token()
+                if latest_token:
+                    return latest_token
+                if claim == "refreshing":
+                    try:
+                        store.mark_refresh_unknown(user_id, provider_id, refresh_token)
+                    except Exception:
+                        pass
+                if claim in {"refreshing", "unknown"}:
+                    raise HTTPException(409, unknown_detail, headers=unknown_headers)
+                if claim == "changed":
+                    raise HTTPException(409, "插件账户授权已更新，请重新发起本轮任务", headers=_PRIVATE_HEADERS)
+                raise HTTPException(409, "插件账户授权状态已改变，请重新连接账户", headers=_PRIVATE_HEADERS)
+
+            import logging
+            logger = logging.getLogger(__name__)
+
+            def quarantine_refresh() -> None:
+                try:
+                    store.mark_refresh_unknown(user_id, provider_id, refresh_token)
+                except Exception:
+                    # The durable "refreshing" claim remains fail-closed if
+                    # even this status update cannot be committed.
+                    logger.exception(
+                        "Plugin OAuth refresh quarantine persistence failed: provider=%s",
+                        provider_id,
+                    )
+
+            def resolve_refresh_error(error_code: str) -> str | None:
+                if error_code in {"bad_refresh_token", "invalid_grant", "invalid_token"}:
+                    latest_token = latest_valid_access_token()
+                    if latest_token:
+                        return latest_token
+                    store.disconnect(user_id, provider_id)
+                    raise HTTPException(
+                        409, f"{provider_name} 授权已失效，请重新连接账户",
+                        headers=_PRIVATE_HEADERS,
+                    )
+                if error_code in {
+                    "invalid_client", "incorrect_client_credentials",
+                    "unauthorized_client", "unsupported_grant_type",
+                }:
+                    store.reset_refresh_attempt(user_id, provider_id, refresh_token)
+                    raise HTTPException(
+                        502, f"{provider_name} OAuth 客户端配置或授权类型无效，请管理员检查配置。",
+                        headers=_PRIVATE_HEADERS,
+                    )
+                return None
+
+            try:
+                async with httpx.AsyncClient(
+                    timeout=httpx.Timeout(15.0, connect=5.0), follow_redirects=False,
+                ) as client:
                     response = await client.post(
                         PROVIDERS[provider_id]["token_url"],
                         data={
                             "client_id": config["client_id"], "client_secret": config["client_secret"],
-                            "refresh_token": connection["refresh_token"], "grant_type": "refresh_token",
+                            "refresh_token": refresh_token, "grant_type": "refresh_token",
                         },
                         headers={"Accept": "application/json"},
                     )
@@ -1529,61 +1760,90 @@ def install_plugin_connections_v1(app: FastAPI) -> FastAPI:
                     except httpx.HTTPStatusError as exc:
                         try:
                             error_payload = response.json()
-                            refresh_error = error_payload.get("error") if isinstance(error_payload, dict) else None
+                            refresh_error = (
+                                str(error_payload.get("error") or "")
+                                if isinstance(error_payload, dict) else ""
+                            )
                         except (ValueError, AttributeError):
-                            refresh_error = None
-                        if refresh_error in {"invalid_grant", "invalid_token"}:
-                            # Another process may have rotated the token in shared SQLite.
-                            latest = store.connection(user_id, provider_id)
-                            if latest and latest["access_token"] != connection["access_token"] and (
-                                not latest.get("expires_at") or int(latest["expires_at"]) > int(time.time()) + 60
-                            ):
-                                return str(latest["access_token"])
-                            store.disconnect(user_id, provider_id)
-                            raise HTTPException(
-                                409, "插件授权已失效，请重新连接账户", headers=_PRIVATE_HEADERS,
-                            ) from exc
+                            refresh_error = ""
+                        latest_token = resolve_refresh_error(refresh_error)
+                        if latest_token:
+                            return latest_token
                         raise
                     try:
                         payload = response.json()
                     except (ValueError, AttributeError) as exc:
-                        raise HTTPException(
-                            502, "插件授权刷新返回了无效数据；为避免重复消费轮换令牌，本轮不会自动重试。",
-                            headers=oauth_refresh_headers,
-                        ) from exc
+                        quarantine_refresh()
+                        raise HTTPException(502, unknown_detail, headers=unknown_headers) from exc
             except HTTPException:
                 raise
+            except (httpx.ConnectTimeout, httpx.ConnectError, httpx.PoolTimeout) as exc:
+                # These failures occur before an HTTP request can be sent.
+                # Releasing the claim is safe; the caller may retry later.
+                try:
+                    store.reset_refresh_attempt(user_id, provider_id, refresh_token)
+                except Exception:
+                    logger.exception(
+                        "Plugin OAuth pre-connect failure could not release refresh claim: provider=%s",
+                        provider_id,
+                    )
+                raise HTTPException(
+                    503, f"{provider_name} OAuth 服务连接未建立，刷新请求尚未发送，可以安全重试。",
+                    headers={**_PRIVATE_HEADERS, "Retry-After": "2"},
+                ) from exc
             except httpx.HTTPError as exc:
-                import logging
-                logging.getLogger(__name__).warning(
+                latest_token = latest_valid_access_token()
+                if latest_token:
+                    return latest_token
+                quarantine_refresh()
+                logger.warning(
                     "Plugin OAuth refresh outcome unknown: provider=%s error_type=%s upstream_status=%s",
                     provider_id, type(exc).__name__,
                     exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None,
                 )
-                raise HTTPException(
-                    502, "插件授权刷新暂时失败；为避免重复消费轮换令牌，本轮不会自动重试，请稍后重新连接或再次尝试。",
-                    headers=oauth_refresh_headers,
-                ) from exc
+                raise HTTPException(502, unknown_detail, headers=unknown_headers) from exc
+
             if not isinstance(payload, dict):
-                raise HTTPException(
-                    502, "插件授权刷新返回了无效数据；为避免重复消费轮换令牌，本轮不会自动重试。",
-                    headers=oauth_refresh_headers,
-                )
+                quarantine_refresh()
+                raise HTTPException(502, unknown_detail, headers=unknown_headers)
+            refresh_error = str(payload.get("error") or "")
+            latest_token = resolve_refresh_error(refresh_error)
+            if latest_token:
+                return latest_token
             token = str(payload.get("access_token") or "")
             if not token:
-                raise HTTPException(
-                    502, "插件授权刷新未返回 access_token；为避免重复消费轮换令牌，本轮不会自动重试。",
-                    headers=oauth_refresh_headers,
-                )
+                quarantine_refresh()
+                raise HTTPException(502, unknown_detail, headers=unknown_headers)
             try:
                 expires_seconds = int(payload.get("expires_in") or 3600)
             except (TypeError, ValueError, OverflowError):
                 expires_seconds = 3600
             new_expiry = int(time.time()) + max(120, min(expires_seconds, 31_536_000))
-            store.update_access_token(
-                user_id, provider_id, token, payload.get("refresh_token"), new_expiry,
-            )
-            return token
+            try:
+                updated = store.update_access_token(
+                    user_id, provider_id, token, payload.get("refresh_token"), new_expiry,
+                    expected_refresh_token=refresh_token,
+                )
+            except Exception as exc:
+                latest = store.connection(user_id, provider_id)
+                if latest and (
+                    str(latest.get("access_token") or "") == token
+                    and str(latest.get("refresh_status") or "ready") == "ready"
+                ):
+                    return token
+                quarantine_refresh()
+                logger.exception(
+                    "Plugin OAuth rotated credentials could not be persisted: provider=%s",
+                    provider_id,
+                )
+                raise HTTPException(502, unknown_detail, headers=unknown_headers) from exc
+            if updated:
+                return token
+            latest_token = latest_valid_access_token()
+            if latest_token:
+                return latest_token
+            quarantine_refresh()
+            raise HTTPException(409, unknown_detail, headers=unknown_headers)
 
     @app.post("/api/user/plugins/{provider_id}/tools/{tool_name}")
     async def run_plugin_tool(

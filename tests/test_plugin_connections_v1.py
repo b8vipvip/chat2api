@@ -4475,6 +4475,7 @@ def test_github_oauth_refresh_502_is_not_replayed_and_keeps_connection(tmp_path:
         client_secret="gh-secret", private_repos=False,
     )
     calls = []
+
     class FakeResponse:
         def __init__(self, status, payload=None):
             self.status_code = status
@@ -4500,7 +4501,7 @@ def test_github_oauth_refresh_502_is_not_replayed_and_keeps_connection(tmp_path:
             return FakeResponse(502, {"message": "Bad Gateway"})
         async def get(self, url, **kwargs):
             calls.append(("GET", url))
-            raise AssertionError("GitHub API must not be called after OAuth refresh fails")
+            return FakeResponse(200, {"total_count": 0, "items": []})
 
     monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
     with TestClient(app) as client:
@@ -4529,8 +4530,135 @@ def test_github_oauth_refresh_502_is_not_replayed_and_keeps_connection(tmp_path:
         assert saved is not None
         assert saved["access_token"] == "old-access-token"
         assert saved["refresh_token"] == "rotating-refresh-token"
+        assert saved["refresh_status"] == "unknown"
+
+        # A different tool call must not try the same old rotating token again.
+        second = client.post(
+            "/api/user/plugins/github/tools/search_repositories",
+            headers=ORIGIN,
+            json={"query": "another/repository"},
+        )
+        assert second.status_code == 409, second.text
+        assert second.headers.get("X-Chat2API-OAuth-Refresh-Outcome") == "unknown"
+        assert len([call for call in calls if call[0] == "POST"]) == 1
+
+        catalog = client.get("/api/user/plugins")
+        github = next(row for row in catalog.json()["data"] if row["id"] == "github")
+        assert github["connected"] is True
+        assert github["reauthorization_required"] is True
+        assert github["reauthorization_mode"] == "refresh_unknown"
+
+        # A fresh OAuth callback replaces the old grant and clears quarantine.
+        store.save_connection(
+            user["user_id"], "github", "42", "octocat",
+            "new-access-token", "new-refresh-token",
+            ["read:user", "public_repo"], int(time.time()) + 3600,
+        )
+        refreshed = store.connection(user["user_id"], "github")
+        assert refreshed["refresh_status"] == "ready"
+        assert refreshed["access_token"] == "new-access-token"
+        third = client.post(
+            "/api/user/plugins/github/tools/search_repositories",
+            headers=ORIGIN,
+            json={"query": "owner/repo"},
+        )
+        assert third.status_code == 200, third.text
+        assert len([call for call in calls if call[0] == "POST"]) == 1
+        assert len([call for call in calls if call[0] == "GET"]) >= 1
 
 
+def test_github_bad_refresh_token_is_treated_as_expired_not_ambiguous(tmp_path: Path, monkeypatch):
+    app = make_app(tmp_path)
+    store: PluginOAuthStore = app.state.plugin_oauth_store
+    store.save_provider(
+        "github", enabled=True, client_id="gh-client",
+        client_secret="gh-secret", private_repos=False,
+    )
+    calls = []
+
+    class FakeResponse:
+        status_code = 400
+        headers = {}
+        def json(self):
+            return {"error": "bad_refresh_token"}
+        def raise_for_status(self):
+            request = httpx.Request("POST", "https://github.com/login/oauth/access_token")
+            response = httpx.Response(400, request=request, json={"error": "bad_refresh_token"})
+            raise httpx.HTTPStatusError("bad refresh token", request=request, response=response)
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def post(self, url, **kwargs):
+            calls.append(("POST", url))
+            return FakeResponse()
+        async def get(self, url, **kwargs):
+            raise AssertionError("GitHub API must not be called after bad_refresh_token")
+
+    monkeypatch.setattr("app.plugin_connections_v1.httpx.AsyncClient", FakeAsyncClient)
+    with TestClient(app) as client:
+        user = register(client, "github-bad-refresh-token@example.com")
+        store.save_connection(
+            user["user_id"], "github", "42", "octocat",
+            "expired-access-token", "expired-refresh-token",
+            ["read:user", "public_repo"], int(time.time()) - 60,
+        )
+        login = client.post(
+            "/api/user/login",
+            json={"email": "github-bad-refresh-token@example.com", "password": PASSWORD},
+            headers=ORIGIN,
+        )
+        assert login.status_code == 200
+        response = client.post(
+            "/api/user/plugins/github/tools/search_repositories",
+            headers=ORIGIN,
+            json={"query": "owner/repo"},
+        )
+        assert response.status_code == 409, response.text
+        assert "授权已失效" in response.json()["detail"]
+        assert response.headers.get("X-Chat2API-OAuth-Refresh-Outcome") is None
+        assert store.connection(user["user_id"], "github") is None
+        assert calls == [("POST", "https://github.com/login/oauth/access_token")]
+
+
+def test_plugin_oauth_store_quarantines_interrupted_refresh_after_restart(tmp_path: Path):
+    store = PluginOAuthStore(tmp_path)
+    store.save_connection(
+        "user-1", "github", "42", "octocat",
+        "old-access-token", "old-refresh-token",
+        ["read:user", "public_repo"], int(time.time()) - 60,
+    )
+    assert store.begin_refresh("user-1", "github", "old-refresh-token") == "claimed"
+
+    restarted_store = PluginOAuthStore(tmp_path)
+    connection = restarted_store.connection("user-1", "github")
+    assert connection is not None
+    assert connection["refresh_status"] == "unknown"
+    assert connection["refresh_token"] == "old-refresh-token"
+
+
+def test_github_refresh_without_replacement_token_never_keeps_consumed_refresh_token(tmp_path: Path):
+    store = PluginOAuthStore(tmp_path)
+    store.save_connection(
+        "user-1", "github", "42", "octocat",
+        "old-access-token", "old-refresh-token",
+        ["read:user", "public_repo"], int(time.time()) - 60,
+    )
+    assert store.begin_refresh("user-1", "github", "old-refresh-token") == "claimed"
+    updated = store.update_access_token(
+        "user-1", "github", "new-access-token", None,
+        int(time.time()) + 3600, expected_refresh_token="old-refresh-token",
+    )
+    assert updated is True
+    connection = store.connection("user-1", "github")
+    assert connection is not None
+    assert connection["access_token"] == "new-access-token"
+    assert connection["refresh_token"] == ""
+    assert connection["refresh_status"] == "ready"
 
 
 def test_direct_github_write_endpoint_is_blocked_even_with_or_without_a_lease(tmp_path: Path, monkeypatch):
