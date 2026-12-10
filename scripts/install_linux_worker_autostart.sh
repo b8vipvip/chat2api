@@ -177,6 +177,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
+MemoryAccounting=true
 Type=simple
 User=${WORKER_USER}
 Group=${WORKER_USER}
@@ -197,6 +198,7 @@ Description=chat2api Linux worker virtual X display
 After=network.target
 
 [Service]
+MemoryAccounting=true
 Type=simple
 User=${WORKER_USER}
 Group=${WORKER_USER}
@@ -216,6 +218,7 @@ After=network-online.target chat2api-xray.service chat2api-xvfb.service
 Requires=chat2api-xray.service chat2api-xvfb.service
 
 [Service]
+MemoryAccounting=true
 Type=simple
 User=${WORKER_USER}
 Group=${WORKER_USER}
@@ -242,6 +245,7 @@ Wants=network-online.target
 After=network-online.target chat2api-xray.service chat2api-xvfb.service chat2api-chrome.service
 
 [Service]
+MemoryAccounting=true
 Type=oneshot
 EnvironmentFile=-${WATCHDOG_ENV}
 ExecStart=${WATCHDOG_BIN}
@@ -273,6 +277,7 @@ After=chat2api-chrome.service
 Wants=chat2api-chrome.service
 
 [Service]
+MemoryAccounting=true
 Type=oneshot
 EnvironmentFile=-${WATCHDOG_ENV}
 ExecStart=${AUTORELOAD_BIN}

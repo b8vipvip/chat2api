@@ -40,6 +40,7 @@ provision() {
 
   cat >"/etc/systemd/system/${XVFB_UNIT}" <<UNIT
 [Service]
+MemoryAccounting=true
 User=chat2api
 ExecStart=/usr/bin/Xvfb :${DISPLAY_NUM} -screen 0 1920x1080x24 -nolisten tcp -ac
 Restart=always
@@ -52,6 +53,7 @@ UNIT
 Requires=chat2api-xray.service ${XVFB_UNIT}
 After=chat2api-xray.service ${XVFB_UNIT}
 [Service]
+MemoryAccounting=true
 User=chat2api
 Environment=HOME=/home/chat2api
 Environment=DISPLAY=:${DISPLAY_NUM}

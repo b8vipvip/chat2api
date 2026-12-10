@@ -110,6 +110,7 @@ cat >"/etc/systemd/system/$XRAY_UNIT" <<UNIT
 [Unit]
 After=network-online.target
 [Service]
+MemoryAccounting=true
 User=chat2api
 ExecStart=/usr/local/bin/xray run -c ${CONFIG_DIR}/xray.json
 Restart=always
@@ -120,6 +121,7 @@ UNIT
 
 cat >"/etc/systemd/system/$XVFB_UNIT" <<UNIT
 [Service]
+MemoryAccounting=true
 User=chat2api
 ExecStart=/usr/bin/Xvfb :${DISPLAY_NUM} -screen 0 1920x1080x24 -nolisten tcp -ac
 Restart=always
@@ -132,6 +134,7 @@ cat >"/etc/systemd/system/$CHROME_UNIT" <<UNIT
 Requires=${XRAY_UNIT} ${XVFB_UNIT}
 After=${XRAY_UNIT} ${XVFB_UNIT}
 [Service]
+MemoryAccounting=true
 User=chat2api
 Environment=HOME=/home/chat2api
 Environment=DISPLAY=:${DISPLAY_NUM}
@@ -154,6 +157,7 @@ cat >"/etc/systemd/system/$AGENT_UNIT" <<UNIT
 [Unit]
 After=network-online.target ${CHROME_UNIT}
 [Service]
+MemoryAccounting=true
 User=chat2api
 Environment=DISPLAY=:${DISPLAY_NUM}
 Environment=CHAT2API_WORKER_SLOT=${SLOT}
@@ -195,6 +199,7 @@ chmod 640 "$ENV_FILE"
 
 cat >"/etc/systemd/system/${WATCHDOG_UNIT}.service" <<UNIT
 [Service]
+MemoryAccounting=true
 Type=oneshot
 EnvironmentFile=${ENV_FILE}
 ExecStart=${WORKER_DIR}/scripts/linux_worker_watchdog.sh
@@ -209,6 +214,7 @@ WantedBy=timers.target
 UNIT
 cat >"/etc/systemd/system/${AUTORELOAD_UNIT}.service" <<UNIT
 [Service]
+MemoryAccounting=true
 Type=oneshot
 EnvironmentFile=${ENV_FILE}
 ExecStart=${WORKER_DIR}/scripts/linux_extension_autoreload.sh

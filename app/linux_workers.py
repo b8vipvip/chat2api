@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import secrets
 import threading
 from datetime import datetime, timedelta, timezone
@@ -76,6 +77,10 @@ class LinuxWorkerStore:
             return "offline"
 
         metadata = worker.get("metadata") if isinstance(worker.get("metadata"), dict) else {}
+        host_resources = metadata.get("host_resources") if isinstance(metadata.get("host_resources"), dict) else {}
+        if str(host_resources.get("health") or "").lower() == "critical":
+            worker["chatgpt_status"] = "resource_pressure"
+            return "degraded"
         services = metadata.get("services") if isinstance(metadata.get("services"), dict) else {}
         if services and any(services.get(name) is False for name in ("xray", "xvfb", "chrome")):
             worker["chatgpt_status"] = "unavailable"
@@ -169,9 +174,57 @@ class LinuxWorkerStore:
                 worker["network_status"] = _safe_text(payload["network_status"], 80)
 
             incoming = dict(payload.get("metadata") or {}) if isinstance(payload.get("metadata"), dict) else {}
+            # Resource history is server-owned; never accept a client-supplied replacement.
+            incoming.pop("host_resources_history", None)
             existing = dict(worker.get("metadata") or {}) if isinstance(worker.get("metadata"), dict) else {}
             bridge = existing.get("bridge") if isinstance(existing.get("bridge"), dict) else None
             existing.update(incoming)
+            resources = incoming.get("host_resources")
+            if isinstance(resources, dict):
+                try:
+                    sampled_at = int(resources.get("sampled_at_epoch") or 0)
+                except (TypeError, ValueError):
+                    sampled_at = 0
+                history = existing.get("host_resources_history") if isinstance(existing.get("host_resources_history"), list) else []
+                try:
+                    previous_sampled_at = int(history[-1].get("sampled_at_epoch") or 0) if history and isinstance(history[-1], dict) else 0
+                except (TypeError, ValueError):
+                    previous_sampled_at = 0
+                if sampled_at > 0 and sampled_at > previous_sampled_at:
+                    sample: dict[str, Any] = {
+                        "sampled_at_epoch": sampled_at,
+                        "health": _safe_text(resources.get("health"), 16) or "unknown",
+                    }
+                    for key in (
+                        "memory_available_percent", "swap_used_percent", "load_average_1m",
+                        "memory_psi_some_avg10_percent", "memory_psi_full_avg10_percent",
+                    ):
+                        value = resources.get(key)
+                        try:
+                            number = float(value)
+                        except (TypeError, ValueError):
+                            continue
+                        if math.isfinite(number):
+                            sample[key] = round(number, 2)
+                    cgroups = resources.get("cgroups") if isinstance(resources.get("cgroups"), dict) else {}
+                    chrome = cgroups.get("chat2api-chrome.service") if isinstance(cgroups.get("chat2api-chrome.service"), dict) else {}
+                    events = chrome.get("events") if isinstance(chrome.get("events"), dict) else {}
+                    for source_key, target_key in (("current_bytes", "chrome_cgroup_memory_current_bytes"), ("max_bytes", "chrome_cgroup_memory_max_bytes")):
+                        value = chrome.get(source_key)
+                        try:
+                            number = int(value)
+                        except (TypeError, ValueError):
+                            continue
+                        if number >= 0:
+                            sample[target_key] = number
+                    try:
+                        oom_kill = int(events.get("oom_kill") or 0)
+                        if oom_kill >= 0:
+                            sample["chrome_cgroup_oom_kill"] = oom_kill
+                    except (TypeError, ValueError):
+                        pass
+                    history.append(sample)
+                    existing["host_resources_history"] = history[-120:]
             if bridge is not None:
                 existing["bridge"] = bridge
             worker["metadata"] = existing

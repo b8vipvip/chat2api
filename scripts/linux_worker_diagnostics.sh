@@ -322,6 +322,50 @@ printf 'chat2api Linux Worker diagnostic bundle\n'
 printf 'generated_at=%s\n' "$(date -Is)"
 printf 'hostname=%s\n' "$(hostname 2>/dev/null || true)"
 printf 'kernel=%s\n' "$(uname -srmo 2>/dev/null || true)"
+printf '\n===== host memory / pressure =====\n'
+if [[ -r "${STATE_DIR}/host-resources.json" ]]; then
+  printf '%s\n' '--- last watchdog resource snapshot ---'
+  cat "${STATE_DIR}/host-resources.json" 2>/dev/null || true
+fi
+if command -v free >/dev/null 2>&1; then free -b; fi
+if command -v swapon >/dev/null 2>&1; then swapon --show --bytes 2>&1 || true; fi
+printf '%s\n' '--- /proc/meminfo ---'
+grep -E '^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SReclaimable|Shmem|SwapTotal|SwapFree):' /proc/meminfo 2>/dev/null || true
+printf 'loadavg='; cat /proc/loadavg 2>/dev/null || true
+for pressure in memory io cpu; do
+  if [[ -r "/proc/pressure/${pressure}" ]]; then
+    printf '%s\n' "--- /proc/pressure/${pressure} ---"
+    cat "/proc/pressure/${pressure}" 2>/dev/null || true
+  fi
+done
+printf '%s\n' '--- root filesystem ---'
+df -h / 2>&1 || true
+if command -v vmstat >/dev/null 2>&1; then vmstat 1 2 2>&1 || true; fi
+printf '%s\n' '--- top resident processes (no command arguments) ---'
+ps -eo pid,ppid,user,rss,%mem,%cpu,comm --sort=-rss 2>/dev/null | head -n 25 || true
+
+printf '\n===== systemd resource accounting =====\n'
+for unit in "$AGENT_UNIT" "$CHROME_UNIT" "$XRAY_UNIT" "$XVFB_UNIT"; do
+  printf '\n--- %s ---\n' "$unit"
+  systemctl show "$unit" \
+    -p MemoryCurrent -p MemoryPeak -p MemoryHigh -p MemoryMax \
+    -p TasksCurrent -p OOMPolicy -p NRestarts -p CPUUsageNSec \
+    --no-pager 2>/dev/null || true
+done
+printf 'systemd_oomd='
+systemctl is-active systemd-oomd 2>/dev/null || true
+
+printf '\n===== boot history / kernel OOM and stall evidence =====\n'
+journalctl --list-boots --no-pager 2>&1 | tail -n 10 || true
+for boot in -1 0; do
+  printf '\n--- kernel boot=%s (OOM / blocked task / I/O / lockup matches) ---\n' "$boot"
+  journalctl -b "$boot" -k --no-pager -n 260 -o short-iso 2>&1 \
+    | grep -Ei 'out of memory|oom-kill|oom killer|killed process|memory cgroup out of memory|blocked for more than|hung task|I/O error|buffer I/O|ext4.*error|nvme.*(timeout|reset)|soft lockup|hard lockup|watchdog:|segfault' \
+    | tail -n 120 || true
+done | redact
+printf '\n===== systemd-oomd journal =====\n'
+journalctl -u systemd-oomd --since '-24 hours' -n 120 --no-pager -o short-iso 2>&1 | redact || true
+
 printf '\n===== service state =====\n'
 for unit in "${UNITS[@]}" "$WATCHDOG_TIMER" "$AUTORELOAD_TIMER"; do
   printf '%s: ' "$unit"

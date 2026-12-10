@@ -278,6 +278,7 @@ cat >/etc/systemd/system/chat2api-xray.service <<'UNIT'
 [Unit]
 After=network-online.target
 [Service]
+MemoryAccounting=true
 User=chat2api
 ExecStart=/usr/local/bin/xray run -c /etc/chat2api-worker/xray.json
 Restart=always
@@ -287,6 +288,7 @@ WantedBy=multi-user.target
 UNIT
 cat >/etc/systemd/system/chat2api-xvfb.service <<'UNIT'
 [Service]
+MemoryAccounting=true
 User=chat2api
 ExecStart=/usr/bin/Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp -ac
 Restart=always
@@ -298,6 +300,7 @@ cat >/etc/systemd/system/chat2api-chrome.service <<UNIT
 Requires=chat2api-xray.service chat2api-xvfb.service
 After=chat2api-xray.service chat2api-xvfb.service
 [Service]
+MemoryAccounting=true
 User=chat2api
 Environment=HOME=/home/chat2api
 Environment=DISPLAY=:99
@@ -318,6 +321,7 @@ cat >/etc/systemd/system/chat2api-worker-agent.service <<UNIT
 [Unit]
 After=network-online.target chat2api-chrome.service
 [Service]
+MemoryAccounting=true
 User=chat2api
 Environment=DISPLAY=:99
 Environment=CHAT2API_DEVICE_WORKERS=/var/lib/chat2api-worker/controller/workers.json
@@ -364,6 +368,7 @@ STATE_DIR=/var/lib/chat2api-worker
 ENV
 cat >/etc/systemd/system/chat2api-worker-watchdog.service <<'UNIT'
 [Service]
+MemoryAccounting=true
 Type=oneshot
 EnvironmentFile=/etc/default/chat2api-worker-watchdog
 ExecStart=/usr/local/sbin/chat2api-linux-worker-watchdog
@@ -378,6 +383,7 @@ WantedBy=timers.target
 UNIT
 cat >/etc/systemd/system/chat2api-extension-autoreload.service <<'UNIT'
 [Service]
+MemoryAccounting=true
 Type=oneshot
 EnvironmentFile=/etc/default/chat2api-worker-watchdog
 ExecStart=/usr/local/sbin/chat2api-linux-extension-autoreload

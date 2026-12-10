@@ -11,6 +11,8 @@ CHAT2API_SERVER_URL="${CHAT2API_SERVER_URL:-https://chat2api.mv3.cn}"
 STATE_DIR="${STATE_DIR:-/var/lib/chat2api-worker}"
 GENERATION_PROBE="${GENERATION_PROBE:-${REPO_DIR}/scripts/linux_worker_generation_probe.sh}"
 GENERATION_HEALTH_FILE="${GENERATION_HEALTH_FILE:-${STATE_DIR%/}/generation-backend-health.json}"
+RESOURCE_PROBE="${RESOURCE_PROBE:-${REPO_DIR}/scripts/linux_worker_resource_probe.py}"
+RESOURCE_HEALTH_FILE="${RESOURCE_HEALTH_FILE:-${STATE_DIR%/}/host-resources.json}"
 XRAY_UNIT="${XRAY_UNIT:-chat2api-xray.service}"
 XVFB_UNIT="${XVFB_UNIT:-chat2api-xvfb.service}"
 CHROME_UNIT="${CHROME_UNIT:-chat2api-chrome.service}"
@@ -100,6 +102,28 @@ server_health_ready() {
     "${CHAT2API_SERVER_URL%/}/healthz"
 }
 
+
+capture_resource_snapshot() {
+  [[ -f "${RESOURCE_PROBE}" ]] || return 0
+  local output="" health="unknown" temp=""
+  if ! output="$(python3 "${RESOURCE_PROBE}" 2>/dev/null)"; then
+    log WARN "host resource probe failed; continuing service checks"
+    return 0
+  fi
+  [[ -n "${output}" ]] || return 0
+  mkdir -p "${STATE_DIR}"
+  temp="${RESOURCE_HEALTH_FILE}.tmp.$"
+  printf '%s\n' "${output}" >"${temp}"
+  chmod 644 "${temp}" 2>/dev/null || true
+  mv -f "${temp}" "${RESOURCE_HEALTH_FILE}"
+  health="$(printf '%s' "${output}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("health","unknown"))' 2>/dev/null || echo unknown)"
+  case "${health}" in
+    critical) log WARN "host resource pressure is critical: ${output}" ;;
+    warning) log WARN "host resource pressure is elevated: ${output}" ;;
+    *) log INFO "host resource snapshot: ${output}" ;;
+  esac
+}
+
 if [[ "${EUID}" -ne 0 ]]; then
   log ERROR "run as root so failed systemd units can be recovered safely"
   exit 1
@@ -109,6 +133,10 @@ if ! id "${WORKER_USER}" >/dev/null 2>&1; then
   log ERROR "worker user does not exist: ${WORKER_USER}"
   exit 1
 fi
+
+# Capture host pressure before service checks; never restart healthy processes just
+# because memory is tight. The heartbeat and server retain the same telemetry.
+capture_resource_snapshot
 
 # Never recreate a missing or mis-owned production profile automatically. Doing
 # so could silently produce a fresh extension identity and lose the known
