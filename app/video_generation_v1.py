@@ -755,18 +755,39 @@ def install_video_generation_v1(
             raise HTTPException(status_code=403, detail="Web Chat 服务密钥缺少视频生成所需的 chat/models 权限", headers=_PRIVATE_HEADERS)
         return user, principal
 
+    def delivery_view(task: dict[str, Any], user_id: str, owner_key_id: str) -> dict[str, Any]:
+        # Keep renderer completion separate from delivery approval. The legacy
+        # direct-scene endpoint has no multi-stage plan and retains its contract.
+        if task.get("status") != "completed":
+            return task
+        workflow = getattr(app.state, "video_project_workflow_store", None)
+        project = workflow.get(task["id"], user_id, owner_key_id) if workflow else None
+        if project and (project.get("plan") or project.get("audit")):
+            review = project.get("review") or {}
+            approved = bool(project.get("audit")) and review.get("approved") is True
+            reviewed_sha = review.get("output_sha256")
+            if reviewed_sha and reviewed_sha != task.get("output_sha256"):
+                approved = False
+            if not approved:
+                task = {**task, "download_url": None, "delivery_status": "review_pending"}
+            else:
+                task = {**task, "delivery_status": "approved"}
+        return task
+
     def task_or_404(task_id: str, user_id: str, owner_key_id: str):
         if not _TASK_ID_RE.fullmatch(task_id):
             raise HTTPException(status_code=404, detail="video task not found", headers=_PRIVATE_HEADERS)
         task = store.get_task(task_id, user_id, owner_key_id)
         if task is None:
             raise HTTPException(status_code=404, detail="video task not found", headers=_PRIVATE_HEADERS)
-        return task
+        return delivery_view(task, user_id, owner_key_id)
 
     @app.get("/api/user/video/tasks")
     async def user_video_tasks(request: Request, limit: int = 30) -> Response:
         user, principal = await identity(request)
-        return JSONResponse({"data": store.list_tasks(str(user["user_id"]), principal.key_id, limit)},
+        user_id = str(user["user_id"])
+        tasks = store.list_tasks(user_id, principal.key_id, limit)
+        return JSONResponse({"data": [delivery_view(task, user_id, principal.key_id) for task in tasks]},
                             headers=_PRIVATE_HEADERS)
 
     @app.post("/api/user/video/tasks")
@@ -1086,6 +1107,8 @@ def install_video_generation_v1(
         task = task_or_404(task_id, str(user["user_id"]), principal.key_id)
         if task["status"] != "completed":
             raise HTTPException(status_code=409, detail="video is not ready", headers=_PRIVATE_HEADERS)
+        if task.get("delivery_status") == "review_pending":
+            raise HTTPException(status_code=409, detail="视频尚未通过最终画面审查", headers=_PRIVATE_HEADERS)
         output = store.output_for_task(task)
         if output is None:
             raise HTTPException(status_code=404, detail="video output unavailable", headers=_PRIVATE_HEADERS)

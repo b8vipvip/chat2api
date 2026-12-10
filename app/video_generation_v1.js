@@ -119,7 +119,7 @@
       const button=document.createElement("button");button.type="button";button.className="conversation-item"+(task.id===state.activeId?" active":"");
       const wrapper=document.createElement("span");wrapper.style.minWidth="0";wrapper.style.flex="1";
       const title=document.createElement("span");title.className="conversation-title";title.textContent=String(task.prompt || "未命名视频").slice(0,42);
-      const status=document.createElement("span");status.className="video-project-status";status.textContent=statuses[task.status] || task.status;
+      const status=document.createElement("span");status.className="video-project-status";status.textContent=taskStatus(task);
       wrapper.append(title,status);button.appendChild(wrapper);button.addEventListener("click",()=>loadTask(task.id));root.appendChild(button);
     });
   }
@@ -296,6 +296,9 @@
     }catch(err){error(err.message || "GitHub 同步失败");}
     finally{busy(false);if(state.project)renderProject(state.project);}
   }
+  function taskStatus(task){
+    return task.delivery_status==="review_pending"?"等待画面审查":(statuses[task.status] || task.status);
+  }
   function renderTask(task){
     state.activeTask=task || null;
     if(!task){
@@ -306,10 +309,10 @@
     }
     $("videoOutputTitle").textContent=String((task.scene_spec && task.scene_spec.title) || task.prompt || "视频项目").slice(0,120);
     $("videoOutputSubtitle").textContent=task.stage || statuses[task.status] || "视频任务";
-    $("videoTaskStatus").textContent=statuses[task.status] || task.status;
+    $("videoTaskStatus").textContent=taskStatus(task);
     const active=["planning","queued","rendering","encoding","validating"].includes(task.status);
     const failed=["failed","cancelled","stalled"].includes(task.status);
-    $("videoTaskStatus").className="video-status-pill "+(task.status==="completed"?"success":(failed?"failed":(active?"running":"idle")));
+    $("videoTaskStatus").className="video-status-pill "+(task.status==="completed" && task.download_url?"success":(failed?"failed":(active || task.delivery_status==="review_pending"?"running":"idle")));
     $("videoProgressBlock").hidden=!(active || failed);
     $("videoProgressStage").textContent=task.stage || statuses[task.status] || "";
     const progress=Math.max(0,Math.min(100,Number(task.progress || 0)));
@@ -321,16 +324,17 @@
     $("videoCancelButton").hidden=!active;
     $("videoRetryRenderButton").hidden=!(["failed","stalled"].includes(task.status) && task.scene_spec && !task.cancel_requested && task.stage!=="最终画面检查未通过");
     $("videoRetryRenderButton").disabled=state.busy;
-    $("videoResultActions").hidden=task.status!=="completed";
+    $("videoResultActions").hidden=task.status!=="completed" || !task.download_url;
     $("videoSceneDetails").hidden=!task.scene_spec;
     if(task.scene_spec)$("videoSceneSpec").textContent=JSON.stringify(task.scene_spec,null,2);
     if(task.status==="completed" && task.download_url){
       $("videoDownloadButton").href=task.download_url;
-      if($("videoPreview").dataset.taskId!==task.id){$("videoPreview").src=task.download_url;$("videoPreview").dataset.taskId=task.id;}
+      const previewKey=task.id+":"+(task.output_sha256 || "");
+      if($("videoPreview").dataset.taskId!==previewKey){$("videoPreview").src=task.download_url;$("videoPreview").dataset.taskId=previewKey;}
       $("videoPreview").hidden=false;$("videoPreviewEmpty").hidden=true;
     }else{
-      $("videoPreview").hidden=true;$("videoPreviewEmpty").hidden=false;
-      $("videoPreviewEmpty").querySelector("strong").textContent=task.status==="queued"?"场景方案已保存，等待渲染器":(task.status==="failed"?"视频生成失败":(task.status==="cancelled"?"任务已取消":"正在制作你的视频"));
+      $("videoPreview").hidden=true;$("videoPreview").removeAttribute("src");delete $("videoPreview").dataset.taskId;$("videoPreviewEmpty").hidden=false;
+      $("videoPreviewEmpty").querySelector("strong").textContent=task.delivery_status==="review_pending"?"MP4 已渲染，等待 GPT 画面审查":task.status==="queued"?"场景方案已保存，等待渲染器":(task.status==="failed"?"视频生成失败":(task.status==="cancelled"?"任务已取消":"正在制作你的视频"));
       $("videoPreviewEmpty").querySelector("span").textContent=task.error || task.stage || "任务会保存在账户中";
     }
   }
@@ -363,13 +367,14 @@
   }
   async function maybeReviewRenderedTask(task,force){
     if(!task || task.status!=="completed" || !state.project || !state.project.audit)return;
-    if(state.project.review && state.project.review.approved===true)return;
+    if(state.project.review && state.project.review.approved===true && task.delivery_status!=="review_pending")return;
     if(state.reviewing)return;
     if(!force && state.reviewAttemptedForTask===task.id)return;
     state.reviewAttemptedForTask=task.id;state.reviewing=true;
     if(state.project)renderProject(state.project);
     try{
       const result=await api("/api/user/video/projects/"+encodeURIComponent(task.id)+"/render-review",{method:"POST"});
+      if(state.activeId!==task.id)return;
       state.project=result.project;renderTask(result.task);renderProject(state.project);
       if(result.review_status==="repair_queued"){
         // The repaired render is the same task ID; allow its new completed

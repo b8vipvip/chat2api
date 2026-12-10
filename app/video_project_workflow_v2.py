@@ -890,12 +890,16 @@ def install_video_project_workflow_v2(app: Any, video_store: Any,
         project = workflow.get(task_id, str(user["user_id"]), principal.key_id)
         if project is None:
             raise HTTPException(404, detail="video project not found", headers=_PRIVATE_HEADERS)
-        if project.get("review") and project["review"].get("approved") is True:
-            return JSONResponse({
-                "project": project, "task": task, "review_status": "approved",
-            }, headers=_PRIVATE_HEADERS)
+        if not project.get("audit"):
+            raise HTTPException(409, detail="最终工程审查尚未完成", headers=_PRIVATE_HEADERS)
         if task.get("status") != "completed" or video_store.output_for_task(task) is None:
             raise HTTPException(409, detail="MP4 尚未完成或未通过文件完整性校验", headers=_PRIVATE_HEADERS)
+        if project.get("review") and project["review"].get("approved") is True:
+            if task.get("delivery_status") == "approved":
+                return JSONResponse({
+                    "project": project, "task": task, "review_status": "approved",
+                }, headers=_PRIVATE_HEADERS)
+            raise HTTPException(409, detail="审查记录与当前视频不一致", headers=_PRIVATE_HEADERS)
         job_dir = video_store.jobs_dir / task_id
         contact_sheet = job_dir / "review_contact_sheet.jpg"
         manifest_path = job_dir / "render_manifest.json"
@@ -958,6 +962,7 @@ def install_video_project_workflow_v2(app: Any, video_store: Any,
                 review = {
                     "approved": True, "attempt": attempt, "review_notes": notes,
                     "issues": issues, "reviewed_at": time.time(),
+                    "output_sha256": task.get("output_sha256"),
                 }
                 workflow.save_review(
                     task_id, token, review, "reviewed", render_manifest=render_manifest,
@@ -967,7 +972,8 @@ def install_video_project_workflow_v2(app: Any, video_store: Any,
                 )
                 return JSONResponse({
                     "project": workflow.get(task_id, str(user["user_id"]), principal.key_id),
-                    "task": task, "review_status": "approved",
+                    "task": task_or_404(task_id, str(user["user_id"]), principal.key_id),
+                    "review_status": "approved",
                 }, headers=_PRIVATE_HEADERS)
 
             if attempt >= 3 or not isinstance(result.get("scene_spec"), dict):

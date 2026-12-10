@@ -396,3 +396,42 @@ def test_retry_failed_render_keeps_scene_and_owner_scope(tmp_path):
     store.set_renderer_progress(task_id, status="failed", stage="最终画面检查未通过", progress=0)
     with pytest.raises(ValueError):
         store.retry_render(task_id, "user-a", "key-a")
+
+
+def test_multi_stage_download_requires_visual_review(tmp_path):
+    import hashlib
+    app = FastAPI()
+    app.state.settings = SimpleNamespace(data_dir=tmp_path)
+
+    async def resolve_chat_identity(_request):
+        return ({"user_id": "user-a", "is_guest": False},
+                SimpleNamespace(key_id="key-a", scopes=("chat", "models", "files")))
+
+    install_video_generation_v1(app, resolve_chat_identity, lambda _request: True)
+    client = TestClient(app)
+    store = app.state.video_generation_store
+    workflow = app.state.video_project_workflow_store
+    task = client.post("/api/user/video/tasks", json={"prompt": "Moon"}).json()
+    task_id = task["id"]
+    # Seed persisted project metadata to simulate a renderer-complete project.
+    with workflow.db() as conn:
+        conn.execute("UPDATE projects SET plan_json=?,audit_json=? WHERE task_id=?",
+                     ('{"title":"Moon"}', '{"approved":true}', task_id))
+    path = store.jobs_dir / task_id / "output.mp4"
+    path.write_bytes(b"test mp4 payload")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    store.set_completed(task_id, path, digest, path.stat().st_size)
+    url = f"/api/user/video/tasks/{task_id}"
+    assert client.get(url).json()["delivery_status"] == "review_pending"
+    assert client.get(url).json()["download_url"] is None
+    assert client.get(url + "/download").status_code == 409
+    assert client.get("/api/user/video/tasks").json()["data"][0]["download_url"] is None
+    with workflow.db() as conn:
+        conn.execute("UPDATE projects SET review_json=?,status='reviewed' WHERE task_id=?",
+                     ('{"approved":true,"output_sha256":"' + digest + '"}', task_id))
+    assert client.get(url).json()["delivery_status"] == "approved"
+    assert client.get(url + "/download").status_code == 200
+    with workflow.db() as conn:
+        conn.execute("UPDATE projects SET review_json=? WHERE task_id=?",
+                     ('{"approved":true,"output_sha256":"stale"}', task_id))
+    assert client.get(url + "/download").status_code == 409
