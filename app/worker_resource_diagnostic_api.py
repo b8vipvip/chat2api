@@ -680,7 +680,8 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
             write_job(latest)
         finally:
             lock_key = str(record.get("controller_worker_id") or worker_id)
-            locks.pop(lock_key, None)
+            if locks.get(lock_key) == job_id:
+                locks.pop(lock_key, None)
             tasks.pop(job_id, None)
 
     @app.get("/bootstrap/worker-resource-diagnostic.json", include_in_schema=False)
@@ -746,15 +747,20 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
         lock_key = str(info.get("controller_id") or canonical)
         if lock_key in locks:
             raise HTTPException(409, "该设备正在执行资源监控，请停止监控后再更新工具")
-        _, manifest = tool_source()
-        result = await worker_command(canonical, "resource_tool_update", {}, timeout=60)
-        if result.get("sha256") != manifest["sha256"]:
-            raise HTTPException(409, "worker_resource_tool_sha256_mismatch")
-        return {
-            "worker_id": display,
-            "tool": {key: result.get(key) for key in ("installed", "version", "sha256", "bytes", "updated", "source")},
-            "latest": manifest,
-        }
+        locks[lock_key] = "updating"
+        try:
+            _, manifest = tool_source()
+            result = await worker_command(canonical, "resource_tool_update", {}, timeout=60)
+            if result.get("sha256") != manifest["sha256"]:
+                raise HTTPException(409, "worker_resource_tool_sha256_mismatch")
+            return {
+                "worker_id": display,
+                "tool": {key: result.get(key) for key in ("installed", "version", "sha256", "bytes", "updated", "source")},
+                "latest": manifest,
+            }
+        finally:
+            if locks.get(lock_key) == "updating":
+                locks.pop(lock_key, None)
 
     @app.post("/api/admin/worker-tools/resource/jobs")
     async def create_resource_job(request: Request):
@@ -765,29 +771,34 @@ def install_worker_resource_diagnostics(app: FastAPI) -> FastAPI:
         lock_key = str(info.get("controller_id") or canonical)
         if lock_key in locks:
             raise HTTPException(409, "该设备已有资源监控会话正在运行")
-        # Verify the independently installed collector before creating a job.
-        installed = await worker_command(canonical, "resource_tool_version", {}, timeout=15)
-        _, manifest = tool_source()
-        if installed.get("sha256") != manifest["sha256"]:
-            raise HTTPException(409, "资源诊断工具未安装或不是最新版本，请先点击「更新诊断工具」")
         job_id = os.urandom(16).hex()
-        now = int(time.time())
-        record = {
-            "job_id": job_id, "canonical_worker_id": canonical,
-            "controller_worker_id": lock_key,
-            "worker_id": display,
-            "device_name": str(info["entry"].get("name") or info["entry"].get("hostname") or display)[:80],
-            "worker_slot": info["slot"],
-            "status": "running", "stage": "monitoring", "percent": 1,
-            "monitor_scope": "whole-linux-device",
-            "monitor_samples": [], "monitor_sample_count": 0, "monitor_latest": None,
-            "started_at": now, "created_at": now, "updated_at": now,
-            "tool_version": installed.get("version"),
-        }
-        write_job(record)
+        # Reserve the device before waiting for the collector RPC.
         locks[lock_key] = job_id
-        tasks[job_id] = asyncio.create_task(run_job(job_id))
-        return {"job": public(record)}
+        try:
+            # Verify the independently installed collector before creating a job.
+            installed = await worker_command(canonical, "resource_tool_version", {}, timeout=15)
+            _, manifest = tool_source()
+            if installed.get("sha256") != manifest["sha256"]:
+                raise HTTPException(409, "资源诊断工具未安装或不是最新版本，请先点击「更新诊断工具」")
+            now = int(time.time())
+            record = {
+                "job_id": job_id, "canonical_worker_id": canonical,
+                "controller_worker_id": lock_key,
+                "worker_id": display,
+                "device_name": str(info["entry"].get("name") or info["entry"].get("hostname") or display)[:80],
+                "worker_slot": info["slot"],
+                "status": "running", "stage": "monitoring", "percent": 1,
+                "monitor_scope": "whole-linux-device",
+                "monitor_samples": [], "monitor_sample_count": 0, "monitor_latest": None,
+                "started_at": now, "created_at": now, "updated_at": now,
+                "tool_version": installed.get("version"),
+            }
+            write_job(record)
+            tasks[job_id] = asyncio.create_task(run_job(job_id))
+            return {"job": public(record)}
+        finally:
+            if job_id not in tasks and locks.get(lock_key) == job_id:
+                locks.pop(lock_key, None)
 
     @app.get("/api/admin/worker-tools/resource/jobs")
     async def list_resource_jobs(request: Request, limit: int = 40):

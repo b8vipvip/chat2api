@@ -220,3 +220,65 @@ def test_device_monitor_event_deltas_compare_host_and_all_slot_counters() -> Non
     assert result["cgroups"]["chat2api-chrome.service"]["high"] == 3
     assert result["cgroups"]["chat2api-chrome-slot2.service"]["high"] == 4
     assert result["observed_event_count"] == 1
+
+
+def test_device_job_reservation_spans_collector_rpcs(tmp_path):
+    import asyncio
+    import hashlib
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from app.worker_resource_diagnostic_api import install_worker_resource_diagnostics
+
+    async def scenario(first_command):
+        first, other = "wrk_slot001", "wrk_slot002"
+        app = FastAPI()
+        data_dir = tmp_path / first_command
+        app.state.settings = SimpleNamespace(data_dir=data_dir, api_key="test-key")
+        app.state.linux_workers = SimpleNamespace(data={"workers": {
+            first: {"metadata": {"device_controller_revision": 130, "worker_slot": 1}},
+            other: {"metadata": {"controller_worker_id": first, "worker_slot": 2}},
+        }})
+        app.state.worker_sockets = {first: object()}
+        digest = hashlib.sha256(Path(tool.__file__).read_bytes()).hexdigest()
+        started, release = asyncio.Event(), asyncio.Event()
+        commands = []
+
+        async def send(worker_id, command_name, arguments, **kwargs):
+            commands.append(command_name)
+            if len(commands) == 1:
+                started.set()
+                await release.wait()
+            return {"result": {"ok": True, "sha256": digest, "version": "1.1.0"}}
+
+        app.state.send_linux_worker_command = send
+        install_worker_resource_diagnostics(app)
+        base = "/api/admin/worker-tools/resource"
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test",
+            headers={"Authorization": "Bearer test-key"},
+        ) as client:
+            request = (
+                client.post(base + "/jobs", json={"worker_id": first})
+                if first_command == "resource_tool_version"
+                else client.post(f"{base}/workers/{first}/update")
+            )
+            pending = asyncio.create_task(request)
+            try:
+                await asyncio.wait_for(started.wait(), timeout=3)
+                assert (await client.post(base + "/jobs", json={"worker_id": other})).status_code == 409
+                assert (await client.post(f"{base}/workers/{other}/update")).status_code == 409
+                assert commands == [first_command]
+            finally:
+                release.set()
+                finished = await pending
+            assert finished.status_code == 200
+            if first_command == "resource_tool_version":
+                assert len(list((data_dir / "worker_resource_diagnostics").glob("*.json"))) == 1
+            else:
+                assert (await client.post(base + "/jobs", json={"worker_id": other})).status_code == 200
+
+    asyncio.run(scenario("resource_tool_version"))
+    asyncio.run(scenario("resource_tool_update"))
