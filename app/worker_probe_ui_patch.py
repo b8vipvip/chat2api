@@ -30,8 +30,69 @@ PANEL = r'''
 #nativePageTimeline {margin:8px 0;border:1px solid rgba(125,145,165,.22);border-radius:8px;padding:8px 12px}
 #nativePageTimeline ol {margin:6px 0 0 20px;max-height:220px;overflow:auto;font-family:monospace;font-size:12px}
 #nativePageTimeline li {padding:2px 0}
+#view-worker-tools .worker-tool-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0}
+#view-worker-tools .worker-tool-card {display:grid;gap:6px;text-align:left;white-space:normal;min-width:0;padding:14px;border:1px solid var(--line);border-radius:12px;background:#0c1526;color:var(--text);cursor:pointer}
+#view-worker-tools .worker-tool-card[aria-pressed="true"] {border-color:#5e9cff;background:#142847;box-shadow:inset 0 0 0 1px #5e9cff}
+#view-worker-tools .worker-tool-card strong {font-size:14px}
+#view-worker-tools .worker-tool-card small {color:var(--muted);line-height:1.5}
+#resourceToolMetrics {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:12px 0}
+#resourceToolMetrics .card {min-width:0}
+#resourceToolMetrics .n {font-size:22px;overflow-wrap:anywhere}
+#resourceToolHistory,#resourceToolRecords {max-height:360px;overflow:auto}
+#resourceToolHistory table,#resourceToolRecords table {min-width:720px}
+#resourceToolStatus {margin:8px 0}
+#resourceToolProgress {border:1px solid var(--line);border-radius:10px;padding:10px;margin:10px 0}
+@media(max-width:900px){#view-worker-tools .worker-tool-grid{grid-template-columns:1fr}#resourceToolMetrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style>
-<div class="panel" id="nativePageToolPanel">
+<div class="panel" id="workerToolCatalog">
+  <h2 style="margin:0 0 4px">Worker 诊断与运维工具</h2>
+  <p class="muted">按需选择一个工具并单独执行。工具之间相互隔离；开始某项诊断不会自动运行其它工具，也不会抢占 Worker 请求窗口。</p>
+  <div class="worker-tool-grid" role="group" aria-label="选择 Worker 工具">
+    <button type="button" class="worker-tool-card" data-worker-tool-select="resource" aria-pressed="true">
+      <strong>资源占用取证</strong><small>Linux · 内存 / Swap / PSI / 进程 PSS / Chrome / cgroup / OOM 与系统卡顿证据</small><span class="pill ok">本次使用</span>
+    </button>
+    <button type="button" class="worker-tool-card" data-worker-tool-select="native-page" aria-pressed="false">
+      <strong>原生页面诊断</strong><small>Windows / Linux · 指定请求或 ChatGPT 历史链接，单独采集页面 DOM 与渲染证据</small><span class="pill">按需执行</span>
+    </button>
+    <button type="button" class="worker-tool-card" data-worker-tool-select="probes" aria-pressed="false">
+      <strong>请求过程探针</strong><small>按 Worker 策略采集新请求的网络、DOM、媒体交付等证据，不会在此页面自动启动</small><span class="pill">策略控制</span>
+    </button>
+  </div>
+</div>
+<div class="panel" id="resourceToolPanel" style="margin-top:10px">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+    <h2 style="margin:0">资源占用取证 <span class="muted" style="font-size:12px;font-weight:normal">独立 Linux Worker 工具</span></h2>
+    <span class="pill">只读采集 · 不重启服务</span>
+  </div>
+  <p class="muted">采集当前主机内存、Swap、CPU / I/O / Memory PSI、全部重点进程 RSS / PSS / USS、Chrome 子进程分类、systemd / cgroup 峰值、CDP 标签页计数，以及当前和上一启动周期的 OOM、阻塞任务与磁盘错误。另附服务端保留的最近 120 次心跳资源采样。</p>
+  <div class="native-tool-bar">
+    <label for="resourceToolWorker">目标 Worker</label>
+    <select id="resourceToolWorker"><option value="">选择 Linux Worker</option></select>
+    <button class="action" id="resourceToolVersion">检查版本</button>
+    <button class="action" id="resourceToolUpdate">更新诊断工具</button>
+    <button class="action" id="resourceToolRefresh">刷新</button>
+    <button class="action good" id="resourceToolStart">开始资源取证</button>
+  </div>
+  <p id="resourceToolStatus" class="muted" role="status">请选择 Linux Worker。首次使用请先更新独立诊断工具；更新仅替换采集脚本，不重启 Chrome。</p>
+  <div id="resourceToolMetrics">
+    <div class="card"><div class="muted">最近可用内存</div><div class="n" id="resourceMetricMemory">—</div><div class="muted" id="resourceMetricMemoryTime">尚无心跳采样</div></div>
+    <div class="card"><div class="muted">Swap 使用率</div><div class="n" id="resourceMetricSwap">—</div><div class="muted">主机级</div></div>
+    <div class="card"><div class="muted">Memory PSI some</div><div class="n" id="resourceMetricPsi">—</div><div class="muted">avg10</div></div>
+    <div class="card"><div class="muted">Chrome cgroup 内存</div><div class="n" id="resourceMetricChrome">—</div><div class="muted" id="resourceMetricOom">OOM kill：—</div></div>
+  </div>
+  <div class="panel" style="margin-top:10px">
+    <h3 style="margin:0 0 6px">最近 30 分钟资源心跳</h3>
+    <p class="muted">每约 15 秒一条，最多保留 120 条。设备离线前已到达服务端的采样仍可导出。</p>
+    <div id="resourceToolHistory" class="scroll"><table><thead><tr><th>采样时间</th><th>健康</th><th>可用内存</th><th>Swap</th><th>Memory PSI</th><th>Chrome cgroup</th><th>OOM Kill</th></tr></thead><tbody id="resourceToolHistoryRows"><tr><td colspan="7">尚无资源心跳历史</td></tr></tbody></table></div>
+  </div>
+  <div id="resourceToolProgress" aria-live="polite">尚未开始资源取证。</div>
+  <div class="panel" style="margin-top:10px">
+    <h3 style="margin:0 0 6px">资源取证运行记录</h3>
+    <div id="resourceToolRecords" class="scroll"><table><thead><tr><th>时间</th><th>Worker</th><th>状态</th><th>耗时</th><th>关键摘要</th><th>操作</th></tr></thead><tbody id="resourceToolRecordRows"><tr><td colspan="6">暂无资源取证记录</td></tr></tbody></table></div>
+  </div>
+  <p class="muted">隐私边界：不采集浏览器标题、会话 ID、Cookie、环境变量、原始进程命令行或网络请求正文；不会执行页面探针、模型请求或自动修复。</p>
+</div>
+<div class="panel hidden" id="nativePageToolPanel">
   <h2 style="margin:0 0 4px">原生页面诊断 <span class="muted" style="font-size:12px;font-weight:normal">独立 Worker 工具</span></h2>
   <div class="native-tool-bar">
     <label for="nativePageWorker">Worker</label>
@@ -65,7 +126,7 @@ PANEL = r'''
     <th>诊断任务</th><th>请求 ID / 历史链接</th><th>Worker ID</th><th>工具版本</th><th>状态/结果</th><th>进度</th><th>操作</th>
   </tr></thead><tbody id="nativePageRecords"></tbody></table></div>
 </div>
-<div class="panel" style="margin-top:10px">
+<div class="panel hidden" id="workerProbeToolsPanel" style="margin-top:10px">
   <details class="native-tool-details" id="workerProbePolicyDetails">
     <summary>基础探针工具与 Worker 有效配置（点击展开）</summary>
     <div class="native-tool-bar">
