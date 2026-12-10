@@ -126,7 +126,7 @@ def test_resource_tool_manifest_and_worker_command_allowlist_are_fixed() -> None
     assert 'resource_diagnostic_collect' in api
     assert 'resourceToolWorkers' in ui
     assert 'resourceToolDownload' in ui
-    assert 'selectWorkerTool("resource")' in ui
+    assert 'selectWorkerTool("resource",false)' in ui
 
 
 def test_resource_tool_never_exports_raw_browser_or_process_secrets() -> None:
