@@ -184,7 +184,7 @@
     const log = $("updLogs");
     if (log) log.scrollTop = log.scrollHeight;
     $("updStart").disabled = running || !data.updater_installed;
-    $("updStart").textContent = running ? (operation === "restore" ? "正在恢复定版…" : operation === "pin" ? "正在创建定版…" : "服务端正在更新…") : "检查并智能更新";
+    $("updStart").textContent = running ? (operation === "restore" ? "正在恢复定版…" : operation === "pin" ? "正在创建定版…" : operation === "remove-pin" ? "正在移除定版…" : "服务端正在更新…") : "检查并智能更新";
     $("updPin").disabled = running || !canPin;
     $("updPin").textContent = running && operation === "pin" ? "定版中…" : "定版";
     $("updUseBuildCache").disabled = running;

@@ -63,3 +63,26 @@ def test_remove_pin_keeps_other_pins_and_running_commit(tmp_path):
     assert git(repo,"rev-parse","HEAD")==sha
     with pytest.raises(FileNotFoundError): pins.verify_pin(repo,data,a["id"])
     with pytest.raises(ValueError): pins.remove_pin(data,"../bad")
+
+
+
+def test_pin_removal_recovers_crash_after_index_commit(tmp_path, monkeypatch):
+    repo,sha=repository(tmp_path); data=tmp_path/"data"; data.mkdir()
+    entry=pins.create_pin(repo,data,pin_id="pin_6123456789abcdef01",commit_sha=sha,version="0.22.320")
+    keep=pins.create_pin(repo,data,pin_id="pin_7123456789abcdef01",commit_sha=sha,version="0.22.320")
+    bundle=data/"server-pinned-releases"/entry["bundle_file"]
+    original=Path.unlink
+    def crash(self,*args,**kwargs):
+        if self==bundle:
+            raise OSError("simulated power loss")
+        return original(self,*args,**kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path,"unlink",crash)
+        with pytest.raises(OSError,match="simulated power loss"):
+            pins.remove_pin(data,entry["id"])
+    assert bundle.exists()
+    assert pins.recover_pending_removals(data)==[entry["id"]]
+    assert not bundle.exists()
+    assert pins.remove_pin(data,entry["id"])=={"id":entry["id"],"removed":True}
+    assert pins.recover_pending_removals(data)==[]
+    assert pins.verify_pin(repo,data,keep["id"])["commit"]==sha

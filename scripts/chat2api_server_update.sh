@@ -634,6 +634,8 @@ case "$REQUEST_ACTION" in
   *) log "unsupported updater action: $REQUEST_ACTION"; exit 74 ;;
 esac
 
+python3 "$APP_DIR/scripts/chat2api_server_pins.py" recover-removals --data-dir "$DATA_DIR"
+
 if [[ "$REQUEST_ACTION" == "remove-pin" ]]; then
   [[ "$REQUEST_PIN_ID" =~ ^pin_[0-9a-f]{18}$ ]] || exit 74
   python3 "$APP_DIR/scripts/chat2api_server_pins.py" remove --data-dir "$DATA_DIR" --pin-id "$REQUEST_PIN_ID"

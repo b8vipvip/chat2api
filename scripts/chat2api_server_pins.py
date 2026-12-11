@@ -55,6 +55,7 @@ def create_pin(worktree: Path,data_dir: Path,*,pin_id: str,commit_sha: str,versi
     if any(item.get("id")==pin_id for item in pins): raise ValueError("定版 ID 已存在")
     _git(worktree,"cat-file","-e",f"{commit_sha}^{{commit}}")
     directory=_pin_dir(data_dir); final_path=directory/f"{pin_id}.bundle"
+    if _removal_path(directory,pin_id).exists(): raise ValueError("定版 ID 已被移除，不得重复使用")
     if final_path.exists() or final_path.is_symlink(): raise RuntimeError("定版备份文件已存在，拒绝覆盖")
     fd,tmp_name=tempfile.mkstemp(prefix=f".{pin_id}.",suffix=".bundle.tmp",dir=directory); os.close(fd)
     temporary=Path(tmp_name)
@@ -126,26 +127,101 @@ def verify_pin(worktree: Path,data_dir: Path,pin_id: str) -> dict[str,Any]:
         _git(worktree,"cat-file","-e",f"{sha}^{{commit}}")
     return entry
 
-def remove_pin(data_dir: Path,pin_id: str) -> dict[str,Any]:
-    if not PIN_ID_RE.fullmatch(pin_id): raise ValueError('Invalid pin ID')
-    data_dir=Path(data_dir); directory=_pin_dir(data_dir); pins=_load_index(data_dir)
-    entry=next((item for item in pins if item.get('id')==pin_id),None)
-    if entry is None: raise FileNotFoundError('找不到指定的定版记录')
-    expected=f'{pin_id}.bundle'
-    if entry.get('bundle_file')!=expected: raise ValueError('定版备份路径无效')
-    bundle=directory/expected
-    try: metadata=bundle.lstat()
-    except FileNotFoundError: metadata=None
-    if metadata is not None and (not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink!=1):
-        raise RuntimeError('定版备份必须是单链接普通文件')
-    # Host updater serializes pin/restore/removal. Commit the index first;
-    # a crash can leave an unlisted orphan but never a restorable broken entry.
-    write_json_atomic(data_dir/'server-pinned-releases.json',{'schema':SCHEMA,'pins':[item for item in pins if item.get('id')!=pin_id]})
+REMOVAL_SCHEMA = "chat2api.server-pin-removal/v1"
+
+
+def _removal_path(directory: Path, pin_id: str) -> Path:
+    return directory / f".remove-{pin_id}.json"
+
+
+def _validate_removal(marker: dict[str, Any], pin_id: str) -> None:
+    if (marker.get("schema") != REMOVAL_SCHEMA or marker.get("id") != pin_id
+            or marker.get("bundle_file") != f"{pin_id}.bundle"
+            or marker.get("status") not in {"pending", "completed"}):
+        raise ValueError("定版移除事务记录无效")
+
+
+def _validate_removable_bundle(bundle: Path) -> None:
+    try:
+        metadata = bundle.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+        raise RuntimeError("定版备份必须是单链接普通文件")
+
+
+def _finish_removal(data_dir: Path, directory: Path, marker: dict[str, Any]) -> dict[str, Any]:
+    pin_id = str(marker.get("id") or "")
+    if not PIN_ID_RE.fullmatch(pin_id):
+        raise ValueError("Invalid pin ID")
+    _validate_removal(marker, pin_id)
+    if marker["status"] == "completed":
+        return {"id": pin_id, "removed": True}
+    pins = _load_index(data_dir)
+    entry = next((item for item in pins if item["id"] == pin_id), None)
+    if entry is not None and (entry.get("bundle_file") != marker["bundle_file"]
+                              or entry.get("bundle_sha256") != marker.get("bundle_sha256")):
+        raise ValueError("定版移除事务与现有索引不一致")
+    bundle = directory / marker["bundle_file"]
+    _validate_removable_bundle(bundle)
+    if entry is not None:
+        write_json_atomic(data_dir / "server-pinned-releases.json", {
+            "schema": SCHEMA, "pins": [item for item in pins if item["id"] != pin_id]})
     bundle.unlink(missing_ok=True)
-    dfd=os.open(directory,os.O_RDONLY|getattr(os,'O_DIRECTORY',0)|getattr(os,'O_NOFOLLOW',0))
-    try: os.fsync(dfd)
-    finally: os.close(dfd)
-    return {'id':pin_id,'removed':True}
+    dfd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+    write_json_atomic(_removal_path(directory, pin_id), {
+        **marker, "status": "completed", "completed_at": datetime.now(timezone.utc).isoformat()})
+    return {"id": pin_id, "removed": True}
+
+
+def recover_pending_removals(data_dir: Path) -> list[str]:
+    """Only resume explicitly confirmed removals, never guess at orphan files."""
+    data_dir = Path(data_dir)
+    try:
+        directory = _pin_dir(data_dir)
+    except FileNotFoundError:
+        return []
+    recovered = []
+    for path in sorted(directory.glob(".remove-pin_*.json")):
+        pin_id = path.name[len(".remove-"):-len(".json")]
+        if not PIN_ID_RE.fullmatch(pin_id):
+            continue
+        marker = read_json(path)
+        _validate_removal(marker, pin_id)
+        if marker["status"] == "pending":
+            _finish_removal(data_dir, directory, marker)
+            recovered.append(pin_id)
+    return recovered
+
+
+def remove_pin(data_dir: Path, pin_id: str) -> dict[str, Any]:
+    if not PIN_ID_RE.fullmatch(pin_id):
+        raise ValueError("Invalid pin ID")
+    data_dir = Path(data_dir)
+    directory = _pin_dir(data_dir)
+    marker_path = _removal_path(directory, pin_id)
+    marker = read_json(marker_path)
+    if marker:
+        _validate_removal(marker, pin_id)
+        return _finish_removal(data_dir, directory, marker)
+    pins = _load_index(data_dir)
+    entry = next((item for item in pins if item["id"] == pin_id), None)
+    if entry is None:
+        raise FileNotFoundError("找不到指定的定版记录")
+    expected = f"{pin_id}.bundle"
+    if entry.get("bundle_file") != expected:
+        raise ValueError("定版备份路径无效")
+    _validate_removable_bundle(directory / expected)
+    marker = {"schema": REMOVAL_SCHEMA, "id": pin_id, "bundle_file": expected,
+              "bundle_sha256": entry.get("bundle_sha256"), "status": "pending",
+              "created_at": datetime.now(timezone.utc).isoformat()}
+    # The deletion intent is durable before either destructive step.
+    write_json_atomic(marker_path, marker)
+    return _finish_removal(data_dir, directory, marker)
 
 
 def _main() -> int:
@@ -157,11 +233,13 @@ def _main() -> int:
     verify=commands.add_parser("verify"); verify.add_argument("--worktree",type=Path,required=True)
     verify.add_argument("--data-dir",type=Path,required=True); verify.add_argument("--pin-id",required=True)
     remove=commands.add_parser('remove'); remove.add_argument('--data-dir',type=Path,required=True); remove.add_argument('--pin-id',required=True)
+    recover=commands.add_parser("recover-removals"); recover.add_argument("--data-dir",type=Path,required=True)
     args=parser.parse_args()
     if args.command=="create":
         result=create_pin(args.worktree,args.data_dir,pin_id=args.pin_id,commit_sha=args.commit,version=args.version,name=args.name,kind=args.kind)
     elif args.command=='verify': result=verify_pin(args.worktree,args.data_dir,args.pin_id)
-    else: result=remove_pin(args.data_dir,args.pin_id)
+    elif args.command=='remove': result=remove_pin(args.data_dir,args.pin_id)
+    else: result={'recovered':recover_pending_removals(args.data_dir)}
     import json
     print(json.dumps(result,ensure_ascii=False,sort_keys=True)); return 0
 

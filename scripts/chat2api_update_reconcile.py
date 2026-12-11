@@ -46,6 +46,34 @@ def reconcile(status_path: Path, *, service_result: str, exit_status: str = "") 
     if not isinstance(current, dict) or current.get("status") not in {"running", "queued"}:
         return False
 
+    # A killed removal may have already durably committed its deletion
+    # intent. Resume only that operation under the host deployment lock.
+    if current.get("operation") == "remove-pin":
+        import fcntl
+        from chat2api_update_storage import open_private_file
+        from chat2api_server_pins import recover_pending_removals
+        fd = open_private_file(data_dir / ".admin-update.lock", os.O_RDWR | os.O_CREAT)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            recover_pending_removals(data_dir)
+            pin_id = str(current.get("pin_id") or "")
+            if __import__("re").fullmatch(r"pin_[0-9a-f]{18}", pin_id):
+                marker = read_json(data_dir / "server-pinned-releases" / f".remove-{pin_id}.json")
+                if (marker.get("schema") == "chat2api.server-pin-removal/v1"
+                        and marker.get("id") == pin_id and marker.get("status") == "completed"):
+                    now = datetime.now(timezone.utc).isoformat()
+                    current.update(status="succeeded", stage="completed", percent=100,
+                                   message="已恢复中断的定版移除事务，运行服务未变更",
+                                   updated_at=now, completed_at=now, ci_status="not_required",
+                                   rollback_result="not_required", error_detail="")
+                    write_json_atomic(status_path, current)
+                    return True
+        finally:
+            os.close(fd)
+
     now = datetime.now(timezone.utc).isoformat()
     phase = str(current.get("stage") or "unknown")
     current.update({

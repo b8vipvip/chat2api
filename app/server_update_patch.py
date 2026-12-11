@@ -381,8 +381,16 @@ def install_server_update_patch(app: FastAPI) -> FastAPI:
             raise HTTPException(400,'移除定版需要明确确认')
         pin_id=str(body.get('pin_id') or '')
         if not PIN_ID_PATTERN.fullmatch(pin_id): raise HTTPException(400,'无效的定版 ID')
-        if not any(item['id']==pin_id for item in _pinned_releases(_data_dir(app))):
-            raise HTTPException(404,'找不到指定的定版记录')
+        data_dir = _data_dir(app)
+        if not any(item['id']==pin_id for item in _pinned_releases(data_dir)):
+            marker = _read_json(data_dir / PIN_DIR_NAME / f".remove-{pin_id}.json")
+            if (marker.get("schema") != "chat2api.server-pin-removal/v1"
+                    or marker.get("id") != pin_id or marker.get("bundle_file") != f"{pin_id}.bundle"):
+                raise HTTPException(404,'找不到指定的定版记录')
+            if marker.get("status") == "completed":
+                return JSONResponse({"ok":True,"status":"succeeded","operation":"remove-pin","already_removed":True})
+            if marker.get("status") != "pending":
+                raise HTTPException(409,"定版移除事务状态异常")
         return queue_host_operation('remove-pin',{'pin_id':pin_id})
 
     @app.get("/api/admin/server-update/pins")
