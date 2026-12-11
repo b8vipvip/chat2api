@@ -136,6 +136,7 @@ def install_v8_patch(app: FastAPI) -> FastAPI:
         if test_index is None:
             test_index = request_test_index(getattr(app.state, "test_runs", None), archived=True)
         test_run = test_index.get(request_id)
+        row["request_source"] = "playground" if request_id in test_index else "external"
         test_store = getattr(app.state, "test_runs", None)
         if test_run and "results" not in test_run and test_run.get("run_id") and callable(getattr(test_store, "get_many_archived", None)):
             test_run = test_store.get_many_archived({str(test_run["run_id"])}).get(str(test_run["run_id"]), test_run)

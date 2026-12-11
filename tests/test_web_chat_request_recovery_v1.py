@@ -74,7 +74,11 @@ const readFrame = source.slice(source.indexOf('  class StreamResponseError'), so
 const selection = source.slice(source.indexOf('  function selectAvailableTextModel('),
   source.indexOf('  async function loadModels('));
 const send = source.slice(source.indexOf('  async function sendMessage'), source.indexOf('  async function loadWebChatSession'));
-const sendMessage = vm.runInNewContext(readFrame + selection + send + '\nsendMessage', context);
+const replyStart = source.indexOf('  function replyVariantGroups(');
+const replyEnd = source.indexOf('  function retryUserForMessage(', replyStart + 1);
+assert.ok(replyStart >= 0 && replyEnd > replyStart);
+const replies = source.slice(replyStart, replyEnd);
+const sendMessage = vm.runInNewContext(readFrame + selection + replies + send + '\nsendMessage', context);
 (async () => {
   await sendMessage('question');
   assert.deepEqual(notices, ['请求未能完成：Worker failed']);
@@ -607,22 +611,34 @@ def test_recovery_reads_owner_bound_archive_after_telemetry_eviction(tmp_path):
     with TestClient(app) as client:
         user_id = register(client, "retention@example.org")
         app.state.user_accounts.attach_key(user_id, "key_retention")
-        remember(
-            app, request_id, "key_retention", status="completed",
-            response_text="old final answer", response_text_available=True,
-        )
-        for index in range(500):
-            remember(
-                app, f"req_new{index:08d}", "key_retention",
-                status="completed", response_text=f"answer {index}",
-                response_text_available=True,
-            )
-        assert app.state.telemetry.get(request_id) is None
+        store = app.state.telemetry
+
+        async def persist_and_evict():
+            await store.upsert({
+                "request_id": request_id, "api_key_id": "key_retention",
+                "status": "completed", "response_text": "old final answer",
+                "response_text_available": True,
+            })
+            for index in range(store.items.maxlen):
+                await store.upsert({
+                    "request_id": f"req_new{index:08d}", "api_key_id": "key_retention",
+                    "status": "completed",
+                })
+
+        asyncio.run(persist_and_evict())
+        assert store.get(request_id) is None
         response = client.get(f"/api/user/chat/requests/{request_id}/recovery")
         assert response.status_code == 200
         assert response.json()["response_text"] == "old final answer"
         assert response.json()["finished_at"]
         assert response.json()["started_at"]
+
+        client.cookies.clear()
+        other_user_id = register(client, "other-retention@example.org")
+        app.state.user_accounts.attach_key(other_user_id, "key_other")
+        denied = client.get(f"/api/user/chat/requests/{request_id}/recovery")
+        assert denied.status_code == 404
+        assert "old final answer" not in denied.text
 
 def test_unknown_and_malformed_ids_are_not_disclosed(tmp_path):
     app = make_app(tmp_path)

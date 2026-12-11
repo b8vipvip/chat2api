@@ -429,7 +429,10 @@ class TelemetryStore:
             if create_only and not request_id:
                 raise ValueError("create-only telemetry requires a request_id")
             existing = self.get(request_id) if request_id else None
-            if request_id and existing is None:
+            # A passive transport observation must not pull an evicted request
+            # back into the live cache. Identity checks for authoritative writes
+            # still consult the archive.
+            if request_id and existing is None and not merge_diagnostics:
                 existing = await asyncio.to_thread(self.get_archived, request_id)
             # Mode is captured at the authenticated ingress boundary, not
             # inferred from a model name, API-key label, or request type.

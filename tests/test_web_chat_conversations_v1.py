@@ -237,10 +237,10 @@ def test_web_chat_conversation_api_auth_ownership_sync_and_conflicts(tmp_path: P
         # A tiny owner-bound keepalive checkpoint is immediately visible in a
         # subsequent session on another device.
         playback_request_id = "req_media_playback_api_0001"
-        previous_telemetry = app.state.telemetry
-        app.state.telemetry = SimpleNamespace(
-            get=lambda candidate: {"api_key_id": key_id} if candidate == playback_request_id else None
-        )
+        asyncio.run(app.state.telemetry.upsert({
+            "request_id": playback_request_id, "api_key_id": key_id,
+            "status": "completed",
+        }))
         playback_conversation_id = "c2a_media_api_000001"
         playback_conversation = _conversation(playback_conversation_id)
         playback_conversation["apiKeyId"] = key_id
@@ -278,7 +278,6 @@ def test_web_chat_conversation_api_auth_ownership_sync_and_conflicts(tmp_path: P
         assert playback_list.status_code == 200
         saved_playback = next(row for row in playback_list.json()["data"] if row["id"] == playback_conversation_id)
         assert saved_playback["messages"][1]["mediaPlayback"][0]["positionMs"] == 42_000
-        app.state.telemetry = previous_telemetry
 
         # A tool-only assistant message is still a valid persisted activity record.
         tool_only_id = "c2a_toolonly_000001"

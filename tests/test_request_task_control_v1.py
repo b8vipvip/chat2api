@@ -215,7 +215,7 @@ def test_terminal_paused_request_cannot_be_resumed_or_offered_actions(tmp_path) 
         listed = await list_call(
             limit=100, offset=0, status_filter=None, model=None,
             key_id=None, q=None, source=None, execution_mode=None,
-            since=None, current_version_only=False,
+            since=None, current_version_only=False, archive_snapshot=None,
         )
         row = next(item for item in listed["data"] if item["request_id"] == request_id)
         assert row["available_actions"] == []

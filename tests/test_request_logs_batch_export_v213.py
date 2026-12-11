@@ -170,13 +170,23 @@ def test_batch_export_current_version_is_creation_version_and_legacy_is_excluded
     with TestClient(app_v8(tmp_path)) as client:
         store = client.app.state.telemetry
         since = "2026-10-29 00:00:00"
-        for ident in ("req_current", "req_old", "req_unmarked"):
+        def admit(ident):
             asyncio.run(store.upsert({
                 "request_id": ident,
                 "recorded_at": "2026-10-29T10:39:31+08:00",
                 "status": "running",
                 "requested_model": "gpt-6",
             }))
+
+        admit("req_current")
+        with monkeypatch.context() as older_runtime:
+            older_runtime.setenv("CHAT2API_BUILD_COMMIT", "b" * 40)
+            admit("req_old")
+        with monkeypatch.context() as unknown_runtime:
+            from app import runtime_code_identity
+            unknown_runtime.setattr(runtime_code_identity, "_RUNTIME_STAMP", tmp_path / "no-stamp")
+            unknown_runtime.delenv("CHAT2API_BUILD_COMMIT")
+            admit("req_unmarked")
         asyncio.run(store.update("req_current", {"status": "completed",
                              "request_server_version": "spoofed-version",
                              "request_server_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}))
@@ -185,15 +195,11 @@ def test_batch_export_current_version_is_creation_version_and_legacy_is_excluded
 
         # Older deployment and unversioned historical records are not
         # evidence of creation under this release.
-        for ident, commit in (("req_old", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"), ("req_unmarked", None)):
-            old = store.get(ident)
+        for ident, commit in (("req_old", "b" * 40), ("req_unmarked", None)):
+            old = store.get_archived(ident)
             # They deliberately share the current formal release version.
             assert old["request_server_version"] == SERVER_RUNTIME_VERSION
-            if commit is None:
-                old.pop("request_server_commit", None)
-            else:
-                old["request_server_commit"] = commit
-            store._remember(old)
+            assert old.get("request_server_commit") == commit
         asyncio.run(store.update("req_unmarked", {"status": "completed"}))
         assert "request_server_commit" not in store.get("req_unmarked")
 
@@ -233,14 +239,12 @@ def test_current_version_without_since_includes_all_retained_current_rows(tmp_pa
         for name, commit in (("req_v1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
                              ("req_v2", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
                              ("req_legacy", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")):
-            asyncio.run(store.upsert({
-                "request_id": name, "recorded_at": "2026-10-29T07:00:00+08:00",
-                "status": "completed",
-            }))
-            if commit != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":
-                row = store.get(name)
-                row["request_server_commit"] = commit
-                store._remember(row)
+            with monkeypatch.context() as creation_runtime:
+                creation_runtime.setenv("CHAT2API_BUILD_COMMIT", commit)
+                asyncio.run(store.upsert({
+                    "request_id": name, "recorded_at": "2026-10-29T07:00:00+08:00",
+                    "status": "completed",
+                }))
         response = client.get("/api/admin/requests/logs/batch",
                               params={"current_version_only": "true"},
                               headers=headers())
@@ -281,15 +285,13 @@ def test_filter_parity_between_history_table_and_full_retained_zip(tmp_path: Pat
             ("req_other_key", "2026-10-29T17:28:00+08:00", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "another"),
             ("req_other_version", "2026-10-29T17:28:00+08:00", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "mv3c"),
         ):
-            asyncio.run(store.upsert({
-                "request_id": ident, "recorded_at": time,
-                "status": "completed", "requested_model": "gpt-6",
-                "api_key_name": key_name,
-            }))
-            if commit != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":
-                row = store.get(ident)
-                row["request_server_commit"] = commit
-                store._remember(row)
+            with monkeypatch.context() as creation_runtime:
+                creation_runtime.setenv("CHAT2API_BUILD_COMMIT", commit)
+                asyncio.run(store.upsert({
+                    "request_id": ident, "recorded_at": time,
+                    "status": "completed", "requested_model": "gpt-6",
+                    "api_key_name": key_name,
+                }))
         filters = {
             "q": "mv3c", "status": "completed", "model": "gpt-6",
             "current_version_only": "true", "since": "2026-10-29 17:27:49",
@@ -532,3 +534,46 @@ def test_archived_playground_source_survives_test_run_cache_eviction(tmp_path):
     archived=request_test_index(store,archived=True)
     assert playground_link(archived["req_playground_0"])["is_playground_test"] is True
     assert store.get_many_archived({"testrun_0"})["testrun_0"]["results"][0]["status"]=="completed"
+
+
+def test_batch_export_pins_selection_and_response_to_list_snapshot(tmp_path: Path):
+    with TestClient(app_v8(tmp_path)) as client:
+        store = client.app.state.telemetry
+        asyncio.run(store.upsert({
+            "request_id": "req_snapshot_first", "status": "running",
+            "requested_model": "gpt-6", "response_text": "first",
+        }))
+        asyncio.run(store.upsert({
+            "request_id": "req_snapshot_second", "status": "running",
+            "requested_model": "gpt-6", "response_text": "snapshot reply",
+        }))
+        filters = {"model": "gpt-6", "status": "running"}
+        listed = client.get("/api/admin/requests", params={**filters, "limit": 1}, headers=headers())
+        assert listed.status_code == 200, listed.text
+        snapshot = listed.json()["archive_snapshot"]
+        assert snapshot and listed.json()["total"] == 2
+
+        # Change a matching request's terminal status and append another match.
+        # Neither change belongs in the snapshot the admin chose to export.
+        asyncio.run(store.update("req_snapshot_second", {
+            "status": "completed", "response_text": "finished after snapshot",
+        }))
+        asyncio.run(store.upsert({
+            "request_id": "req_snapshot_new", "status": "running",
+            "requested_model": "gpt-6",
+        }))
+        response = client.get(
+            "/api/admin/requests/logs/batch",
+            params={**filters, "archive_snapshot": snapshot}, headers=headers(),
+        )
+        assert response.status_code == 200, response.text
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            manifest = json.loads(archive.read("index.json"))
+            assert manifest["exported_count"] == manifest["matched_count"] == 2
+            second, first = manifest["requests"]
+            assert [second["request_id"], first["request_id"]] == [
+                "req_snapshot_second", "req_snapshot_first",
+            ]
+            row = json.loads(archive.read(second["filename"]))["request"]
+            assert row["status"] == second["status"] == "running"
+            assert row["response_text"] == "snapshot reply"

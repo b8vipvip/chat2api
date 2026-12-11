@@ -149,11 +149,15 @@ def test_mode_filter_matches_table_and_batch_log_export_and_keeps_legacy_unknown
         mode2 = client.get("/v1/_request_mode_export_probe")
         assert mode2.status_code == 200, mode2.text
         # An unmarked historical row is deliberately not guessed to be Mode 2.
-        client.app.state.telemetry._remember({
+        legacy = {
             "request_id": "req_legacy_unknown_mode_123456",
             "status": "completed",
             "requested_model": "gpt-6",
-        })
+        }
+        # Load the legacy shape through the retained archive, not a cache
+        # mutation that bypasses the storage read used by both API routes.
+        with client.app.state.telemetry.path.open("a", encoding="utf-8") as history:
+            history.write(json.dumps(legacy) + "\n")
 
         for mode, expected_id in (
             ("mode1", "req_mode1_export_probe_123456"),

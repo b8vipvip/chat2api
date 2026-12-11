@@ -370,10 +370,13 @@ def test_atomic_sse_evidence_patch_does_not_resurrect_evicted_request(tmp_path):
         assert store.recent() == []
         await store.upsert({"request_id": RID, "status": "running"})
         await store.upsert({"request_id": "req_later_eviction", "status": "running"})
+        archived = store.get_archived(RID)
+        assert archived is not None
         with pytest.raises(KeyError, match="Unknown request"):
             await store.merge_diagnostics(RID, {"api_delivery_state": "disconnected"})
         assert len(store.recent()) == 1
         assert store.get(RID) is None
+        assert store.get_archived(RID) == archived
 
     asyncio.run(scenario())
 
