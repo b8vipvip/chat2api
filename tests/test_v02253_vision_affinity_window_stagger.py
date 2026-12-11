@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from app.runtime_contract import RELEASE_VERSION as CURRENT_RELEASE_VERSION
 from app.runtime_contract import CHROME_BRIDGE_BUNDLE_VERSION, SERVER_RUNTIME_VERSION, version_contract_payload
 from fastapi import FastAPI
 
@@ -16,7 +17,7 @@ def text(path: str) -> str:
 def test_v85_safe_submit_is_shipped() -> None:
     manifest = json.loads(text("chrome_extension/manifest.json"))
     assert SERVER_RUNTIME_VERSION
-    assert CHROME_BRIDGE_BUNDLE_VERSION == "0.22.347"
+    assert CHROME_BRIDGE_BUNDLE_VERSION == CURRENT_RELEASE_VERSION
     assert manifest["version"] == CHROME_BRIDGE_BUNDLE_VERSION
     scripts = next(item for item in manifest["content_scripts"] if item.get("world") != "MAIN")["js"]
     assert scripts.index("content_multimodal_settle_v84.js") < scripts.index("content_multimodal_settle_v85.js")

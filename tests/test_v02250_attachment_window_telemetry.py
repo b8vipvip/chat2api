@@ -4,6 +4,7 @@ from pathlib import Path
 
 from fastapi.responses import Response
 
+from app.runtime_contract import RELEASE_VERSION as CURRENT_RELEASE_VERSION
 from app.attachment_download_v82_patch import attachment_download_headers
 from app.runtime_contract import CHROME_BRIDGE_BUNDLE_VERSION, SERVER_RUNTIME_VERSION, version_contract_payload
 from fastapi import FastAPI
@@ -53,7 +54,7 @@ def test_worker_window_denominator_never_falls_back_to_concurrency_limit() -> No
 
 def test_runtime_identity_and_v82_features_are_current() -> None:
     assert SERVER_RUNTIME_VERSION
-    assert CHROME_BRIDGE_BUNDLE_VERSION == "0.22.347"
+    assert CHROME_BRIDGE_BUNDLE_VERSION == CURRENT_RELEASE_VERSION
     payload = version_contract_payload(FastAPI(version=SERVER_RUNTIME_VERSION))
     assert payload["server"]["runtime_version"] == SERVER_RUNTIME_VERSION
     assert payload["features"]["unicode_attachment_download_v82"] is True

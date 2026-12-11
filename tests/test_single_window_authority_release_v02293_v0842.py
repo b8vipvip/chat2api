@@ -2,6 +2,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
+from app.runtime_contract import RELEASE_VERSION as CURRENT_RELEASE_VERSION
 from app.runtime_contract import CHROME_BRIDGE_BUNDLE_VERSION, SERVER_RUNTIME_VERSION, version_contract_payload
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,9 +20,9 @@ def test_v02293_v0842_release_seals_single_window_lifecycle_authority() -> None:
     observer = text("chrome_extension/background_window_observer_v90.js")
     payload = version_contract_payload(FastAPI(version=SERVER_RUNTIME_VERSION))
 
-    assert SERVER_RUNTIME_VERSION == "0.22.347"
-    assert CHROME_BRIDGE_BUNDLE_VERSION == "0.22.347"
-    assert '"version": "0.22.347"' in manifest
+    assert SERVER_RUNTIME_VERSION == CURRENT_RELEASE_VERSION
+    assert CHROME_BRIDGE_BUNDLE_VERSION == CURRENT_RELEASE_VERSION
+    assert f'"version": "{CURRENT_RELEASE_VERSION}"' in manifest
     assert "single-window-lifecycle-authority-v137-standby-cardinality-v144-unified-release-version-v1-release-v02294" in runtime
     assert "single-window-lifecycle-authority-v137-release-v0842" in runtime
     assert payload["chrome_bridge"]["persistent_window_pool_revision"] == 132

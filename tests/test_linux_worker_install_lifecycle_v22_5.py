@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.runtime_contract import RELEASE_VERSION as CURRENT_RELEASE_VERSION
 from app.linux_worker_install_patch import install_linux_worker_install_patch
 from app.linux_worker_installs import LinuxWorkerInstallStore
 from app.linux_worker_patch import install_linux_worker_patch
@@ -200,7 +201,7 @@ def test_server_packages_bundle_and_admin_uses_worker_lifecycle_list():
     assert "安装完成或失败后自动停用" in admin
     assert "有效期至" not in admin
     assert _runtime_version(runtime) >= (0, 22, 5)
-    assert 'CHROME_BRIDGE_VERSION = "0.22.347"' in runtime
+    assert f'CHROME_BRIDGE_VERSION = "{CURRENT_RELEASE_VERSION}"' in runtime
 
 def test_active_install_feed_does_not_surface_orphan_legacy_workers_as_second_devices():
     source = (ROOT / "app" / "linux_worker_install_patch.py").read_text(encoding="utf-8")

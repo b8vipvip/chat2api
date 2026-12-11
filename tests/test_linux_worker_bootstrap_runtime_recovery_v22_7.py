@@ -2,6 +2,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from app.runtime_contract import RELEASE_VERSION as CURRENT_RELEASE_VERSION
+
 
 def _runtime_version(source: str) -> tuple[int, int, int]:
     match = re.search(r'SERVER_RUNTIME_VERSION = "(\d+)\.(\d+)\.(\d+)"', source)
@@ -69,4 +71,4 @@ def test_fresh_install_validates_identity_against_the_current_enrollment():
 def test_runtime_marks_bootstrap_recovery_release():
     runtime = Path("app/runtime_contract.py").read_text(encoding="utf-8")
     assert _runtime_version(runtime) >= (0, 22, 7)
-    assert 'CHROME_BRIDGE_VERSION = "0.22.347"' in runtime
+    assert f'CHROME_BRIDGE_VERSION = "{CURRENT_RELEASE_VERSION}"' in runtime

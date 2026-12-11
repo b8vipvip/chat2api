@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import subprocess
 
+from app.runtime_contract import RELEASE_VERSION as CURRENT_RELEASE_VERSION
+
 
 ROOT = Path(__file__).resolve().parents[1]
 EXT = ROOT / "chrome_extension"
@@ -13,7 +15,7 @@ CONTENT = EXT / "content_multimodal_v78.js"
 
 def test_multimodal_v78_is_split_across_main_and_isolated_worlds() -> None:
     manifest = json.loads((EXT / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "0.22.347"
+    assert manifest["version"] == CURRENT_RELEASE_VERSION
     main = manifest["content_scripts"][0]
     isolated = manifest["content_scripts"][1]
     assert main["world"] == "MAIN"

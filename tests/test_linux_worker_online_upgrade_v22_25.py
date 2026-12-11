@@ -1,6 +1,7 @@
 from pathlib import Path
 import subprocess
 
+from app.runtime_contract import RELEASE_VERSION as CURRENT_RELEASE_VERSION
 from app.linux_worker_diagnostics_patch import _patch_bootstrap as patch_diagnostics_bootstrap
 from app.linux_worker_initialize_patch import _patch_bootstrap as patch_initialize_bootstrap
 from app.linux_worker_install_ux_patch import _patch_bootstrap as patch_install_ux_bootstrap
@@ -48,7 +49,7 @@ def test_online_upgrade_control_plane_is_worker_authenticated_and_progress_survi
     assert entry.index("install_linux_worker_initialize_patch(app)") < entry.index("install_linux_worker_upgrade_patch(app)")
     assert entry.rindex("install_worker_disable_authority_patch(app)") > entry.rindex("install_server_worker_sync_patch(app)")
     assert 'LEGACY_SERVER_RUNTIME_VERSION = "0.22.62"' in runtime
-    assert 'CHROME_BRIDGE_BUNDLE_VERSION = "0.22.347"' in runtime
+    assert f'CHROME_BRIDGE_BUNDLE_VERSION = "{CURRENT_RELEASE_VERSION}"' in runtime
     assert '"linux_worker_online_upgrade": True' in runtime
     assert '"linux_worker_upgrade_live_progress": True' in runtime
     assert '"linux_worker_sudoers_guard": True' in runtime
