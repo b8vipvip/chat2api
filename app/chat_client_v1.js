@@ -3106,18 +3106,20 @@
         const canRetry=()=>!state.streaming&&!state.voiceActive&&currentConversation()?.id===conversation.id
           &&!!retryUser()&&!state.selectedPlugins?.length&&!state.pendingImages?.length&&!state.pendingFiles?.length;
         const retry=action('retry','重新生成此回复',()=>{const user=retryUser();if(canRetry()&&user)void sendMessage(messageText(user),null,{conversationId:conversation.id,messageId:message.id});});
+        let refreshVersionButtons=()=>{};
         if(replyGroup){
           const index=replyGroup.variants.findIndex(row=>row.id===message.id);
           const previous=document.createElement("button"),next=document.createElement("button"),label=document.createElement("span");
           previous.type=next.type="button";previous.className=next.className="message-version-nav";
           previous.textContent="‹";next.textContent="›";previous.setAttribute("aria-label","上一版回复");next.setAttribute("aria-label","下一版回复");
           label.className="message-version-label";label.textContent=(index+1)+" / "+replyGroup.variants.length;
-          previous.disabled=index<=0||state.streaming||state.voiceActive;next.disabled=index>=replyGroup.variants.length-1||state.streaming||state.voiceActive;
+          refreshVersionButtons=()=>{const busy=state.streaming||state.voiceActive||replyGroup.variants.some(row=>row.pending);
+            previous.disabled=index<=0||busy;next.disabled=index>=replyGroup.variants.length-1||busy;};
           previous.onclick=()=>selectReplyVariant(conversation,replyGroup,index-1);
           next.onclick=()=>selectReplyVariant(conversation,replyGroup,index+1);
           actions.append(previous,label,next);
         }
-        article.chat2apiRefreshMessageActions=()=>{retry.disabled=!canRetry();updateFeedback();
+        article.chat2apiRefreshMessageActions=()=>{retry.disabled=!canRetry();updateFeedback();refreshVersionButtons();
           const playing=state.readAloud?.messageId===message.id;speak.setAttribute('aria-pressed',String(playing));speak.title=playing?'停止朗读':'朗读';speak.setAttribute('aria-label',speak.title);};
         article.chat2apiRefreshMessageActions();
       }
@@ -8917,6 +8919,7 @@
     if(retryFrom&&(!retryUser||turnPluginProviders.length||state.pendingImages.length||state.pendingFiles.length)){
       toast("该回复不能安全重新生成，请先结束插件或附件操作");return;
     }
+    const previousReplySelection=retryUser ? retryUser.selectedReplyId || retryMessage.id : "";
     const resumedEvidence = resumeFrom ? buildPluginResumeEvidence(resumeFrom) : [];
     if (resumeFrom && (conversation.messages.at(-1) !== resumeFrom ||
         !resumedEvidence.length || state.pendingImages.length || state.pendingFiles.length)) {
@@ -9259,6 +9262,11 @@
       state.abortController = null;
       state.recoveryController = null;
       state.activeRequestRecord = null;
+      if(retryUser && assistant && !conversation.messages.some(row=>row.id===assistant.id)){
+        // A rejected regeneration must not replace the user's selected version.
+        retryUser.selectedReplyId=previousReplySelection;
+        retryUser.replySelectionUpdatedAt=Math.max(Date.now(),Number(retryUser.replySelectionUpdatedAt||0)+1);
+      }
       if (diagnosticOutcome === "plugin_queued") {
         // The server has durably accepted this turn and owns its terminal
         // message. Persist locally without scheduling a stale pending PUT.

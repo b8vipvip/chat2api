@@ -388,6 +388,16 @@ const portraitImages=findAll(portraitHost,node=>node.tagName==="img");
 assert.deepEqual(portraitImages.map(node=>node.style.width),["min(100%, 18rem)","min(100%, 18rem)"]);
 assert.equal(portraitImages.every(node=>node.className.includes("native-standalone-image")),true);
 
+// A captured crop slot must not be expanded into a standalone screenshot.
+const cropSlotSnapshot={...portraitSnapshot,root:{tag:"div",children:[
+  {tag:"div",style:{width:"240px",aspectRatio:"1 / 1",overflow:"hidden"},children:[
+    {tag:"img",media_index:0,intrinsic_width:720,intrinsic_height:1280,style:{objectFit:"cover",maxWidth:"240px"}}
+  ]}
+]}};
+const cropSlotHost=new FakeElement("host");
+assert.equal(renderer.renderNativeSnapshot(cropSlotHost,cropSlotSnapshot),true);
+assert.equal(findAll(cropSlotHost,node=>node.className?.includes("native-standalone-image")).length,0);
+
 // Dynamic Canvas snapshots render a stable PNG fallback with a dedicated
 // overlaid video canvas; the video layer must not affect static layout.
 const liveCanvasHost=new FakeElement("host");

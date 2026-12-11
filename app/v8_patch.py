@@ -20,6 +20,7 @@ from .diagnostics import DiagnosticMiddleware, DiagnosticStore, configure_file_l
 from .runtime_contract import SERVER_RUNTIME_VERSION
 from .runtime_code_identity import runtime_code_sha
 from .telemetry import parse_request_since, request_execution_mode_value
+from .request_archive_index import ArchiveSnapshotExpired
 from .playground_request_evidence_v207 import request_test_index, playground_diagnostics
 from .native_snapshot_finality_v282 import native_code_coverage, native_finality_decision
 
@@ -240,15 +241,18 @@ def install_v8_patch(app: FastAPI) -> FastAPI:
         # explicitly requests full records from the same index snapshot.
         test_store = getattr(app.state, "test_runs", None)
         test_index = await asyncio.to_thread(request_test_index, test_store, limit=1000, archived=True)
-        query_result = await asyncio.to_thread(telemetry.query,
-            include_archived=True, include_raw=True, archive_snapshot=archive_snapshot, limit=500, offset=0,
-            q=q, status=status, model=model, since=cutoff,
-            source=source, execution_mode=execution_mode,
-            playground_request_ids=set(test_index),
-            current_version_only=current_version_only,
-            server_version=SERVER_RUNTIME_VERSION,
-            server_commit=active_commit,
-        )
+        try:
+            query_result = await asyncio.to_thread(telemetry.query,
+                include_archived=True, include_raw=True, archive_snapshot=archive_snapshot, limit=500, offset=0,
+                q=q, status=status, model=model, since=cutoff,
+                source=source, execution_mode=execution_mode,
+                playground_request_ids=set(test_index),
+                current_version_only=current_version_only,
+                server_version=SERVER_RUNTIME_VERSION,
+                server_commit=active_commit,
+            )
+        except ArchiveSnapshotExpired as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
         # One immutable index snapshot supplies both filters and full body.
         selected = query_result["data"]
         if callable(getattr(test_store, "get_many_archived", None)):

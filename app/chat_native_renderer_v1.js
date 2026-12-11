@@ -1705,7 +1705,8 @@
           !node.control && children.every(item=>item.prose));
       const images=node.tag==='img'?1:children.reduce((sum,item)=>sum+item.images,0);
       const imageOnly=node.tag==='img'||(plainWrapper&&!text&&images===1&&children.every(item=>item.empty||item.imageOnly));
-      const info={empty,tables,tableOnly,tableShell,prose,images,imageOnly};
+      const imagePresentation=imageOnly && (hasExplicitImageSlot(node) || children.some(item=>item.imagePresentation));
+      const info={empty,tables,tableOnly,tableShell,prose,images,imageOnly,imagePresentation};
       layouts.set(node,info);
       return info;
     }
@@ -1728,6 +1729,20 @@
     // Limit horizontal insets without changing ordinary card padding.
     return [top,"min("+right+", 5%)",bottom,"min("+left+", 5%)"]
       .map(item=>item.replace(/min\(0, 5%\)/g,"0")).join(" ");
+  }
+  function hasExplicitImageSlot(value) {
+    const style=value?.style || {};
+    const aligned=style.marginLeft==="auto" || style.marginRight==="auto" ||
+      ["center","end","flex-end"].includes(style.alignSelf) ||
+      ["center","end","flex-end"].includes(style.justifySelf);
+    if(value.tag==="img")return Boolean(aligned || style.display==="inline-block" ||
+      (style.aspectRatio && style.aspectRatio!=="auto") ||
+      (style.objectFit && !["contain","fill"].includes(style.objectFit)));
+    return Boolean(aligned || (style.aspectRatio && style.aspectRatio!=="auto") ||
+      ["hidden","clip"].includes(style.overflow) ||
+      ["grid","inline-grid","inline-flex"].includes(style.display) ||
+      (style.display==="flex" && (["center","end","flex-end"].includes(style.alignItems) ||
+        ["center","end","flex-end"].includes(style.justifyContent))));
   }
   function nativeNodeHasPresentation(value) {
     const style=value?.style && typeof value.style==="object" ? value.style : {};
@@ -1766,7 +1781,7 @@
     // discard their fixed geometry and shell decoration, retaining inner cards.
     const envelope=depth===0 && tag==="div" && !value.control && !value.interaction_id
       && (!hasPresentation || isWorkerViewportEnvelope(value,depth));
-    const standaloneImageShell=layout?.imageOnly && tag!=='img' && !context.inMediaGrid && !hasPresentation;
+    const standaloneImageShell=layout?.imageOnly && tag!=='img' && !context.inMediaGrid && !context.inImageSlot && !layout.imagePresentation && !hasPresentation;
     const layoutContainer=tag==="div" && !shell && !envelope;
     const flow=TEXT_FLOW_TAGS.has(tag) || (tag==="div" && (depth===0 || layout?.prose));
     // Inline-block citation/text fragments also inherit measured Worker
@@ -2277,11 +2292,8 @@
       if (value.intrinsic_width && value.intrinsic_height) { element.width = value.intrinsic_width; element.height = value.intrinsic_height; }
       // Generic sizing is for plain screenshots, not a captured crop or
       // explicitly aligned image. Keep the original responsive slot in those cases.
-      const style=value.style || {};
-      const hasImagePresentation=(style.aspectRatio && style.aspectRatio!=="auto") ||
-        style.display==="inline-block" || style.marginLeft==="auto" || style.marginRight==="auto" ||
-        (style.objectFit && style.objectFit!=="contain" && style.objectFit!=="fill");
-      if(!context.inMediaGrid && !hasImagePresentation){
+      const hasImagePresentation=hasExplicitImageSlot(value);
+      if(!context.inMediaGrid && !context.inImageSlot && !hasImagePresentation){
         const resize=(w,h)=>{if(w<40||h<40)return;element.className=(element.className+' native-standalone-image').trim();element.style.width=h>w?'min(100%, 18rem)':'min(100%, 32rem)';};
         if(value.intrinsic_width&&value.intrinsic_height)resize(value.intrinsic_width,value.intrinsic_height);
         else element.addEventListener?.('load',()=>resize(element.naturalWidth,element.naturalHeight),{once:true});
@@ -2293,7 +2305,9 @@
       const imageLayout=context.layouts.get(value);
       const multiImageLayout=imageLayout?.images>1 && (['grid','inline-grid'].includes(value.style?.display)||(['flex','inline-flex'].includes(value.style?.display)&&value.style?.flexDirection!=='column'));
       const mediaContext=multiImageLayout ? {...context,inMediaGrid:true} : context;
-      const ownedChildContext=sourceChip ? {...mediaContext,sourceChipOwned:true} : mediaContext;
+      const imageContext=imageLayout?.imageOnly && imageLayout.imagePresentation
+        ? {...mediaContext,inImageSlot:true} : mediaContext;
+      const ownedChildContext=sourceChip ? {...imageContext,sourceChipOwned:true} : imageContext;
       const childContext=tag==="pre" ? {...ownedChildContext,inPre:true} : ownedChildContext;
       for (const child of value.children || []) {
         if (context.layouts.get(value)?.tableShell && context.layouts.get(child)?.empty) continue;
