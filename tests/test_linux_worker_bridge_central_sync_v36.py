@@ -4,20 +4,18 @@ import json
 import subprocess
 from pathlib import Path
 
-from app.runtime_contract import CHROME_BRIDGE_VERSION, CHROME_BRIDGE_BUNDLE_VERSION
+from app.runtime_contract import CHROME_BRIDGE_BUNDLE_VERSION, CHROME_BRIDGE_VERSION, RELEASE_VERSION
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_bridge_protocol_stays_stable_while_bundle_busts_mv3_cache() -> None:
+def test_unified_release_versions_match_while_capacity_protocol_stays_stable() -> None:
     manifest = json.loads((ROOT / "chrome_extension" / "manifest.json").read_text(encoding="utf-8"))
     entry = (ROOT / "chrome_extension" / "background_entry.js").read_text(encoding="utf-8")
     dispatcher = (ROOT / "chrome_extension" / "background_capacity_control_v36.js").read_text(encoding="utf-8")
 
-    assert manifest["version"] == "0.22.347"
-    assert CHROME_BRIDGE_VERSION == "0.22.347"
-    assert CHROME_BRIDGE_BUNDLE_VERSION == manifest["version"]
+    assert CHROME_BRIDGE_VERSION == CHROME_BRIDGE_BUNDLE_VERSION == manifest["version"] == RELEASE_VERSION
     assert '"background_capacity_control_v36.js"' in entry
     assert entry.index('"background_capacity_control_v35.js"') < entry.index('"background_capacity_control_v36.js"')
     assert "const CONTROL_VERSION = 36" in dispatcher

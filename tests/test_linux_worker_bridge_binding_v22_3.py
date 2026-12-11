@@ -1,4 +1,5 @@
 import asyncio
+import json
 import re
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from app.linux_worker_bridge_binding import BINDING_TICKET_TTL_SECONDS, WorkerBr
 from app.linux_worker_patch import install_linux_worker_patch
 from app.linux_workers import LinuxWorkerStore
 from app.registry import ClientRegistry
+from app.runtime_contract import CHROME_BRIDGE_BUNDLE_VERSION, CHROME_BRIDGE_VERSION, RELEASE_VERSION
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -204,13 +206,11 @@ def test_agent_binding_ticket_uses_loopback_cdp_without_x11_window_or_secret_htt
 
 def test_binding_versions_are_aligned():
     runtime = (ROOT / "app" / "runtime_contract.py").read_text(encoding="utf-8")
-    manifest = (ROOT / "chrome_extension" / "manifest.json").read_text(encoding="utf-8")
+    manifest = json.loads((ROOT / "chrome_extension" / "manifest.json").read_text(encoding="utf-8"))
     bootstrap = (ROOT / "scripts" / "bootstrap_linux_worker.sh").read_text(encoding="utf-8")
     entry = (ROOT / "app" / "entry.py").read_text(encoding="utf-8")
     assert _runtime_version(runtime) >= (0, 22, 4)
-    assert 'CHROME_BRIDGE_VERSION = "0.22.347"' in runtime
-    assert 'CHROME_BRIDGE_BUNDLE_VERSION = "0.22.347"' in runtime
-    assert '"version": "0.22.347"' in manifest
+    assert CHROME_BRIDGE_VERSION == CHROME_BRIDGE_BUNDLE_VERSION == manifest["version"] == RELEASE_VERSION
     assert 'agent_version:"0.3.10"' in bootstrap
     assert "install_linux_worker_bridge_binding_patch(app)" in entry
     assert "install_worker_disable_authority_patch(app)" in entry

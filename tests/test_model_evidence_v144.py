@@ -7,6 +7,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
+from app.runtime_contract import RELEASE_VERSION as CURRENT_RELEASE_VERSION
 from app.model_catalog import model_transport_id, normalize_model_id, normalize_reasoning_level, prioritize_models
 from app.model_evidence import extract_request_evidence, extract_response_evidence
 from app.runtime_contract import CHROME_BRIDGE_BUNDLE_VERSION, SERVER_RUNTIME_VERSION, version_contract_payload
@@ -279,8 +280,8 @@ def test_v144_is_final_server_and_worker_boundary() -> None:
 
 
 def test_v144_formal_release_contract_is_v02297() -> None:
-    assert SERVER_RUNTIME_VERSION == "0.22.347"
-    assert CHROME_BRIDGE_BUNDLE_VERSION == "0.22.347"
+    assert SERVER_RUNTIME_VERSION == CURRENT_RELEASE_VERSION
+    assert CHROME_BRIDGE_BUNDLE_VERSION == CURRENT_RELEASE_VERSION
     payload = version_contract_payload(FastAPI(version=SERVER_RUNTIME_VERSION))
     assert payload["server"]["runtime_aligned"] is True
     assert "model-evidence-v144" in payload["server"]["feature_revision"]

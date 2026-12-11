@@ -6,6 +6,7 @@ import time
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
+from app.runtime_contract import RELEASE_VERSION as CURRENT_RELEASE_VERSION
 from app.linux_worker_pairing_patch import install_linux_worker_pairing_patch
 from app.linux_worker_proxy_catalog_patch import LinuxWorkerProxyCatalog
 from app.linux_worker_proxy_name_patch import install_linux_worker_proxy_name_patch
@@ -265,7 +266,7 @@ def test_runtime_marks_worker_release_without_bridge_protocol_bump():
     runtime = (ROOT / "app" / "runtime_contract.py").read_text(encoding="utf-8")
     entry = (ROOT / "app" / "entry.py").read_text(encoding="utf-8")
     assert 'SERVER_RUNTIME_VERSION = "0.22.24"' in runtime
-    assert 'CHROME_BRIDGE_VERSION = "0.22.347"' in runtime
+    assert f'CHROME_BRIDGE_VERSION = "{CURRENT_RELEASE_VERSION}"' in runtime
     assert "install_runtime_contract(app)" in entry
     assert "install_linux_worker_pairing_patch(app)" in entry
     assert "install_linux_worker_proxy_name_patch(app)" in entry

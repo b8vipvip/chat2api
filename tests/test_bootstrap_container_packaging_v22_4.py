@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from app.runtime_contract import RELEASE_VERSION as CURRENT_RELEASE_VERSION
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -32,9 +34,9 @@ def test_bootstrap_packaging_feature_remains_available_after_v22_4():
     version_line = next(line for line in runtime.splitlines() if line.startswith("SERVER_RUNTIME_VERSION = "))
     version = version_line.split('"', 2)[1]
     assert tuple(map(int, version.split("."))) >= (0, 22, 75)
-    assert 'CHROME_BRIDGE_VERSION = "0.22.347"' in runtime
-    assert 'CHROME_BRIDGE_BUNDLE_VERSION = "0.22.347"' in runtime
-    assert '"version": "0.22.347"' in manifest
+    assert f'CHROME_BRIDGE_VERSION = "{CURRENT_RELEASE_VERSION}"' in runtime
+    assert f'CHROME_BRIDGE_BUNDLE_VERSION = "{CURRENT_RELEASE_VERSION}"' in runtime
+    assert f'"version": "{CURRENT_RELEASE_VERSION}"' in manifest
     assert '"conversation_routing.js"' in entry
     assert '"conversation_dispatch.js"' in entry
     assert '"background_route_close_terminal_v91.js"' in entry

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from app.runtime_contract import RELEASE_VERSION as CURRENT_RELEASE_VERSION
 from app.capacity_scheduler_v58 import PATCH_ID as SCHEDULER_PATCH_ID
 from app.responses_tool_stream_v118_patch import PATCH_REVISION, _normalize_nested_custom_call_v118
 from app.runtime_contract import CHROME_BRIDGE_BUNDLE_VERSION, SERVER_RUNTIME_VERSION, version_contract_payload
@@ -47,9 +48,9 @@ def test_v118_still_rejects_a_different_nested_custom_tool() -> None:
 
 def test_worker_bundle_and_runtime_are_v02275_and_0831() -> None:
     manifest = json.loads((ROOT / "chrome_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert SERVER_RUNTIME_VERSION == "0.22.347"
-    assert CHROME_BRIDGE_BUNDLE_VERSION == "0.22.347"
-    assert manifest["version"] == "0.22.347"
+    assert SERVER_RUNTIME_VERSION == CURRENT_RELEASE_VERSION
+    assert CHROME_BRIDGE_BUNDLE_VERSION == CURRENT_RELEASE_VERSION
+    assert manifest["version"] == CURRENT_RELEASE_VERSION
     payload = version_contract_payload(FastAPI(version=SERVER_RUNTIME_VERSION))
     assert payload["features"]["capacity_scheduler_v58"] is True
     assert payload["features"]["server_side_same_api_fifo_v58"] is False

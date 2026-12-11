@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 from fastapi import FastAPI
 
+from app.runtime_contract import RELEASE_VERSION as CURRENT_RELEASE_VERSION
 from app.broker import RequestBroker
 from app.capacity_queue_v57_patch import install_capacity_queue_v57_patch
 from app.capacity_scheduler_v58 import install_capacity_scheduler_v58
@@ -227,12 +228,12 @@ def test_release_contract_is_v02275_and_worker_bundle_0831() -> None:
     marker = read("chrome_extension/content_bundle_marker_v48.js")
     preflight = read("chrome_extension/background_runtime_preflight_v48.js")
     contract = read("chrome_extension/content_runtime_contract_v48.js")
-    assert 'SERVER_RUNTIME_VERSION = "0.22.347"' in runtime
-    assert 'CHROME_BRIDGE_BUNDLE_VERSION = "0.22.347"' in runtime
-    assert '"version": "0.22.347"' in manifest
-    assert 'bundle: "0.22.347"' in marker
-    assert 'REQUIRED_BUNDLE = "0.22.347"' in preflight
-    assert 'REQUIRED_BUNDLE = "0.22.347"' in contract
+    assert f'SERVER_RUNTIME_VERSION = "{CURRENT_RELEASE_VERSION}"' in runtime
+    assert f'CHROME_BRIDGE_BUNDLE_VERSION = "{CURRENT_RELEASE_VERSION}"' in runtime
+    assert f'"version": "{CURRENT_RELEASE_VERSION}"' in manifest
+    assert f'bundle: "{CURRENT_RELEASE_VERSION}"' in marker
+    assert f'REQUIRED_BUNDLE = "{CURRENT_RELEASE_VERSION}"' in preflight
+    assert f'REQUIRED_BUNDLE = "{CURRENT_RELEASE_VERSION}"' in contract
     assert '"capacity_scheduler_v58": True' in runtime
     assert '"worker_single_route_authority_v30": True' in runtime
     assert '"window_observer_v90": True' in runtime

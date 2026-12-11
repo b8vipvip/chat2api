@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from app.runtime_contract import RELEASE_VERSION as CURRENT_RELEASE_VERSION
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -37,10 +39,10 @@ def test_multimodal_waits_for_upload_processing_to_settle() -> None:
 def test_v02275_release_contract_keeps_v79_lifecycle_guards() -> None:
     runtime = read("app/runtime_contract.py")
     manifest = read("chrome_extension/manifest.json")
-    assert 'SERVER_RUNTIME_VERSION = "0.22.347"' in runtime
-    assert 'CHROME_BRIDGE_VERSION = "0.22.347"' in runtime
-    assert 'CHROME_BRIDGE_BUNDLE_VERSION = "0.22.347"' in runtime
-    assert '"version": "0.22.347"' in manifest
+    assert f'SERVER_RUNTIME_VERSION = "{CURRENT_RELEASE_VERSION}"' in runtime
+    assert f'CHROME_BRIDGE_VERSION = "{CURRENT_RELEASE_VERSION}"' in runtime
+    assert f'CHROME_BRIDGE_BUNDLE_VERSION = "{CURRENT_RELEASE_VERSION}"' in runtime
+    assert f'"version": "{CURRENT_RELEASE_VERSION}"' in manifest
     assert '"active_request_disable_lease_v79": True' in runtime
     assert '"multimodal_upload_settle_v79": True' in runtime
     assert '"submission_liveness_v79": True' in runtime

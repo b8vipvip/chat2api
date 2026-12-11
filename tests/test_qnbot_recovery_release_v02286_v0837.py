@@ -5,6 +5,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
+from app.runtime_contract import RELEASE_VERSION as CURRENT_RELEASE_VERSION
 from app.runtime_contract import CHROME_BRIDGE_BUNDLE_VERSION, SERVER_RUNTIME_VERSION, version_contract_payload
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,9 +16,9 @@ def read(path: str) -> str:
 def test_v02286_v0837_qnbot_recovery_release_contract() -> None:
     manifest = json.loads(read("chrome_extension/manifest.json"))
     payload = version_contract_payload(FastAPI(version=SERVER_RUNTIME_VERSION))
-    assert SERVER_RUNTIME_VERSION == "0.22.347"
-    assert CHROME_BRIDGE_BUNDLE_VERSION == "0.22.347"
-    assert manifest["version"] == "0.22.347"
+    assert SERVER_RUNTIME_VERSION == CURRENT_RELEASE_VERSION
+    assert CHROME_BRIDGE_BUNDLE_VERSION == CURRENT_RELEASE_VERSION
+    assert manifest["version"] == CURRENT_RELEASE_VERSION
     assert "release-v02286" in payload["server"]["feature_revision"]
     assert "release-v0837" in payload["chrome_bridge"]["build_revision"]
     assert payload["features"]["qnbot_stale_route_recovery_v136"] is True
@@ -36,7 +37,7 @@ def test_v0837_worker_bundle_loads_route_recovery_v136() -> None:
         "chrome_extension/content_runtime_contract_v48.js",
         "chrome_extension/content_runtime_contract_v71.js",
     ):
-        assert "0.22.347" in read(path), path
+        assert f'"{CURRENT_RELEASE_VERSION}"' in read(path), path
 
 def test_v02286_installs_request_id_namespace_v136() -> None:
     entry = read("app/entry.py")

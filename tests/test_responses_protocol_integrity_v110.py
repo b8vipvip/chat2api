@@ -9,6 +9,8 @@ import pytest
 import app.responses_emulated_tools_v109_patch as bridge
 import app.responses_protocol_integrity_v110_patch as integrity
 
+from app.runtime_contract import RELEASE_VERSION as CURRENT_RELEASE_VERSION
+
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = "FDEX_CODEX_SMOKE_cdac2df519f84e20_WIRE"
 
@@ -379,7 +381,7 @@ def test_tool_explanations_and_negations_do_not_require_execution(instruction: s
 def test_worker_uses_request_v6_terminal_owner_without_v89_wrapper() -> None:
     manifest = json.loads((ROOT / "chrome_extension" / "manifest.json").read_text(encoding="utf-8"))
     scripts = manifest["content_scripts"][1]["js"]
-    assert manifest["version"] == "0.22.347"
+    assert manifest["version"] == CURRENT_RELEASE_VERSION
     assert "content_request_v6.js" in scripts
     assert "content_response_semantic_recovery_v51.js" in scripts
     assert "content_terminal_integrity_v89.js" not in scripts
