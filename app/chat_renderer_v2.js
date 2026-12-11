@@ -64,6 +64,8 @@
       if (event.key !== "Escape") return;
       const open = doc.querySelector('.native-source-chip-links[data-open="true"]');
       if (!open) return;
+      event.preventDefault?.();
+      event.stopPropagation?.();
       const wrapper = open.closest(".native-source-chip-with-links");
       closeSourcePopovers(doc);
       wrapper?.querySelector(".native-source-chip-trigger")?.focus();
@@ -279,6 +281,7 @@
       popover.dataset.open = "true";
       trigger.setAttribute("aria-expanded", "true");
       positionSourcePopover(trigger, popover, doc);
+      popover.querySelector(".native-inline-reference")?.focus();
     });
     selected.forEach(referenceIndex => {
       const reference = references[referenceIndex];
