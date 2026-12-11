@@ -1,0 +1,186 @@
+"""Rebuildable private offset index for the append-only request JSONL.
+
+The original log is the authority. The index stores only filter metadata and
+byte ranges, and catches up after a crash or restart without modifying the log.
+Historical versions support a stable page snapshot while workers keep writing.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+import uuid
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+from .private_storage import secure_private_sqlite_files
+
+MAX_LINE_BYTES = 32 * 1024 * 1024
+
+
+class ArchiveSnapshotExpired(ValueError):
+    pass
+
+
+class RequestArchiveIndex:
+    def __init__(self, path: Path, open_history, summarize):
+        self.path = path.with_name("request_history_index_v1.sqlite3")
+        self.open_history = open_history
+        self.summarize = summarize
+        self.lock = threading.RLock()
+
+    def _connect(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        secure_private_sqlite_files(self.path, create_database=True)
+        conn = sqlite3.connect(self.path, timeout=30)
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=FULL")
+            conn.executescript("""
+                CREATE TABLE IF NOT EXISTS archive_state (
+                    id INTEGER PRIMARY KEY CHECK(id=1), identity TEXT NOT NULL,
+                    generation TEXT NOT NULL, indexed_end INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS archive_versions (
+                    pos INTEGER PRIMARY KEY, row_key TEXT NOT NULL,
+                    length INTEGER NOT NULL, summary TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS archive_versions_by_key
+                    ON archive_versions(row_key, pos DESC);
+                CREATE TABLE IF NOT EXISTS archive_latest (
+                    row_key TEXT PRIMARY KEY, pos INTEGER NOT NULL);
+                CREATE INDEX IF NOT EXISTS archive_latest_by_pos
+                    ON archive_latest(pos DESC);
+            """)
+            secure_private_sqlite_files(self.path)
+            return conn
+        except Exception:
+            conn.close()
+            raise
+
+    @contextmanager
+    def _snapshot(self):
+        # Thread lock serializes catch-up; SQLite BEGIN IMMEDIATE also fences
+        # independent readers of the same index. The history descriptor stays
+        # open for both indexing and materializing the selected records.
+        with self.lock:
+            try:
+                fd = self.open_history()
+            except FileNotFoundError:
+                yield None, None, "", 0
+                return
+            with os.fdopen(fd, "rb") as log, closing(self._connect()) as conn:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    meta = os.fstat(log.fileno())
+                    identity = f"{meta.st_dev}:{meta.st_ino}"
+                    state = conn.execute(
+                        "SELECT identity,generation,indexed_end FROM archive_state WHERE id=1"
+                    ).fetchone()
+                    if not state or state[0] != identity or state[2] > meta.st_size:
+                        conn.execute("DELETE FROM archive_latest")
+                        conn.execute("DELETE FROM archive_versions")
+                        generation, start = uuid.uuid4().hex, 0
+                    else:
+                        generation, start = state[1], state[2]
+                    log.seek(start)
+                    while log.tell() < meta.st_size:
+                        pos = log.tell()
+                        raw = log.readline(min(MAX_LINE_BYTES + 1, meta.st_size - pos))
+                        if not raw:
+                            break
+                        if not raw.endswith(b"\n"):
+                            if len(raw) > MAX_LINE_BYTES:
+                                # Discard an oversized line incrementally. Only
+                                # advance the durable cursor at a complete line.
+                                while log.tell() < meta.st_size and not raw.endswith(b"\n"):
+                                    raw = log.readline(min(65536, meta.st_size - log.tell()))
+                                    if not raw:
+                                        break
+                                if raw.endswith(b"\n"):
+                                    start = log.tell()
+                                    continue
+                            break
+                        start = log.tell()
+                        if len(raw) > MAX_LINE_BYTES:
+                            continue
+                        try:
+                            row = json.loads(raw)
+                        except (ValueError, UnicodeDecodeError):
+                            continue
+                        if not isinstance(row, dict):
+                            continue
+                        rid = str(row.get("request_id") or "")
+                        key = "id:" + rid if rid else "legacy:" + str(pos)
+                        summary = json.dumps(self.summarize(row), ensure_ascii=False, separators=(",", ":"))
+                        conn.execute("INSERT OR REPLACE INTO archive_versions VALUES(?,?,?,?)",
+                                     (pos, key, len(raw), summary))
+                        conn.execute("INSERT OR REPLACE INTO archive_latest VALUES(?,?)", (key, pos))
+                    conn.execute("INSERT OR REPLACE INTO archive_state VALUES(1,?,?,?)",
+                                 (identity, generation, start))
+                # Writes to JSONL may continue; the index and open descriptor
+                # represent the committed prefix only.
+                yield conn, log, generation, start
+
+    @staticmethod
+    def _read(log, pos, length):
+        log.seek(pos)
+        raw = log.read(length)
+        if len(raw) != length:
+            raise RuntimeError("Request history changed while reading its index")
+        row = json.loads(raw)
+        if not isinstance(row, dict):
+            raise RuntimeError("Indexed request record is invalid")
+        return row
+
+    def get_many(self, ids):
+        keys = ["id:" + rid for rid in ids if rid]
+        found = {}
+        if not keys:
+            return found
+        with self._snapshot() as (conn, log, _, __):
+            if conn is None:
+                return found
+            for start in range(0, len(keys), 400):
+                batch = keys[start:start+400]
+                placeholders = ",".join("?" for _ in batch)
+                for key, pos, length in conn.execute(
+                    "SELECT l.row_key,v.pos,v.length FROM archive_latest l "
+                    "JOIN archive_versions v ON v.pos=l.pos "
+                    f"WHERE l.row_key IN ({placeholders})", batch
+                ):
+                    found[key[3:]] = self._read(log, pos, length)
+        return found
+
+    def query(self, matches, limit, offset, snapshot=None):
+        with self._snapshot() as (conn, log, generation, end):
+            if conn is None:
+                if snapshot:
+                    raise ArchiveSnapshotExpired("Request history snapshot expired; refresh the list")
+                return [], 0, None
+            cutoff = end
+            if snapshot:
+                try:
+                    supplied_generation, raw_end = snapshot.split(":", 1)
+                    cutoff = int(raw_end)
+                except (ValueError, TypeError, AttributeError):
+                    raise ArchiveSnapshotExpired("Invalid request history snapshot") from None
+                if supplied_generation != generation or not 0 <= cutoff <= end:
+                    raise ArchiveSnapshotExpired("Request history snapshot expired; refresh the list")
+            if cutoff == end:
+                cursor = conn.execute(
+                    "SELECT v.pos,v.length,v.summary FROM archive_latest l "
+                    "JOIN archive_versions v ON v.pos=l.pos ORDER BY l.pos DESC")
+            else:
+                cursor = conn.execute(
+                    "SELECT v.pos,v.length,v.summary FROM archive_versions v JOIN "
+                    "(SELECT MAX(pos) AS pos FROM archive_versions WHERE pos < ? GROUP BY row_key) old "
+                    "ON old.pos=v.pos ORDER BY v.pos DESC", (cutoff,))
+            selected = []
+            total = 0
+            for pos, length, summary in cursor:
+                if not matches(json.loads(summary)):
+                    continue
+                if offset <= total < offset + limit:
+                    selected.append((pos, length))
+                total += 1
+            return [self._read(log, pos, length) for pos, length in selected], total, f"{generation}:{cutoff}"

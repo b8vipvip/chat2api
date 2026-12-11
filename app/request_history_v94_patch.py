@@ -715,6 +715,7 @@ let requestHistoryLatestLoad=0;
 let requestHistoryPage=0;
 let requestHistoryPageSize=100;
 let requestHistoryPageFilter='';
+let requestHistorySnapshot='';
 function requestHistoryRenderPager(total){
   const body=$('rqBody');const table=body?.closest('table');if(!table)return;
   let pager=document.getElementById('rqPager');
@@ -753,7 +754,9 @@ async function loadRequests(){
   }
   if(parsed)qs.set('since',parsed.iso);
   const filterKey=qs.toString();
-  if(requestHistoryPageFilter!==filterKey){requestHistoryPageFilter=filterKey;requestHistoryPage=0;}
+  if(requestHistoryPageFilter!==filterKey){requestHistoryPageFilter=filterKey;requestHistoryPage=0;requestHistorySnapshot='';}
+  if(requestHistoryPage===0)requestHistorySnapshot='';
+  if(requestHistorySnapshot)qs.set('archive_snapshot',requestHistorySnapshot);
   qs.set('limit',String(requestHistoryPageSize));
   qs.set('offset',String(requestHistoryPage*requestHistoryPageSize));
   body.replaceChildren();
@@ -806,6 +809,8 @@ async function loadRequests(){
     const withoutLimit=new URLSearchParams(qs);
     withoutLimit.delete('limit');
     withoutLimit.delete('offset');
+    withoutLimit.delete('archive_snapshot');
+    requestHistorySnapshot=String(d?.archive_snapshot||'');
     requestHistoryAppliedFilterQuery=withoutLimit.toString();
     requestHistoryAppliedFilterTotal=Number(d?.total)||0;
     const lastPage=Math.max(0,Math.ceil(requestHistoryAppliedFilterTotal/requestHistoryPageSize)-1);
@@ -1017,6 +1022,8 @@ def _install_conversation_capture(app: FastAPI) -> None:
 
     def query_without_full_response(*args, **kwargs):
         result = base_query(*args, **kwargs)
+        if kwargs.get("include_raw") is True:
+            return result
         rows = result.get("data") if isinstance(result, dict) else None
         if isinstance(rows, list):
             tests_by_request = request_test_index(getattr(app.state, "test_runs", None))

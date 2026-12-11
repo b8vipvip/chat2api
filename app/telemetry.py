@@ -14,6 +14,7 @@ from typing import Any
 
 from .diagnostics import current_trace_id
 from .jsonl_tail import iter_recent_jsonl
+from .request_archive_index import RequestArchiveIndex
 from .private_storage import read_private_bytes
 from .runtime_code_identity import runtime_code_sha
 from .timezone_utils import beijing_now_iso, to_beijing_iso
@@ -126,10 +127,22 @@ def request_record_created_after(row: dict[str, Any], cutoff: datetime) -> bool:
         return False
 
 
+def _archive_filter_summary(row: dict[str, Any]) -> dict[str, Any]:
+    result = {key: row.get(key) for key in (
+        'request_id', 'recorded_at', 'request_server_commit', 'status', 'requested_model',
+        'api_key_id', 'api_key_name', 'trace_id', 'client_id', 'error',
+    ) if key in row}
+    result['execution_mode'] = request_execution_mode_value(row)
+    diagnostics = row.get('diagnostics')
+    result['diagnostics'] = {'actual_model': diagnostics.get('actual_model')} if isinstance(diagnostics, dict) else {}
+    return _normalize_record_time(result)
+
+
 class TelemetryStore:
     def __init__(self, data_dir: Path, max_items: int = 500) -> None:
         self.path = data_dir / "request_history.jsonl"
         self.items: deque[dict[str, Any]] = deque(maxlen=max_items)
+        self.archive_index = RequestArchiveIndex(self.path, self._open_history_file, _archive_filter_summary)
         self.lock = asyncio.Lock()
         self.usage_accounting = None  # Installed by create_app; one owner of quota deduction.
 
@@ -416,6 +429,8 @@ class TelemetryStore:
             if create_only and not request_id:
                 raise ValueError("create-only telemetry requires a request_id")
             existing = self.get(request_id) if request_id else None
+            if request_id and existing is None:
+                existing = await asyncio.to_thread(self.get_archived, request_id)
             # Mode is captured at the authenticated ingress boundary, not
             # inferred from a model name, API-key label, or request type.
             # Existing request identity owns an immutable mode across terminal,
@@ -502,6 +517,9 @@ class TelemetryStore:
             if existing:
                 record.pop("request_server_version", None)
                 record.pop("request_server_commit", None)
+                record.pop("recorded_at", None)
+                if existing.get("finished_at"):
+                    record.pop("finished_at", None)
             else:
                 from .runtime_contract import SERVER_RUNTIME_VERSION
                 record["request_server_version"] = SERVER_RUNTIME_VERSION
@@ -566,7 +584,7 @@ class TelemetryStore:
         return dict(record)
 
     async def update(self, request_id: str, changes: dict[str, Any]) -> dict[str, Any]:
-        if not self.get(request_id):
+        if not await asyncio.to_thread(self.get_archived, request_id):
             raise KeyError(f"Unknown request: {request_id}")
         return await self.upsert({"request_id": request_id, **changes})
 
@@ -625,44 +643,16 @@ class TelemetryStore:
                 found[request_id] = cached
         return found
 
-    def _archive_rows(self):
-        """Stream newest unique persisted rows, without expanding the live cache."""
-        seen = set()
-        for cached in reversed(list(self.items)):
-            rid = str(cached.get('request_id') or '')
-            if rid:
-                if rid in seen:
-                    continue
-                seen.add(rid)
-                yield dict(cached)
-        try:
-            fd = self._open_history_file()
-        except FileNotFoundError:
-            for cached in reversed(list(self.items)):
-                if not cached.get('request_id'):
-                    yield dict(cached)
-            return
-        with os.fdopen(fd, 'rb') as handle:
-            size = max(1, os.fstat(handle.fileno()).st_size)
-            for row in iter_recent_jsonl(handle, scan_limit_bytes=size, retained_limit_bytes=size, line_limit_bytes=max(4*1024*1024, min(size, 32*1024*1024))):
-                rid = str(row.get('request_id') or '')
-                if rid:
-                    if rid in seen:
-                        continue
-                    seen.add(rid)
-                yield _normalize_record_time(row)
-
     def get_many_archived(self, request_ids: set[str]) -> dict[str, dict[str, Any]]:
         targets = {str(rid) for rid in request_ids if rid}
-        if not targets:
-            return {}
         found = {}
-        for row in self._archive_rows():
-            rid = str(row.get('request_id') or '')
-            if rid in targets:
-                found[rid] = row
-                if len(found) == len(targets):
-                    break
+        for rid in targets:
+            cached = self.get(rid)
+            if cached is not None:
+                found[rid] = cached
+        if targets - set(found):
+            found.update({rid: _normalize_record_time(row) for rid, row in
+                          self.archive_index.get_many(targets - set(found)).items()})
         return found
 
     def get_archived(self, request_id: str) -> dict[str, Any] | None:
@@ -686,11 +676,13 @@ class TelemetryStore:
         execution_mode: str | None = None,
         playground_request_ids: set[str] | None = None,
         include_archived: bool = False,
+        include_raw: bool = False,
+        archive_snapshot: str | None = None,
     ) -> dict[str, Any]:
         # Query consumers are allowed to decorate/redact list rows. Return copies
         # so list-only redaction (final_prompt/response_text) can never mutate the
         # authoritative in-memory detail record used by /api/admin/requests/{id}.
-        rows = self._archive_rows() if include_archived else (dict(row) for row in reversed(self.items))
+        rows = (dict(row) for row in reversed(self.items))
         query_ends_at = datetime.now(timezone.utc)
         deployment_start = current_deployment_start(self.path.parent, server_commit or '') if current_version_only else None
         status_value = (status or "").strip().lower()
@@ -760,20 +752,29 @@ class TelemetryStore:
 
         safe_limit = max(1, min(int(limit), 500 if include_archived else (self.items.maxlen or 500)))
         safe_offset = max(0, int(offset))
-        filtered = []
-        total = 0
-        for row in rows:
-            if not matches(row):
-                continue
-            if safe_offset <= total < safe_offset + safe_limit:
-                filtered.append(row)
-            total += 1
+        snapshot = None
+        if include_archived:
+            filtered, total, snapshot = self.archive_index.query(
+                matches, safe_limit, safe_offset, archive_snapshot)
+            filtered = [_normalize_record_time(row) for row in filtered]
+            # A store without a persisted file can still expose in-memory test
+            # fixtures; a real persisted snapshot never mixes cache versions.
+        if not include_archived or snapshot is None:
+            filtered = []
+            total = 0
+            for row in rows:
+                if not matches(row):
+                    continue
+                if safe_offset <= total < safe_offset + safe_limit:
+                    filtered.append(row)
+                total += 1
         # The list endpoint is a searchable summary, not a forensic-response
         # download. Keep raw provisional text only in authenticated per-ID
         # details and request-log ZIPs, never in list rows.
         for row in filtered:
             row["execution_mode"] = request_execution_mode_value(row)
-            row.pop("response_text_provisional", None)
+            if not include_raw:
+                row.pop("response_text_provisional", None)
         if playground_request_ids is not None:
             for row in filtered:
                 row["request_source"] = (
@@ -785,6 +786,7 @@ class TelemetryStore:
             "total": total,
             "limit": safe_limit,
             "offset": safe_offset,
+            **({"archive_snapshot": snapshot} if include_archived else {}),
         }
 
     def key_stats(self) -> dict[str, dict[str, Any]]:

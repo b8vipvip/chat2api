@@ -1499,6 +1499,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def admin_requests(
         limit: int = Query(default=50, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
+        archive_snapshot: str | None = Query(default=None, max_length=80),
         status_filter: str | None = Query(default=None, alias="status"),
         model: str | None = Query(default=None),
         key_id: str | None = Query(default=None),
@@ -1520,15 +1521,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         test_index = request_test_index(test_runs, limit=test_runs.items.maxlen or 300)
         test_ids = set(test_index)
-        result = await asyncio.to_thread(telemetry.query,
-            include_archived=True, limit=limit, offset=offset, status=status_filter, model=model,
-            key_id=key_id, q=q, since=cutoff, source=source,
-            execution_mode=execution_mode,
-            playground_request_ids=test_ids,
-            current_version_only=current_version_only,
-            server_version=SERVER_RUNTIME_VERSION,
-            server_commit=active_commit,
-        )
+        from .request_archive_index import ArchiveSnapshotExpired
+        try:
+            result = await asyncio.to_thread(telemetry.query,
+                include_archived=True, archive_snapshot=archive_snapshot,
+                limit=limit, offset=offset, status=status_filter, model=model,
+                key_id=key_id, q=q, since=cutoff, source=source,
+                execution_mode=execution_mode,
+                playground_request_ids=test_ids,
+                current_version_only=current_version_only,
+                server_version=SERVER_RUNTIME_VERSION,
+                server_commit=active_commit,
+            )
+        except ArchiveSnapshotExpired as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
         # Enrich only the display copies. Do not rewrite persisted requests,
         # shorten real IDs on the server, or infer a scene from prompt text.
         rows = result.get("data") or []

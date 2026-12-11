@@ -232,13 +232,11 @@ def install_v8_patch(app: FastAPI) -> FastAPI:
                 status_code=409,
                 detail="Current running Git commit is unverified; cannot export by current code revision",
             )
-        # Query is the single predicate owner, but admin list middleware
-        # intentionally removes prompt and response text. Rehydrate from the
-        # original request history BEFORE assembling the export; exporting
-        # list-view copies would silently destroy diagnostic evidence.
+        # Query is the single predicate owner. The authenticated ZIP path
+        # explicitly requests full records from the same index snapshot.
         test_index = request_test_index(getattr(app.state, "test_runs", None), limit=1000)
         query_result = await asyncio.to_thread(telemetry.query,
-            include_archived=True, limit=500, offset=0,
+            include_archived=True, include_raw=True, limit=500, offset=0,
             q=q, status=status, model=model, since=cutoff,
             source=source, execution_mode=execution_mode,
             playground_request_ids=set(test_index),
@@ -246,13 +244,8 @@ def install_v8_patch(app: FastAPI) -> FastAPI:
             server_version=SERVER_RUNTIME_VERSION,
             server_commit=active_commit,
         )
-        filtered_rows = query_result["data"]
-        matching_ids = [str(row.get("request_id") or "") for row in filtered_rows]
-        archived = await asyncio.to_thread(telemetry.get_many_archived, set(matching_ids))
-        selected = [
-            {**archived[rid], "execution_mode": request_execution_mode_value(archived[rid])}
-            for rid in matching_ids if rid in archived
-        ]
+        # One immutable index snapshot supplies both filters and full body.
+        selected = query_result["data"]
         if not selected:
             detail = "No retained request records match the selected filters"
             raise HTTPException(status_code=404, detail=detail)
