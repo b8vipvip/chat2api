@@ -1657,3 +1657,43 @@ def test_public_share_is_text_only_owner_scoped_and_revocable(tmp_path):
     assert store.read_message_share(token)==body
     assert store.revoke_message_shares("usr_owner",row["id"],row["messages"][1]["id"])==1
     assert store.read_message_share(token) is None
+
+
+def test_conversation_organization_is_owner_scoped_and_survives_stale_body_writes(tmp_path):
+    from app.web_chat_conversations_v1 import WebChatConversationStoreV1
+    store = WebChatConversationStoreV1(tmp_path)
+    row = _conversation("c2a_organization_0001")
+    ok, saved = store.upsert("usr_owner", row, 0)
+    assert ok
+    cid = row["id"]
+    import pytest
+    with pytest.raises(LookupError):
+        store.update_organization("usr_other", cid, {"locked": True})
+    updated = store.update_organization("usr_owner", cid, {"pinned": True, "locked": True, "project": "demo"})
+    assert updated["revision"] == 2
+    ok, saved = store.upsert("usr_owner", row, 2)
+    assert ok and saved["organization"]["pinned"]
+    assert saved["organization"]["project"] == "demo"
+    assert not store.delete("usr_owner", cid, saved["revision"])[0]
+    catalog = store.catalog_for_user("usr_owner")
+    assert catalog["pinned"][0]["id"] == cid
+    assert catalog["data"][0]["organization"]["locked"]
+    updated = store.update_organization("usr_owner", cid, {"archived": True, "locked": False})
+    assert not store.catalog_for_user("usr_owner").get("pinned")
+    assert store.get_for_user("usr_owner", cid)["organization"]["archived"]
+    assert store.delete("usr_owner", cid, updated["revision"])[0]
+
+
+def test_full_conversation_share_snapshot(tmp_path):
+    from app.web_chat_conversations_v1 import WebChatConversationStoreV1, _CONVERSATION_SHARE_ID
+    store = WebChatConversationStoreV1(tmp_path)
+    row = _conversation("c2a_fullshare_0001")
+    row["messages"][0]["content"] = "question"
+    row["messages"][1]["content"] = "answer /api/files/private"
+    assert store.upsert("usr_owner", row, 0)[0]
+    link = store.create_message_share("usr_owner", row["id"], _CONVERSATION_SHARE_ID)
+    token = link["share_url"].rsplit("/", 1)[-1]
+    body = store.read_message_share(token)
+    assert "question" in body and "answer" in body and "/api/files/private" not in body
+    assert store.revoke_message_shares("usr_owner", row["id"], _CONVERSATION_SHARE_ID) == 1
+    assert store.read_message_share(token) is None

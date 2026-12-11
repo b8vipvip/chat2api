@@ -61,6 +61,8 @@ _MAX_SEARCH_QUERY_CHARS = 120
 _MAX_SEARCH_RESULTS = 100
 _CONVERSATION_EXPORT_FORMAT = "chat2api.web-chat-conversation"
 _MAX_RETENTION_DAYS = 3650
+_CONVERSATION_SHARE_ID = "conversation_snapshot_v1"
+_MAX_PINNED_CONVERSATIONS = 100
 
 
 def _now() -> str:
@@ -1660,7 +1662,26 @@ class WebChatConversationStoreV1:
                 "WHERE user_id=? AND conversation_id=? AND deleted=0",
                 (user_id, conversation_id)).fetchone()
             row = self._decode(stored)
-            message = next((item for item in (row or {}).get("messages", [])
+            if message_id == _CONVERSATION_SHARE_ID:
+                if not row:
+                    raise LookupError("conversation not found")
+                parts = []
+                for item in row.get("messages", []):
+                    if item.get("pending") or item.get("role") not in ("user", "assistant"):
+                        continue
+                    content = item.get("content")
+                    if isinstance(content, list):
+                        content = "\n".join(part.get("text", "") for part in content
+                                            if isinstance(part, dict) and part.get("type") == "text"
+                                            and isinstance(part.get("text"), str))
+                    if isinstance(content, str) and content.strip():
+                        parts.append(("用户：\n" if item["role"] == "user" else "助手：\n") + content)
+                shared_text = "\n\n".join(parts)
+                if len(shared_text) > _MAX_ASSISTANT_MESSAGE_CHARS:
+                    raise ValueError("conversation too long to share; share individual replies instead")
+                message = {"content": shared_text}
+            else:
+                message = next((item for item in (row or {}).get("messages", [])
                             if item.get("id")==message_id and item.get("role")=="assistant"
                             and not item.get("pending")), None)
             if not message or not isinstance(message.get("content"), str):
@@ -1735,21 +1756,39 @@ class WebChatConversationStoreV1:
             rows = connection.execute(
                 """SELECT conversation_id, revision, updated_at,
                           json_extract(payload,'$.title') AS title,
-                          json_extract(payload,'$.createdAt') AS created_at
+                          json_extract(payload,'$.createdAt') AS created_at,
+                          json_extract(payload,'$.organization') AS organization
                    FROM web_chat_conversations WHERE user_id=? AND deleted=0
                      AND COALESCE(json_array_length(json_extract(payload,'$.messages')),0)>0"""
                 + boundary + " ORDER BY updated_at DESC, conversation_id ASC LIMIT ?", args
             ).fetchall()
-        data = [{"id": row["conversation_id"], "revision": int(row["revision"]),
-                 "title": str(row["title"] or "新对话"), "createdAt": row["created_at"],
-                 "updatedAt": row["updated_at"]} for row in rows[:limit]]
+            pinned = connection.execute(
+                """SELECT conversation_id,revision,updated_at,json_extract(payload,'$.title') AS title,
+                          json_extract(payload,'$.createdAt') AS created_at,
+                          json_extract(payload,'$.organization') AS organization
+                   FROM web_chat_conversations WHERE user_id=? AND deleted=0
+                     AND json_extract(payload,'$.organization.pinned')=1
+                     AND COALESCE(json_extract(payload,'$.organization.archived'),0)=0
+                   ORDER BY updated_at DESC, conversation_id ASC LIMIT ?""",
+                (user_id, _MAX_PINNED_CONVERSATIONS)).fetchall()
+        def metadata(row):
+            item = {"id": row["conversation_id"], "revision": int(row["revision"]),
+                    "title": str(row["title"] or "新对话"), "createdAt": row["created_at"],
+                    "updatedAt": row["updated_at"]}
+            if row["organization"]:
+                item["organization"] = json.loads(row["organization"])
+            return item
+        data = [metadata(row) for row in rows[:limit]]
         next_cursor = None
         if len(rows) > limit:
             last = rows[limit-1]
             next_cursor = base64.urlsafe_b64encode(json.dumps(
                 [last["updated_at"], last["conversation_id"]], separators=(",", ":")
             ).encode("utf-8")).decode("ascii")
-        return {"data": data, "next_cursor": next_cursor}
+        result = {"data": data, "next_cursor": next_cursor}
+        if pinned:
+            result["pinned"] = [metadata(row) for row in pinned]
+        return result
 
     def delta_for_user(self, user_id: str, known: dict[str, int]) -> list[dict[str, Any]]:
         """Return changed recent rows and changes to any client-known ID.
@@ -1823,6 +1862,7 @@ class WebChatConversationStoreV1:
                 """SELECT user_id, conversation_id, revision, deleted, payload
                    FROM web_chat_conversations
                    WHERE deleted=0 AND updated_at<?
+                     AND COALESCE(json_extract(payload,'$.organization.locked'),0)=0
                    ORDER BY updated_at ASC, user_id ASC, conversation_id ASC
                    LIMIT ?""",
                 (cutoff, limit),
@@ -2018,6 +2058,42 @@ class WebChatConversationStoreV1:
                 connection.rollback()
                 raise
 
+    def update_organization(self, user_id: str, conversation_id: str, patch: dict) -> dict:
+        if not _CONVERSATION_ID_RE.fullmatch(conversation_id):
+            raise LookupError("conversation not found")
+        if not isinstance(patch, dict) or not patch or set(patch) - {"pinned", "locked", "archived", "project"}:
+            raise ValueError("invalid conversation organization")
+        for key, value in patch.items():
+            if key == "project":
+                if not isinstance(value, str) or len(value) > 80 or any(ord(ch) < 32 for ch in value):
+                    raise ValueError("invalid project name")
+            elif type(value) is not bool:
+                raise ValueError("invalid conversation flag")
+        with self.lock, closing(self._connect()) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            stored = connection.execute(
+                "SELECT revision,deleted,payload FROM web_chat_conversations WHERE user_id=? AND conversation_id=? AND deleted=0",
+                (user_id, conversation_id)).fetchone()
+            current = self._decode(stored)
+            if not current or not current.get("messages"):
+                raise LookupError("conversation not found")
+            revision = current.pop("revision")
+            current.pop("deleted", None)
+            organization = dict(current.get("organization") or {})
+            if patch.get("pinned") is True and not organization.get("pinned"):
+                count = connection.execute(
+                    "SELECT COUNT(*) FROM web_chat_conversations WHERE user_id=? AND deleted=0 AND json_extract(payload,'$.organization.pinned')=1",
+                    (user_id,)).fetchone()[0]
+                if count >= _MAX_PINNED_CONVERSATIONS:
+                    raise ValueError("pinned conversation limit reached")
+            organization.update(patch)
+            current["organization"] = organization
+            connection.execute(
+                "UPDATE web_chat_conversations SET revision=revision+1,payload=? WHERE user_id=? AND conversation_id=?",
+                (json.dumps(current, ensure_ascii=False, separators=(",", ":")), user_id, conversation_id))
+            connection.commit()
+            return {"organization": organization, "revision": revision + 1}
+
     def upsert(
         self, user_id: str, conversation: dict[str, Any], expected_revision: int,
         file_store: Any = None,
@@ -2130,6 +2206,10 @@ class WebChatConversationStoreV1:
                         raise LookupError("conversation attachment content is unavailable")
             revision = current_revision + 1
             saved = dict(conversation)
+            # Organization is server-owned; stale clients cannot reset flags.
+            saved.pop("organization", None)
+            if current and current.get("organization"):
+                saved["organization"] = current["organization"]
             if current:
                 saved["createdAt"] = str(current.get("createdAt") or saved["createdAt"])
             # Client sync is not a new conversation activity. Preserve the
@@ -2264,7 +2344,7 @@ class WebChatConversationStoreV1:
             if current and current["deleted"]:
                 connection.execute("ROLLBACK")
                 return True, current
-            if current_revision != expected_revision:
+            if current_revision != expected_revision or (current and (current.get("organization") or {}).get("locked")):
                 connection.execute("ROLLBACK")
                 return False, current
             revision = current_revision + 1
@@ -2580,10 +2660,24 @@ def install_web_chat_conversations_v1(app: FastAPI) -> None:
                                 status_code=404, headers=headers)
         return HTMLResponse("<!doctype html><html lang=zh-CN><meta charset=utf-8>"
             "<meta name=viewport content='width=device-width,initial-scale=1'>"
-            "<title>共享回复</title><style>body{margin:40px auto;padding:0 20px;max-width:760px;font:16px/1.65 system-ui}"
+            "<title>共享聊天</title><style>body{margin:40px auto;padding:0 20px;max-width:760px;font:16px/1.65 system-ui}"
             "pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}</style>"
-            "<h1>共享回复</h1><p>仅共享此条回复的文字，私有附件不包含在内。</p><pre>"
+            "<h1>共享聊天</h1><p>仅共享文字快照，私有附件不包含在内。</p><pre>"
             + html.escape(body) + "</pre></html>", headers=headers)
+
+    @app.patch("/api/user/chat/conversations/{conversation_id}/organization")
+    async def update_user_chat_organization(conversation_id: str, request: Request):
+        _, user = current_user(request)
+        if not same_origin_admin_request(request):
+            raise HTTPException(status_code=403, detail="same-origin request required", headers=_PRIVATE_HEADERS)
+        try:
+            patch = json.loads(await _read_bounded_request_body(request, 2048))
+            result = await asyncio.to_thread(store.update_organization, str(user["user_id"]), conversation_id, patch)
+        except LookupError:
+            raise HTTPException(status_code=404, detail="conversation not found", headers=_PRIVATE_HEADERS)
+        except (ValueError, TypeError, UnicodeDecodeError) as error:
+            raise HTTPException(status_code=422, detail=str(error), headers=_PRIVATE_HEADERS)
+        return JSONResponse(result, headers=_PRIVATE_HEADERS)
 
     @app.get("/api/user/chat/conversations/{conversation_id}")
     async def user_chat_conversation_detail(conversation_id: str, request: Request):
