@@ -11,7 +11,8 @@ const storage = {
   chat2apiWorkerMasterDisabledV61:false,
 };
 const tabUpdated = [], tabRemoved = [], windowCreated = [], windowRemoved = [];
-let created=0, removed=0, checked=0, healthy=false;
+let created=0, removed=0, checked=0, healthy=false, draftVerified=false;
+const draftProbes = [];
 const chrome = {
   storage:{
     local:{
@@ -39,6 +40,14 @@ const chrome = {
     async get(id){if(!tabs.has(id))throw Error("missing tab");return {...tabs.get(id)};},
     async update(id,change){Object.assign(tabs.get(id),change);return {...tabs.get(id)};},
     async query({windowId}={}){return [...tabs.values()].filter(t=>windowId==null||t.windowId===windowId);},
+    async sendMessage(id, message) {
+      assert.equal(message.type, "chat2api.draft.pool-status");
+      assert.equal(message.requestId, "");
+      assert.equal(message.recover, true);
+      draftProbes.push(id);
+      if (!draftVerified) return null;
+      return {ok:true, revision:1, composer_present:true, composer_empty:true, standby_ready:true};
+    },
     onUpdated:{addListener(fn){tabUpdated.push(fn);}},
     onRemoved:{addListener(fn){tabRemoved.push(fn);}},
   },
@@ -91,6 +100,14 @@ const checkedAfterFailure=checked;
 await pool.reconcile("runtime-cooldown");
 assert.equal(checked,checkedAfterFailure,"preflight reloads must be rate-limited during recovery");
 healthy=true;
+for(const id of tabs.keys())pool.runtimeRetryAfter.delete(id);
+await pool.reconcile("runtime-without-draft-proof");
+assert.equal((await pool.snapshot()).runtime_ready_total,0,
+  "a loaded runtime alone cannot promote a tab without verified draft state");
+assert.deepEqual(new Set(draftProbes),new Set(tabs.keys()));
+assert.equal(removed,0);
+assert.equal(created,1);
+draftVerified=true;
 for(const id of tabs.keys())pool.runtimeRetryAfter.delete(id);
 await pool.reconcile("runtime-recovered");
 const snapshot=await pool.snapshot();

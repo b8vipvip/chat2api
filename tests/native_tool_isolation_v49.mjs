@@ -112,3 +112,27 @@ test("ordinary composer wrappers do not masquerade as selected connected apps",(
   assert.equal(classify(node("BUTTON",{},"GitHub")),true);
   assert.equal(classify(node("BUTTON",{"aria-pressed":"true",class:"think-mode"},"Think")),false);
 });
+
+test("Worker preflight requires a composer and no unresolved connected app surfaces", () => {
+  const start = isolationSource.indexOf("  function inspectSurfaces(");
+  const end = isolationSource.indexOf("  function scan(", start);
+  assert.ok(start >= 0 && end > start);
+  let composer = null, controls = [], dialogs = [];
+  const inspect = vm.runInNewContext(isolationSource.slice(start, end) + "\ninspectSurfaces", {
+    composerRoot: () => composer,
+    selectedAppControls: () => controls,
+    candidateRoots: () => dialogs,
+    classify: root => root.isConnectionDialog,
+  });
+  assert.equal(inspect().composer_present, false);
+  assert.equal(inspect().safe_to_dispatch, false, "missing composer must block dispatch");
+  composer = {};
+  assert.equal(inspect().safe_to_dispatch, true, "a clean composer is ready");
+  controls = [{}];
+  assert.equal(inspect().selected_app_controls, 1);
+  assert.equal(inspect().safe_to_dispatch, false, "selected app control must block dispatch");
+  controls = [];
+  dialogs = [{isConnectionDialog:true}];
+  assert.equal(inspect().unresolved_connection_dialogs, 1);
+  assert.equal(inspect().safe_to_dispatch, false, "unresolved connection dialog must block dispatch");
+});

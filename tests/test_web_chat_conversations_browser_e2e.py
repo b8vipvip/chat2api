@@ -10,7 +10,7 @@ from urllib.error import URLError
 from urllib.request import urlopen
 
 import uvicorn
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 from app.config import Settings
 from app.main import create_app
@@ -245,12 +245,17 @@ def test_web_chat_conversations_sync_between_two_browser_profiles(tmp_path: Path
                 )
                 synced_title.wait_for(state="visible", timeout=15000)
                 assert synced_title.evaluate("(el) => el.tagName") == "A"
-                assert synced_title.evaluate("(el) => getComputedStyle(el).textDecorationLine") == "none"
+                # Initial history hydration can replace the sidebar anchor.
+                # Retry against the live locator, not a detached element.
+                expect(synced_title).to_have_css("text-decoration-line", "none", timeout=10000)
                 href = synced_title.get_attribute("href")
                 assert href and href.startswith("/chat?conversation=")
-                with page_b.expect_popup() as popup_info:
-                    synced_title.click(modifiers=["Control"])
-                linked_page = popup_info.value
+                # A native modifier-click opens an independent browser page.
+                # Chromium headless emits the context page event, not always
+                # the opener-associated popup event for a native link.
+                with device_b.expect_page(timeout=10000) as linked_page_info:
+                    synced_title.click(modifiers=["ControlOrMeta"])
+                linked_page = linked_page_info.value
                 try:
                     linked_page.get_by_text("Cross-device sync message").wait_for(state="visible", timeout=15000)
                     assert linked_page.url.endswith(href)

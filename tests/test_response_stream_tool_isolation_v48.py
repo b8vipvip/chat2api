@@ -91,7 +91,7 @@ def test_worker_native_connected_app_isolation_is_fail_closed_and_audited():
     manifest = json.loads((ROOT / "chrome_extension" / "manifest.json").read_text(encoding="utf-8"))
     entry = (ROOT / "chrome_extension" / "background_entry.js").read_text(encoding="utf-8")
     contract = (ROOT / "chrome_extension" / "content_runtime_contract_v71.js").read_text(encoding="utf-8")
-    assert "safe_to_dispatch: selected.length === 0 && unresolvedDialogs === 0" in content
+    assert "safe_to_dispatch: Boolean(composer) && selected.length === 0 && unresolvedDialogs === 0" in content
     assert 'native_github_tool_policy: "deny"' in content
     assert 'native_account_authorization_state: "not-inspected-by-worker-ui"' in content
     assert "const protectedAuth = authDanger.test(context);" in content
