@@ -19,6 +19,11 @@ const intentEnd = source.indexOf("\n  function setPluginSelected(", intentStart 
 assert.ok(intentStart >= 0 && intentEnd > intentStart);
 const intentHelper = source.slice(intentStart, intentEnd);
 assert.ok(intentHelper.includes("function isGithubWriteTaskRequest("));
+const replyStart = source.indexOf("  function replyVariantGroups(");
+const replyEnd = source.indexOf("  function retryUserForMessage(", replyStart + 1);
+assert.ok(replyStart >= 0 && replyEnd > replyStart);
+const replyHelpers = source.slice(replyStart, replyEnd);
+assert.ok(replyHelpers.includes("function selectedReplyMessages("));
 const start = source.indexOf("  function appendDelta(");
 const end = source.indexOf("  async function loadModels(", start);
 assert.ok(start >= 0 && end > start);
@@ -27,10 +32,10 @@ const delta = (text) => "data: " + JSON.stringify({choices: [{delta: {content: t
 const terminal = "data: [DONE]";
 
 async function send(chunks, close = true, onCancel = () => {}, scenario = {}) {
-  const conversation = {id: "conversation-test", messages: []};
+  const conversation = {id: "conversation-test", messages: [...(scenario.history || [])]};
   const messages = [];
   const leaseOperations = [];
-  let plannerCalls = 0, queued = null, completionPosts = 0;
+  let plannerCalls = 0, queued = null, completionPosts = 0, completionHistory = null;
   const pluginScenario=Boolean(scenario.serverPlugin || scenario.pluginFailure || scenario.cancelDuringClaim);
   const body = new ReadableStream({
     start(controller) {
@@ -74,8 +79,9 @@ async function send(chunks, close = true, onCancel = () => {}, scenario = {}) {
     showOnly() {},
     id: () => String(conversation.messages.length),
     apiJson: async () => ({user: {user_id: "user-a"}}),
-    fetch: async () => {
+    fetch: async (_url, options) => {
       completionPosts+=1;
+      if (scenario.history) completionHistory = JSON.parse(options.body).messages;
       if (scenario.networkFailure) throw new Error("connection lost before headers");
       return {ok: true, body};
     },
@@ -128,7 +134,7 @@ async function send(chunks, close = true, onCancel = () => {}, scenario = {}) {
     },
   });
   // Keep the separate native-content sidecar out of this generation-stream test.
-  const sendSource = intentHelper + "\n" + source.slice(start, end).replace("      void streamNativeContent(requestId);\n", "");
+  const sendSource = intentHelper + "\n" + replyHelpers + "\n" + source.slice(start, end).replace("      void streamNativeContent(requestId);\n", "");
   assert.ok(!sendSource.includes("void streamNativeContent(requestId);"));
   const sendMessage = vm.runInContext(sendSource + "\nsendMessage", context);
   await sendMessage("test question");
@@ -139,6 +145,7 @@ async function send(chunks, close = true, onCancel = () => {}, scenario = {}) {
     messages,
     replies: conversation.messages.filter(({role}) => role === "assistant").map(({content}) => content),
     locked: body.locked,
+    ...(scenario.history ? {completionHistory} : {}),
     ...(scenario.networkFailure || pluginScenario ? {
       pending:conversation.messages.find(row=>row.role==="assistant")?.pending,
       status:conversation.messages.find(row=>row.role==="assistant")?.recoveryStatus,
@@ -148,6 +155,20 @@ async function send(chunks, close = true, onCancel = () => {}, scenario = {}) {
     } : {}),
   };
 }
+
+test("send uses only the selected earlier reply in the completion history", async () => {
+  const history = [
+    {id:"old-user",role:"user",content:"earlier question",selectedReplyId:"original"},
+    {id:"original",role:"assistant",content:"selected answer"},
+    {id:"regenerated",role:"assistant",content:"unselected retry",retryOf:"old-user"},
+  ];
+  const result = await send([delta("new answer")+"\n\n"+terminal+"\n\n"],true,()=>{}, {history});
+  assert.deepEqual(result.messages, []);
+  assert.deepEqual(result.completionHistory.map(({role,content})=>[role,content]), [
+    ["user","earlier question"], ["assistant","selected answer"], ["user",[{type:"text",text:"test question"}]],
+  ]);
+  assert.deepEqual(result.replies, ["selected answer","unselected retry","new answer"]);
+});
 
 test("provides a fallback for in-band server errors and preserves delivered content", async () => {
   const error = 'data: {"error":{"type":"timeout_error","message":"Timed out waiting for ChatGPT"}}';
