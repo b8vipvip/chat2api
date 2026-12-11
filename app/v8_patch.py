@@ -133,8 +133,11 @@ def install_v8_patch(app: FastAPI) -> FastAPI:
         row["execution_mode"] = request_execution_mode_value(row)
         trace_id = str(row.get("trace_id") or "")
         if test_index is None:
-            test_index = request_test_index(getattr(app.state, "test_runs", None))
+            test_index = request_test_index(getattr(app.state, "test_runs", None), archived=True)
         test_run = test_index.get(request_id)
+        test_store = getattr(app.state, "test_runs", None)
+        if test_run and "results" not in test_run and test_run.get("run_id") and callable(getattr(test_store, "get_many_archived", None)):
+            test_run = test_store.get_many_archived({str(test_run["run_id"])}).get(str(test_run["run_id"]), test_run)
         try:
             native_dom_reply = (
                 app.state.native_dom_evidence.get(request_id, str(row.get("api_key_id") or ""))
@@ -201,7 +204,7 @@ def install_v8_patch(app: FastAPI) -> FastAPI:
         row = await asyncio.to_thread(telemetry.get_archived, request_id)
         if not row:
             raise HTTPException(status_code=404, detail='Request record not found')
-        report = request_log_report(request_id, row_override=row)
+        report = await asyncio.to_thread(request_log_report, request_id, row_override=row)
         filename = f"chat2api-request-{request_id}.json"
         return Response(
             _json_bytes(report),
@@ -234,7 +237,8 @@ def install_v8_patch(app: FastAPI) -> FastAPI:
             )
         # Query is the single predicate owner. The authenticated ZIP path
         # explicitly requests full records from the same index snapshot.
-        test_index = request_test_index(getattr(app.state, "test_runs", None), limit=1000)
+        test_store = getattr(app.state, "test_runs", None)
+        test_index = await asyncio.to_thread(request_test_index, test_store, limit=1000, archived=True)
         query_result = await asyncio.to_thread(telemetry.query,
             include_archived=True, include_raw=True, limit=500, offset=0,
             q=q, status=status, model=model, since=cutoff,
@@ -246,6 +250,16 @@ def install_v8_patch(app: FastAPI) -> FastAPI:
         )
         # One immutable index snapshot supplies both filters and full body.
         selected = query_result["data"]
+        if callable(getattr(test_store, "get_many_archived", None)):
+            run_ids = {str(run["run_id"]) for row in selected
+                       if (run := test_index.get(str(row.get("request_id") or "")))
+                       and run.get("run_id") and "results" not in run}
+            details = await asyncio.to_thread(test_store.get_many_archived, run_ids)
+            for row in selected:
+                rid = str(row.get("request_id") or "")
+                run = test_index.get(rid)
+                if run and str(run.get("run_id")) in details:
+                    test_index[rid] = details[str(run["run_id"])]
         if not selected:
             detail = "No retained request records match the selected filters"
             raise HTTPException(status_code=404, detail=detail)

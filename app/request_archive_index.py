@@ -24,10 +24,12 @@ class ArchiveSnapshotExpired(ValueError):
 
 
 class RequestArchiveIndex:
-    def __init__(self, path: Path, open_history, summarize):
-        self.path = path.with_name("request_history_index_v1.sqlite3")
+    def __init__(self, path: Path, open_history, summarize, *,
+                 key_field="request_id", db_name="request_history_index_v1.sqlite3"):
+        self.path = path.with_name(db_name)
         self.open_history = open_history
         self.summarize = summarize
+        self.key_field = key_field
         self.lock = threading.RLock()
 
     def _connect(self):
@@ -109,7 +111,7 @@ class RequestArchiveIndex:
                             continue
                         if not isinstance(row, dict):
                             continue
-                        rid = str(row.get("request_id") or "")
+                        rid = str(row.get(self.key_field) or "")
                         key = "id:" + rid if rid else "legacy:" + str(pos)
                         summary = json.dumps(self.summarize(row), ensure_ascii=False, separators=(",", ":"))
                         conn.execute("INSERT OR REPLACE INTO archive_versions VALUES(?,?,?,?)",
@@ -151,6 +153,13 @@ class RequestArchiveIndex:
                 ):
                     found[key[3:]] = self._read(log, pos, length)
         return found
+
+    def summaries(self):
+        with self._snapshot() as (conn, _, __, ___):
+            if conn is None:
+                return []
+            return [json.loads(row[0]) for row in conn.execute(
+                "SELECT v.summary FROM archive_latest l JOIN archive_versions v ON v.pos=l.pos ORDER BY l.pos DESC")]
 
     def query(self, matches, limit, offset, snapshot=None):
         with self._snapshot() as (conn, log, generation, end):

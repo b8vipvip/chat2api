@@ -8,10 +8,14 @@ from __future__ import annotations
 from typing import Any
 
 
-def request_test_index(test_runs: Any, limit: int = 300) -> dict[str, dict[str, Any]]:
+def request_test_index(test_runs: Any, limit: int = 300, *, archived: bool = False) -> dict[str, dict[str, Any]]:
     index: dict[str, dict[str, Any]] = {}
     if test_runs is None:
         return index
+    if archived and callable(getattr(test_runs, "archive_request_index", None)):
+        index.update(test_runs.archive_request_index())
+    # Recent full rows take precedence over their compact historical index.
+    recent = {}
     for run in test_runs.recent(limit):
         if not isinstance(run, dict):
             continue
@@ -20,7 +24,8 @@ def request_test_index(test_runs: Any, limit: int = 300) -> dict[str, dict[str, 
                    if isinstance(item, dict))
         for rid in ids:
             if isinstance(rid, str) and rid.startswith(("req_", "imgreq_", "resp_req_")):
-                index.setdefault(rid, run)
+                recent.setdefault(rid, run)
+    index.update(recent)
     return index
 
 

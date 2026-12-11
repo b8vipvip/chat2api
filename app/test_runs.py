@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from .jsonl_tail import iter_recent_jsonl
+from .request_archive_index import RequestArchiveIndex
+import threading
 from .private_storage import open_private_regular_file
 from .timezone_utils import beijing_now_iso, to_beijing_iso
 
@@ -25,11 +27,28 @@ def normalize_times(item: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
+def _run_archive_summary(row):
+    quality = row.get("quality") if isinstance(row.get("quality"), dict) else {}
+    report = row.get("abcd_report") if isinstance(row.get("abcd_report"), dict) else {}
+    ids = [row.get("request_id"), *(row.get("request_ids") or [])]
+    ids.extend(item.get("request_id") for item in (row.get("results") or []) if isinstance(item, dict))
+    return {"run_id": row.get("run_id"), "test_type": row.get("test_type"),
+            "quality": {key: quality.get(key) for key in ("abcd_scene", "lifecycle", "playground_chat")},
+            "abcd_report": {"scene": report.get("scene")},
+            "request_ids": [rid for rid in ids if isinstance(rid, str)]}
+
+
 class TestRunStore:
     def __init__(self, data_dir: Path, max_items: int = 300) -> None:
         self.path = data_dir / "test_runs.jsonl"
         self.items: deque[dict[str, Any]] = deque(maxlen=max_items)
         self.lock = asyncio.Lock()
+        self.archive_index = RequestArchiveIndex(
+            self.path, lambda: open_private_regular_file(self.path, os.O_RDONLY),
+            _run_archive_summary, key_field="run_id", db_name="test_run_history_index_v1.sqlite3")
+        self._archive_source_lock = threading.RLock()
+        self._archive_source_signature = None
+        self._archive_source_rows = {}
 
     def _remember(self, row: dict[str, Any]) -> None:
         run_id = str(row.get("run_id") or "")
@@ -118,6 +137,29 @@ class TestRunStore:
                 )
             )
         return recovered
+
+    def archive_request_index(self) -> dict[str, dict[str, Any]]:
+        # Cache only the compact source projection. The authoritative detailed
+        # test evidence is read by run ID when a report is actually downloaded.
+        with self._archive_source_lock:
+            try:
+                meta = self.path.stat()
+                signature = (meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns)
+            except FileNotFoundError:
+                signature = None
+            if signature is not None and signature == self._archive_source_signature:
+                return dict(self._archive_source_rows)
+            index = {}
+            for run in self.archive_index.summaries():
+                for rid in run.get("request_ids") or []:
+                    if rid.startswith(("req_", "imgreq_", "resp_req_")):
+                        index.setdefault(rid, run)
+            self._archive_source_signature = signature
+            self._archive_source_rows = index
+            return dict(index)
+
+    def get_many_archived(self, ids: set[str]) -> dict[str, dict[str, Any]]:
+        return {rid: normalize_times(row) for rid, row in self.archive_index.get_many(ids).items()}
 
     def recent(self, limit: int = 50) -> list[dict[str, Any]]:
         return list(self.items)[-max(1, min(limit, self.items.maxlen or 300)) :][::-1]

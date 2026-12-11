@@ -454,6 +454,12 @@ def normalize_conversation(
                 normalized_message['finishedAt'] = finished_at
             if started_at:
                 normalized_message['startedAt'] = started_at
+        if role == "assistant" and not pending:
+            feedback = message.get("feedback")
+            feedback_at = message.get("feedbackUpdatedAt")
+            if feedback in ("up", "down", "") and type(feedback_at) is int and 0 < feedback_at <= int(time.time()*1000)+300000:
+                normalized_message["feedback"] = feedback
+                normalized_message["feedbackUpdatedAt"] = feedback_at
         if thinking_summary:
             normalized_message["thinkingSummary"] = thinking_summary
         if thinking_steps:

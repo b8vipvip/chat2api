@@ -1611,3 +1611,16 @@ def test_catalog_returns_metadata_keyset_pages_and_owner_isolation(tmp_path):
     assert rows==ids[::-1]
     assert store.get_for_user("usr_other",ids[0]) is None
     assert store.get_for_user("usr_owner",ids[0])["messages"]
+
+
+
+def test_feedback_metadata_does_not_reorder_recent_history(tmp_path):
+    store=WebChatConversationStoreV1(tmp_path)
+    row=_conversation("c2a_feedback_0001")
+    ok,saved=store.upsert("usr_owner",row,0)
+    assert ok
+    row["messages"][1]["feedback"]="up"
+    row["messages"][1]["feedbackUpdatedAt"]=int(time.time()*1000)
+    ok,updated=store.upsert("usr_owner",row,saved["revision"])
+    assert ok and updated["updatedAt"]==saved["updatedAt"]
+    assert store.get_for_user("usr_owner",row["id"])["messages"][1]["feedback"]=="up"

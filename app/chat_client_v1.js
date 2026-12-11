@@ -61,6 +61,8 @@
     catalogReady: false,
     catalogLoading: false,
     catalogEpoch: 0,
+    catalogOpenEpoch: 0,
+    readAloud: null,
     remoteDeltaInFlight: false,
     remoteDeltaPending: false,
     remoteSyncWarned: false,
@@ -1020,6 +1022,9 @@
       };
       if (message.role==='assistant' && !pending && Number.isFinite(Date.parse(message.finishedAt))) normalized.finishedAt=message.finishedAt;
       if (message.role==='assistant' && Number.isFinite(Date.parse(message.startedAt))) normalized.startedAt=message.startedAt;
+      if(message.role==="assistant" && ["up","down",""].includes(message.feedback) && Number.isSafeInteger(message.feedbackUpdatedAt)){
+        normalized.feedback=message.feedback;normalized.feedbackUpdatedAt=message.feedbackUpdatedAt;
+      }
       if (toolEvents.length) normalized.toolEvents = toolEvents;
       if (toolEventLimit === 36) normalized.toolEventLimit = 36;
       if (references.length) normalized.references = references;
@@ -1188,6 +1193,8 @@
             ? Math.min(message.lastEventId, Number.MAX_SAFE_INTEGER) : 0,
           ...(message.role==='assistant' && !pending && Number.isFinite(Date.parse(message.finishedAt)) ? {finishedAt:message.finishedAt} : {}),
           ...(message.role==='assistant' && Number.isFinite(Date.parse(message.startedAt)) ? {startedAt:message.startedAt} : {}),
+          ...(message.role==="assistant"&&["up","down",""].includes(message.feedback)&&Number.isSafeInteger(message.feedbackUpdatedAt)
+            ? {feedback:message.feedback,feedbackUpdatedAt:message.feedbackUpdatedAt}:{}),
           ...(toolEvents.length ? {toolEvents} : {}),
           ...(toolEventLimit === 36 ? {toolEventLimit:36} : {}),
           ...(references.length ? {references} : {}),
@@ -1331,9 +1338,12 @@
       const thinkingSource = (message.thinkingSteps?.length || 0) > (existing.thinkingSteps?.length || 0)
         ? message : existing;
       const mergedThinkingSummary = thinkingSource.thinkingSummary || message.thinkingSummary || existing.thinkingSummary || "";
+      const feedbackSource=Number(message.feedbackUpdatedAt||0)>Number(existing.feedbackUpdatedAt||0)?message:existing;
       const withMergedReferences = row => ({
         ...row,
         lastEventId: mergedEventCursor,
+        ...(Number.isSafeInteger(feedbackSource.feedbackUpdatedAt)&&["up","down",""].includes(feedbackSource.feedback)
+          ? {feedback:feedbackSource.feedback,feedbackUpdatedAt:feedbackSource.feedbackUpdatedAt}:{}),
         ...(!row.pending && (existing.finishedAt || message.finishedAt) ? {finishedAt:existing.finishedAt || message.finishedAt} : {}),
         ...(existing.startedAt || message.startedAt ? {startedAt:existing.startedAt || message.startedAt} : {}),
         ...(combinedToolEvents.length ? {toolEvents:combinedToolEvents} : {}),
@@ -1952,6 +1962,7 @@
     if (searchRow && state.streaming) return;
     if (searchRow && !hydrateSearchConversation(searchRow)) return;
     if (!state.conversations.some(row => row.id === conversationId)) return;
+    if(state.activeConversationId!==conversationId&&typeof stopMessageReadAloud==="function")stopMessageReadAloud();
     state.activeConversationId = conversationId;
     pruneInactiveNativeSnapshots();
     state.sidebarPage = "";
@@ -2141,6 +2152,7 @@
 
   async function operateCatalogConversation(row,operation) {
     const owner=String(state.user?.user_id||"");
+    const epoch=++state.catalogOpenEpoch;
     let local=state.conversations.find(item=>item.id===row.id);
     if(!local||Number(local.serverRevision||0)<Number(row.serverRevision||0)){
       if(state.streaming||state.voiceActive||state.recoveryInFlight?.size){
@@ -2150,7 +2162,7 @@
         const {response,result}=await fetchConversationMutation("/api/user/chat/conversations/"+encodeURIComponent(row.id),{
           credentials:"same-origin",headers:{"Accept":"application/json","X-Chat2API-User-ID":owner},
         });
-        if(String(state.user?.user_id||"")!==owner)return;
+        if(String(state.user?.user_id||"")!==owner||epoch!==state.catalogOpenEpoch)return;
         if(response.status===404){state.catalogRows.delete(row.id);renderSidebar();return;}
         if(!response.ok||!result.conversation)throw new Error(result.detail||"会话正文读取失败");
         const full=normalizeConversationRow(result.conversation);
@@ -2166,6 +2178,7 @@
 
   function renderSidebar() {
     const root = $("conversationList");
+    const previousScrollTop=root.scrollTop;
     root.replaceChildren();
     const query = $("conversationSearch").value.trim().toLocaleLowerCase();
     const localRows = state.conversations.filter(hasPersistableConversation).filter((conversation) => {
@@ -2210,7 +2223,7 @@
       open.title = "打开对话；双击重命名";
       open.addEventListener("click", () => {
         if(conversation.catalogOnly)void operateCatalogConversation(conversation,"open");
-        else setActiveConversation(conversation.id, query ? conversation : null);
+        else {state.catalogOpenEpoch=(state.catalogOpenEpoch||0)+1;setActiveConversation(conversation.id, query ? conversation : null);}
       });
       open.addEventListener("dblclick", () => {
         if(conversation.catalogOnly){void operateCatalogConversation(conversation,"rename");return;}
@@ -2236,6 +2249,7 @@
       more.textContent=state.catalogLoading?"正在读取…":"加载更多聊天";more.disabled=state.catalogLoading;
       more.onclick=()=>{void loadConversationCatalog(false);};root.appendChild(more);
     }
+    root.scrollTop=previousScrollTop;
   }
 
   function addInline(parent, text) {
@@ -2647,6 +2661,46 @@
     return details;
   }
 
+  function updateReadAloudButtons() {
+    if(typeof document.querySelectorAll!=="function")return;
+    for(const button of document.querySelectorAll("[data-read-aloud-id]")){
+      const playing=state.readAloud?.messageId===button.dataset.readAloudId;
+      button.setAttribute("aria-pressed",String(playing));
+      button.title=playing?"停止朗读":"朗读";
+      button.setAttribute("aria-label",button.title);
+    }
+  }
+
+  function stopMessageReadAloud() {
+    const previous=state.readAloud;state.readAloud=null;
+    if(previous)window.speechSynthesis?.cancel();
+    updateReadAloudButtons();
+  }
+
+  function toggleMessageReadAloud(message) {
+    if(!window.speechSynthesis||!window.SpeechSynthesisUtterance){toast("浏览器不支持朗读");return;}
+    if(state.readAloud?.messageId===message.id){stopMessageReadAloud();return;}
+    stopMessageReadAloud();
+    const value=messageText(message).trim();
+    if(!value){toast("没有可朗读的文字");return;}
+    // Bound utterance length to avoid browser engines silently stopping long speech.
+    const chunks=value.match(/[\s\S]{1,280}/gu)||[];
+    const playback={messageId:message.id,owner:state.storageKey,utterance:null};
+    state.readAloud=playback;updateReadAloudButtons();
+    const next=()=>{
+      if(state.readAloud!==playback||state.storageKey!==playback.owner)return;
+      const text=chunks.shift();
+      if(!text){state.readAloud=null;updateReadAloudButtons();return;}
+      const utterance=new window.SpeechSynthesisUtterance(text);
+      utterance.lang=/[\u3400-\u9fff]/u.test(text)?"zh-CN":"en-US";
+      playback.utterance=utterance;
+      utterance.onend=next;
+      utterance.onerror=()=>{if(state.readAloud===playback){state.readAloud=null;updateReadAloudButtons();}};
+      window.speechSynthesis.speak(utterance);
+    };
+    next();
+  }
+
   function renderMessages() {
     const screen = $("chatScreen");
     const previousScrollTop = screen.scrollTop;
@@ -2676,11 +2730,12 @@
       const cacheable=Boolean(snapshot?.finality==="verified-final" && !message.pending &&
         message.recoveryStatus==="completed" && message.id!==state.streamingMessageId);
       const fingerprint=cacheable?JSON.stringify([message.content,message.createdAt,message.references,
-        message.toolEvents,message.recoveryStatus,message.thinkingSummary,message.thinkingSteps,message.startedAt,message.finishedAt,
+        message.toolEvents,message.recoveryStatus,message.thinkingSummary,message.thinkingSteps,message.startedAt,message.finishedAt,message.feedback,message.feedbackUpdatedAt,
         referencesForMessage(message)]):"";
       const existing=cacheable?reusable.get(message.id):null;
       const previous=existing?.chat2apiNativeIdentity;
       if(previous?.message===message && previous.snapshot===snapshot && previous.fingerprint===fingerprint){
+        if(typeof existing.chat2apiRefreshMessageActions==="function")existing.chat2apiRefreshMessageActions();
         articles.push(existing);
         return;
       }
@@ -2906,16 +2961,22 @@
         const action=(key,label,handler)=>{const button=document.createElement('button');button.type='button';decorate(button,key,label);button.addEventListener('click',handler);actions.appendChild(button);return button;};
         decorate(copy,'copy','复制');
         const feedbackKey=state.storageKey+'.feedback.'+message.id;
-        const feedback=(value)=>{try{const old=localStorage.getItem(feedbackKey);if(old===value)localStorage.removeItem(feedbackKey);else localStorage.setItem(feedbackKey,value);updateFeedback();}catch{toast('无法保存本地反馈');}};
+        const currentFeedback=()=>{if(Number.isSafeInteger(message.feedbackUpdatedAt))return message.feedback||'';try{return localStorage.getItem(feedbackKey)||'';}catch{return '';}};
+        const feedback=(value)=>{message.feedback=currentFeedback()===value?'':value;
+          message.feedbackUpdatedAt=Math.max(Date.now(),Number(message.feedbackUpdatedAt||0)+1);
+          try{localStorage.removeItem(feedbackKey);}catch{}
+          updateFeedback();saveHistory();};
         const up=action('up','赞同',()=>feedback('up')),down=action('down','不赞同',()=>feedback('down'));
-        function updateFeedback(){let value='';try{value=localStorage.getItem(feedbackKey)||'';}catch{}up.setAttribute('aria-pressed',String(value==='up'));down.setAttribute('aria-pressed',String(value==='down'));}
+        function updateFeedback(){const value=currentFeedback();up.setAttribute('aria-pressed',String(value==='up'));down.setAttribute('aria-pressed',String(value==='down'));}
         updateFeedback();
-        action('speak','朗读 / 停止朗读',()=>{if(!window.speechSynthesis||!window.SpeechSynthesisUtterance){toast('浏览器不支持朗读');return;}if(window.speechSynthesis.speaking){window.speechSynthesis.cancel();return;}const value=messageText(message);if(!value){toast('没有可朗读的文字');return;}const utterance=new SpeechSynthesisUtterance(value);utterance.lang='zh-CN';window.speechSynthesis.speak(utterance);});
+        const speak=action('speak','朗读',()=>toggleMessageReadAloud(message));speak.dataset.readAloudId=message.id;
         action('share','分享此回复文字',async()=>{const value=citationTextForMessage(message);if(!value){toast('没有可分享的文字');return;}try{if(navigator.share){await navigator.share({title:conversation.title,text:value});}else{await navigator.clipboard.writeText(value);toast('回复文字已复制，可粘贴分享');}}catch(error){if(error?.name!=='AbortError')toast('分享失败');}});
         const index=conversation.messages.indexOf(message), previous=conversation.messages[index-1];
         const canRetry=()=>!state.streaming&&!state.voiceActive&&currentConversation()?.id===conversation.id&&conversation.messages.at(-1)===message&&previous?.role==='user'&&Boolean(messageText(previous).trim())&&!messageAttachmentIds(previous).length&&!message.toolEvents?.length&&!/@(?:github|gmail)\b/i.test(messageText(previous))&&!state.selectedPlugins?.length;
         const retry=action('retry','重试（生成新一轮回复）',()=>{if(canRetry())void sendMessage(messageText(previous));});
-        retry.disabled=!canRetry();
+        article.chat2apiRefreshMessageActions=()=>{retry.disabled=!canRetry();updateFeedback();
+          const playing=state.readAloud?.messageId===message.id;speak.setAttribute('aria-pressed',String(playing));speak.title=playing?'停止朗读':'朗读';speak.setAttribute('aria-label',speak.title);};
+        article.chat2apiRefreshMessageActions();
       }
       content.append(header, body, actions);
       article.append(avatar, content);

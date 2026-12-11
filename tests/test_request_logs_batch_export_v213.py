@@ -518,3 +518,17 @@ def test_request_history_filter_ack_is_optional_but_row_and_sha_validation_is_no
     assert "row?.recorded_at" in source
     assert "服务端返回了非当前版本的记录" in source
     assert "服务端返回了早于起始时间的记录" in source
+
+
+
+def test_archived_playground_source_survives_test_run_cache_eviction(tmp_path):
+    from app.test_runs import TestRunStore
+    from app.playground_request_evidence_v207 import request_test_index, playground_link
+    store=TestRunStore(tmp_path,max_items=2)
+    for i in range(5):
+        asyncio.run(store.upsert({"run_id":f"testrun_{i}", "request_id":f"req_playground_{i}",
+            "test_type":"chat","status":"completed","results":[{"request_id":f"req_playground_{i}","status":"completed"}]}))
+    assert "req_playground_0" not in request_test_index(store)
+    archived=request_test_index(store,archived=True)
+    assert playground_link(archived["req_playground_0"])["is_playground_test"] is True
+    assert store.get_many_archived({"testrun_0"})["testrun_0"]["results"][0]["status"]=="completed"

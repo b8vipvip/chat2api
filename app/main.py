@@ -1521,7 +1521,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=409,
                 detail="Current running Git commit is unverified; cannot filter by current code revision",
             )
-        test_index = request_test_index(test_runs, limit=test_runs.items.maxlen or 300)
+        test_index = await asyncio.to_thread(request_test_index, test_runs,
+            limit=test_runs.items.maxlen or 300, archived=True)
         test_ids = set(test_index)
         from .request_archive_index import ArchiveSnapshotExpired
         try:
