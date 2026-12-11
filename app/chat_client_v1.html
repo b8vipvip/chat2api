@@ -81,13 +81,13 @@
           <div class="conversation-heading" id="conversationHeading" hidden>
             <button type="button" id="conversationTitleButton" class="conversation-heading-trigger" aria-expanded="false" aria-controls="conversationTitleMenu"><span id="conversationHeadingText"></span><span aria-hidden="true">⌄</span></button>
             <div id="conversationTitleMenu" class="conversation-heading-menu" hidden>
-              <button type="button" data-conversation-action="rename"><span aria-hidden="true">✎</span>重命名</button>
-              <button type="button" data-conversation-action="pin"><span aria-hidden="true">♧</span><span data-action-label>置顶</span></button>
-              <button type="button" data-conversation-action="lock"><span aria-hidden="true">▣</span><span data-action-label>锁定</span></button>
-              <button type="button" data-conversation-action="share"><span aria-hidden="true">⇧</span>分享</button>
-              <button type="button" data-conversation-action="archive"><span aria-hidden="true">▤</span><span data-action-label>归档</span></button>
-              <button type="button" data-conversation-action="delete" class="conversation-menu-danger"><span aria-hidden="true">×</span>删除</button>
-              <hr><button type="button" data-conversation-action="project"><span aria-hidden="true">▱</span>移至项目</button>
+              <button type="button" data-conversation-action="rename"><span aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m15 5 4 4M4 20l4-1 12-12a2.8 2.8 0 0 0-4-4L4 15z"/></svg></span>重命名</button>
+              <button type="button" data-conversation-action="pin"><span aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m16 3 5 5-4 2-2 6-3 1-2-2-6 6m1-9 6-2 2-4 5 5"/></svg></span><span data-action-label>置顶</span></button>
+              <button type="button" data-conversation-action="lock"><span aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></svg></span><span data-action-label>锁定</span></button>
+              <button type="button" data-conversation-action="share"><span aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3m-5 5 5-5 5 5M5 12v8h14v-8"/></svg></span>分享</button>
+              <button type="button" data-conversation-action="archive"><span aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="5" rx="1"/><path d="M5 8v13h14V8m-10 5h6"/></svg></span><span data-action-label>归档</span></button>
+              <button type="button" data-conversation-action="delete" class="conversation-menu-danger"><span aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg></span>删除</button>
+              <hr><button type="button" data-conversation-action="project"><span aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V4h6l2 3h10v13H3V7m9 6h6m-3-3 3 3-3 3"/></svg></span>移至项目</button>
             </div>
           </div>
           <span class="connection-state" id="connectionState">连接中</span>

@@ -1590,7 +1590,7 @@
           body:JSON.stringify({known:Object.fromEntries(knownEntries.slice(start,start+50))}),
         }));
         if(!response.ok||!Array.isArray(result.data))throw new Error("invalid conversation delta");
-        for(const row of [...result.data,...(Array.isArray(result.pinned)?result.pinned:[])]){
+        for(const row of result.data){
           const old=collected.get(row.id);
           if(!old||Number(row.revision||0)>=Number(old.revision||0))collected.set(row.id,row);
         }
@@ -1876,7 +1876,7 @@
           const restored = mergeConversation(latest, conversation);
           restored.serverRevision = latest.serverRevision;
           restore(restored);
-          toast("该对话已在其他设备更新，已恢复最新版本；请再次确认删除。");
+          toast(latest.organization?.locked?"该对话已锁定，请先解锁。":"该对话已在其他设备更新，已恢复最新版本；请再次确认删除。");
           return;
         }
       }
@@ -2163,7 +2163,8 @@
     if(!state.user||!state.remoteSyncReady||!state.catalogRows)return;
     if(!reset&&(state.catalogLoading||!state.catalogCursor))return;
     const epoch=++state.catalogEpoch,owner=String(state.user.user_id);
-    const target=reset?Math.max(30,state.catalogRows.size):0;
+    const target=reset?Math.max(30,state.catalogRegularCount||0):0;
+    let scanned=0,pinned=[];
     const rows=reset?new Map():new Map(state.catalogRows);
     let cursor=reset?"":state.catalogCursor;
     state.catalogLoading=true;
@@ -2176,6 +2177,8 @@
         });
         if(epoch!==state.catalogEpoch||String(state.user?.user_id||"")!==owner)return;
         if(!response.ok||!Array.isArray(result.data))throw new Error("目录读取失败");
+        scanned+=result.data.length;
+        pinned=Array.isArray(result.pinned)?result.pinned:[];
         for(const row of result.data){
           if(!row||typeof row.id!=="string"||!Number.isSafeInteger(row.revision))continue;
           rows.set(row.id,{...row,catalogOnly:true,serverRevision:row.revision});
@@ -2183,7 +2186,11 @@
         const next=typeof result.next_cursor==="string"?result.next_cursor:"";
         if(next&&next===cursor)throw new Error("目录分页游标未前进");
         cursor=next;
-      }while(reset&&cursor&&rows.size<target);
+      }while(reset&&cursor&&scanned<target);
+      for(const row of pinned){
+        if(row&&typeof row.id==="string"&&Number.isSafeInteger(row.revision))rows.set(row.id,{...row,catalogOnly:true,serverRevision:row.revision});
+      }
+      state.catalogRegularCount=(reset?0:state.catalogRegularCount||0)+scanned;
       state.catalogRows=rows;state.catalogCursor=cursor;state.catalogReady=true;
     }catch{
       // Preserve the previously loaded directory on transient failure.
@@ -6336,8 +6343,9 @@
   }
 
   function updateConversationHeading() {
-    const heading=$("conversationHeading"),conversation=currentConversation();
+    const heading=$("conversationHeading");
     if(!heading)return;
+    const conversation=currentConversation();
     heading.hidden=Boolean(state.sidebarPage)||!hasPersistableConversation(conversation);
     if(heading.hidden){closeConversationMenu();return;}
     $("conversationHeadingText").textContent=conversation.title||"新对话";
@@ -6358,7 +6366,7 @@
   async function changeConversationOrganization(conversation,patch) {
     const owner=String(state.user?.user_id||"");
     if(!owner||!state.remoteSyncReady){toast("请先完成会话同步。");return;}
-    if(state.organizationBusy)return;
+    if(state.organizationBusy){toast("正在保存会话设置，请稍后再试。");return;}
     state.organizationBusy=true;
     try{
       await syncConversationToServer(conversation.id);
@@ -9684,7 +9692,7 @@
       state.nativeSnapshotPruneFrame=0;
     }
     if(state.storageKey!==nextStorageKey){
-      state.catalogEpoch++;state.catalogRows=new Map();state.catalogCursor="";state.catalogReady=false;state.catalogLoading=false;
+      state.catalogEpoch++;state.catalogRows=new Map();state.catalogCursor="";state.catalogReady=false;state.catalogLoading=false;state.catalogRegularCount=0;
       state.remoteSyncFingerprints.clear();
     }
     state.storageKey = nextStorageKey;

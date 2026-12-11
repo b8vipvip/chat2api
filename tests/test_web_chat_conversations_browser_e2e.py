@@ -267,6 +267,24 @@ def test_web_chat_conversations_sync_between_two_browser_profiles(tmp_path: Path
                 )
                 page_b.get_by_text("History reply 0497").wait_for(state="visible", timeout=15000)
                 assert page_b.locator(".message").count() == 500
+                # The collapse control lives inside the sidebar and the
+                # separate expand control remains reachable in the main area.
+                expect(page_b.locator("#sidebar #sidebarCollapseButton")).to_be_visible()
+                page_b.locator("#sidebarCollapseButton").click()
+                expect(page_b.locator("#sidebar")).to_be_hidden()
+                assert page_b.locator(".main-panel").bounding_box()["width"] > 500
+                page_b.locator("#openSidebar").click()
+                expect(page_b.locator("#sidebar")).to_be_visible()
+                expect(page_b.locator("#conversationHeadingText")).to_have_text("Created on device A")
+                page_b.locator("#conversationTitleButton").click()
+                expect(page_b.locator("#conversationTitleMenu")).to_be_visible()
+                expect(page_b.locator("[data-conversation-action]")).to_have_count(7)
+                page_b.keyboard.press("Escape")
+                expect(page_b.locator("#conversationTitleMenu")).to_be_hidden()
+                page_b.locator("#chatScreen").evaluate("(el)=>el.scrollTo({top:0,behavior:'instant'})")
+                expect(page_b.locator("#jumpToBottom")).to_be_visible()
+                page_b.locator("#jumpToBottom").click()
+                expect(page_b.locator("#jumpToBottom")).to_be_hidden()
                 tool_summary = page_b.locator(".message-tool-event-status").filter(
                     has_text="browser · 插件调用 · 已完成"
                 )
