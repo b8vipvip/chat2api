@@ -713,6 +713,7 @@
       const node = $(name);
       if (node) node.classList.toggle("hidden", name !== view);
     });
+    if(view!=="chatScreen"&&$("jumpToBottom"))$("jumpToBottom").hidden=true;
     $("composerArea").classList.toggle("hidden",
       view === "authRequired" || view === "serviceUnavailable" ||
       view === "pluginsScreen" || view === "libraryScreen");
@@ -2856,6 +2857,12 @@
     next();
   }
 
+  function updateJumpToBottom() {
+    const screen=$("chatScreen"),button=$("jumpToBottom");
+    if(!screen||!button)return;
+    button.hidden=screen.classList.contains("hidden")||screen.scrollHeight-screen.clientHeight-screen.scrollTop<=96;
+  }
+
   function renderMessages() {
     const screen = $("chatScreen");
     const previousScrollTop = screen.scrollTop;
@@ -3169,6 +3176,7 @@
     bindNativeSnapshotScrollPruning(screen);
     if (stickToBottom) screen.scrollTop = screen.scrollHeight;
     else screen.scrollTop = previousScrollTop;
+    if(typeof updateJumpToBottom==="function")updateJumpToBottom();
     // Enforce the active rich-content budget on every reconciliation, not
     // only on user scroll; long streams can append hundreds of replies while
     // the viewport remains pinned to the bottom.
@@ -9726,7 +9734,22 @@
     void loadLibraryPage(true);
   });
   $("libraryMoreButton").addEventListener("click", () => { void loadLibraryPage(); });
-  $("sidebarCollapseButton").addEventListener("click", () => document.body.classList.toggle("sidebar-collapsed"));
+  const sidebarMobile=()=>window.matchMedia("(max-width:760px)").matches;
+  function setSidebarOpen(open){
+    document.body.classList.toggle("sidebar-open",open&&sidebarMobile());
+    document.body.classList.toggle("sidebar-collapsed",!open&&!sidebarMobile());
+    $("sidebarCollapseButton").setAttribute("aria-expanded",String(open));
+    $("openSidebar").setAttribute("aria-expanded",String(open));
+  }
+  $("sidebarCollapseButton").addEventListener("click",()=>setSidebarOpen(false));
+  $("openSidebar").addEventListener("click",()=>setSidebarOpen(true));
+  $("jumpToBottom").addEventListener("click",()=>{
+    const screen=$("chatScreen");screen.scrollTo({top:screen.scrollHeight,behavior:"instant"});updateJumpToBottom();
+  });
+  $("chatScreen").addEventListener("scroll",updateJumpToBottom,{passive:true});
+  if(typeof ResizeObserver==="function"){
+    const observer=new ResizeObserver(updateJumpToBottom);observer.observe($("chatScreen"));observer.observe($("messages"));
+  }
   $("conversationSearch").addEventListener("input", onConversationSearchInput);
   $("exportJsonButton").addEventListener("click", exportConversationJson);
   $("importButton").addEventListener("click", () => $("conversationImportInput").click());
@@ -10125,8 +10148,7 @@
       submit.disabled = false;
     }
   });
-  $("openSidebar").addEventListener("click", () => document.body.classList.add("sidebar-open"));
-  $("closeSidebar").addEventListener("click", () => document.body.classList.remove("sidebar-open"));
+
   $("messages").addEventListener("click", (event) => {
     if (event.target.closest("a")) return;
   });
