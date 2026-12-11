@@ -124,8 +124,13 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                       };
                       const rendered = window.Chat2APINativeRendererV1.renderNativeSnapshot(host, snapshot);
                       if (!rendered) throw new Error("native renderer rejected MathML snapshot");
-                      await document.fonts.ready;
                       const katex = host.querySelector(".native-katex .katex");
+                      // A pre-render fonts.ready can already be resolved before WebKit
+                      // discovers the fonts used by the new DOM during layout.
+                      katex?.getBoundingClientRect();
+                      const mainFaces = await document.fonts.load('16px "KaTeX_Main"', "1+")
+                        .catch(() => []);
+                      await document.fonts.ready;
                       const katexBox = katex?.getBoundingClientRect();
                       const nativeMath = host.querySelector("math.native-mathml");
                       const nativeWrapper = nativeMath?.closest(".native-math-scroll");
@@ -148,7 +153,9 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
                         fractionLine: nativeMath?.querySelector("mfrac")?.getAttribute("linethickness") || "",
                         wrapperWidth: nativeWrapper?.clientWidth || 0,
                         wrapperScrollWidth: nativeWrapper?.scrollWidth || 0,
-                        katexFontsReady: document.fonts.check("16px KaTeX_Main")
+                        katexFontsReady: mainFaces.some(face => face.status === "loaded") &&
+                          document.fonts.check('16px "KaTeX_Main"', "1+") &&
+                          Boolean(katex && getComputedStyle(katex).fontFamily.includes("KaTeX_Main"))
                       };
                     }""")
                     assert result["rendered"] is True
