@@ -38,9 +38,14 @@
     const rect = trigger.getBoundingClientRect();
     const viewportWidth = Math.max(0, Number(view.innerWidth) || 360);
     const viewportHeight = Math.max(0, Number(view.innerHeight) || 480);
-    const width = Math.min(360, Math.max(0, viewportWidth - 24));
-    const height = Math.min(Math.max(1, Number(popover.scrollHeight) || 360),
-      Math.max(1, viewportHeight - 16));
+    const width = Math.min(360, Math.max(1, viewportWidth - 24));
+    const maxHeight = Math.max(1, viewportHeight - 16);
+    popover.style.maxWidth = width + "px";
+    popover.style.maxHeight = maxHeight + "px";
+    popover.style.boxSizing = "border-box";
+    popover.style.overflowY = "auto";
+    const height = Math.min(Math.max(1, Number(popover.getBoundingClientRect().height) || Number(popover.scrollHeight) || 360),
+      maxHeight);
     const maxLeft = Math.max(8, viewportWidth - width - 8);
     const left = Math.min(maxLeft, Math.max(8, rect.left));
     let top = rect.bottom + 8;
