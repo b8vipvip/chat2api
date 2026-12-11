@@ -11,7 +11,7 @@ import os
 import sqlite3
 import threading
 import uuid
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
 from .private_storage import secure_private_sqlite_files
@@ -59,70 +59,98 @@ class RequestArchiveIndex:
             conn.close()
             raise
 
-    @contextmanager
-    def _snapshot(self):
-        # Thread lock serializes catch-up; SQLite BEGIN IMMEDIATE also fences
-        # independent readers of the same index. The history descriptor stays
-        # open for both indexing and materializing the selected records.
-        with self.lock:
-            try:
-                fd = self.open_history()
-            except FileNotFoundError:
-                yield None, None, "", 0
-                return
-            with os.fdopen(fd, "rb") as log, closing(self._connect()) as conn:
-                with conn:
-                    conn.execute("BEGIN IMMEDIATE")
-                    meta = os.fstat(log.fileno())
-                    identity = f"{meta.st_dev}:{meta.st_ino}"
-                    state = conn.execute(
-                        "SELECT identity,generation,indexed_end FROM archive_state WHERE id=1"
-                    ).fetchone()
-                    if not state or state[0] != identity or state[2] > meta.st_size:
-                        conn.execute("DELETE FROM archive_latest")
-                        conn.execute("DELETE FROM archive_versions")
-                        generation, start = uuid.uuid4().hex, 0
-                    else:
-                        generation, start = state[1], state[2]
-                    log.seek(start)
-                    while log.tell() < meta.st_size:
-                        pos = log.tell()
-                        raw = log.readline(min(MAX_LINE_BYTES + 1, meta.st_size - pos))
+    @staticmethod
+    def _state(conn):
+        return conn.execute(
+            "SELECT identity,generation,indexed_end FROM archive_state WHERE id=1"
+        ).fetchone()
+
+    def _catch_up(self, conn, log):
+        meta = os.fstat(log.fileno())
+        identity = f"{meta.st_dev}:{meta.st_ino}"
+        state = self._state(conn)
+        rebuild = not state or state[0] != identity or state[2] > meta.st_size
+        if rebuild:
+            conn.execute("DELETE FROM archive_latest")
+            conn.execute("DELETE FROM archive_versions")
+            generation, start = uuid.uuid4().hex, 0
+        else:
+            generation, start = state[1], state[2]
+        indexed_end = start
+        log.seek(start)
+        while log.tell() < meta.st_size:
+            pos = log.tell()
+            raw = log.readline(min(MAX_LINE_BYTES + 1, meta.st_size - pos))
+            if not raw:
+                break
+            if not raw.endswith(b"\n"):
+                if len(raw) > MAX_LINE_BYTES:
+                    # Discard an oversized line incrementally. Only
+                    # advance the durable cursor at a complete line.
+                    while log.tell() < meta.st_size and not raw.endswith(b"\n"):
+                        raw = log.readline(min(65536, meta.st_size - log.tell()))
                         if not raw:
                             break
-                        if not raw.endswith(b"\n"):
-                            if len(raw) > MAX_LINE_BYTES:
-                                # Discard an oversized line incrementally. Only
-                                # advance the durable cursor at a complete line.
-                                while log.tell() < meta.st_size and not raw.endswith(b"\n"):
-                                    raw = log.readline(min(65536, meta.st_size - log.tell()))
-                                    if not raw:
-                                        break
-                                if raw.endswith(b"\n"):
-                                    start = log.tell()
-                                    continue
-                            break
+                    if raw.endswith(b"\n"):
                         start = log.tell()
-                        if len(raw) > MAX_LINE_BYTES:
-                            continue
+                        continue
+                break
+            start = log.tell()
+            if len(raw) > MAX_LINE_BYTES:
+                continue
+            try:
+                row = json.loads(raw)
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if not isinstance(row, dict):
+                continue
+            rid = str(row.get(self.key_field) or "")
+            key = "id:" + rid if rid else "legacy:" + str(pos)
+            summary = json.dumps(self.summarize(row), ensure_ascii=False, separators=(",", ":"))
+            conn.execute("INSERT OR REPLACE INTO archive_versions VALUES(?,?,?,?)",
+                         (pos, key, len(raw), summary))
+            conn.execute("INSERT OR REPLACE INTO archive_latest VALUES(?,?)", (key, pos))
+        if rebuild or start != indexed_end:
+            conn.execute("INSERT OR REPLACE INTO archive_state VALUES(1,?,?,?)",
+                         (identity, generation, start))
+        return identity, generation
+
+    @contextmanager
+    def _snapshot(self):
+        # Phase 1 catches up under the writer lock. Phase 2 pins a WAL read
+        # transaction, so a large historical scan doesn't block future point
+        # lookups or another process indexing new appends.
+        for _ in range(3):
+            with ExitStack() as resources:
+                with self.lock:
+                    conn = resources.enter_context(closing(self._connect()))
+                    with conn:
+                        conn.execute("BEGIN IMMEDIATE")
+                        # Open the log only after acquiring the writer lock.
+                        # Another process may have indexed a replacement while
+                        # this connection waited; don't restore an older inode.
                         try:
-                            row = json.loads(raw)
-                        except (ValueError, UnicodeDecodeError):
-                            continue
-                        if not isinstance(row, dict):
-                            continue
-                        rid = str(row.get(self.key_field) or "")
-                        key = "id:" + rid if rid else "legacy:" + str(pos)
-                        summary = json.dumps(self.summarize(row), ensure_ascii=False, separators=(",", ":"))
-                        conn.execute("INSERT OR REPLACE INTO archive_versions VALUES(?,?,?,?)",
-                                     (pos, key, len(raw), summary))
-                        conn.execute("INSERT OR REPLACE INTO archive_latest VALUES(?,?)", (key, pos))
-                    conn.execute("INSERT OR REPLACE INTO archive_state VALUES(1,?,?,?)",
-                                 (identity, generation, start))
-                    # Keep the version selection and offset reads in the same
-                    # transaction as catch-up; another process cannot rebuild
-                    # the index between choosing and materializing a page.
-                    yield conn, log, generation, start
+                            fd = self.open_history()
+                        except FileNotFoundError:
+                            log = None
+                        else:
+                            log = resources.enter_context(os.fdopen(fd, "rb"))
+                            identity, generation = self._catch_up(conn, log)
+                if log is None:
+                    yield None, None, "", 0
+                    return
+
+                # A SELECT pins SQLite's view. Concurrent appends between
+                # transactions may advance indexed_end, but may not switch
+                # the generation behind this open history descriptor.
+                with conn:
+                    conn.execute("BEGIN")
+                    state = self._state(conn)
+                    if not state or state[:2] != (identity, generation):
+                        continue
+                    yield conn, log, generation, state[2]
+                    return
+        raise ArchiveSnapshotExpired("Request history changed; refresh the list")
 
     @staticmethod
     def _read(log, pos, length):
