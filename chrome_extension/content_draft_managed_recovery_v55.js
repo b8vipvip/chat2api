@@ -78,7 +78,7 @@
       // terminal automation prompt, but it is NOT proof that arbitrary composer
       // text is automation-owned. Keep unknown text on the conservative owner
       // path so a human draft in an idle standby window is never cleared.
-      if (ownership.managedSource === "persistent-pool") {
+      if (ownership.managedSource === "persistent-pool" || ownership.poolMember === true) {
         state.persistentFallbacks += 1;
         call(previous, message, sender, sendResponse);
         return;

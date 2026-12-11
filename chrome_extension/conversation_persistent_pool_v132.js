@@ -1167,14 +1167,18 @@
   chrome.runtime.onMessage.addListener((message,sender) => {
     if(message?.type==="chat2api.draft.pool-state" && Number.isInteger(sender?.tab?.id)){
       const id=sender.tab.id;
-      if(message.dirty===true){
-        state.runtimeReadyTabs.delete(id);
-        state.dirtyStandbyTabs.add(id);
-      }else if(message.dirty===false){
-        state.dirtyStandbyTabs.delete(id);
-        state.runtimeRetryAfter.delete(id);
-      }
-      scheduleReconcile("composer-state-changed",350);
+      // A non-pool/manual tab must not poison the Worker pool's readiness.
+      ownsTab(id).then(owned=>{
+        if(!owned)return;
+        if(message.dirty===true){
+          state.runtimeReadyTabs.delete(id);
+          state.dirtyStandbyTabs.add(id);
+        }else if(message.dirty===false){
+          state.dirtyStandbyTabs.delete(id);
+          state.runtimeRetryAfter.delete(id);
+        }
+        scheduleReconcile("composer-state-changed",350);
+      }).catch(()=>{});
       return false;
     }
     if (message?.type !== "chat2api.event") return false;

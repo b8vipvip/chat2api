@@ -299,3 +299,29 @@ assert.equal(status().standby_ready,false);
 editorText="";
 assert.equal(status().standby_ready,true);
 assert.equal(shouldRemoveRecord(failedBeforeSubmit,true,"partial or rehydrated draft","long planner prompt","draft_written"),false);
+
+
+// Test the actual pool barrier, including the admission reservation gap and
+// persisted route state after a background service worker restart.
+const poolSource=readFileSync("chrome_extension/conversation_persistent_pool_v132.js","utf8");
+const barrierStart=poolSource.indexOf("  async function composerOpenBarrier(");
+const barrierEnd=poolSource.indexOf("  async function ensureRuntimeCurrent(",barrierStart);
+const backgroundPoolState={reservations:new Map(),dirtyStandbyTabs:new Set()};
+let proof={ok:true,revision:1,safe_to_open:false,submission_confirmed:false,composer_empty:false,mutation_pending:true};
+const checks=[];
+const barrierContext={state:backgroundPoolState,readDraftStatus:async(tab,id)=>{checks.push([tab,id]);return proof;}};
+vm.createContext(barrierContext);
+const barrier=vm.runInContext(poolSource.slice(barrierStart,barrierEnd)+"\ncomposerOpenBarrier",barrierContext);
+const router={routes:{a:{inflight_request_id:"req_long",tab_id:101}},activeRequests:new Map(),terminalSettlements:new Map()};
+assert.equal(await barrier(router),false);
+assert.deepEqual(checks[0],[101,"req_long"]);
+proof={ok:true,revision:1,safe_to_open:true,submission_confirmed:true,composer_empty:true,mutation_pending:false};
+assert.equal(await barrier(router),true);
+backgroundPoolState.reservations.set("pending",102);
+assert.equal(await barrier(router),false);
+backgroundPoolState.reservations.clear();
+backgroundPoolState.dirtyStandbyTabs.add(103);
+assert.equal(await barrier(router),false);
+backgroundPoolState.dirtyStandbyTabs.clear();
+proof=null;
+assert.equal(await barrier(router),false,"missing live submit proof must defer window opening");

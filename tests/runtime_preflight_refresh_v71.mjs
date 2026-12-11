@@ -34,11 +34,14 @@ function currentContract(nativeGate = true, nativeIdentity = true) {
       conversation_quota_failover_v95: true,
       ui_hygiene_v101: true,
       tool_isolation_v49: true,
+      tool_isolation_composer_guard_v1: true,
+      draft_pool_guard_v1: true,
     },
   };
 }
 
-async function runScenario({ hotHealWorks, staleScopeGate = false }) {
+async function runScenario({ hotHealWorks, staleScopeGate = false, isolationReplies = null, expectIsolationFailure = false }) {
+  let isolationChecks = 0;
   let injected = 0;
   let clockAdvance = 0;
   let reloads = 0;
@@ -58,7 +61,11 @@ async function runScenario({ hotHealWorks, staleScopeGate = false }) {
     },
     tabs: {
       async sendMessage(_tabId, message) {
-        if (message?.type === "chat2api.tool-isolation.preflight") return {
+        if (message?.type === "chat2api.tool-isolation.preflight") {
+          const reply = isolationReplies ? isolationReplies[Math.min(isolationChecks,isolationReplies.length-1)] : {};
+          isolationChecks++;
+          if(reply===null)return null;
+          return {
           ok: true,
           version: 49,
           external_account_tools_policy: "deny",
@@ -66,7 +73,10 @@ async function runScenario({ hotHealWorks, staleScopeGate = false }) {
           safe_to_dispatch: true,
           selected_app_controls: 0,
           unresolved_connection_dialogs: 0,
+          composer_present: true,
+          ...reply,
         };
+        }
         if (message?.type !== "chat2api.runtime.contract.v71") return null;
         // An old request-v6 one-shot controller can coexist with a fresh
         // v287 bundle marker and a freshly injected contract script.
@@ -95,8 +105,10 @@ async function runScenario({ hotHealWorks, staleScopeGate = false }) {
   vm.createContext(context);
   vm.runInContext(source, context, { filename: "background_runtime_preflight_v48.js" });
 
-  await context.ensureContent(123);
-  return { injected, reloads, baseEnsures, saved, worlds, injectedFiles, state: context.__CHAT2API_BACKGROUND_RUNTIME_PREFLIGHT_V71__ };
+  let failure=null;
+  try {await context.ensureContent(123);} catch(error){if(!expectIsolationFailure)throw error;failure=error;}
+  if(expectIsolationFailure)assert.equal(failure?.code,"worker_tool_isolation_preflight_failed");
+  return { injected, reloads, baseEnsures, saved, worlds, injectedFiles, isolationChecks, failure, state: context.__CHAT2API_BACKGROUND_RUNTIME_PREFLIGHT_V71__ };
 }
 
 const hot = await runScenario({ hotHealWorks: true });
@@ -114,6 +126,14 @@ assert.equal(stale.reloads, 1,
 assert.equal(stale.state.last?.ok, true);
 assert.equal(stale.state.last?.reloaded, true);
 
+const retry = await runScenario({hotHealWorks:true,isolationReplies:[null,{}]});
+assert.equal(retry.isolationChecks,2,"no-response preflight is retried without resubmitting the request");
+assert.equal(retry.state.last.ok,true);
+const blocked=await runScenario({hotHealWorks:true,isolationReplies:[{safe_to_dispatch:false,selected_app_controls:1}],expectIsolationFailure:true});
+assert.equal(blocked.isolationChecks,3);
+assert.equal(blocked.failure.routingDiagnostics.worker_tool_isolation_preflight_v49.selected_app_controls,1);
+assert.equal(blocked.failure.routingDiagnostics.worker_tool_isolation_preflight_v49.preflight_attempts,3);
+assert.equal(blocked.state.last.ok,false,"a real selected app is never permitted after retries");
 const loading = await runScenario({ hotHealWorks: false });
 assert.equal(loading.reloads, 1, "reload remains a bounded fallback when hot-heal cannot establish the epoch");
 assert.equal(loading.state.last?.ok, true);
@@ -142,6 +162,12 @@ assert.equal(snapshot().modules.native_message_identity_v291, false,
   "new helper cannot mask a retained request controller");
 contractContext.__CHAT2API_REQUEST_CONTENT_V6__.nativeMessageIdentityRevision=291;
 assert.equal(snapshot().modules.native_message_identity_v291,true);
+assert.equal(snapshot().modules.tool_isolation_composer_guard_v1,false);
+assert.equal(snapshot().modules.draft_pool_guard_v1,false);
+contractContext.__CHAT2API_TOOL_ISOLATION_V49__={version:49,composerGuardRevision:1};
+contractContext.__CHAT2API_DRAFT_OWNERSHIP_V44__={poolDraftStatus(){}};
+assert.equal(snapshot().modules.tool_isolation_composer_guard_v1,true);
+assert.equal(snapshot().modules.draft_pool_guard_v1,true);
 delete contractContext.__CHAT2API_NATIVE_MESSAGE_IDENTITY_V291__;
 assert.equal(snapshot().modules.native_message_identity_v291,false,
   "a fresh request controller cannot pass without the actual shared helper");

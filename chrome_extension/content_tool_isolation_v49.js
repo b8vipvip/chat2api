@@ -155,8 +155,9 @@
 
   function composerRoot() {
     const editor = document.querySelector("#prompt-textarea");
+    const unified = document.querySelector("form[data-type='unified-composer']");
     // Do not inspect an arbitrary login/search form as the chat composer.
-    if (!editor) return null;
+    if (!editor) return unified?.querySelector?.("textarea,[contenteditable='true']") ? unified : null;
     return editor.closest?.("form") || editor.parentElement?.parentElement || null;
   }
 
@@ -245,8 +246,9 @@
   }
 
   function preflight(sendResponse) {
+    const beforeRemoved = state.removed_app_chips;
     const blocked = scan();
-    setTimeout(() => {
+    const finish = () => {
       const surfaces = inspectSurfaces();
       state.preflight_checks += 1;
       state.safe_to_dispatch = surfaces.safe_to_dispatch;
@@ -268,7 +270,12 @@
         removed_app_chips: state.removed_app_chips,
         ...surfaces,
       });
-    }, 80);
+    };
+    // Clean pages need no delayed timer. Chrome heavily throttles timers in
+    // background windows; a synchronous negative scan avoids a false timeout.
+    // If a control was actually dismissed, keep the existing settle/recheck.
+    if (!blocked && state.removed_app_chips === beforeRemoved) finish();
+    else setTimeout(finish, 80);
   }
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -301,5 +308,5 @@
   setInterval(scan, 1000);
   scan();
 
-  globalThis[KEY] = Object.freeze({ version: 49, state, scan, inspectSurfaces });
+  globalThis[KEY] = Object.freeze({ version: 49, composerGuardRevision: 1, state, scan, inspectSurfaces });
 })();

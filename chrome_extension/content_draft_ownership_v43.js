@@ -717,12 +717,17 @@
 
   async function standbyDraftPreflight() {
     let status = poolDraftStatus();
-    if (status.standby_ready || status.active_request || status.mutation_pending || !status.composer_present) return status;
+    if (status.active_request || status.mutation_pending || !status.composer_present) return status;
     const current = composerText();
     if (current) {
       const record = await matchingRecord(current);
       if (record) await clearIfStillOwned(current, record, "preflight-owned-draft");
     }
+    status=poolDraftStatus();
+    if(!status.standby_ready)return status;
+    // A single empty DOM frame is not proof that ChatGPT has finished
+    // restoring a draft. Sample again before advertising the idle window.
+    await delay(300);
     return poolDraftStatus();
   }
 
