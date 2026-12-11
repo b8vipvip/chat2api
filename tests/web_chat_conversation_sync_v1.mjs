@@ -1187,3 +1187,14 @@ test("recent list sorts real instants with stable ID tie-breaks and does not dis
   const retain=vm.runInContext(retentionHelpers+"\nretainRecentConversations",ctx);
   assert.deepEqual(Array.from(retain(rows),r=>r.id),["a","z","older-active"]);
 });
+
+
+
+test("unsynced older conversation survives the recent cache boundary",()=>{
+  const old={id:"dirty",updatedAt:"2026-12-01T00:00:00Z",messages:[userMessage("unsynced")]};
+  const rows=[old,...Array.from({length:20},(_,i)=>({id:"new-"+i,updatedAt:"2026-12-11T00:"+String(i).padStart(2,"0")+":00Z",messages:[userMessage("synced")]}))];
+  const ctx=vm.createContext({state:{dirtyConversationIds:new Set(["dirty"]),activeConversationId:""},MAX_CONVERSATIONS:15});
+  const retain=vm.runInContext(retentionHelpers+"\nretainRecentConversations",ctx);
+  assert.equal(retain(rows).length,16);
+  assert.equal(retain(rows).at(-1).id,"dirty");
+});

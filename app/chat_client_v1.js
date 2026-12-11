@@ -53,6 +53,14 @@
     remoteSyncAgain: new Set(),
     remoteSyncFingerprints: new Map(),
     remoteSyncRetryCounts: new Map(),
+    dirtyConversationIds: new Set(),
+    outboxEntries: new Map(),
+    outboxWriter: "",
+    catalogRows: new Map(),
+    catalogCursor: "",
+    catalogReady: false,
+    catalogLoading: false,
+    catalogEpoch: 0,
     remoteDeltaInFlight: false,
     remoteDeltaPending: false,
     remoteSyncWarned: false,
@@ -1036,22 +1044,75 @@
   }
 
   function loadHistory() {
+    let rows = [];
     try {
       const raw = localStorage.getItem(state.storageKey);
-      const rows = raw ? JSON.parse(raw) : [];
-      if (!Array.isArray(rows)) return [];
-      return rows.filter((row) => row && typeof row === "object" && typeof row.id === "string")
+      const parsed = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(parsed)) rows = parsed.filter(row => row && typeof row.id === "string")
         .map(row => normalizeConversationRow(row, MAX_LOCAL_MESSAGES))
-        .filter(row => row && hasPersistableConversation(row))
-        .sort(compareRecentConversations).slice(0, MAX_CONVERSATIONS);
-    } catch {
-      toast("本地聊天历史无法读取，已使用空白历史。");
-      return [];
+        .filter(row => row && hasPersistableConversation(row));
+    } catch { toast("本地最近缓存无法读取，仍会恢复独立待同步记录。"); }
+    const merged = new Map(rows.map(row=>[row.id,row]));
+    state.dirtyConversationIds = new Set();
+    state.outboxEntries = new Map();
+    state.outboxWriter = id();
+    const prefix = state.storageKey + ".pending.v1.";
+    // Separate per-writer keys avoid overwriting another tab's pending data.
+    try {
+      for(let i=0;i<localStorage.length;i++){
+        const key=localStorage.key(i);
+        if(!key?.startsWith(prefix))continue;
+        const value=localStorage.getItem(key);
+        if(!value)continue;
+        let row;
+        try{row=normalizeConversationRow(JSON.parse(value));}catch{continue;}
+        if(!row||!hasPersistableConversation(row))continue;
+        const old=merged.get(row.id);
+        const combined=old?mergeConversation(old,row):row;
+        combined.serverRevision=Math.max(Number(old?.serverRevision||0),Number(row.serverRevision||0));
+        merged.set(row.id,combined);
+        state.dirtyConversationIds.add(row.id);
+        const entries=state.outboxEntries.get(row.id)||new Map();
+        entries.set(key,value);state.outboxEntries.set(row.id,entries);
+      }
+    }catch{toast("部分待同步记录读取失败，请保留本地数据。");}
+    return retainRecentConversations([...merged.values()], "");
+  }
+
+  function acknowledgePendingConversation(conversationId) {
+    const entries=state.outboxEntries?.get(conversationId);
+    if(entries){
+      for(const [key,value] of entries){
+        try{if(localStorage.getItem(key)===value)localStorage.removeItem(key);}catch{}
+      }
+      state.outboxEntries.delete(conversationId);
+    }
+    state.dirtyConversationIds?.delete(conversationId);
+  }
+
+  function persistPendingConversationOutbox() {
+    if(!state.dirtyConversationIds?.size||!state.storageKey)return;
+    if(!state.outboxWriter)state.outboxWriter=id();
+    for(const row of state.conversations){
+      if(!state.dirtyConversationIds.has(row.id)||!hasPersistableConversation(row))continue;
+      const key=state.storageKey+".pending.v1."+state.outboxWriter+"."+row.id;
+      const value=JSON.stringify({...serverConversationPayload(row),serverRevision:Number(row.serverRevision||0)});
+      const entries=state.outboxEntries.get(row.id)||new Map();
+      if(entries.get(key)===value)continue;
+      try{
+        localStorage.setItem(key,value);
+        entries.set(key,value);state.outboxEntries.set(row.id,entries);
+      }catch{
+        // Keep the complete dirty conversation in memory. Never evict it
+        // merely because the browser has exhausted its persistent quota.
+        toast("待同步聊天保存空间不足，请保持页面打开直到服务端同步成功。");
+      }
     }
   }
 
   function persistHistorySnapshot() {
     if (!state.storageKey) return;
+    if(typeof persistPendingConversationOutbox==="function")persistPendingConversationOutbox();
     const conversations = state.conversations.filter(hasPersistableConversation).sort(compareRecentConversations).slice(0,MAX_CONVERSATIONS);
     const priority = [...conversations].sort((a,b) => {
       const activeA = a.id === state.activeConversationId ? 1 : 0;
@@ -1167,7 +1228,8 @@
     const streaming = ordered.find(row => row.id === state.streamingConversationId) || null;
     const pinned = [active, streaming].filter((row,index,all) => row && all.indexOf(row) === index);
     const selected = ordered.filter(hasPersistableConversation).slice(0,MAX_CONVERSATIONS);
-    const selectedIds = new Set([...selected,...pinned.filter(hasPersistableConversation)].map(row => row.id));
+    const selectedIds = new Set([...selected,...pinned.filter(hasPersistableConversation),
+      ...ordered.filter(row=>state.dirtyConversationIds?.has(row.id)||state.pendingConversationDeletes?.has(row.id))].map(row => row.id));
     return [
       ...pinned.filter(row => !hasPersistableConversation(row)),
       ...ordered.filter(row => selectedIds.has(row.id)),
@@ -1351,17 +1413,26 @@
   async function syncServerConversations(onlyIdle = false) {
     const owner = String(state.user?.user_id || "");
     const storageKey = state.storageKey;
-    const {response,result:payload} = await fetchConversationMutation("/api/user/chat/conversations", {
-      credentials: "same-origin",
-      headers: {"Accept":"application/json","X-Chat2API-User-ID":owner},
-    });
-    if (state.storageKey !== storageKey || String(state.user?.user_id || "") !== owner) return false;
-    // A background retry must never replace live message objects or evict
-    // an active conversation that began while the request was in flight.
-    if (onlyIdle && !canRetryInitialConversationSync()) return false;
-    if (!response.ok) throw new Error(payload.detail || "HTTP " + response.status);
-    if (!Array.isArray(payload.data)) throw new Error("服务端会话目录格式无效");
-    const serverRows = payload.data;
+    // Fetch only the latest 15 bodies plus explicitly known local/outbox
+    // IDs. The separate catalog endpoint handles older titles.
+    const ids=state.conversations.map(row=>row.id);
+    const serverById=new Map();
+    for(let start=0;start<Math.max(1,ids.length);start+=50){
+      const known=Object.fromEntries(ids.slice(start,start+50).map(cid=>[cid,0]));
+      const {response,result:payload}=await fetchConversationMutation("/api/user/chat/conversations/delta",{
+        method:"POST",credentials:"same-origin",
+        headers:{"Content-Type":"application/json","Accept":"application/json","X-Chat2API-User-ID":owner},
+        body:JSON.stringify({known}),
+      });
+      if(state.storageKey!==storageKey||String(state.user?.user_id||"")!==owner)return false;
+      if(onlyIdle&&!canRetryInitialConversationSync())return false;
+      if(!response.ok||!Array.isArray(payload.data))throw new Error(payload.detail||"服务端会话目录格式无效");
+      for(const row of payload.data){
+        const old=serverById.get(row.id);
+        if(!old||Number(row.revision||0)>=Number(old.revision||0))serverById.set(row.id,row);
+      }
+    }
+    const serverRows=[...serverById.values()];
     const serverActive = new Map();
     const deletedIds = new Set();
     state.remoteSyncFingerprints.clear();
@@ -1369,6 +1440,7 @@
       if (!row || typeof row.id !== "string") return;
       if (row.deleted === true) {
         deletedIds.add(row.id);
+        if(typeof acknowledgePendingConversation==="function")acknowledgePendingConversation(row.id);
         return;
       }
       const normalized = normalizeConversationRow(row);
@@ -1387,8 +1459,11 @@
       merged.push(mergedRow);
     });
     localById.forEach((localRow, conversationId) => {
-      if (!serverActive.has(conversationId) && !deletedIds.has(conversationId) && !localRow.serverRevision) {
-        merged.push({...localRow, serverRevision: 0});
+      if (!serverActive.has(conversationId) && !deletedIds.has(conversationId) &&
+          (!localRow.serverRevision || state.dirtyConversationIds?.has(conversationId))) {
+        // Missing from a bounded catalog is not proof of deletion. Keep
+        // unsynced edits and let revisioned PUT reconcile authoritative state.
+        merged.push(localRow);
       }
     });
     state.conversations = retainRecentConversations(merged, state.activeConversationId);
@@ -1397,6 +1472,7 @@
     }
     state.remoteSyncReady = true;
     state.remoteSyncRetryNeeded = false;
+    if(typeof loadConversationCatalog==="function")void loadConversationCatalog(true);
     recordClientDiagnostic("webchat.conversations.synced", {message_count: state.conversations.length, phase: "conversation_sync"});
     persistHistorySnapshot();
     state.conversations.filter(hasPersistableConversation)
@@ -1474,11 +1550,22 @@
     const baseline = JSON.stringify(state.conversations);
     state.remoteDeltaInFlight = true;
     try {
-      const {response,result} = await fetchConversationMutation("/api/user/chat/conversations/delta", {
-        method:"POST",credentials:"same-origin",
-        headers:{"Content-Type":"application/json","Accept":"application/json","X-Chat2API-User-ID":owner},
-        body:JSON.stringify({known}),
-      });
+      const knownEntries=Object.entries(known);
+      const collected=new Map();
+      let response,result;
+      for(let start=0;start<Math.max(1,knownEntries.length);start+=50){
+        ({response,result}=await fetchConversationMutation("/api/user/chat/conversations/delta", {
+          method:"POST",credentials:"same-origin",
+          headers:{"Content-Type":"application/json","Accept":"application/json","X-Chat2API-User-ID":owner},
+          body:JSON.stringify({known:Object.fromEntries(knownEntries.slice(start,start+50))}),
+        }));
+        if(!response.ok||!Array.isArray(result.data))throw new Error("invalid conversation delta");
+        for(const row of result.data){
+          const old=collected.get(row.id);
+          if(!old||Number(row.revision||0)>=Number(old.revision||0))collected.set(row.id,row);
+        }
+      }
+      result={data:[...collected.values()]};
       // Never apply an old snapshot over a local edit, in-flight save or turn
       // that started while this request was on the network.
       if (state.storageKey !== storageKey || String(state.user?.user_id || "") !== owner ||
@@ -1493,6 +1580,8 @@
         if (local && Number(local.serverRevision || 0) > row.revision) continue;
         if (row.deleted === true) {
           byId.delete(row.id);
+          state.catalogRows?.delete(row.id);
+          if(typeof acknowledgePendingConversation==="function")acknowledgePendingConversation(row.id);
           state.remoteSyncFingerprints.delete(row.id);
           state.remoteSyncRetryCounts.delete(row.id);
           deleted.add(row.id);
@@ -1513,6 +1602,7 @@
         state.remoteSyncFingerprints.set(row.id,JSON.stringify(serverConversationPayload(remote)));
         changed.add(row.id);
       }
+      if(typeof loadConversationCatalog==="function")void loadConversationCatalog(true);
       if (!deleted.size && !changed.size) return;
       state.conversations = retainRecentConversations([...byId.values()], state.activeConversationId);
       if (!state.conversations.some(row=>row.id===state.activeConversationId)) {
@@ -1608,7 +1698,10 @@
         const body = serverConversationPayload(conversation);
         if (!body.messages.length) return;
         const fingerprint = JSON.stringify(body);
-        if (state.remoteSyncFingerprints.get(conversationId) === fingerprint) return;
+        if (state.remoteSyncFingerprints.get(conversationId) === fingerprint) {
+          if(typeof acknowledgePendingConversation==="function")acknowledgePendingConversation(conversationId);
+          return;
+        }
         const {response,result} = await fetchConversationMutation("/api/user/chat/conversations/" + encodeURIComponent(conversationId), {
           method: "PUT",
           credentials: "same-origin",
@@ -1633,6 +1726,8 @@
           }
           if (result.conversation.deleted === true) {
             state.conversations = state.conversations.filter((row) => row.id !== conversationId);
+            state.catalogRows?.delete(conversationId);
+            if(typeof acknowledgePendingConversation==="function")acknowledgePendingConversation(conversationId);
             state.remoteSyncFingerprints.delete(conversationId);
             state.remoteSyncRetryCounts.delete(conversationId);
             if (state.activeConversationId === conversationId) {
@@ -1674,6 +1769,7 @@
           ? JSON.stringify(serverConversationPayload(conversation))
           : JSON.stringify({...body, updatedAt:serverUpdatedAt});
         state.remoteSyncFingerprints.set(conversationId, savedFingerprint);
+        if(currentFingerprint===fingerprint&&typeof acknowledgePendingConversation==="function")acknowledgePendingConversation(conversationId);
         state.remoteSyncRetryCounts.delete(conversationId);
         persistHistorySnapshot();
         if (JSON.stringify(serverConversationPayload(conversation)) !== savedFingerprint) {
@@ -1759,6 +1855,8 @@
         throw new Error(result.detail || "服务器未确认删除（HTTP " + response.status + "）");
       }
       state.conversations = state.conversations.filter(item => item.id !== conversationId);
+      state.catalogRows?.delete(conversationId);
+      if(typeof acknowledgePendingConversation==="function")acknowledgePendingConversation(conversationId);
       // An older in-flight search can otherwise resurrect a just-deleted row.
       if (state.searchController) state.searchController.abort();
       state.searchController = null;
@@ -1786,6 +1884,12 @@
 
   function saveHistory() {
     if (!state.storageKey) return;
+    if(state.dirtyConversationIds){
+      for(const row of state.conversations.filter(hasPersistableConversation)){
+        const fingerprint=JSON.stringify(serverConversationPayload(row));
+        if(state.remoteSyncFingerprints?.get(row.id)!==fingerprint)state.dirtyConversationIds.add(row.id);
+      }
+    }
     state.conversations = retainRecentConversations(state.conversations, state.activeConversationId);
     persistHistorySnapshot();
     if (state.remoteSyncReady) {
@@ -1931,7 +2035,9 @@
     }
     const opened = {...row};
     state.conversations.unshift(opened);
-    state.conversations = retainRecentConversations(state.conversations, state.activeConversationId);
+    // Pin the requested body through the caller's open/rename/delete action.
+    // Trimming here used to evict it before setActiveConversation could select it.
+    state.remoteSyncFingerprints?.set(opened.id,JSON.stringify(serverConversationPayload(opened)));
     if (Array.isArray(state.searchResults)) {
       state.searchResults = state.searchResults.map((item) => item.id === row.id ? opened : item);
     }
@@ -1999,6 +2105,65 @@
     }, 250);
   }
 
+  async function loadConversationCatalog(reset=false) {
+    if(!state.user||!state.remoteSyncReady||!state.catalogRows)return;
+    if(!reset&&(state.catalogLoading||!state.catalogCursor))return;
+    const epoch=++state.catalogEpoch,owner=String(state.user.user_id);
+    const target=reset?Math.max(30,state.catalogRows.size):0;
+    const rows=reset?new Map():new Map(state.catalogRows);
+    let cursor=reset?"":state.catalogCursor;
+    state.catalogLoading=true;
+    try{
+      do{
+        const query=new URLSearchParams({limit:"30"});
+        if(cursor)query.set("cursor",cursor);
+        const {response,result}=await fetchConversationMutation("/api/user/chat/conversations/catalog?"+query,{
+          credentials:"same-origin",headers:{"Accept":"application/json","X-Chat2API-User-ID":owner},
+        });
+        if(epoch!==state.catalogEpoch||String(state.user?.user_id||"")!==owner)return;
+        if(!response.ok||!Array.isArray(result.data))throw new Error("目录读取失败");
+        for(const row of result.data){
+          if(!row||typeof row.id!=="string"||!Number.isSafeInteger(row.revision))continue;
+          rows.set(row.id,{...row,catalogOnly:true,serverRevision:row.revision});
+        }
+        const next=typeof result.next_cursor==="string"?result.next_cursor:"";
+        if(next&&next===cursor)throw new Error("目录分页游标未前进");
+        cursor=next;
+      }while(reset&&cursor&&rows.size<target);
+      state.catalogRows=rows;state.catalogCursor=cursor;state.catalogReady=true;
+    }catch{
+      // Preserve the previously loaded directory on transient failure.
+      if(epoch===state.catalogEpoch&&!state.catalogReady)state.catalogReady=false;
+    }finally{
+      if(epoch===state.catalogEpoch){state.catalogLoading=false;renderSidebar();}
+    }
+  }
+
+  async function operateCatalogConversation(row,operation) {
+    const owner=String(state.user?.user_id||"");
+    let local=state.conversations.find(item=>item.id===row.id);
+    if(!local||Number(local.serverRevision||0)<Number(row.serverRevision||0)){
+      if(state.streaming||state.voiceActive||state.recoveryInFlight?.size){
+        toast("请先结束当前生成或语音，再加载较早的会话。");return;
+      }
+      try{
+        const {response,result}=await fetchConversationMutation("/api/user/chat/conversations/"+encodeURIComponent(row.id),{
+          credentials:"same-origin",headers:{"Accept":"application/json","X-Chat2API-User-ID":owner},
+        });
+        if(String(state.user?.user_id||"")!==owner)return;
+        if(response.status===404){state.catalogRows.delete(row.id);renderSidebar();return;}
+        if(!response.ok||!result.conversation)throw new Error(result.detail||"会话正文读取失败");
+        const full=normalizeConversationRow(result.conversation);
+        if(!full||full.id!==row.id)throw new Error("会话身份不一致");
+        local=hydrateSearchConversation(full);
+      }catch(error){toast(String(error?.message||error));return;}
+    }
+    if(!local)return;
+    if(operation==="open")setActiveConversation(local.id);
+    else if(operation==="rename")renameConversation(local.id);
+    else if(operation==="delete")deleteConversation(local.id);
+  }
+
   function renderSidebar() {
     const root = $("conversationList");
     root.replaceChildren();
@@ -2016,9 +2181,18 @@
             ? local : local ? mergeConversation(row, local) : row;
         }).concat(localRows.filter((row) => !serverIds.has(row.id)))
       : localRows;
-    const ordered = serverRows.filter(row => hasPersistableConversation(row) &&
+    const catalog=(!query&&state.catalogReady)?new Map(state.catalogRows):null;
+    if(catalog){
+      for(const local of localRows){
+        const remote=catalog.get(local.id);
+        if(!remote||state.dirtyConversationIds?.has(local.id)||Number(local.serverRevision||0)>=Number(remote.serverRevision||0))
+          catalog.set(local.id,local);
+      }
+    }
+    const ordered = (catalog?[...catalog.values()]:serverRows).filter(row =>
+      (row.catalogOnly||hasPersistableConversation(row)) &&
       !state.pendingConversationDeletes?.has(row.id)).sort(compareRecentConversations);
-    const rows = query ? ordered : ordered.slice(0,MAX_CONVERSATIONS);
+    const rows = query||catalog ? ordered : ordered.slice(0,MAX_CONVERSATIONS);
     if (!rows.length) {
       const empty = document.createElement("div");
       empty.className = "muted-empty";
@@ -2035,9 +2209,11 @@
       open.textContent = conversation.title || "新对话";
       open.title = "打开对话；双击重命名";
       open.addEventListener("click", () => {
-        setActiveConversation(conversation.id, query ? conversation : null);
+        if(conversation.catalogOnly)void operateCatalogConversation(conversation,"open");
+        else setActiveConversation(conversation.id, query ? conversation : null);
       });
       open.addEventListener("dblclick", () => {
+        if(conversation.catalogOnly){void operateCatalogConversation(conversation,"rename");return;}
         const selected = query ? hydrateSearchConversation(conversation) : conversation;
         if (selected) renameConversation(selected.id);
       });
@@ -2048,12 +2224,18 @@
       remove.title = "删除对话";
       remove.setAttribute("aria-label", "删除对话");
       remove.addEventListener("click", () => {
+        if(conversation.catalogOnly){void operateCatalogConversation(conversation,"delete");return;}
         const selected = query ? hydrateSearchConversation(conversation) : conversation;
         if (selected) deleteConversation(selected.id);
       });
       item.append(open, remove);
       root.appendChild(item);
     });
+    if(!query&&state.catalogCursor){
+      const more=document.createElement("button");more.type="button";more.className="conversation-catalog-more";
+      more.textContent=state.catalogLoading?"正在读取…":"加载更多聊天";more.disabled=state.catalogLoading;
+      more.onclick=()=>{void loadConversationCatalog(false);};root.appendChild(more);
+    }
   }
 
   function addInline(parent, text) {
@@ -9163,6 +9345,10 @@
       state.nativeSnapshotHydrationInFlight.clear();
       state.nativeSnapshotNotFound.clear();
       state.nativeSnapshotPruneFrame=0;
+    }
+    if(state.storageKey!==nextStorageKey){
+      state.catalogEpoch++;state.catalogRows=new Map();state.catalogCursor="";state.catalogReady=false;state.catalogLoading=false;
+      state.remoteSyncFingerprints.clear();
     }
     state.storageKey = nextStorageKey;
     state.conversations = loadHistory();

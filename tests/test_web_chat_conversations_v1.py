@@ -1591,3 +1591,23 @@ def test_metadata_only_resync_keeps_recent_activity_order(tmp_path):
     ok,a2=store.upsert("usr_owner",old,a["revision"])
     assert ok and a2["updatedAt"]==a["updatedAt"]
     assert [row["id"] for row in store.list_for_user("usr_owner")][:2]==[b["id"],a["id"]]
+
+
+
+def test_catalog_returns_metadata_keyset_pages_and_owner_isolation(tmp_path):
+    store=WebChatConversationStoreV1(tmp_path)
+    ids=[f"c2a_catalog_{i:04d}" for i in range(37)]
+    for cid in ids:
+        ok,_=store.upsert("usr_owner",_conversation(cid),0)
+        assert ok
+    store.upsert("usr_other",_conversation("c2a_catalog_private"),0)
+    rows=[];cursor=""
+    while True:
+        page=store.catalog_for_user("usr_owner",limit=7,cursor=cursor)
+        assert all("messages" not in row for row in page["data"])
+        rows.extend(row["id"] for row in page["data"])
+        cursor=page["next_cursor"]
+        if not cursor:break
+    assert rows==ids[::-1]
+    assert store.get_for_user("usr_other",ids[0]) is None
+    assert store.get_for_user("usr_owner",ids[0])["messages"]

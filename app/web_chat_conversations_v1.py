@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import re
@@ -537,6 +538,10 @@ class WebChatConversationStoreV1:
             connection.execute("""
                 CREATE INDEX IF NOT EXISTS idx_web_chat_conversations_owner_updated
                 ON web_chat_conversations(user_id, updated_at DESC)
+            """)
+            connection.execute("""
+                CREATE INDEX IF NOT EXISTS idx_web_chat_conversation_catalog
+                ON web_chat_conversations(user_id, deleted, updated_at DESC, conversation_id ASC)
             """)
             connection.execute("""
                 CREATE TABLE IF NOT EXISTS web_chat_file_references (
@@ -1596,6 +1601,46 @@ class WebChatConversationStoreV1:
             ).fetchall()
             return [self._decode(row) for row in rows if row is not None]
 
+    def catalog_for_user(self, user_id: str, limit: int = 30, cursor: str = "") -> dict[str, Any]:
+        """Metadata-only keyset pagination; never serialize message bodies."""
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("invalid catalog limit")
+        args: list[Any] = [user_id]
+        boundary = ""
+        if cursor:
+            try:
+                if len(cursor) > 512:
+                    raise ValueError("cursor too long")
+                updated, cid = json.loads(base64.urlsafe_b64decode(cursor.encode("ascii")))
+                if (not isinstance(updated, str) or len(updated) > 80
+                        or not isinstance(cid, str) or not _CONVERSATION_ID_RE.fullmatch(cid)):
+                    raise ValueError("invalid cursor")
+                datetime.fromisoformat(updated.replace("Z", "+00:00"))
+            except (ValueError, TypeError, UnicodeError):
+                raise ValueError("invalid catalog cursor") from None
+            boundary = " AND (updated_at < ? OR (updated_at = ? AND conversation_id > ?))"
+            args.extend([updated, updated, cid])
+        args.append(limit + 1)
+        with self.lock, closing(self._connect()) as connection:
+            rows = connection.execute(
+                """SELECT conversation_id, revision, updated_at,
+                          json_extract(payload,'$.title') AS title,
+                          json_extract(payload,'$.createdAt') AS created_at
+                   FROM web_chat_conversations WHERE user_id=? AND deleted=0
+                     AND COALESCE(json_array_length(json_extract(payload,'$.messages')),0)>0"""
+                + boundary + " ORDER BY updated_at DESC, conversation_id ASC LIMIT ?", args
+            ).fetchall()
+        data = [{"id": row["conversation_id"], "revision": int(row["revision"]),
+                 "title": str(row["title"] or "新对话"), "createdAt": row["created_at"],
+                 "updatedAt": row["updated_at"]} for row in rows[:limit]]
+        next_cursor = None
+        if len(rows) > limit:
+            last = rows[limit-1]
+            next_cursor = base64.urlsafe_b64encode(json.dumps(
+                [last["updated_at"], last["conversation_id"]], separators=(",", ":")
+            ).encode("utf-8")).decode("ascii")
+        return {"data": data, "next_cursor": next_cursor}
+
     def delta_for_user(self, user_id: str, known: dict[str, int]) -> list[dict[str, Any]]:
         """Return changed recent rows and changes to any client-known ID.
 
@@ -1982,7 +2027,7 @@ class WebChatConversationStoreV1:
             def activity(row):
                 return (row.get('title'), [
                     (message.get('id'), message.get('role'), message.get('content'),
-                     message.get('pending'), message.get('recoveryStatus'))
+                     message.get('pending'))
                     for message in row.get('messages', [])
                 ])
             if current and activity(saved)==activity(current):
@@ -2182,6 +2227,17 @@ def install_web_chat_conversations_v1(app: FastAPI) -> None:
         rows = store.list_for_user(str(user["user_id"]))
         return JSONResponse({"data": rows}, headers=_PRIVATE_HEADERS)
 
+    @app.get("/api/user/chat/conversations/catalog")
+    async def user_chat_conversation_catalog(request: Request):
+        _, user = current_user(request)
+        try:
+            limit = int(request.query_params.get("limit") or "30")
+            cursor = str(request.query_params.get("cursor") or "")
+            result = await asyncio.to_thread(store.catalog_for_user, str(user["user_id"]), limit, cursor)
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=422, detail="invalid conversation catalog page", headers=_PRIVATE_HEADERS)
+        return JSONResponse(result, headers=_PRIVATE_HEADERS)
+
     @app.post("/api/user/chat/conversations/plugin-task")
     async def user_chat_plugin_task(request: Request):
         _, user = current_user(request)
@@ -2372,6 +2428,34 @@ def install_web_chat_conversations_v1(app: FastAPI) -> None:
         except (TypeError, ValueError):
             raise HTTPException(status_code=422, detail="search query or limit is invalid", headers=_PRIVATE_HEADERS)
         return JSONResponse({"data": rows}, headers=_PRIVATE_HEADERS)
+
+    @app.get("/api/user/chat/conversations/{conversation_id}")
+    async def user_chat_conversation_detail(conversation_id: str, request: Request):
+        accounts, user = current_user(request)
+        if not _CONVERSATION_ID_RE.fullmatch(conversation_id):
+            raise HTTPException(status_code=404, detail="conversation not found", headers=_PRIVATE_HEADERS)
+        row = await asyncio.to_thread(store.get_for_user, str(user["user_id"]), conversation_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="conversation not found", headers=_PRIVATE_HEADERS)
+        # Backfill trustworthy legacy timing on read without promoting the
+        # conversation or mutating its optimistic revision.
+        missing = [message for message in row.get("messages", [])
+                   if message.get("role") == "assistant" and not message.get("pending")
+                   and message.get("requestId") and not message.get("finishedAt")]
+        telemetry = getattr(request.app.state, "telemetry", None)
+        if missing and telemetry is not None:
+            records = await asyncio.to_thread(telemetry.get_many_archived,
+                {message["requestId"] for message in missing})
+            for message in missing:
+                record = records.get(message["requestId"]) or {}
+                owner_key = str(record.get("api_key_id") or "")
+                if not owner_key or not accounts.owns_key(str(user["user_id"]), owner_key):
+                    continue
+                if record.get("finished_at"):
+                    message["finishedAt"] = record["finished_at"]
+                    if not message["requestId"].startswith("req_plugin_") and not message.get("toolEvents"):
+                        message["startedAt"] = record.get("recorded_at") or message.get("createdAt")
+        return JSONResponse({"conversation": row}, headers=_PRIVATE_HEADERS)
 
     @app.get("/api/user/chat/conversations/{conversation_id}/export")
     async def export_user_chat_conversation(conversation_id: str, request: Request):
