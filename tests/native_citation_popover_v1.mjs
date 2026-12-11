@@ -118,11 +118,16 @@ assert.equal(popover.dataset.open, "true", "click opens source popover");
 assert.equal(trigger.getAttribute("aria-expanded"), "true");
 assert.equal(popover.style.left, "100px");
 assert.equal(popover.style.top, "128px");
+assert.equal(link.focused, true, "opening moves keyboard focus to the first verified source");
 
 doc.dispatch("pointerdown", {target:link});
 assert.equal(popover.dataset.open, "true", "interacting with a source link keeps popover open");
 
-doc.dispatch("keydown", {key:"Escape"});
+let escapePrevented = false;
+let escapeStopped = false;
+doc.dispatch("keydown", {key:"Escape", preventDefault() { escapePrevented = true; }, stopPropagation() { escapeStopped = true; }});
+assert.equal(escapePrevented, true);
+assert.equal(escapeStopped, true);
 assert.equal(popover.dataset.open, "false", "Escape closes source popover");
 assert.equal(trigger.getAttribute("aria-expanded"), "false");
 assert.equal(trigger.focused, true, "Escape returns focus to trigger");
