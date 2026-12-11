@@ -1010,6 +1010,7 @@
         lastEventId: Number.isSafeInteger(message.lastEventId) && message.lastEventId >= 0
           ? Math.min(message.lastEventId, Number.MAX_SAFE_INTEGER) : 0,
       };
+      if (message.role==='assistant' && !pending && Number.isFinite(Date.parse(message.finishedAt))) normalized.finishedAt=message.finishedAt;
       if (toolEvents.length) normalized.toolEvents = toolEvents;
       if (toolEventLimit === 36) normalized.toolEventLimit = 36;
       if (references.length) normalized.references = references;
@@ -1041,7 +1042,7 @@
       return rows.filter((row) => row && typeof row === "object" && typeof row.id === "string")
         .map(row => normalizeConversationRow(row, MAX_LOCAL_MESSAGES))
         .filter(row => row && hasPersistableConversation(row))
-        .slice(0, MAX_CONVERSATIONS);
+        .sort(compareRecentConversations).slice(0, MAX_CONVERSATIONS);
     } catch {
       toast("本地聊天历史无法读取，已使用空白历史。");
       return [];
@@ -1050,7 +1051,7 @@
 
   function persistHistorySnapshot() {
     if (!state.storageKey) return;
-    const conversations = state.conversations.filter(hasPersistableConversation).slice(-MAX_CONVERSATIONS);
+    const conversations = state.conversations.filter(hasPersistableConversation).sort(compareRecentConversations).slice(0,MAX_CONVERSATIONS);
     const priority = [...conversations].sort((a,b) => {
       const activeA = a.id === state.activeConversationId ? 1 : 0;
       const activeB = b.id === state.activeConversationId ? 1 : 0;
@@ -1123,6 +1124,7 @@
           recoveryStatus: typeof message.recoveryStatus === "string" ? message.recoveryStatus : "",
           lastEventId: Number.isSafeInteger(message.lastEventId) && message.lastEventId >= 0
             ? Math.min(message.lastEventId, Number.MAX_SAFE_INTEGER) : 0,
+          ...(message.role==='assistant' && !pending && Number.isFinite(Date.parse(message.finishedAt)) ? {finishedAt:message.finishedAt} : {}),
           ...(toolEvents.length ? {toolEvents} : {}),
           ...(toolEventLimit === 36 ? {toolEventLimit:36} : {}),
           ...(references.length ? {references} : {}),
@@ -1150,10 +1152,15 @@
     });
   }
 
+  function compareRecentConversations(a,b) {
+    const instant = row => Date.parse(row.updatedAt || row.createdAt || '') || 0;
+    return instant(b)-instant(a) || String(a.id).localeCompare(String(b.id));
+  }
+
   function retainRecentConversations(rows, activeId = state.activeConversationId) {
     const ordered = (Array.isArray(rows) ? rows : [])
       .filter(row => row && typeof row.id === "string")
-      .sort((a,b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+      .sort(compareRecentConversations);
     const active = ordered.find(row => row.id === activeId) || null;
     const streaming = ordered.find(row => row.id === state.streamingConversationId) || null;
     const pinned = [active, streaming].filter((row,index,all) => row && all.indexOf(row) === index);
@@ -1266,6 +1273,7 @@
       const withMergedReferences = row => ({
         ...row,
         lastEventId: mergedEventCursor,
+        ...(!row.pending && (existing.finishedAt || message.finishedAt) ? {finishedAt:existing.finishedAt || message.finishedAt} : {}),
         ...(combinedToolEvents.length ? {toolEvents:combinedToolEvents} : {}),
         ...(toolEventLimit === 36 ? {toolEventLimit:36} : {}),
         ...(mergedReferences.length ? {references:mergedReferences} : {}),
@@ -1322,7 +1330,7 @@
         messages.set(message.id, withMergedReferences(existing));
       }
     });
-    const localNewer = String(localRow.updatedAt || "") > String(serverRow.updatedAt || "");
+    const localNewer = (Date.parse(localRow.updatedAt || '') || 0) > (Date.parse(serverRow.updatedAt || '') || 0);
     const base = localNewer ? localRow : serverRow;
     return {
       ...serverRow,
@@ -1379,7 +1387,7 @@
       merged.push(mergedRow);
     });
     localById.forEach((localRow, conversationId) => {
-      if (!serverActive.has(conversationId) && !deletedIds.has(conversationId)) {
+      if (!serverActive.has(conversationId) && !deletedIds.has(conversationId) && !localRow.serverRevision) {
         merged.push({...localRow, serverRevision: 0});
       }
     });
@@ -1995,7 +2003,7 @@
         }).concat(localRows.filter((row) => !serverIds.has(row.id)))
       : localRows;
     const rows = serverRows.filter(row => hasPersistableConversation(row) &&
-      !state.pendingConversationDeletes?.has(row.id));
+      !state.pendingConversationDeletes?.has(row.id)).sort(compareRecentConversations);
     if (!rows.length) {
       const empty = document.createElement("div");
       empty.className = "muted-empty";
@@ -2471,7 +2479,7 @@
       const cacheable=Boolean(snapshot?.finality==="verified-final" && !message.pending &&
         message.recoveryStatus==="completed" && message.id!==state.streamingMessageId);
       const fingerprint=cacheable?JSON.stringify([message.content,message.createdAt,message.references,
-        message.toolEvents,message.recoveryStatus,message.thinkingSummary,message.thinkingSteps,
+        message.toolEvents,message.recoveryStatus,message.thinkingSummary,message.thinkingSteps,message.finishedAt,
         referencesForMessage(message)]):"";
       const existing=cacheable?reusable.get(message.id):null;
       const previous=existing?.chat2apiNativeIdentity;
@@ -2481,6 +2489,7 @@
       }
       const article = document.createElement("article");
       article.className = "message " + message.role;
+      if(!message.pending) article.classList.add('message-finished');
       if(message.role==="assistant" && !message.pending &&
           message.id!==state.streamingMessageId &&
           typeof message.content==="string" && message.content.length>50000){
@@ -2503,7 +2512,14 @@
       const time = document.createElement("span");
       time.className = "message-time";
       time.textContent = message.createdAt ? new Date(message.createdAt).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}) : "";
-      header.append(name, time);
+      if(message.role==='assistant' && !message.pending && Number.isFinite(Date.parse(message.createdAt))){
+        const start=Date.parse(message.createdAt), end=Date.parse(message.finishedAt);
+        const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(start)).replace(/-0(?=\d(?: |:))/g,'-');
+        const seconds=Number.isFinite(end)&&end>=start?Math.floor((end-start)/1000):null;
+        const elapsed=seconds===null?'':(Math.floor(seconds/60)?Math.floor(seconds/60)+'m ':'')+(seconds%60)+'s ';
+        time.textContent=(seconds===null?'':'思考了 '+elapsed)+date;time.title=seconds===null?'开始时间（北京时间）':'请求开始至完成的总耗时（北京时间）';
+        article.classList.add('has-message-timing');header.append(time);
+      }else header.append(name, time);
       if (message.role === "assistant" && message.recoveryStatus &&
           (message.pending || message.recoveryStatus !== "completed")) {
         article.classList.add("has-recovery-status");
@@ -2680,6 +2696,30 @@
         catch { toast("无法访问剪贴板"); }
       });
       actions.appendChild(copy);
+      if(message.role==='assistant' && !message.pending){
+        const paths={
+          copy:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+          up:'<path d="M7 10v10H3V10zM7 10l5-7c2 0 3 1 2 4l-1 3h6a2 2 0 0 1 2 2l-2 6a2 2 0 0 1-2 2H7"/>',
+          down:'<path d="M7 14V4H3v10zM7 14l5 7c2 0 3-1 2-4l-1-3h6a2 2 0 0 0 2-2l-2-6a2 2 0 0 0-2-2H7"/>',
+          speak:'<path d="M3 9v6h4l5 4V5L7 9zM16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12"/>',
+          share:'<path d="M12 16V3m-5 5 5-5 5 5M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/>',
+          retry:'<path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/>',
+        };
+        const decorate=(button,key,label)=>{button.classList.add('message-icon-action');button.title=label;button.setAttribute('aria-label',label);button.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+paths[key]+'</svg>';};
+        const action=(key,label,handler)=>{const button=document.createElement('button');button.type='button';decorate(button,key,label);button.addEventListener('click',handler);actions.appendChild(button);return button;};
+        decorate(copy,'copy','复制');
+        const feedbackKey=state.storageKey+'.feedback.'+message.id;
+        const feedback=(value)=>{try{const old=localStorage.getItem(feedbackKey);if(old===value)localStorage.removeItem(feedbackKey);else localStorage.setItem(feedbackKey,value);updateFeedback();}catch{toast('无法保存本地反馈');}};
+        const up=action('up','赞同',()=>feedback('up')),down=action('down','不赞同',()=>feedback('down'));
+        function updateFeedback(){let value='';try{value=localStorage.getItem(feedbackKey)||'';}catch{}up.setAttribute('aria-pressed',String(value==='up'));down.setAttribute('aria-pressed',String(value==='down'));}
+        updateFeedback();
+        action('speak','朗读 / 停止朗读',()=>{if(!window.speechSynthesis||!window.SpeechSynthesisUtterance){toast('浏览器不支持朗读');return;}if(window.speechSynthesis.speaking){window.speechSynthesis.cancel();return;}const value=messageText(message);if(!value){toast('没有可朗读的文字');return;}const utterance=new SpeechSynthesisUtterance(value);utterance.lang='zh-CN';window.speechSynthesis.speak(utterance);});
+        action('share','分享此回复文字',async()=>{const value=citationTextForMessage(message);if(!value){toast('没有可分享的文字');return;}try{if(navigator.share){await navigator.share({title:conversation.title,text:value});}else{await navigator.clipboard.writeText(value);toast('回复文字已复制，可粘贴分享');}}catch(error){if(error?.name!=='AbortError')toast('分享失败');}});
+        const index=conversation.messages.indexOf(message), previous=conversation.messages[index-1];
+        const canRetry=()=>!state.streaming&&!state.voiceActive&&currentConversation()?.id===conversation.id&&conversation.messages.at(-1)===message&&previous?.role==='user'&&Boolean(messageText(previous).trim())&&!messageAttachmentIds(previous).length&&!message.toolEvents?.length&&!/@(?:github|gmail)\b/i.test(messageText(previous))&&!state.selectedPlugins?.length;
+        const retry=action('retry','重试（生成新一轮回复）',()=>{if(canRetry())void sendMessage(messageText(previous));});
+        retry.disabled=!canRetry();
+      }
       content.append(header, body, actions);
       article.append(avatar, content);
       if(cacheable && nativeRendered) {
@@ -7190,6 +7230,7 @@
       if (result?.terminal === true) {
         if (Array.isArray(result.references)) applyMessageReferences(assistant, result.references);
         assistant.pending = false;
+        if(status==='completed' && (result.finished_at||result.finishedAt))assistant.finishedAt=result.finished_at || result.finishedAt;
         assistant.recoveryStatus = status;
         if (status === "completed" && typeof result.response_text === "string") assistant.content = limitAssistantText(result.response_text);
         else if (status === "stalled" && typeof result.partial_text === "string" && result.partial_text) assistant.content = limitAssistantText(result.partial_text);
@@ -8703,6 +8744,7 @@
       if (done) {
         diagnosticOutcome = "completed";
         assistant.pending = false;
+        assistant.finishedAt=new Date().toISOString();
         assistant.recoveryStatus = "completed";
         if (!assistant.content.trim() && !assistant.toolEvents?.length) {
           // Native-only answers may finish before their snapshot arrives.

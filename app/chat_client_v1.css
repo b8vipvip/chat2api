@@ -807,3 +807,15 @@ html,body{width:100%;height:100%;min-height:0;overflow:hidden}
 .composer-main-actions .stop-button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .composer-main-actions .stop-button:disabled{opacity:.45;cursor:not-allowed}
 .stop-button-square{display:block;width:11px;height:11px;border-radius:2px;background:currentColor}
+
+/* Completed assistant message actions and canonical timing. */
+.message.assistant.message-finished .message-actions{opacity:1}
+.message.assistant.has-message-timing .message-header{display:flex;margin:0 0 8px;font-weight:400}
+.message.assistant.has-message-timing .message-time{font-size:12px;color:var(--muted)}
+.message-actions .message-icon-action{width:30px;height:30px;padding:5px;display:inline-flex;align-items:center;justify-content:center;border-radius:6px}
+.message-icon-action svg{width:18px;height:18px}
+.message-icon-action[aria-pressed=true]{color:var(--text);background:var(--panel-hover)}
+.message-icon-action:disabled{opacity:.35;cursor:not-allowed}
+.message-icon-action:focus-visible{outline:2px solid var(--accent)}
+.native-rich-root .native-standalone-image-shell{display:block!important;width:100%!important;min-width:0!important;max-width:100%!important;height:auto!important;min-height:0!important;max-height:none!important;aspect-ratio:auto!important;margin-inline:0!important;overflow:visible!important}
+.native-rich-root img.native-standalone-image{display:block;height:auto!important;max-height:none!important;max-width:100%!important;aspect-ratio:auto!important;object-fit:contain!important;margin-block:8px 12px}

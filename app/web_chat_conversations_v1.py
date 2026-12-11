@@ -431,6 +431,12 @@ def normalize_conversation(
             "recoveryStatus": recovery_status,
             "lastEventId": last_event_id,
         }
+        if role == 'assistant' and not pending:
+            finished_at = _bounded_string(message.get('finishedAt', ''), 'message finishedAt', 80, default='')
+            if telemetry_row and telemetry_row.get('finished_at'):
+                finished_at = str(telemetry_row['finished_at'])
+            if finished_at:
+                normalized_message['finishedAt'] = finished_at
         if thinking_summary:
             normalized_message["thinkingSummary"] = thinking_summary
         if thinking_steps:
@@ -1079,7 +1085,7 @@ class WebChatConversationStoreV1:
                 return False
             row,payload,message = pending
             message.update(content=_limit_assistant_text(text), requestId=request_id,
-                           pending=False,recoveryStatus="completed" if success else "error",lastEventId=0)
+                           pending=False,recoveryStatus="completed" if success else "error",lastEventId=0,finishedAt=_now())
             checkpoint_row = conn.execute(
                 "SELECT payload FROM web_chat_plugin_checkpoints WHERE user_id=? AND conversation_id=? AND message_id=?",
                 key,
@@ -1955,7 +1961,12 @@ class WebChatConversationStoreV1:
             saved = dict(conversation)
             if current:
                 saved["createdAt"] = str(current.get("createdAt") or saved["createdAt"])
-            saved["updatedAt"] = _now()
+            # Client sync is not a new conversation activity. Preserve the
+            # actual activity timestamp instead of promoting every replayed row.
+            if current and all(saved.get(key)==current.get(key) for key in ('title','model','apiKeyId','messages')):
+                saved['updatedAt'] = current['updatedAt']
+            else:
+                saved['updatedAt'] = _now()
             serialized = json.dumps(saved, ensure_ascii=False, separators=(",", ":"))
             self._adjust_file_references(
                 connection, user_id,
@@ -2044,7 +2055,8 @@ class WebChatConversationStoreV1:
                 playback.values(), key=lambda item: (-int(item["updatedAt"]), str(item["fileId"]))
             )[:10]
             saved = {key: value for key, value in current.items() if key not in {"revision", "deleted"}}
-            saved["updatedAt"] = _now()
+            # Playback checkpoint changes revision, not recent-chat order.
+            saved["updatedAt"] = current["updatedAt"]
             revision = int(current["revision"]) + 1
             serialized = json.dumps(saved, ensure_ascii=False, separators=(",", ":"))
             connection.execute(
