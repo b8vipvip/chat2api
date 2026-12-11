@@ -502,10 +502,13 @@
       if (!Number.isInteger(win?.id) || !Array.isArray(win.tabs)) return 0;
       for (const tab of win.tabs) if (Number.isInteger(tab?.id)) tabs.set(tab.id,win.id);
     }
+    const windowIds=new Set(windows.map(win=>win.id));
+    const terminalMarks=[];
     let count=0;
     for (const [key,route] of Object.entries(state.routes)) {
       const tabId=route?.tab_id,windowId=route?.window_id;
-      if (!Number.isInteger(tabId) || tabs.has(tabId)) continue;
+      if (!route || tabs.has(tabId)) continue;
+      if (!Number.isInteger(tabId) && (windowIds.has(windowId) || !route.inflight_request_id)) continue;
       const requestId=String(route.inflight_request_id||"");
       // No await between identity check and unlinking. A moved but still
       // existing tab is not a missing route and must remain protected.
@@ -514,13 +517,14 @@
       if (requestId) {
         reportUnexpectedWindowLoss(route,requestId,"restart-missing-tab",tabId);
         state.activeRequests.delete(requestId);
-        void markDraftOwnershipTerminal(requestId,"restart-missing-tab").catch(()=>{});
+        terminalMarks.push(markDraftOwnershipTerminal(requestId,"restart-missing-tab").catch(()=>{}));
       }
       if(route.request_scoped===true)delete state.routes[key];
       else resetClosedRoute(route,"restart-missing-tab");
       count++;
     }
     if(count)await persist();
+    await Promise.all(terminalMarks);
     return count;
   }
   state.pruneMissingRoutes=pruneMissingRoutes;

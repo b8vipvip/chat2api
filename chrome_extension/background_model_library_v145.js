@@ -345,13 +345,18 @@
       } catch (error) {
         const busy = String(error?.code || "") === "model_validation_busy";
         if (busy) state.lastDiscoveryAt = 0;
-        if (force && !busy) {
+        // Automatic discovery failures must be visible too. Keep valid
+        // catalog evidence, but publish the reason an empty catalog remains
+        // pending and retry sooner than the normal one-minute scan throttle.
+        const latest=await settingsSnapshot();
+        if (!busy && (force || !validationFresh(latest) && !latest.modelObservedChoices?.length && latest.modelValidationState!=="default-only")) {
           await chrome.storage.local.set({
             modelValidationState: "failed", modelValidationRevision: REVISION,
             modelValidationError: String(error?.message || error).slice(0,600),
             modelValidationTrigger: trigger, modelValidationUpdatedAt: new Date().toISOString(),
           });
           await publishStatus(false).catch(()=>{});
+          if(!force)state.lastDiscoveryAt=Date.now()-45000;
         }
         return { ok: false, deferred: busy, error: String(error?.message || error) };
       }

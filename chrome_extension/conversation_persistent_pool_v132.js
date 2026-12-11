@@ -231,8 +231,10 @@
 
   async function physicalWindows() {
     const rows = [];
-    const windows = await chrome.windows.getAll({ populate: true }).catch(() => []);
-    for (const win of windows || []) {
+    const windows = await chrome.windows.getAll({ populate: true });
+    if(!Array.isArray(windows) || windows.some(win=>!Number.isInteger(win?.id)||!Array.isArray(win.tabs)))
+      throw new Error("Chrome window inventory is incomplete");
+    for (const win of windows) {
       if (!Number.isInteger(win?.id)) continue;
       const diagnostic=globalThis.__CHAT2API_NATIVE_PAGE_DIAG_TAB_IDS_V1__;
       const tabs = (Array.isArray(win.tabs) ? win.tabs : []).filter(

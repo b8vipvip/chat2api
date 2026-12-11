@@ -2062,10 +2062,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return resolve_client_now(requested, avoid_busy=avoid_busy)
             except HTTPException as exc:
                 reason = str(exc.detail or "")
+                error_code = exc.detail.get("code") if isinstance(exc.detail, dict) else None
                 temporary = (
                     exc.status_code == 503 and not requested
                     and (
-                        "No Chrome extension is online" in reason
+                        error_code == "worker_free_default_evidence_pending"
+                        or "No Chrome extension is online" in reason
                         or "No ChatGPT-ready Chrome extension" in reason
                         or "No compatible Chrome extension is available" in reason
                     )
@@ -2881,10 +2883,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         principal: ApiPrincipal, stream: bool, prompt_mode: str, started_mono: float,
         error: str, request_type: str = "text", attachments_count: int = 0,
         status_value: str = "error", final_text: str = "", fallback_kind: str | None = None,
+        admission_evidence: dict[str, Any] | None = None,
     ) -> None:
         usage, token_meta = standard_usage(prompt, final_text)
         existing = telemetry.get(request_id) or {}
         diagnostics = dict(existing.get("diagnostics") or {})
+        if isinstance(admission_evidence, dict):
+            diagnostics["request_admission_error_code"] = admission_evidence.get("code")
+            diagnostics["worker_model_admission"] = admission_evidence.get("worker_model_admission", [])
         if status_value == "cancelled":
             diagnostics["request_admission_failure_stage"] = diagnostics.get(
                 "request_admission_stage", "selecting-worker",
@@ -3833,7 +3839,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                      prompt=prompt, principal=principal, stream=body.stream, prompt_mode=body.prompt_mode,
                                      started_mono=request_started, error=str(error.detail), request_type=request_type,
                                      attachments_count=len(attachments),
-                                     status_value="cancelled" if cancelled else "error")
+                                     status_value="cancelled" if cancelled else "error",
+                                     admission_evidence=error.detail if isinstance(error.detail, dict) else None)
             release_admission_holds("web_chat_cancelled_before_worker_dispatch" if cancelled else "request_admission_failed")
             if web_chat_cancel_signal is not None:
                 web_chat_cancel_signal.finalized.set()

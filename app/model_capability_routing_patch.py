@@ -382,6 +382,22 @@ def install_model_capability_routing_patch(app: FastAPI) -> FastAPI:
                     "message": "A compatible Worker exists, but its generation backend is temporarily unhealthy.",
                     "worker_model_admission": evidence,
                 })
+            # The configured Free alias has no concrete picker. Pending
+            # account evidence after reconnect is transient; a different or
+            # disabled concrete model still receives the normal HTTP 400.
+            if any(row["requested_matches_free_default"]
+                   and row["account_type"] in {"free", "unknown"}
+                   and row["account_model_control_present"] is not True
+                   and (not row["account_plan_confirmed"]
+                        or row["account_detection_confidence"] not in {"medium", "high"}
+                        or row["account_model_control_present"] is None
+                        or row["login_ready"] is False)
+                   for row in evidence):
+                raise HTTPException(status_code=503, detail={
+                    "code": "worker_free_default_evidence_pending", "model": model,
+                    "message": "Configured Free default model is awaiting current account/composer evidence.",
+                    "worker_model_admission": evidence,
+                })
             available = "; ".join(_description(registry, client_id) for client_id in online_idle)
             message = (
                 f"No online Worker advertises requested model {model}. Available: {available or 'none'}. "
