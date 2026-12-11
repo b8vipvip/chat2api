@@ -690,7 +690,7 @@ function requestHistoryEnsureControls(){
           throw new Error('筛选条件在导出时已变化，请重新筛选');
         if(requestHistoryAppliedFilterTotal<1)
           throw new Error('当前筛选结果为空，没有可导出的请求日志');
-        status('正在打包已筛选出的 '+requestHistoryAppliedFilterTotal+' 条留存请求日志…');
+        status('正在打包筛选命中的请求日志（共 '+requestHistoryAppliedFilterTotal+' 条，本次最多500条）…');
         await requestHistoryDownload(
           '/api/admin/requests/logs/batch?'+requestHistoryAppliedFilterQuery,
           'chat2api-request-logs-filtered.zip');

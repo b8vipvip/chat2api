@@ -374,6 +374,20 @@ assert.equal(imageGridContainer.style.gridAutoFlow,"row dense");
 assert.equal(imageGridContainer.style.justifyItems,"stretch");
 
 
+// Independent portrait screenshots have a common responsive width, while
+// preserving the explicitly authored multi-image grid tested above.
+const portraitSnapshot={version:1,revision:5,finality:"verified-final",
+  assets:imageGridSnapshot.assets,files:[],root:{tag:"div",children:[
+    {tag:"div",style:{width:"700px"},children:[{tag:"img",media_index:0,intrinsic_width:720,intrinsic_height:1280,style:{maxWidth:"700px"}}]},
+    {tag:"p",text:"图二"},
+    {tag:"div",style:{width:"320px"},children:[{tag:"img",media_index:1,intrinsic_width:360,intrinsic_height:640,style:{maxWidth:"320px"}}]},
+  ]}};
+const portraitHost=new FakeElement("host");
+assert.equal(renderer.renderNativeSnapshot(portraitHost,portraitSnapshot),true);
+const portraitImages=findAll(portraitHost,node=>node.tagName==="img");
+assert.deepEqual(portraitImages.map(node=>node.style.width),["min(100%, 18rem)","min(100%, 18rem)"]);
+assert.equal(portraitImages.every(node=>node.className.includes("native-standalone-image")),true);
+
 // Dynamic Canvas snapshots render a stable PNG fallback with a dedicated
 // overlaid video canvas; the video layer must not affect static layout.
 const liveCanvasHost=new FakeElement("host");

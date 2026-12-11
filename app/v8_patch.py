@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import secrets
@@ -197,7 +198,10 @@ def install_v8_patch(app: FastAPI) -> FastAPI:
 
     @app.get("/api/admin/requests/{request_id}/log", dependencies=[Depends(require_admin_key)])
     async def download_request_log(request_id: str) -> Response:
-        report = request_log_report(request_id)
+        row = await asyncio.to_thread(telemetry.get_archived, request_id)
+        if not row:
+            raise HTTPException(status_code=404, detail='Request record not found')
+        report = request_log_report(request_id, row_override=row)
         filename = f"chat2api-request-{request_id}.json"
         return Response(
             _json_bytes(report),
@@ -233,26 +237,21 @@ def install_v8_patch(app: FastAPI) -> FastAPI:
         # original request history BEFORE assembling the export; exporting
         # list-view copies would silently destroy diagnostic evidence.
         test_index = request_test_index(getattr(app.state, "test_runs", None), limit=1000)
-        filtered_rows = telemetry.query(
-            limit=telemetry.items.maxlen or 500, offset=0,
+        query_result = await asyncio.to_thread(telemetry.query,
+            include_archived=True, limit=500, offset=0,
             q=q, status=status, model=model, since=cutoff,
             source=source, execution_mode=execution_mode,
             playground_request_ids=set(test_index),
             current_version_only=current_version_only,
             server_version=SERVER_RUNTIME_VERSION,
             server_commit=active_commit,
-        )["data"]
-        matching_ids = {str(row.get("request_id") or "") for row in filtered_rows}
-        execution_modes = {
-            str(row.get("request_id") or ""): request_execution_mode_value(row)
-            for row in filtered_rows if isinstance(row, dict)
-        }
+        )
+        filtered_rows = query_result["data"]
+        matching_ids = [str(row.get("request_id") or "") for row in filtered_rows]
+        archived = await asyncio.to_thread(telemetry.get_many_archived, set(matching_ids))
         selected = [
-            {**row, "execution_mode": execution_modes.get(
-                str(row.get("request_id") or ""), request_execution_mode_value(row),
-            )}
-            for row in telemetry.recent(telemetry.items.maxlen or 500)
-            if str(row.get("request_id") or "") in matching_ids
+            {**archived[rid], "execution_mode": request_execution_mode_value(archived[rid])}
+            for rid in matching_ids if rid in archived
         ]
         if not selected:
             detail = "No retained request records match the selected filters"
@@ -314,7 +313,9 @@ def install_v8_patch(app: FastAPI) -> FastAPI:
                     "since": cutoff.isoformat() if cutoff else None,
                     "time_filter_field": "recorded_at" if cutoff else None,
                     "exported_count": len(exported),
-                    "retention_note": "Includes all matching currently retained requests (currently up to 500 distinct records); earlier history is not available.",
+                    "matched_count": query_result["total"],
+                    "truncated": query_result["total"] > len(exported),
+                    "retention_note": "Includes up to 500 matching retained requests from the persistent archive, newest first; narrow filters to export older records.",
                     "selection_order": "request-history newest first, by last record update",
                     "single_request_log_route": "/api/admin/requests/{request_id}/log",
                     "contains": "The same per-request JSON, HTTP trace, Worker probes, and Playground diagnostics as single-log downloads.",

@@ -262,7 +262,7 @@ def _main() -> int:
         value = payload.get(args.field, "update" if args.field == "action" else "")
         value = str(value or "")
         if args.field == "action":
-            if value not in {"update", "pin", "restore"}: raise ValueError("Invalid updater action")
+            if value not in {"update", "pin", "restore", "remove-pin"}: raise ValueError("Invalid updater action")
         elif args.field == "pin_id":
             if value and not re.fullmatch(r"pin_[0-9a-f]{18}", value): raise ValueError("Invalid pin ID")
         elif args.field == "runtime_sha":

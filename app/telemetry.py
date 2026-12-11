@@ -652,11 +652,22 @@ class TelemetryStore:
                     seen.add(rid)
                 yield _normalize_record_time(row)
 
+    def get_many_archived(self, request_ids: set[str]) -> dict[str, dict[str, Any]]:
+        targets = {str(rid) for rid in request_ids if rid}
+        if not targets:
+            return {}
+        found = {}
+        for row in self._archive_rows():
+            rid = str(row.get('request_id') or '')
+            if rid in targets:
+                found[rid] = row
+                if len(found) == len(targets):
+                    break
+        return found
+
     def get_archived(self, request_id: str) -> dict[str, Any] | None:
         cached = self.get(request_id)
-        if cached is not None:
-            return cached
-        return next((row for row in self._archive_rows() if str(row.get('request_id') or '') == request_id), None)
+        return cached if cached is not None else self.get_many_archived({request_id}).get(request_id)
 
     def query(
         self,

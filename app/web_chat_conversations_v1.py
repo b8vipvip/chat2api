@@ -1573,7 +1573,7 @@ class WebChatConversationStoreV1:
                 FROM web_chat_conversations
                 WHERE user_id=?
                   AND (deleted=1 OR COALESCE(json_array_length(json_extract(payload,'$.messages')),0)>0)
-                ORDER BY updated_at DESC, conversation_id ASC
+                ORDER BY deleted ASC, updated_at DESC, conversation_id ASC
                 LIMIT ?
                 """,
                 (user_id, _MAX_CONVERSATIONS_RETURNED),
@@ -1963,7 +1963,13 @@ class WebChatConversationStoreV1:
                 saved["createdAt"] = str(current.get("createdAt") or saved["createdAt"])
             # Client sync is not a new conversation activity. Preserve the
             # actual activity timestamp instead of promoting every replayed row.
-            if current and all(saved.get(key)==current.get(key) for key in ('title','model','apiKeyId','messages')):
+            def activity(row):
+                return (row.get('title'), [
+                    (message.get('id'), message.get('role'), message.get('content'),
+                     message.get('pending'), message.get('recoveryStatus'))
+                    for message in row.get('messages', [])
+                ])
+            if current and activity(saved)==activity(current):
                 saved['updatedAt'] = current['updatedAt']
             else:
                 saved['updatedAt'] = _now()

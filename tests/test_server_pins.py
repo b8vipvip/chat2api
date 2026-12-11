@@ -51,3 +51,15 @@ def test_pin_verification_rejects_symlink_bundle(tmp_path):
     bundle=data/"server-pinned-releases"/entry["bundle_file"]; outside=tmp_path/"outside"
     outside.write_bytes(bundle.read_bytes()); bundle.unlink(); bundle.symlink_to(outside)
     with pytest.raises(RuntimeError,match="single-link"): pins.verify_pin(repo,data,entry["id"])
+
+
+def test_remove_pin_keeps_other_pins_and_running_commit(tmp_path):
+    repo,sha=repository(tmp_path); data=tmp_path/"data"; data.mkdir()
+    a=pins.create_pin(repo,data,pin_id="pin_4123456789abcdef01",commit_sha=sha,version="0.22.320")
+    b=pins.create_pin(repo,data,pin_id="pin_5123456789abcdef01",commit_sha=sha,version="0.22.320")
+    assert pins.remove_pin(data,a["id"]) == {"id":a["id"],"removed":True}
+    assert not (data/"server-pinned-releases"/a["bundle_file"]).exists()
+    assert pins.verify_pin(repo,data,b["id"])["commit"]==sha
+    assert git(repo,"rev-parse","HEAD")==sha
+    with pytest.raises(FileNotFoundError): pins.verify_pin(repo,data,a["id"])
+    with pytest.raises(ValueError): pins.remove_pin(data,"../bad")

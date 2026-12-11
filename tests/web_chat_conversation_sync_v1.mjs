@@ -1172,3 +1172,15 @@ test("conversation delta coalesces an SSE event received during an in-flight pul
   assert.equal(state.remoteDeltaPending,false);
   assert.equal(renders,1);
 });
+
+
+test("recent list sorts real instants with stable ID tie-breaks and does not displace latest rows for an older active conversation",()=>{
+  const rows=[{id:"older-active",updatedAt:"2026-12-10T00:00:00Z",messages:[userMessage("old")]},
+    {id:"z",updatedAt:"2026-12-11T09:00:00+08:00",messages:[userMessage("z")]},
+    {id:"a",updatedAt:"2026-12-11T01:00:00Z",messages:[userMessage("a")]},
+    {id:"b",updatedAt:"2026-12-11T00:59:00Z",messages:[userMessage("b")]}];
+  const ctx=vm.createContext({state:{activeConversationId:"older-active"},MAX_CONVERSATIONS:2,
+    serverConversationPayload:row=>({messages:row.messages})});
+  const retain=vm.runInContext(retentionHelpers+"\nretainRecentConversations",ctx);
+  assert.deepEqual(Array.from(retain(rows),r=>r.id),["a","z","older-active"]);
+});

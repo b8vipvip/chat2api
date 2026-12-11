@@ -1578,3 +1578,16 @@ def test_server_plugin_thinking_summary_is_durable_and_streamed_to_conversation_
     )
     assert normalized["messages"][-1]["thinkingSummary"]==checkpoint["thinking_summary"]
     assert normalized["messages"][-1]["thinkingSteps"]==checkpoint["thinking_steps"]
+
+
+def test_metadata_only_resync_keeps_recent_activity_order(tmp_path):
+    store=WebChatConversationStoreV1(tmp_path)
+    old=_conversation("c2a_recent_old_0001")
+    ok,a=store.upsert("usr_owner",old,0)
+    assert ok
+    ok,b=store.upsert("usr_owner",_conversation("c2a_recent_new_0001"),0)
+    assert ok
+    old["messages"][1]["finishedAt"]="2026-11-20T00:00:02Z"
+    ok,a2=store.upsert("usr_owner",old,a["revision"])
+    assert ok and a2["updatedAt"]==a["updatedAt"]
+    assert [row["id"] for row in store.list_for_user("usr_owner")][:2]==[b["id"],a["id"]]

@@ -1164,11 +1164,8 @@
     const active = ordered.find(row => row.id === activeId) || null;
     const streaming = ordered.find(row => row.id === state.streamingConversationId) || null;
     const pinned = [active, streaming].filter((row,index,all) => row && all.indexOf(row) === index);
-    const selected = [
-      ...pinned.filter(hasPersistableConversation),
-      ...ordered.filter(row => !pinned.includes(row) && hasPersistableConversation(row)),
-    ].slice(0, MAX_CONVERSATIONS);
-    const selectedIds = new Set(selected.map(row => row.id));
+    const selected = ordered.filter(hasPersistableConversation).slice(0,MAX_CONVERSATIONS);
+    const selectedIds = new Set([...selected,...pinned.filter(hasPersistableConversation)].map(row => row.id));
     return [
       ...pinned.filter(row => !hasPersistableConversation(row)),
       ...ordered.filter(row => selectedIds.has(row.id)),
@@ -2002,8 +1999,9 @@
             ? local : local ? mergeConversation(row, local) : row;
         }).concat(localRows.filter((row) => !serverIds.has(row.id)))
       : localRows;
-    const rows = serverRows.filter(row => hasPersistableConversation(row) &&
+    const ordered = serverRows.filter(row => hasPersistableConversation(row) &&
       !state.pendingConversationDeletes?.has(row.id)).sort(compareRecentConversations);
+    const rows = query ? ordered : ordered.slice(0,MAX_CONVERSATIONS);
     if (!rows.length) {
       const empty = document.createElement("div");
       empty.className = "muted-empty";
@@ -2514,7 +2512,7 @@
       time.textContent = message.createdAt ? new Date(message.createdAt).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}) : "";
       if(message.role==='assistant' && !message.pending && Number.isFinite(Date.parse(message.createdAt))){
         const start=Date.parse(message.createdAt), end=Date.parse(message.finishedAt);
-        const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(start)).replace(/-0(?=\d(?: |:))/g,'-');
+        const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(start)).replace(/ 0(\d):/,' $1:');
         const seconds=Number.isFinite(end)&&end>=start?Math.floor((end-start)/1000):null;
         const elapsed=seconds===null?'':(Math.floor(seconds/60)?Math.floor(seconds/60)+'m ':'')+(seconds%60)+'s ';
         time.textContent=(seconds===null?'':'思考了 '+elapsed)+date;time.title=seconds===null?'开始时间（北京时间）':'请求开始至完成的总耗时（北京时间）';
