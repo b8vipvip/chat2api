@@ -245,6 +245,7 @@
     else camera.title = "在同一 Voice 会话中发送实时视频；若上游不支持 WebRTC 将降级为图片帧";
     if (typeof updatePluginPickerButton === "function") updatePluginPickerButton();
     $("newChatButton").disabled = state.voiceActive;
+    $("newChatButton").setAttribute("aria-disabled", String(state.voiceActive));
     $("attachButton").disabled = state.streaming || state.voiceActive || !state.webChatKeyId || !selectedKeyHasScope("files");
     $("fileButton").disabled = state.streaming || state.voiceActive || !state.webChatKeyId || !selectedKeyHasScope("files");
   }
@@ -1924,6 +1925,25 @@
     return state.conversations.find((row) => row.id === state.activeConversationId) || null;
   }
 
+  // Real same-origin links retain native context menus and modified clicks.
+  function sidebarPlainClick(event) {
+    return !event.defaultPrevented && event.button === 0 &&
+      !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
+  }
+
+  function conversationHref(conversationId) {
+    return "/chat?" + new URLSearchParams({conversation: conversationId});
+  }
+
+  function setSidebarLocation(view, conversationId = "") {
+    const url = new URL(window.location.href);
+    url.searchParams.delete("view");
+    url.searchParams.delete("conversation");
+    if (view) url.searchParams.set("view", view);
+    if (conversationId) url.searchParams.set("conversation", conversationId);
+    if (url.href !== window.location.href) window.history.replaceState(window.history.state, "", url);
+  }
+
   function createConversation() {
     if (state.voiceActive) {
       toast("请先结束实时语音，再新建对话。");
@@ -1948,6 +1968,7 @@
     state.conversations.unshift(conversation);
     state.activeConversationId = conversation.id;
     state.sidebarPage = "";
+    setSidebarLocation("new");
     void loadModels();
     state.forceScrollToBottom = true;
     saveHistory();
@@ -1976,6 +1997,7 @@
     if (!state.conversations.some(row => row.id === conversationId)) return;
     if(state.activeConversationId!==conversationId&&typeof stopMessageReadAloud==="function")stopMessageReadAloud();
     state.activeConversationId = conversationId;
+    setSidebarLocation("", conversationId);
     pruneInactiveNativeSnapshots();
     state.sidebarPage = "";
     state.forceScrollToBottom = true;
@@ -2228,16 +2250,19 @@
     rows.forEach((conversation) => {
       const item = document.createElement("div");
       item.className = "conversation-item" + (conversation.id === state.activeConversationId ? " active" : "");
-      const open = document.createElement("button");
-      open.type = "button";
+      const open = document.createElement("a");
+      open.href = conversationHref(conversation.id);
       open.className = "conversation-title";
       open.textContent = conversation.title || "新对话";
       open.title = "打开对话；双击重命名";
-      open.addEventListener("click", () => {
+      open.addEventListener("click", (event) => {
+        if (!sidebarPlainClick(event)) return;
+        event.preventDefault();
         if(conversation.catalogOnly)void operateCatalogConversation(conversation,"open");
         else {state.catalogOpenEpoch=(state.catalogOpenEpoch||0)+1;setActiveConversation(conversation.id, query ? conversation : null);}
       });
-      open.addEventListener("dblclick", () => {
+      open.addEventListener("dblclick", (event) => {
+        if (!sidebarPlainClick(event)) return;
         if(conversation.catalogOnly){void operateCatalogConversation(conversation,"rename");return;}
         const selected = query ? hydrateSearchConversation(conversation) : conversation;
         if (selected) renameConversation(selected.id);
@@ -3155,6 +3180,7 @@
   function openSidebarPage(page) {
     if (!state.user || !["plugins", "library"].includes(page)) return;
     state.sidebarPage = page;
+    setSidebarLocation(page);
     document.body.classList.remove("sidebar-open");
     renderAll();
     if (page === "library") void loadLibraryPage(true);
@@ -6299,6 +6325,11 @@
       return;
     }
     const conversation = currentConversation();
+    // Promote a new-draft URL to the persisted conversation once it has messages.
+    if (conversation && hasPersistableConversation(conversation) &&
+        new URLSearchParams(window.location.search).get("view") === "new") {
+      setSidebarLocation("", conversation.id);
+    }
     if (conversation && conversation.messages.length) renderMessages();
     else showOnly("welcomeScreen");
     $("exportButton").disabled = !conversation || !conversation.messages.length;
@@ -8963,6 +8994,7 @@
     $("attachButton").disabled = true;
     $("fileButton").disabled = true;
     $("newChatButton").disabled = state.voiceActive;
+    $("newChatButton").setAttribute("aria-disabled", String(state.voiceActive));
     $("messageInput").disabled = true;
     setConnection((pending.length || pendingFiles.length) ? "正在上传附件…" : "正在连接…");
     const diagnosticStartedAt = Date.now();
@@ -9284,6 +9316,7 @@
       else showOnly(state.user ? "serviceUnavailable" : "authRequired");
       $("stopButton").classList.add("hidden");
       $("newChatButton").disabled = state.voiceActive;
+    $("newChatButton").setAttribute("aria-disabled", String(state.voiceActive));
       $("messageInput").disabled = false;
       renderPendingImages();
       renderPendingFiles();
@@ -9603,6 +9636,16 @@
     state.conversations.forEach((conversation) => {
       if (!conversation.apiKeyId) conversation.apiKeyId = state.webChatKeyId;
     });
+    // Resolve deep links only after authenticated owner-scoped history sync.
+    const requestedRoute = new URLSearchParams(window.location.search);
+    const requestedConversation = requestedRoute.get("conversation");
+    if (requestedConversation && ready) {
+      state.activeConversationId = "";
+      await operateCatalogConversation({id: requestedConversation, serverRevision: 0}, "open");
+      if (state.activeConversationId !== requestedConversation) toast("无法打开该对话，可能已删除或不属于当前账户。");
+    } else if (ready && requestedRoute.get("view") === "new") {
+      createConversation();
+    }
     startConversationChangeStream();
     state.forceScrollToBottom = true;
     if (ready && !state.user?.is_guest && typeof loadPluginCatalog === "function") void loadPluginCatalog(true);
@@ -9647,8 +9690,16 @@
     }
   });
 
-  $("newChatButton").addEventListener("click", createConversation);
-  $("pluginsButton").addEventListener("click", () => openSidebarPage("plugins"));
+  $("newChatButton").addEventListener("click", (event) => {
+    if (!sidebarPlainClick(event)) return;
+    event.preventDefault();
+    createConversation();
+  });
+  $("pluginsButton").addEventListener("click", (event) => {
+    if (!sidebarPlainClick(event)) return;
+    event.preventDefault();
+    openSidebarPage("plugins");
+  });
   $("pluginPickerButton")?.addEventListener("click", () => {
     if (!state.user || state.user.is_guest) {
       openLoginDialog("请登录正式账户后连接和使用 GitHub、Gmail 等插件。");
@@ -9658,9 +9709,14 @@
   });
   $("pluginsBackToChat")?.addEventListener("click", () => {
     state.sidebarPage = "";
+    setSidebarLocation(currentConversation() && hasPersistableConversation(currentConversation()) ? "" : "new", currentConversation() && hasPersistableConversation(currentConversation()) ? state.activeConversationId : "");
     renderAll();
   });
-  $("libraryButton").addEventListener("click", () => openSidebarPage("library"));
+  $("libraryButton").addEventListener("click", (event) => {
+    if (!sidebarPlainClick(event)) return;
+    event.preventDefault();
+    openSidebarPage("library");
+  });
   $("libraryRefreshButton").addEventListener("click", () => { void loadLibraryPage(true); });
   $("libraryScope").addEventListener("change", event => {
     state.libraryScope = ["unreferenced","generated"].includes(event.target.value) ? event.target.value : "referenced";

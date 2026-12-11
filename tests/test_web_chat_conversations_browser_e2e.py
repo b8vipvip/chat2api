@@ -244,6 +244,18 @@ def test_web_chat_conversations_sync_between_two_browser_profiles(tmp_path: Path
                     has_text="Created on device A"
                 )
                 synced_title.wait_for(state="visible", timeout=15000)
+                assert synced_title.evaluate("(el) => el.tagName") == "A"
+                assert synced_title.evaluate("(el) => getComputedStyle(el).textDecorationLine") == "none"
+                href = synced_title.get_attribute("href")
+                assert href and href.startswith("/chat?conversation=")
+                with page_b.expect_popup() as popup_info:
+                    synced_title.click(modifiers=["Control"])
+                linked_page = popup_info.value
+                try:
+                    linked_page.get_by_text("Cross-device sync message").wait_for(state="visible", timeout=15000)
+                    assert linked_page.url.endswith(href)
+                finally:
+                    linked_page.close()
                 synced_title.click()
                 page_b.get_by_text("Cross-device sync message").wait_for(
                     state="visible", timeout=10000,
@@ -1299,6 +1311,9 @@ def test_web_chat_composer_and_account_footer_stay_inside_resized_viewport() -> 
                     composerHeight: composer.height,
                     chatHeight: chat.height,
                     accountBottom: account.bottom,
+                    accountTop: account.top,
+                    historyBottom: document.querySelector('.conversation-list').getBoundingClientRect().bottom,
+                    historyRowHeight: document.querySelector('.conversation-item').getBoundingClientRect().height,
                     documentHeight: document.documentElement.scrollHeight,
                     bodyHeight: document.body.scrollHeight,
                   };
@@ -1311,5 +1326,7 @@ def test_web_chat_composer_and_account_footer_stay_inside_resized_viewport() -> 
                 assert metrics["bodyHeight"] <= height + 1, (width, height, metrics)
                 if width > 760:
                     assert metrics["accountBottom"] <= height + 1, (width, height, metrics)
+                    assert 0 <= metrics["accountTop"] - metrics["historyBottom"] <= 20, (width, height, metrics)
+                    assert metrics["historyRowHeight"] >= 38, (width, height, metrics)
         finally:
             browser.close()

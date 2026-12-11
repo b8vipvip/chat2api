@@ -386,7 +386,11 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert ".app-shell{height:100vh;height:100dvh;min-height:0;grid-template-rows:minmax(0,1fr);overflow:hidden}" in stylesheet.text
         assert ".composer-area{position:relative;left:auto;right:auto;bottom:auto;flex:0 0 auto" in stylesheet.text
         assert ".sidebar{min-height:0;overflow:hidden}" in stylesheet.text
-        assert ".sidebar-spacer{flex:1 1 0;min-height:0}" in stylesheet.text
+        assert ".sidebar-spacer{display:none}" in stylesheet.text
+        assert '.sidebar a,.sidebar a:hover,.sidebar a:focus,.sidebar a:visited{text-decoration:none}' in stylesheet.text
+        assert 'href="/chat?view=new"' in sidebar_html
+        assert 'href="/chat?view=plugins"' in sidebar_html
+        assert 'href="/chat?view=library"' in sidebar_html
         assert "@media(max-height:720px)" in stylesheet.text
         assert "@media(max-height:520px)" in stylesheet.text
         assert ".composer-area{flex:0 0 auto;min-height:0;max-height:45dvh" in stylesheet.text
