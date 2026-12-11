@@ -124,6 +124,34 @@ def _compatible(registry: Any, client_id: str, model: str) -> bool:
     return True
 
 
+def _model_admission_evidence(registry: Any, client_id: str, model: str) -> dict[str, Any]:
+    from .model_catalog import normalize_model_id
+    item = getattr(registry, "clients", {}).get(client_id)
+    metadata = getattr(item, "metadata", None) or {}
+    if not isinstance(metadata, dict):
+        metadata = {}
+    getter = getattr(registry, "configured_free_default_model", None)
+    configured = getter() if callable(getter) else None
+    supports = getattr(registry, "supports_model", None)
+    health = getattr(registry, "generation_backend_routable", None)
+    ready = getattr(registry, "chatgpt_routing_ready", None)
+    return {
+        "client_id": client_id,
+        "account_type": _account_type(registry, client_id),
+        "configured_free_default_model": configured,
+        "requested_matches_free_default": bool(configured and normalize_model_id(model) == configured),
+        "account_plan_confirmed": metadata.get("account_plan_confirmed") is True,
+        "account_detection_confidence": metadata.get("account_detection_confidence"),
+        "account_model_control_present": metadata.get("account_model_control_present"),
+        "model_validation_state": metadata.get("model_validation_state"),
+        "model_validation_error": metadata.get("model_validation_error"),
+        "catalog_supports_model": bool(supports(client_id, model)) if callable(supports) else None,
+        "login_ready": bool(ready(client_id)) if callable(ready) else None,
+        "generation_backend_ready": bool(health(client_id)) if callable(health) else None,
+        "verified_ready_windows": metadata.get("worker_pool_ready_windows"),
+    }
+
+
 def _description(registry: Any, client_id: str) -> str:
     account = _account_type(registry, client_id)
     models = sorted(_advertised_models(registry, client_id))
@@ -343,7 +371,17 @@ def install_model_capability_routing_patch(app: FastAPI) -> FastAPI:
         if not eligible:
             if model == "default":
                 raise ConnectionError("No ChatGPT-ready Chrome extension is available for the current page model.")
-            online_idle = [client_id for client_id in registry.online_client_ids() if client_id not in registry.busy_clients]
+            online_idle = list(registry.online_client_ids())
+            evidence = [_model_admission_evidence(registry, client_id, model) for client_id in online_idle[:20]]
+            # Model compatibility and generation connectivity are separate
+            # gates: a supported model on an unhealthy transport is retryable,
+            # not a permanent unsupported-model HTTP 400.
+            if any(row["catalog_supports_model"] and row["generation_backend_ready"] is False for row in evidence):
+                raise HTTPException(status_code=503, detail={
+                    "code": "worker_generation_backend_unavailable", "model": model,
+                    "message": "A compatible Worker exists, but its generation backend is temporarily unhealthy.",
+                    "worker_model_admission": evidence,
+                })
             available = "; ".join(_description(registry, client_id) for client_id in online_idle)
             message = (
                 f"No online Worker advertises requested model {model}. Available: {available or 'none'}. "
@@ -351,7 +389,8 @@ def install_model_capability_routing_patch(app: FastAPI) -> FastAPI:
             )
             raise HTTPException(
                 status_code=400,
-                detail={"code": "model_not_available", "model": model, "message": message},
+                detail={"code": "model_not_available", "model": model, "message": message,
+                        "worker_model_admission": evidence},
             )
         key_id = None if web_chat_request else registry.routing_key_context.get()
         if key_id:

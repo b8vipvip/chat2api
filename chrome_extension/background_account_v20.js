@@ -27,8 +27,11 @@
       if (tab) return tab;
     } catch (_) {}
     const tabs = await chatTabs();
-    if (tabs.length === 1) return tabs[0];
-    return null;
+    // A multi-window Worker can have no bound or focused ChatGPT tab during
+    // startup. Prefer a completed ChatGPT tab; never erase the account proof
+    // simply because there is more than one managed window.
+    return tabs.find(tab=>tab?.status==="complete" && isChatGptUrl(tab.url||""))
+      || tabs.find(tab=>isChatGptUrl(tab?.url||tab?.pendingUrl||"")) || null;
   }
 
   async function queryDetector(tabId) {

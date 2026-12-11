@@ -4,7 +4,7 @@ import vm from "node:vm";
 
 const source = fs.readFileSync(new URL("../chrome_extension/model_routing_v2.js", import.meta.url), "utf8");
 
-async function runCase({account="free", confidence="high", picker=false, requested="gpt-5.6-sol", freeDefaultRoute=true, reasoning=null}={}) {
+async function runCase({account="free", confidence="high", picker=false, requested="gpt-5.6-sol", freeDefaultRoute=true, reasoning=null, planConfirmed=true, composerReady=true, proofTab=4}={}) {
   const frames=[], outgoing=[];
   const storage={
     models: [], modelValidationState: "failed", modelValidationRevision: 145,
@@ -21,6 +21,11 @@ async function runCase({account="free", confidence="high", picker=false, request
     sendExtensionStatus: async()=>{},
     resolveTargetTab: async()=>({id:4}),
     ensureContent: async()=>{},
+    chat2apiDetectAccountProfileV20:async(force,tab)=>{
+      assert.equal(force,true);assert.equal(tab.id,4);
+      return {account_type:account,confidence,model_control_present:picker,
+        plan_confirmed:planConfirmed,composer_ready:composerReady,tab_id:proofTab};
+    },
     trySendSocket: async msg=>{frames.push(msg);return true;},
     chrome: {
       storage: {local:{
@@ -90,3 +95,9 @@ assert.equal(untrustedEffort.outgoing[0].options.effective_reasoning,null);
 assert.equal(untrustedEffort.outgoing[0].options.chat2api_diagnostics.logical_requested_reasoning,"medium");
 assert.equal(untrustedEffort.outgoing[0].options.chat2api_diagnostics.reasoning_default_unverified,true);
 console.log("Configured Free default: no picker, no fabricated model/effort verification, server-owned eligibility");
+
+for(const options of [{planConfirmed:false},{composerReady:false},{proofTab:9}]){
+  const result=await runCase(options);
+  assert.equal(result.outgoing.length,0);
+  assert.equal(result.failure.code,"worker_free_default_evidence_unready");
+}

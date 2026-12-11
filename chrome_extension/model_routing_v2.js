@@ -56,12 +56,14 @@
     return {settings,rows};
   }
 
-  async function freeDefaultComposerEligible() {
-    const stored = await chrome.storage.local.get({ accountType: "unknown", chatgptAccountProfileV20: null });
-    const profile = stored.chatgptAccountProfileV20;
-    return stored.accountType === "free" &&
-      profile?.account_type === "free" &&
-      profile?.model_control_present === false &&
+  async function freeDefaultComposerEligible(tab) {
+    // Check the exact assigned page, not another window's cached account.
+    const detector=globalThis.chat2apiDetectAccountProfileV20;
+    if(typeof detector!=="function")return false;
+    const profile=await detector(true,tab);
+    return profile?.tab_id===tab.id && profile.account_type==="free" &&
+      profile.plan_confirmed===true && profile.composer_ready===true &&
+      profile.model_control_present===false &&
       ["medium", "high"].includes(String(profile?.confidence || "").toLowerCase());
   }
 
@@ -71,7 +73,7 @@
     // supplies its decision on this request. Browser evidence checks that the
     // page is truly a Free no-picker composer; it never picks a model by ID.
     if (serverFreeDefaultRoute) {
-      if (!requested || !await freeDefaultComposerEligible()) {
+      if (!requested) {
         throw new Error("Server Free-default route lacks live Free no-picker evidence");
       }
       return requested;
@@ -247,6 +249,12 @@
       const tab = await resolveTargetTab();
       const tabReadyMs = Date.now() - routingStarted;
       await ensureContent(tab.id);
+      if(freeDefaultCompat && !await freeDefaultComposerEligible(tab)) {
+        const error=new Error("Server Free-default route lacks live Free no-picker evidence on the assigned tab");
+        error.code="worker_free_default_evidence_unready";
+        error.stage="worker-free-default-account-verification";
+        throw error;
+      }
       const preflightDiagnostics = await preflightRequest(tab.id, message);
       // A Free composer may have no model picker. Do not request an impossible
       // picker selection, and do not record the default as a verified served model.

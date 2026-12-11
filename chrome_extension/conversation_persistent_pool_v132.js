@@ -351,7 +351,15 @@
   async function composerOpenBarrier(value) {
     // Reconcile and slot allocation share the pool's serial gate. A reserved
     // slot without a fully established route cannot yet prove submission.
-    if (!value || state.reservations.size || value.terminalSettlements?.size || state.dirtyStandbyTabs.size) return false;
+    if (!value || state.reservations.size || value.terminalSettlements?.size) return false;
+    // Never infer absence from the pool's best-effort filtered inventory.
+    // A failed Chrome query must defer, not grant permission to open.
+    const windows=await chrome.windows.getAll({populate:true}).catch(()=>null);
+    if(!Array.isArray(windows) || windows.some(w=>!Number.isInteger(w?.id)||!Array.isArray(w.tabs)))return false;
+    const tabs=new Set(windows.flatMap(w=>w.tabs.map(t=>t.id)));
+    for(const id of state.dirtyStandbyTabs)if(!tabs.has(id))state.dirtyStandbyTabs.delete(id);
+    if(typeof value.pruneMissingRoutes==="function")await value.pruneMissingRoutes(windows);
+    if(state.reservations.size || value.terminalSettlements?.size || state.dirtyStandbyTabs.size)return false;
     const requests = new Map();
     for (const route of Object.values(value.routes || {})) {
       if (route?.inflight_request_id) requests.set(String(route.inflight_request_id),route.tab_id);
@@ -365,7 +373,7 @@
       return result?.ok===true && result.revision===1 && result.safe_to_open===true
         && result.submission_confirmed===true && result.composer_empty===true && result.mutation_pending===false;
     }));
-    return checks.every(Boolean) && !state.reservations.size && !state.dirtyStandbyTabs.size;
+    return checks.every(Boolean) && !state.reservations.size && !value.terminalSettlements?.size && !state.dirtyStandbyTabs.size;
   }
 
   async function ensureRuntimeCurrent(tabId) {

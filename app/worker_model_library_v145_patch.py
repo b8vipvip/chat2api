@@ -493,7 +493,11 @@ def install_worker_model_library_v145_patch(app: FastAPI) -> FastAPI:
         value = str(model or "").strip().lower()
         if value in STATIC_SPECIAL_MODELS:
             return True
-        return supports_model_strict(client_id, value)
+        # The management overlay may disable a concrete model after this
+        # library is installed. Consult its current public authority, not
+        # the captured pre-management function.
+        supports = getattr(registry_obj, "supports_model", None)
+        return bool(supports(client_id, value)) if callable(supports) else supports_model_strict(client_id, value)
 
     registry.attach = attach_with_validation_reset
     registry.register = register_with_validation_reset
@@ -501,6 +505,7 @@ def install_worker_model_library_v145_patch(app: FastAPI) -> FastAPI:
     registry.client_models = client_models_validated
     registry.supports_model = supports_model_strict
     registry.is_free_default_route = lambda client_id, model: _free_default_route(registry, client_id, model)
+    registry.configured_free_default_model = lambda: _configured_default_model(registry)
     registry.model_catalog = model_library
     model_routing._is_dynamic_text_model = is_library_text_model
     model_routing._compatible = compatible_strict

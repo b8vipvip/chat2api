@@ -491,6 +491,39 @@
     await scheduleClose(route);
     return true;
   }
+  // Chrome does not replay onRemoved events that happened while the service
+  // worker was stopped. Reconcile persisted route identities against a fresh,
+  // successful inventory, never close a window or invent an API terminal here.
+  async function pruneMissingRoutes(windows) {
+    await ensureLoaded();
+    if (!Array.isArray(windows) || state.routeAllocations.size || state.openings.size) return 0;
+    const tabs = new Map();
+    for (const win of windows) {
+      if (!Number.isInteger(win?.id) || !Array.isArray(win.tabs)) return 0;
+      for (const tab of win.tabs) if (Number.isInteger(tab?.id)) tabs.set(tab.id,win.id);
+    }
+    let count=0;
+    for (const [key,route] of Object.entries(state.routes)) {
+      const tabId=route?.tab_id,windowId=route?.window_id;
+      if (!Number.isInteger(tabId) || tabs.has(tabId)) continue;
+      const requestId=String(route.inflight_request_id||"");
+      // No await between identity check and unlinking. A moved but still
+      // existing tab is not a missing route and must remain protected.
+      if (state.routes[key]!==route || state.routeAllocations.has(key)) continue;
+      clearCloseTimer(windowId);
+      if (requestId) {
+        reportUnexpectedWindowLoss(route,requestId,"restart-missing-tab",tabId);
+        state.activeRequests.delete(requestId);
+        void markDraftOwnershipTerminal(requestId,"restart-missing-tab").catch(()=>{});
+      }
+      if(route.request_scoped===true)delete state.routes[key];
+      else resetClosedRoute(route,"restart-missing-tab");
+      count++;
+    }
+    if(count)await persist();
+    return count;
+  }
+  state.pruneMissingRoutes=pruneMissingRoutes;
   state.failRequest = failRequest;
   state.retireRoute = retireRoute;
 

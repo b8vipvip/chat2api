@@ -309,7 +309,9 @@ const barrierEnd=poolSource.indexOf("  async function ensureRuntimeCurrent(",bar
 const backgroundPoolState={reservations:new Map(),dirtyStandbyTabs:new Set()};
 let proof={ok:true,revision:1,safe_to_open:false,submission_confirmed:false,composer_empty:false,mutation_pending:true};
 const checks=[];
-const barrierContext={state:backgroundPoolState,readDraftStatus:async(tab,id)=>{checks.push([tab,id]);return proof;}};
+let physical=[{id:1,tabs:[{id:101},{id:103}]}];
+const barrierContext={state:backgroundPoolState,chrome:{windows:{getAll:async()=>physical}},
+  readDraftStatus:async(tab,id)=>{checks.push([tab,id]);return proof;}};
 vm.createContext(barrierContext);
 const barrier=vm.runInContext(poolSource.slice(barrierStart,barrierEnd)+"\ncomposerOpenBarrier",barrierContext);
 const router={routes:{a:{inflight_request_id:"req_long",tab_id:101}},activeRequests:new Map(),terminalSettlements:new Map()};
@@ -325,3 +327,27 @@ assert.equal(await barrier(router),false);
 backgroundPoolState.dirtyStandbyTabs.clear();
 proof=null;
 assert.equal(await barrier(router),false,"missing live submit proof must defer window opening");
+
+const pruneStart=routingSource.indexOf("  async function pruneMissingRoutes(");
+const pruneEnd=routingSource.indexOf("  state.pruneMissingRoutes=",pruneStart);
+let persisted=0;
+const orphanState={routes:{missing:{tab_id:201,window_id:2,inflight_request_id:"req_missing",request_scoped:true},
+  live:{tab_id:101,window_id:1,inflight_request_id:"req_live",request_scoped:true}},
+  activeRequests:new Map(),routeAllocations:new Map(),openings:new Map()};
+const pruneCtx={state:orphanState,ensureLoaded:async()=>{},clearCloseTimer:()=>{},
+  reportUnexpectedWindowLoss:()=>{},markDraftOwnershipTerminal:async()=>{},
+  persist:async()=>{persisted++;}};
+vm.createContext(pruneCtx);
+const prune=vm.runInContext(routingSource.slice(pruneStart,pruneEnd)+"\npruneMissingRoutes",pruneCtx);
+assert.equal(await prune(null),0);
+assert.equal(await prune([{id:1}]),0);
+assert.equal(await prune(physical),1);
+assert.equal(persisted,1);
+assert.equal(orphanState.routes.missing,undefined);
+assert.equal(orphanState.routes.live.inflight_request_id,"req_live");
+router.routes={old:{tab_id:201,inflight_request_id:"req_missing"}};
+router.pruneMissingRoutes=async()=>{delete router.routes.old;};
+backgroundPoolState.dirtyStandbyTabs.add(999);
+assert.equal(await barrier(router),true,"missing historical route and dirty tab must not deadlock bootstrap");
+physical=null;
+assert.equal(await barrier(router),false,"failed physical inventory must fail closed");

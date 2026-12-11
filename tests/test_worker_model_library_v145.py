@@ -236,6 +236,17 @@ def test_model_catalog_never_leaks_dynamic_model_eligibility_across_workers():
         assert rows["gpt-6"]["clients"] == ["ext_paid"]
         assert registry.supports_model("ext_free", "gpt-5.6-sol")
         assert not registry.supports_model("ext_free", "gpt-6")
+        from app.model_capability_routing_patch import _model_admission_evidence
+        proof = _model_admission_evidence(registry, "ext_free", "gpt-5.6 sol")
+        assert proof["configured_free_default_model"] == "gpt-5.6-sol"
+        assert proof["requested_matches_free_default"] is True
+        assert proof["catalog_supports_model"] is True
+        assert proof["account_plan_confirmed"] is True
+        assert routing._compatible(registry, "ext_free", "gpt-5.6-sol")
+        previous_supports = registry.supports_model
+        registry.supports_model = lambda client_id, model: False
+        assert not routing._compatible(registry, "ext_free", "gpt-5.6-sol")
+        registry.supports_model = previous_supports
 
         registry.minimum = "gpt-6"
         rows = {row["id"]: row for row in registry.model_catalog()}
