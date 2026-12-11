@@ -138,4 +138,12 @@ const outside = doc.createElement("div");
 doc.dispatch("pointerdown", {target:outside});
 assert.equal(popover.dataset.open, "false", "outside pointer closes source popover");
 
+trigger.dispatch("click", {preventDefault() {}, stopPropagation() {}});
+assert.equal(popover.dataset.open, "true");
+for (const callback of viewListeners.scroll || []) callback({target:popover});
+assert.equal(popover.dataset.open, "true", "scrolling source list keeps dialog open");
+for (const callback of viewListeners.scroll || []) callback({target:outside});
+assert.equal(popover.dataset.open, "false", "external scrolling dismisses dialog");
+assert.equal(trigger.getAttribute("aria-expanded"), "false");
+
 console.log("native-citation-popover-interaction-passed");
