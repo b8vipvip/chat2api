@@ -465,8 +465,12 @@ def test_current_version_checkbox_applies_table_filter_and_export_uses_applied_r
     assert "if(!loaded)throw new Error('当前筛选未成功应用，已停止导出');" in source
     assert "'/api/admin/requests/logs/batch?'+requestHistoryAppliedFilterQuery" in source
     assert "requestHistoryAppliedFilterTotal<1" in source
-    assert "qs.set('limit','100')" in source
+    # Page controls affect only the displayed rows, not the filtered ZIP.
+    assert "let requestHistoryPageSize=100" in source
+    assert "qs.set('limit',String(requestHistoryPageSize))" in source
+    assert "qs.set('offset',String(requestHistoryPage*requestHistoryPageSize))" in source
     assert "withoutLimit.delete('limit')" in source
+    assert "withoutLimit.delete('offset')" in source
     assert "requestHistoryAppliedFilterQuery=null" in source
     # Explicit display of server success versus disconnected SSE client.
     assert "api_stream_closed_before_delivery===true" in source

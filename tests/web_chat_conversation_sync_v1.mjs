@@ -437,9 +437,12 @@ test("import does not switch away from a Voice session started while import was 
   resolve({ok:true,json:async()=>({conversation:{id:"imported",revision:1,updatedAt:"2026-12-04T00:00:00Z",messages:[userMessage("imported history")]}})});
   await task;
   assert.equal(state.activeConversationId,"voice-chat");
-  assert.equal(state.conversations[0].id,"imported");
-  assert.equal(state.conversations.length,15);
-  assert.ok(state.conversations.some(row=>row.id==="voice-chat"));
+  const recent=state.conversations.slice(0,15);
+  assert.equal(recent[0].id,"imported");
+  assert.equal(recent.length,15);
+  assert.ok(!recent.some(row=>row.id==="voice-chat"),"older Voice must not displace newer history in the sidebar");
+  assert.deepEqual(Array.from(state.conversations.slice(15),row=>row.id),["voice-chat"],
+    "keep the older active Voice conversation in memory without switching away");
 });
 
 

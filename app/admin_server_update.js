@@ -189,7 +189,9 @@
     $("updPin").textContent = running && operation === "pin" ? "定版中…" : "定版";
     $("updUseBuildCache").disabled = running;
     document.querySelectorAll("[data-pin-restore]").forEach(node => { node.disabled = running || node.dataset.available !== "1"; });
-    document.querySelectorAll('[data-pin-remove]').forEach(node=>{node.disabled=running;});
+    document.querySelectorAll("[data-pin-remove]").forEach(node => {
+      node.disabled = running || node.dataset.pending === "1";
+    });
     lastState = state;
   }
 
@@ -307,15 +309,54 @@
           alert("提交恢复任务失败：" + (error?.message || error));
         }
       });
-      const remove=document.createElement('button');
-      remove.className='action';remove.textContent='移除定版';remove.dataset.pinRemove='1';remove.disabled=updateRunning;
-      remove.addEventListener('click',async()=>{
-        if(updateRunning||!confirm('永久移除此定版备份？不会影响当前运行版本，但此备份将不能用于恢复。'))return;
-        remove.disabled=true;
-        try{await callApi('/api/admin/server-update/pins/remove',{method:'POST',body:{pin_id:pin.id,confirm:true}});active=true;await loadOverview(false);pollStatus();}
-        catch(error){remove.disabled=false;alert('移除定版失败：'+(error?.message||error));}
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "action";
+      remove.textContent = "移除定版";
+      remove.dataset.pinRemove = "1";
+      remove.disabled = updateRunning;
+      const dialog = document.createElement("dialog");
+      dialog.setAttribute("aria-label", "确认移除定版");
+      dialog.className = "card";
+      const warning = document.createElement("p");
+      warning.textContent = "永久移除「" + title.textContent + "」？不会影响当前运行版本，但此备份将不能用于恢复。";
+      const form = document.createElement("form");
+      form.method = "dialog";
+      const cancel = document.createElement("button");
+      cancel.className = "action";
+      cancel.value = "cancel";
+      cancel.textContent = "取消";
+      cancel.autofocus = true;
+      const approve = document.createElement("button");
+      approve.className = "action";
+      approve.value = "remove";
+      approve.textContent = "永久移除";
+      form.append(cancel, approve);
+      dialog.append(warning, form);
+      remove.addEventListener("click", () => {
+        if (updateRunning || remove.dataset.pending === "1" || dialog.open) return;
+        dialog.returnValue = "";
+        dialog.showModal();
       });
-      card.append(info, restore, remove);
+      dialog.addEventListener("close", async () => {
+        if (dialog.returnValue !== "remove" || updateRunning || remove.dataset.pending === "1") return;
+        remove.dataset.pending = "1";
+        remove.disabled = true;
+        try {
+          await callApi("/api/admin/server-update/pins/remove", {
+            method: "POST", body: {pin_id: pin.id, confirm: true},
+          });
+          active = true;
+          await loadOverview(false);
+          pollStatus();
+        } catch (error) {
+          alert("移除定版失败：" + (error?.message || error));
+        } finally {
+          delete remove.dataset.pending;
+          remove.disabled = updateRunning;
+        }
+      });
+      card.append(info, restore, remove, dialog);
       root.appendChild(card);
     });
   }

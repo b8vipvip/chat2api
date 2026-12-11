@@ -2275,7 +2275,13 @@
       element.src = src; element.alt = "ChatGPT 原生图片"; element.loading = "lazy";
       element.decoding = "async"; element.referrerPolicy = "no-referrer";
       if (value.intrinsic_width && value.intrinsic_height) { element.width = value.intrinsic_width; element.height = value.intrinsic_height; }
-      if(!context.inMediaGrid){
+      // Generic sizing is for plain screenshots, not a captured crop or
+      // explicitly aligned image. Keep the original responsive slot in those cases.
+      const style=value.style || {};
+      const hasImagePresentation=(style.aspectRatio && style.aspectRatio!=="auto") ||
+        style.display==="inline-block" || style.marginLeft==="auto" || style.marginRight==="auto" ||
+        (style.objectFit && style.objectFit!=="contain" && style.objectFit!=="fill");
+      if(!context.inMediaGrid && !hasImagePresentation){
         const resize=(w,h)=>{if(w<40||h<40)return;element.className=(element.className+' native-standalone-image').trim();element.style.width=h>w?'min(100%, 18rem)':'min(100%, 32rem)';};
         if(value.intrinsic_width&&value.intrinsic_height)resize(value.intrinsic_width,value.intrinsic_height);
         else element.addEventListener?.('load',()=>resize(element.naturalWidth,element.naturalHeight),{once:true});

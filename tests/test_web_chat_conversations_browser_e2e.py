@@ -795,6 +795,55 @@ def test_web_chat_native_images_reflow_and_keep_authored_crop() -> None:
         finally:
             browser.close()
 
+def test_server_update_pin_removal_only_posts_after_explicit_confirmation() -> None:
+    root = Path(__file__).resolve().parents[1]
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True, args=["--no-sandbox"])
+        try:
+            page = browser.new_page()
+            page.set_content('<nav class="nav"></nav><main class="content"></main>')
+            page.evaluate("""() => {
+                window.show = async () => {};
+                window.removals = [];
+                window.api = async (path, opt) => {
+                    if (path === "/api/admin/server-update/pins/remove") {
+                        window.removals.push({method: opt.method, ...opt.body});
+                        return {};
+                    }
+                    if (path === "/api/admin/server-update/status") return {status:"idle"};
+                    return {
+                        status:{status:"idle"}, updater:{installed:true},
+                        pinned_releases: window.removals.length ? [] : [
+                            {id:"pin-1",name:"测试定版",available:true,verified:true}
+                        ],
+                    };
+                };
+            }""")
+            page.add_script_tag(path=str(root / "app" / "admin_server_update.js"))
+            page.evaluate('() => window.show("updates")')
+            remove = page.get_by_role("button", name="移除定版", exact=True)
+            dialog = page.get_by_role("dialog", name="确认移除定版")
+            remove.click()
+            assert dialog.is_visible()
+            assert "测试定版" in dialog.inner_text()
+            assert page.evaluate("window.removals") == []
+            dialog.get_by_role("button", name="取消", exact=True).click()
+            dialog.wait_for(state="hidden")
+            assert page.evaluate("window.removals") == []
+            remove.click()
+            page.keyboard.press("Escape")
+            dialog.wait_for(state="hidden")
+            assert page.evaluate("window.removals") == []
+            remove.click()
+            dialog.get_by_role("button", name="永久移除", exact=True).click()
+            remove.wait_for(state="detached")
+            assert page.evaluate("window.removals") == [
+                {"method": "POST", "pin_id": "pin-1", "confirm": True}
+            ]
+        finally:
+            browser.close()
+
+
 def test_web_chat_logout_confirmation_and_theme_selection_persist_in_browser(tmp_path: Path) -> None:
     port = _free_port()
     base_url = f"http://127.0.0.1:{port}"
