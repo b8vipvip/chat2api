@@ -72,7 +72,12 @@
     });
     const view = doc.defaultView;
     view?.addEventListener("resize", () => closeSourcePopovers(doc), {passive:true});
-    view?.addEventListener("scroll", () => closeSourcePopovers(doc), true);
+    view?.addEventListener("scroll", event => {
+      // Scrolling the source list itself must not dismiss a long citation card.
+      const target = event.target;
+      if (target?.closest?.('.native-source-chip-links[data-open="true"]')) return;
+      closeSourcePopovers(doc);
+    }, true);
   }
 
   function safeUrl(value) {
