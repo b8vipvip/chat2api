@@ -388,15 +388,24 @@ const portraitImages=findAll(portraitHost,node=>node.tagName==="img");
 assert.deepEqual(portraitImages.map(node=>node.style.width),["min(100%, 18rem)","min(100%, 18rem)"]);
 assert.equal(portraitImages.every(node=>node.className.includes("native-standalone-image")),true);
 
-// A captured crop slot must not be expanded into a standalone screenshot.
+// The wrapper alone defines an explicit slot. Use fields that can survive
+// snapshot validation, and leave the image generic so it exercises the
+// wrapper guard rather than the image's own object-fit guard.
 const cropSlotSnapshot={...portraitSnapshot,root:{tag:"div",children:[
-  {tag:"div",style:{width:"240px",aspectRatio:"1 / 1",overflow:"hidden"},children:[
-    {tag:"img",media_index:0,intrinsic_width:720,intrinsic_height:1280,style:{objectFit:"cover",maxWidth:"240px"}}
+  {tag:"div",style:{width:"240px",aspectRatio:"1 / 1"},children:[
+    {tag:"img",media_index:0,intrinsic_width:720,intrinsic_height:1280,style:{maxWidth:"240px"}}
   ]}
 ]}};
 const cropSlotHost=new FakeElement("host");
+assert.equal(renderer.validateSnapshot(cropSlotSnapshot),true);
 assert.equal(renderer.renderNativeSnapshot(cropSlotHost,cropSlotSnapshot),true);
+assert.equal(findClass(cropSlotHost,"native-layout-container").style.aspectRatio,"1 / 1");
+assert.equal(findTag(cropSlotHost,"img").style.maxWidth,"min(100%, 240px)");
 assert.equal(findAll(cropSlotHost,node=>node.className?.includes("native-standalone-image")).length,0);
+const unsupportedSlot=structuredClone(cropSlotSnapshot);
+unsupportedSlot.root.children[0].style.overflow="hidden";
+assert.equal(renderer.validateSnapshot(unsupportedSlot),false,
+  "unsupported Worker styles must still be rejected");
 
 // Dynamic Canvas snapshots render a stable PNG fallback with a dedicated
 // overlaid video canvas; the video layer must not affect static layout.
