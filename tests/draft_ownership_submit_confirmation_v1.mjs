@@ -274,3 +274,28 @@ assert.equal(managedOverlay.persistentFallbacks, 2);
 const routingSource = readFileSync("chrome_extension/conversation_routing.js", "utf8");
 assert.ok(routingSource.includes("markDraftOwnershipTerminal"));
 assert.ok(routingSource.includes('status: "terminal"'));
+
+
+// Window creation may resume only after request-scoped confirmation, not a
+// transport ACK, the first native input chunk, or a temporarily empty editor.
+const statusStart=source.indexOf("  function poolDraftStatus(");
+const statusEnd=source.indexOf("  async function standbyDraftPreflight(",statusStart);
+const live={requestId:"req_long",submissionConfirmed:false};
+const poolState={dispatchingRequestId:"",uiMutationLease:null};
+let editorText="partial prompt";
+const poolCtx={state:poolState,v5:{active:live},composer:()=>({}),composerText:()=>editorText,generating:()=>false};
+vm.createContext(poolCtx);
+const status=vm.runInContext(source.slice(statusStart,statusEnd)+"\npoolDraftStatus",poolCtx);
+assert.equal(status("req_long").safe_to_open,false);
+editorText="";
+assert.equal(status("req_long").safe_to_open,false);
+live.submissionConfirmed=true;poolState.uiMutationLease={};
+assert.equal(status("req_long").safe_to_open,false);
+poolState.uiMutationLease=null;
+assert.equal(status("req_other").safe_to_open,false);
+assert.equal(status("req_long").safe_to_open,true);
+poolCtx.v5.active=null;editorText="restored prompt";
+assert.equal(status().standby_ready,false);
+editorText="";
+assert.equal(status().standby_ready,true);
+assert.equal(shouldRemoveRecord(failedBeforeSubmit,true,"partial or rehydrated draft","long planner prompt","draft_written"),false);

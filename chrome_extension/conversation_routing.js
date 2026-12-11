@@ -575,9 +575,14 @@
       || Object.entries(state.routes).find(([, route]) => route?.inflight_request_id === requestId)?.[0];
     // Record the pending cleanup synchronously, before the server sees the
     // terminal and admits the next same-key request.
-    const perform = () => SUCCESS_TYPES.has(event.type)
-      ? completeRequest(event, sender)
-      : failRequest(requestId, `${event.type}-router-retire-v130`);
+    const perform = async () => {
+      // Do not release the route/window to pool reconciliation before the
+      // persistent exact-match draft fingerprint becomes terminal.
+      await markDraftOwnershipTerminal(requestId,event.type).catch(() => false);
+      return SUCCESS_TYPES.has(event.type)
+        ? completeRequest(event, sender)
+        : failRequest(requestId, `${event.type}-router-retire-v130`);
+    };
     if (!knownKey) {
       perform().catch(() => {});
       return;
@@ -609,7 +614,6 @@
       // Publish terminal ownership before the route is recycled. The content
       // script on the original or another persistent pool window can then
       // clear only an exact fingerprint match.
-      markDraftOwnershipTerminal(requestId, event.type).catch(() => {});
       enqueueTerminalSettlement(event, sender);
     }
     return false;

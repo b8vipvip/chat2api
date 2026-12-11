@@ -19,6 +19,9 @@
       const now = Date.now();
       const waitMs = Math.max(0, Number(state.last_started_at || 0) + MIN_INTERVAL_MS - now);
       if (waitMs > 0) await delay(waitMs);
+      // Recheck after the stagger delay, immediately before creation. The
+      // pool supplies this guard while holding its allocation/reconcile gate.
+      if(typeof meta.beforeCreate==="function")await meta.beforeCreate();
       const startedAt = Date.now();
       state.last_started_at = startedAt;
       state.sequence += 1;

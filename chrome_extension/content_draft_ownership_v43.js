@@ -24,8 +24,8 @@
     version: 44, listener: null, recovered: 0, cleanedOnFailure: 0,
     retainedAfterUnconfirmedSubmit: 0, dispatchingRequestId: "",
     humanComposerInteractionAt: 0,
-    tabId: null, windowId: null, managed: false, managedSource: "",
-    identityCheckedAt: 0, terminalRecoveryScheduled: false,
+    tabId: null, windowId: null, managed: false, managedSource: "", poolMember: false,
+    identityCheckedAt: 0, terminalRecoveryScheduled: false, lastIdleDraftState: null,
     uiMutationLease: null,
   };
   globalThis[KEY] = state;
@@ -216,7 +216,7 @@
   async function managedOwnership(force = false) {
     if (!force && state.identityCheckedAt && Date.now() - state.identityCheckedAt < 1000) {
       return {ok:true,managed:state.managed,source:state.managedSource,
-        tab_id:state.tabId,window_id:state.windowId};
+        tab_id:state.tabId,window_id:state.windowId,persistent_pool_member:state.poolMember};
     }
     try {
       const response = await chrome.runtime.sendMessage({ type: "chat2api.automation-tab.query" });
@@ -225,15 +225,18 @@
         state.windowId = Number.isInteger(response.window_id) ? response.window_id : null;
         state.managed = response.managed === true;
         state.managedSource = String(response.source || "");
+        state.poolMember = response.persistent_pool_member === true;
         state.identityCheckedAt = Date.now();
         return response;
       }
       state.managed = false;
+      state.poolMember = false;
       state.managedSource = String(response?.source || "query-failed");
       state.identityCheckedAt = Date.now();
       return response || {managed:false,source:"query-failed"};
     } catch (_) {
       state.managed = false;
+      state.poolMember = false;
       state.managedSource = "query-failed";
       state.identityCheckedAt = Date.now();
       return {managed:false,source:"query-failed"};
@@ -276,6 +279,7 @@
     const nextStatus = String(status || record.status || "");
     if (record.status === "human_touched" && nextStatus !== "human_touched") return record;
     if (record.status === "terminal" && !["terminal","human_touched"].includes(nextStatus)) return record;
+    if (record.status === "submitted" && ["prepared","draft_written","submission_attempted_unconfirmed"].includes(nextStatus)) return record;
     const next = { ...record, status: nextStatus, updated_at: Date.now() };
     await chrome.storage.local.set({ [key]: next }).catch(() => {});
     return next;
@@ -292,7 +296,7 @@
   function shouldRemoveRecord(active, activeMatches, current, target, recordStatus = "") {
     const currentText = normalize(current);
     const targetText = normalize(target);
-    if (["submitted","terminal"].includes(String(recordStatus || ""))) return false;
+    if (activeMatches || ["submitted","terminal"].includes(String(recordStatus || ""))) return false;
     // Empty is not proof of a durable clear: ChatGPT may rehydrate its draft.
     return Boolean(currentText && currentText !== targetText);
   }
@@ -322,7 +326,7 @@
   async function matchingRecord(text) {
     const normalized = normalize(text);
     if (!normalized) return null;
-    await managedOwnership();
+    await managedOwnership(true);
     const digest = await fingerprint(normalized);
     const all = await chrome.storage.local.get(null).catch(() => ({}));
     const now = Date.now();
@@ -348,7 +352,7 @@
       // Cross-window cleanup is allowed only for an exact terminal fingerprint
       // on a tab the persistent Worker pool can prove it owns.
       const terminalPoolRecovery = state.managed === true
-        && state.managedSource === "persistent-pool"
+        && (state.managedSource === "persistent-pool" || state.poolMember === true)
         && value.status === "terminal";
       if (!sameTab && !terminalPoolRecovery) continue;
       if (!match || updatedAt > Number(match.updated_at || match.created_at || 0)) {
@@ -374,7 +378,7 @@
     const sameTab = Number.isInteger(state.tabId)
       && Number(record.origin_tab_id) === state.tabId;
     if (!sameTab && !(state.managed === true
-        && state.managedSource === "persistent-pool"
+        && (state.managedSource === "persistent-pool" || state.poolMember === true)
         && record.status === "terminal")) return false;
     if (String(record.status || "") === "submission_attempted_unconfirmed"
         && !["startup-restored-owned-draft", "preflight-owned-draft"].includes(reason)) {
@@ -693,6 +697,44 @@
     }
   }
 
+  // Metadata only. The background window owner uses exact request identity,
+  // confirmed submit and a genuinely empty editor as the opening barrier.
+  function poolDraftStatus(requestId = "") {
+    const active = v5?.active;
+    const editor = composer();
+    const empty = Boolean(editor) && !composerText(editor);
+    const mutation = Boolean(state.dispatchingRequestId || state.uiMutationLease);
+    const exact = Boolean(active && String(active.requestId || "") === String(requestId));
+    const confirmed = exact && active.submissionConfirmed === true;
+    return {
+      ok: true, revision: 1, composer_present: Boolean(editor),
+      composer_empty: empty, mutation_pending: mutation,
+      active_request: Boolean(active), submission_confirmed: confirmed,
+      safe_to_open: Boolean(requestId) && exact && confirmed && empty && !mutation,
+      standby_ready: !active && !mutation && empty && !generating(),
+    };
+  }
+
+  async function standbyDraftPreflight() {
+    let status = poolDraftStatus();
+    if (status.standby_ready || status.active_request || status.mutation_pending || !status.composer_present) return status;
+    const current = composerText();
+    if (current) {
+      const record = await matchingRecord(current);
+      if (record) await clearIfStillOwned(current, record, "preflight-owned-draft");
+    }
+    return poolDraftStatus();
+  }
+
+  function publishIdleDraftState() {
+    const status = poolDraftStatus();
+    if (status.active_request || status.mutation_pending) return;
+    const dirty = !status.standby_ready;
+    if (dirty === state.lastIdleDraftState) return;
+    state.lastIdleDraftState = dirty;
+    Promise.resolve(chrome.runtime.sendMessage({type:"chat2api.draft.pool-state",dirty})).catch(() => {});
+  }
+
   function scheduleTerminalRecovery() {
     if (state.terminalRecoveryScheduled) return;
     state.terminalRecoveryScheduled = true;
@@ -716,6 +758,7 @@
         }
       } finally {
         state.terminalRecoveryScheduled = false;
+        publishIdleDraftState();
       }
     }, 120);
   }
@@ -733,8 +776,9 @@
   try {
     if (typeof MutationObserver === "function" && document.documentElement) {
       const observer = new MutationObserver(() => {
-        if (!v5?.active && !state.dispatchingRequestId && composerText()) {
-          scheduleTerminalRecovery();
+        if (!v5?.active && !state.dispatchingRequestId) {
+          if (composerText()) scheduleTerminalRecovery();
+          else if (state.lastIdleDraftState !== false) publishIdleDraftState();
         }
       });
       observer.observe(document.documentElement, {subtree:true,childList:true,characterData:true});
@@ -754,6 +798,14 @@
   }
 
   const listener = (message, sender, sendResponse) => {
+    if (message?.type === "chat2api.draft.pool-status") {
+      if (message.recover === true && !message.requestId) {
+        standbyDraftPreflight().then(sendResponse).catch(() => sendResponse({ok:false,revision:1}));
+        return true;
+      }
+      sendResponse(poolDraftStatus(String(message.requestId || "")));
+      return false;
+    }
     if (message?.type === "chat2api.request.preflight") {
       (async () => {
         const current = composerText();
@@ -802,6 +854,7 @@
   state.cancelUiMutationLease = cancelUiMutationLease;
   state.fingerprint = fingerprint;
   state.matchingRecord = matchingRecord;
+  state.poolDraftStatus = poolDraftStatus;
   state.markSubmitted = markSubmitted;
   state.cleanupFailedRequest = cleanupFailedRequest;
   state.canClearOwnedDraft = canClearOwnedDraft;

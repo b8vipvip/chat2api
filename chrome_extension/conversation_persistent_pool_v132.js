@@ -50,6 +50,8 @@
     runtimeLastPromotionAt: null,
     runtimeChecks: 0,
     runtimeFailures: 0,
+    composerOpenDeferrals: 0,
+    dirtyStandbyTabs: new Set(),
     reconcilePromise: null,
     reconcileTimer: null,
     lastResult: null,
@@ -335,12 +337,51 @@
     route.last_pool_detach_at = Date.now();
   }
 
+  async function readDraftStatus(tabId, requestId = "", recover = false) {
+    let timer;
+    try {
+      return await Promise.race([
+        chrome.tabs.sendMessage(tabId,{type:"chat2api.draft.pool-status",requestId,recover}).catch(() => null),
+        new Promise(resolve => {timer=setTimeout(() => resolve(null), recover ? 3500 : 1200);}),
+      ]);
+    } catch (_) {return null;}
+    finally {if(timer)clearTimeout(timer);}
+  }
+
+  async function composerOpenBarrier(value) {
+    // Reconcile and slot allocation share the pool's serial gate. A reserved
+    // slot without a fully established route cannot yet prove submission.
+    if (!value || state.reservations.size || value.terminalSettlements?.size || state.dirtyStandbyTabs.size) return false;
+    const requests = new Map();
+    for (const route of Object.values(value.routes || {})) {
+      if (route?.inflight_request_id) requests.set(String(route.inflight_request_id),route.tab_id);
+    }
+    for (const [id, active] of value.activeRequests || []) {
+      if (!requests.has(String(id))) requests.set(String(id),active?.tab_id);
+    }
+    if ([...requests.values()].some(id=>!Number.isInteger(id))) return false;
+    const checks = await Promise.all([...requests].map(async ([id,tabId])=>{
+      const result=await readDraftStatus(tabId,id);
+      return result?.ok===true && result.revision===1 && result.safe_to_open===true
+        && result.submission_confirmed===true && result.composer_empty===true && result.mutation_pending===false;
+    }));
+    return checks.every(Boolean) && !state.reservations.size && !state.dirtyStandbyTabs.size;
+  }
+
   async function ensureRuntimeCurrent(tabId) {
     const id = Number(tabId);
     if (!Number.isInteger(id)) throw new Error("Persistent ChatGPT runtime preflight requires a valid tab id");
     state.runtimeChecks += 1;
     try {
       if (typeof ensureContent === "function") await ensureContent(id);
+      const draft=await readDraftStatus(id,"",true);
+      if(draft?.ok!==true || draft.revision!==1 || draft.standby_ready!==true) {
+        if(draft?.ok===true && draft.composer_present===true && draft.composer_empty===false) state.dirtyStandbyTabs.add(id);
+        const error=new Error("Persistent ChatGPT composer is not verified empty; standby remains unavailable");
+        error.code="worker_standby_draft_unready";
+        throw error;
+      }
+      state.dirtyStandbyTabs.delete(id);
       state.runtimeReadyTabs.set(id, true);
       state.runtimeLastPromotionAt = Date.now();
       state.runtimeRetryAfter.delete(id);
@@ -438,7 +479,13 @@
       : chrome.windows.create.bind(chrome.windows);
     const created = await createWindow(
       { url: NEW_CHAT_URL, focused: false, type: "normal" },
-      { reason: `persistent-window-pool-v132:${reason}` },
+      { reason: `persistent-window-pool-v132:${reason}`, beforeCreate: async () => {
+        if (!await composerOpenBarrier(router())) {
+          const error = new Error("Worker window opening deferred until composer submission is confirmed");
+          error.code = "worker_composer_submit_pending";
+          throw error;
+        }
+      } },
     );
     if (!Number.isInteger(created?.id)) throw new Error("Chrome did not create a persistent ChatGPT window");
     let tab = Array.isArray(created.tabs) ? created.tabs.find(item => Number.isInteger(item?.id)) : null;
@@ -745,6 +792,7 @@
     let opened = 0;
     let lastError = "";
     let bootstrapOpened = false;
+    let composerDeferred = false;
 
     // Break the zero-window login deadlock with exactly one pool-owned ChatGPT
     // surface. A later reconcile may warm the remaining target only after the
@@ -795,15 +843,24 @@
     if (ready && !isDisabled && !lastError) {
       while (rows.length < requiredTotal && rows.length < MAX_PHYSICAL_WINDOWS) {
         try {
+          if (!await composerOpenBarrier(value)) {
+            composerDeferred = true;
+            break;
+          }
           const row = await createStandby(reason);
           rows.push(row);
           opened += 1;
         } catch (error) {
-          lastError = String(error?.message || error);
+          if(error?.code==="worker_composer_submit_pending") composerDeferred=true;
+          else lastError = String(error?.message || error);
           break;
         }
       }
       if (opened) scheduleReconcile("new-window-loading", DOCUMENT_SETTLE_MS + 250);
+      if (composerDeferred) {
+        state.composerOpenDeferrals++;
+        scheduleReconcile("composer-submit-pending", 1500);
+      }
     }
 
     const currentStandby = standbyRows(rows, value).length;
@@ -815,7 +872,7 @@
               ? "window_open_failed"
               : (!ready
                   ? "login_not_ready"
-                  : (reduced.deferred ? "protected_standby" : ""))));
+                  : (composerDeferred ? "composer_submit_pending" : reduced.deferred ? "protected_standby" : ""))));
     state.lastResult = {
       ok: !lastError,
       reason,
@@ -836,6 +893,8 @@
       closed: reduced.closed,
       deferred: reduced.deferred,
       pending_reason: pendingReason,
+      composer_open_deferrals: state.composerOpenDeferrals,
+      dirty_standby_tabs: state.dirtyStandbyTabs.size,
       error: lastError,
       at: Date.now(),
     };
@@ -1105,10 +1164,24 @@
     globalThis.resolveTargetTabForRequest = wrappedResolver;
   }
 
-  chrome.runtime.onMessage.addListener(message => {
+  chrome.runtime.onMessage.addListener((message,sender) => {
+    if(message?.type==="chat2api.draft.pool-state" && Number.isInteger(sender?.tab?.id)){
+      const id=sender.tab.id;
+      if(message.dirty===true){
+        state.runtimeReadyTabs.delete(id);
+        state.dirtyStandbyTabs.add(id);
+      }else if(message.dirty===false){
+        state.dirtyStandbyTabs.delete(id);
+        state.runtimeRetryAfter.delete(id);
+      }
+      scheduleReconcile("composer-state-changed",350);
+      return false;
+    }
     if (message?.type !== "chat2api.event") return false;
     const type = String(message?.event?.type || "");
     if (TERMINAL_TYPES.has(type)) scheduleReconcile(`terminal:${type}`, 180);
+    if (type==="chat.diagnostics" && message.event.diagnostics?.submission_confirmed===true)
+      scheduleReconcile("composer-submit-confirmed",350);
     return false;
   });
 
@@ -1117,6 +1190,7 @@
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     const id = Number(tabId);
     if (changeInfo.url || changeInfo.status === "loading") {
+      state.dirtyStandbyTabs.delete(id);
       state.runtimeReadyTabs.delete(id);
       state.runtimePageCompleteAt.delete(id);
       state.runtimeRetryAfter.delete(id);
@@ -1132,6 +1206,7 @@
   });
   chrome.tabs.onRemoved.addListener(tabId => {
     state.runtimeReadyTabs.delete(Number(tabId));
+    state.dirtyStandbyTabs.delete(Number(tabId));
     state.runtimePageCompleteAt.delete(Number(tabId));
     state.runtimeRetryAfter.delete(Number(tabId));
   });

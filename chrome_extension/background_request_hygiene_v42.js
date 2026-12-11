@@ -60,18 +60,15 @@
     // draft is rehydrated in an idle persistent-pool window.
     let source = routeOwnsTab(tabId) || warmOwnsTab(tabId) || reserveOwnsTab(tabId)
       || dispatchOwnsTab(tabId) || await storedWorkerOwnsTab(tabId);
-    if (!source) {
-      const pool = globalThis.__CHAT2API_PERSISTENT_WINDOW_POOL_V132__;
-      if (typeof pool?.ownsTab === "function") {
-        const pooled = await pool.ownsTab(tabId).catch(() => false);
-        if (pooled) {
-          source = "persistent-pool";
-          state.persistentPoolQueries += 1;
-        }
-      }
+    const pool = globalThis.__CHAT2API_PERSISTENT_WINDOW_POOL_V132__;
+    const pooled = typeof pool?.ownsTab === "function" && await pool.ownsTab(tabId).catch(() => false);
+    if (pooled) {
+      if (!source) source = "persistent-pool";
+      state.persistentPoolQueries += 1;
     }
     return {
       managed: Boolean(source), source: source || "manual-or-unowned",
+      persistent_pool_member: pooled === true,
       tab_id: tabId, window_id: Number.isInteger(windowId) ? windowId : null,
     };
   }
