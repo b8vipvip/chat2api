@@ -601,7 +601,7 @@ def test_queued_admission_and_failed_partial_text_are_not_misreported(tmp_path):
 
 
 
-def test_recovery_respects_bounded_telemetry_retention_window(tmp_path):
+def test_recovery_reads_owner_bound_archive_after_telemetry_eviction(tmp_path):
     app = make_app(tmp_path)
     request_id = "req_oldrecord1"
     with TestClient(app) as client:
@@ -617,9 +617,12 @@ def test_recovery_respects_bounded_telemetry_retention_window(tmp_path):
                 status="completed", response_text=f"answer {index}",
                 response_text_available=True,
             )
-        assert client.get(
-            f"/api/user/chat/requests/{request_id}/recovery"
-        ).status_code == 404
+        assert app.state.telemetry.get(request_id) is None
+        response = client.get(f"/api/user/chat/requests/{request_id}/recovery")
+        assert response.status_code == 200
+        assert response.json()["response_text"] == "old final answer"
+        assert response.json()["finished_at"]
+        assert response.json()["started_at"]
 
 def test_unknown_and_malformed_ids_are_not_disclosed(tmp_path):
     app = make_app(tmp_path)

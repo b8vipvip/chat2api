@@ -1011,16 +1011,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # Native rich content is an independent, authenticated presentation sidecar.
     # Standard /v1/chat/completions and Responses SSE events are never replaced.
-    def native_owner(request_id: str, principal: ApiPrincipal) -> str:
+    async def native_owner(request_id: str, principal: ApiPrincipal) -> tuple[str, dict]:
         if principal.kind != "master" and "chat" not in principal.scopes:
             raise HTTPException(status_code=403, detail="API key lacks chat permission")
-        row = telemetry.get(request_id)
+        row = await asyncio.to_thread(telemetry.get_archived, request_id)
         if not row:
             raise HTTPException(status_code=404, detail="Unknown request")
         owner = str(row.get("api_key_id") or "")
         if not owner or (principal.kind != "master" and owner != principal.key_id):
             raise HTTPException(status_code=404, detail="Unknown request")
-        return owner
+        return owner, row
 
     async def native_response_snapshot(request_id: str, owner: str,
                                        *, watch_pending_archive: bool = False,
@@ -1028,7 +1028,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         snapshot = native_content.get(request_id, owner)
         if not snapshot:
             return None
-        row = telemetry.get(request_id) or {}
+        row = await asyncio.to_thread(telemetry.get_archived, request_id) or {}
+        if str(row.get("api_key_id") or "") != owner:
+            return None
         # Historical req_3a882bb5: rev12 persisted, then final capture failed
         # structural-max-children. Never serve that old revision as final
         # native content. Running requests may still show live increments.
@@ -1178,7 +1180,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def read_native_content(
         request_id: str, principal: ApiPrincipal = Depends(require_api_key),
     ) -> Response:
-        owner = native_owner(request_id, principal)
+        owner, initial_row = await native_owner(request_id, principal)
         try:
             snapshot = await native_response_snapshot(request_id, owner)
         except ValueError as error:
@@ -1193,7 +1195,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def stream_native_content(
         request_id: str, principal: ApiPrincipal = Depends(require_api_key),
     ) -> StreamingResponse:
-        owner = native_owner(request_id, principal)
+        owner, initial_row = await native_owner(request_id, principal)
 
         async def changes() -> AsyncIterator[str]:
             last = None
@@ -1212,7 +1214,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if signature is not None and signature != last:
                         last = signature
                         yield "event: native.snapshot\n" + "data: " + json.dumps(current, ensure_ascii=False) + "\n\n"
-                    row = telemetry.get(request_id) or {}
+                    row = telemetry.get(request_id) or initial_row
                     status = row.get("status")
                     if status in {"completed", "error", "cancelled", "stalled", "timeout"}:
                         # Broker completion does NOT imply async generated-file

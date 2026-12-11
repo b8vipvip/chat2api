@@ -321,6 +321,14 @@ def normalize_conversation(
     messages: list[dict[str, Any]] = []
     seen_message_ids: set[str] = set()
     has_attachments = False
+    # One indexed lookup for all request IDs avoids N disk scans on history
+    # saves and keeps native-only historical messages owner-verified.
+    archive_lookup = getattr(telemetry, "get_many_archived", None)
+    archived_rows = archive_lookup({
+        message["requestId"] for message in messages_raw
+        if isinstance(message, dict) and isinstance(message.get("requestId"), str)
+        and _REQUEST_ID_RE.fullmatch(message["requestId"])
+    }) if callable(archive_lookup) else None
     for message in messages_raw:
         if not isinstance(message, dict):
             raise ValueError("conversation message is invalid")
@@ -387,7 +395,8 @@ def normalize_conversation(
         if request_id:
             if not _REQUEST_ID_RE.fullmatch(request_id):
                 raise ValueError("message request ID is invalid")
-            telemetry_row = telemetry.get(request_id) if telemetry is not None else None
+            telemetry_row = (archived_rows.get(request_id) if archived_rows is not None
+                             else telemetry.get(request_id) if telemetry is not None else None)
             if telemetry_row:
                 owner_key_id = str(telemetry_row.get("api_key_id") or "")
                 if not owner_key_id or not accounts.owns_key(user_id, owner_key_id):
@@ -433,10 +442,17 @@ def normalize_conversation(
         }
         if role == 'assistant' and not pending:
             finished_at = _bounded_string(message.get('finishedAt', ''), 'message finishedAt', 80, default='')
+            started_at = _bounded_string(message.get('startedAt', ''), 'message startedAt', 80, default='')
             if telemetry_row and telemetry_row.get('finished_at'):
                 finished_at = str(telemetry_row['finished_at'])
+                # Plugin final requests represent only the last phase, not the
+                # full tool turn. Preserve the assistant's original start.
+                if not request_id.startswith('req_plugin_') and not tool_events:
+                    started_at = str(telemetry_row.get('recorded_at') or started_at)
             if finished_at:
                 normalized_message['finishedAt'] = finished_at
+            if started_at:
+                normalized_message['startedAt'] = started_at
         if thinking_summary:
             normalized_message["thinkingSummary"] = thinking_summary
         if thinking_steps:
@@ -2527,7 +2543,7 @@ def install_web_chat_conversations_v1(app: FastAPI) -> None:
         except (ValueError, TypeError, KeyError, UnicodeDecodeError, json.JSONDecodeError):
             raise HTTPException(status_code=422, detail="invalid playback checkpoint", headers=_PRIVATE_HEADERS)
         telemetry = getattr(request.app.state, "telemetry", None)
-        telemetry_row = telemetry.get(request_id) if telemetry is not None else None
+        telemetry_row = await asyncio.to_thread(telemetry.get_archived, request_id) if telemetry is not None else None
         key_id = str((telemetry_row or {}).get("api_key_id") or "")
         if not telemetry_row or not key_id or not accounts.owns_key(str(user["user_id"]), key_id):
             raise HTTPException(status_code=404, detail="request not found", headers=_PRIVATE_HEADERS)

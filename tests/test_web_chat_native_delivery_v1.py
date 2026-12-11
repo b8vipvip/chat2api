@@ -145,6 +145,9 @@ def test_user_native_content_adapter_enforces_key_owner_and_preserves_validated_
             "response_generated_files": [],
         }))
 
+        # Evict the original request from the live cache; its private
+        # archive must still authorize the owner and deny other accounts.
+        app.state.telemetry.items.clear()
         client.cookies.clear()
         unauthenticated = client.get("/api/user/chat/requests/req_nativeproof1234/native-content")
         assert unauthenticated.status_code == 401

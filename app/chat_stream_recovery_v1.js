@@ -159,6 +159,8 @@
                 terminal:true,
                 active:false,
                 response_text:hasText ? payload.response_text : "",
+                ...(typeof payload.started_at === "string" ? {started_at:payload.started_at} : {}),
+                ...(typeof payload.finished_at === "string" ? {finished_at:payload.finished_at} : {}),
                 references:Array.isArray(payload.references) ? payload.references : [],
               };
               emit(safeRecord, result);
@@ -166,6 +168,8 @@
             }
             const result = {
               status, terminal:true, active:false,
+              ...(typeof payload.started_at === "string" ? {started_at:payload.started_at} : {}),
+              ...(typeof payload.finished_at === "string" ? {finished_at:payload.finished_at} : {}),
               ...(status === "stalled" && payload.partial_text_available === true
                 && typeof payload.partial_text === "string"
                 ? {partial_text:payload.partial_text} : {}),
@@ -265,7 +269,9 @@
         } catch { /* UI observer failure cannot change replay state. */ }
 
         if (eventName === "delivery.completed") {
-          terminal = {status:"completed",terminal:true,active:false};
+          terminal = {status:"completed",terminal:true,active:false,
+            ...(typeof payload.started_at === "string" ? {started_at:payload.started_at} : {}),
+            ...(typeof payload.finished_at === "string" ? {finished_at:payload.finished_at} : {})};
         } else if (eventName === "delivery.error" || eventName === "delivery.cancelled"
             || eventName === "delivery.stalled" || eventName === "recovery.stalled"
             || eventName === "recovery.terminal") {
@@ -276,6 +282,8 @@
           ));
           terminal = {
             status,terminal:true,active:false,
+            ...(typeof payload.started_at === "string" ? {started_at:payload.started_at} : {}),
+            ...(typeof payload.finished_at === "string" ? {finished_at:payload.finished_at} : {}),
             ...(typeof payload.partial_text === "string" ? {partial_text:payload.partial_text} : {}),
             ...(typeof payload.response_text === "string" ? {response_text:payload.response_text} : {}),
             references:Array.isArray(payload.references) ? payload.references : [],
@@ -284,6 +292,8 @@
           const status = String(payload.status || "unknown");
           terminal = {
             status,terminal:true,active:false,
+            ...(typeof payload.started_at === "string" ? {started_at:payload.started_at} : {}),
+            ...(typeof payload.finished_at === "string" ? {finished_at:payload.finished_at} : {}),
             ...(typeof payload.partial_text === "string" ? {partial_text:payload.partial_text} : {}),
             ...(typeof payload.response_text === "string" ? {response_text:payload.response_text} : {}),
           };

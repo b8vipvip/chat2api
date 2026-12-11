@@ -1011,6 +1011,7 @@
           ? Math.min(message.lastEventId, Number.MAX_SAFE_INTEGER) : 0,
       };
       if (message.role==='assistant' && !pending && Number.isFinite(Date.parse(message.finishedAt))) normalized.finishedAt=message.finishedAt;
+      if (message.role==='assistant' && Number.isFinite(Date.parse(message.startedAt))) normalized.startedAt=message.startedAt;
       if (toolEvents.length) normalized.toolEvents = toolEvents;
       if (toolEventLimit === 36) normalized.toolEventLimit = 36;
       if (references.length) normalized.references = references;
@@ -1125,6 +1126,7 @@
           lastEventId: Number.isSafeInteger(message.lastEventId) && message.lastEventId >= 0
             ? Math.min(message.lastEventId, Number.MAX_SAFE_INTEGER) : 0,
           ...(message.role==='assistant' && !pending && Number.isFinite(Date.parse(message.finishedAt)) ? {finishedAt:message.finishedAt} : {}),
+          ...(message.role==='assistant' && Number.isFinite(Date.parse(message.startedAt)) ? {startedAt:message.startedAt} : {}),
           ...(toolEvents.length ? {toolEvents} : {}),
           ...(toolEventLimit === 36 ? {toolEventLimit:36} : {}),
           ...(references.length ? {references} : {}),
@@ -1271,6 +1273,7 @@
         ...row,
         lastEventId: mergedEventCursor,
         ...(!row.pending && (existing.finishedAt || message.finishedAt) ? {finishedAt:existing.finishedAt || message.finishedAt} : {}),
+        ...(existing.startedAt || message.startedAt ? {startedAt:existing.startedAt || message.startedAt} : {}),
         ...(combinedToolEvents.length ? {toolEvents:combinedToolEvents} : {}),
         ...(toolEventLimit === 36 ? {toolEventLimit:36} : {}),
         ...(mergedReferences.length ? {references:mergedReferences} : {}),
@@ -1654,8 +1657,22 @@
         const currentFingerprint = JSON.stringify(serverConversationPayload(conversation));
         const serverUpdatedAt = String(result.conversation.updatedAt || conversation.updatedAt);
         conversation.serverRevision = Number(result.conversation.revision || 0);
-        if (currentFingerprint === fingerprint) conversation.updatedAt = serverUpdatedAt;
-        const savedFingerprint = JSON.stringify({...body, updatedAt:serverUpdatedAt});
+        if (currentFingerprint === fingerprint) {
+          conversation.updatedAt = serverUpdatedAt;
+          // Apply server-authoritative timing without replacing a live stream
+          // object. A conflicting local edit remains queued for another PUT.
+          const timings=new Map((result.conversation.messages||[]).map(row=>[row.id,row]));
+          for(const message of conversation.messages||[]){
+            const remote=timings.get(message.id);
+            if(!remote||message.pending||remote.pending||remote.requestId!==message.requestId)continue;
+            if(Number.isFinite(Date.parse(remote.startedAt)))message.startedAt=remote.startedAt;
+            if(Number.isFinite(Date.parse(remote.finishedAt)))message.finishedAt=remote.finishedAt;
+          }
+          if(typeof currentConversation==='function' && currentConversation()?.id===conversationId && typeof renderMessages==='function')renderMessages();
+        }
+        const savedFingerprint = currentFingerprint === fingerprint
+          ? JSON.stringify(serverConversationPayload(conversation))
+          : JSON.stringify({...body, updatedAt:serverUpdatedAt});
         state.remoteSyncFingerprints.set(conversationId, savedFingerprint);
         state.remoteSyncRetryCounts.delete(conversationId);
         persistHistorySnapshot();
@@ -2477,7 +2494,7 @@
       const cacheable=Boolean(snapshot?.finality==="verified-final" && !message.pending &&
         message.recoveryStatus==="completed" && message.id!==state.streamingMessageId);
       const fingerprint=cacheable?JSON.stringify([message.content,message.createdAt,message.references,
-        message.toolEvents,message.recoveryStatus,message.thinkingSummary,message.thinkingSteps,message.finishedAt,
+        message.toolEvents,message.recoveryStatus,message.thinkingSummary,message.thinkingSteps,message.startedAt,message.finishedAt,
         referencesForMessage(message)]):"";
       const existing=cacheable?reusable.get(message.id):null;
       const previous=existing?.chat2apiNativeIdentity;
@@ -2511,7 +2528,7 @@
       time.className = "message-time";
       time.textContent = message.createdAt ? new Date(message.createdAt).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}) : "";
       if(message.role==='assistant' && !message.pending && Number.isFinite(Date.parse(message.createdAt))){
-        const start=Date.parse(message.createdAt), end=Date.parse(message.finishedAt);
+        const start=Date.parse(message.startedAt || message.createdAt), end=Date.parse(message.finishedAt);
         const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(start)).replace(/ 0(\d):/,' $1:');
         const seconds=Number.isFinite(end)&&end>=start?Math.floor((end-start)/1000):null;
         const elapsed=seconds===null?'':(Math.floor(seconds/60)?Math.floor(seconds/60)+'m ':'')+(seconds%60)+'s ';
@@ -7228,7 +7245,8 @@
       if (result?.terminal === true) {
         if (Array.isArray(result.references)) applyMessageReferences(assistant, result.references);
         assistant.pending = false;
-        if(status==='completed' && (result.finished_at||result.finishedAt))assistant.finishedAt=result.finished_at || result.finishedAt;
+        if(Number.isFinite(Date.parse(result.finished_at||result.finishedAt)))assistant.finishedAt=result.finished_at || result.finishedAt;
+        if(Number.isFinite(Date.parse(result.started_at))&&!assistant.toolEvents?.length&&!String(assistant.requestId||'').startsWith('req_plugin_'))assistant.startedAt=result.started_at;
         assistant.recoveryStatus = status;
         if (status === "completed" && typeof result.response_text === "string") assistant.content = limitAssistantText(result.response_text);
         else if (status === "stalled" && typeof result.partial_text === "string" && result.partial_text) assistant.content = limitAssistantText(result.partial_text);

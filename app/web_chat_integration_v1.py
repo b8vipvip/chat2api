@@ -383,7 +383,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
             "X-Content-Type-Options": "nosniff",
         })
 
-    def owned_request(request_id: str, request: Request):
+    async def owned_request(request_id: str, request: Request):
         if not _REQUEST_ID_RE.fullmatch(request_id):
             raise HTTPException(status_code=404, detail="request not found",
                                 headers=_PRIVATE_HEADERS)
@@ -392,7 +392,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
         if telemetry is None:
             raise HTTPException(status_code=503, detail="request telemetry unavailable",
                                 headers=_PRIVATE_HEADERS)
-        row = telemetry.get(request_id)
+        row = await asyncio.to_thread(telemetry.get_archived, request_id)
         key_id = str((row or {}).get("api_key_id") or "")
         if not row or not key_id or not accounts.owns_key(str(user["user_id"]), key_id):
             raise HTTPException(status_code=404, detail="request not found",
@@ -401,7 +401,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
 
     async def user_native_snapshot(request_id: str, request: Request, *,
                                    watch_pending_archive: bool = False):
-        _, _, owner = owned_request(request_id, request)
+        _, _, owner = await owned_request(request_id, request)
         loader = request.app.state.native_response_snapshot
         snapshot = await loader(
             request_id, owner,
@@ -443,7 +443,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
         server_received_at_ms = time.time_ns() // 1_000_000
         if not same_origin_admin_request(request):
             raise HTTPException(status_code=403, detail="Same-origin request required", headers=_PRIVATE_HEADERS)
-        _, _, owner = owned_request(request_id, request)
+        _, _, owner = await owned_request(request_id, request)
         try:
             body = await request.json()
         except (ValueError, TypeError):
@@ -549,7 +549,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
         request_id: str, request: Request, stream_id: str, canvas_index: int,
         after: int = -1, limit: int = 8,
     ) -> Response:
-        _, _, owner = owned_request(request_id, request)
+        _, _, owner = await owned_request(request_id, request)
         result = video_streams.poll(
             stream_id=stream_id, owner_key_id=owner, request_id=request_id,
             canvas_index=canvas_index, after=after, limit=limit,
@@ -562,7 +562,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
     async def user_chat_native_video_keyframe(request_id: str, request: Request) -> Response:
         if not same_origin_admin_request(request):
             raise HTTPException(status_code=403, detail="Same-origin request required", headers=_PRIVATE_HEADERS)
-        _, _, owner = owned_request(request_id, request)
+        _, _, owner = await owned_request(request_id, request)
         try:
             body = await request.json()
         except (ValueError, TypeError):
@@ -593,7 +593,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
     async def user_chat_native_video_stop(request_id: str, request: Request) -> Response:
         if not same_origin_admin_request(request):
             raise HTTPException(status_code=403, detail="Same-origin request required", headers=_PRIVATE_HEADERS)
-        _, _, owner = owned_request(request_id, request)
+        _, _, owner = await owned_request(request_id, request)
         try:
             body = await request.json()
         except (ValueError, TypeError):
@@ -950,7 +950,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
     async def user_chat_native_content_interaction(request_id: str, request: Request) -> Response:
         if not same_origin_admin_request(request):
             raise HTTPException(status_code=403, detail="Same-origin request required", headers=_PRIVATE_HEADERS)
-        accounts, user, owner = owned_request(request_id, request)
+        accounts, user, owner = await owned_request(request_id, request)
         try:
             body = await request.json()
         except (ValueError, TypeError):
@@ -1186,8 +1186,9 @@ def install_web_chat_features_v1(app: Any) -> Any:
 
     @app.get("/api/user/chat/requests/{request_id}/native-content/events")
     async def user_chat_native_content_events(request_id: str, request: Request) -> StreamingResponse:
-        accounts, user, owner = owned_request(request_id, request)
+        accounts, user, owner = await owned_request(request_id, request)
         telemetry = request.app.state.telemetry
+        initial_row = await asyncio.to_thread(telemetry.get_archived, request_id) or {}
         loader = request.app.state.native_response_snapshot
 
         async def changes():
@@ -1216,7 +1217,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
                         yield "event: native.snapshot\n" + "data: " + json.dumps(
                             current, ensure_ascii=False, separators=(",", ":")
                         ) + "\n\n"
-                    row = telemetry.get(request_id) or {}
+                    row = telemetry.get(request_id) or initial_row
                     status = str(row.get("status") or "").lower()
                     if status in _NATIVE_TERMINAL:
                         if not (status == "completed" and pending_archive_pollable and tick < 720):

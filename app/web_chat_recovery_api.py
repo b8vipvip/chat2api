@@ -222,7 +222,7 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
         if telemetry is None or broker is None:
             _http_error(503, "request recovery unavailable")
 
-        row = telemetry.get(request_id)
+        row = await asyncio.to_thread(telemetry.get_archived, request_id)
         if row is None:
             _http_error(404, "request not found")
         key_id = str(row.get("api_key_id") or "")
@@ -262,6 +262,8 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                 "references": journal_snapshot.get("references") if isinstance(journal_snapshot.get("references"), list) else [],
                 "last_event_id": last_event_id,
                 "updated_at": updated_at,
+                "started_at": row.get("recorded_at"),
+                "finished_at": row.get("finished_at"),
             }
 
         if status in _TERMINAL:
@@ -295,6 +297,8 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                 "last_event_id": last_event_id,
                 "error_code": "request_" + status,
                 "updated_at": updated_at,
+                "started_at": row.get("recorded_at"),
+                "finished_at": row.get("finished_at"),
             }
 
         if status == "recovering":
@@ -454,7 +458,7 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
         journal = getattr(request.app.state, "web_chat_event_journal", None)
         if telemetry is None or broker is None or journal is None:
             _http_error(503, "request replay unavailable")
-        row = telemetry.get(request_id)
+        row = await asyncio.to_thread(telemetry.get_archived, request_id)
         if row is None:
             _http_error(404, "request not found")
         key_id = str(row.get("api_key_id") or "")
@@ -504,13 +508,15 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                 last_id = int(page.get("last_event_id") or 0)
                 if first_id is not None and cursor < int(first_id) - 1:
                     snapshot = await journal.snapshot(request_id, key_id)
-                    latest_row = telemetry.get(request_id) or {}
+                    latest_row = telemetry.get(request_id) or row
                     status_value = str(snapshot.get("terminal_status") or "")
                     if status_value == "completed":
                         payload = {
                             "status": "completed",
                             "terminal": True,
                             "response_text": _completed_delivery_text(latest_row, snapshot),
+                            "started_at": latest_row.get("recorded_at"),
+                            "finished_at": latest_row.get("finished_at"),
                             "references": snapshot.get("references") if isinstance(snapshot.get("references"), list) else [],
                         }
                     elif status_value in {"stalled", "error", "cancelled"}:
@@ -556,7 +562,7 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                     cursor = int(first_id) - 1
 
                 events = page.get("events") if isinstance(page.get("events"), list) else []
-                latest_row = telemetry.get(request_id) or {}
+                latest_row = telemetry.get(request_id) or row
                 latest_status = str(latest_row.get("status") or "").lower()
                 recovering_after_restart = latest_status == "recovering"
                 replay_running = latest_status in {"queued", "running"}
@@ -642,7 +648,7 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                             payload = {}
                     elif event_type in {"delivery.error", "delivery.stalled"} and not payload.get("partial_text"):
                         snapshot = await journal.snapshot(request_id, key_id)
-                        latest_row = telemetry.get(request_id) or {}
+                        latest_row = telemetry.get(request_id) or row
                         payload = {
                             **payload,
                             "partial_text": _best_terminal_text(
@@ -652,6 +658,9 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                                 snapshot.get("worker_partial_text"),
                             ),
                         }
+                    if event_type in {"delivery.completed", "delivery.error", "delivery.cancelled", "delivery.stalled"}:
+                        payload = {**payload, "started_at": latest_row.get("recorded_at"),
+                                   "finished_at": latest_row.get("finished_at")}
                     yield (
                         f"id: {sequence}\nevent: {event_type}\ndata: "
                         + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
@@ -663,7 +672,7 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                     }:
                         return
 
-                latest = telemetry.get(request_id) or {}
+                latest = telemetry.get(request_id) or row
                 latest_status = str(latest.get("status") or "unknown").lower()
                 if latest_status in _TERMINAL:
                     snapshot = await journal.snapshot(request_id, key_id)
@@ -693,6 +702,8 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                             "status": "completed",
                             "terminal": True,
                             "response_text": _completed_delivery_text(latest, snapshot),
+                            "started_at": latest.get("recorded_at"),
+                            "finished_at": latest.get("finished_at"),
                             "references": snapshot.get("references") if isinstance(snapshot.get("references"), list) else [],
                         }
                     else:

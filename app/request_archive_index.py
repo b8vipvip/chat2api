@@ -117,9 +117,10 @@ class RequestArchiveIndex:
                         conn.execute("INSERT OR REPLACE INTO archive_latest VALUES(?,?)", (key, pos))
                     conn.execute("INSERT OR REPLACE INTO archive_state VALUES(1,?,?,?)",
                                  (identity, generation, start))
-                # Writes to JSONL may continue; the index and open descriptor
-                # represent the committed prefix only.
-                yield conn, log, generation, start
+                    # Keep the version selection and offset reads in the same
+                    # transaction as catch-up; another process cannot rebuild
+                    # the index between choosing and materializing a page.
+                    yield conn, log, generation, start
 
     @staticmethod
     def _read(log, pos, length):

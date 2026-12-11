@@ -729,6 +729,7 @@ function requestHistoryRenderPager(total){
 let requestHistoryAppliedFilterQuery=null;
 let requestHistoryAppliedFilterTotal=0;
 async function loadRequests(){
+  if(arguments[0]){requestHistoryPage=0;requestHistorySnapshot='';}
   const sequence=++requestHistoryLatestLoad;
   requestHistoryAppliedFilterQuery=null;
   requestHistoryAppliedFilterTotal=0;
@@ -755,7 +756,6 @@ async function loadRequests(){
   if(parsed)qs.set('since',parsed.iso);
   const filterKey=qs.toString();
   if(requestHistoryPageFilter!==filterKey){requestHistoryPageFilter=filterKey;requestHistoryPage=0;requestHistorySnapshot='';}
-  if(requestHistoryPage===0)requestHistorySnapshot='';
   if(requestHistorySnapshot)qs.set('archive_snapshot',requestHistorySnapshot);
   qs.set('limit',String(requestHistoryPageSize));
   qs.set('offset',String(requestHistoryPage*requestHistoryPageSize));
