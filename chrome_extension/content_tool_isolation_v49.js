@@ -155,7 +155,9 @@
 
   function composerRoot() {
     const editor = document.querySelector("#prompt-textarea");
-    return editor?.closest?.("form") || editor?.parentElement?.parentElement || document.querySelector("form");
+    // Do not inspect an arbitrary login/search form as the chat composer.
+    if (!editor) return null;
+    return editor.closest?.("form") || editor.parentElement?.parentElement || null;
   }
 
   function isSelectedAppControl(node) {
@@ -167,13 +169,22 @@
     const selected = /^(true|selected|checked)$/i.test(String(node?.getAttribute?.("aria-pressed") || ""))
       || /^(true|selected|checked)$/i.test(String(node?.getAttribute?.("aria-checked") || ""))
       || /^(selected|checked|active)$/i.test(String(node?.getAttribute?.("data-state") || ""));
-    const tagged = /(app|plugin|connector)/i.test(testId + " " + className);
+    // "app" is a substring of "wrapper" and many ordinary layout class
+    // names. A wrapper's innerText can also contain the policy prefix or
+    // user prompt mentioning GitHub. Neither is evidence of a selected app.
+    const tagged = /(?:^|[^a-z0-9])(?:apps?|plugins?|connectors?|integrations?)(?:$|[^a-z0-9])/i.test(testId + " " + className);
+    const chipLike = /(?:^|[^a-z0-9])(?:chip|pill|selected)(?:$|[^a-z0-9])/i.test(attrs);
+    const button = String(node?.tagName || "").toUpperCase() === "BUTTON"
+      || node?.getAttribute?.("role") === "button";
+    const editor = node?.id === "prompt-textarea" || node?.getAttribute?.("contenteditable") === "true";
+    if (editor) return false;
     const named = providerLabel.test(label);
     const contextual = integrationContext.test(label);
-    const chipLike = /(chip|pill|selected)/i.test(attrs);
-    return (tagged && (selected || named || contextual || chipLike))
+    // Keep explicit integration chips, selection states and provider buttons
+    // fail-closed. Only noninteractive generic layout wrappers are excluded.
+    return (tagged && (selected || chipLike || (button && (named || contextual))))
       || (selected && (named || contextual || tagged))
-      || (named && (chipLike || String(node?.tagName || "").toUpperCase() === "BUTTON"));
+      || (named && (chipLike || button));
   }
 
   function selectedAppControls(composer) {
@@ -210,9 +221,10 @@
       if (match) unresolvedDialogs += 1;
     }
     return {
+      composer_present: Boolean(composer),
       selected_app_controls: selected.length,
       unresolved_connection_dialogs: unresolvedDialogs,
-      safe_to_dispatch: selected.length === 0 && unresolvedDialogs === 0,
+      safe_to_dispatch: Boolean(composer) && selected.length === 0 && unresolvedDialogs === 0,
     };
   }
 

@@ -113,10 +113,12 @@
     await chrome.storage.local.set({chat2apiRuntimePreflightV71: state.last}).catch(() => {});
   }
   async function toolIsolationPreflight(tabId) {
-    const result = await sendMessageBounded(
-      tabId, {type: "chat2api.tool-isolation.preflight"}, 1000,
-    );
-    const safe = Boolean(
+    // A newly focused/rehydrating page may need more than one event loop
+    // turn to remove a connector chip or return the isolated-world reply.
+    // Retry a read/cleanup preflight, never the request itself.
+    let result = null;
+    let attempts = 0;
+    const isSafe = result => Boolean(
       result?.ok === true
       && Number(result?.version || 0) === 49
       && result?.external_account_tools_policy === "deny"
@@ -125,10 +127,18 @@
       && Number(result?.selected_app_controls || 0) === 0
       && Number(result?.unresolved_connection_dialogs || 0) === 0
     );
-    if (!safe) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      attempts++;
+      result = await sendMessageBounded(tabId, {type: "chat2api.tool-isolation.preflight"}, 1500);
+      if (isSafe(result)) break;
+      if (attempt < 2) await sleep(120);
+    }
+    if (!isSafe(result)) {
       state.tool_isolation_failures += 1;
       const details = {
         received_response: Boolean(result),
+        preflight_attempts: attempts,
+        composer_present: result?.composer_present === true,
         response_version: Number(result?.version || 0),
         response_ok: result?.ok === true,
         external_account_tools_policy: String(result?.external_account_tools_policy || ""),
@@ -151,6 +161,7 @@
         "Worker native connected-app isolation could not be verified; ChatGPT request was blocked before submission",
       );
       error.code = "worker_tool_isolation_preflight_failed";
+      error.stage = "worker-tool-isolation-preflight";
       error.routingDiagnostics = {worker_tool_isolation_preflight_v49: details};
       throw error;
     }

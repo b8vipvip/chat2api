@@ -334,6 +334,7 @@
     } catch (error) {
       const text = String(error?.message || error);
       const diagnostics = {
+        ...(error?.routingDiagnostics || {}),
         error_code: String(error?.code || "chat_routing_failed"),
         error_message: text,
         error_stage: error?.stage || "worker-model-library-routing",

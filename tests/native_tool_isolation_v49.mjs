@@ -87,3 +87,28 @@ test("ordinary built-in web tools are not blocked by the external-account guard"
   assert.equal(h.events.some(event => event?.type === "chat.diagnostics"), false);
   assert.equal(h.events.some(event => event?.type === "chat.tool.call"), true);
 });
+
+
+// A composer layout wrapper or editable draft is not an integration chip.
+// Real selected provider controls remain blocked.
+const isolationSource=fs.readFileSync(new URL("../chrome_extension/content_tool_isolation_v49.js", import.meta.url),"utf8");
+test("ordinary composer wrappers do not masquerade as selected connected apps",()=>{
+  const start=isolationSource.indexOf("  function isSelectedAppControl(");
+  const end=isolationSource.indexOf("  function selectedAppControls(",start);
+  const ctx={
+    visible:()=>true,
+    labelOf:node=>node.label||"",
+    attributesOf:node=>Object.values(node.attrs).join(" "),
+    providerLabel:/github|gmail|slack/i,
+    integrationContext:/plugin|connector|app|integration/i,
+  };
+  vm.createContext(ctx);
+  const classify=vm.runInContext(isolationSource.slice(start,end)+"\nisSelectedAppControl",ctx);
+  const node=(tagName,attrs,label="",id="")=>({tagName,attrs,label,id,getAttribute:key=>attrs[key]||null});
+  assert.equal(classify(node("DIV",{class:"composer-wrapper", "data-testid":"composer-wrapper"},"Plugin policy Github")),false);
+  assert.equal(classify(node("DIV",{contenteditable:"true",class:"ProseMirror app-wrapper"},"GitHub","prompt-textarea")),false);
+  assert.equal(classify(node("BUTTON",{"aria-pressed":"true",class:"app-chip"},"GitHub")),true);
+  assert.equal(classify(node("DIV",{class:"connector-pill"},"Gmail")),true);
+  assert.equal(classify(node("BUTTON",{},"GitHub")),true);
+  assert.equal(classify(node("BUTTON",{"aria-pressed":"true",class:"think-mode"},"Think")),false);
+});
