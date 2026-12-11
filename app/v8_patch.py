@@ -215,6 +215,7 @@ def install_v8_patch(app: FastAPI) -> FastAPI:
     @app.get("/api/admin/requests/logs/batch", dependencies=[Depends(require_admin_key)])
     async def download_recent_request_logs(
         since: str | None = Query(default=None, max_length=64),
+        archive_snapshot: str | None = Query(default=None, max_length=80),
         current_version_only: bool = Query(default=False),
         q: str | None = Query(default=None, max_length=200),
         status: str | None = Query(default=None, max_length=40),
@@ -240,7 +241,7 @@ def install_v8_patch(app: FastAPI) -> FastAPI:
         test_store = getattr(app.state, "test_runs", None)
         test_index = await asyncio.to_thread(request_test_index, test_store, limit=1000, archived=True)
         query_result = await asyncio.to_thread(telemetry.query,
-            include_archived=True, include_raw=True, limit=500, offset=0,
+            include_archived=True, include_raw=True, archive_snapshot=archive_snapshot, limit=500, offset=0,
             q=q, status=status, model=model, since=cutoff,
             source=source, execution_mode=execution_mode,
             playground_request_ids=set(test_index),

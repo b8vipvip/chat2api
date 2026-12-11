@@ -1020,6 +1020,11 @@
         lastEventId: Number.isSafeInteger(message.lastEventId) && message.lastEventId >= 0
           ? Math.min(message.lastEventId, Number.MAX_SAFE_INTEGER) : 0,
       };
+      if(message.role==="assistant"&&typeof message.retryOf==="string")normalized.retryOf=message.retryOf.slice(0,128);
+      if(message.role==="user"&&typeof message.selectedReplyId==="string"&&Number.isSafeInteger(message.replySelectionUpdatedAt)){
+        normalized.selectedReplyId=message.selectedReplyId.slice(0,128);
+        normalized.replySelectionUpdatedAt=message.replySelectionUpdatedAt;
+      }
       if (message.role==='assistant' && !pending && Number.isFinite(Date.parse(message.finishedAt))) normalized.finishedAt=message.finishedAt;
       if (message.role==='assistant' && Number.isFinite(Date.parse(message.startedAt))) normalized.startedAt=message.startedAt;
       if(message.role==="assistant" && ["up","down",""].includes(message.feedback) && Number.isSafeInteger(message.feedbackUpdatedAt)){
@@ -1191,6 +1196,9 @@
           recoveryStatus: typeof message.recoveryStatus === "string" ? message.recoveryStatus : "",
           lastEventId: Number.isSafeInteger(message.lastEventId) && message.lastEventId >= 0
             ? Math.min(message.lastEventId, Number.MAX_SAFE_INTEGER) : 0,
+          ...(message.role==="assistant"&&typeof message.retryOf==="string"?{retryOf:message.retryOf}:{}),
+          ...(message.role==="user"&&typeof message.selectedReplyId==="string"&&Number.isSafeInteger(message.replySelectionUpdatedAt)
+            ?{selectedReplyId:message.selectedReplyId,replySelectionUpdatedAt:message.replySelectionUpdatedAt}:{}),
           ...(message.role==='assistant' && !pending && Number.isFinite(Date.parse(message.finishedAt)) ? {finishedAt:message.finishedAt} : {}),
           ...(message.role==='assistant' && Number.isFinite(Date.parse(message.startedAt)) ? {startedAt:message.startedAt} : {}),
           ...(message.role==="assistant"&&["up","down",""].includes(message.feedback)&&Number.isSafeInteger(message.feedbackUpdatedAt)
@@ -1339,9 +1347,13 @@
         ? message : existing;
       const mergedThinkingSummary = thinkingSource.thinkingSummary || message.thinkingSummary || existing.thinkingSummary || "";
       const feedbackSource=Number(message.feedbackUpdatedAt||0)>Number(existing.feedbackUpdatedAt||0)?message:existing;
+      const selectionSource=Number(message.replySelectionUpdatedAt||0)>Number(existing.replySelectionUpdatedAt||0)?message:existing;
       const withMergedReferences = row => ({
         ...row,
         lastEventId: mergedEventCursor,
+        ...(existing.retryOf||message.retryOf?{retryOf:existing.retryOf||message.retryOf}:{}),
+        ...(selectionSource.selectedReplyId&&Number.isSafeInteger(selectionSource.replySelectionUpdatedAt)
+          ?{selectedReplyId:selectionSource.selectedReplyId,replySelectionUpdatedAt:selectionSource.replySelectionUpdatedAt}:{}),
         ...(Number.isSafeInteger(feedbackSource.feedbackUpdatedAt)&&["up","down",""].includes(feedbackSource.feedback)
           ? {feedback:feedbackSource.feedback,feedbackUpdatedAt:feedbackSource.feedbackUpdatedAt}:{}),
         ...(!row.pending && (existing.finishedAt || message.finishedAt) ? {finishedAt:existing.finishedAt || message.finishedAt} : {}),
@@ -2661,6 +2673,121 @@
     return details;
   }
 
+  function replyVariantGroups(messages) {
+    const groups=new Map();
+    let user=null,assistants=[];
+    const finish=()=>{
+      if(!user)return;
+      const retries=assistants.filter(row=>row.retryOf===user.id);
+      const first=assistants.findIndex(row=>row.retryOf===user.id);
+      if(first<=0)return;
+      const base=assistants[first-1];
+      if(base.retryOf)return;
+      const variants=[base,...retries];
+      const selected=[...variants].reverse().find(row=>row.pending)||
+        variants.find(row=>row.id===user.selectedReplyId)||variants.at(-1);
+      const group={user,variants,selected};
+      for(const row of variants)groups.set(row.id,group);
+    };
+    for(const row of messages){
+      if(row.role==="user"){finish();user=row;assistants=[];}
+      else if(row.role==="assistant")assistants.push(row);
+    }
+    finish();return groups;
+  }
+
+  function selectedReplyMessages(messages) {
+    const groups=replyVariantGroups(messages);
+    return messages.filter(row=>!groups.has(row.id)||groups.get(row.id).selected.id===row.id);
+  }
+
+  function retryUserForMessage(conversation,message) {
+    if(!conversation||!message||message.pending||message.role!=="assistant")return null;
+    const rows=conversation.messages||[], group=replyVariantGroups(rows).get(message.id);
+    let user=null;
+    if(group){
+      if(!group.variants.includes(rows.at(-1)))return null;
+      if(group.variants.some(row=>row.pending||row.toolEvents?.length||String(row.requestId||"").startsWith("req_plugin_")))return null;
+      user=group.user;
+    }else{
+      if(rows.at(-1)!==message)return null;
+      user=rows.at(-2);
+    }
+    if(user?.role!=="user"||!messageText(user).trim()||messageAttachmentIds(user).length||
+        message.toolEvents?.length||String(message.requestId||"").startsWith("req_plugin_")||
+        /@(?:github|gmail)\b/i.test(messageText(user)))return null;
+    return user;
+  }
+
+  function selectReplyVariant(conversation,group,index) {
+    if(state.streaming||state.voiceActive||group.variants.some(row=>row.pending))return;
+    const row=group.variants[index];
+    if(!row||currentConversation()?.id!==conversation.id)return;
+    group.user.selectedReplyId=row.id;
+    group.user.replySelectionUpdatedAt=Math.max(Date.now(),Number(group.user.replySelectionUpdatedAt||0)+1);
+    stopMessageReadAloud();saveHistory();renderMessages();
+    if(row.requestId)void refreshNativeSnapshot(row.requestId).catch(()=>{});
+  }
+
+  async function copyMessageRichText(body,plain) {
+    if(typeof ClipboardItem==="function"&&typeof navigator.clipboard?.write==="function"&&body?.cloneNode){
+      try{
+        const clone=body.cloneNode(true);
+        clone.querySelectorAll("script,style,iframe,object,embed,form,button,input,select,textarea,video,audio,canvas,svg").forEach(node=>node.remove());
+        clone.querySelectorAll("img").forEach(node=>node.replaceWith(document.createTextNode("[图片]")));
+        clone.querySelectorAll("*").forEach(node=>{
+          const href=node.tagName==="A"?node.getAttribute("href"):null;
+          for(const attr of [...node.attributes])if(!["colspan","rowspan"].includes(attr.name))node.removeAttribute(attr.name);
+          if(href&&/^https?:\/\//i.test(href)&&! /\/api\//i.test(href))node.setAttribute("href",href);
+        });
+        await navigator.clipboard.write([new ClipboardItem({
+          "text/plain":new Blob([plain],{type:"text/plain"}),
+          "text/html":new Blob([clone.innerHTML],{type:"text/html"}),
+        })]);return;
+      }catch{}
+    }
+    await navigator.clipboard.writeText(plain);
+  }
+
+  function showMessageShareDialog(conversation,message) {
+    if(!state.user||state.user.is_guest){toast("登录后才可以创建分享链接");return;}
+    const owner=String(state.user.user_id);
+    const dialog=document.createElement("dialog");dialog.className="message-share-dialog";
+    dialog.setAttribute("aria-label","分享回复");
+    const title=document.createElement("h3");title.textContent="分享回复";
+    const warning=document.createElement("p");warning.textContent="创建后，任何持有链接的人都能看到这条回复的文字，链接7天后失效。不会共享其他消息或私有附件。请确认文字中没有敏感信息。";
+    const url=document.createElement("input");url.readOnly=true;url.hidden=true;url.setAttribute("aria-label","分享链接");
+    const status=document.createElement("p");status.setAttribute("role","status");
+    const actions=document.createElement("div");actions.className="message-share-actions";
+    const make=(text,fn)=>{const button=document.createElement("button");button.type="button";button.textContent=text;button.onclick=fn;actions.appendChild(button);return button;};
+    const endpoint="/api/user/chat/conversations/"+encodeURIComponent(conversation.id)+"/messages/"+encodeURIComponent(message.id)+"/share";
+    let busy=false;
+    const request=async(method)=>{
+      if(busy||String(state.user?.user_id||"")!==owner)return;
+      busy=true;create.disabled=true;revoke.disabled=true;status.textContent="";
+      try{
+        if(method==="POST")await syncConversationToServer(conversation.id);
+        const {response,result}=await fetchConversationMutation(endpoint,{method,credentials:"same-origin",
+          headers:{"Content-Type":"application/json","Accept":"application/json","X-Chat2API-User-ID":owner},
+          ...(method==="POST"?{body:JSON.stringify({confirm:true})}:{})});
+        if(String(state.user?.user_id||"")!==owner||!dialog.open)return;
+        if(!response.ok)throw new Error(result.detail||"分享操作失败");
+        if(method==="DELETE"){url.value="";url.hidden=true;copy.disabled=true;status.textContent="该回复的所有分享链接已撤销";return;}
+        if(!/^\/chat\/share\/[A-Za-z0-9_-]{43}$/.test(result.share_url||""))throw new Error("分享链接格式无效");
+        url.value=window.location.origin+result.share_url;url.hidden=false;copy.disabled=false;
+        status.textContent="分享链接已创建，有效期7天";
+      }catch(error){status.textContent=String(error?.message||error);}
+      finally{busy=false;create.disabled=false;revoke.disabled=false;}
+    };
+    const create=make("创建公开链接",()=>void request("POST"));
+    const copy=make("复制链接",async()=>{try{await navigator.clipboard.writeText(url.value);status.textContent="链接已复制";}catch{url.select();status.textContent="请手动复制链接";}});copy.disabled=true;
+    const revoke=make("撤销全部链接",()=>void request("DELETE"));
+    make("关闭",()=>dialog.close());
+    dialog.append(title,warning,url,status,actions);
+    dialog.addEventListener("close",()=>dialog.remove(),{once:true});
+    document.body.appendChild(dialog);dialog.showModal();
+  }
+
   function updateReadAloudButtons() {
     if(typeof document.querySelectorAll!=="function")return;
     for(const button of document.querySelectorAll("[data-read-aloud-id]")){
@@ -2724,14 +2851,17 @@
         reusable.set(identity.message.id,child);
     }
     const articles=[];
+    const variantGroups=typeof replyVariantGroups==="function"?replyVariantGroups(conversation.messages):new Map();
     showOnly("chatScreen");
     conversation.messages.forEach((message) => {
+      const replyGroup=variantGroups.get(message.id);
+      if(replyGroup&&replyGroup.selected.id!==message.id)return;
       const snapshot=message.role==="assistant" ? nativeSnapshotForMessage(message) : null;
       const cacheable=Boolean(snapshot?.finality==="verified-final" && !message.pending &&
         message.recoveryStatus==="completed" && message.id!==state.streamingMessageId);
       const fingerprint=cacheable?JSON.stringify([message.content,message.createdAt,message.references,
         message.toolEvents,message.recoveryStatus,message.thinkingSummary,message.thinkingSteps,message.startedAt,message.finishedAt,message.feedback,message.feedbackUpdatedAt,
-        referencesForMessage(message)]):"";
+        replyGroup?.variants.map(row=>row.id),referencesForMessage(message)]):"";
       const existing=cacheable?reusable.get(message.id):null;
       const previous=existing?.chat2apiNativeIdentity;
       if(previous?.message===message && previous.snapshot===snapshot && previous.fingerprint===fingerprint){
@@ -2942,7 +3072,8 @@
             ...messageFileAttachments(message).map((file) => "[文件附件: " + file.filename + "]"),
             ...(referenceLines.length ? ["", "引用来源", ...referenceLines] : []),
           ].filter(Boolean).join("\n");
-          await navigator.clipboard.writeText(copied);
+          if(typeof copyMessageRichText==="function")await copyMessageRichText(body,copied);
+          else await navigator.clipboard.writeText(copied);
           toast("消息已复制");
         }
         catch { toast("无法访问剪贴板"); }
@@ -2970,10 +3101,22 @@
         function updateFeedback(){const value=currentFeedback();up.setAttribute('aria-pressed',String(value==='up'));down.setAttribute('aria-pressed',String(value==='down'));}
         updateFeedback();
         const speak=action('speak','朗读',()=>toggleMessageReadAloud(message));speak.dataset.readAloudId=message.id;
-        action('share','分享此回复文字',async()=>{const value=citationTextForMessage(message);if(!value){toast('没有可分享的文字');return;}try{if(navigator.share){await navigator.share({title:conversation.title,text:value});}else{await navigator.clipboard.writeText(value);toast('回复文字已复制，可粘贴分享');}}catch(error){if(error?.name!=='AbortError')toast('分享失败');}});
-        const index=conversation.messages.indexOf(message), previous=conversation.messages[index-1];
-        const canRetry=()=>!state.streaming&&!state.voiceActive&&currentConversation()?.id===conversation.id&&conversation.messages.at(-1)===message&&previous?.role==='user'&&Boolean(messageText(previous).trim())&&!messageAttachmentIds(previous).length&&!message.toolEvents?.length&&!/@(?:github|gmail)\b/i.test(messageText(previous))&&!state.selectedPlugins?.length;
-        const retry=action('retry','重试（生成新一轮回复）',()=>{if(canRetry())void sendMessage(messageText(previous));});
+        action('share','分享回复',()=>showMessageShareDialog(conversation,message));
+        const retryUser=()=>typeof retryUserForMessage==="function"?retryUserForMessage(conversation,message):null;
+        const canRetry=()=>!state.streaming&&!state.voiceActive&&currentConversation()?.id===conversation.id
+          &&!!retryUser()&&!state.selectedPlugins?.length&&!state.pendingImages?.length&&!state.pendingFiles?.length;
+        const retry=action('retry','重新生成此回复',()=>{const user=retryUser();if(canRetry()&&user)void sendMessage(messageText(user),null,{conversationId:conversation.id,messageId:message.id});});
+        if(replyGroup){
+          const index=replyGroup.variants.findIndex(row=>row.id===message.id);
+          const previous=document.createElement("button"),next=document.createElement("button"),label=document.createElement("span");
+          previous.type=next.type="button";previous.className=next.className="message-version-nav";
+          previous.textContent="‹";next.textContent="›";previous.setAttribute("aria-label","上一版回复");next.setAttribute("aria-label","下一版回复");
+          label.className="message-version-label";label.textContent=(index+1)+" / "+replyGroup.variants.length;
+          previous.disabled=index<=0||state.streaming||state.voiceActive;next.disabled=index>=replyGroup.variants.length-1||state.streaming||state.voiceActive;
+          previous.onclick=()=>selectReplyVariant(conversation,replyGroup,index-1);
+          next.onclick=()=>selectReplyVariant(conversation,replyGroup,index+1);
+          actions.append(previous,label,next);
+        }
         article.chat2apiRefreshMessageActions=()=>{retry.disabled=!canRetry();updateFeedback();
           const playing=state.readAloud?.messageId===message.id;speak.setAttribute('aria-pressed',String(playing));speak.title=playing?'停止朗读':'朗读';speak.setAttribute('aria-label',speak.title);};
         article.chat2apiRefreshMessageActions();
@@ -8732,7 +8875,7 @@
     return evidence;
   }
 
-  async function sendMessage(text, resumeFrom = null) {
+  async function sendMessage(text, resumeFrom = null, retryFrom = null) {
     if (state.voiceActive) { toast("请先结束实时语音，再发送普通聊天消息。"); return; }
     const requestModelId = selectAvailableTextModel(currentConversation()) ||
       ((state.modelCatalogLoading || state.modelCatalogFailed)
@@ -8767,7 +8910,13 @@
       .filter(provider => ["github","gmail"].includes(provider)).slice(0,2);
     const extendedGithubToolBudget = turnPluginProviders.includes("github")
       && (isGithubAccountRepositoryRequest(clean) || isGithubWriteTaskRequest(clean));
+    if(state.streaming)return;
     const conversation = currentConversation() || createConversation();
+    const retryMessage=retryFrom&&retryFrom.conversationId===conversation.id?conversation.messages.find(row=>row.id===retryFrom.messageId):null;
+    const retryUser=retryMessage?retryUserForMessage(conversation,retryMessage):null;
+    if(retryFrom&&(!retryUser||turnPluginProviders.length||state.pendingImages.length||state.pendingFiles.length)){
+      toast("该回复不能安全重新生成，请先结束插件或附件操作");return;
+    }
     const resumedEvidence = resumeFrom ? buildPluginResumeEvidence(resumeFrom) : [];
     if (resumeFrom && (conversation.messages.at(-1) !== resumeFrom ||
         !resumedEvidence.length || state.pendingImages.length || state.pendingFiles.length)) {
@@ -8853,14 +9002,19 @@
       }));
       const userParts = [...(clean ? [{type:"text",text:clean}] : []), ...imageParts, ...fileParts];
       const userContent = userParts.length ? userParts : clean;
-      userMessage = {id:id(),role:"user",content:userContent,createdAt:new Date().toISOString()};
+      userMessage = retryUser || {id:id(),role:"user",content:userContent,createdAt:new Date().toISOString()};
       state.forceScrollToBottom = true;
-      conversation.messages.push(userMessage);
+      if(!retryUser)conversation.messages.push(userMessage);
       autoTitle(conversation);
       const pluginPlanning = !resumeFrom && turnPluginProviders.length > 0;
       assistant = {id:id(),role:"assistant",content:"",createdAt:new Date().toISOString(),requestId:pluginPlanning ? "" : requestId,pending:true,recoveryStatus:pluginPlanning ? "tool_planning" : "streaming",toolEvents:[],lastEventId:0,
         ...(pluginPlanning ? {thinkingSummary:"正在等待服务端接手插件任务。",thinkingSteps:["已将插件任务提交给服务端。"]} : {}),
         ...(extendedGithubToolBudget ? {toolEventLimit:36} : {})};
+      if(retryUser){
+        assistant.retryOf=retryUser.id;
+        retryUser.selectedReplyId=assistant.id;
+        retryUser.replySelectionUpdatedAt=Math.max(Date.now(),Number(retryUser.replySelectionUpdatedAt||0)+1);
+      }
       conversation.messages.push(assistant);
       state.recoveryController = makeRecoveryController(conversation, assistant);
       state.activeRequestRecord = {request_id:requestId, assistant_message_id:assistant.id};
@@ -8882,7 +9036,7 @@
       resizeComposer();
       renderAll();
 
-      let messages = conversation.messages
+      let messages = selectedReplyMessages(conversation.messages)
         .filter((message) => message.id !== assistant.id)
         .map((message) => ({role:message.role,content:message.content}));
       if (resumeFrom) {

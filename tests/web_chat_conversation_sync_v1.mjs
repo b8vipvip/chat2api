@@ -1198,3 +1198,19 @@ test("unsynced older conversation survives the recent cache boundary",()=>{
   assert.equal(retain(rows).length,16);
   assert.equal(retain(rows).at(-1).id,"dirty");
 });
+
+
+
+test("reply variants retain the original answer but use one selected answer as context",()=>{
+  const start=source.indexOf("  function replyVariantGroups(");
+  const end=source.indexOf("  function retryUserForMessage(",start);
+  const ctx=vm.createContext({});
+  const selected=vm.runInContext(source.slice(start,end)+"\nselectedReplyMessages",ctx);
+  const rows=[{id:"u",role:"user",selectedReplyId:"a1"},{id:"a1",role:"assistant",content:"old"},
+    {id:"a2",role:"assistant",retryOf:"u",content:"new"},{id:"u2",role:"user"}];
+  assert.deepEqual(Array.from(selected(rows),r=>r.id),["u","a1","u2"]);
+  rows[0].selectedReplyId="a2";
+  assert.deepEqual(Array.from(selected(rows),r=>r.id),["u","a2","u2"]);
+  rows[2].pending=true;rows[0].selectedReplyId="a1";
+  assert.deepEqual(Array.from(selected(rows),r=>r.id),["u","a2","u2"]);
+});

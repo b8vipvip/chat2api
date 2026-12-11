@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import html
+import secrets
 import json
 import re
 import sqlite3
@@ -16,12 +18,13 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 
 from .admin_auth import same_origin_admin_request
 from .private_storage import secure_private_sqlite_files
 from .user_commerce import USER_SESSION_COOKIE
 from .chat_tool_references_v1 import normalize_tool_references
+from .web_chat_reply_variants import reply_variant_groups
 
 _PRIVATE_HEADERS = {"Cache-Control": "private, no-store", "Vary": "Cookie"}
 _CONVERSATION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
@@ -441,6 +444,15 @@ def normalize_conversation(
             "recoveryStatus": recovery_status,
             "lastEventId": last_event_id,
         }
+        if role == "assistant" and isinstance(message.get("retryOf"), str) and _MESSAGE_ID_RE.fullmatch(message["retryOf"]):
+            normalized_message["retryOf"] = message["retryOf"]
+        if role == "user":
+            selection = message.get("selectedReplyId")
+            selection_at = message.get("replySelectionUpdatedAt")
+            if (isinstance(selection, str) and _MESSAGE_ID_RE.fullmatch(selection)
+                    and type(selection_at) is int and 0 < selection_at <= int(time.time()*1000)+300000):
+                normalized_message["selectedReplyId"] = selection
+                normalized_message["replySelectionUpdatedAt"] = selection_at
         if role == 'assistant' and not pending:
             finished_at = _bounded_string(message.get('finishedAt', ''), 'message finishedAt', 80, default='')
             started_at = _bounded_string(message.get('startedAt', ''), 'message startedAt', 80, default='')
@@ -490,6 +502,23 @@ def normalize_conversation(
         if message_references:
             normalized_message["references"] = message_references
         messages.append(normalized_message)
+    # An old client can trim the first user message from its bounded history.
+    # Discard only dangling variant metadata, never the actual answer records.
+    user = None
+    for message in messages:
+        if message["role"] == "user":
+            user = message
+        elif message.get("retryOf") and (user is None or message["retryOf"] != user["id"]):
+            message.pop("retryOf", None)
+    groups = reply_variant_groups(messages)
+    for message in messages:
+        if message.get("retryOf") and message["id"] not in groups:
+            message.pop("retryOf", None)
+        if message.get("selectedReplyId"):
+            group = groups.get(message["selectedReplyId"])
+            if not group or group[0]["id"] != message["id"]:
+                message.pop("selectedReplyId", None)
+                message.pop("replySelectionUpdatedAt", None)
     if not messages:
         raise ValueError("conversation has no persistable messages")
     if has_attachments and not api_key_id:
@@ -548,6 +577,18 @@ class WebChatConversationStoreV1:
             connection.execute("""
                 CREATE INDEX IF NOT EXISTS idx_web_chat_conversation_catalog
                 ON web_chat_conversations(user_id, deleted, updated_at DESC, conversation_id ASC)
+            """)
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS web_chat_message_shares (
+                    token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL,
+                    conversation_id TEXT NOT NULL, message_id TEXT NOT NULL,
+                    body TEXT NOT NULL, created_at INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL
+                )
+            """)
+            connection.execute("""
+                CREATE INDEX IF NOT EXISTS idx_web_chat_message_shares_owner
+                ON web_chat_message_shares(user_id, conversation_id, message_id)
             """)
             connection.execute("""
                 CREATE TABLE IF NOT EXISTS web_chat_file_references (
@@ -1607,6 +1648,69 @@ class WebChatConversationStoreV1:
             ).fetchall()
             return [self._decode(row) for row in rows if row is not None]
 
+    def create_message_share(self, user_id: str, conversation_id: str, message_id: str) -> dict[str, Any]:
+        """Public, explicitly created, revocable seven-day text-only snapshot."""
+        if not _CONVERSATION_ID_RE.fullmatch(conversation_id) or not _MESSAGE_ID_RE.fullmatch(message_id):
+            raise LookupError("message not found")
+        now = int(time.time())
+        with self.lock, closing(self._connect()) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            stored = connection.execute(
+                "SELECT revision,deleted,payload FROM web_chat_conversations "
+                "WHERE user_id=? AND conversation_id=? AND deleted=0",
+                (user_id, conversation_id)).fetchone()
+            row = self._decode(stored)
+            message = next((item for item in (row or {}).get("messages", [])
+                            if item.get("id")==message_id and item.get("role")=="assistant"
+                            and not item.get("pending")), None)
+            if not message or not isinstance(message.get("content"), str):
+                raise LookupError("message not found")
+            # Share only the text. Never publish owner-token-bearing archive
+            # URLs, native snapshots, attachments, or private conversation IDs.
+            body = re.sub(
+                r"(?:https?://[^/\s<>'\"]+)?/api/(?:media|generated-files|files|user/chat/(?:media|generated-files|files))"
+                r"(?:/[^\s<>'\"\]\)}]*)?",
+                "[私有附件未共享]", message["content"], flags=re.IGNORECASE)
+            body = re.sub(r"(?:sandbox:|blob:)[^\s<>'\"\]\)}]+", "[私有附件未共享]", body)
+            if not body.strip():
+                raise ValueError("no shareable text")
+            connection.execute("DELETE FROM web_chat_message_shares WHERE expires_at<=?", (now,))
+            count = connection.execute(
+                "SELECT COUNT(*) FROM web_chat_message_shares WHERE user_id=?",
+                (user_id,)).fetchone()[0]
+            if count >= 1000:
+                raise ValueError("share limit reached; revoke old links")
+            token = secrets.token_urlsafe(32)
+            digest = hashlib.sha256(token.encode("ascii")).hexdigest()
+            expires = now+7*86400
+            connection.execute("INSERT INTO web_chat_message_shares VALUES (?,?,?,?,?,?,?)",
+                               (digest,user_id,conversation_id,message_id,body,now,expires))
+            connection.commit()
+        return {"share_url": "/chat/share/"+token, "expires_at": expires}
+
+    def revoke_message_shares(self, user_id: str, conversation_id: str, message_id: str) -> int:
+        if not _CONVERSATION_ID_RE.fullmatch(conversation_id) or not _MESSAGE_ID_RE.fullmatch(message_id):
+            raise LookupError("message not found")
+        with self.lock, closing(self._connect()) as connection:
+            changed = connection.execute(
+                "DELETE FROM web_chat_message_shares WHERE user_id=? AND conversation_id=? AND message_id=?",
+                (user_id,conversation_id,message_id)).rowcount
+            connection.commit()
+            return changed
+
+    def read_message_share(self, token: str) -> str | None:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+            return None
+        digest = hashlib.sha256(token.encode("ascii")).hexdigest()
+        with self.lock, closing(self._connect()) as connection:
+            row = connection.execute(
+                """SELECT s.body FROM web_chat_message_shares s
+                   JOIN web_chat_conversations c ON c.user_id=s.user_id
+                      AND c.conversation_id=s.conversation_id AND c.deleted=0
+                   WHERE s.token_hash=? AND s.expires_at>?""",
+                (digest,int(time.time()))).fetchone()
+            return str(row["body"]) if row else None
+
     def catalog_for_user(self, user_id: str, limit: int = 30, cursor: str = "") -> dict[str, Any]:
         """Metadata-only keyset pagination; never serialize message bodies."""
         if type(limit) is not int or not 1 <= limit <= 100:
@@ -2434,6 +2538,52 @@ def install_web_chat_conversations_v1(app: FastAPI) -> None:
         except (TypeError, ValueError):
             raise HTTPException(status_code=422, detail="search query or limit is invalid", headers=_PRIVATE_HEADERS)
         return JSONResponse({"data": rows}, headers=_PRIVATE_HEADERS)
+
+    @app.post("/api/user/chat/conversations/{conversation_id}/messages/{message_id}/share")
+    async def create_user_chat_message_share(conversation_id: str, message_id: str, request: Request):
+        _, user = current_user(request)
+        if user.get("is_guest") or not same_origin_admin_request(request):
+            raise HTTPException(status_code=403, detail="authenticated same-origin request required", headers=_PRIVATE_HEADERS)
+        try:
+            body = json.loads(await _read_bounded_request_body(request, 1024))
+        except (ValueError, TypeError, UnicodeDecodeError):
+            body = {}
+        if not isinstance(body, dict) or body.get("confirm") is not True:
+            raise HTTPException(status_code=422, detail="explicit public sharing confirmation required", headers=_PRIVATE_HEADERS)
+        try:
+            result = await asyncio.to_thread(store.create_message_share, str(user["user_id"]), conversation_id, message_id)
+        except LookupError:
+            raise HTTPException(status_code=404, detail="message not found or not yet synchronized", headers=_PRIVATE_HEADERS)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error), headers=_PRIVATE_HEADERS)
+        return JSONResponse(result, status_code=201, headers=_PRIVATE_HEADERS)
+
+    @app.delete("/api/user/chat/conversations/{conversation_id}/messages/{message_id}/share")
+    async def revoke_user_chat_message_shares(conversation_id: str, message_id: str, request: Request):
+        _, user = current_user(request)
+        if not same_origin_admin_request(request):
+            raise HTTPException(status_code=403, detail="same-origin request required", headers=_PRIVATE_HEADERS)
+        try:
+            count = await asyncio.to_thread(store.revoke_message_shares, str(user["user_id"]), conversation_id, message_id)
+        except LookupError:
+            raise HTTPException(status_code=404, detail="message not found", headers=_PRIVATE_HEADERS)
+        return JSONResponse({"revoked":count}, headers=_PRIVATE_HEADERS)
+
+    @app.get("/chat/share/{token}", include_in_schema=False)
+    async def public_chat_message_share(token: str):
+        body = await asyncio.to_thread(store.read_message_share, token)
+        headers = {**_PRIVATE_HEADERS, "X-Robots-Tag":"noindex, nofollow",
+                   "Referrer-Policy":"no-referrer",
+                   "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"}
+        if body is None:
+            return HTMLResponse("<!doctype html><meta charset=utf-8><title>分享已失效</title><p>分享链接不存在、已撤销或已过期。</p>",
+                                status_code=404, headers=headers)
+        return HTMLResponse("<!doctype html><html lang=zh-CN><meta charset=utf-8>"
+            "<meta name=viewport content='width=device-width,initial-scale=1'>"
+            "<title>共享回复</title><style>body{margin:40px auto;padding:0 20px;max-width:760px;font:16px/1.65 system-ui}"
+            "pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}</style>"
+            "<h1>共享回复</h1><p>仅共享此条回复的文字，私有附件不包含在内。</p><pre>"
+            + html.escape(body) + "</pre></html>", headers=headers)
 
     @app.get("/api/user/chat/conversations/{conversation_id}")
     async def user_chat_conversation_detail(conversation_id: str, request: Request):

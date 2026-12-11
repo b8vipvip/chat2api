@@ -1624,3 +1624,37 @@ def test_feedback_metadata_does_not_reorder_recent_history(tmp_path):
     ok,updated=store.upsert("usr_owner",row,saved["revision"])
     assert ok and updated["updatedAt"]==saved["updatedAt"]
     assert store.get_for_user("usr_owner",row["id"])["messages"][1]["feedback"]=="up"
+
+
+
+def test_reply_variants_select_only_one_answer_for_model_context():
+    from app.web_chat_reply_variants import selected_reply_messages
+    rows=[
+        {"id":"user_1","role":"user","content":"question","selectedReplyId":"reply_1"},
+        {"id":"reply_1","role":"assistant","content":"original"},
+        {"id":"reply_2","role":"assistant","retryOf":"user_1","content":"regenerated"},
+        {"id":"user_2","role":"user","content":"follow up"},
+    ]
+    assert [r["id"] for r in selected_reply_messages(rows)]==["user_1","reply_1","user_2"]
+    rows[0]["selectedReplyId"]="reply_2"
+    assert [r["id"] for r in selected_reply_messages(rows)]==["user_1","reply_2","user_2"]
+
+
+def test_public_share_is_text_only_owner_scoped_and_revocable(tmp_path):
+    store=WebChatConversationStoreV1(tmp_path)
+    row=_conversation("c2a_share_0001")
+    row["messages"][1]["content"]="answer https://chat.example/api/media/private_id/private_token [file](/api/generated-files/gen_abcdefgh/secret)"
+    ok,_=store.upsert("usr_owner",row,0)
+    assert ok
+    import pytest
+    with pytest.raises(LookupError):
+        store.create_message_share("usr_other",row["id"],row["messages"][1]["id"])
+    share=store.create_message_share("usr_owner",row["id"],row["messages"][1]["id"])
+    token=share["share_url"].rsplit("/",1)[1]
+    body=store.read_message_share(token)
+    assert body.startswith("answer")
+    assert "private_token" not in body and "/secret" not in body
+    assert store.revoke_message_shares("usr_other",row["id"],row["messages"][1]["id"])==0
+    assert store.read_message_share(token)==body
+    assert store.revoke_message_shares("usr_owner",row["id"],row["messages"][1]["id"])==1
+    assert store.read_message_share(token) is None

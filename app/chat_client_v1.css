@@ -823,3 +823,11 @@ html,body{width:100%;height:100%;min-height:0;overflow:hidden}
 .conversation-catalog-more{width:100%;min-height:34px;background:transparent;color:var(--muted);border:0;border-radius:7px;cursor:pointer;font:inherit}
 .conversation-catalog-more:hover{background:var(--panel-hover)}
 .conversation-catalog-more:disabled{opacity:.55;cursor:default}
+
+.message-version-nav{border:0;background:transparent;color:var(--muted);font-size:20px;padding:1px 5px;cursor:pointer}
+.message-version-nav:disabled{opacity:.35;cursor:default}
+.message-version-label{color:var(--muted);font-size:12px;white-space:nowrap}
+.message-share-dialog{max-width:min(92vw,480px);padding:22px;border:1px solid var(--line);border-radius:14px;background:var(--panel);color:var(--text)}
+.message-share-dialog::backdrop{background:#0007}
+.message-share-dialog input{width:100%;box-sizing:border-box;padding:9px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--text)}
+.message-share-actions{display:flex;gap:8px;flex-wrap:wrap}.message-share-actions button{padding:7px 10px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--text);cursor:pointer}

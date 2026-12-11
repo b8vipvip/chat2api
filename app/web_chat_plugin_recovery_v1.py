@@ -19,6 +19,7 @@ from fastapi import HTTPException, Request
 
 from .models import ChatCompletionRequest
 from .chat_tool_references_v1 import normalize_tool_references
+from .web_chat_reply_variants import selected_reply_messages
 from .plugin_connections_v1 import plugin_connection_binding
 from .web_chat_identity_v1 import resolve_owned_web_chat_principal, web_chat_model_decision
 
@@ -1778,7 +1779,7 @@ def _conversation_file_ids(app, user_id, conversation):
 
 def _messages(conversation, mid):
     messages = []
-    for row in conversation.get("messages",[]):
+    for row in selected_reply_messages(conversation.get("messages",[])):
         if row.get("id")==mid:
             break
         if row.get("role") in {"user","assistant"} and row.get("content") and not row.get("pending"):

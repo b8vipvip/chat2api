@@ -692,7 +692,8 @@ function requestHistoryEnsureControls(){
           throw new Error('当前筛选结果为空，没有可导出的请求日志');
         status('正在打包筛选命中的请求日志（共 '+requestHistoryAppliedFilterTotal+' 条，本次最多500条）…');
         await requestHistoryDownload(
-          '/api/admin/requests/logs/batch?'+requestHistoryAppliedFilterQuery,
+          '/api/admin/requests/logs/batch?'+requestHistoryAppliedFilterQuery+
+          (requestHistorySnapshot?'&archive_snapshot='+encodeURIComponent(requestHistorySnapshot):''),
           'chat2api-request-logs-filtered.zip');
         status('仅包含当前筛选结果的日志 ZIP 已下载','ok');
       }catch(error){status(String(error?.message||error),'bad');}
