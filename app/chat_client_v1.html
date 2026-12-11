@@ -36,7 +36,8 @@
         <span aria-hidden="true">⌕</span>
         <input id="conversationSearch" type="search" placeholder="搜索对话" autocomplete="off">
       </label>
-      <div class="history-label">最近</div>
+      <div class="history-label history-controls"><span id="historyLabel">最近</span><button type="button" id="archiveHistoryButton" title="查看归档聊天" aria-pressed="false">归档</button></div>
+      <select id="historyProjectFilter" class="history-project-filter" aria-label="筛选项目" hidden><option value="">全部项目</option></select>
       <nav class="conversation-list" id="conversationList" aria-label="历史对话"></nav>
       <div class="sidebar-account" id="sidebarAccount" hidden>
         <div class="account-row">
@@ -77,6 +78,18 @@
       <header class="topbar">
         <div class="topbar-left">
           <button class="icon-button mobile-menu sidebar-expand" id="openSidebar" type="button" aria-label="展开侧栏" aria-controls="sidebar" aria-expanded="false" title="展开侧栏"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
+          <div class="conversation-heading" id="conversationHeading" hidden>
+            <button type="button" id="conversationTitleButton" class="conversation-heading-trigger" aria-expanded="false" aria-controls="conversationTitleMenu"><span id="conversationHeadingText"></span><span aria-hidden="true">⌄</span></button>
+            <div id="conversationTitleMenu" class="conversation-heading-menu" hidden>
+              <button type="button" data-conversation-action="rename"><span aria-hidden="true">✎</span>重命名</button>
+              <button type="button" data-conversation-action="pin"><span aria-hidden="true">♧</span><span data-action-label>置顶</span></button>
+              <button type="button" data-conversation-action="lock"><span aria-hidden="true">▣</span><span data-action-label>锁定</span></button>
+              <button type="button" data-conversation-action="share"><span aria-hidden="true">⇧</span>分享</button>
+              <button type="button" data-conversation-action="archive"><span aria-hidden="true">▤</span><span data-action-label>归档</span></button>
+              <button type="button" data-conversation-action="delete" class="conversation-menu-danger"><span aria-hidden="true">×</span>删除</button>
+              <hr><button type="button" data-conversation-action="project"><span aria-hidden="true">▱</span>移至项目</button>
+            </div>
+          </div>
           <span class="connection-state" id="connectionState">连接中</span>
         </div>
         <div class="topbar-theme-control">

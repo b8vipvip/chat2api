@@ -714,6 +714,7 @@
       if (node) node.classList.toggle("hidden", name !== view);
     });
     if(view!=="chatScreen"&&$("jumpToBottom"))$("jumpToBottom").hidden=true;
+    if(view==="authRequired"||view==="serviceUnavailable"){if($("conversationHeading"))$("conversationHeading").hidden=true;}
     $("composerArea").classList.toggle("hidden",
       view === "authRequired" || view === "serviceUnavailable" ||
       view === "pluginsScreen" || view === "libraryScreen");
@@ -1045,6 +1046,7 @@
     return {
       id: row.id.slice(0, 128),
       title: String(row.title || "新对话").slice(0, 80),
+      ...(row.organization ? {organization: {...row.organization}} : {}),
       model: String(row.model || state.selectedModel).slice(0, 120),
       apiKeyId: hasSavedAttachments && typeof row.apiKeyId === "string" ? row.apiKeyId.slice(0, 128) : "",
       createdAt: String(row.createdAt || new Date().toISOString()),
@@ -1421,6 +1423,7 @@
     return {
       ...serverRow,
       ...base,
+      ...(serverRow.organization || localRow.organization ? {organization:serverRow.organization || {}} : {}),
       messages: [...messages.values()].sort((a, b) =>
         String(a.createdAt || "").localeCompare(String(b.createdAt || ""))).slice(-MAX_MESSAGES),
       serverRevision: Number(serverRow.serverRevision || 0),
@@ -1587,7 +1590,7 @@
           body:JSON.stringify({known:Object.fromEntries(knownEntries.slice(start,start+50))}),
         }));
         if(!response.ok||!Array.isArray(result.data))throw new Error("invalid conversation delta");
-        for(const row of result.data){
+        for(const row of [...result.data,...(Array.isArray(result.pinned)?result.pinned:[])]){
           const old=collected.get(row.id);
           if(!old||Number(row.revision||0)>=Number(old.revision||0))collected.set(row.id,row);
         }
@@ -2024,6 +2027,7 @@
     }
     const conversation = state.conversations.find((row) => row.id === conversationId);
     if (!conversation) return;
+    if (conversation.organization?.locked) {toast("请先解锁聊天再删除。");return;}
     if (state.streaming && conversationId === state.streamingConversationId) {
       toast("当前对话正在生成；请先停止生成再删除。");
       return;
@@ -2056,6 +2060,7 @@
     conversation.updatedAt = new Date().toISOString();
     saveHistory();
     renderSidebar();
+    if(typeof updateConversationHeading==="function")updateConversationHeading();
   }
 
   function hydrateSearchConversation(row) {
@@ -2237,21 +2242,34 @@
       for(const local of localRows){
         const remote=catalog.get(local.id);
         if(!remote||state.dirtyConversationIds?.has(local.id)||Number(local.serverRevision||0)>=Number(remote.serverRevision||0))
-          catalog.set(local.id,local);
+          catalog.set(local.id,remote&&Number(remote.serverRevision||0)>Number(local.serverRevision||0)?{...local,organization:remote.organization}:local);
       }
     }
     const ordered = (catalog?[...catalog.values()]:serverRows).filter(row =>
       (row.catalogOnly||hasPersistableConversation(row)) &&
       !state.pendingConversationDeletes?.has(row.id)).sort(compareRecentConversations);
-    const rows = query||catalog ? ordered : ordered.slice(0,MAX_CONVERSATIONS);
+    const filter = $("historyProjectFilter");
+    const projects = [...new Set(ordered.map(row=>row.organization?.project).filter(Boolean))].sort();
+    if (filter) {
+      const selected = filter.value;
+      filter.replaceChildren(new Option("全部项目",""), ...projects.map(name=>new Option(name,name)));
+      filter.value=projects.includes(selected)?selected:"";
+      filter.hidden=!projects.length;
+    }
+    const visible=ordered.filter(row=>Boolean(row.organization?.archived)===Boolean(state.showArchived)
+      && (!filter?.value||row.organization?.project===filter.value));
+    const rows=(query||catalog?visible:visible.slice(0,MAX_CONVERSATIONS)).sort((a,b)=>
+      Number(Boolean(b.organization?.pinned))-Number(Boolean(a.organization?.pinned))||compareRecentConversations(a,b));
     if (!rows.length) {
       const empty = document.createElement("div");
       empty.className = "muted-empty";
       empty.textContent = query ? "没有匹配的对话" : "还没有对话";
       root.appendChild(empty);
-      return;
     }
+    let lastGroup="";
     rows.forEach((conversation) => {
+      const group=state.showArchived?"":conversation.organization?.pinned?"置顶":"最近";
+      if(group!==lastGroup&&rows.some(row=>row.organization?.pinned)){const label=document.createElement("div");label.className="conversation-section-label";label.textContent=group;root.appendChild(label);lastGroup=group;}
       const item = document.createElement("div");
       item.className = "conversation-item" + (conversation.id === state.activeConversationId ? " active" : "");
       const open = document.createElement("a");
@@ -2282,6 +2300,8 @@
         const selected = query ? hydrateSearchConversation(conversation) : conversation;
         if (selected) deleteConversation(selected.id);
       });
+      if(conversation.organization?.locked){remove.disabled=true;remove.title="请先解锁";}
+      if(conversation.organization?.pinned||conversation.organization?.locked){const mark=document.createElement("span");mark.className="conversation-status-icon";mark.textContent=conversation.organization.locked?"▣":"♧";mark.title=conversation.organization.locked?"已锁定":"已置顶";item.append(mark);}
       item.append(open, remove);
       root.appendChild(item);
     });
@@ -2782,14 +2802,14 @@
     if(!state.user||state.user.is_guest){toast("登录后才可以创建分享链接");return;}
     const owner=String(state.user.user_id);
     const dialog=document.createElement("dialog");dialog.className="message-share-dialog";
-    dialog.setAttribute("aria-label","分享回复");
-    const title=document.createElement("h3");title.textContent="分享回复";
-    const warning=document.createElement("p");warning.textContent="创建后，任何持有链接的人都能看到这条回复的文字，链接7天后失效。不会共享其他消息或私有附件。请确认文字中没有敏感信息。";
+    dialog.setAttribute("aria-label",message?"分享回复":"分享聊天");
+    const title=document.createElement("h3");title.textContent=message?"分享回复":"分享聊天";
+    const warning=document.createElement("p");warning.textContent=message?"创建后，任何持有链接的人都能看到这条回复的文字，链接7天后失效。不会共享其他消息或私有附件。请确认文字中没有敏感信息。":"创建后，任何持有链接的人都能看到此聊天已完成消息的文字快照，7天后失效。不会共享私有附件，请确认没有敏感信息。";
     const url=document.createElement("input");url.readOnly=true;url.hidden=true;url.setAttribute("aria-label","分享链接");
     const status=document.createElement("p");status.setAttribute("role","status");
     const actions=document.createElement("div");actions.className="message-share-actions";
     const make=(text,fn)=>{const button=document.createElement("button");button.type="button";button.textContent=text;button.onclick=fn;actions.appendChild(button);return button;};
-    const endpoint="/api/user/chat/conversations/"+encodeURIComponent(conversation.id)+"/messages/"+encodeURIComponent(message.id)+"/share";
+    const endpoint="/api/user/chat/conversations/"+encodeURIComponent(conversation.id)+"/messages/"+encodeURIComponent(message?.id||"conversation_snapshot_v1")+"/share";
     let busy=false;
     const request=async(method)=>{
       if(busy||String(state.user?.user_id||"")!==owner)return;
@@ -2801,7 +2821,7 @@
           ...(method==="POST"?{body:JSON.stringify({confirm:true})}:{})});
         if(String(state.user?.user_id||"")!==owner||!dialog.open)return;
         if(!response.ok)throw new Error(result.detail||"分享操作失败");
-        if(method==="DELETE"){url.value="";url.hidden=true;copy.disabled=true;status.textContent="该回复的所有分享链接已撤销";return;}
+        if(method==="DELETE"){url.value="";url.hidden=true;copy.disabled=true;status.textContent="所有对应分享链接已撤销";return;}
         if(!/^\/chat\/share\/[A-Za-z0-9_-]{43}$/.test(result.share_url||""))throw new Error("分享链接格式无效");
         url.value=window.location.origin+result.share_url;url.hidden=false;copy.disabled=false;
         status.textContent="分享链接已创建，有效期7天";
@@ -3177,6 +3197,7 @@
     if (stickToBottom) screen.scrollTop = screen.scrollHeight;
     else screen.scrollTop = previousScrollTop;
     if(typeof updateJumpToBottom==="function")updateJumpToBottom();
+    if(typeof updateConversationHeading==="function")updateConversationHeading();
     // Enforce the active rich-content budget on every reconciliation, not
     // only on user scroll; long streams can append hundreds of replies while
     // the viewport remains pinned to the bottom.
@@ -6314,6 +6335,54 @@
     }
   }
 
+  function updateConversationHeading() {
+    const heading=$("conversationHeading"),conversation=currentConversation();
+    if(!heading)return;
+    heading.hidden=Boolean(state.sidebarPage)||!hasPersistableConversation(conversation);
+    if(heading.hidden){closeConversationMenu();return;}
+    $("conversationHeadingText").textContent=conversation.title||"新对话";
+    const menu=$("conversationTitleMenu"),org=conversation.organization||{};
+    for(const button of menu.querySelectorAll("[data-conversation-action]")){
+      const action=button.dataset.conversationAction,label=button.querySelector("[data-action-label]");
+      if(label)label.textContent=action==="pin"?(org.pinned?"取消置顶":"置顶"):action==="lock"?(org.locked?"解锁":"锁定"):(org.archived?"取消归档":"归档");
+      button.disabled=action==="delete"&&Boolean(org.locked)||action==="share"&&Boolean(state.user?.is_guest);
+    }
+  }
+
+  function closeConversationMenu() {
+    const menu=$("conversationTitleMenu");
+    if(menu)menu.hidden=true;
+    $("conversationTitleButton")?.setAttribute("aria-expanded","false");
+  }
+
+  async function changeConversationOrganization(conversation,patch) {
+    const owner=String(state.user?.user_id||"");
+    if(!owner||!state.remoteSyncReady){toast("请先完成会话同步。");return;}
+    if(state.organizationBusy)return;
+    state.organizationBusy=true;
+    try{
+      await syncConversationToServer(conversation.id);
+      const pending=state.remoteSyncInFlight.get(conversation.id);
+      if(pending)await pending;
+      const {response,result}=await fetchConversationMutation("/api/user/chat/conversations/"+encodeURIComponent(conversation.id)+"/organization",{
+        method:"PATCH",credentials:"same-origin",headers:{"Content-Type":"application/json","Accept":"application/json","X-Chat2API-User-ID":owner},
+        body:JSON.stringify(patch)});
+      if(String(state.user?.user_id||"")!==owner)return;
+      if(!response.ok)throw Error(result.detail||"操作失败");
+      const local=state.conversations.find(row=>row.id===conversation.id);
+      if(local)local.organization=result.organization;
+      const catalog=state.catalogRows?.get(conversation.id);
+      if(catalog){catalog.organization=result.organization;catalog.serverRevision=result.revision;}
+      for(const row of state.searchResults||[])if(row.id===conversation.id)row.organization=result.organization;
+      persistHistorySnapshot();
+      renderAll();
+      void loadConversationCatalog(true);
+      void pullConversationDelta();
+      toast("已保存");
+    }catch(error){toast(String(error?.message||error));}
+    finally{state.organizationBusy=false;}
+  }
+
   function renderAll() {
     // Delete/import/recovery can select another owner key without going
     // through setActiveConversation. Refresh immediately instead of leaving
@@ -6325,6 +6394,7 @@
     if (typeof updatePluginPickerButton === "function") updatePluginPickerButton();
     renderSidebar();
     syncSidebarNav();
+    updateConversationHeading();
     if (state.sidebarPage === "plugins") {
       showOnly("pluginsScreen");
       void loadPluginCatalog();
@@ -9750,6 +9820,45 @@
   if(typeof ResizeObserver==="function"){
     const observer=new ResizeObserver(updateJumpToBottom);observer.observe($("chatScreen"));observer.observe($("messages"));
   }
+  $("archiveHistoryButton").addEventListener("click",()=>{
+    state.showArchived=!state.showArchived;
+    $("historyLabel").textContent=state.showArchived?"已归档":"最近";
+    $("archiveHistoryButton").textContent=state.showArchived?"返回":"归档";
+    $("archiveHistoryButton").setAttribute("aria-pressed",String(state.showArchived));
+    renderSidebar();$("conversationList").scrollTop=0;
+  });
+  $("historyProjectFilter").addEventListener("change",()=>{renderSidebar();$("conversationList").scrollTop=0;});
+  $("conversationTitleButton").addEventListener("click",()=>{
+    const menu=$("conversationTitleMenu");menu.hidden=!menu.hidden;
+    $("conversationTitleButton").setAttribute("aria-expanded",String(!menu.hidden));
+    if(!menu.hidden)updateConversationHeading();
+  });
+  document.addEventListener("pointerdown",event=>{
+    if(!$("conversationHeading").contains(event.target))closeConversationMenu();
+  });
+  document.addEventListener("keydown",event=>{
+    if(event.key==="Escape"&&!$("conversationTitleMenu").hidden){closeConversationMenu();$("conversationTitleButton").focus();}
+  });
+  $("conversationTitleMenu").addEventListener("click",event=>{
+    const button=event.target.closest("[data-conversation-action]"),row=currentConversation();
+    if(!button||button.disabled||!row)return;
+    closeConversationMenu();
+    const org=row.organization||{};
+    switch(button.dataset.conversationAction){
+      case "rename":renameConversation(row.id);break;
+      case "pin":void changeConversationOrganization(row,{pinned:!org.pinned});break;
+      case "lock":void changeConversationOrganization(row,{locked:!org.locked});break;
+      case "archive":void changeConversationOrganization(row,{archived:!org.archived});break;
+      case "share":showMessageShareDialog(row,null);break;
+      case "delete":deleteConversation(row.id);break;
+      case "project":{
+        const projects=[...new Set([...state.catalogRows.values(),...state.conversations].map(item=>item.organization?.project).filter(Boolean))];
+        const name=window.prompt("输入项目名称（留空移出项目）"+(projects.length?"。现有项目："+projects.join("、"):""),org.project||"");
+        if(name!==null)void changeConversationOrganization(row,{project:name.trim().slice(0,80)});
+        break;
+      }
+    }
+  });
   $("conversationSearch").addEventListener("input", onConversationSearchInput);
   $("exportJsonButton").addEventListener("click", exportConversationJson);
   $("importButton").addEventListener("click", () => $("conversationImportInput").click());

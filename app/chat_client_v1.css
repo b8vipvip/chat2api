@@ -847,3 +847,25 @@ body.sidebar-collapsed .sidebar-expand{display:grid}
 .jump-bottom:hover{background:var(--panel-hover)}
 .jump-bottom[hidden]{display:none!important}
 @media(max-width:760px){.sidebar-collapse,.sidebar-expand{display:grid}}
+
+.topbar-left{flex:1;min-width:0}
+.conversation-heading{position:relative;min-width:0;max-width:min(460px,55vw)}
+.conversation-heading-trigger{display:flex;align-items:center;gap:8px;max-width:100%;padding:7px 10px;border:0;border-radius:8px;background:transparent;color:var(--text);font-size:15px;cursor:pointer}
+.conversation-heading-trigger:hover,.conversation-heading-trigger[aria-expanded=true]{background:var(--panel-hover)}
+#conversationHeadingText{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.conversation-heading-menu{position:absolute;top:calc(100% + 4px);left:0;min-width:210px;padding:6px;background:var(--bg);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);z-index:40}
+.conversation-heading-menu button{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:9px;border:0;background:transparent;border-radius:8px;cursor:pointer}
+.conversation-heading-menu button:hover:not(:disabled){background:var(--panel-hover)}
+.conversation-heading-menu button:disabled{opacity:.45;cursor:not-allowed}
+.conversation-heading-menu button>span:first-child{width:20px;text-align:center;font-size:18px}
+.conversation-menu-danger{color:var(--danger)}
+.conversation-heading-menu hr{border:0;border-top:1px solid var(--line);margin:5px}
+.topbar{z-index:12}
+.conversation-heading[hidden],.conversation-heading-menu[hidden],.history-project-filter[hidden]{display:none!important}
+.history-controls{display:flex;align-items:center;justify-content:space-between;gap:4px}
+.history-controls button{border:0;background:transparent;color:var(--muted);border-radius:6px;font:inherit;cursor:pointer;padding:2px 5px}
+.history-controls button:hover,.history-controls button[aria-pressed=true]{background:var(--panel-hover);color:var(--text)}
+.history-project-filter{margin:0 8px;border:1px solid var(--line);border-radius:6px;background:var(--sidebar);color:var(--text);min-width:0;font-size:12px}
+.conversation-section-label{padding:7px 9px 2px;font-size:11px;color:var(--muted);flex:0 0 auto}
+.conversation-status-icon{font-size:12px;color:var(--muted);flex:0 0 auto}
+@media(max-width:760px){.conversation-heading{max-width:min(45vw,300px)}}
