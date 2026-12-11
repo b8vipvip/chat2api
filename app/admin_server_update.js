@@ -189,6 +189,7 @@
     $("updPin").textContent = running && operation === "pin" ? "定版中…" : "定版";
     $("updUseBuildCache").disabled = running;
     document.querySelectorAll("[data-pin-restore]").forEach(node => { node.disabled = running || node.dataset.available !== "1"; });
+    document.querySelectorAll('[data-pin-remove]').forEach(node=>{node.disabled=running;});
     lastState = state;
   }
 
@@ -306,7 +307,15 @@
           alert("提交恢复任务失败：" + (error?.message || error));
         }
       });
-      card.append(info, restore);
+      const remove=document.createElement('button');
+      remove.className='action';remove.textContent='移除定版';remove.dataset.pinRemove='1';remove.disabled=updateRunning;
+      remove.addEventListener('click',async()=>{
+        if(updateRunning||!confirm('永久移除此定版备份？不会影响当前运行版本，但此备份将不能用于恢复。'))return;
+        remove.disabled=true;
+        try{await callApi('/api/admin/server-update/pins/remove',{method:'POST',body:{pin_id:pin.id,confirm:true}});active=true;await loadOverview(false);pollStatus();}
+        catch(error){remove.disabled=false;alert('移除定版失败：'+(error?.message||error));}
+      });
+      card.append(info, restore, remove);
       root.appendChild(card);
     });
   }

@@ -372,6 +372,19 @@ def install_server_update_patch(app: FastAPI) -> FastAPI:
             raise HTTPException(409,"定版备份缺失或未通过完整性校验，拒绝恢复")
         return queue_host_operation("restore",{"pin_id":pin_id,"version":SERVER_RUNTIME_VERSION},use_build_cache=True)
 
+    @app.post('/api/admin/server-update/pins/remove')
+    async def server_update_remove_pin(request: Request) -> JSONResponse:
+        admin(request)
+        try: body=await request.json()
+        except Exception: body={}
+        if not isinstance(body,dict) or body.get('confirm') is not True:
+            raise HTTPException(400,'移除定版需要明确确认')
+        pin_id=str(body.get('pin_id') or '')
+        if not PIN_ID_PATTERN.fullmatch(pin_id): raise HTTPException(400,'无效的定版 ID')
+        if not any(item['id']==pin_id for item in _pinned_releases(_data_dir(app))):
+            raise HTTPException(404,'找不到指定的定版记录')
+        return queue_host_operation('remove-pin',{'pin_id':pin_id})
+
     @app.get("/api/admin/server-update/pins")
     async def server_update_pins(request: Request) -> dict[str,Any]:
         admin(request)

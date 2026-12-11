@@ -126,6 +126,28 @@ def verify_pin(worktree: Path,data_dir: Path,pin_id: str) -> dict[str,Any]:
         _git(worktree,"cat-file","-e",f"{sha}^{{commit}}")
     return entry
 
+def remove_pin(data_dir: Path,pin_id: str) -> dict[str,Any]:
+    if not PIN_ID_RE.fullmatch(pin_id): raise ValueError('Invalid pin ID')
+    data_dir=Path(data_dir); directory=_pin_dir(data_dir); pins=_load_index(data_dir)
+    entry=next((item for item in pins if item.get('id')==pin_id),None)
+    if entry is None: raise FileNotFoundError('找不到指定的定版记录')
+    expected=f'{pin_id}.bundle'
+    if entry.get('bundle_file')!=expected: raise ValueError('定版备份路径无效')
+    bundle=directory/expected
+    try: metadata=bundle.lstat()
+    except FileNotFoundError: metadata=None
+    if metadata is not None and (not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink!=1):
+        raise RuntimeError('定版备份必须是单链接普通文件')
+    # Host updater serializes pin/restore/removal. Commit the index first;
+    # a crash can leave an unlisted orphan but never a restorable broken entry.
+    write_json_atomic(data_dir/'server-pinned-releases.json',{'schema':SCHEMA,'pins':[item for item in pins if item.get('id')!=pin_id]})
+    bundle.unlink(missing_ok=True)
+    dfd=os.open(directory,os.O_RDONLY|getattr(os,'O_DIRECTORY',0)|getattr(os,'O_NOFOLLOW',0))
+    try: os.fsync(dfd)
+    finally: os.close(dfd)
+    return {'id':pin_id,'removed':True}
+
+
 def _main() -> int:
     parser=argparse.ArgumentParser(); commands=parser.add_subparsers(dest="command",required=True)
     create=commands.add_parser("create"); create.add_argument("--worktree",type=Path,required=True)
@@ -134,10 +156,12 @@ def _main() -> int:
     create.add_argument("--name",default=""); create.add_argument("--kind",choices=("manual","automatic-rollback"),default="manual")
     verify=commands.add_parser("verify"); verify.add_argument("--worktree",type=Path,required=True)
     verify.add_argument("--data-dir",type=Path,required=True); verify.add_argument("--pin-id",required=True)
+    remove=commands.add_parser('remove'); remove.add_argument('--data-dir',type=Path,required=True); remove.add_argument('--pin-id',required=True)
     args=parser.parse_args()
     if args.command=="create":
         result=create_pin(args.worktree,args.data_dir,pin_id=args.pin_id,commit_sha=args.commit,version=args.version,name=args.name,kind=args.kind)
-    else: result=verify_pin(args.worktree,args.data_dir,args.pin_id)
+    elif args.command=='verify': result=verify_pin(args.worktree,args.data_dir,args.pin_id)
+    else: result=remove_pin(args.data_dir,args.pin_id)
     import json
     print(json.dumps(result,ensure_ascii=False,sort_keys=True)); return 0
 

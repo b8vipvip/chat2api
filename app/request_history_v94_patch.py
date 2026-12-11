@@ -712,6 +712,19 @@ function requestHistoryEnsureControls(){
   }
 }
 let requestHistoryLatestLoad=0;
+let requestHistoryPage=0;
+let requestHistoryPageSize=100;
+let requestHistoryPageFilter='';
+function requestHistoryRenderPager(total){
+  const body=$('rqBody');const table=body?.closest('table');if(!table)return;
+  let pager=document.getElementById('rqPager');
+  if(!pager){pager=document.createElement('div');pager.id='rqPager';pager.style.cssText='display:flex;align-items:center;justify-content:flex-end;gap:10px;flex-wrap:wrap;padding:10px 0';table.parentElement.insertAdjacentElement('afterend',pager);}
+  pager.replaceChildren();const pages=Math.max(1,Math.ceil(total/requestHistoryPageSize));
+  const label=document.createElement('span');label.className='muted';label.textContent=`共 ${total} 条 · 第 ${requestHistoryPage+1} / ${pages} 页`;
+  const button=(text,page,disabled)=>{const el=document.createElement('button');el.type='button';el.className='action';el.textContent=text;el.disabled=disabled;el.onclick=()=>{requestHistoryPage=page;void loadRequests();};return el;};
+  const size=document.createElement('select');size.setAttribute('aria-label','每页条数');for(const n of [50,100,200]){const option=document.createElement('option');option.value=String(n);option.textContent=`${n} 条/页`;size.appendChild(option);}size.value=String(requestHistoryPageSize);size.onchange=()=>{requestHistoryPageSize=Number(size.value);requestHistoryPage=0;void loadRequests();};
+  pager.append(label,size,button('首页',0,requestHistoryPage===0),button('上一页',requestHistoryPage-1,requestHistoryPage===0),button('下一页',requestHistoryPage+1,requestHistoryPage+1>=pages),button('末页',pages-1,requestHistoryPage+1>=pages));
+}
 let requestHistoryAppliedFilterQuery=null;
 let requestHistoryAppliedFilterTotal=0;
 async function loadRequests(){
@@ -739,7 +752,10 @@ async function loadRequests(){
     return false;
   }
   if(parsed)qs.set('since',parsed.iso);
-  qs.set('limit','100');
+  const filterKey=qs.toString();
+  if(requestHistoryPageFilter!==filterKey){requestHistoryPageFilter=filterKey;requestHistoryPage=0;}
+  qs.set('limit',String(requestHistoryPageSize));
+  qs.set('offset',String(requestHistoryPage*requestHistoryPageSize));
   body.replaceChildren();
   const loading=document.createElement('tr'),loadingCell=document.createElement('td');
   loadingCell.colSpan=14;loadingCell.className='muted';loadingCell.textContent='正在读取请求记录…';
@@ -789,8 +805,12 @@ async function loadRequests(){
     }))throw new Error('服务端返回了早于起始时间的记录，请检查版本或刷新页面');
     const withoutLimit=new URLSearchParams(qs);
     withoutLimit.delete('limit');
+    withoutLimit.delete('offset');
     requestHistoryAppliedFilterQuery=withoutLimit.toString();
     requestHistoryAppliedFilterTotal=Number(d?.total)||0;
+    const lastPage=Math.max(0,Math.ceil(requestHistoryAppliedFilterTotal/requestHistoryPageSize)-1);
+    if(requestHistoryPage>lastPage){requestHistoryPage=lastPage;return await loadRequests();}
+    requestHistoryRenderPager(requestHistoryAppliedFilterTotal);
     const fragment=document.createDocumentFragment();
     for(const r of rows){
       const tr=document.createElement('tr');

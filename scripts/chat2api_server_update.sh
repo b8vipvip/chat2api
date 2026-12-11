@@ -630,8 +630,19 @@ case "$REQUEST_ACTION" in
   update) write_status "running" "starting" "2" "主机更新助手已接管更新任务" ;;
   pin) CI_STATUS="not_required"; write_status "running" "starting" "2" "主机更新助手已接管定版任务" ;;
   restore) write_status "running" "starting" "2" "主机更新助手已接管定版恢复任务" ;;
+  remove-pin) CI_STATUS="not_required"; write_status "running" "starting" "2" "主机更新助手已接管定版移除任务" ;;
   *) log "unsupported updater action: $REQUEST_ACTION"; exit 74 ;;
 esac
+
+if [[ "$REQUEST_ACTION" == "remove-pin" ]]; then
+  [[ "$REQUEST_PIN_ID" =~ ^pin_[0-9a-f]{18}$ ]] || exit 74
+  python3 "$APP_DIR/scripts/chat2api_server_pins.py" remove --data-dir "$DATA_DIR" --pin-id "$REQUEST_PIN_ID"
+  write_status "succeeded" "completed" "100" "定版已移除，当前运行服务未变更"
+  UPDATE_SUCCEEDED="true"
+  trap - EXIT
+  cleanup
+  exit 0
+fi
 
 write_status "running" "preflight" "8" "正在检查 Git、Docker Compose 与工作区"
 [[ -d "$APP_DIR/.git" ]] || { log "missing git repository at $APP_DIR"; exit 2; }

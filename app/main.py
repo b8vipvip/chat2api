@@ -1275,7 +1275,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/admin/requests/{request_id}/probes", dependencies=[Depends(require_admin_key)])
     async def request_probe_events(request_id: str) -> dict[str, Any]:
-        if not telemetry.get(request_id):
+        if not await asyncio.to_thread(telemetry.get_archived, request_id):
             raise HTTPException(status_code=404, detail="Unknown request")
         try:
             return {"summary": worker_probes.summary(request_id),
@@ -1288,7 +1288,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Privileged visual evidence for a specific request. The tree is already
         # schema-validated and bounded; never expose credential-bearing asset
         # URLs in an exported layout diagnostic.
-        row = telemetry.get(request_id)
+        row = await asyncio.to_thread(telemetry.get_archived, request_id)
         if not row or not row.get("api_key_id"):
             raise HTTPException(status_code=404, detail="Unknown request")
         try:
@@ -1341,7 +1341,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/admin/requests/{request_id}/native-dom-evidence", dependencies=[Depends(require_admin_key)])
     async def admin_request_native_dom_evidence(request_id: str) -> Response:
-        row=telemetry.get(request_id)
+        row=await asyncio.to_thread(telemetry.get_archived, request_id)
         if not row:
             raise HTTPException(status_code=404, detail="Unknown request")
         try:
@@ -1356,7 +1356,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/admin/requests/{request_id}/probes/download", dependencies=[Depends(require_admin_key)])
     async def request_probe_download(request_id: str) -> Response:
-        row = telemetry.get(request_id)
+        row = await asyncio.to_thread(telemetry.get_archived, request_id)
         if not row:
             raise HTTPException(status_code=404, detail="Unknown request")
         try:
@@ -1520,8 +1520,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         test_index = request_test_index(test_runs, limit=test_runs.items.maxlen or 300)
         test_ids = set(test_index)
-        result = telemetry.query(
-            limit=limit, offset=offset, status=status_filter, model=model,
+        result = await asyncio.to_thread(telemetry.query,
+            include_archived=True, limit=limit, offset=offset, status=status_filter, model=model,
             key_id=key_id, q=q, since=cutoff, source=source,
             execution_mode=execution_mode,
             playground_request_ids=test_ids,
@@ -1684,7 +1684,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/admin/requests/{request_id}", dependencies=[Depends(require_admin_key)])
     async def admin_request_detail(request_id: str) -> dict[str, object]:
-        row = telemetry.get(request_id)
+        row = await asyncio.to_thread(telemetry.get_archived, request_id)
         if not row:
             raise HTTPException(status_code=404, detail="Request record not found")
         # Terminal records snapshot file processing. A later admin view must
@@ -4753,7 +4753,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/admin/requests/{request_id}/media/{file_id}", dependencies=[Depends(require_admin_key)])
     async def admin_request_media(request_id: str, file_id: str) -> Response:
         """Serve an archived image only when it belongs to the requested row."""
-        row = telemetry.get(request_id)
+        row = await asyncio.to_thread(telemetry.get_archived, request_id)
         media = (row or {}).get("response_media")
         if not isinstance(media, list) or not any(
             isinstance(item, dict) and item.get("file_id") == file_id for item in media
