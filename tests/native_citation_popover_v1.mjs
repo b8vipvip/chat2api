@@ -146,4 +146,17 @@ for (const callback of viewListeners.scroll || []) callback({target:outside});
 assert.equal(popover.dataset.open, "false", "external scrolling dismisses dialog");
 assert.equal(trigger.getAttribute("aria-expanded"), "false");
 
+view.innerWidth = 320;
+view.innerHeight = 240;
+trigger.getBoundingClientRect = () => ({left:290, right:310, top:200, bottom:220, width:20, height:20});
+popover.getBoundingClientRect = () => ({height:224});
+trigger.dispatch("click", {preventDefault() {}, stopPropagation() {}});
+assert.equal(popover.dataset.open, "true");
+assert.equal(popover.style.maxWidth, "296px");
+assert.equal(popover.style.maxHeight, "224px");
+assert.equal(popover.style.boxSizing, "border-box");
+assert.equal(popover.style.overflowY, "auto");
+assert.equal(popover.style.left, "16px");
+assert.equal(popover.style.top, "8px");
+
 console.log("native-citation-popover-interaction-passed");
