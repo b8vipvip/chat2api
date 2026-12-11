@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -46,14 +47,19 @@ def test_release_versions_are_explicit_and_consistent() -> None:
     contract71 = read("chrome_extension/content_runtime_contract_v71.js")
     package = read("app/__init__.py")
     project = read("pyproject.toml")
-    assert 'SERVER_RUNTIME_VERSION = "0.22.347"' in runtime
-    assert 'CHROME_BRIDGE_BUNDLE_VERSION = "0.22.347"' in runtime
-    assert manifest["version"] == "0.22.347"
-    assert 'bundle: "0.22.347"' in marker
-    assert 'bundle: "0.22.347"' in marker71
-    assert 'REQUIRED_BUNDLE = "0.22.347"' in preflight
-    assert 'REQUIRED_BUNDLE = "0.22.347"' in contract
-    assert 'REQUIRED_BUNDLE = "0.22.347"' in contract71
+    # The unified release may advance, but every independently shipped copy
+    # must still advertise that exact version.
+    release_match = re.search(r'^RELEASE_VERSION = "(\d+\.\d+\.\d+)"$', runtime, re.MULTILINE)
+    assert release_match is not None, "runtime must declare an explicit release version"
+    release = release_match.group(1)
+    for name in ("SERVER_RUNTIME_VERSION", "CHROME_BRIDGE_VERSION", "CHROME_BRIDGE_BUNDLE_VERSION"):
+        assert re.findall(rf'^{name} = "(.*?)"$', runtime, re.MULTILINE) == [release], name
+    assert manifest["version"] == release
+    assert f'bundle: "{release}"' in marker
+    assert f'bundle: "{release}"' in marker71
+    assert f'REQUIRED_BUNDLE = "{release}"' in preflight
+    assert f'REQUIRED_BUNDLE = "{release}"' in contract
+    assert f'REQUIRED_BUNDLE = "{release}"' in contract71
     assert '__version__ = "0.7.4"' in package
     assert 'version = "0.7.4"' in project
 
