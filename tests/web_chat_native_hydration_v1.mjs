@@ -63,16 +63,32 @@ assert.deepEqual(streams,[]);
 const switchStart = source.indexOf("  function setActiveConversation(");
 const switchEnd = source.indexOf("  function deleteConversation(",switchStart);
 assert.ok(switchStart >= 0 && switchEnd > switchStart);
+const urlSyncStart = source.indexOf("  function setSidebarLocation(");
+const urlSyncEnd = source.indexOf("  function createConversation(",urlSyncStart);
+assert.ok(urlSyncStart >= 0 && urlSyncEnd > urlSyncStart);
+const location = {href:"https://chat.example/chat?view=new&keep=1#history"};
+const historyState = {restoreScroll:true};
+const historyUpdates = [];
+const history = {
+  state:historyState,
+  replaceState(value, title, url) {
+    assert.equal(value,historyState);
+    assert.equal(title,"");
+    assert.equal(url.origin,"https://chat.example");
+    location.href = url.href;
+    historyUpdates.push(url.href);
+  },
+};
 let rendered = 0;
 let lastRequestedConversation = "";
 const modelSelectorStart = source.indexOf("  function selectAvailableTextModel(");
 const modelSelectorEnd = source.indexOf("  async function loadModels(",modelSelectorStart);
 assert.ok(modelSelectorStart >= 0 && modelSelectorEnd > modelSelectorStart);
 const switchConversation = vm.runInNewContext(
-  source.slice(modelSelectorStart,modelSelectorEnd) + source.slice(switchStart,switchEnd) +
-  "\nsetActiveConversation",
+  source.slice(modelSelectorStart,modelSelectorEnd) + source.slice(urlSyncStart,urlSyncEnd) +
+  source.slice(switchStart,switchEnd) + "\nsetActiveConversation",
   {
-    state,
+    state, URL, window:{location,history},
     toast(){throw Error("switch should be allowed");},
     currentConversation:()=>state.conversations.find(c=>c.id === state.activeConversationId),
     $:()=>({value:""}),
@@ -92,6 +108,8 @@ await new Promise(resolve=>setImmediate(resolve));
 assert.equal(rendered,1);
 assert.equal(state.activeConversationId,older.id);
 assert.equal(lastRequestedConversation,older.id);
+assert.deepEqual(historyUpdates,["https://chat.example/chat?keep=1&conversation=older-conversation#history"],
+  "a sidebar switch replaces the stale draft route without losing unrelated URL state");
 assert.deepEqual(fetched,["older-30",...Array.from({length:8},(_,index)=>"older-" + (index + 22))],
   "switching must hydrate the pending request plus only the latest eight completed snapshots");
 assert.deepEqual(streams,["older-30"],

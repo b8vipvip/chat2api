@@ -46,6 +46,8 @@ async function send(chunks, close = true, onCancel = () => {}, scenario = {}) {
     cancel: onCancel,
   });
   const node = {value: "", classList: {add() {}, remove() {}}, focus() {}};
+  const sidebarAttributes = new Map();
+  const newChatLink = {setAttribute: (name, value) => sidebarAttributes.set(name, value)};
   const context = vm.createContext({
     MAX_ASSISTANT_MESSAGE_CHARS:assistantLimit,
     ASSISTANT_TRUNCATION_NOTICE:assistantNotice,
@@ -57,6 +59,7 @@ async function send(chunks, close = true, onCancel = () => {}, scenario = {}) {
       selectedModel: "test-model",
       models: [{id:"test-model",capabilities:["text"]}],
       streaming: false,
+      voiceActive: false,
       selectedPlugins: pluginScenario ? ["github"] : [],
       remoteSyncReady:pluginScenario,storageKey:"user-a",
       remoteSyncInFlight:new Map(),remoteSyncTimers:new Map(),remoteSyncFingerprints:new Map(),
@@ -112,7 +115,7 @@ async function send(chunks, close = true, onCancel = () => {}, scenario = {}) {
       throw new Error("planner interrupted");
     },
     toast: (message) => messages.push(message),
-    $: () => node,
+    $: (name) => name === "newChatButton" ? newChatLink : node,
     autoTitle() {},
     saveHistory() {},
     resizeComposer() {},
@@ -138,6 +141,8 @@ async function send(chunks, close = true, onCancel = () => {}, scenario = {}) {
   assert.ok(!sendSource.includes("void streamNativeContent(requestId);"));
   const sendMessage = vm.runInContext(sendSource + "\nsendMessage", context);
   await sendMessage("test question");
+  assert.equal(sidebarAttributes.get("aria-disabled"), "false",
+    "ordinary generation must leave the new-chat link available");
   // The production client deliberately starts recovery without blocking sendMessage.
   // Let its Promise chain settle before asserting the user-visible recovery notice.
   await new Promise((resolve) => setImmediate(resolve));

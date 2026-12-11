@@ -38,6 +38,8 @@ const conversation = {messages: []};
 const notices = [];
 let polls = 0;
 const node = {classList: {add() {}, remove() {}}, focus() {}};
+const sidebarAttributes = new Map();
+const newChatLink = {setAttribute: (name, value) => sidebarAttributes.set(name, value)};
 const body = new ReadableStream({
   start(controller) {
     const stream = 'data: {"error":{"type":"browser_error","message":"Worker failed"}}\r\n\r\ndata: [DONE]\r\n\r\n';
@@ -46,7 +48,7 @@ const body = new ReadableStream({
   },
 });
 const context = {
-  state: {webChatKeyId: 'key-a', webChatScopes: ['chat', 'models'], user: {user_id: 'user-a'}, selectedModel: 'model', models: [{id:'model', capabilities:['text']}], pendingImages: [], pendingImagesConversationId: '', pendingFiles: [], pendingFilesConversationId: ''},
+  state: {voiceActive: false, webChatKeyId: 'key-a', webChatScopes: ['chat', 'models'], user: {user_id: 'user-a'}, selectedModel: 'model', models: [{id:'model', capabilities:['text']}], pendingImages: [], pendingImagesConversationId: '', pendingFiles: [], pendingFilesConversationId: ''},
   currentConversation: () => conversation,
   window: {Chat2APIStreamRecoveryV1: {createRequestId: () => 'req_webchat_error'}},
   apiJson: async () => ({user: {user_id: 'user-a'}}),
@@ -66,7 +68,7 @@ const context = {
   recoverPendingMessage: async () => { polls++; return {status: 'completed'}; },
   id: () => String(conversation.messages.length),
   toast: (message) => notices.push(message),
-  $: () => node,
+  $: (name) => name === 'newChatButton' ? newChatLink : node,
   autoTitle() {}, saveHistory() {}, resizeComposer() {}, renderAll() {}, renderMessages() {},
   AbortController, TextDecoder,
 };
@@ -81,6 +83,7 @@ const replies = source.slice(replyStart, replyEnd);
 const sendMessage = vm.runInNewContext(readFrame + selection + replies + send + '\nsendMessage', context);
 (async () => {
   await sendMessage('question');
+  assert.equal(sidebarAttributes.get('aria-disabled'), 'false');
   assert.deepEqual(notices, ['请求未能完成：Worker failed']);
   assert.deepEqual(conversation.messages.map(message => message.role), ['user', 'assistant']);
   assert.match(conversation.messages[1].content, /本次请求暂时未能完成/);
