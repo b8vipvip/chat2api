@@ -2308,7 +2308,16 @@
         if (selected) deleteConversation(selected.id);
       });
       if(conversation.organization?.locked){remove.disabled=true;remove.title="请先解锁";}
-      if(conversation.organization?.pinned||conversation.organization?.locked){const mark=document.createElement("span");mark.className="conversation-status-icon";mark.textContent=conversation.organization.locked?"▣":"♧";mark.title=conversation.organization.locked?"已锁定":"已置顶";item.append(mark);}
+      for(const [flag,title,shape] of [
+        ["pinned","已置顶",'<path d="m16 3 5 5-4 2-2 6-3 1-2-2-6 6m1-9 6-2 2-4 5 5"/>'],
+        ["locked","已锁定",'<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/>']
+      ]){
+        if(!conversation.organization?.[flag])continue;
+        const mark=document.createElement("span");mark.className="conversation-status-icon";
+        mark.title=title;mark.setAttribute("aria-label",title);
+        mark.innerHTML='<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+shape+'</svg>';
+        item.append(mark);
+      }
       item.append(open, remove);
       root.appendChild(item);
     });
@@ -6378,7 +6387,12 @@
       if(String(state.user?.user_id||"")!==owner)return;
       if(!response.ok)throw Error(result.detail||"操作失败");
       const local=state.conversations.find(row=>row.id===conversation.id);
-      if(local)local.organization=result.organization;
+      if(local){
+        local.organization=result.organization;
+        // A metadata-only revision can be acknowledged only when its exact
+        // predecessor is the local body revision and no body PUT is racing.
+        if(Number(local.serverRevision||0)===Number(result.revision)-1&&!state.remoteSyncInFlight.has(local.id))local.serverRevision=result.revision;
+      }
       const catalog=state.catalogRows?.get(conversation.id);
       if(catalog){catalog.organization=result.organization;catalog.serverRevision=result.revision;}
       for(const row of state.searchResults||[])if(row.id===conversation.id)row.organization=result.organization;

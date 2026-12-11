@@ -1697,3 +1697,15 @@ def test_full_conversation_share_snapshot(tmp_path):
     assert "question" in body and "answer" in body and "/api/files/private" not in body
     assert store.revoke_message_shares("usr_owner", row["id"], _CONVERSATION_SHARE_ID) == 1
     assert store.read_message_share(token) is None
+
+
+def test_pinned_old_conversation_is_available_outside_recent_catalog_page(tmp_path):
+    store = WebChatConversationStoreV1(tmp_path)
+    for index in range(4):
+        assert store.upsert("usr_owner", _conversation(f"c2a_pinned_page_{index:04d}"), 0)[0]
+    first = "c2a_pinned_page_0000"
+    store.update_organization("usr_owner", first, {"pinned": True})
+    page = store.catalog_for_user("usr_owner", limit=1)
+    assert page["data"][0]["id"] != first
+    assert page["pinned"][0]["id"] == first
+    assert not store.catalog_for_user("usr_other").get("pinned")
