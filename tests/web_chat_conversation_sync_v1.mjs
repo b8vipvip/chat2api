@@ -648,8 +648,15 @@ test("failed initial history hydration retries once at a time and waits for an i
   const state={user:{user_id:"a"},webChatKeyId:"key",remoteSyncReady:false,remoteSyncRetryNeeded:true,
     pendingImages:[],pendingFiles:[],recoveryInFlight:new Set(),pendingConversationDeletes:new Set(),
     streaming:true};
-  let calls=0,complete,rendered=0;
-  const ctx=vm.createContext({state,
+  let calls=0,complete,rendered=0,pulled=0;
+  const streams=[];
+  class EventSource {
+    constructor(url) {this.url=url;this.closed=false;streams.push(this);}
+    addEventListener(name,callback) {assert.equal(name,"changed");this.changed=callback;}
+    close(){this.closed=true;}
+  }
+  const ctx=vm.createContext({state,window:{EventSource},
+    pullConversationDelta(){pulled++;},
     syncServerConversations:()=>{calls++;return new Promise(resolve=>{complete=resolve;});},
     currentConversation:()=>null,selectAvailableTextModel(){},loadModels(){},
     renderAll(){rendered++;},resumePendingMessages(){},hydrateNativeSnapshots(){},recordClientDiagnostic(){},
@@ -657,23 +664,37 @@ test("failed initial history hydration retries once at a time and waits for an i
   const check=source.slice(source.indexOf("  function canRetryInitialConversationSync("),
     source.indexOf("  async function syncServerConversations("));
   const retry=source.slice(source.indexOf("  async function retryInitialConversationSync("),
-    source.indexOf("  function scheduleConversationSync("));
-  const run=vm.runInContext(check+retry+"\nretryInitialConversationSync",ctx);
+    source.indexOf("  function canPullConversationDelta("));
+  const api=vm.runInContext(check+retry+"\n({retryInitialConversationSync,startConversationChangeStream})",ctx);
+  const run=api.retryInitialConversationSync;
+  api.startConversationChangeStream(); // bootstrap attempted while initial sync was unavailable
   await run();
   assert.equal(calls,0);
+  assert.equal(streams.length,0);
   state.streaming=false;
   const first=run();
   await run();
   assert.equal(calls,1);
   complete(false);await first;
   assert.equal(rendered,0);
+  assert.equal(streams.length,0,"an unsuccessful retry must not subscribe");
   const next=run();
   assert.equal(calls,2);
   state.remoteSyncReady=true;state.remoteSyncRetryNeeded=false;
   complete(true);await next;
   assert.equal(rendered,1);
+  assert.equal(streams.length,1,"successful retry immediately restores real-time invalidations");
+  assert.equal(streams[0].url,"/api/user/chat/conversations/changes");
+  streams[0].changed();
+  assert.equal(pulled,1);
+  api.startConversationChangeStream(); // a subsequent fallback timer must not duplicate it
   await run();
   assert.equal(calls,2);
+  assert.equal(streams.length,1);
+  state.user={user_id:"b"};
+  streams[0].changed();
+  assert.equal(streams[0].closed,true);
+  assert.equal(pulled,1,"an event owned by the previous account must not trigger a pull");
 });
 
 

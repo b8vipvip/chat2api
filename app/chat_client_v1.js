@@ -1508,6 +1508,9 @@
     state.remoteSyncInitialRetryInFlight = true;
     try {
       if (!await syncServerConversations(true)) return;
+      // Bootstrap could not subscribe before history became ready.
+      // Restore notifications now, independent of focus or the fallback timer.
+      startConversationChangeStream();
       state.remoteSyncWarned = false;
       selectAvailableTextModel(currentConversation());
       void loadModels();
