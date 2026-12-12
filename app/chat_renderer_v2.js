@@ -62,7 +62,10 @@
     doc.addEventListener("pointerdown", event => {
       const target = event.target && event.target.nodeType === 1
         ? event.target : event.target?.parentElement;
-      if (target?.closest?.(".native-source-chip-with-links")) return;
+      const open = doc.querySelector('.native-source-chip-links[data-open="true"]');
+      if (!open) return;
+      const wrapper = open.closest(".native-source-chip-with-links");
+      if (target?.closest?.(".native-source-chip-with-links") === wrapper) return;
       closeSourcePopovers(doc);
     }, true);
     doc.addEventListener("focusin", event => {

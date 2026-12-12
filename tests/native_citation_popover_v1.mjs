@@ -169,4 +169,23 @@ assert.equal(popover.dataset.open, "false", "focus outside source group dismisse
 assert.equal(trigger.getAttribute("aria-expanded"), "false");
 trigger.dispatch("click", {preventDefault() {}, stopPropagation() {}});
 assert.equal(popover.dataset.open, "true", "dialog can reopen after focus dismissal");
+const secondHost = doc.createElement("div");
+view.Chat2APISafeRenderer.renderMarkdown(secondHost,
+  "![Google Play](https://www.google.com/s2/favicons?domain=play.google.com) Apps on Google Play",
+  references);
+const secondTrigger = secondHost.querySelector(".native-source-chip-trigger");
+const secondPopover = secondHost.querySelector(".native-source-chip-links");
+assert.ok(secondTrigger && secondPopover);
+assert.notEqual(secondPopover.id, popover.id);
+doc.dispatch("pointerdown", {target:secondTrigger});
+assert.equal(popover.dataset.open, "false", "pointer on another group dismisses old dialog");
+assert.equal(trigger.getAttribute("aria-expanded"), "false");
+secondTrigger.dispatch("click", {preventDefault() {}, stopPropagation() {}});
+assert.equal(secondPopover.dataset.open, "true");
+assert.equal(popover.dataset.open, "false");
+assert.equal(secondTrigger.getAttribute("aria-expanded"), "true");
+doc.dispatch("pointerdown", {target:secondTrigger});
+assert.equal(secondPopover.dataset.open, "true", "own trigger preserves dialog until click");
+secondTrigger.dispatch("click", {preventDefault() {}, stopPropagation() {}});
+assert.equal(secondPopover.dataset.open, "false", "own trigger toggles dialog closed");
 console.log("native-citation-popover-interaction-passed");
