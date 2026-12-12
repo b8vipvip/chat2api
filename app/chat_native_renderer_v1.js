@@ -410,7 +410,12 @@
       links.style.bottom="auto";
       const above=Math.max(0,Number(rect.top)-8);
       const below=Math.max(0,viewportHeight-bottom-8);
-      const measuredHeight=Number(links.getBoundingClientRect?.().height) ||
+      const renderedHeight=Number(links.getBoundingClientRect?.().height)||0;
+      // The last position may have clipped this panel. Use its scrollable
+      // content height as well so a new layout picks the side with more room.
+      const contentHeight=Number(links.scrollHeight)||0;
+      const borderHeight=Math.max(0,(Number(links.offsetHeight)||0)-(Number(links.clientHeight)||0));
+      const measuredHeight=Math.min(360,Math.max(renderedHeight,contentHeight+borderHeight)) ||
         Math.min(360,Math.max(96,fresh.length*80+16));
       const placeBelow=below>=measuredHeight || (above<measuredHeight && below>=above);
       const available=placeBelow?below:above;
