@@ -23,7 +23,7 @@
     const previouslyOpenSourceIds=new Set();
     for(const [overlay,entry] of [...nativeDialogPortals]) {
       if(entry?.host!==host)continue;
-      if(entry.open && entry.sourceId)previouslyOpenSourceIds.add(entry.sourceId);
+      if(entry.open && entry.sourceId && ownsNativeDialogPortal(overlay,entry))previouslyOpenSourceIds.add(entry.sourceId);
       overlay.remove?.();
       nativeDialogPortals.delete(overlay);
     }
