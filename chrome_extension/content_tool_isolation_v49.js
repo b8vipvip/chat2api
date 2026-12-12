@@ -154,11 +154,41 @@
   }
 
   function composerRoot() {
-    const editor = document.querySelector("#prompt-textarea");
-    const unified = document.querySelector("form[data-type='unified-composer']");
-    // Do not inspect an arbitrary login/search form as the chat composer.
-    if (!editor) return unified?.querySelector?.("textarea,[contenteditable='true']") ? unified : null;
-    return editor.closest?.("form") || editor.parentElement?.parentElement || null;
+    // A visible editor is necessary, but arbitrary search/login forms must
+    // never qualify. Prefer an explicit composer container, then require
+    // independent chat composer evidence for generic editor structures.
+    const selectors = [
+      "#prompt-textarea",
+      "form[data-type='unified-composer'] textarea",
+      "form[data-type='unified-composer'] [contenteditable='true']",
+      "textarea[placeholder]",
+      "div[contenteditable='true'][data-lexical-editor='true']",
+      "div[contenteditable='true'].ProseMirror",
+      "[contenteditable='true'][role='textbox']",
+    ];
+    const controls = "[data-testid='send-button'],[data-testid='stop-button'],[data-testid='composer-plus-btn'],[data-testid='voice-mode-button']";
+    for (const selector of selectors) {
+      for (const editor of document.querySelectorAll(selector)) {
+        if (!visible(editor)) continue;
+        if (editor.closest?.("[role='dialog'],[aria-modal='true']")) continue;
+        const explicit = editor.closest?.("form[data-type='unified-composer'],[data-testid='composer'],[data-testid='composer-container']");
+        if (explicit && visible(explicit)) return explicit;
+        const form = editor.closest?.("form");
+        if (editor.id === "prompt-textarea" && form && visible(form)) return form;
+        // Non-form composers and alternate editor IDs: locate the nearest
+        // bounded container that includes genuine composer controls. Prefer
+        // a form enclosing those controls, so selected chips are not missed.
+        let root = editor.parentElement;
+        for (let depth = 0; root && depth < 6; depth++, root = root.parentElement) {
+          if (root === document.body || root === document.documentElement) break;
+          if (root.querySelector?.(controls) && visible(root)) {
+            if (form && visible(form) && form.contains?.(root)) return form;
+            return root;
+          }
+        }
+      }
+    }
+    return null;
   }
 
   function isSelectedAppControl(node) {
