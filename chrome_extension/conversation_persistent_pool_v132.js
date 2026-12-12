@@ -49,6 +49,7 @@
     runtimeRetryAfter: new Map(),
     runtimeDeferredChecks: 0,
     runtimeLastFailure: null,
+    runtimeFailureByTab: new Map(),
     runtimeLastPromotionAt: null,
     runtimeChecks: 0,
     runtimeFailures: 0,
@@ -417,18 +418,41 @@
         if(draft?.ok===true && draft.composer_present===true && draft.composer_empty===false) state.dirtyStandbyTabs.add(id);
         const error=new Error("Persistent ChatGPT composer is not verified empty; standby remains unavailable");
         error.code="worker_standby_draft_unready";
+        error.poolDiagnostic = {draft_received: Boolean(draft), draft_ok: draft?.ok === true,
+          composer_present: draft?.composer_present === true, composer_empty: draft?.composer_empty === true,
+          mutation_pending: draft?.mutation_pending === true, active_request: draft?.active_request === true};
         throw error;
       }
       if (settledLoading && state.runtimeLoadingSince.get(id) !== loadingSince)
         throw new Error("ChatGPT document changed during stalled-loading verification");
       state.dirtyStandbyTabs.delete(id);
       state.runtimeReadyTabs.set(id, true);
+      state.runtimeFailureByTab.delete(id);
       state.runtimeLastPromotionAt = Date.now();
       state.runtimeRetryAfter.delete(id);
       return true;
     } catch (error) {
       state.runtimeReadyTabs.set(id, false);
       state.runtimeFailures += 1;
+      const known = ["chatgpt_runtime_preflight_budget","worker_tool_isolation_preflight_failed",
+        "worker_standby_draft_unready","worker_stalled_loading_unverified"];
+      const code = known.includes(error?.code) ? error.code : "runtime_unknown_failure";
+      const evidence = error?.poolDiagnostic || {};
+      const tools = error?.routingDiagnostics?.worker_tool_isolation_preflight_v49 || {};
+      const detail = {tab_id:id, code, at_ms:Date.now()};
+      for (const field of ["contract_received","marker_ok","modules_ok","draft_received","draft_ok",
+        "composer_present","composer_empty","mutation_pending","active_request"]) {
+        if (typeof evidence[field] === "boolean") detail[field] = evidence[field];
+      }
+      if (Array.isArray(evidence.missing_modules)) detail.missing_modules = evidence.missing_modules
+        .filter(name => typeof name === "string" && /^[a-z0-9_]{1,80}$/.test(name)).slice(0,32);
+      if (code === "worker_tool_isolation_preflight_failed") {
+        detail.tool_response_received = tools.received_response === true;
+        detail.composer_present = tools.composer_present === true;
+        detail.selected_app_controls = Math.max(0,Number(tools.selected_app_controls)||0);
+        detail.unresolved_connection_dialogs = Math.max(0,Number(tools.unresolved_connection_dialogs)||0);
+      }
+      state.runtimeFailureByTab.set(id, detail);
       throw error;
     }
   }
@@ -698,6 +722,8 @@
       runtime_stalled_loading_total: rows.filter(row => row.status === "loading" && row.runtime_ready !== true && stalledLoading(row.tab_id)).length,
       runtime_deferred_checks: state.runtimeDeferredChecks,
       runtime_last_failure: state.runtimeLastFailure,
+      runtime_failure_details: rows.filter(row => row.runtime_ready !== true)
+        .map(row => state.runtimeFailureByTab.get(row.tab_id)).filter(Boolean).slice(0,MAX_TARGET),
       runtime_last_promotion_at_ms: state.runtimeLastPromotionAt,
       runtime_retry_pending_total: rows.filter(row => Number(state.runtimeRetryAfter.get(row.tab_id) || 0) > Date.now()).length,
       active: inUse,
@@ -974,6 +1000,7 @@
       deferred_checks: count(result.runtime_deferred_checks),
       online_integrity_checks: count(result.online_integrity_checks),
       last_promotion_at_ms: result.runtime_last_promotion_at_ms || null,
+      failure_details: Array.isArray(result.runtime_failure_details) ? result.runtime_failure_details.slice(0,MAX_TARGET) : [],
       reason,
     };
   }
@@ -1296,6 +1323,7 @@
     state.dirtyStandbyTabs.delete(Number(tabId));
     state.runtimePageCompleteAt.delete(Number(tabId));
     state.runtimeLoadingSince.delete(Number(tabId));
+    state.runtimeFailureByTab.delete(Number(tabId));
     state.runtimeRetryAfter.delete(Number(tabId));
   });
 

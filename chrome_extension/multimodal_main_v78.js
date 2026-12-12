@@ -1,6 +1,9 @@
 (() => {
   const KEY = "__CHAT2API_MULTIMODAL_MAIN_V78__";
-  if (globalThis[KEY]) return;
+  if (globalThis[KEY]) {
+    globalThis[KEY].publishReadyMarker?.();
+    return;
+  }
 
   const REVISION = 78;
   const REQUEST_TYPE = "chat2api.multimodal.main.request.v78";
@@ -216,6 +219,14 @@
   }
 
   window.addEventListener("message", listener);
-  document.documentElement?.setAttribute?.("data-chat2api-multimodal-main-v78", String(REVISION));
-  globalThis[KEY] = Object.freeze({ revision: REVISION, request_type: REQUEST_TYPE, response_type: RESPONSE_TYPE });
+  function publishReadyMarker() {
+    const root = document.documentElement;
+    if (!root) return false;
+    try {
+      root.setAttribute("data-chat2api-multimodal-main-v78", String(REVISION));
+      return true;
+    } catch (_) { return false; }
+  }
+  globalThis[KEY] = Object.freeze({ revision: REVISION, request_type: REQUEST_TYPE, response_type: RESPONSE_TYPE, publishReadyMarker });
+  if (!publishReadyMarker()) document.addEventListener?.("DOMContentLoaded", publishReadyMarker, {once: true});
 })();

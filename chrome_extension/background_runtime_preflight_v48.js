@@ -200,7 +200,14 @@
         budget_ms: CONTRACT_TIMEOUT_MS + HOT_HEAL_BUDGET_MS + RELOAD_BUDGET_MS + FINAL_HEAL_BUDGET_MS, at_ms: Date.now()});
       const marker = result?.marker ? `${String(result.marker.bundle || "?")}/${Number(result.marker.revision || 0)}` : "missing";
       const error = new Error(`ChatGPT tab Worker runtime is stale or incomplete after the bounded preflight budget; required bundle ${REQUIRED_BUNDLE} content revision ${REQUIRED_REVISION} native-tool-stream revision 63 multimodal revision 85 terminal/prompt revision 88 conversation-quota-failover revision 95 UI-hygiene revision 101 model-evidence revision 144; response terminal owner request-v6; observed marker ${marker}; missing modules ${missing.join(",") || "unknown"}`);
-      error.code = "chatgpt_runtime_preflight_budget"; throw error;
+      error.code = "chatgpt_runtime_preflight_budget";
+      error.poolDiagnostic = {
+        contract_received: Boolean(result),
+        marker_ok: result?.marker_ok === true,
+        modules_ok: result?.modules_ok === true,
+        missing_modules: missing.filter(name => /^[a-z0-9_]{1,80}$/.test(name)).slice(0, 32),
+      };
+      throw error;
     }
     const toolPreflight = await toolIsolationPreflight(tabId);
     await recordLast({tab_id: tabId, ok: true, mode: reloaded ? "reload-repair-v87" : "hot-repair-v87",

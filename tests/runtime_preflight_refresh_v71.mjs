@@ -219,3 +219,39 @@ assert.equal(snapshot().modules.native_message_identity_v291,false,
   "a fresh request controller cannot pass without the actual shared helper");
 
 console.log("runtime preflight v71 single-owner regression scenarios passed");
+
+
+// Execute the actual MAIN scripts with document_start before <html> exists.
+// The old scripts silently lost markers, including after reinjection.
+for (const [file,key,markers] of [
+  ["network_stream_main_v55.js","__CHAT2API_NETWORK_STREAM_MAIN_V55__",{"data-chat2api-network-stream-main-v55":"55","data-chat2api-network-stream-parser":"63"}],
+  ["model_evidence_main_v144.js","__CHAT2API_MODEL_EVIDENCE_MAIN_V144__",{"data-chat2api-model-evidence-main-v144":"144"}],
+  ["native_tool_stream_main_v63.js","__CHAT2API_NATIVE_TOOL_STREAM_MAIN_V63__",{"data-chat2api-native-tool-stream":"63"}],
+  ["multimodal_main_v78.js","__CHAT2API_MULTIMODAL_MAIN_V78__",{"data-chat2api-multimodal-main-v78":"78"}],
+]) {
+  const attrs=new Map(), events=[];
+  const document={documentElement:null,addEventListener(type,callback,options){assert.equal(type,"DOMContentLoaded");assert.equal(options.once,true);events.push(callback);}};
+  class WebSocket {send(){}}
+  class MessageEvent {get data(){return "";}}
+  let messageListeners=0;
+  const context={document,WebSocket,MessageEvent,Date,URL,TextDecoder,console,
+    fetch:async()=>({}),addEventListener(){messageListeners++;},postMessage(){}};
+  context.window=context;
+  vm.createContext(context);
+  const script=fs.readFileSync(new URL("../chrome_extension/"+file,import.meta.url),"utf8");
+  vm.runInContext(script,context);
+  assert.equal(attrs.size,0);
+  assert.equal(events.length,1,file+" must defer missing root marker");
+  const installed=context[key], wrappedFetch=context.fetch, wrappedSend=WebSocket.prototype.send;
+  const listenerCount=messageListeners;
+  document.documentElement={setAttribute(k,v){attrs.set(k,v);}};
+  events[0]();
+  for(const [k,v] of Object.entries(markers))assert.equal(attrs.get(k),v,file);
+  attrs.clear();
+  vm.runInContext(script,context);
+  for(const [k,v] of Object.entries(markers))assert.equal(attrs.get(k),v,file+" hot heal");
+  assert.equal(context[key],installed);
+  assert.equal(context.fetch,wrappedFetch);
+  assert.equal(WebSocket.prototype.send,wrappedSend);
+  assert.equal(messageListeners,listenerCount,"do not reinstall listeners");
+}
