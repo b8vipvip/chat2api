@@ -56,7 +56,7 @@ class FakeElement {
     for(let node=this;node;node=node.parentElement)if(matches(node))return node;
     return null;
   }
-  focus() { document.activeElement=this; }
+  focus(options) { document.activeElement=this; this.focusOptions=options; }
   dispatchEvent(event) { event.target??=document.activeElement||this; return this.events?.[event.type]?.(event); }
   click() { return this.events?.click?.({preventDefault(){},stopPropagation(){}}); }
 }
@@ -727,9 +727,19 @@ assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false",
 assert.equal(sourceChipLinks.parentElement,document.body,
   "closing a citation popover keeps its hidden portal attached while the reply is mounted");
 assert.equal(sourceChipLinks.getAttribute("data-open"),"false");
-sourceChipWrapper.events.keydown({key:"Escape",preventDefault(){}});
-assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false",
-  "Escape must close a pinned citation card and clear its pinned state");
+let escapePrevented=0,escapeStopped=0;
+const citationEscape={key:"Escape",preventDefault(){escapePrevented++;},stopPropagation(){escapeStopped++;}};
+sourceChipWrapper.events.keydown(citationEscape);
+assert.equal(escapePrevented,0,"an already closed citation must leave Escape to other controls");
+assert.equal(escapeStopped,0);
+sourceChipTrigger.click();
+sourceChipLinks.childNodes[0].focus();
+sourceChipLinks.events.keydown(citationEscape);
+assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false","Escape closes the active citation");
+assert.equal(escapePrevented,1);
+assert.equal(escapeStopped,1,"the active citation must consume only its own dismissal");
+assert.equal(document.activeElement,sourceChipTrigger);
+assert.equal(sourceChipTrigger.focusOptions?.preventScroll,true,"citation focus restoration must not scroll the page");
 sourceChipTrigger.click();
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
   "a citation card must be reopenable after Escape");

@@ -462,14 +462,15 @@
     };
     const insidePopover=node=>Boolean(node && (wrapper.contains(node)||links.contains(node)));
     const dismissOnEscape=event=>{
-      if(event.key!=="Escape")return;
+      if(event.key!=="Escape" || !activeSourceChipPopovers.has(wrapper))return;
       event.preventDefault();
+      event.stopPropagation();
       const restoreFocus=insidePopover(document.activeElement);
       wrapper.classList.add("native-source-chip-dismissed");
       closePopover();
       if(restoreFocus) {
         suppressFocusReopen=true;
-        trigger.focus?.();
+        trigger.focus?.({preventScroll:true});
         suppressFocusReopen=false;
       }
     };
