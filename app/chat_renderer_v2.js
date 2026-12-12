@@ -65,6 +65,13 @@
       if (target?.closest?.(".native-source-chip-with-links")) return;
       closeSourcePopovers(doc);
     }, true);
+    doc.addEventListener("focusin", event => {
+      const open = doc.querySelector('.native-source-chip-links[data-open="true"]');
+      if (!open) return;
+      const wrapper = open.closest(".native-source-chip-with-links");
+      if (event.target?.closest?.(".native-source-chip-with-links") === wrapper) return;
+      closeSourcePopovers(doc);
+    });
     doc.addEventListener("keydown", event => {
       if (event.key !== "Escape") return;
       const open = doc.querySelector('.native-source-chip-links[data-open="true"]');
