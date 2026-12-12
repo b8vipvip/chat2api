@@ -159,4 +159,14 @@ assert.equal(popover.style.overflowY, "auto");
 assert.equal(popover.style.left, "16px");
 assert.equal(popover.style.top, "8px");
 
+if (popover.dataset.open !== "true") trigger.dispatch("click", {preventDefault() {}, stopPropagation() {}});
+doc.dispatch("focusin", {target:link});
+assert.equal(popover.dataset.open, "true", "focus inside source list preserves dialog");
+doc.dispatch("focusin", {target:trigger});
+assert.equal(popover.dataset.open, "true", "focus on owning trigger preserves dialog");
+doc.dispatch("focusin", {target:outside});
+assert.equal(popover.dataset.open, "false", "focus outside source group dismisses dialog");
+assert.equal(trigger.getAttribute("aria-expanded"), "false");
+trigger.dispatch("click", {preventDefault() {}, stopPropagation() {}});
+assert.equal(popover.dataset.open, "true", "dialog can reopen after focus dismissal");
 console.log("native-citation-popover-interaction-passed");
