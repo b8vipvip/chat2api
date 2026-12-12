@@ -591,6 +591,20 @@ assert.deepEqual(findAll(document.body,node=>node.className==="native-inline-ref
   "a generic Sources +2 label must not start at an unrelated source whose title is Sources");
 ambiguousGroupWrapper.events.pointerleave({pointerType:"mouse"});
 
+const namedSourceHost=new FakeElement("host");
+const namedSourceSnapshot=structuredClone(genericSourceSnapshot);
+namedSourceSnapshot.root.children[0].children[0].text="Sources";
+const repeatedNamedSources=ambiguousGroupReferences.map((ref,index)=>
+  index===2 ? {...ref,title:"Sources"} : ref);
+assert.equal(renderer.renderNativeSnapshot(namedSourceHost,namedSourceSnapshot,repeatedNamedSources),true);
+const namedSourceWrapper=findAll(namedSourceHost,node=>node.className==="native-source-chip-with-links")[0];
+namedSourceWrapper.events.pointerenter({pointerType:"mouse"});
+assert.deepEqual(findAll(document.body,node=>node.className==="native-inline-reference").map(node=>node.href),
+  [repeatedNamedSources[1].url],
+  "without a count, Sources must retain the first exact title among repeats");
+namedSourceWrapper.events.pointerleave({pointerType:"mouse"});
+
+
 
 const exactSourceHost=new FakeElement("host");
 const exactSourceSnapshot=structuredClone(titleOnlySnapshot);
