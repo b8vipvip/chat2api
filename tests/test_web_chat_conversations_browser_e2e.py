@@ -1333,6 +1333,12 @@ def test_native_citation_hover_and_touch_activation_across_browser_engines() -> 
                 expect(desktop.locator(".native-inline-reference"), f"{browser_type.name}: Tab enters citation").to_be_focused()
                 desktop.keyboard.press("Shift+Tab")
                 expect(trigger, f"{browser_type.name}: Shift+Tab returns to citation trigger").to_be_focused()
+                desktop_portal = desktop.locator(".native-source-chip-links")
+                expect(desktop_portal).to_be_visible()
+                # Mirrors clearing the message list when switching to an empty conversation:
+                # no new native render and no outside click drive cleanup.
+                desktop.locator("main").evaluate("(messages) => messages.replaceChildren()")
+                expect(desktop_portal, f"{browser_type.name}: orphan open portal is pruned").to_have_count(0)
                 desktop.close()
 
                 touch = browser.new_page(has_touch=True)
@@ -1345,6 +1351,11 @@ def test_native_citation_hover_and_touch_activation_across_browser_engines() -> 
                 expect(touch.locator(".native-inline-reference")).to_be_visible()
                 trigger.tap()
                 expect(trigger, f"{browser_type.name}: second tap closes").to_have_attribute("aria-expanded", "false")
+                touch_portal = touch.locator(".native-source-chip-links")
+                expect(touch_portal).to_have_count(1)
+                expect(touch_portal).to_be_hidden()
+                touch.locator("main").evaluate("(messages) => messages.replaceChildren()")
+                expect(touch_portal, f"{browser_type.name}: orphan hidden portal is pruned").to_have_count(0)
             finally:
                 browser.close()
 
