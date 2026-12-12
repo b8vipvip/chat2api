@@ -368,16 +368,16 @@ assert.equal(pageDelayCalls,0,"background-owned settle must not wait on hidden p
 await standbyContext.probe();
 assert.equal(pageDelayCalls,1,"legacy callers retain second page sample");
 
-const poolSource=readFileSync("chrome_extension/conversation_persistent_pool_v132.js","utf8");
-const proofStart=poolSource.indexOf("  async function readVerifiedStandbyDraft(");
-const proofEnd=poolSource.indexOf("  async function composerOpenBarrier(",proofStart);
+const splitProofSource=readFileSync("chrome_extension/conversation_persistent_pool_v132.js","utf8");
+const proofStart=splitProofSource.indexOf("  async function readVerifiedStandbyDraft(");
+const proofEnd=splitProofSource.indexOf("  async function composerOpenBarrier(",proofStart);
 assert.ok(proofStart>=0 && proofEnd>proofStart);
 async function sampleProof({first=cleanStatus,second=cleanStatus,navigate=false,remove=false}={}){
   const calls=[];
   const state={runtimeDocumentEpoch:new Map()};
   const ctx={state,readDraftStatus:async(...args)=>{calls.push(args);return calls.length===1?first:second;},
     sleep:async(ms)=>{assert.equal(ms,300);if(navigate)state.runtimeDocumentEpoch.set(7,{});if(remove)state.runtimeDocumentEpoch.delete(7);}};
-  vm.runInNewContext(poolSource.slice(proofStart,proofEnd)+"\nthis.probe=readVerifiedStandbyDraft;",ctx);
+  vm.runInNewContext(splitProofSource.slice(proofStart,proofEnd)+"\nthis.probe=readVerifiedStandbyDraft;",ctx);
   return {result:await ctx.probe(7),calls};
 }
 const goodProof=await sampleProof();
