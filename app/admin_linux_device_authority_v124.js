@@ -125,22 +125,24 @@
         const previous=state.verifiedStandby.get(id);
         if(fresh){
           const snapshotAt=Number(worker.snapshot_updated_at_ms||0), count=Math.max(0,Number(raw));
+          const physicalRaw=worker.current_window_count;
+          const physical=physicalRaw!==null && physicalRaw!==undefined && physicalRaw!=="" && Number.isFinite(Number(physicalRaw)) && Number(physicalRaw)>=0 ? Number(physicalRaw) : null;
           if(previous && snapshotAt>0 && previous.snapshotAt>snapshotAt){
-            if(now-previous.at<=LINUX_STANDBY_GRACE_MS)latest.set(id,{count:previous.count,live:false});
+            if(now-previous.at<=LINUX_STANDBY_GRACE_MS)latest.set(id,{count:previous.count,physical:previous.physical,live:false});
           }else{
-            state.verifiedStandby.set(id,{count,at:now,snapshotAt});
-            latest.set(id,{count,live:true});
+            state.verifiedStandby.set(id,{count,physical,at:now,snapshotAt});
+            latest.set(id,{count,physical,live:true});
           }
         }else if(worker.online===true && worker.chatgpt_routing_ready===true
           && (status==="refresh-timeout" || status==="unverified")){
-          if(previous && now-previous.at<=LINUX_STANDBY_GRACE_MS)latest.set(id,{count:previous.count,live:false});
+          if(previous && now-previous.at<=LINUX_STANDBY_GRACE_MS)latest.set(id,{count:previous.count,physical:previous.physical,live:false});
         }else{
           state.verifiedStandby.delete(id);
         }
       }
     }else if(payload===null){
       for(const [id,previous] of state.verifiedStandby){
-        if(now-previous.at<=LINUX_STANDBY_GRACE_MS)latest.set(id,{count:previous.count,live:false});
+        if(now-previous.at<=LINUX_STANDBY_GRACE_MS)latest.set(id,{count:previous.count,physical:previous.physical,live:false});
       }
     }
     for(const [id,previous] of state.verifiedStandby){
@@ -159,6 +161,19 @@
     const count=esc(known.count);
     if(known.live)return `<span data-linux-standby-source="live" title="实时物理核验的未分配可接待窗口" style="color:#22c55e;font-weight:700">${count}</span>`;
     return `<span data-linux-standby-source="cached" title="本次物理核验未成功；显示45秒内的上次核验值，不能视为实时容量" style="color:#f59e0b;font-weight:700">${count}</span><small class="v124-muted" style="color:#f59e0b;white-space:nowrap"> 上次核验</small>`;
+  }
+  function linuxPhysicalCell(worker,extension){
+    const id=String(worker?.extension_client_id||"");
+    const known=state.standbyTruth.get(id);
+    const enabled=worker?.enabled!==false && !worker?.revoked_at
+      && workerStatus(worker)[0]!=="离线" && extension?.online===true
+      && extension?.connection_enabled!==false
+      && (!extension?.metadata?.linux_worker_id || String(extension.metadata.linux_worker_id)===String(worker.worker_id));
+    if(!enabled || !known || known.physical==null)return '<span data-linux-physical-source="unknown">?</span>';
+    const count=esc(known.physical);
+    const source=known.live?"live":"cached";
+    return `<span data-linux-physical-source="${source}" title="当前打开的物理窗口总数；其中空闲可接待 ${esc(known.count)}" style="color:${known.live?"#22c55e":"#f59e0b"};font-weight:700">${count}</span>`+
+      (known.live?"":'<small class="v124-muted"> 上次核验</small>');
   }
   let createDeviceBusy=false;
 
@@ -213,7 +228,7 @@
         const capacity=ext.capacity||{};
         const usedRaw=capacity.used_units ?? ext.active_api_calls;
         const running=usedRaw!=null && Number.isFinite(Number(usedRaw))?String(Math.max(0,Number(usedRaw))):"-";
-        const reserve=linuxStandbyCell(w,ext); // Verified physical standby per Bridge ID.
+        const reserve=linuxPhysicalCell(w,ext); // Verified physical total, not idle capacity.
         const concurrency=Math.max(1,Math.min(32,Number(ext.max_concurrency||capacity.limit_units||1)));
         // Single server-owned maximum concurrency, never a separate window count.
         const limits=ext.client_id?`<div data-v121-worker-limits="${esc(ext.client_id)}" style="display:inline-flex;gap:6px;align-items:center;white-space:nowrap;min-width:78px"><strong data-v121-limit-summary>${concurrency}</strong><button type="button" class="action" data-v121-edit-limits title="编辑最大并发请求数">✎</button></div>`:"-";
