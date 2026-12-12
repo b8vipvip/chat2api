@@ -485,6 +485,24 @@ assert.equal(sourceCards[0].referrerPolicy,"no-referrer");
 assert.equal(sourceCards[0].childNodes[0].textContent,"[1] Python docs");
 assert.equal(sourceCards[0].childNodes[1].textContent,"Official documentation");
 
+const repeatedFooterHost=new FakeElement("host");
+const repeatedFooterSources=[
+  {id:"turnSourceA",url:"https://docs.python.org/3/",title:"Python docs",snippet:"First appearance"},
+  {id:"turnSourceB",url:"https://docs.python.org:443/3/",title:"Duplicate by URL"},
+  {id:"turnSourceC",url:"https://example.org/other",title:"Another source"},
+];
+assert.equal(renderer.renderNativeSnapshot(repeatedFooterHost,{
+  version:1,revision:9,finality:"verified-final",assets:[],files:[],root:{tag:"p",text:"Reply without inline citations"}
+},repeatedFooterSources),true);
+const repeatedFooterCards=findAll(repeatedFooterHost,node=>node.className==="native-source-reference");
+assert.deepEqual(repeatedFooterCards.map(link=>link.href),[
+  "https://docs.python.org/3/","https://example.org/other",
+],"distinct source IDs with the same canonical URL must not repeat in the footer");
+assert.equal(repeatedFooterCards[0].childNodes[0].textContent,"[1] Python docs");
+assert.equal(repeatedFooterCards[0].childNodes[1].textContent,"First appearance");
+assert.equal(repeatedFooterCards[1].childNodes[0].textContent,"[3] Another source",
+  "deduplication must not renumber the verified source positions");
+
 // A ChatGPT source pill may be an inline-flex span rather than an anchor.
 // Reattach all grouped public URLs as inline numbered links at that exact spot.
 const sourceChipReferences=[
