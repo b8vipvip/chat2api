@@ -1270,6 +1270,69 @@ def test_native_source_chip_renders_all_32_reference_cards_across_browser_engine
                 browser.close()
 
 
+def test_native_citation_hover_and_touch_activation_across_browser_engines() -> None:
+    """Drive actual engine input against the production renderer's citation controls."""
+    root = Path(__file__).resolve().parents[1]
+    renderer = root / "app" / "chat_native_renderer_v1.js"
+    stylesheet = root / "app" / "chat_client_v1.css"
+    snapshot = {
+        "version": 1,
+        "revision": 82,
+        "finality": "verified-final",
+        "assets": [],
+        "files": [],
+        "root": {"tag": "div", "children": [
+            {"tag": "span", "style": {"display": "inline-flex"}, "text": "Sources"},
+        ]},
+    }
+    references = [{"url": "https://source.example.org/reference", "title": "Example reference"}]
+
+    def render(page):
+        page.set_content("<main><div id='native-host'></div><p id='outside'>Outside</p></main>")
+        page.add_style_tag(path=str(stylesheet))
+        page.add_script_tag(path=str(renderer))
+        assert page.evaluate(
+            """({snapshot,references}) => {
+              window.lastCitationPointerType = null;
+              document.addEventListener("pointerdown", event => {
+                window.lastCitationPointerType = event.pointerType;
+              }, true);
+              return window.Chat2APINativeRendererV1.renderNativeSnapshot(
+                document.querySelector("#native-host"), snapshot, references);
+            }""",
+            {"snapshot": snapshot, "references": references},
+        )
+        return page.get_by_text("Sources", exact=True), page.locator(".native-source-chip-trigger")
+
+    with sync_playwright() as playwright:
+        for browser_type in (playwright.chromium, playwright.firefox, playwright.webkit):
+            browser = browser_type.launch(
+                headless=True,
+                args=["--no-sandbox"] if browser_type.name == "chromium" else [],
+            )
+            try:
+                desktop = browser.new_page()
+                label, trigger = render(desktop)
+                label.hover()
+                expect(trigger, f"{browser_type.name}: mouse hover").to_have_attribute("aria-expanded", "true")
+                desktop.locator("#outside").hover()
+                expect(trigger, f"{browser_type.name}: mouse departure").to_have_attribute("aria-expanded", "false")
+                desktop.close()
+
+                touch = browser.new_page(has_touch=True)
+                label, trigger = render(touch)
+                label.tap()
+                assert touch.evaluate("window.lastCitationPointerType") == "touch", browser_type.name
+                expect(trigger, f"{browser_type.name}: label tap is not hover").to_have_attribute("aria-expanded", "false")
+                trigger.tap()
+                expect(trigger, f"{browser_type.name}: trigger tap opens").to_have_attribute("aria-expanded", "true")
+                expect(touch.locator(".native-inline-reference")).to_be_visible()
+                trigger.tap()
+                expect(trigger, f"{browser_type.name}: second tap closes").to_have_attribute("aria-expanded", "false")
+            finally:
+                browser.close()
+
+
 def test_web_chat_composer_and_account_footer_stay_inside_resized_viewport() -> None:
     css = (Path(__file__).resolve().parents[1] / "app" / "chat_client_v1.css").read_text(encoding="utf-8")
     history = "".join(
