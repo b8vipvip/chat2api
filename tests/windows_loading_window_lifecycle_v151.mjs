@@ -13,6 +13,7 @@ const storage = {
 const tabUpdated = [], tabRemoved = [], windowCreated = [], windowRemoved = [];
 let created=0, removed=0, checked=0, healthy=false, draftVerified=false;
 const draftProbes = [];
+let backgroundSettles = 0;
 const chrome = {
   storage:{
     local:{
@@ -43,8 +44,8 @@ const chrome = {
     async sendMessage(id, message) {
       assert.equal(message.type, "chat2api.draft.pool-status");
       assert.equal(message.requestId, "");
-      assert.equal(message.recover, true);
-      draftProbes.push(id);
+      assert.equal(message.recover, message.backgroundSettle);
+      draftProbes.push({id,recover:message.recover});
       if (!draftVerified) return null;
       return {ok:true, revision:1, composer_present:true, composer_empty:true, standby_ready:true};
     },
@@ -56,7 +57,10 @@ const chrome = {
 };
 const sandbox={
   chrome,URL,Date,console,
-  setTimeout:()=>1,clearTimeout:()=>{},
+  setTimeout:(fn, delay)=>{
+    if (delay===300) {backgroundSettles++;queueMicrotask(fn);}
+    return 1;
+  },clearTimeout:()=>{},
   setInterval:()=>1,clearInterval:()=>{},
   ensureContent:async()=>{checked++;if(!healthy)throw Error("document not ready");},
   resolveTargetTabForRequest:async()=>null,
@@ -104,15 +108,23 @@ for(const id of tabs.keys())pool.runtimeRetryAfter.delete(id);
 await pool.reconcile("runtime-without-draft-proof");
 assert.equal((await pool.snapshot()).runtime_ready_total,0,
   "a loaded runtime alone cannot promote a tab without verified draft state");
-assert.deepEqual(new Set(draftProbes),new Set(tabs.keys()));
+assert.deepEqual(new Set(draftProbes.map(probe=>probe.id)),new Set(tabs.keys()));
+assert.ok(draftProbes.every(probe=>probe.recover), "failed first samples must not request a second sample");
+assert.equal(backgroundSettles,0);
 assert.equal(removed,0);
 assert.equal(created,1);
 draftVerified=true;
+draftProbes.length=0;
 for(const id of tabs.keys())pool.runtimeRetryAfter.delete(id);
 await pool.reconcile("runtime-recovered");
 const snapshot=await pool.snapshot();
 assert.equal(snapshot.standby,2,"healthy existing pages become available without reopening");
 assert.equal(snapshot.runtime_ready_total,2);
+assert.equal(backgroundSettles,2,"each recovered window waits once in the background");
+for (const id of tabs.keys()) {
+  assert.deepEqual(draftProbes.filter(probe=>probe.id===id).map(probe=>probe.recover),[true,false],
+    "a settled read-only second sample must follow the ownership-safe first probe");
+}
 assert.equal(removed,0);
 assert.equal(created,1);
 console.log("Windows loading window lifecycle VM contract passed");
