@@ -210,6 +210,26 @@
       ui_hygiene_revision: result.ui_hygiene_revision, tool_preflight: toolPreflight, elapsed_ms: Date.now()-started, at_ms: Date.now()});
     return true;
   }
+  // A Chrome tab can retain status=loading after the document has settled.
+  // This path verifies an already-current document only; never inject or reload.
+  state.verifySettledLoadingDocument = async function(tabId) {
+    const id = Number(tabId);
+    if (!Number.isInteger(id) || inflight.has(id)) return false;
+    const task = (async () => {
+      const before = await settleWithin(chrome.tabs.get(id), CONTRACT_TIMEOUT_MS);
+      if (!before?.url || before.pendingUrl) return false;
+      const matches = result => current(result) &&
+        result.document_ready_state === "complete" &&
+        result.document_url === before.url;
+      if (!matches(await contract(id))) return false;
+      await toolIsolationPreflight(id);
+      if (!matches(await contract(id))) return false;
+      const after = await settleWithin(chrome.tabs.get(id), CONTRACT_TIMEOUT_MS);
+      return Boolean(after && !after.pendingUrl && after.url === before.url);
+    })();
+    // Do not share a false result with the normal ensureContent authority.
+    return task;
+  };
   ensureContent = async function ensureCurrentWorkerRuntimeV71(tabId) {
     const id = Number(tabId);
     if (!Number.isInteger(id)) throw new Error("A valid ChatGPT tab id is required for Worker runtime preflight");
