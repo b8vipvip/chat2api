@@ -576,6 +576,25 @@ assert.equal(findAll(document.body,node=>node.className==="native-inline-referen
   "https://notlibrary.example.org/catalog","a hostname suffix must not match an unrelated source");
 exactSourceWrapper.events.mouseleave();
 
+// A source title or www alias must not take the place of an exact hostname.
+const rankedSourceHost=new FakeElement("host");
+const rankedSourceSnapshot=structuredClone(exactSourceSnapshot);
+rankedSourceSnapshot.root.children[0].children[0].text="library.example.org";
+const rankedSourceReferences=[
+  {url:"https://unrelated.example.org/record",title:"library.example.org"},
+  {url:"https://www.library.example.org/catalog",title:"www Library"},
+  {url:"https://library.example.org/catalog",title:"Library"},
+];
+for(const references of [rankedSourceReferences,rankedSourceReferences.slice(1)]){
+  assert.equal(renderer.renderNativeSnapshot(rankedSourceHost,rankedSourceSnapshot,references),true);
+  const rankedWrapper=findAll(rankedSourceHost,node=>node.className==="native-source-chip-with-links")[0];
+  rankedWrapper.events.mouseenter();
+  assert.equal(findAll(document.body,node=>node.className==="native-inline-reference")[0].href,
+    "https://library.example.org/catalog","exact hostname must outrank title and www alias matches");
+  rankedWrapper.events.mouseleave();
+}
+
+
 const uniqueSourceHost=new FakeElement("host");
 assert(renderer.renderNativeSnapshot(uniqueSourceHost,genericSourceSnapshot,[
   {...sourceChipReferences[0],id:"turnDuplicateA"},
