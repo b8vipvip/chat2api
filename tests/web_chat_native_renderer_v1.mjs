@@ -2295,5 +2295,17 @@ console.log("native-renderer-bounded-dialog-text-input-passed");
   const reducedOverlay=findAll(document.body,node=>node.className==="native-dialog-portal-overlay").at(-1);
   assert.equal(document.activeElement,findAll(reducedOverlay,node=>node.className==="native-action-control")[0],
     "missing focused action should use the new dialog's first available control");
+  const outsideAction=new FakeElement("button");
+  document.body.appendChild(outsideAction);
+  outsideAction.focus();
+  assert.equal(interactiveRenderer.renderNativeSnapshot(focusHost,externalDialogSnapshot,[],activated),true);
+  assert.equal(document.activeElement,outsideAction,"same dialog refresh must not steal focus from outside");
+  const newDialog=structuredClone(externalDialogSnapshot);
+  newDialog.root.children[1].control.source_id="another-export-dialog";
+  assert.equal(interactiveRenderer.renderNativeSnapshot(focusHost,newDialog,[],activated),true);
+  const newOverlay=findAll(document.body,node=>node.className==="native-dialog-portal-overlay").at(-1);
+  assert.equal(document.activeElement,findAll(newOverlay,node=>node.className==="native-action-control")[0],
+    "a fresh dialog still focuses its first control");
+  outsideAction.remove();
   focusHost.remove();
 }

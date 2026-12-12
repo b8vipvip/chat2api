@@ -95,11 +95,11 @@
     const previousFocusBySource=new Map();
     const focused=document.activeElement;
     for(const [overlay,entry] of nativeDialogPortals) {
-      if(entry?.host!==host || !entry.open || !entry.sourceId ||
-        !ownsNativeDialogPortal(overlay,entry) || !overlay.contains?.(focused))continue;
-      const key=nativeDialogFocusKey(focused);
+      if(entry?.host!==host || !entry.open || !entry.sourceId || !ownsNativeDialogPortal(overlay,entry))continue;
+      const hadFocus=Boolean(overlay.contains?.(focused));
+      const key=hadFocus?nativeDialogFocusKey(focused):null;
       const matching=key?nativeDialogFocusableElements(overlay).filter(node=>nativeDialogFocusKey(node)===key):[];
-      if(matching.length===1 && matching[0]===focused)previousFocusBySource.set(entry.sourceId,key);
+      previousFocusBySource.set(entry.sourceId,{hadFocus,key:matching.length===1 && matching[0]===focused?key:null});
     }
     return previousFocusBySource;
   }
@@ -2521,12 +2521,14 @@
       });
       ensureNativeDialogPortalObserver();
       if(dialog.open){
-        const focusable=nativeDialogFocusableElements(element);
-        const key=context.previousFocusBySource?.get(dialog.source_id);
-        const matching=key?focusable.filter(node=>nativeDialogFocusKey(node)===key):[];
-        // Keep a uniquely identified control across refresh, not across
-        // unrelated dialogs or ambiguous labels.
-        (matching.length===1?matching[0]:(focusable[0] || element)).focus?.({preventScroll:true});
+        const previous=context.previousFocusBySource?.get(dialog.source_id);
+        // A newly opened dialog takes focus, but refreshing the same dialog
+        // must not steal focus the user moved elsewhere.
+        if(!previous || previous.hadFocus){
+          const focusable=nativeDialogFocusableElements(element);
+          const matching=previous?.key?focusable.filter(node=>nativeDialogFocusKey(node)===previous.key):[];
+          (matching.length===1?matching[0]:(focusable[0] || element)).focus?.({preventScroll:true});
+        }
       } else if(context.previouslyOpenDialogSourceIds?.has(dialog.source_id)) {
         context.focusAfterRender=trigger;
       }
