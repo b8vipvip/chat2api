@@ -405,6 +405,12 @@
           !Number.isFinite(viewportHeight) || viewportHeight<=0)return;
       const right=Number.isFinite(Number(rect.right))?Number(rect.right):Number(rect.left)+Number(rect.width||0);
       const bottom=Number.isFinite(Number(rect.bottom))?Number(rect.bottom):Number(rect.top)+Number(rect.height||0);
+      // Do not pin a citation preview to the screen edge once its owner
+      // has scrolled entirely out of view.
+      if(bottom<=0 || Number(rect.top)>=viewportHeight || right<=0 || Number(rect.left)>=viewportWidth){
+        closePopover();
+        return;
+      }
       const width=Math.max(0,Math.min(360,viewportWidth-24));
       const preferredLeft=Number(rect.left)+width>viewportWidth-12?right-width:Number(rect.left);
       const left=Math.max(12,Math.min(preferredLeft,Math.max(12,viewportWidth-width-12)));
