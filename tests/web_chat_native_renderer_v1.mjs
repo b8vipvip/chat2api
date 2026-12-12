@@ -702,6 +702,14 @@ sourceChipWrapper.rect={left:10,top:200,width:100,height:20};
 windowListeners.get("scroll")();
 assert.equal(sourceChipLinks.style.top,"8px","citation placement must use unclipped content height");
 assert.equal(sourceChipLinks.style.maxHeight,"192px");
+sourceChipWrapper.rect={left:10,top:-25,width:100,height:20};
+windowListeners.get("scroll")();
+assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false",
+  "a popover must close when its anchor leaves the viewport entirely");
+assert.equal(sourceChipLinks.getAttribute("data-open"),"false");
+sourceChipWrapper.rect={left:10,top:10,width:100,height:20};
+sourceChipTrigger.click();
+assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true","visible anchor can reopen after scrolling back");
 sourceChipTrigger.click();
 delete sourceChipLinks.getBoundingClientRect;
 delete sourceChipLinks.scrollHeight;
