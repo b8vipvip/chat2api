@@ -24,3 +24,11 @@ assert.match(source,/正在同步 Worker 状态/);
 assert.match(source,/extensionsLoaded=true;render\(\)/);
 assert.match(source,/linuxLoaded=true;render\(\)/);
 console.log("Worker status hydration and canonical transport authority checks passed");
+
+const diag={observed_at:new Date().toISOString(),target:5,total:5,ready:0,idle:0,retry:5,reason:"runtime_retry_cooldown"};
+const zeroCapacity={...ext,metadata:{reserve_window_live_diagnostics:diag}};
+assert.match(linux(staleAgent,zeroCapacity),/运行时异常/);
+assert.match(win(zeroCapacity),/运行时异常/);
+assert.match(win({...zeroCapacity,busy:true}),/忙碌/);
+assert.match(win({...zeroCapacity,metadata:{reserve_window_live_diagnostics:{...diag,ready:5,idle:5,retry:0,reason:"ready"}}}),/运行正常/);
+assert.match(win({...zeroCapacity,metadata:{reserve_window_live_diagnostics:{...diag,retry:0,reason:"warming"}}}),/运行时待就绪/);

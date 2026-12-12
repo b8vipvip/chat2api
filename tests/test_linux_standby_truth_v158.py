@@ -17,7 +17,7 @@ def test_linux_worker_no_longer_renders_permanent_question_mark():
     ui=read("app/admin_linux_device_authority_v124.js")
     assert 'const reserve="?";' not in ui
     assert 'api("/api/admin/window-manager")' in ui
-    assert 'const reserve=linuxStandbyCell(w,ext)' in ui
+    assert 'const reserve=linuxPhysicalCell(w,ext)' in ui
     assert 'state.standbyTruth.get(id)' in ui
     assert 'worker?.extension_client_id' in ui
     assert 'data-linux-standby-source="live"' in ui

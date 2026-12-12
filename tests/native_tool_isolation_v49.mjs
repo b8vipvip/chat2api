@@ -136,3 +136,41 @@ test("Worker preflight requires a composer and no unresolved connected app surfa
   assert.equal(inspect().unresolved_connection_dialogs, 1);
   assert.equal(inspect().safe_to_dispatch, false, "unresolved connection dialog must block dispatch");
 });
+
+
+test("alternate composer structures retain full connected-app isolation", () => {
+  const start=isolationSource.indexOf("  function composerRoot()");
+  const end=isolationSource.indexOf("  function isSelectedAppControl(",start);
+  assert.ok(start>=0 && end>start);
+  const inspectStart=isolationSource.indexOf("  function inspectSurfaces(");
+  const inspectEnd=isolationSource.indexOf("  function scan(",inspectStart);
+  function fixture({id="",kind="lexical",control=true,semantic=false,hiddenControl=false,explicit=false,hidden=false,dialog=false,chip=false}={}){
+    const body={}, docRoot={};
+    const root={parentElement:body,querySelectorAll:selector=>control && (!semantic || selector.includes("Start voice mode"))?[{hidden:hiddenControl}]:[],contains:()=>true};
+    const wrapper={parentElement:root,querySelectorAll:()=>[]};
+    const editor={id,parentElement:wrapper,hidden,closest(selector){
+      if(selector.includes("role='dialog'"))return dialog?{}:null;
+      if(selector.includes("unified-composer"))return explicit?root:null;
+      return selector==="form"&&id==="prompt-textarea"?root:null;
+    }};
+    const document={body,documentElement:docRoot,querySelectorAll(selector){
+      if(id==="prompt-textarea")return selector==="#prompt-textarea"?[editor]:[];
+      if(kind==="textarea")return selector==="textarea[placeholder]"?[editor]:[];
+      return selector.includes("data-lexical-editor")?[editor]:[];
+    }};
+    const context={document,visible:n=>!n.hidden,selectedAppControls:r=>r&&chip?[{}]:[],
+      candidateRoots:()=>[],classify:()=>null};
+    return vm.runInNewContext(isolationSource.slice(start,end)+isolationSource.slice(inspectStart,inspectEnd)+"\ninspectSurfaces()",context);
+  }
+  assert.equal(fixture({id:"prompt-textarea",control:false}).safe_to_dispatch,true);
+  assert.equal(fixture({explicit:true,control:false}).safe_to_dispatch,true);
+  assert.equal(fixture().safe_to_dispatch,true,"visible Lexical editor with chat controls");
+  assert.equal(fixture({kind:"textarea"}).safe_to_dispatch,true,"alternate textarea with chat controls");
+  assert.equal(fixture({semantic:true}).safe_to_dispatch,true,"idle alternate editor with semantic voice control");
+  assert.equal(fixture({hiddenControl:true}).safe_to_dispatch,false,"hidden chat controls cannot prove generic editor");
+  assert.equal(fixture({control:false}).safe_to_dispatch,false,"generic editor alone is not chat composer");
+  assert.equal(fixture({kind:"textarea",control:false}).safe_to_dispatch,false,"search or login fields cannot qualify");
+  assert.equal(fixture({hidden:true}).safe_to_dispatch,false);
+  assert.equal(fixture({dialog:true}).safe_to_dispatch,false);
+  assert.equal(fixture({chip:true}).safe_to_dispatch,false,"alternate composer still blocks provider chips");
+});

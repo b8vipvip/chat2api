@@ -8,8 +8,8 @@ const state={standbyTruth:new Map(),verifiedStandby:new Map()};
 let now=100000;
 const esc=x=>String(x);
 const workerStatus=w=>[w.status==="offline"?"离线":"运行正常",w.status==="offline"?"bad":"good"];
-const {updateLinuxStandbyTruth,linuxStandbyCell}=new Function("state","workerStatus","esc","Date",
-code.slice(begin,end)+"\nreturn {updateLinuxStandbyTruth,linuxStandbyCell};")(state,workerStatus,esc,{now:()=>now});
+const {updateLinuxStandbyTruth,linuxStandbyCell,linuxPhysicalCell}=new Function("state","workerStatus","esc","Date",
+code.slice(begin,end)+"\nreturn {updateLinuxStandbyTruth,linuxStandbyCell,linuxPhysicalCell};")(state,workerStatus,esc,{now:()=>now});
 const linux=(id,ext)=>({worker_id:id,extension_client_id:ext,enabled:true,status:"ready"});
 const w1=linux("wrk_1","ext_1"),w2=linux("wrk_2","ext_2");
 const c1={client_id:"ext_1",online:true,connection_enabled:true,metadata:{linux_worker_id:"wrk_1"}};
@@ -50,3 +50,18 @@ now+=1000;
 updateLinuxStandbyTruth(payload({...truth("ext_1",null,105)}));
 assert.match(linuxStandbyCell(w1,c1),/source="unknown"/,"null is not zero");
 console.log("Linux Worker v158 two-bridge physical standby truth cases passed");
+
+now+=1000;
+updateLinuxStandbyTruth(payload({...truth("ext_1",0,106),current_window_count:5}));
+assert.match(linuxStandbyCell(w1,c1),/>0<\/span>/);
+assert.match(linuxPhysicalCell(w1,c1),/data-linux-physical-source="live".*>5<\/span>/);
+assert.match(linuxPhysicalCell(w1,c2),/source="unknown"/);
+now+=1000;
+updateLinuxStandbyTruth(payload({client_id:"ext_1",online:true,live_verified:false,chatgpt_routing_ready:true,truth_status:"refresh-timeout"}));
+assert.match(linuxPhysicalCell(w1,c1),/source="cached".*>5<\/span>/);
+now+=46000;
+updateLinuxStandbyTruth(null);
+assert.match(linuxPhysicalCell(w1,c1),/source="unknown"/);
+now+=1000;
+updateLinuxStandbyTruth(payload({...truth("ext_1",0,107),current_window_count:null}));
+assert.match(linuxPhysicalCell(w1,c1),/source="unknown"/);
