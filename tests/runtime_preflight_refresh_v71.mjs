@@ -211,6 +211,8 @@ assert.equal(snapshot().modules.native_message_identity_v291,true);
 assert.equal(snapshot().modules.tool_isolation_composer_guard_v1,false);
 assert.equal(snapshot().modules.draft_pool_guard_v1,false);
 contractContext.__CHAT2API_TOOL_ISOLATION_V49__={version:49,composerGuardRevision:1};
+assert.equal(snapshot().modules.tool_isolation_composer_guard_v1,false,"regressed v1 guard must not pass current contract");
+contractContext.__CHAT2API_TOOL_ISOLATION_V49__={version:49,composerGuardRevision:2};
 contractContext.__CHAT2API_DRAFT_OWNERSHIP_V44__={poolDraftStatus(){}};
 assert.equal(snapshot().modules.tool_isolation_composer_guard_v1,true);
 assert.equal(snapshot().modules.draft_pool_guard_v1,true);
