@@ -1365,6 +1365,7 @@
       for(const member of members)member.checked=member===accepted;
     };
     element.addEventListener("change",async()=>{
+      if (!isCurrentNativeRender(context)) return;
       // The browser unchecks siblings before firing change. Restore the last
       // acknowledged selection while a request is pending, even on siblings.
       if(context.pendingRadioGroups.has(group) || !element.checked
@@ -1380,6 +1381,7 @@
           interaction_id:interactionId,revision:context.revision,
           action:"set_checked",value:true,
         });
+        if (!isCurrentNativeRender(context)) return;
         if(result?.ok!==true)throw new Error("native radio action was not acknowledged");
         context.radioSelection.set(group,element);
         element.removeAttribute?.("aria-invalid");
@@ -1387,12 +1389,13 @@
           element.setAttribute("title","操作已同步到 Worker，但服务器尚未确认持久化");
         else element.removeAttribute?.("title");
       }catch(_){
+        if (!isCurrentNativeRender(context)) return;
         element.setAttribute("aria-invalid","true");
         element.setAttribute("title","同步失败，请重试");
       }finally{
-        reconcile();
+        if (isCurrentNativeRender(context)) reconcile();
         context.pendingRadioGroups.delete(group);
-        element.removeAttribute?.("aria-busy");
+        if (isCurrentNativeRender(context)) element.removeAttribute?.("aria-busy");
       }
     });
     return true;
@@ -1405,6 +1408,7 @@
     if (control.selected && group) context.tabSelection.set(group,element);
     if (!interactionId || typeof context?.onInteraction!=="function") return false;
     element.addEventListener("click",async()=>{
+      if (!isCurrentNativeRender(context)) return;
       // All siblings share one upstream selected tab and snapshot revision.
       // Do not dispatch a second selection until the first ACK settles.
       if (context.pendingTabGroups.has(group) || element.getAttribute("aria-selected")==="true") return;
@@ -1417,6 +1421,7 @@
           action:"set_selected",
           value:true,
         });
+        if (!isCurrentNativeRender(context)) return;
         if (result?.ok!==true) throw new Error("native tab action was not acknowledged");
         const previous=context.tabSelection.get(group);
         if (previous && previous!==element) {
@@ -1433,11 +1438,12 @@
           element.removeAttribute?.("title");
         }
       } catch (_) {
+        if (!isCurrentNativeRender(context)) return;
         element.setAttribute("aria-invalid","true");
         element.setAttribute("title","标签切换同步失败，请重试");
       } finally {
         context.pendingTabGroups.delete(group);
-        element.removeAttribute?.("aria-busy");
+        if (isCurrentNativeRender(context)) element.removeAttribute?.("aria-busy");
       }
     });
     return true;
@@ -1451,6 +1457,7 @@
     if(control.selected && group && !multiselectable)context.listboxSelection.set(group,element);
     if(!interactionId || typeof context?.onInteraction!=="function")return false;
     element.addEventListener("click",async()=>{
+      if (!isCurrentNativeRender(context)) return;
       const current=element.getAttribute("aria-selected")==="true";
       if(context.pendingListboxGroups.has(group) || element.disabled || (!multiselectable && current))return;
       const next=multiselectable?!current:true;
@@ -1461,6 +1468,7 @@
           interaction_id:interactionId,revision:context.revision,
           action:"set_selected",value:next,
         });
+        if (!isCurrentNativeRender(context)) return;
         if(result?.ok!==true)throw new Error("native listbox option was not acknowledged");
         if(multiselectable){
           element.setAttribute("aria-selected",String(next));
@@ -1480,11 +1488,12 @@
           element.setAttribute("title","选项已同步到 Worker，但服务器尚未确认持久化");
         else element.removeAttribute("title");
       }catch(_){
+        if (!isCurrentNativeRender(context)) return;
         element.setAttribute("aria-invalid","true");
         element.setAttribute("title","选项同步失败，请重试");
       }finally{
         context.pendingListboxGroups.delete(group);
-        element.removeAttribute?.("aria-busy");
+        if (isCurrentNativeRender(context)) element.removeAttribute?.("aria-busy");
       }
     });
     return true;
