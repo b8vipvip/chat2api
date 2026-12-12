@@ -1991,3 +1991,50 @@ assert.deepEqual(dialogTextCalls.map(call=>[
 ]),[["nc_63_2","set_value","new search",63]]);
 dialogTextHost.remove();
 console.log("native-renderer-bounded-dialog-text-input-passed");
+
+// Grouped dialog controls use the same per-render ACK fence as toggles.
+{
+  const radios={version:1,revision:21,finality:"verified-final",assets:[],files:[],
+    root:{tag:"div",children:[0,1,2].map(index=>({
+      tag:"input",interaction_id:"nc_21_"+(index+1),
+      control:{kind:"radio",label:"Choice "+index,disabled:false,checked:index===0,group:"aria:1"}
+    }))}};
+  for(const [snapshot,selector,invoke,selected] of [
+    [radios,node=>node.tagName==="input",node=>{node.checked=true;return node.events.change();},node=>node.checked],
+    [concurrentTabs,node=>node.attributes.role==="tab",node=>node.click(),node=>node.getAttribute("aria-selected")==="true"],
+    [multiListboxSnapshot,node=>node.attributes.role==="option",node=>node.click(),node=>node.getAttribute("aria-selected")==="true"],
+  ]){
+    const host=new FakeElement("host");
+    document.body.appendChild(host);
+    const previousCalls=[];
+    let settle;
+    assert.equal(interactiveRenderer.renderNativeSnapshot(host,snapshot,[],payload=>{
+      previousCalls.push(payload);
+      if(previousCalls.length===1)return new Promise(resolve=>{settle=resolve;});
+      return {ok:true,persisted:false};
+    }),true);
+    const previous=findAll(host,selector);
+    const pending=invoke(previous[2]);
+    assert.equal(previousCalls.length,1);
+    assert.equal(previous[2].getAttribute("aria-busy"),"true");
+    let currentCalls=0;
+    assert.equal(interactiveRenderer.renderNativeSnapshot(host,snapshot,[],async()=>{
+      currentCalls++;return {ok:true,persisted:true};
+    }),true);
+    const current=findAll(host,selector);
+    settle(snapshot===concurrentTabs?{ok:false}:{ok:true,persisted:false});
+    await pending;
+    assert.equal(selected(previous[2]),false,"stale ACK must not update the old selection");
+    assert.equal(previous[2].getAttribute("title"),null,"stale ACK must not surface a status");
+    assert.equal(previous[2].getAttribute("aria-invalid"),null,"stale rejection must not mark an old control invalid");
+    assert.equal(selected(current[2]),false);
+    await invoke(previous[2]);
+    assert.equal(previousCalls.length,1,"replaced grouped control must not dispatch");
+    await invoke(current[2]);
+    assert.equal(currentCalls,1,"current grouped control still dispatches");
+    assert.equal(selected(current[2]),true);
+    host.remove();
+    await invoke(current[1]);
+    assert.equal(currentCalls,1,"detached grouped control must not dispatch");
+  }
+}
