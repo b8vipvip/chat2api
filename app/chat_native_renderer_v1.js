@@ -7,6 +7,7 @@
   const sourceChipPopoverPortals = new Map();
   const nativeDialogPortals = new Map();
   const nativeRenderGenerations = new WeakMap();
+  let hideActiveReferencePreview = null;
 
   function isCurrentNativeRender(context) {
     return nativeRenderGenerations.get(context.host)===context.generation &&
@@ -542,16 +543,19 @@
     // Use an inert, text-only overlay. No third-party favicon fetch,
     // external HTML, hover navigation, or embedded website is permitted.
     if(!document.body || !link.getBoundingClientRect) return;
-    let overlay=null;
+    let overlay=null,observer=null;
     const hide=()=>{
+      observer?.disconnect();
+      observer=null;
       if(overlay) overlay.remove();
       overlay=null;
       link.removeAttribute("aria-describedby");
+      if(hideActiveReferencePreview===hide)hideActiveReferencePreview=null;
     };
     const show=()=>{
-      if(overlay && !overlay.isConnected) overlay=null;
+      if(overlay && !overlay.isConnected) hide();
       if(overlay || !link.isConnected) return;
-      document.querySelector(".native-reference-overlay")?.remove();
+      hideActiveReferencePreview?.();
       overlay=document.createElement("div");
       overlay.className="native-reference-overlay";
       overlay.id="native-source-preview-"+(++renderSequence);
@@ -568,6 +572,13 @@
       overlay.style.top=Math.max(8,rect.top-box.height-8>=8?rect.top-box.height-8:
         Math.min(rect.bottom+8,window.innerHeight-box.height-8))+"px";
       link.setAttribute("aria-describedby",overlay.id);
+      hideActiveReferencePreview=hide;
+      if(typeof MutationObserver==="function"){
+        observer=new MutationObserver(()=>{
+          if(!link.isConnected || !overlay?.isConnected)hide();
+        });
+        observer.observe(document.body,{childList:true,subtree:true});
+      }
     };
     link.addEventListener("mouseenter",show);
     link.addEventListener("mouseleave",hide);
