@@ -2038,3 +2038,45 @@ console.log("native-renderer-bounded-dialog-text-input-passed");
     assert.equal(currentCalls,1,"detached grouped control must not dispatch");
   }
 }
+
+// Portal lifetime follows the rendered placeholder, not just the message host.
+{
+  let observer;
+  const portalWindow={location:{origin:"https://chat.example"}};
+  class PortalObserver {
+    constructor(callback){this.callback=callback;this.observing=false;observer=this;}
+    observe(){this.observing=true;}
+    disconnect(){this.observing=false;}
+  }
+  vm.runInNewContext(source,{window:portalWindow,URL,document,MutationObserver:PortalObserver});
+  const portalRenderer=portalWindow.Chat2APINativeRendererV1;
+  const owner=new FakeElement("host"),survivor=new FakeElement("host");
+  document.body.append(owner,survivor);
+  let calls=0;
+  const reportAction=async()=>{calls++;return {ok:true};};
+  assert.equal(portalRenderer.renderNativeSnapshot(owner,externalDialogSnapshot,[],reportAction),true);
+  assert.equal(portalRenderer.renderNativeSnapshot(survivor,externalDialogSnapshot,[],reportAction),true);
+  const liveOverlays=findAll(document.body,node=>node.className==="native-dialog-portal-overlay");
+  const oldOverlay=liveOverlays.at(-2), survivorOverlay=liveOverlays.at(-1);
+  const oldDialog=oldOverlay.childNodes[0];
+  const marker=findClass(owner,"native-dialog-portal-placeholder");
+  marker.remove();
+  assert.equal(owner.isConnected,true);
+  let staleEscapePrevented=false;
+  await oldDialog.dispatchEvent({type:"keydown",key:"Escape",preventDefault(){staleEscapePrevented=true;}});
+  await oldOverlay.dispatchEvent({type:"click",target:oldOverlay});
+  assert.equal(calls,0,"ownerless overlay must not dispatch a close even before pruning");
+  assert.equal(staleEscapePrevented,false);
+  observer.callback();
+  assert.equal(oldOverlay.isConnected,false,"host reuse must remove its orphaned body portal");
+  assert.equal(survivorOverlay.isConnected,true,"other portal must remain untouched");
+  assert.equal(observer.observing,true);
+  survivor.remove();
+  observer.callback();
+  assert.equal(survivorOverlay.isConnected,false);
+  assert.equal(observer.observing,false,"last portal removal must stop the body observer");
+  assert.equal(portalRenderer.renderNativeSnapshot(owner,externalDialogSnapshot,[],reportAction),true);
+  assert.equal(observer.observing,true,"subsequent rendering re-arms native portal cleanup");
+  owner.remove();
+  observer.callback();
+}

@@ -13,6 +13,11 @@
       (!context.hostWasConnected || context.host.isConnected!==false);
   }
 
+  function ownsNativeDialogPortal(overlay,entry=nativeDialogPortals.get(overlay)) {
+    return Boolean(entry && overlay?.isConnected!==false && entry.host?.isConnected!==false &&
+      entry.host?.contains?.(entry.placeholder));
+  }
+
   function clearNativeDialogPortalsForHost(host) {
     const previouslyOpenSourceIds=new Set();
     for(const [overlay,entry] of [...nativeDialogPortals]) {
@@ -21,18 +26,25 @@
       overlay.remove?.();
       nativeDialogPortals.delete(overlay);
     }
+    stopNativeDialogPortalObserverIfIdle();
     return previouslyOpenSourceIds;
   }
 
   function pruneNativeDialogPortals() {
     for(const [overlay,entry] of [...nativeDialogPortals]) {
-      if(overlay?.isConnected===false || entry?.host?.isConnected===false) {
+      if(!ownsNativeDialogPortal(overlay,entry)) {
         overlay?.remove?.();
         nativeDialogPortals.delete(overlay);
       }
     }
+    stopNativeDialogPortalObserverIfIdle();
   }
   let nativeDialogPortalObserver=null;
+  function stopNativeDialogPortalObserverIfIdle() {
+    if(nativeDialogPortals.size || !nativeDialogPortalObserver)return;
+    nativeDialogPortalObserver.disconnect();
+    nativeDialogPortalObserver=null;
+  }
   function ensureNativeDialogPortalObserver() {
     if(nativeDialogPortalObserver || typeof MutationObserver!=="function" || !document.body)return;
     nativeDialogPortalObserver=new MutationObserver(()=>pruneNativeDialogPortals());
@@ -2219,7 +2231,7 @@
       if(!value.style?.backgroundColor)element.style.backgroundColor="rgba(127,127,127,0.98)";
       if(dialog.open){
         element.addEventListener("keydown",event=>{
-          if(element.isConnected===false || context.host?.isConnected===false)return;
+          if(element.isConnected===false || !ownsNativeDialogPortal(element.parentElement))return;
           if(event.key==="Escape"){
             event.preventDefault?.();
             event.stopPropagation?.();
@@ -2419,13 +2431,17 @@
         overlay.style.pointerEvents="none";
         element.style.pointerEvents="auto";
       }
+      const placeholder=document.createElement("span");
+      placeholder.className="native-dialog-portal-placeholder";
+      placeholder.hidden=true;
+      placeholder.setAttribute("aria-hidden","true");
       overlay.appendChild(element);
       portalHost.appendChild(overlay);
-      ensureNativeDialogPortalObserver();
       nativeDialogPortals.set(overlay,{
-        host:context.host,trigger,triggerId:dialog.trigger_interaction_id,
+        host:context.host,placeholder,trigger,triggerId:dialog.trigger_interaction_id,
         sourceId:dialog.source_id,open:dialog.open,
       });
+      ensureNativeDialogPortalObserver();
       if(dialog.open){
         const first=nativeDialogFocusableElements(element)[0];
         (first || element).focus?.();
@@ -2433,16 +2449,11 @@
         context.focusAfterRender=trigger;
       }
       if(dialog.modal)overlay.addEventListener("click",event=>{
-        if(event.target!==overlay || !nativeDialogPortals.has(overlay) ||
-          overlay.isConnected===false || context.host?.isConnected===false ||
+        if(event.target!==overlay || !ownsNativeDialogPortal(overlay) ||
           !trigger || trigger.disabled || trigger.getAttribute?.("aria-busy")==="true")return;
         trigger.click?.();
         trigger.focus?.();
       });
-      const placeholder=document.createElement("span");
-      placeholder.className="native-dialog-portal-placeholder";
-      placeholder.hidden=true;
-      placeholder.setAttribute("aria-hidden","true");
       return placeholder;
     }
     return element;
