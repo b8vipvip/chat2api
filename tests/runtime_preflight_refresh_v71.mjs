@@ -138,6 +138,52 @@ const loading = await runScenario({ hotHealWorks: false });
 assert.equal(loading.reloads, 1, "reload remains a bounded fallback when hot-heal cannot establish the epoch");
 assert.equal(loading.state.last?.ok, true);
 
+// A stuck Chrome loading flag must never trigger a destructive repair.
+// The actual page must prove complete, current bundle and isolated tools.
+async function settledLoadingScenario({readyState="complete", pendingUrl, stale=false, unsafe=false, changed=false}={}) {
+  let reloads=0, injections=0, isolationChecks=0, tabReads=0;
+  const context={
+    Date, Promise, console,
+    setTimeout(callback){return setImmediate(callback);},
+    clearTimeout(handle){clearImmediate(handle);},
+    ensureContent:async()=>{injections++;},
+    chrome:{
+      tabs:{
+        async get(){tabReads++;return {id:123,status:"loading",url:changed&&tabReads>1?"https://chatgpt.com/c/other":"https://chatgpt.com/",pendingUrl};},
+        async reload(){reloads++;},
+        async sendMessage(_id,message){
+          if(message.type==="chat2api.runtime.contract.v71")return {
+            ...currentContract(!stale),document_ready_state:readyState,document_url:"https://chatgpt.com/",
+          };
+          if(message.type==="chat2api.tool-isolation.preflight"){
+            isolationChecks++;return {ok:true,version:49,external_account_tools_policy:"deny",
+              native_github_tool_policy:"deny",safe_to_dispatch:!unsafe,selected_app_controls:unsafe?1:0,
+              unresolved_connection_dialogs:0};
+          }
+          return null;
+        },
+      },
+      scripting:{async executeScript(){injections++;return [];}},
+      storage:{local:{async set(){}}},
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(source,context);
+  let ready=false;
+  try{ready=await context.__CHAT2API_BACKGROUND_RUNTIME_PREFLIGHT_V71__.verifySettledLoadingDocument(123);}
+  catch(error){assert.equal(error.code,"worker_tool_isolation_preflight_failed");}
+  assert.equal(reloads,0,"loading fallback must not reload");
+  assert.equal(injections,0,"loading fallback must not inject");
+  return {ready,isolationChecks};
+}
+assert.equal((await settledLoadingScenario()).ready,true);
+assert.equal((await settledLoadingScenario({readyState:"loading"})).isolationChecks,0);
+assert.equal((await settledLoadingScenario({readyState:"interactive"})).ready,false);
+assert.equal((await settledLoadingScenario({pendingUrl:"https://chatgpt.com/c/next"})).ready,false);
+assert.equal((await settledLoadingScenario({stale:true})).ready,false);
+assert.equal((await settledLoadingScenario({unsafe:true})).ready,false);
+assert.equal((await settledLoadingScenario({changed:true})).ready,false);
+
 // Exercise the real content contract: a fresh marker cannot prove that an
 // old one-shot request-v6 listener was replaced inside a persistent tab.
 const contentContractSource = fs.readFileSync(
