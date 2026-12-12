@@ -1155,6 +1155,28 @@ def test_native_modal_dialog_portal_focus_and_cleanup_across_browser_engines() -
                       const orphanEventsIgnored=!staleEscape.defaultPrevented && calls.length===2;
                       await Promise.resolve(); // browser MutationObserver delivery
                       const orphanPruned=host.isConnected && !backdrop.isConnected;
+
+                      // The same open source may be redrawn on snapshot arrival.
+                      const focusOnlyActions=()=>[...document.querySelectorAll(
+                        '.native-dialog-portal .native-action-control')];
+                      const focusFixtureReady=renderer.renderNativeSnapshot(host,snapshot,[],onInteraction);
+                      const beforeRefresh=focusOnlyActions()[1];
+                      beforeRefresh.focus();
+                      const focusEntered=document.activeElement===beforeRefresh;
+                      await Promise.resolve();
+                      const refreshRendered=renderer.renderNativeSnapshot(host,snapshot,[],onInteraction);
+                      const afterRefresh=focusOnlyActions()[1];
+                      const focusRetained=refreshRendered && !beforeRefresh.isConnected &&
+                        document.activeElement===afterRefresh;
+
+                      const outside=document.createElement('button');
+                      outside.textContent='Outside the refreshed dialog';
+                      document.body.appendChild(outside);
+                      outside.focus();
+                      const externalFocusEntered=document.activeElement===outside;
+                      await Promise.resolve();
+                      const externalRefresh=renderer.renderNativeSnapshot(host,snapshot,[],onInteraction);
+                      const externalFocusRetained=externalRefresh && document.activeElement===outside;
                       return {
                         rendered,overlayInBody:overlayInitiallyInBody,
                         overlayParentTag:overlayParentTagAtMount,bodyPresent:bodyPresentAtMount,
@@ -1162,6 +1184,7 @@ def test_native_modal_dialog_portal_focus_and_cleanup_across_browser_engines() -
                         focusInitially,tabTrapped,shiftTabTrapped,escapeClosed,
                         closedRendered,restoredFocus,oldPortalRemoved,closedHidden,
                         reopenedOk,backdropClosed,backdropFocus,orphanEventsIgnored,orphanPruned,
+                        focusFixtureReady,focusEntered,focusRetained,externalFocusEntered,externalFocusRetained,
                       };
                     }""",
                     snapshot,
@@ -1182,6 +1205,11 @@ def test_native_modal_dialog_portal_focus_and_cleanup_across_browser_engines() -
                 assert result["backdropFocus"] is True, browser_type.name
                 assert result["orphanEventsIgnored"] is True, browser_type.name
                 assert result["orphanPruned"] is True, browser_type.name
+                assert result["focusFixtureReady"] is True, browser_type.name
+                assert result["focusEntered"] is True, browser_type.name
+                assert result["focusRetained"] is True, browser_type.name
+                assert result["externalFocusEntered"] is True, browser_type.name
+                assert result["externalFocusRetained"] is True, browser_type.name
             finally:
                 browser.close()
 
