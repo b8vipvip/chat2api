@@ -661,6 +661,21 @@ assert.equal(sourceChipLinks.style.top,"130px",
 assert.equal(sourceChipLinks.style.bottom,"auto");
 assert.equal(sourceChipLinks.style.maxHeight,"102px");
 sourceChipTrigger.click();
+// A clipped panel's old rectangle is not its intrinsic height. After scroll,
+// prefer the side that exposes more of the source list, even if the short
+// old rectangle would fit on the opposite side.
+window.innerHeight=300;
+sourceChipLinks.scrollHeight=280;
+sourceChipLinks.getBoundingClientRect=()=>({height:60});
+sourceChipWrapper.rect={left:10,top:140,width:100,height:20};
+sourceChipTrigger.click();
+sourceChipWrapper.rect={left:10,top:200,width:100,height:20};
+windowListeners.get("scroll")();
+assert.equal(sourceChipLinks.style.top,"8px","citation placement must use unclipped content height");
+assert.equal(sourceChipLinks.style.maxHeight,"192px");
+sourceChipTrigger.click();
+delete sourceChipLinks.getBoundingClientRect;
+delete sourceChipLinks.scrollHeight;
 window.innerHeight=768;
 assert.match(stylesheet, /\.native-source-chip-links\s*\{display:none;position:fixed;/);
 assert.match(stylesheet, /\.native-source-chip-links\[data-open="true"\]\s*\{display:grid\}/);
