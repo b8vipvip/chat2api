@@ -2211,6 +2211,18 @@ console.log("native-renderer-bounded-dialog-text-input-passed");
   assert.equal(observer.observing,false,"last portal removal must stop the body observer");
   assert.equal(portalRenderer.renderNativeSnapshot(owner,externalDialogSnapshot,[],reportAction),true);
   assert.equal(observer.observing,true,"subsequent rendering re-arms native portal cleanup");
+  // Synchronous refresh can precede MutationObserver delivery.
+  findClass(owner,"native-dialog-portal-placeholder").remove();
+  const outside=new FakeElement("button");
+  document.body.appendChild(outside);
+  outside.focus();
+  const closed=structuredClone(externalDialogSnapshot);
+  closed.root.children[0].control.pressed=false;
+  closed.root.children[1].control.open=false;
+  assert.equal(portalRenderer.renderNativeSnapshot(owner,closed,[],reportAction),true);
+  assert.equal(document.activeElement===outside,true,
+    "ownerless open dialog must not restore trigger focus on a closed refresh");
+  outside.remove();
   owner.remove();
   observer.callback();
 }
