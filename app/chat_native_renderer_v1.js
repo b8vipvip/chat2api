@@ -514,8 +514,23 @@
       if(!clickPinned && !insidePopover(event?.relatedTarget) &&
           !wrapper.matches?.(":hover") && !links.matches?.(":hover"))setExpanded(false);
     });
-    wrapper.addEventListener("keydown",dismissOnEscape);
-    links.addEventListener("keydown",dismissOnEscape);
+    const handleCitationKeydown=event=>{
+      if(event.key==="Escape"){dismissOnEscape(event);return;}
+      if(event.key!=="Tab" || event.defaultPrevented || !activeSourceChipPopovers.has(wrapper))return;
+      const first=links.querySelector("a");
+      if(!first)return;
+      // The portal is appended to body, so its links are not next to the
+      // trigger in DOM tab order. Bridge only that edge; do not trap focus.
+      if(event.target===trigger && !event.shiftKey){
+        event.preventDefault();
+        first.focus({preventScroll:true});
+      } else if(event.target===first && event.shiftKey){
+        event.preventDefault();
+        trigger.focus({preventScroll:true});
+      }
+    };
+    wrapper.addEventListener("keydown",handleCitationKeydown);
+    links.addEventListener("keydown",handleCitationKeydown);
     return wrapper;
   }
   function decorateReference(link,reference,index) {

@@ -732,8 +732,21 @@ const citationEscape={key:"Escape",preventDefault(){escapePrevented++;},stopProp
 sourceChipWrapper.events.keydown(citationEscape);
 assert.equal(escapePrevented,0,"an already closed citation must leave Escape to other controls");
 assert.equal(escapeStopped,0);
-sourceChipTrigger.click();
-sourceChipLinks.childNodes[0].focus();
+sourceChipTrigger.focus();
+sourceChipWrapper.events.focusin();
+const firstCitation=sourceChipLinks.childNodes[0];
+let tabPrevented=0;
+const stepCitation=(listener,target,shiftKey)=>{
+  listener({key:"Tab",target,shiftKey,preventDefault(){tabPrevented++;}});
+};
+stepCitation(sourceChipWrapper.events.keydown,sourceChipTrigger,false);
+assert.equal(document.activeElement,firstCitation,"Tab must enter the open body-ported citation from its trigger");
+assert.equal(firstCitation.focusOptions?.preventScroll,true);
+stepCitation(sourceChipLinks.events.keydown,firstCitation,true);
+assert.equal(document.activeElement,sourceChipTrigger,"Shift+Tab must return to the logical owner");
+stepCitation(sourceChipWrapper.events.keydown,sourceChipTrigger,false);
+stepCitation(sourceChipLinks.events.keydown,sourceChipLinks.childNodes.at(-1),false);
+assert.equal(tabPrevented,3,"forward Tab from the last link must not trap keyboard focus");
 sourceChipLinks.events.keydown(citationEscape);
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false","Escape closes the active citation");
 assert.equal(escapePrevented,1);
