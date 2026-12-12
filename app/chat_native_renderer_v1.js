@@ -320,7 +320,7 @@
         if(titleCount)titleMatch={index,count:titleCount};
       }
     }
-    if(aliasMatch || titleMatch)return aliasMatch || titleMatch;
+    if(aliasMatch)return aliasMatch;
     // Some ChatGPT versions render a generic "Sources", "3 sources" or
     // "Sources +2" pill without exposing any hostname in its visible text.
     const generic=text.match(/^(?:(\d{1,2}))?(sources?|citations?|references?)(?:\+(\d{1,2}))?$/);
@@ -330,6 +330,9 @@
       const count=extra?extra+1:leading|| (plural?references.length:1);
       return {index:0,count:Math.min(references.length,count)};
     }
+    // A recognized generic group must not start at a source whose title
+    // happens to be "Sources" or "References".
+    if(titleMatch)return titleMatch;
     if(actionButton && /\b(?:sources?|citations?|references?)\b/i.test(String(raw||"")))
       return {index:0,count:references.length};
     return null;

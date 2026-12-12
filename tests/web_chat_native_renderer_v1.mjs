@@ -580,6 +580,18 @@ assert.equal(genericSourceLinks.length,3);
 assert.deepEqual(genericSourceLinks.map(node=>node.href),sourceChipReferences.slice(0,3).map(item=>item.url));
 genericSourceWrapper.events.pointerleave({pointerType:"mouse"});
 
+const ambiguousGroupHost=new FakeElement("host");
+const ambiguousGroupReferences=sourceChipReferences.slice(0,3).map((ref,index)=>
+  index===1 ? {...ref,title:"Sources"} : ref);
+assert.equal(renderer.renderNativeSnapshot(ambiguousGroupHost,genericSourceSnapshot,ambiguousGroupReferences),true);
+const ambiguousGroupWrapper=findAll(ambiguousGroupHost,node=>node.className==="native-source-chip-with-links")[0];
+ambiguousGroupWrapper.events.pointerenter({pointerType:"mouse"});
+assert.deepEqual(findAll(document.body,node=>node.className==="native-inline-reference").map(node=>node.href),
+  ambiguousGroupReferences.map(item=>item.url),
+  "a generic Sources +2 label must not start at an unrelated source whose title is Sources");
+ambiguousGroupWrapper.events.pointerleave({pointerType:"mouse"});
+
+
 const exactSourceHost=new FakeElement("host");
 const exactSourceSnapshot=structuredClone(titleOnlySnapshot);
 exactSourceSnapshot.root.children[0].children[0].text="notlibrary.example.org";
