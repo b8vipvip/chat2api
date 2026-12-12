@@ -20,6 +20,7 @@
   // decisions remain exclusively serialized by reconcileNow().
   const ONLINE_INTEGRITY_INTERVAL_MS = 15 * 1000;
   const DOCUMENT_SETTLE_MS = 4000;
+  const STALLED_LOADING_PROBE_MS = 30000;
   const RUNTIME_RETRY_COOLDOWN_MS = 15000;
   const ONLINE_BINDING_KEYS = Object.freeze(["serverUrl", "clientId", "clientToken", "socketState"]);
   const NEW_CHAT_URL = "https://chatgpt.com/";
@@ -44,6 +45,7 @@
     reservations: new Map(),
     runtimeReadyTabs: new Map(),
     runtimePageCompleteAt: new Map(),
+    runtimeLoadingSince: new Map(),
     runtimeRetryAfter: new Map(),
     runtimeDeferredChecks: 0,
     runtimeLastFailure: null,
@@ -243,6 +245,7 @@
       if (!tab) tab = tabs.find(item => Number.isInteger(item?.id) && isManagedSurface(item.url || item.pendingUrl || ""));
       if (!tab?.id) continue;
       const url = tab.url || tab.pendingUrl || "";
+      observeLoading(tab);
       rows.push({
         window_id: win.id,
         tab_id: tab.id,
@@ -378,12 +381,37 @@
     return checks.every(Boolean) && !state.reservations.size && !value.terminalSettlements?.size && !state.dirtyStandbyTabs.size;
   }
 
+  function observeLoading(tab) {
+    if (!Number.isInteger(tab?.id)) return;
+    if (tab.status === "loading") {
+      if (!state.runtimeLoadingSince.has(tab.id)) state.runtimeLoadingSince.set(tab.id, Date.now());
+    } else state.runtimeLoadingSince.delete(tab.id);
+  }
+
+  function stalledLoading(tabId, now = Date.now()) {
+    const since = state.runtimeLoadingSince.get(tabId);
+    return Number.isFinite(since) && now - since >= STALLED_LOADING_PROBE_MS;
+  }
+
   async function ensureRuntimeCurrent(tabId) {
+    return verifyRuntimeAndDraft(tabId, false);
+  }
+
+  async function verifyRuntimeAndDraft(tabId, settledLoading) {
     const id = Number(tabId);
     if (!Number.isInteger(id)) throw new Error("Persistent ChatGPT runtime preflight requires a valid tab id");
     state.runtimeChecks += 1;
     try {
-      if (typeof ensureContent === "function") await ensureContent(id);
+      const loadingSince = state.runtimeLoadingSince.get(id);
+      if (settledLoading) {
+        const proof = globalThis.__CHAT2API_BACKGROUND_RUNTIME_PREFLIGHT_V71__;
+        if (typeof proof?.verifySettledLoadingDocument !== "function" ||
+            !await proof.verifySettledLoadingDocument(id)) {
+          const error = new Error("Chrome loading persists; current settled document not yet verified");
+          error.code = "worker_stalled_loading_unverified";
+          throw error;
+        }
+      } else if (typeof ensureContent === "function") await ensureContent(id);
       const draft=await readDraftStatus(id,"",true);
       if(draft?.ok!==true || draft.revision!==1 || draft.standby_ready!==true) {
         if(draft?.ok===true && draft.composer_present===true && draft.composer_empty===false) state.dirtyStandbyTabs.add(id);
@@ -391,6 +419,8 @@
         error.code="worker_standby_draft_unready";
         throw error;
       }
+      if (settledLoading && state.runtimeLoadingSince.get(id) !== loadingSince)
+        throw new Error("ChatGPT document changed during stalled-loading verification");
       state.dirtyStandbyTabs.delete(id);
       state.runtimeReadyTabs.set(id, true);
       state.runtimeLastPromotionAt = Date.now();
@@ -410,13 +440,16 @@
       try {
         const tab = await chrome.tabs.get(tabId);
         const url = tab?.url || tab?.pendingUrl || "";
+        observeLoading(tab);
         const completedAt = Number(state.runtimePageCompleteAt.get(tabId) || 0);
-        if (!isChatGpt(url) || isAuthSurface(url) || (tab.status && tab.status !== "complete") ||
+        const loadingProof = tab.status === "loading" && stalledLoading(tabId) && !tab.pendingUrl;
+        if (!isChatGpt(url) || isAuthSurface(url) || (tab.status && tab.status !== "complete" && !loadingProof) ||
             (completedAt && Date.now() - completedAt < DOCUMENT_SETTLE_MS)) {
           await sleep(180);
           continue;
         }
-        await ensureRuntimeCurrent(tabId);
+        if (loadingProof) await verifyRuntimeAndDraft(tabId, true);
+        else await ensureRuntimeCurrent(tabId);
         return tab;
       } catch (error) { lastError = error; }
       await sleep(220);
@@ -562,7 +595,8 @@
     // Chrome's 'loading' state and the first seconds after 'complete' are
     // normal navigation, not runtime corruption. The v71 preflight may reload
     // a tab, so it must never run during this transient page-load interval.
-    const candidates = pending.filter(row => row.status === "complete" &&
+    const candidates = pending.filter(row => (row.status === "complete" ||
+      (row.status === "loading" && stalledLoading(row.tab_id, now))) &&
       now - Number(state.runtimePageCompleteAt.get(row.tab_id) || 0) >= DOCUMENT_SETTLE_MS &&
       now >= Number(state.runtimeRetryAfter.get(row.tab_id) || 0));
     const deferred = pending.length - candidates.length;
@@ -573,7 +607,8 @@
 
     const results = await Promise.all(candidates.map(async row => {
       try {
-        await ensureRuntimeCurrent(row.tab_id);
+        if (row.status === "loading") await verifyRuntimeAndDraft(row.tab_id, true);
+        else await ensureRuntimeCurrent(row.tab_id);
         return { row, ok: true };
       } catch (error) {
         return { row, ok: false, error: String(error?.message || error || "runtime-unavailable") };
@@ -659,7 +694,8 @@
       unroutable_total: unroutableRows.length,
       runtime_ready_total: runtimeReadyRows.length,
       runtime_stale_total: routableRows.filter(row => row.runtime_ready !== true).length,
-      runtime_loading_total: rows.filter(row => row.status !== "complete").length,
+      runtime_loading_total: rows.filter(row => row.status !== "complete" && row.runtime_ready !== true).length,
+      runtime_stalled_loading_total: rows.filter(row => row.status === "loading" && row.runtime_ready !== true && stalledLoading(row.tab_id)).length,
       runtime_deferred_checks: state.runtimeDeferredChecks,
       runtime_last_failure: state.runtimeLastFailure,
       runtime_last_promotion_at_ms: state.runtimeLastPromotionAt,
@@ -1207,9 +1243,12 @@
       state.dirtyStandbyTabs.delete(id);
       state.runtimeReadyTabs.delete(id);
       state.runtimePageCompleteAt.delete(id);
+      state.runtimeLoadingSince.delete(id);
+      if (changeInfo.status === "loading") state.runtimeLoadingSince.set(id, Date.now());
       state.runtimeRetryAfter.delete(id);
     }
     if (changeInfo.status === "complete") {
+      state.runtimeLoadingSince.delete(id);
       state.runtimeReadyTabs.delete(id);
       state.runtimePageCompleteAt.set(id, Date.now());
       state.runtimeRetryAfter.delete(id);
@@ -1222,6 +1261,7 @@
     state.runtimeReadyTabs.delete(Number(tabId));
     state.dirtyStandbyTabs.delete(Number(tabId));
     state.runtimePageCompleteAt.delete(Number(tabId));
+    state.runtimeLoadingSince.delete(Number(tabId));
     state.runtimeRetryAfter.delete(Number(tabId));
   });
 
