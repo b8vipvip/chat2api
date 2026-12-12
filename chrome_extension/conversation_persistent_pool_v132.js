@@ -45,6 +45,7 @@
     reservations: new Map(),
     runtimeReadyTabs: new Map(),
     runtimePageCompleteAt: new Map(),
+    runtimeDocumentEpoch: new Map(),
     runtimeLoadingSince: new Map(),
     runtimeRetryAfter: new Map(),
     runtimeDeferredChecks: 0,
@@ -357,10 +358,14 @@
   async function readVerifiedStandbyDraft(tabId) {
     // Keep the two samples, but let the extension service worker own the
     // settle interval. Hidden page timers can exceed the message deadline.
+    if (!state.runtimeDocumentEpoch.has(tabId)) state.runtimeDocumentEpoch.set(tabId, {});
+    const epoch = state.runtimeDocumentEpoch.get(tabId);
     const first = await readDraftStatus(tabId,"",true,true);
     if(first?.ok!==true || first.revision!==1 || first.standby_ready!==true) return first;
     await sleep(300);
-    return readDraftStatus(tabId);
+    if (state.runtimeDocumentEpoch.get(tabId) !== epoch) return null;
+    const second = await readDraftStatus(tabId);
+    return state.runtimeDocumentEpoch.get(tabId) === epoch ? second : null;
   }
 
   async function composerOpenBarrier(value) {
@@ -1310,6 +1315,7 @@
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     const id = Number(tabId);
     if (changeInfo.url || changeInfo.status === "loading") {
+      state.runtimeDocumentEpoch.set(id, {});
       state.dirtyStandbyTabs.delete(id);
       state.runtimeReadyTabs.delete(id);
       state.runtimePageCompleteAt.delete(id);
@@ -1318,6 +1324,7 @@
       state.runtimeRetryAfter.delete(id);
     }
     if (changeInfo.status === "complete") {
+      state.runtimeDocumentEpoch.set(id, {});
       state.runtimeLoadingSince.delete(id);
       state.runtimeReadyTabs.delete(id);
       state.runtimePageCompleteAt.set(id, Date.now());
@@ -1331,6 +1338,7 @@
     state.runtimeReadyTabs.delete(Number(tabId));
     state.dirtyStandbyTabs.delete(Number(tabId));
     state.runtimePageCompleteAt.delete(Number(tabId));
+    state.runtimeDocumentEpoch.delete(Number(tabId));
     state.runtimeLoadingSince.delete(Number(tabId));
     state.runtimeFailureByTab.delete(Number(tabId));
     state.runtimeRetryAfter.delete(Number(tabId));
