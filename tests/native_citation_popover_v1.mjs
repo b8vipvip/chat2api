@@ -191,4 +191,14 @@ secondTrigger.dispatch("click", {preventDefault() {}, stopPropagation() {}});
 assert.equal(secondPopover.dataset.open, "false", "own trigger toggles dialog closed");
 assert.equal(secondTrigger.focused, true, "toggle close restores owning trigger focus");
 assert.equal(secondTrigger.getAttribute("aria-expanded"), "false");
+const dedupHost = doc.createElement("div");
+view.Chat2APISafeRenderer.renderMarkdown(dedupHost,
+  "![Google Play](https://www.google.com/s2/favicons?domain=play.google.com) Apps on Google Play +2",
+  [references[0], {...references[0], id:"turn0search1"},
+   {...references[0], id:"turn0search2", url:"https://play.google.com/store/apps/details?id=com.other"}]);
+const dedupPopover = dedupHost.querySelector(".native-source-chip-links");
+assert.ok(dedupPopover);
+const dedupLinks = dedupPopover.querySelectorAll(".native-inline-reference");
+assert.equal(dedupLinks.length, 2, "duplicate URLs do not consume source group slots");
+assert.notEqual(dedupLinks[0].href, dedupLinks[1].href);
 console.log("native-citation-popover-interaction-passed");
