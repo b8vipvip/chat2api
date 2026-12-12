@@ -166,7 +166,20 @@
       "div[contenteditable='true'].ProseMirror",
       "[contenteditable='true'][role='textbox']",
     ];
-    const controls = "[data-testid='send-button'],[data-testid='stop-button'],[data-testid='composer-plus-btn'],[data-testid='voice-mode-button']";
+    // Match the request-v6 semantic send controls as well as the idle
+    // composer's voice/attachment controls (send may be absent when empty).
+    const controls = [
+      "button[data-testid='send-button']", "button[data-testid='stop-button']",
+      "[data-testid='composer-plus-btn']", "[data-testid='voice-mode-button']",
+      "button[aria-label='Send prompt']", "button[aria-label='Send message']",
+      "button[aria-label*='发送提示']", "button[aria-label*='发送消息']",
+      "button[aria-label='Start voice mode']", "button[aria-label='Start voice']",
+      "button[aria-label='Voice mode']", "button[aria-label='Add photos and files']",
+      "button[aria-label='Attach files']", "button[aria-label='开启语音模式']",
+    ].join(",");
+    // The old 0.22.344 fallback accepted any form, even one without an editor.
+    // Never restore that behavior. Scan all controls in the verified container.
+    const hasChatControls = root => [...root.querySelectorAll(controls)].some(visible);
     for (const selector of selectors) {
       for (const editor of document.querySelectorAll(selector)) {
         if (!visible(editor)) continue;
@@ -181,7 +194,7 @@
         let root = editor.parentElement;
         for (let depth = 0; root && depth < 6; depth++, root = root.parentElement) {
           if (root === document.body || root === document.documentElement) break;
-          if (root.querySelector?.(controls) && visible(root)) {
+          if (visible(root) && hasChatControls(root)) {
             if (form && visible(form) && form.contains?.(root)) return form;
             return root;
           }
