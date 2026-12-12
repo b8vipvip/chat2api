@@ -55,3 +55,23 @@ def test_v146_runtime_contract_and_capacity_telemetry_are_published() -> None:
     assert "reserve_window_runtime_ready_total" in capacity
     assert "reserve_window_runtime_stale_total" in capacity
     assert "standby_semantics_revision || 146" in capacity
+
+
+def test_stalled_loading_requires_current_document_and_draft_proof() -> None:
+    pool = text("chrome_extension/conversation_persistent_pool_v132.js")
+    preflight = text("chrome_extension/background_runtime_preflight_v48.js")
+    assert "STALLED_LOADING_PROBE_MS = 30000" in pool
+    assert 'row.status === "loading" && stalledLoading(row.tab_id, now)' in pool
+    assert "await verifyRuntimeAndDraft(row.tab_id, true)" in pool
+    assert "if (loadingProof) await verifyRuntimeAndDraft(tabId, true)" in pool
+    assert "await proof.verifySettledLoadingDocument(id)" in pool
+    assert "state.runtimeLoadingSince.get(id) !== loadingSince" in pool
+    assert "draft.standby_ready!==true" in pool
+    proof = preflight.split("state.verifySettledLoadingDocument = async function(tabId)", 1)[1].split("ensureContent = async function", 1)[0]
+    assert 'result.document_ready_state === "complete"' in proof
+    assert "result.document_url === before.url" in proof
+    assert "await toolIsolationPreflight(id)" in proof
+    assert "before.pendingUrl" in proof
+    assert "after.pendingUrl" in proof
+    assert "chrome.tabs.reload" not in proof
+    assert "injectOverlays" not in proof
