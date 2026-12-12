@@ -496,13 +496,22 @@
   }
   // Never copy the hidden legacy status cell: multiple DOM owners may rewrite
   // it after refresh and regress the Worker table to 已启用/已禁用.
+  function onlineRuntimeState(client){
+    const used=Number(client?.capacity?.used_units??client?.active_api_calls??0);
+    if(client?.busy===true||(Number.isFinite(used)&&used>0))return workerState("忙碌","warn");
+    const proof=client?.metadata?.reserve_window_live_diagnostics;
+    const at=Date.parse(proof?.observed_at||"");
+    if(proof && Number.isFinite(at) && Date.now()-at>=-5000 && Date.now()-at<=60000 &&
+      Number(proof.target)>0 && proof.ready===0 && proof.idle===0 && proof.reason!=="ready"){
+      return workerState(Number(proof.retry)>0?"运行时异常":"运行时待就绪","warn");
+    }
+    return workerState("运行正常","good");
+  }
   function windowsWorkerState(client){
     if(!client)return workerState("未确认","warn");
     if(client.connection_enabled===false)return workerState("停用","warn");
     if(client.online===true){
-      const used=Number(client.capacity?.used_units??client.active_api_calls??0);
-      return client.busy===true||(Number.isFinite(used)&&used>0)?
-        workerState("忙碌","warn"):workerState("运行正常","good");
+      return onlineRuntimeState(client);
     }
     return workerState("离线","bad");
   }
@@ -513,9 +522,7 @@
     // The extension connection is the transport used for API dispatch.
     // Linux Agent heartbeats can lag even when that Bridge is connected.
     if(ext?.online===true && ext.connection_enabled!==false){
-      const used=Number(ext.capacity?.used_units??ext.active_api_calls??0);
-      return ext.busy===true||(Number.isFinite(used)&&used>0)?
-        workerState("忙碌","warn"):workerState("运行正常","good");
+      return onlineRuntimeState(ext);
     }
     const seen=Date.parse(worker.last_seen_at||"");
     if(Number.isFinite(seen)&&Date.now()-seen>45000)return workerState("离线","bad");
