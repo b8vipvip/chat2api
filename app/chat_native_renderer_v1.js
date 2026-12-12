@@ -90,28 +90,31 @@
     document.addEventListener("pointerdown", event => {
       const target = event?.target || null;
       if (!target) return;
+      pruneSourceChipPopovers();
       for (const [wrapper, entry] of [...activeSourceChipPopovers]) {
-        if (wrapper.isConnected === false) {
-          const portal=entry?.portal || sourceChipPopoverPortals.get(wrapper);
-          entry?.close?.();
-          portal?.remove?.();
-          activeSourceChipPopovers.delete(wrapper);
-          sourceChipPopoverPortals.delete(wrapper);
-          continue;
-        }
         if (wrapper.contains(target) || entry?.portal?.contains?.(target)) continue;
         entry?.close?.();
       }
     }, true);
   }
+  let sourceChipPortalObserver=null;
+  function ensureSourceChipPortalObserver() {
+    if(sourceChipPortalObserver || typeof MutationObserver!=="function" || !document.body)return;
+    sourceChipPortalObserver=new MutationObserver(()=>pruneSourceChipPopovers());
+    sourceChipPortalObserver.observe(document.body,{childList:true,subtree:true});
+  }
   function pruneSourceChipPopovers() {
     for (const [wrapper, portal] of [...sourceChipPopoverPortals]) {
-      if (wrapper.isConnected === false) {
+      if (wrapper.isConnected === false || portal.isConnected === false) {
         activeSourceChipPopovers.get(wrapper)?.close?.();
         portal?.remove?.();
         activeSourceChipPopovers.delete(wrapper);
         sourceChipPopoverPortals.delete(wrapper);
       }
+    }
+    if(!sourceChipPopoverPortals.size && sourceChipPortalObserver){
+      sourceChipPortalObserver.disconnect();
+      sourceChipPortalObserver=null;
     }
   }
   const HTML_TAGS = new Set(["div","p","span","strong","em","h1","h2","h3","h4","ul","ol","li","blockquote","pre","code","table","thead","tbody","tr","td","th","figure","figcaption","img","hr","br","a","details","summary","input","select","option","button"]);
@@ -452,6 +455,7 @@
         if(links.parentElement!==portalHost)portalHost.appendChild(links);
         links.setAttribute("data-open","true");
         ensureSourceChipPopoverDismissal();
+        ensureSourceChipPortalObserver();
         activeSourceChipPopovers.set(wrapper,{close:closePopover,portal:links});
         bindPositioning();
         placePopover();
