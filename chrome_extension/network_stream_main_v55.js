@@ -1,6 +1,9 @@
 (() => {
   const KEY = "__CHAT2API_NETWORK_STREAM_MAIN_V55__";
-  if (globalThis[KEY]) return;
+  if (globalThis[KEY]) {
+    globalThis[KEY].publishReadyMarker?.();
+    return;
+  }
 
   const SOURCE = "chat2api-network-stream-v55";
   const CHANNEL = "conversation-fetch-v55";
@@ -15,10 +18,7 @@
     parse_errors: 0,
   };
   globalThis[KEY] = state;
-  try {
-    document.documentElement?.setAttribute?.("data-chat2api-network-stream-main-v55", "55");
-    document.documentElement?.setAttribute?.("data-chat2api-network-stream-parser", String(PARSER_REVISION));
-  } catch (_) {}
+
 
   const nativeFetch = globalThis.fetch?.bind(globalThis);
   if (typeof nativeFetch !== "function") return;
@@ -639,4 +639,17 @@
     });
     return response;
   };
+  // document_start can precede the document element. Publish only after
+  // installation, and republish on hot injection without installing hooks twice.
+  function publishReadyMarker() {
+    const root = document.documentElement;
+    if (!root) return false;
+    try {
+    root.setAttribute("data-chat2api-network-stream-main-v55", "55");
+    root.setAttribute("data-chat2api-network-stream-parser", String(PARSER_REVISION));
+      return true;
+    } catch (_) { return false; }
+  }
+  state.publishReadyMarker = publishReadyMarker;
+  if (!publishReadyMarker()) document.addEventListener?.("DOMContentLoaded", publishReadyMarker, {once: true});
 })();
