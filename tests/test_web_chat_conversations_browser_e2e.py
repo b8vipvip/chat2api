@@ -1317,6 +1317,11 @@ def test_native_citation_hover_and_touch_activation_across_browser_engines() -> 
                 expect(trigger, f"{browser_type.name}: mouse hover").to_have_attribute("aria-expanded", "true")
                 desktop.locator("#outside").hover()
                 expect(trigger, f"{browser_type.name}: mouse departure").to_have_attribute("aria-expanded", "false")
+                trigger.focus()
+                desktop.keyboard.press("Tab")
+                expect(desktop.locator(".native-inline-reference"), f"{browser_type.name}: Tab enters citation").to_be_focused()
+                desktop.keyboard.press("Shift+Tab")
+                expect(trigger, f"{browser_type.name}: Shift+Tab returns to citation trigger").to_be_focused()
                 desktop.close()
 
                 touch = browser.new_page(has_touch=True)
