@@ -35,6 +35,7 @@
       return `正在接待${name || "API请求"}`;
     }
     if (value === "loading") return "加载中";
+    if (value === "runtime_pending") return "运行时待就绪";
     return value || "-";
   }
 
