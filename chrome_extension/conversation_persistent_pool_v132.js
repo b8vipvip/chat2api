@@ -586,7 +586,7 @@
   async function validateIdleRuntime(value, rows, reason = "runtime-ready-standby-v152") {
     const preflight = globalThis.__CHAT2API_BACKGROUND_RUNTIME_PREFLIGHT_V71__;
     if (!preflight || typeof ensureContent !== "function") {
-      return { rows, checked: 0, failed: 0, closed: 0, deferred: 0, skipped: true };
+      return { rows, checked: 0, failed: 0, closed: 0, deferred: 0, skipped: true, skip_reason: "runtime_preflight_unavailable" };
     }
     const now = Date.now();
     const pending = unassignedWindowRows(rows, value).filter(row =>
@@ -792,7 +792,8 @@
     const ready = auth.ready === true;
     let rows = await physicalWindows();
 
-    let runtimeValidation = { checked: 0, failed: 0, closed: 0, skipped: true };
+    let runtimeValidation = { checked: 0, failed: 0, closed: 0, skipped: true,
+      skip_reason: !target ? "unconfigured" : isDisabled ? "worker_disabled" : "login_not_ready" };
     if (target && ready && !isDisabled) {
       runtimeValidation = await validateIdleRuntime(value, rows, reason);
       rows = runtimeValidation.rows;
@@ -947,6 +948,36 @@
     return snapshotFrom(rows, value, auth, isDisabled);
   }
 
+  function livePoolDiagnostics(result) {
+    const validation = result.last_result?.runtime_validation || {};
+    const count = value => Math.max(0, Number(value) || 0);
+    const loading = count(result.runtime_loading_total);
+    const stalled = count(result.runtime_stalled_loading_total);
+    const ready = count(result.runtime_ready_total);
+    const retry = count(result.runtime_retry_pending_total);
+    let reason = "ready";
+    if (result.worker_disabled) reason = "worker_disabled";
+    else if (!result.login_ready) reason = "login_not_ready";
+    else if (validation.skip_reason === "runtime_preflight_unavailable") reason = validation.skip_reason;
+    else if (result.last_result?.pending_reason) reason = result.last_result.pending_reason;
+    else if (result.target_reached !== true) reason = retry ? "runtime_retry_cooldown"
+      : stalled ? "stalled_loading" : loading ? "document_loading"
+      : count(result.total) < count(result.required_total) ? "warming" : "runtime_unverified";
+    return {
+      observed_at: result.observed_at,
+      target: count(result.target),
+      total: count(result.total),
+      idle: count(result.standby),
+      ready, loading, stalled, retry,
+      preflight_checks: count(result.runtime_preflight_checks),
+      preflight_failures: count(result.runtime_preflight_failures),
+      deferred_checks: count(result.runtime_deferred_checks),
+      online_integrity_checks: count(result.online_integrity_checks),
+      last_promotion_at_ms: result.runtime_last_promotion_at_ms || null,
+      reason,
+    };
+  }
+
   async function reconcile(reason = "scheduled") {
     if (state.reconcilePromise) return state.reconcilePromise;
     const task = serial(() => reconcileNow(reason)).then(result => {
@@ -966,6 +997,9 @@
             worker_pool_baseline_total: Math.max(0, Number(result.target || 0)),
             worker_pool_login_ready: result.login_ready === true && result.worker_disabled !== true,
             worker_pool_capacity_observed_at: String(result.observed_at || ""),
+            // Separate fresh telemetry from the last command result. Do not
+            // change scheduler admission fields or expose document URLs/drafts.
+            reserve_window_live_diagnostics: livePoolDiagnostics(result),
           },
         })).catch(() => {});
       }
