@@ -619,6 +619,9 @@ sourceChipTrigger.click();
 window.innerHeight=768;
 assert.match(stylesheet, /\.native-source-chip-links\s*\{display:none;position:fixed;/);
 assert.match(stylesheet, /\.native-source-chip-links\[data-open="true"\]\s*\{display:grid\}/);
+assert.match(stylesheet,/\.native-source-reference\{[^}]*min-width:0;max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;/);
+assert.match(stylesheet,/\.native-source-chip-label\{[^}]*min-width:0;overflow-wrap:anywhere\}/);
+assert.match(stylesheet,/\.native-source-chip-links \.native-inline-reference>\*,\.native-source-reference>\*\{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere\}/);
 assert.doesNotMatch(stylesheet,/native-source-chip-with-links:not\(\.native-source-chip-dismissed\):(hover|focus-within)/,
   "popover visibility must follow aria-expanded so outside-click dismissal wins over focus CSS");
 assert.match(stylesheet,/\.native-reference-overlay\{position:fixed;/,
