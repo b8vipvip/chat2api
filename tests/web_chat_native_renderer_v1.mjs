@@ -2166,3 +2166,39 @@ console.log("native-renderer-bounded-dialog-text-input-passed");
   owner.remove();
   observer.callback();
 }
+
+// Mouse hover can supersede a focused citation without an intervening blur.
+{
+  let observer;
+  const tooltipWindow={location:{origin:"https://chat.example"},innerWidth:1024,innerHeight:768};
+  class TooltipObserver {
+    constructor(callback){this.callback=callback;observer=this;}
+    observe(){this.observing=true;}
+    disconnect(){this.observing=false;}
+  }
+  const tooltipDocument={...document,querySelector:selector=>document.body.querySelector(selector)};
+  vm.runInNewContext(source,{window:tooltipWindow,URL,document:tooltipDocument,MutationObserver:TooltipObserver});
+  const tooltipRenderer=tooltipWindow.Chat2APINativeRendererV1;
+  const host=new FakeElement("host");
+  document.body.appendChild(host);
+  const snapshot={version:1,revision:22,finality:"verified-final",assets:[],files:[],root:{tag:"p",text:"Two citations"}};
+  assert.equal(tooltipRenderer.renderNativeSnapshot(host,snapshot,[
+    {url:"https://docs.python.org/3/",title:"Python"},
+    {url:"https://example.org/reference",title:"Reference"},
+  ]),true);
+  const [first,second]=findAll(host,node=>node.className==="native-source-reference");
+  await first.dispatchEvent({type:"focus",target:first});
+  const oldTooltip=findClass(document.body,"native-reference-overlay");
+  assert.ok(oldTooltip?.isConnected);
+  assert.equal(first.getAttribute("aria-describedby"),oldTooltip.id);
+  await second.dispatchEvent({type:"mouseenter",target:second});
+  const newTooltip=findClass(document.body,"native-reference-overlay");
+  assert.notEqual(newTooltip,oldTooltip);
+  assert.equal(first.getAttribute("aria-describedby"),null,"superseded link must not point at a removed tooltip");
+  assert.equal(second.getAttribute("aria-describedby"),newTooltip.id);
+  host.remove();
+  observer.callback();
+  assert.equal(newTooltip.isConnected,false,"removing the tooltip owner must remove its body portal");
+  assert.equal(second.getAttribute("aria-describedby"),null);
+  assert.equal(observer.observing,false,"tooltip observer must detach when no tooltip remains");
+}
