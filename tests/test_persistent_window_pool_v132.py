@@ -226,3 +226,19 @@ def test_bootstrap_is_adopted_before_remaining_standby_windows_are_warmed() -> N
     warm = source.index('while (rows.length < requiredTotal && rows.length < MAX_PHYSICAL_WINDOWS)', early_return)
     assert bootstrap < early_return < warm
     assert 'if (ready && !isDisabled && !lastError)' in source
+
+
+def test_live_pool_diagnostics_is_periodic_and_does_not_change_admission() -> None:
+    source = text("chrome_extension/conversation_persistent_pool_v132.js")
+    summary = source.split("function livePoolDiagnostics(result)", 1)[1].split("async function reconcile(", 1)[0]
+    for field in ("observed_at", "preflight_checks", "preflight_failures", "deferred_checks", "online_integrity_checks", "last_promotion_at_ms"):
+        assert field in summary
+    for reason in ("runtime_preflight_unavailable", "runtime_retry_cooldown", "stalled_loading", "document_loading", "runtime_unverified"):
+        assert reason in summary
+    assert "result.last_result?.runtime_validation" in summary
+    assert "result.runtime_last_failure" not in summary
+    assert "validation.rows" not in summary
+    assert "reserve_window_live_diagnostics: livePoolDiagnostics(result)" in source
+    assert "worker_pool_ready_window_ids: Array.isArray(result.verified_ready_window_ids)" in source
+    diagnostics = text("app/linux_worker_diagnostics_patch.py")
+    assert '"reserve_window_"' in diagnostics
