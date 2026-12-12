@@ -1254,6 +1254,7 @@ def test_native_source_chip_renders_all_32_reference_cards_across_browser_engine
             try:
                 page = browser.new_page()
                 page.set_content("<main><div id='native-host'></div></main>")
+                page.add_style_tag(path=str(root / "app" / "chat_client_v1.css"))
                 page.add_script_tag(path=str(renderer))
                 result = page.evaluate(
                     """({snapshot,references}) => {
@@ -1309,6 +1310,22 @@ def test_native_source_chip_renders_all_32_reference_cards_across_browser_engine
                 assert result["opened"]["firstSnippet"] == "Description for source 1", browser_type.name
                 assert result["opened"]["safeLink"] is True, browser_type.name
                 assert result["closed"] is True, browser_type.name
+                page.locator(".native-source-chip-trigger").click()
+                portal = page.locator(".native-source-chip-links")
+                expect(portal).to_be_visible()
+                for width, height, cap in ((900, 800, 360), (320, 480, 240), (320, 800, 300), (900, 800, 360)):
+                    page.set_viewport_size({"width": width, "height": height})
+                    expect(portal, f"{browser_type.name}: {width}x{height} max height").to_have_css(
+                        "max-height", f"{cap}px"
+                    )
+                    layout = portal.evaluate("""el => {
+                      const box = el.getBoundingClientRect();
+                      return {height: box.height, top: box.top, bottom: box.bottom,
+                              hasOverflow: el.scrollHeight > el.clientHeight};
+                    }""")
+                    assert cap - 1 <= layout["height"] <= cap, (browser_type.name, width, height, layout)
+                    assert 0 <= layout["top"] < layout["bottom"] <= height, (browser_type.name, layout)
+                    assert layout["hasOverflow"], (browser_type.name, layout)
             finally:
                 browser.close()
 
