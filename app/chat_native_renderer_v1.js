@@ -2636,7 +2636,13 @@
       host.replaceChildren(state,root);
       renderContext.focusAfterRender?.focus?.();
       if (files.childNodes.length) host.appendChild(files);
-      const remainingReferences=references.filter(reference=>!inlineReferenceUrls.has(reference.url));
+      const shownReferenceUrls=new Set(inlineReferenceUrls);
+      const remainingReferences=[];
+      for(const [index,reference] of references.entries()) {
+        if(shownReferenceUrls.has(reference.url))continue;
+        shownReferenceUrls.add(reference.url);
+        remainingReferences.push({index,reference});
+      }
       if (remainingReferences.length) {
         const section = document.createElement("section");
         section.className = "native-source-references";
@@ -2644,8 +2650,7 @@
         heading.className = "native-source-references-title";
         heading.textContent = "引用来源";
         section.appendChild(heading);
-        remainingReferences.forEach(reference => {
-          const index=references.findIndex(item=>item.url===reference.url);
+        remainingReferences.forEach(({index,reference}) => {
           const link = document.createElement("a");
           link.className = "native-source-reference";
           link.href = reference.url;
