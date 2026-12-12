@@ -256,7 +256,13 @@
         return (hostText && base.includes(hostText)) || (titleText && base === titleText) ? index : -1;
       }).filter(index => index >= 0);
     }
-    return indices.slice(0, Math.min(8, requested));
+    const seenUrls = new Set();
+    return indices.filter(index => {
+      const url = references[index].url;
+      if (seenUrls.has(url)) return false;
+      seenUrls.add(url);
+      return true;
+    }).slice(0, Math.min(8, requested));
   }
 
   function appendSourceGroup(parent, label, references, iconSource) {
