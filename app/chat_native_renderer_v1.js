@@ -84,6 +84,26 @@
     return focusable;
   }
 
+  function nativeDialogFocusKey(node) {
+    const label=String(node?.getAttribute?.("aria-label") || node?.textContent || "").trim();
+    if(!label)return null;
+    return JSON.stringify([node.tagName,node.type || "",node.getAttribute?.("role") || "",
+      node.getAttribute?.("href") || "",label]);
+  }
+
+  function captureNativeDialogFocus(host) {
+    const previousFocusBySource=new Map();
+    const focused=document.activeElement;
+    for(const [overlay,entry] of nativeDialogPortals) {
+      if(entry?.host!==host || !entry.open || !entry.sourceId || !ownsNativeDialogPortal(overlay,entry))continue;
+      const hadFocus=Boolean(overlay.contains?.(focused));
+      const key=hadFocus?nativeDialogFocusKey(focused):null;
+      const matching=key?nativeDialogFocusableElements(overlay).filter(node=>nativeDialogFocusKey(node)===key):[];
+      previousFocusBySource.set(entry.sourceId,{hadFocus,key:matching.length===1 && matching[0]===focused?key:null});
+    }
+    return previousFocusBySource;
+  }
+
   function ensureSourceChipPopoverDismissal() {
     if (sourceChipPopoverDismissalBound || typeof document.addEventListener !== "function") return;
     sourceChipPopoverDismissalBound = true;
@@ -2501,8 +2521,14 @@
       });
       ensureNativeDialogPortalObserver();
       if(dialog.open){
-        const first=nativeDialogFocusableElements(element)[0];
-        (first || element).focus?.();
+        const previous=context.previousFocusBySource?.get(dialog.source_id);
+        // A newly opened dialog takes focus, but refreshing the same dialog
+        // must not steal focus the user moved elsewhere.
+        if(!previous || previous.hadFocus){
+          const focusable=nativeDialogFocusableElements(element);
+          const matching=previous?.key?focusable.filter(node=>nativeDialogFocusKey(node)===previous.key):[];
+          (matching.length===1?matching[0]:(focusable[0] || element)).focus?.({preventScroll:true});
+        }
       } else if(context.previouslyOpenDialogSourceIds?.has(dialog.source_id)) {
         context.focusAfterRender=trigger;
       }
@@ -2607,6 +2633,7 @@
     if (!host || !validateSnapshot(snapshot)) return false;
     const generation={};
     nativeRenderGenerations.set(host,generation);
+    const previousFocusBySource=captureNativeDialogFocus(host);
     const previouslyOpenDialogSourceIds=clearNativeDialogPortalsForHost(host);
     pruneSourceChipPopovers();
     pruneNativeDialogPortals();
@@ -2622,7 +2649,7 @@
         replyPalette:snapshot.root.tag==="div" && !snapshot.root.control && !snapshot.root.interaction_id ? snapshot.root.style : null,
         radioGroups:new Map(),radioSelection:new Map(),radioMembers:new Map(),pendingRadioGroups:new Set(),
         radioIndex:0,tabSelection:new Map(),pendingTabGroups:new Set(),listboxSelection:new Map(),
-        pendingListboxGroups:new Set(),dialogTriggers:new Map(),host,previouslyOpenDialogSourceIds,
+        pendingListboxGroups:new Set(),dialogTriggers:new Map(),host,previouslyOpenDialogSourceIds,previousFocusBySource,
         generation,hostWasConnected:host.isConnected===true,
         prefix:"native-"+(++renderSequence),onInteraction,revision:snapshot.revision};
       root.appendChild(createNode(snapshot.root,snapshot,0,renderContext));

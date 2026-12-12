@@ -2272,3 +2272,40 @@ console.log("native-renderer-bounded-dialog-text-input-passed");
   assert.equal(closedPortal.isConnected,false,"the hidden portal must also follow its owner");
   assert.equal(observing,false,"when no portals remain the observer must disconnect");
 }
+
+// An open dialog snapshot refresh must not send a keyboard user back to its
+// first action when the currently focused control still exists in that dialog.
+{
+  const focusHost=new FakeElement("host");
+  document.body.appendChild(focusHost);
+  const activated=async()=>({ok:true});
+  assert.equal(interactiveRenderer.renderNativeSnapshot(focusHost,externalDialogSnapshot,[],activated),true);
+  const oldOverlay=findAll(document.body,node=>node.className==="native-dialog-portal-overlay").at(-1);
+  const oldControls=findAll(oldOverlay,node=>node.className==="native-action-control");
+  oldControls[1].focus();
+  assert.equal(interactiveRenderer.renderNativeSnapshot(focusHost,externalDialogSnapshot,[],activated),true);
+  const currentOverlay=findAll(document.body,node=>node.className==="native-dialog-portal-overlay").at(-1);
+  const currentControls=findAll(currentOverlay,node=>node.className==="native-action-control");
+  assert.equal(oldOverlay.isConnected,false);
+  assert.equal(document.activeElement,currentControls[1],"open snapshot refresh must preserve the focused action");
+  assert.equal(document.activeElement.focusOptions?.preventScroll,true);
+  const reduced=structuredClone(externalDialogSnapshot);
+  reduced.root.children[1].children.pop();
+  assert.equal(interactiveRenderer.renderNativeSnapshot(focusHost,reduced,[],activated),true);
+  const reducedOverlay=findAll(document.body,node=>node.className==="native-dialog-portal-overlay").at(-1);
+  assert.equal(document.activeElement,findAll(reducedOverlay,node=>node.className==="native-action-control")[0],
+    "missing focused action should use the new dialog's first available control");
+  const outsideAction=new FakeElement("button");
+  document.body.appendChild(outsideAction);
+  outsideAction.focus();
+  assert.equal(interactiveRenderer.renderNativeSnapshot(focusHost,externalDialogSnapshot,[],activated),true);
+  assert.equal(document.activeElement,outsideAction,"same dialog refresh must not steal focus from outside");
+  const newDialog=structuredClone(externalDialogSnapshot);
+  newDialog.root.children[1].control.source_id="another-export-dialog";
+  assert.equal(interactiveRenderer.renderNativeSnapshot(focusHost,newDialog,[],activated),true);
+  const newOverlay=findAll(document.body,node=>node.className==="native-dialog-portal-overlay").at(-1);
+  assert.equal(document.activeElement,findAll(newOverlay,node=>node.className==="native-action-control")[0],
+    "a fresh dialog still focuses its first control");
+  outsideAction.remove();
+  focusHost.remove();
+}
