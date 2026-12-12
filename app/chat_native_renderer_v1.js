@@ -18,6 +18,19 @@
       entry.host?.contains?.(entry.placeholder));
   }
 
+  function requestNativeDialogClose(overlay) {
+    const entry=nativeDialogPortals.get(overlay);
+    const trigger=entry?.trigger;
+    // The local ACK can mark the disclosure closed before the new snapshot
+    // removes this overlay. A second dismissal must not toggle it back open.
+    if(!entry?.open || !ownsNativeDialogPortal(overlay,entry) ||
+      !trigger || !entry.host?.contains?.(trigger) || trigger.disabled ||
+      trigger.getAttribute?.("aria-busy")==="true" ||
+      trigger.getAttribute?.("aria-expanded")!=="true")return;
+    trigger.click?.();
+    trigger.focus?.();
+  }
+
   function clearNativeDialogPortalsForHost(host) {
     const previouslyOpenSourceIds=new Set();
     for(const [overlay,entry] of [...nativeDialogPortals]) {
@@ -2235,11 +2248,7 @@
           if(event.key==="Escape"){
             event.preventDefault?.();
             event.stopPropagation?.();
-            const owner=context.dialogTriggers?.get(dialog.trigger_interaction_id);
-            if(owner && !owner.disabled && owner.getAttribute?.("aria-busy")!=="true"){
-              owner.click?.();
-              owner.focus?.();
-            }
+            requestNativeDialogClose(element.parentElement);
             return;
           }
           if(event.key!=="Tab" || !dialog.modal)return;
@@ -2449,10 +2458,7 @@
         context.focusAfterRender=trigger;
       }
       if(dialog.modal)overlay.addEventListener("click",event=>{
-        if(event.target!==overlay || !ownsNativeDialogPortal(overlay) ||
-          !trigger || trigger.disabled || trigger.getAttribute?.("aria-busy")==="true")return;
-        trigger.click?.();
-        trigger.focus?.();
+        if(event.target===overlay)requestNativeDialogClose(overlay);
       });
       return placeholder;
     }

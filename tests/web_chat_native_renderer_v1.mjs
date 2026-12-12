@@ -1840,6 +1840,12 @@ assert.deepEqual(externalDialogCalls.map(call=>[
 ]),[["nc_61_1","set_pressed",false,61]]);
 assert.equal(document.activeElement,renderedDialogTrigger,
   "Escape closes through the verified trigger and restores focus");
+assert.equal(renderedDialogTrigger.getAttribute("aria-expanded"),"false");
+assert.equal(renderedDialogOverlay.hidden,false,"snapshot refresh may still be pending");
+await renderedDialogOverlay.dispatchEvent({type:"click",target:renderedDialogOverlay});
+await renderedPortalDialog.dispatchEvent({type:"keydown",key:"Escape",preventDefault(){},stopPropagation(){}});
+assert.equal(externalDialogCalls.length,1,
+  "dismissal must not toggle a just-closed dialog open again before snapshot replacement");
 const closedExternalDialog={...structuredClone(externalDialogSnapshot),revision:62,
   root:{tag:"div",children:[
     {...structuredClone(externalDialogSnapshot.root.children[0]),interaction_id:"nc_62_1",
