@@ -6,6 +6,12 @@
   const activeSourceChipPopovers = new Map();
   const sourceChipPopoverPortals = new Map();
   const nativeDialogPortals = new Map();
+  const nativeRenderGenerations = new WeakMap();
+
+  function isCurrentNativeRender(context) {
+    return nativeRenderGenerations.get(context.host)===context.generation &&
+      (!context.hostWasConnected || context.host.isConnected!==false);
+  }
 
   function clearNativeDialogPortalsForHost(host) {
     const previouslyOpenSourceIds=new Set();
@@ -1299,6 +1305,7 @@
     let accepted = readValue();
     let pending = false;
     element.addEventListener(eventName, async () => {
+      if (!isCurrentNativeRender(context)) return;
       if (pending) {
         try { restoreValue(accepted); } catch {}
         return;
@@ -1315,6 +1322,7 @@
           action,
           value:next,
         });
+        if (!isCurrentNativeRender(context)) return;
         if (result?.ok !== true) throw new Error("native interaction was not acknowledged");
         accepted = next;
         if (typeof onAccepted==="function") onAccepted(next);
@@ -1325,12 +1333,13 @@
           element.removeAttribute?.("title");
         }
       } catch (_) {
+        if (!isCurrentNativeRender(context)) return;
         try { restoreValue(previous); } catch {}
         element.setAttribute("aria-invalid","true");
         element.setAttribute("title","同步失败，请重试");
       } finally {
         pending = false;
-        element.removeAttribute?.("aria-busy");
+        if (isCurrentNativeRender(context)) element.removeAttribute?.("aria-busy");
       }
     });
     return true;
@@ -1608,6 +1617,7 @@
     if(!interactionId || typeof context?.onInteraction!=="function") return false;
     let pending=false;
     element.addEventListener("click",async event=>{
+      if (!isCurrentNativeRender(context)) return;
       event.preventDefault?.();
       if(pending) return;
       pending=true;
@@ -1616,16 +1626,18 @@
         const result=await context.onInteraction({
           interaction_id:interactionId,revision:context.revision,action:"activate",value:null,
         });
+        if (!isCurrentNativeRender(context)) return;
         if(result?.ok!==true) throw new Error("native action was not acknowledged");
         element.removeAttribute?.("aria-invalid");
         if(result?.persisted===false) element.setAttribute("title","操作已同步到 Worker，但服务器尚未确认持久化");
         else element.removeAttribute?.("title");
       } catch (_) {
+        if (!isCurrentNativeRender(context)) return;
         element.setAttribute("aria-invalid","true");
         element.setAttribute("title","操作同步失败，请重试");
       } finally {
         pending=false;
-        element.removeAttribute?.("aria-busy");
+        if (isCurrentNativeRender(context)) element.removeAttribute?.("aria-busy");
       }
     });
     return true;
@@ -1638,6 +1650,7 @@
     let accepted=control.pressed===true;
     let pending=false;
     element.addEventListener("click",async()=>{
+      if (!isCurrentNativeRender(context)) return;
       if (pending) return;
       const next=!accepted;
       pending=true;
@@ -1649,6 +1662,7 @@
           action:"set_pressed",
           value:next,
         });
+        if (!isCurrentNativeRender(context)) return;
         if (result?.ok!==true) throw new Error("native toggle action was not acknowledged");
         accepted=next;
         if(control.role==="checkbox" || control.role==="switch")
@@ -1662,11 +1676,12 @@
           element.removeAttribute?.("title");
         }
       } catch (_) {
+        if (!isCurrentNativeRender(context)) return;
         element.setAttribute("aria-invalid","true");
         element.setAttribute("title","切换同步失败，请重试");
       } finally {
         pending=false;
-        element.removeAttribute?.("aria-busy");
+        if (isCurrentNativeRender(context)) element.removeAttribute?.("aria-busy");
       }
     });
     return true;
@@ -2504,6 +2519,8 @@
   }
   function renderNativeSnapshot(host,snapshot,sourceReferences=[],onInteraction=null,options=null) {
     if (!host || !validateSnapshot(snapshot)) return false;
+    const generation={};
+    nativeRenderGenerations.set(host,generation);
     const previouslyOpenDialogSourceIds=clearNativeDialogPortalsForHost(host);
     pruneSourceChipPopovers();
     pruneNativeDialogPortals();
@@ -2520,6 +2537,7 @@
         radioGroups:new Map(),radioSelection:new Map(),radioMembers:new Map(),pendingRadioGroups:new Set(),
         radioIndex:0,tabSelection:new Map(),pendingTabGroups:new Set(),listboxSelection:new Map(),
         pendingListboxGroups:new Set(),dialogTriggers:new Map(),host,previouslyOpenDialogSourceIds,
+        generation,hostWasConnected:host.isConnected===true,
         prefix:"native-"+(++renderSequence),onInteraction,revision:snapshot.revision};
       root.appendChild(createNode(snapshot.root,snapshot,0,renderContext));
       const files = document.createElement("div"); files.className = "native-generated-files";
@@ -2587,7 +2605,7 @@
         host.appendChild(section);
       }
       return true;
-    } catch (_) { clearNativeDialogPortalsForHost(host); return false; }
+    } catch (_) { nativeRenderGenerations.delete(host); clearNativeDialogPortalsForHost(host); return false; }
   }
   window.Chat2APINativeRendererV1 = Object.freeze({validateSnapshot,renderNativeSnapshot,safeMediaUrl,safeGeneratedFileUrl,safeExternalLinkUrl,highlightCodeElement,normalizeCodeLanguage,detectCodeLanguage,flushPlaybackWithin});
 })();
