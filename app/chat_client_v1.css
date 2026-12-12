@@ -284,7 +284,7 @@ a{color:inherit}
 
 .native-source-references{display:grid;gap:6px;margin:12px 0 4px;padding-top:10px;border-top:1px solid var(--line)}
 .native-source-references-title{font-size:11px;font-weight:650;color:var(--muted)}
-.native-source-reference{display:grid;gap:3px;padding:8px 10px;border:1px solid var(--line);border-radius:7px;background:var(--panel2);color:var(--text);text-decoration:none}
+.native-source-reference{display:grid;gap:3px;min-width:0;max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;padding:8px 10px;border:1px solid var(--line);border-radius:7px;background:var(--panel2);color:var(--text);text-decoration:none}
 .native-source-reference:hover{border-color:var(--accent)}
 .native-source-reference strong{font-size:11px;font-weight:650}
 .native-source-reference span{font-size:11px;color:var(--muted);line-height:1.45}
@@ -544,7 +544,9 @@ body.sidebar-collapsed .sidebar{display:none}
 .native-reference-overlay small,.native-reference-overlay span{color:var(--muted)}
 .native-reference-overlay strong{font-size:14px;font-weight:600}
 .native-source-chip-icon{display:inline-block;width:14px;height:14px;object-fit:contain;vertical-align:middle}
-.native-source-chip-label{display:inline}
+.native-source-chip-label{display:inline;min-width:0;overflow-wrap:anywhere}
+.native-source-chip-icon{flex-shrink:0}
+.native-source-chip-links .native-inline-reference>*,.native-source-reference>*{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}
 .markdown-inline-image{display:inline-block;max-width:min(100%,720px);height:auto;object-fit:contain;border-radius:8px;vertical-align:middle}
 .markdown-image-unavailable{display:inline-block;color:var(--muted);font-size:12px}
 
