@@ -739,6 +739,20 @@ assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true","visible anc
 sourceChipTrigger.click();
 delete sourceChipLinks.getBoundingClientRect;
 delete sourceChipLinks.scrollHeight;
+window.innerWidth=320;
+window.innerHeight=480;
+sourceChipWrapper.rect={left:10,top:8,width:100,height:20};
+sourceChipLinks.scrollHeight=600;
+sourceChipTrigger.click();
+assert.equal(sourceChipLinks.style.maxHeight,"240px",
+  "native positioning must preserve the mobile viewport half-height cap");
+assert.equal(sourceChipLinks.style.top,"28px");
+window.innerHeight=800;
+windowListeners.get("resize")();
+assert.equal(sourceChipLinks.style.maxHeight,"300px","tall mobile viewports keep the 300px cap");
+sourceChipTrigger.click();
+delete sourceChipLinks.scrollHeight;
+window.innerWidth=1024;
 window.innerHeight=768;
 assert.match(stylesheet, /\.native-source-chip-links\s*\{display:none;position:fixed;/);
 assert.match(stylesheet, /\.native-source-chip-links\[data-open="true"\]\s*\{display:grid\}/);

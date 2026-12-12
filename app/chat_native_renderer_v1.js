@@ -444,16 +444,20 @@
       links.style.bottom="auto";
       const above=Math.max(0,Number(rect.top)-8);
       const below=Math.max(0,viewportHeight-bottom-8);
+      // Inline placement must preserve the CSS mobile cap (300px or
+      // half the viewport); use the same height when choosing a side.
+      const narrowViewport=window.matchMedia?.("(max-width: 640px)")?.matches ?? (viewportWidth<=640);
+      const heightCap=narrowViewport?Math.min(300,viewportHeight/2):360;
       const renderedHeight=Number(links.getBoundingClientRect?.().height)||0;
       // The last position may have clipped this panel. Use its scrollable
       // content height as well so a new layout picks the side with more room.
       const contentHeight=Number(links.scrollHeight)||0;
       const borderHeight=Math.max(0,(Number(links.offsetHeight)||0)-(Number(links.clientHeight)||0));
-      const measuredHeight=Math.min(360,Math.max(renderedHeight,contentHeight+borderHeight)) ||
-        Math.min(360,Math.max(96,fresh.length*80+16));
+      const measuredHeight=Math.min(heightCap,Math.max(renderedHeight,contentHeight+borderHeight)) ||
+        Math.min(heightCap,Math.max(96,fresh.length*80+16));
       const placeBelow=below>=measuredHeight || (above<measuredHeight && below>=above);
       const available=placeBelow?below:above;
-      const maxHeight=Math.max(0,Math.min(360,viewportHeight-16,available));
+      const maxHeight=Math.max(0,Math.min(heightCap,viewportHeight-16,available));
       links.style.maxHeight=maxHeight+"px";
       const height=Math.min(measuredHeight,maxHeight);
       const preferredTop=placeBelow?bottom:Number(rect.top)-height;
