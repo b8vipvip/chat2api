@@ -351,5 +351,5 @@
   setInterval(scan, 1000);
   scan();
 
-  globalThis[KEY] = Object.freeze({ version: 49, composerGuardRevision: 1, state, scan, inspectSurfaces });
+  globalThis[KEY] = Object.freeze({ version: 49, composerGuardRevision: 2, state, scan, inspectSurfaces });
 })();
