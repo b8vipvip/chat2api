@@ -45,6 +45,7 @@
     reservations: new Map(),
     runtimeReadyTabs: new Map(),
     runtimePageCompleteAt: new Map(),
+    runtimeDocumentEpoch: new Map(),
     runtimeLoadingSince: new Map(),
     runtimeRetryAfter: new Map(),
     runtimeDeferredChecks: 0,
@@ -343,15 +344,28 @@
     route.last_pool_detach_at = Date.now();
   }
 
-  async function readDraftStatus(tabId, requestId = "", recover = false) {
+  async function readDraftStatus(tabId, requestId = "", recover = false, backgroundSettle = false) {
     let timer;
     try {
       return await Promise.race([
-        chrome.tabs.sendMessage(tabId,{type:"chat2api.draft.pool-status",requestId,recover}).catch(() => null),
+        chrome.tabs.sendMessage(tabId,{type:"chat2api.draft.pool-status",requestId,recover,backgroundSettle}).catch(() => null),
         new Promise(resolve => {timer=setTimeout(() => resolve(null), recover ? 3500 : 1200);}),
       ]);
     } catch (_) {return null;}
     finally {if(timer)clearTimeout(timer);}
+  }
+
+  async function readVerifiedStandbyDraft(tabId) {
+    // Keep the two samples, but let the extension service worker own the
+    // settle interval. Hidden page timers can exceed the message deadline.
+    if (!state.runtimeDocumentEpoch.has(tabId)) state.runtimeDocumentEpoch.set(tabId, {});
+    const epoch = state.runtimeDocumentEpoch.get(tabId);
+    const first = await readDraftStatus(tabId,"",true,true);
+    if(first?.ok!==true || first.revision!==1 || first.standby_ready!==true) return first;
+    await sleep(300);
+    if (state.runtimeDocumentEpoch.get(tabId) !== epoch) return null;
+    const second = await readDraftStatus(tabId);
+    return state.runtimeDocumentEpoch.get(tabId) === epoch ? second : null;
   }
 
   async function composerOpenBarrier(value) {
@@ -413,7 +427,7 @@
           throw error;
         }
       } else if (typeof ensureContent === "function") await ensureContent(id);
-      const draft=await readDraftStatus(id,"",true);
+      const draft=await readVerifiedStandbyDraft(id);
       if(draft?.ok!==true || draft.revision!==1 || draft.standby_ready!==true) {
         if(draft?.ok===true && draft.composer_present===true && draft.composer_empty===false) state.dirtyStandbyTabs.add(id);
         const error=new Error("Persistent ChatGPT composer is not verified empty; standby remains unavailable");
@@ -1301,6 +1315,7 @@
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     const id = Number(tabId);
     if (changeInfo.url || changeInfo.status === "loading") {
+      state.runtimeDocumentEpoch.set(id, {});
       state.dirtyStandbyTabs.delete(id);
       state.runtimeReadyTabs.delete(id);
       state.runtimePageCompleteAt.delete(id);
@@ -1309,6 +1324,7 @@
       state.runtimeRetryAfter.delete(id);
     }
     if (changeInfo.status === "complete") {
+      state.runtimeDocumentEpoch.set(id, {});
       state.runtimeLoadingSince.delete(id);
       state.runtimeReadyTabs.delete(id);
       state.runtimePageCompleteAt.set(id, Date.now());
@@ -1322,6 +1338,7 @@
     state.runtimeReadyTabs.delete(Number(tabId));
     state.dirtyStandbyTabs.delete(Number(tabId));
     state.runtimePageCompleteAt.delete(Number(tabId));
+    state.runtimeDocumentEpoch.delete(Number(tabId));
     state.runtimeLoadingSince.delete(Number(tabId));
     state.runtimeFailureByTab.delete(Number(tabId));
     state.runtimeRetryAfter.delete(Number(tabId));

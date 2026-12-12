@@ -351,3 +351,43 @@ backgroundPoolState.dirtyStandbyTabs.add(999);
 assert.equal(await barrier(router),true,"missing historical route and dirty tab must not deadlock bootstrap");
 physical=null;
 assert.equal(await barrier(router),false,"failed physical inventory must fail closed");
+
+
+// Exercise the actual split standby proof. No page timer is needed for the
+// background-owned settle interval, but both samples must remain valid.
+const draftStart = source.indexOf("  async function standbyDraftPreflight(");
+const draftEnd = source.indexOf("  function publishIdleDraftState(",draftStart);
+assert.ok(draftStart>=0 && draftEnd>draftStart);
+let pageDelayCalls=0;
+const cleanStatus={ok:true,revision:1,composer_present:true,composer_empty:true,standby_ready:true};
+const standbyContext={poolDraftStatus:()=>cleanStatus,composerText:()=>"",
+  delay:async()=>{pageDelayCalls++;}};
+vm.runInNewContext(source.slice(draftStart,draftEnd)+"\nthis.probe=standbyDraftPreflight;",standbyContext);
+assert.equal((await standbyContext.probe(true)).standby_ready,true);
+assert.equal(pageDelayCalls,0,"background-owned settle must not wait on hidden page timer");
+await standbyContext.probe();
+assert.equal(pageDelayCalls,1,"legacy callers retain second page sample");
+
+const splitProofSource=readFileSync("chrome_extension/conversation_persistent_pool_v132.js","utf8");
+const proofStart=splitProofSource.indexOf("  async function readVerifiedStandbyDraft(");
+const proofEnd=splitProofSource.indexOf("  async function composerOpenBarrier(",proofStart);
+assert.ok(proofStart>=0 && proofEnd>proofStart);
+async function sampleProof({first=cleanStatus,second=cleanStatus,navigate=false,remove=false}={}){
+  const calls=[];
+  const state={runtimeDocumentEpoch:new Map()};
+  const ctx={state,readDraftStatus:async(...args)=>{calls.push(args);return calls.length===1?first:second;},
+    sleep:async(ms)=>{assert.equal(ms,300);if(navigate)state.runtimeDocumentEpoch.set(7,{});if(remove)state.runtimeDocumentEpoch.delete(7);}};
+  vm.runInNewContext(splitProofSource.slice(proofStart,proofEnd)+"\nthis.probe=readVerifiedStandbyDraft;",ctx);
+  return {result:await ctx.probe(7),calls};
+}
+const goodProof=await sampleProof();
+assert.equal(goodProof.result.standby_ready,true);
+assert.equal(goodProof.calls.length,2);
+assert.deepEqual(goodProof.calls[0],[7,"",true,true]);
+assert.deepEqual(goodProof.calls[1],[7]);
+assert.equal((await sampleProof({first:null})).calls.length,1);
+assert.equal((await sampleProof({second:{...cleanStatus,standby_ready:false}})).result.standby_ready,false);
+assert.equal((await sampleProof({second:null})).result,null);
+assert.equal((await sampleProof({navigate:true})).result,null);
+assert.equal((await sampleProof({remove:true})).result,null);
+console.log("Background standby composer proof preserves two samples and rejects navigation races");

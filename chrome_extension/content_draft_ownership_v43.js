@@ -715,7 +715,7 @@
     };
   }
 
-  async function standbyDraftPreflight() {
+  async function standbyDraftPreflight(backgroundSettle = false) {
     let status = poolDraftStatus();
     if (status.active_request || status.mutation_pending || !status.composer_present) return status;
     const current = composerText();
@@ -724,7 +724,7 @@
       if (record) await clearIfStillOwned(current, record, "preflight-owned-draft");
     }
     status=poolDraftStatus();
-    if(!status.standby_ready)return status;
+    if(!status.standby_ready || backgroundSettle)return status;
     // A single empty DOM frame is not proof that ChatGPT has finished
     // restoring a draft. Sample again before advertising the idle window.
     await delay(300);
@@ -805,7 +805,7 @@
   const listener = (message, sender, sendResponse) => {
     if (message?.type === "chat2api.draft.pool-status") {
       if (message.recover === true && !message.requestId) {
-        standbyDraftPreflight().then(sendResponse).catch(() => sendResponse({ok:false,revision:1}));
+        standbyDraftPreflight(message.backgroundSettle === true).then(sendResponse).catch(() => sendResponse({ok:false,revision:1}));
         return true;
       }
       sendResponse(poolDraftStatus(String(message.requestId || "")));
