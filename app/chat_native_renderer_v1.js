@@ -270,7 +270,12 @@
         new URL(reference.url).hostname.toLowerCase()==="play.google.com" ? index : -1
       ).filter(index=>index>=0);
       const count=googlePlay[1] ? Number(googlePlay[1])+1 : 1;
-      const selected=indices.slice(0,Math.min(32,count));
+      const seenUrls=new Set();
+      const selected=indices.filter(index=>{
+        const url=references[index].url;
+        if(seenUrls.has(url))return false;
+        seenUrls.add(url);return true;
+      }).slice(0,Math.min(32,count));
       return selected.length ? {index:selected[0],count:selected.length,indices:selected} : null;
     }
     for(let index=0;index<references.length;index++) {
@@ -283,9 +288,8 @@
       const candidates=[...hostVariants];
       if(title && (title.length>=5 || text===title))candidates.push(title);
       for(const candidate of new Set(candidates)) {
-        const hostIndex=text.indexOf(candidate);
-        if(hostIndex<0)continue;
-        const suffix=text.slice(hostIndex+candidate.length);
+        if(!text.startsWith(candidate))continue;
+        const suffix=text.slice(candidate.length);
         if(!suffix)return {index,count:1};
         const extra=suffix.match(/^\+(\d{1,2})$/);
         if(extra)return {index,count:Math.min(32,Number(extra[1])+1)};
@@ -308,8 +312,12 @@
   function appendSourceChipLinks(element,info,context) {
     const references=Array.isArray(info.indices)
       ? info.indices.map(index=>context.references[index]).filter(Boolean)
-      : (context.references||[]).slice(info.index,info.index+info.count);
-    const fresh=references;
+      : (context.references||[]).slice(info.index);
+    const seenUrls=new Set();
+    const fresh=references.filter(reference=>{
+      if(seenUrls.has(reference.url))return false;
+      seenUrls.add(reference.url);return true;
+    }).slice(0,info.count);
     if(!fresh.length)return element;
     const wrapper=document.createElement("span");
     wrapper.className="native-source-chip-with-links";
