@@ -1,6 +1,9 @@
 (() => {
   const KEY = "__CHAT2API_NATIVE_TOOL_STREAM_MAIN_V63__";
-  if (globalThis[KEY]) return;
+  if (globalThis[KEY]) {
+    globalThis[KEY].publishReadyMarker?.();
+    return;
+  }
 
   const SOURCE = "chat2api-native-tool-stream-v63";
   const REVISION = 63;
@@ -20,9 +23,7 @@
     parse_errors: 0,
   };
   globalThis[KEY] = state;
-  try {
-    document.documentElement?.setAttribute?.("data-chat2api-native-tool-stream", String(REVISION));
-  } catch (_) {}
+
 
   const NativeWebSocket = globalThis.WebSocket;
   const nativeSend = NativeWebSocket?.prototype?.send;
@@ -343,4 +344,16 @@
       });
     } catch (_) {}
   }
+  // document_start can precede the document element. Publish only after
+  // installation, and republish on hot injection without installing hooks twice.
+  function publishReadyMarker() {
+    const root = document.documentElement;
+    if (!root) return false;
+    try {
+    root.setAttribute("data-chat2api-native-tool-stream", String(REVISION));
+      return true;
+    } catch (_) { return false; }
+  }
+  state.publishReadyMarker = publishReadyMarker;
+  if (!publishReadyMarker()) document.addEventListener?.("DOMContentLoaded", publishReadyMarker, {once: true});
 })();
