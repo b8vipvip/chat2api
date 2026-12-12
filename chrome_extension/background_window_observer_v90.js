@@ -181,15 +181,15 @@
       // Reuse v132's preflight result instead of declaring every unassigned
       // loading/new page "可接待" before its content script is ready.
       const pool = poolState();
-      const verifiedReady = tab.status === "complete"
-        && pool?.runtimeReadyTabs?.get(tab.id) === true;
+      const verifiedReady = !tab.pendingUrl && pool?.runtimeReadyTabs?.get(tab.id) === true;
+      const standbyStatus = verifiedReady ? "ready" : tab.status === "complete" ? "runtime_pending" : "loading";
       recordFor(windowId, tab.id, {
         source: routed ? "route-observer-v152" : "standby-observer-v152",
         route_key: routed?.key || null,
         request_id: inflight || null,
         lease_until_ms: routed ? leaseUntil : 0,
         status: routed ? (inflight ? "in_use" : "leased")
-          : (verifiedReady ? "ready" : "loading"),
+          : standbyStatus,
         opened_at_ms: Number(route?.window_opened_at_ms || route?.last_active_at || state.active.get(windowId)?.opened_at_ms || Date.now()),
       });
     }
