@@ -1211,7 +1211,9 @@ def test_native_source_chip_renders_all_32_reference_cards_across_browser_engine
     references = [{
         "id": f"turnSource{index}",
         "url": f"https://source-{index:02d}.example.org/reference/{index}",
-        "title": f"Source {index + 1}",
+        # An exact title collision must not turn a counted Sources+31 group
+        # into a slice starting at that later reference.
+        "title": "Sources" if index == 1 else f"Source {index + 1}",
         "snippet": f"Description for source {index + 1}",
     } for index in range(32)]
 
@@ -1241,6 +1243,7 @@ def test_native_source_chip_renders_all_32_reference_cards_across_browser_engine
                           open:popover?.getAttribute('data-open'),
                           portalInBody:popover?.parentElement===document.body,
                           count:links.length,
+                          urls:links.map(link=>link.href),
                           firstHref:links[0]?.href,
                           lastHref:links[31]?.href,
                           firstTitle:links[0]?.querySelector('strong')?.textContent,
@@ -1271,6 +1274,7 @@ def test_native_source_chip_renders_all_32_reference_cards_across_browser_engine
                 assert result["opened"]["open"] == "true", browser_type.name
                 assert result["opened"]["portalInBody"] is True, browser_type.name
                 assert result["opened"]["count"] == 32, browser_type.name
+                assert result["opened"]["urls"] == [item["url"] for item in references], browser_type.name
                 assert result["opened"]["firstHref"] == references[0]["url"], browser_type.name
                 assert result["opened"]["lastHref"] == references[-1]["url"], browser_type.name
                 assert result["opened"]["firstTitle"] == "Source 1", browser_type.name
