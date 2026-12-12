@@ -562,6 +562,32 @@ assert.equal(genericSourceLinks.length,3);
 assert.deepEqual(genericSourceLinks.map(node=>node.href),sourceChipReferences.slice(0,3).map(item=>item.url));
 genericSourceWrapper.events.mouseleave();
 
+const exactSourceHost=new FakeElement("host");
+const exactSourceSnapshot=structuredClone(titleOnlySnapshot);
+exactSourceSnapshot.root.children[0].children[0].text="notlibrary.example.org";
+assert(renderer.renderNativeSnapshot(exactSourceHost,exactSourceSnapshot,[
+  {url:"https://library.example.org/catalog",title:"National library"},
+  {url:"https://notlibrary.example.org/catalog",title:"Other library"},
+]));
+const exactSourceWrapper=findAll(exactSourceHost,node=>node.className==="native-source-chip-with-links")[0];
+assert.ok(exactSourceWrapper);
+exactSourceWrapper.events.mouseenter();
+assert.equal(findAll(document.body,node=>node.className==="native-inline-reference")[0].href,
+  "https://notlibrary.example.org/catalog","a hostname suffix must not match an unrelated source");
+exactSourceWrapper.events.mouseleave();
+
+const uniqueSourceHost=new FakeElement("host");
+assert(renderer.renderNativeSnapshot(uniqueSourceHost,genericSourceSnapshot,[
+  {...sourceChipReferences[0],id:"turnDuplicateA"},
+  {...sourceChipReferences[0],id:"turnDuplicateB"},
+  sourceChipReferences[1],sourceChipReferences[2],
+]));
+const uniqueSourceWrapper=findAll(uniqueSourceHost,node=>node.className==="native-source-chip-with-links")[0];
+uniqueSourceWrapper.events.mouseenter();
+assert.deepEqual(findAll(document.body,node=>node.className==="native-inline-reference").map(node=>node.href),
+  sourceChipReferences.slice(0,3).map(item=>item.url),"duplicate URLs must not consume source group slots");
+uniqueSourceWrapper.events.mouseleave();
+
 const googlePlaySourceHost=new FakeElement("host");
 const googlePlaySourceSnapshot={version:1,revision:17,finality:"verified-final",assets:[],files:[],
   root:{tag:"div",children:[{tag:"p",children:[{
