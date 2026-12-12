@@ -56,3 +56,11 @@ def test_worker_list_uses_window_count_and_current_window_labels():
     assert "并发设置" not in columns
     assert '{key: "worker_settings", label: "窗口数量"}' in columns
     assert "备用窗口" not in worker_settings
+
+
+def test_runtime_pending_window_is_not_mislabeled_as_document_loading():
+    observer = src("chrome_extension/background_window_observer_v90.js")
+    manager = src("app/admin_window_manager_v88.js")
+    assert 'const verifiedReady = !tab.pendingUrl && pool?.runtimeReadyTabs?.get(tab.id) === true;' in observer
+    assert 'verifiedReady ? "ready" : tab.status === "complete" ? "runtime_pending" : "loading"' in observer
+    assert 'if (value === "runtime_pending") return "运行时待就绪"' in manager
