@@ -83,7 +83,7 @@
       event.stopPropagation?.();
       const wrapper = open.closest(".native-source-chip-with-links");
       closeSourcePopovers(doc);
-      wrapper?.querySelector(".native-source-chip-trigger")?.focus();
+      wrapper?.querySelector(".native-source-chip-trigger")?.focus({preventScroll:true});
     });
     const view = doc.defaultView;
     view?.addEventListener("resize", () => closeSourcePopovers(doc), {passive:true});
@@ -304,13 +304,13 @@
       const wasOpen = popover.dataset.open === "true";
       closeSourcePopovers(doc);
       if (wasOpen) {
-        trigger.focus();
+        trigger.focus({preventScroll:true});
         return;
       }
       popover.dataset.open = "true";
       trigger.setAttribute("aria-expanded", "true");
       positionSourcePopover(trigger, popover, doc);
-      popover.querySelector(".native-inline-reference")?.focus();
+      popover.querySelector(".native-inline-reference")?.focus({preventScroll:true});
     });
     selected.forEach(referenceIndex => {
       const reference = references[referenceIndex];

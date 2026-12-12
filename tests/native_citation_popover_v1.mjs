@@ -55,7 +55,7 @@ class FakeElement {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
   getBoundingClientRect() { return {left:100, right:120, top:100, bottom:120, width:20, height:20}; }
-  focus() { this.focused = true; }
+  focus(options) { this.focused = true; this.focusOptions = options; }
 }
 class FakeText {
   constructor(text) { this.nodeType = 3; this.textContent = String(text); this.parentElement = null; }
@@ -119,6 +119,7 @@ assert.equal(trigger.getAttribute("aria-expanded"), "true");
 assert.equal(popover.style.left, "100px");
 assert.equal(popover.style.top, "128px");
 assert.equal(link.focused, true, "opening moves keyboard focus to the first verified source");
+assert.equal(link.focusOptions?.preventScroll, true);
 
 doc.dispatch("pointerdown", {target:link});
 assert.equal(popover.dataset.open, "true", "interacting with a source link keeps popover open");
@@ -131,6 +132,7 @@ assert.equal(escapeStopped, true);
 assert.equal(popover.dataset.open, "false", "Escape closes source popover");
 assert.equal(trigger.getAttribute("aria-expanded"), "false");
 assert.equal(trigger.focused, true, "Escape returns focus to trigger");
+assert.equal(trigger.focusOptions?.preventScroll, true);
 
 trigger.dispatch("click", {preventDefault() {}, stopPropagation() {}});
 assert.equal(popover.dataset.open, "true");
@@ -190,6 +192,7 @@ secondTrigger.focused = false;
 secondTrigger.dispatch("click", {preventDefault() {}, stopPropagation() {}});
 assert.equal(secondPopover.dataset.open, "false", "own trigger toggles dialog closed");
 assert.equal(secondTrigger.focused, true, "toggle close restores owning trigger focus");
+assert.equal(secondTrigger.focusOptions?.preventScroll, true);
 assert.equal(secondTrigger.getAttribute("aria-expanded"), "false");
 const dedupHost = doc.createElement("div");
 view.Chat2APISafeRenderer.renderMarkdown(dedupHost,
