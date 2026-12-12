@@ -1798,6 +1798,10 @@ await renderedPortalDialog.dispatchEvent({
 assert.equal(reverseTabPrevented,true);
 assert.equal(document.activeElement,renderedDialogActions[1],
   "Shift+Tab is trapped at the start of the modal dialog");
+renderedDialogTrigger.setAttribute("aria-busy","true");
+await renderedDialogOverlay.dispatchEvent({type:"click",target:renderedDialogOverlay});
+assert.equal(externalDialogCalls.length,0,"busy dialog trigger ignores backdrop dismissal");
+renderedDialogTrigger.removeAttribute("aria-busy");
 await renderedPortalDialog.dispatchEvent({
   type:"keydown",key:"Escape",preventDefault(){},stopPropagation(){},
 });
@@ -1827,6 +1831,15 @@ assert.equal(closedDialogOverlay.hidden,true);
 const closedDialogTrigger=findAll(externalDialogHost,node=>node.className==="native-toggle-control")[0];
 assert.equal(document.activeElement,closedDialogTrigger,
   "closing a portal dialog restores focus to the new snapshot's trigger");
+let staleEscapePrevented=false;
+await renderedPortalDialog.dispatchEvent({
+  type:"keydown",key:"Escape",preventDefault(){staleEscapePrevented=true;},stopPropagation(){},
+});
+await renderedDialogOverlay.dispatchEvent({type:"click",target:renderedDialogOverlay});
+await Promise.resolve();await Promise.resolve();
+assert.equal(staleEscapePrevented,false,"replaced dialog no longer handles Escape");
+assert.equal(externalDialogCalls.length,1,"detached portal cannot dispatch stale interactions");
+assert.equal(document.activeElement,closedDialogTrigger,"detached portal cannot steal focus");
 externalDialogHost.remove();
 console.log("native-renderer-external-dialog-portal-passed");
 
