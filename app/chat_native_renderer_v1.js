@@ -290,23 +290,33 @@
       }).slice(0,Math.min(32,count));
       return selected.length ? {index:selected[0],count:selected.length,indices:selected} : null;
     }
+    const matchCount=candidate=>{
+      if(!candidate || !text.startsWith(candidate))return 0;
+      const suffix=text.slice(candidate.length);
+      if(!suffix)return 1;
+      const extra=suffix.match(/^\+(\d{1,2})$/);
+      return extra?Math.min(32,Number(extra[1])+1):0;
+    };
+    let aliasMatch=null,titleMatch=null;
     for(let index=0;index<references.length;index++) {
       const host=new URL(references[index].url).hostname.toLowerCase();
-      // ChatGPT's visible source pill often omits the conventional "www."
-      // prefix even when the canonical citation URL retains it (or vice versa).
-      const hostVariants=host.startsWith("www.")
-        ? [host,host.slice(4)] : [host,"www."+host];
-      const title=cleanSourceText(references[index].title,180).replace(/\s+/g,"").toLowerCase();
-      const candidates=[...hostVariants];
-      if(title && (title.length>=5 || text===title))candidates.push(title);
-      for(const candidate of new Set(candidates)) {
-        if(!text.startsWith(candidate))continue;
-        const suffix=text.slice(candidate.length);
-        if(!suffix)return {index,count:1};
-        const extra=suffix.match(/^\+(\d{1,2})$/);
-        if(extra)return {index,count:Math.min(32,Number(extra[1])+1)};
+      const exactCount=matchCount(host);
+      if(exactCount)return {index,count:exactCount};
+      // ChatGPT's visible source pill often omits the conventional "www.".
+      // Treat aliases and titles as fallbacks, not as stronger than a host
+      // whose full spelling matches the pill anywhere in the source list.
+      if(!aliasMatch){
+        const alias=host.startsWith("www.")?host.slice(4):"www."+host;
+        const aliasCount=matchCount(alias);
+        if(aliasCount)aliasMatch={index,count:aliasCount};
+      }
+      if(!titleMatch){
+        const title=cleanSourceText(references[index].title,180).replace(/\s+/g,"").toLowerCase();
+        const titleCount=title.length>=5 || text===title?matchCount(title):0;
+        if(titleCount)titleMatch={index,count:titleCount};
       }
     }
+    if(aliasMatch || titleMatch)return aliasMatch || titleMatch;
     // Some ChatGPT versions render a generic "Sources", "3 sources" or
     // "Sources +2" pill without exposing any hostname in its visible text.
     const generic=text.match(/^(?:(\d{1,2}))?(sources?|citations?|references?)(?:\+(\d{1,2}))?$/);
