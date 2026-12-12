@@ -297,7 +297,10 @@
       event.stopPropagation();
       const wasOpen = popover.dataset.open === "true";
       closeSourcePopovers(doc);
-      if (wasOpen) return;
+      if (wasOpen) {
+        trigger.focus();
+        return;
+      }
       popover.dataset.open = "true";
       trigger.setAttribute("aria-expanded", "true");
       positionSourcePopover(trigger, popover, doc);
