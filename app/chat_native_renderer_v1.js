@@ -486,16 +486,18 @@
         setExpanded(true);
       }
     });
-    wrapper.addEventListener("mouseenter",()=>{
-      if(!wrapper.classList.contains("native-source-chip-dismissed"))setExpanded(true);
+    // Touch can synthesize compatibility mouse events on the citation label;
+    // only a real mouse hover previews it, while taps use the explicit button.
+    wrapper.addEventListener("pointerenter",event=>{
+      if(event.pointerType==="mouse" && !wrapper.classList.contains("native-source-chip-dismissed"))setExpanded(true);
     });
-    wrapper.addEventListener("mouseleave",event=>{
-      if(clickPinned || links.contains(event?.relatedTarget))return;
+    wrapper.addEventListener("pointerleave",event=>{
+      if(event.pointerType!=="mouse" || clickPinned || links.contains(event.relatedTarget))return;
       wrapper.classList.remove("native-source-chip-dismissed");
       if(!links.contains(document.activeElement))setExpanded(false);
     });
-    links.addEventListener("mouseleave",event=>{
-      if(clickPinned || wrapper.contains(event?.relatedTarget))return;
+    links.addEventListener("pointerleave",event=>{
+      if(event.pointerType!=="mouse" || clickPinned || wrapper.contains(event.relatedTarget))return;
       if(!insidePopover(document.activeElement))setExpanded(false);
     });
     wrapper.addEventListener("focusin",()=>{

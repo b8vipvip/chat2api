@@ -519,7 +519,7 @@ assert(renderer.renderNativeSnapshot(sourceChipHost,sourceChipSnapshot,[]));
 assert.equal(findAll(sourceChipHost,node=>node.className==="native-inline-reference").length,0);
 assert(renderer.renderNativeSnapshot(sourceChipHost,sourceChipSnapshot,sourceChipReferences));
 const lateReferenceWrapper=findAll(sourceChipHost,node=>node.className==="native-source-chip-with-links")[0];
-lateReferenceWrapper.events.mouseenter();
+lateReferenceWrapper.events.pointerenter({pointerType:"mouse"});
 const inlineSourceLinks=findAll(document.body,node=>node.className==="native-inline-reference");
 assert.equal(inlineSourceLinks.length,4);
 assert.deepEqual(inlineSourceLinks.map(node=>node.href),sourceChipReferences.map(item=>item.url));
@@ -530,7 +530,7 @@ assert.equal(sourceChipLinkGroups[0].childNodes.length,4);
 assert.equal(findAll(sourceChipHost,node=>node.className==="native-source-reference").length,0);
 assert.equal(findAll(sourceChipHost,node=>node.className==="native-source-chip-links").length,0,
   "citation links must not remain nested inside the reply/article stacking context");
-lateReferenceWrapper.events.mouseleave();
+lateReferenceWrapper.events.pointerleave({pointerType:"mouse"});
 
 // Newer source pills may show the publisher/title rather than a hostname.
 const titleOnlyHost=new FakeElement("host");
@@ -542,11 +542,11 @@ assert(renderer.renderNativeSnapshot(titleOnlyHost,titleOnlySnapshot,[{
   url:"https://library.example.org/catalog",title:"National library",snippet:"Public catalogue"
 }]));
 const titleOnlyWrapper=findAll(titleOnlyHost,node=>node.className==="native-source-chip-with-links")[0];
-titleOnlyWrapper.events.mouseenter();
+titleOnlyWrapper.events.pointerenter({pointerType:"mouse"});
 const titleOnlyLink=findAll(document.body,node=>node.className==="native-inline-reference")[0];
 assert.ok(titleOnlyLink,"title-only source pill must still become a clickable citation");
 assert.equal(titleOnlyLink.href,"https://library.example.org/catalog");
-titleOnlyWrapper.events.mouseleave();
+titleOnlyWrapper.events.pointerleave({pointerType:"mouse"});
 
 // Generic source-count pills must recover the complete grouped reference set.
 const genericSourceHost=new FakeElement("host");
@@ -556,11 +556,11 @@ const genericSourceSnapshot={version:1,revision:16,finality:"verified-final",ass
   }]}]}};
 assert(renderer.renderNativeSnapshot(genericSourceHost,genericSourceSnapshot,sourceChipReferences));
 const genericSourceWrapper=findAll(genericSourceHost,node=>node.className==="native-source-chip-with-links")[0];
-genericSourceWrapper.events.mouseenter();
+genericSourceWrapper.events.pointerenter({pointerType:"mouse"});
 const genericSourceLinks=findAll(document.body,node=>node.className==="native-inline-reference");
 assert.equal(genericSourceLinks.length,3);
 assert.deepEqual(genericSourceLinks.map(node=>node.href),sourceChipReferences.slice(0,3).map(item=>item.url));
-genericSourceWrapper.events.mouseleave();
+genericSourceWrapper.events.pointerleave({pointerType:"mouse"});
 
 const exactSourceHost=new FakeElement("host");
 const exactSourceSnapshot=structuredClone(titleOnlySnapshot);
@@ -571,10 +571,10 @@ assert(renderer.renderNativeSnapshot(exactSourceHost,exactSourceSnapshot,[
 ]));
 const exactSourceWrapper=findAll(exactSourceHost,node=>node.className==="native-source-chip-with-links")[0];
 assert.ok(exactSourceWrapper);
-exactSourceWrapper.events.mouseenter();
+exactSourceWrapper.events.pointerenter({pointerType:"mouse"});
 assert.equal(findAll(document.body,node=>node.className==="native-inline-reference")[0].href,
   "https://notlibrary.example.org/catalog","a hostname suffix must not match an unrelated source");
-exactSourceWrapper.events.mouseleave();
+exactSourceWrapper.events.pointerleave({pointerType:"mouse"});
 
 // A source title or www alias must not take the place of an exact hostname.
 const rankedSourceHost=new FakeElement("host");
@@ -588,10 +588,10 @@ const rankedSourceReferences=[
 for(const references of [rankedSourceReferences,rankedSourceReferences.slice(1)]){
   assert.equal(renderer.renderNativeSnapshot(rankedSourceHost,rankedSourceSnapshot,references),true);
   const rankedWrapper=findAll(rankedSourceHost,node=>node.className==="native-source-chip-with-links")[0];
-  rankedWrapper.events.mouseenter();
+  rankedWrapper.events.pointerenter({pointerType:"mouse"});
   assert.equal(findAll(document.body,node=>node.className==="native-inline-reference")[0].href,
     "https://library.example.org/catalog","exact hostname must outrank title and www alias matches");
-  rankedWrapper.events.mouseleave();
+  rankedWrapper.events.pointerleave({pointerType:"mouse"});
 }
 
 
@@ -602,10 +602,10 @@ assert(renderer.renderNativeSnapshot(uniqueSourceHost,genericSourceSnapshot,[
   sourceChipReferences[1],sourceChipReferences[2],
 ]));
 const uniqueSourceWrapper=findAll(uniqueSourceHost,node=>node.className==="native-source-chip-with-links")[0];
-uniqueSourceWrapper.events.mouseenter();
+uniqueSourceWrapper.events.pointerenter({pointerType:"mouse"});
 assert.deepEqual(findAll(document.body,node=>node.className==="native-inline-reference").map(node=>node.href),
   sourceChipReferences.slice(0,3).map(item=>item.url),"duplicate URLs must not consume source group slots");
-uniqueSourceWrapper.events.mouseleave();
+uniqueSourceWrapper.events.pointerleave({pointerType:"mouse"});
 
 const googlePlaySourceHost=new FakeElement("host");
 const googlePlaySourceSnapshot={version:1,revision:17,finality:"verified-final",assets:[],files:[],
@@ -623,7 +623,18 @@ assert(renderer.renderNativeSnapshot(googlePlaySourceHost,googlePlaySourceSnapsh
 const sourceChipWrapper=findAll(googlePlaySourceHost,node=>node.className==="native-source-chip-with-links")[0];
 const sourceChipTrigger=findAll(googlePlaySourceHost,node=>node.className==="native-source-chip-trigger")[0];
 assert.ok(sourceChipWrapper && sourceChipTrigger);
-sourceChipWrapper.events.mouseenter();
+// A touch tap on the label may emit legacy compatibility mouse events.
+// Only the explicit trigger should toggle the popover on a touch device.
+sourceChipWrapper.events.pointerenter?.({pointerType:"touch"});
+sourceChipWrapper.events.mouseenter?.({sourceCapabilities:{firesTouchEvents:true}});
+assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false",
+  "touch compatibility events must not open a citation hover preview");
+sourceChipTrigger.click();
+assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true","tap on the trigger still opens");
+sourceChipTrigger.click();
+assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false","second tap closes");
+sourceChipWrapper.events.pointerleave({pointerType:"mouse"});
+sourceChipWrapper.events.pointerenter({pointerType:"mouse"});
 const googlePlaySourceLinks=findAll(document.body,node=>node.className==="native-inline-reference");
 assert.equal(googlePlaySourceLinks.length,3);
 assert.deepEqual(googlePlaySourceLinks.map(node=>node.href),googlePlaySourceReferences.slice(0,3).map(item=>item.url));
@@ -632,7 +643,7 @@ assert.ok(googlePlayPopover);
 assert.equal(googlePlayPopover.childNodes.length,3);
 assert.ok(findAll(googlePlaySourceHost,node=>node.className==="native-source-chip-trigger").length===1);
 assert.ok(googlePlaySourceLinks[0].childNodes.some(node=>node.textContent==="Vietnamese lunar calendar app."));
-sourceChipWrapper.events.mouseleave();
+sourceChipWrapper.events.pointerleave({pointerType:"mouse"});
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false");
 const sourceChipLinks=googlePlayPopover;
 assert.ok(sourceChipLinks);
@@ -692,14 +703,14 @@ assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
 sourceChipTrigger.click();
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"false",
   "the second click must close an unpinned citation card");
-sourceChipWrapper.events.mouseleave();
-sourceChipWrapper.events.mouseenter();
+sourceChipWrapper.events.pointerleave({pointerType:"mouse"});
+sourceChipWrapper.events.pointerenter({pointerType:"mouse"});
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
   "hover should reveal a citation card without requiring a click");
 sourceChipTrigger.click();
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
   "the first click while hovered must pin the card instead of closing it");
-sourceChipWrapper.events.mouseleave();
+sourceChipWrapper.events.pointerleave({pointerType:"mouse"});
 assert.equal(sourceChipTrigger.getAttribute("aria-expanded"),"true",
   "a pinned citation card must remain open after the pointer leaves");
 sourceChipTrigger.click();
