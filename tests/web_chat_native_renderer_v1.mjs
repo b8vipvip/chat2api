@@ -1846,6 +1846,39 @@ assert.equal(document.activeElement,closedDialogTrigger,"detached portal cannot 
 externalDialogHost.remove();
 console.log("native-renderer-external-dialog-portal-passed");
 
+// An old render may still have an in-flight Worker acknowledgment when a
+// replacement (even of the same revision) is installed.
+const generationHost=new FakeElement("host");
+document.body.appendChild(generationHost);
+const generationCalls=[];
+let finishOldToggle;
+assert.equal(interactiveRenderer.renderNativeSnapshot(generationHost,externalDialogSnapshot,[],payload=>{
+  generationCalls.push(payload);
+  return new Promise(resolve=>{finishOldToggle=resolve;});
+}),true);
+const generationOldTrigger=findAll(generationHost,node=>node.className==="native-toggle-control")[0];
+const pendingOldToggle=generationOldTrigger.click();
+assert.equal(generationCalls.length,1);
+assert.equal(generationOldTrigger.getAttribute("aria-busy"),"true");
+assert.equal(interactiveRenderer.renderNativeSnapshot(generationHost,externalDialogSnapshot,[],async payload=>{
+  generationCalls.push(payload);return {ok:true,persisted:true};
+}),true);
+const generationNewTrigger=findAll(generationHost,node=>node.className==="native-toggle-control")[0];
+assert.notEqual(generationOldTrigger,generationNewTrigger);
+finishOldToggle({ok:true,persisted:false});
+await pendingOldToggle;
+assert.equal(generationOldTrigger.getAttribute("aria-expanded"),"true","late acknowledgment must not mutate obsolete toggle");
+assert.equal(generationOldTrigger.getAttribute("title"),null);
+assert.equal(generationNewTrigger.getAttribute("aria-expanded"),"true");
+await generationOldTrigger.click();
+assert.equal(generationCalls.length,1,"stale trigger cannot dispatch after replacement");
+await generationNewTrigger.click();
+assert.equal(generationCalls.length,2,"replacement trigger can dispatch normally");
+generationHost.remove();
+await generationNewTrigger.click();
+assert.equal(generationCalls.length,2,"detached host cannot dispatch through retained trigger");
+console.log("native-renderer-dialog-generation-isolation-passed");
+
 
 
 // Source chips with more than eight citations must retain the full bounded set.
