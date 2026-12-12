@@ -2202,3 +2202,39 @@ console.log("native-renderer-bounded-dialog-text-input-passed");
   assert.equal(second.getAttribute("aria-describedby"),null);
   assert.equal(observer.observing,false,"tooltip observer must detach when no tooltip remains");
 }
+
+// The empty-conversation path removes an old message without another render.
+{
+  let notifyRemoval=()=>{};
+  let observing=false;
+  const positioners=new Set();
+  const chipWindow={location:{origin:"https://chat.example"},innerWidth:1024,innerHeight:768,
+    addEventListener(name,fn){if(name==="resize")positioners.add(fn);},
+    removeEventListener(name,fn){if(name==="resize")positioners.delete(fn);}};
+  class ChipObserver {
+    constructor(callback){notifyRemoval=callback;}
+    observe(){observing=true;}
+    disconnect(){observing=false;}
+  }
+  vm.runInNewContext(source,{window:chipWindow,URL,document,MutationObserver:ChipObserver});
+  const chipRenderer=chipWindow.Chat2APINativeRendererV1;
+  const openHost=new FakeElement("host"),closedHost=new FakeElement("host");
+  document.body.append(openHost,closedHost);
+  for(const host of [openHost,closedHost]){
+    assert.equal(chipRenderer.renderNativeSnapshot(host,genericSourceSnapshot,sourceChipReferences),true);
+    findClass(host,"native-source-chip-trigger").click();
+  }
+  const [openPortal,closedPortal]=findAll(document.body,node=>node.className==="native-source-chip-links").slice(-2);
+  findClass(closedHost,"native-source-chip-trigger").click();
+  assert.equal(closedPortal.isConnected,true,"closing preserves the owned hidden portal");
+  assert.equal(positioners.size,1);
+  openHost.remove();
+  notifyRemoval();
+  assert.equal(openPortal.isConnected,false,"removing the message must dispose its open citation portal without another render");
+  assert.equal(closedPortal.isConnected,true,"other mounted citation portal must remain owned");
+  assert.equal(positioners.size,0,"orphaned popup must release positioning listeners");
+  closedHost.remove();
+  notifyRemoval();
+  assert.equal(closedPortal.isConnected,false,"the hidden portal must also follow its owner");
+  assert.equal(observing,false,"when no portals remain the observer must disconnect");
+}
