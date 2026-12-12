@@ -2187,6 +2187,7 @@
       if(!value.style?.backgroundColor)element.style.backgroundColor="rgba(127,127,127,0.98)";
       if(dialog.open){
         element.addEventListener("keydown",event=>{
+          if(element.isConnected===false || context.host?.isConnected===false)return;
           if(event.key==="Escape"){
             event.preventDefault?.();
             event.stopPropagation?.();
@@ -2400,7 +2401,9 @@
         context.focusAfterRender=trigger;
       }
       if(dialog.modal)overlay.addEventListener("click",event=>{
-        if(event.target!==overlay || !trigger || trigger.disabled)return;
+        if(event.target!==overlay || !nativeDialogPortals.has(overlay) ||
+          overlay.isConnected===false || context.host?.isConnected===false ||
+          !trigger || trigger.disabled || trigger.getAttribute?.("aria-busy")==="true")return;
         trigger.click?.();
         trigger.focus?.();
       });
