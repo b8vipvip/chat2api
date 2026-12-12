@@ -75,3 +75,18 @@ def test_stalled_loading_requires_current_document_and_draft_proof() -> None:
     assert "after.pendingUrl" in proof
     assert "chrome.tabs.reload" not in proof
     assert "injectOverlays" not in proof
+
+
+def test_pool_exports_bounded_failure_details_for_each_unready_window() -> None:
+    pool = text("chrome_extension/conversation_persistent_pool_v132.js")
+    preflight = text("chrome_extension/background_runtime_preflight_v48.js")
+    assert "runtimeFailureByTab: new Map()" in pool
+    assert "state.runtimeFailureByTab.set(id, detail)" in pool
+    assert "state.runtimeFailureByTab.delete(id)" in pool
+    assert "state.runtimeFailureByTab.delete(Number(tabId))" in pool
+    assert "draft_received: Boolean(draft)" in pool
+    assert "detail.tool_response_received = tools.received_response === true" in pool
+    assert "contract_received: Boolean(result)" in preflight
+    assert "missing_modules: missing.filter" in preflight
+    assert "failure_details: Array.isArray(result.runtime_failure_details)" in pool
+    assert "detail.error" not in pool
