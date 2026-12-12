@@ -343,15 +343,24 @@
     route.last_pool_detach_at = Date.now();
   }
 
-  async function readDraftStatus(tabId, requestId = "", recover = false) {
+  async function readDraftStatus(tabId, requestId = "", recover = false, backgroundSettle = false) {
     let timer;
     try {
       return await Promise.race([
-        chrome.tabs.sendMessage(tabId,{type:"chat2api.draft.pool-status",requestId,recover}).catch(() => null),
+        chrome.tabs.sendMessage(tabId,{type:"chat2api.draft.pool-status",requestId,recover,backgroundSettle}).catch(() => null),
         new Promise(resolve => {timer=setTimeout(() => resolve(null), recover ? 3500 : 1200);}),
       ]);
     } catch (_) {return null;}
     finally {if(timer)clearTimeout(timer);}
+  }
+
+  async function readVerifiedStandbyDraft(tabId) {
+    // Keep the two samples, but let the extension service worker own the
+    // settle interval. Hidden page timers can exceed the message deadline.
+    const first = await readDraftStatus(tabId,"",true,true);
+    if(first?.ok!==true || first.revision!==1 || first.standby_ready!==true) return first;
+    await sleep(300);
+    return readDraftStatus(tabId);
   }
 
   async function composerOpenBarrier(value) {
@@ -413,7 +422,7 @@
           throw error;
         }
       } else if (typeof ensureContent === "function") await ensureContent(id);
-      const draft=await readDraftStatus(id,"",true);
+      const draft=await readVerifiedStandbyDraft(id);
       if(draft?.ok!==true || draft.revision!==1 || draft.standby_ready!==true) {
         if(draft?.ok===true && draft.composer_present===true && draft.composer_empty===false) state.dirtyStandbyTabs.add(id);
         const error=new Error("Persistent ChatGPT composer is not verified empty; standby remains unavailable");
