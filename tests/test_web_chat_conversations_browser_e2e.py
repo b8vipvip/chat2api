@@ -1069,7 +1069,7 @@ def test_native_modal_dialog_portal_focus_and_cleanup_across_browser_engines() -
                 page.set_content("<!doctype html><html><head></head><body><main><div id='native-host'></div></main></body></html>")
                 page.add_script_tag(path=str(renderer))
                 result = page.evaluate(
-                    """(snapshot) => {
+                    """async (snapshot) => {
                       const renderer=window.Chat2APINativeRendererV1;
                       const host=document.querySelector('#native-host');
                       const calls=[];
@@ -1146,13 +1146,22 @@ def test_native_modal_dialog_portal_focus_and_cleanup_across_browser_engines() -
                         calls[1].interaction_id==='nc_63_1' &&
                         calls[1].action==='set_pressed' && calls[1].value===false;
                       const backdropFocus=document.activeElement===host.querySelector('.native-toggle-control');
+                      // Removing a snapshot placeholder without rerendering the
+                      // still-mounted host must invalidate and prune the body portal.
+                      host.querySelector('.native-dialog-portal-placeholder').remove();
+                      const staleEscape=new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true});
+                      backdrop.firstElementChild.dispatchEvent(staleEscape);
+                      backdrop.dispatchEvent(new MouseEvent('click',{bubbles:true}));
+                      const orphanEventsIgnored=!staleEscape.defaultPrevented && calls.length===2;
+                      await Promise.resolve(); // browser MutationObserver delivery
+                      const orphanPruned=host.isConnected && !backdrop.isConnected;
                       return {
                         rendered,overlayInBody:overlayInitiallyInBody,
                         overlayParentTag:overlayParentTagAtMount,bodyPresent:bodyPresentAtMount,
                         triggerControls:trigger.getAttribute('aria-controls')===dialog.id,
                         focusInitially,tabTrapped,shiftTabTrapped,escapeClosed,
                         closedRendered,restoredFocus,oldPortalRemoved,closedHidden,
-                        reopenedOk,backdropClosed,backdropFocus,
+                        reopenedOk,backdropClosed,backdropFocus,orphanEventsIgnored,orphanPruned,
                       };
                     }""",
                     snapshot,
@@ -1171,6 +1180,8 @@ def test_native_modal_dialog_portal_focus_and_cleanup_across_browser_engines() -
                 assert result["reopenedOk"] is True, browser_type.name
                 assert result["backdropClosed"] is True, browser_type.name
                 assert result["backdropFocus"] is True, browser_type.name
+                assert result["orphanEventsIgnored"] is True, browser_type.name
+                assert result["orphanPruned"] is True, browser_type.name
             finally:
                 browser.close()
 
