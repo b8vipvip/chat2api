@@ -1335,6 +1335,28 @@ def test_native_citation_hover_and_touch_activation_across_browser_engines() -> 
                 expect(trigger, f"{browser_type.name}: Shift+Tab returns to citation trigger").to_be_focused()
                 desktop_portal = desktop.locator(".native-source-chip-links")
                 expect(desktop_portal).to_be_visible()
+                trigger.click()  # Pin so a hover-leave cannot explain the dismissal.
+                anchor = desktop.locator(".native-source-chip-with-links")
+                anchor.evaluate("""chip => {
+                  document.documentElement.style.scrollBehavior = "auto";
+                  document.body.style.minHeight = "300vh";
+                  window.scrollTo(0, Math.floor(chip.getBoundingClientRect().bottom - 4 + window.scrollY));
+                  return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+                }""")
+                desktop.wait_for_function("""() => {
+                  const {top, bottom} = document.querySelector(".native-source-chip-with-links").getBoundingClientRect();
+                  return top < 0 && bottom > 0;
+                }""")
+                expect(desktop_portal, f"{browser_type.name}: partially visible anchor keeps portal open").to_be_visible()
+                desktop.evaluate("window.scrollTo(0, window.innerHeight)")
+                desktop.wait_for_function("""() =>
+                  document.querySelector(".native-source-chip-with-links").getBoundingClientRect().bottom <= 0
+                """)
+                expect(trigger, f"{browser_type.name}: fully offscreen anchor closes portal").to_have_attribute("aria-expanded", "false")
+                expect(desktop_portal).to_be_hidden()
+                desktop.evaluate("window.scrollTo(0, 0)")
+                trigger.click()
+                expect(desktop_portal, f"{browser_type.name}: visible anchor can reopen portal").to_be_visible()
                 # Mirrors clearing the message list when switching to an empty conversation:
                 # no new native render and no outside click drive cleanup.
                 desktop.locator("main").evaluate("(messages) => messages.replaceChildren()")
