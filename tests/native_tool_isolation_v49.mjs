@@ -144,10 +144,10 @@ test("alternate composer structures retain full connected-app isolation", () => 
   assert.ok(start>=0 && end>start);
   const inspectStart=isolationSource.indexOf("  function inspectSurfaces(");
   const inspectEnd=isolationSource.indexOf("  function scan(",inspectStart);
-  function fixture({id="",kind="lexical",control=true,explicit=false,hidden=false,dialog=false,chip=false}={}){
+  function fixture({id="",kind="lexical",control=true,semantic=false,hiddenControl=false,explicit=false,hidden=false,dialog=false,chip=false}={}){
     const body={}, docRoot={};
-    const root={parentElement:body,querySelector:()=>control?{}:null,contains:()=>true};
-    const wrapper={parentElement:root,querySelector:()=>null};
+    const root={parentElement:body,querySelectorAll:selector=>control && (!semantic || selector.includes("Start voice mode"))?[{hidden:hiddenControl}]:[],contains:()=>true};
+    const wrapper={parentElement:root,querySelectorAll:()=>[]};
     const editor={id,parentElement:wrapper,hidden,closest(selector){
       if(selector.includes("role='dialog'"))return dialog?{}:null;
       if(selector.includes("unified-composer"))return explicit?root:null;
@@ -166,6 +166,8 @@ test("alternate composer structures retain full connected-app isolation", () => 
   assert.equal(fixture({explicit:true,control:false}).safe_to_dispatch,true);
   assert.equal(fixture().safe_to_dispatch,true,"visible Lexical editor with chat controls");
   assert.equal(fixture({kind:"textarea"}).safe_to_dispatch,true,"alternate textarea with chat controls");
+  assert.equal(fixture({semantic:true}).safe_to_dispatch,true,"idle alternate editor with semantic voice control");
+  assert.equal(fixture({hiddenControl:true}).safe_to_dispatch,false,"hidden chat controls cannot prove generic editor");
   assert.equal(fixture({control:false}).safe_to_dispatch,false,"generic editor alone is not chat composer");
   assert.equal(fixture({kind:"textarea",control:false}).safe_to_dispatch,false,"search or login fields cannot qualify");
   assert.equal(fixture({hidden:true}).safe_to_dispatch,false);
