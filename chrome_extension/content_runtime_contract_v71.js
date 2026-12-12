@@ -43,7 +43,8 @@
       completion_recovery_v6: Boolean(globalThis.__CHAT2API_COMPLETION_RECOVERY_V6__),
       rate_limit_guard_v52: Boolean(globalThis.__CHAT2API_RATE_LIMIT_CONTENT_V52__),
       tool_isolation_v49: Number(globalThis.__CHAT2API_TOOL_ISOLATION_V49__?.version || 0) === 49,
-      tool_isolation_composer_guard_v1: globalThis.__CHAT2API_TOOL_ISOLATION_V49__?.composerGuardRevision === 1,
+      // Retain the compatibility field name; v2 is the first regression-fixed guard.
+      tool_isolation_composer_guard_v1: globalThis.__CHAT2API_TOOL_ISOLATION_V49__?.composerGuardRevision === 2,
       draft_pool_guard_v1: typeof globalThis.__CHAT2API_DRAFT_OWNERSHIP_V44__?.poolDraftStatus === "function",
       draft_managed_recovery_v55: Number(globalThis.__CHAT2API_DRAFT_MANAGED_RECOVERY_V55__?.version || 0) === 55,
       // The v55 module identifier is a compatibility family. The current
