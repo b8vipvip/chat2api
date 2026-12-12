@@ -416,6 +416,14 @@ jobs:
         run: sh scripts/vendor_katex.sh
       - name: Install Python dependencies
         run: python -m pip install -e '.[dev,browser]' pytest-timeout
+      - name: Disable unavailable Microsoft apt feed
+        run: |
+          for source in /etc/apt/sources.list.d/*; do
+            [ -f "$source" ] || continue
+            if grep -q 'packages.microsoft.com' "$source"; then
+              sudo mv "$source" "$source.disabled"
+            fi
+          done
       - name: Install Chromium, Firefox and WebKit for browser E2E
         run: python -m playwright install --with-deps chromium firefox webkit
       - name: Download deterministic shard plan
