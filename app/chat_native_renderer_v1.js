@@ -320,16 +320,20 @@
         if(titleCount)titleMatch={index,count:titleCount};
       }
     }
-    if(aliasMatch || titleMatch)return aliasMatch || titleMatch;
+    if(aliasMatch)return aliasMatch;
     // Some ChatGPT versions render a generic "Sources", "3 sources" or
     // "Sources +2" pill without exposing any hostname in its visible text.
     const generic=text.match(/^(?:(\d{1,2}))?(sources?|citations?|references?)(?:\+(\d{1,2}))?$/);
     if(generic) {
+      // Count syntax is explicit group evidence. With an uncounted label,
+      // still honor the first exact title match, even if it says "Sources".
+      if(titleMatch && generic[1]===undefined && generic[3]===undefined)return titleMatch;
       const leading=Number(generic[1]||0),extra=Number(generic[3]||0);
       const plural=/(?:sources|citations|references)$/.test(generic[2]);
       const count=extra?extra+1:leading|| (plural?references.length:1);
       return {index:0,count:Math.min(references.length,count)};
     }
+    if(titleMatch)return titleMatch;
     if(actionButton && /\b(?:sources?|citations?|references?)\b/i.test(String(raw||"")))
       return {index:0,count:references.length};
     return null;
