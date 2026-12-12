@@ -1236,13 +1236,14 @@ def test_native_source_chip_renders_all_32_reference_cards_across_browser_engine
             }],
         },
     }
+    long_host = "a" * 61 + ".example.org"
     references = [{
         "id": f"turnSource{index}",
-        "url": f"https://source-{index:02d}.example.org/reference/{index}",
+        "url": f"https://{long_host}/reference/0" if index == 0 else f"https://source-{index:02d}.example.org/reference/{index}",
         # An exact title collision must not turn a counted Sources+31 group
         # into a slice starting at that later reference.
-        "title": "Sources" if index == 1 else f"Source {index + 1}",
-        "snippet": f"Description for source {index + 1}",
+        "title": "T" * 112 if index == 0 else "Sources" if index == 1 else f"Source {index + 1}",
+        "snippet": "S" * 176 if index == 0 else f"Description for source {index + 1}",
     } for index in range(32)]
 
     with sync_playwright() as playwright:
@@ -1306,8 +1307,8 @@ def test_native_source_chip_renders_all_32_reference_cards_across_browser_engine
                 assert result["opened"]["urls"] == [item["url"] for item in references], browser_type.name
                 assert result["opened"]["firstHref"] == references[0]["url"], browser_type.name
                 assert result["opened"]["lastHref"] == references[-1]["url"], browser_type.name
-                assert result["opened"]["firstTitle"] == "Source 1", browser_type.name
-                assert result["opened"]["firstSnippet"] == "Description for source 1", browser_type.name
+                assert result["opened"]["firstTitle"] == references[0]["title"], browser_type.name
+                assert result["opened"]["firstSnippet"] == references[0]["snippet"], browser_type.name
                 assert result["opened"]["safeLink"] is True, browser_type.name
                 assert result["closed"] is True, browser_type.name
                 page.locator(".native-source-chip-trigger").click()
@@ -1326,6 +1327,21 @@ def test_native_source_chip_renders_all_32_reference_cards_across_browser_engine
                     assert cap - 1 <= layout["height"] <= cap, (browser_type.name, width, height, layout)
                     assert 0 <= layout["top"] < layout["bottom"] <= height, (browser_type.name, layout)
                     assert layout["hasOverflow"], (browser_type.name, layout)
+                # A narrow card must wrap each field, not make it horizontally scrollable.
+                page.set_viewport_size({"width": 320, "height": 480})
+                expect(portal).to_have_css("max-height", "240px")
+                first_card = portal.locator(".native-inline-reference").first
+                expect(first_card.locator("strong")).to_have_text(references[0]["title"])
+                expect(first_card.locator("small")).to_have_text(long_host)
+                expect(first_card.locator("span")).to_have_text(references[0]["snippet"])
+                widths = portal.evaluate("""el => {
+                  const card = el.querySelector('.native-inline-reference');
+                  const nodes = [el, card, ...card.children];
+                  return nodes.map(node => [node.clientWidth, node.scrollWidth]);
+                }""")
+                assert all(0 < client and scroll <= client + 1 for client, scroll in widths), (
+                    browser_type.name, widths
+                )
             finally:
                 browser.close()
 
