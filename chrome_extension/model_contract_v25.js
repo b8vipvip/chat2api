@@ -2,9 +2,6 @@
   const KEY = "__CHAT2API_MODEL_CONTRACT_V25__";
   if (globalThis[KEY]) return;
 
-  const MINI_MODEL = "gpt-5.5-mini";
-  const MINI_CAPABILITIES = ["text", "vision", "file-understanding"];
-
   function canonicalModelId(value) {
     return String(value || "").trim().toLowerCase().replace(/\s+/g, "-");
   }
@@ -14,15 +11,6 @@
     const id = canonicalModelId(item.id || "");
     if (!id) return null;
     item.id = id;
-    if (id === MINI_MODEL) {
-      item.label = item.label || "GPT-5.5 Mini";
-      const capabilities = Array.isArray(item.capabilities) ? [...item.capabilities] : [];
-      for (const capability of MINI_CAPABILITIES) {
-        if (!capabilities.includes(capability)) capabilities.push(capability);
-      }
-      item.capabilities = capabilities;
-      item.reasoning_efforts = Array.isArray(item.reasoning_efforts) ? item.reasoning_efforts : [];
-    }
     return item;
   }
 
@@ -35,8 +23,7 @@
       seen.add(item.id);
       rows.push(item);
     }
-    // v145 model-library authority forbids synthetic normal models. Mini is kept
-    // only when a Worker actually discovers and validates it.
+    // This layer normalizes identity only. Model evidence belongs to v145.
     return rows;
   }
 
