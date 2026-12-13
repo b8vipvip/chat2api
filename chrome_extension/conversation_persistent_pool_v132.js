@@ -416,6 +416,16 @@
     const id = Number(tabId);
     if (!Number.isInteger(id)) throw new Error("Persistent ChatGPT runtime preflight requires a valid tab id");
     state.runtimeChecks += 1;
+    if (!state.runtimeDocumentEpoch.has(id)) state.runtimeDocumentEpoch.set(id, {});
+    const epoch = state.runtimeDocumentEpoch.get(id);
+    const currentEpoch = () => state.runtimeDocumentEpoch.get(id) === epoch;
+    const assertCurrentEpoch = () => {
+      if (!currentEpoch()) {
+        const error = new Error("Window readiness proof belongs to a superseded document");
+        error.code = "worker_readiness_epoch_changed";
+        throw error;
+      }
+    };
     try {
       const loadingSince = state.runtimeLoadingSince.get(id);
       if (settledLoading) {
@@ -427,7 +437,9 @@
           throw error;
         }
       } else if (typeof ensureContent === "function") await ensureContent(id);
+      assertCurrentEpoch();
       const draft=await readVerifiedStandbyDraft(id);
+      assertCurrentEpoch();
       if(draft?.ok!==true || draft.revision!==1 || draft.standby_ready!==true) {
         if(draft?.ok===true && draft.composer_present===true && draft.composer_empty===false) state.dirtyStandbyTabs.add(id);
         const error=new Error("Persistent ChatGPT composer is not verified empty; standby remains unavailable");
@@ -446,6 +458,8 @@
       state.runtimeRetryAfter.delete(id);
       return true;
     } catch (error) {
+      // A superseded operation may not overwrite the new document’s proof.
+      if (!currentEpoch()) throw error;
       state.runtimeReadyTabs.set(id, false);
       state.runtimeFailures += 1;
       const known = ["chatgpt_runtime_preflight_budget","worker_tool_isolation_preflight_failed",
@@ -1293,6 +1307,7 @@
       ownsTab(id).then(owned=>{
         if(!owned)return;
         if(message.dirty===true){
+          state.runtimeDocumentEpoch.set(id, {});
           state.runtimeReadyTabs.delete(id);
           state.dirtyStandbyTabs.add(id);
         }else if(message.dirty===false){
