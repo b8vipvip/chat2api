@@ -328,6 +328,53 @@ backgroundPoolState.dirtyStandbyTabs.clear();
 proof=null;
 assert.equal(await barrier(router),false,"missing live submit proof must defer window opening");
 
+// Unknown composer evidence must never be advertised as a dirty draft,
+// nor may it promote an unverified window to admission-ready.
+const publishStart=source.indexOf("  function publishIdleDraftState(");
+const publishEnd=source.indexOf("  function scheduleTerminalRecovery(",publishStart);
+assert.ok(publishStart>=0 && publishEnd>publishStart);
+const published=[];
+let observed={composer_present:false,composer_empty:false,standby_ready:false};
+const publishContext={state:{lastIdleDraftState:null},poolDraftStatus:()=>observed,
+  chrome:{runtime:{sendMessage:async message=>{published.push(message);}}}};
+const publish=vm.runInNewContext(source.slice(publishStart,publishEnd)+"\npublishIdleDraftState",publishContext);
+publish();
+assert.equal(published.length,1);
+assert.equal(published[0].dirty,null);
+assert.equal(published[0].standby_ready,false);
+publish();
+assert.equal(published.length,1,"unchanged observation is deduplicated");
+observed={composer_present:true,composer_empty:false,standby_ready:false};
+publish();
+assert.equal(published.at(-1).dirty,true);
+observed={composer_present:true,composer_empty:true,standby_ready:false};
+publish();
+assert.equal(published.at(-1).dirty,false,"generation is not a draft");
+assert.equal(published.at(-1).standby_ready,false);
+observed={composer_present:true,composer_empty:true,standby_ready:true};
+publish();
+assert.equal(published.at(-1).standby_ready,true);
+const applyStart=poolSource.indexOf("  function applyIdleDraftState(");
+const applyEnd=poolSource.indexOf("  chrome.runtime.onMessage.addListener(",applyStart);
+assert.ok(applyStart>=0 && applyEnd>applyStart);
+Object.assign(backgroundPoolState,{runtimeDocumentEpoch:new Map(),runtimeReadyTabs:new Map([[103,true]]),runtimeRetryAfter:new Map()});
+const apply=vm.runInNewContext(poolSource.slice(applyStart,applyEnd)+"\napplyIdleDraftState",{state:backgroundPoolState});
+apply(103,published[0]);
+assert.equal(backgroundPoolState.runtimeReadyTabs.has(103),false);
+assert.equal(backgroundPoolState.dirtyStandbyTabs.has(103),false);
+const idleRouter={routes:{},activeRequests:new Map(),terminalSettlements:new Map()};
+assert.equal(await barrier(idleRouter),true,"unknown idle composer cannot deadlock physical bootstrap");
+assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"clear");
+apply(103,published[1]);
+assert.equal(await barrier(idleRouter),false,"real draft still blocks opening");
+assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"confirmed_dirty_standby");
+apply(103,published[0]);
+assert.equal(await barrier(idleRouter),false,"unknown cannot erase a confirmed draft");
+apply(103,published[2]);
+assert.equal(await barrier(idleRouter),true,"verified empty composer releases draft protection");
+assert.equal(backgroundPoolState.runtimeReadyTabs.has(103),false,"idle report never promotes admission");
+
+
 const pruneStart=routingSource.indexOf("  async function pruneMissingRoutes(");
 const pruneEnd=routingSource.indexOf("  state.pruneMissingRoutes=",pruneStart);
 let persisted=0;

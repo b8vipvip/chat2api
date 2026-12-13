@@ -741,10 +741,17 @@
   function publishIdleDraftState() {
     const status = poolDraftStatus();
     if (status.active_request || status.mutation_pending) return;
-    const dirty = !status.standby_ready;
-    if (dirty === state.lastIdleDraftState) return;
-    state.lastIdleDraftState = dirty;
-    Promise.resolve(chrome.runtime.sendMessage({type:"chat2api.draft.pool-state",dirty})).catch(() => {});
+    // Missing composer proof is unknown, not evidence of a human draft.
+    const dirty = status.composer_present ? !status.composer_empty : null;
+    const standbyReady = status.standby_ready === true;
+    const key = `${dirty}:${standbyReady}`;
+    if (key === state.lastIdleDraftState) return;
+    state.lastIdleDraftState = key;
+    Promise.resolve(chrome.runtime.sendMessage({
+      type:"chat2api.draft.pool-state",dirty,standby_ready:standbyReady,
+    })).catch(() => {
+      if (state.lastIdleDraftState === key) state.lastIdleDraftState = null;
+    });
   }
 
   function scheduleTerminalRecovery() {
@@ -790,7 +797,7 @@
       const observer = new MutationObserver(() => {
         if (!v5?.active && !state.dispatchingRequestId) {
           if (composerText()) scheduleTerminalRecovery();
-          else if (state.lastIdleDraftState !== false) publishIdleDraftState();
+          else publishIdleDraftState();
         }
       });
       observer.observe(document.documentElement, {subtree:true,childList:true,characterData:true});

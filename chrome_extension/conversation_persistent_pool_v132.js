@@ -55,6 +55,7 @@
     runtimeChecks: 0,
     runtimeFailures: 0,
     composerOpenDeferrals: 0,
+    composerOpenBarrierDiagnostic: null,
     dirtyStandbyTabs: new Set(),
     reconcilePromise: null,
     reconcileTimer: null,
@@ -371,15 +372,26 @@
   async function composerOpenBarrier(value) {
     // Reconcile and slot allocation share the pool's serial gate. A reserved
     // slot without a fully established route cannot yet prove submission.
-    if (!value || state.reservations.size || value.terminalSettlements?.size) return false;
+    const report = (reason, requestCount = 0, failedProofs = 0) => {
+      state.composerOpenBarrierDiagnostic = {
+        reason, reservations: state.reservations.size,
+        terminal_settlements: value?.terminalSettlements?.size || 0,
+        dirty_standby_tabs: state.dirtyStandbyTabs.size,
+        tracked_requests: requestCount, failed_submit_proofs: failedProofs,
+      };
+      return reason === "clear";
+    };
+    if (!value) return report("router_unavailable");
+    if (state.reservations.size || value.terminalSettlements?.size) return report("reservation_or_terminal_pending");
     // Never infer absence from the pool's best-effort filtered inventory.
     // A failed Chrome query must defer, not grant permission to open.
     const windows=await chrome.windows.getAll({populate:true}).catch(()=>null);
-    if(!Array.isArray(windows) || windows.some(w=>!Number.isInteger(w?.id)||!Array.isArray(w.tabs)))return false;
+    if(!Array.isArray(windows) || windows.some(w=>!Number.isInteger(w?.id)||!Array.isArray(w.tabs)))return report("inventory_unavailable");
     const tabs=new Set(windows.flatMap(w=>w.tabs.map(t=>t.id)));
     for(const id of state.dirtyStandbyTabs)if(!tabs.has(id))state.dirtyStandbyTabs.delete(id);
     if(typeof value.pruneMissingRoutes==="function")await value.pruneMissingRoutes(windows);
-    if(state.reservations.size || value.terminalSettlements?.size || state.dirtyStandbyTabs.size)return false;
+    if(state.reservations.size || value.terminalSettlements?.size)return report("reservation_or_terminal_pending");
+    if(state.dirtyStandbyTabs.size)return report("confirmed_dirty_standby");
     const requests = new Map();
     for (const route of Object.values(value.routes || {})) {
       if (route?.inflight_request_id) requests.set(String(route.inflight_request_id),route.tab_id);
@@ -387,13 +399,17 @@
     for (const [id, active] of value.activeRequests || []) {
       if (!requests.has(String(id))) requests.set(String(id),active?.tab_id);
     }
-    if ([...requests.values()].some(id=>!Number.isInteger(id))) return false;
+    if ([...requests.values()].some(id=>!Number.isInteger(id))) return report("request_tab_unknown", requests.size);
     const checks = await Promise.all([...requests].map(async ([id,tabId])=>{
       const result=await readDraftStatus(tabId,id);
       return result?.ok===true && result.revision===1 && result.safe_to_open===true
         && result.submission_confirmed===true && result.composer_empty===true && result.mutation_pending===false;
     }));
-    return checks.every(Boolean) && !state.reservations.size && !value.terminalSettlements?.size && !state.dirtyStandbyTabs.size;
+    const failed = checks.filter(ok => !ok).length;
+    if (failed) return report("request_submit_proof_missing", requests.size, failed);
+    if (state.reservations.size || value.terminalSettlements?.size) return report("reservation_or_terminal_pending", requests.size);
+    if (state.dirtyStandbyTabs.size) return report("confirmed_dirty_standby", requests.size);
+    return report("clear", requests.size);
   }
 
   function observeLoading(tab) {
@@ -1003,6 +1019,7 @@
       deferred: reduced.deferred,
       pending_reason: pendingReason,
       composer_open_deferrals: state.composerOpenDeferrals,
+      composer_open_barrier: composerDeferred ? state.composerOpenBarrierDiagnostic : null,
       dirty_standby_tabs: state.dirtyStandbyTabs.size,
       error: lastError,
       at: Date.now(),
@@ -1037,6 +1054,7 @@
       online_integrity_checks: count(result.online_integrity_checks),
       last_promotion_at_ms: result.runtime_last_promotion_at_ms || null,
       failure_details: Array.isArray(result.runtime_failure_details) ? result.runtime_failure_details.slice(0,MAX_TARGET) : [],
+      composer_open_barrier: result.last_result?.composer_open_barrier || null,
       reason,
     };
   }
@@ -1310,20 +1328,28 @@
     globalThis.resolveTargetTabForRequest = wrappedResolver;
   }
 
+  function applyIdleDraftState(id, message) {
+    // Unknown/unready observations revoke admission, but only actual draft
+    // evidence enters the global window-opening protection set.
+    if (message.dirty === true || message.dirty === null || message.standby_ready === false) {
+      state.runtimeDocumentEpoch.set(id, {});
+      state.runtimeReadyTabs.delete(id);
+    }
+    if (message.dirty === true) state.dirtyStandbyTabs.add(id);
+    else if (message.dirty === false) {
+      state.dirtyStandbyTabs.delete(id);
+      state.runtimeRetryAfter.delete(id);
+    }
+    // An unknown observation cannot erase an already confirmed draft.
+  }
+
   chrome.runtime.onMessage.addListener((message,sender) => {
     if(message?.type==="chat2api.draft.pool-state" && Number.isInteger(sender?.tab?.id)){
       const id=sender.tab.id;
       // A non-pool/manual tab must not poison the Worker pool's readiness.
       ownsTab(id).then(owned=>{
         if(!owned)return;
-        if(message.dirty===true){
-          state.runtimeDocumentEpoch.set(id, {});
-          state.runtimeReadyTabs.delete(id);
-          state.dirtyStandbyTabs.add(id);
-        }else if(message.dirty===false){
-          state.dirtyStandbyTabs.delete(id);
-          state.runtimeRetryAfter.delete(id);
-        }
+        applyIdleDraftState(id, message);
         scheduleReconcile("composer-state-changed",350);
       }).catch(()=>{});
       return false;
