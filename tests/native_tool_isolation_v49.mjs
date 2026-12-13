@@ -253,3 +253,41 @@ test("responsive home Composer recognizes markdown editor plus localized-indepen
     assert.equal(fixture(options).safe_to_dispatch,false,JSON.stringify(options));
   }
 });
+
+
+// Captured state sequence: empty → typed → disabled Stop → disabled/busy
+// voice-start → idle voice-start. Use only structural allowlisted evidence.
+test("responsive Composer busy evidence survives stop-to-voice transition",()=>{
+  const login=fs.readFileSync(new URL("../chrome_extension/content_login_v27.js",import.meta.url),"utf8");
+  const request=fs.readFileSync(new URL("../chrome_extension/content_request_v6.js",import.meta.url),"utf8");
+  const draft=fs.readFileSync(new URL("../chrome_extension/content_draft_ownership_v43.js",import.meta.url),"utf8");
+  const slice=(s,a,b)=>{const i=s.indexOf(a),j=s.indexOf(b,i+1);assert.ok(i>=0&&j>i);return s.slice(i,j);};
+  const control=(attrs,disabled=false,hidden=false)=>({
+    disabled,hidden,getAttribute:key=>attrs[key]??null,
+    matches:selector=>selector==="[data-composer-voice-start='true']"&&attrs["data-composer-voice-start"]==="true",
+    closest:()=>null
+  });
+  let controls=[],resolved=true;
+  const footer={querySelectorAll:()=>controls};
+  const scope={contains:node=>node===footer};
+  const editor={closest:()=>footer};
+  const ctx={resolveComposer:()=>resolved?{editor,scope}:nullResolution(),
+    RESPONSIVE_FOOTER:"[data-composer-footer-responsive]",HIDDEN_SCOPE:"hidden",DIALOG_SCOPE:"dialog",
+    visible:node=>!node.hidden,document:{querySelectorAll:()=>[]},stopButton:()=>null};
+  function nullResolution(){return {editor:null,scope:null};}
+  vm.createContext(ctx);
+  vm.runInContext(slice(login,"  function composerGenerationBusy(","  function composer()")+
+    "\nglobalThis.__CHAT2API_LOGIN_DETECTOR_V27__={composerGenerationBusy};\n"+
+    slice(request,"  const isGenerating =","  // A redesigned ChatGPT page")+
+    slice(draft,"  function generating()","  function removeAutomationAttachmentChips(")+
+    "\nglobalThis.probe=()=>[composerGenerationBusy(),isGenerating(),generating()];",ctx);
+  const verify=(nodes,expected)=>{controls=nodes;assert.deepEqual(Array.from(ctx.probe()),[expected,expected,expected]);};
+  verify([],false);
+  verify([control({"aria-label":"停止","aria-busy":"true"},true)],true);
+  verify([control({"data-composer-voice-start":"true","aria-busy":"true","aria-disabled":"true"},true)],true);
+  verify([control({"data-composer-voice-start":"true"})],false);
+  verify([control({"data-composer-voice-start":"true","aria-busy":"true"})],false);
+  verify([control({"aria-label":"停止"},true,true)],false);
+  resolved=false;
+  verify([control({"aria-label":"停止"},true)],false);
+});

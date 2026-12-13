@@ -158,6 +158,31 @@
     return {editor:candidates.length===1?candidates[0].editor:null,scope:null,scanRoot:null,probe};
   }
 
+  // Read-only busy evidence from the verified Composer scope. The real
+  // responsive page replaces a disabled, busy Stop control with a disabled,
+  // busy voice-start control before restoring the idle voice button.
+  // Neither observation is submission proof or a response terminal.
+  function composerGenerationBusy() {
+    const resolution=resolveComposer();
+    if(!resolution.editor || !resolution.scope)return false;
+    const footer=resolution.editor.closest?.(RESPONSIVE_FOOTER);
+    const root=footer && resolution.scope.contains?.(footer) ? footer : resolution.scope;
+    const selectors=[
+      "button[data-testid='stop-button']","button[aria-label='Stop streaming']",
+      "button[aria-label='Stop generating']","button[aria-label='停止']",
+      "button[aria-label='停止生成']","button[aria-label='停止回答']",
+      "button[data-composer-voice-start='true'][aria-busy='true']",
+    ].join(",");
+    return [...root.querySelectorAll(selectors)].some(node=>{
+      if(!visible(node) || node.closest?.(HIDDEN_SCOPE) || node.closest?.(DIALOG_SCOPE))return false;
+      // Disabled stop still indicates pending work; it must not be clicked.
+      if(node.matches?.("[data-composer-voice-start='true']"))
+        return node.getAttribute("aria-busy")==="true" &&
+          (node.disabled===true || node.getAttribute("aria-disabled")==="true");
+      return true;
+    });
+  }
+
   function composer() {
     return resolveComposer().editor;
   }
@@ -248,7 +273,7 @@
     };
   }
 
-  globalThis[KEY] = Object.freeze({ detect, resolveComposer, composerAuthorityRevision: 1 });
+  globalThis[KEY] = Object.freeze({ detect, resolveComposer, composerGenerationBusy, composerAuthorityRevision: 1 });
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message?.type !== "chat2api.login.detect.v27") return false;

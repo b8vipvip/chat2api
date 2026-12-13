@@ -178,6 +178,8 @@
   }
 
   function generating() {
+    const authority=globalThis.__CHAT2API_LOGIN_DETECTOR_V27__;
+    if(authority?.composerGenerationBusy?.())return true;
     for (const selector of [
       "button[data-testid='stop-button']",
       "button[aria-label='Stop streaming']",
