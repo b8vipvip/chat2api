@@ -142,14 +142,20 @@ test("alternate composer structures retain full connected-app isolation", () => 
   const start=isolationSource.indexOf("  function composerRoot(");
   const end=isolationSource.indexOf("  function isSelectedAppControl(",start);
   assert.ok(start>=0 && end>start);
+  const loginSource=fs.readFileSync(new URL("../chrome_extension/content_login_v27.js",import.meta.url),"utf8");
+  const resolveStart=loginSource.indexOf("  const COMPOSER_SELECTORS");
+  const resolveEnd=loginSource.indexOf("  function composer()",resolveStart);
+  assert.ok(resolveStart>=0 && resolveEnd>resolveStart);
   const inspectStart=isolationSource.indexOf("  function inspectSurfaces(");
   const inspectEnd=isolationSource.indexOf("  function scan(",inspectStart);
   function fixture({id="",kind="lexical",control=true,semantic=false,hiddenControl=false,explicit=false,hidden=false,dialog=false,chip=false,layoutless=false,hiddenScope=false}={}){
-    const body={}, docRoot={};
-    const root={parentElement:body,layoutless,closest:()=>hiddenScope?{}:null,querySelectorAll:selector=>control && (!semantic || selector.includes("Start voice mode"))?[{hidden:hiddenControl}]:[],contains:()=>true};
-    const wrapper={parentElement:root,querySelectorAll:()=>[]};
-    const editor={id,parentElement:wrapper,hidden,closest(selector){
+    const empty=()=>[];
+    const body={tagName:"BODY",querySelectorAll:empty}, docRoot={tagName:"HTML",querySelectorAll:empty};
+    const root={tagName:"DIV",parentElement:body,layoutless,closest:()=>hiddenScope?{}:null,querySelectorAll:selector=>control && (!semantic || selector.includes("Start voice mode"))?[{hidden:hiddenControl}]:[],contains:()=>true};
+    const wrapper={tagName:"DIV",parentElement:root,querySelectorAll:empty};
+    const editor={tagName:kind==="textarea"?"TEXTAREA":"DIV",id,parentElement:wrapper,hidden,querySelectorAll:empty,closest(selector){
       if(selector.includes("role='dialog'"))return dialog?{}:null;
+      if(selector.includes("aria-hidden"))return hiddenScope?{}:null;
       if(selector.includes("unified-composer"))return explicit?root:null;
       return selector==="form"&&id==="prompt-textarea"?root:null;
     }};
@@ -160,7 +166,9 @@ test("alternate composer structures retain full connected-app isolation", () => 
     }};
     const context={document,visible:n=>!n.hidden&&!n.layoutless,getComputedStyle:n=>({display:n.layoutless?"contents":"block",visibility:"visible",opacity:"1"}),selectedAppControls:r=>r&&chip?[{}]:[],
       candidateRoots:()=>[],classify:()=>null};
-    return vm.runInNewContext(isolationSource.slice(start,end)+isolationSource.slice(inspectStart,inspectEnd)+"\ninspectSurfaces()",context);
+    return vm.runInNewContext(loginSource.slice(resolveStart,resolveEnd)+
+      "\nglobalThis.__CHAT2API_LOGIN_DETECTOR_V27__={resolveComposer};\n"+
+      isolationSource.slice(start,end)+isolationSource.slice(inspectStart,inspectEnd)+"\ninspectSurfaces()",context);
   }
   assert.equal(fixture({id:"prompt-textarea",control:false}).safe_to_dispatch,true);
   assert.equal(fixture({explicit:true,control:false}).safe_to_dispatch,true);
