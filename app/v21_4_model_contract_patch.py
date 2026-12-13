@@ -12,7 +12,6 @@ from . import v13_patch
 
 
 PATCH_VERSION = "0.21.4"
-MINI_MODEL = "gpt-5.5-mini"
 ADMIN_ASSET = "/assets/chat2api-model-contract-v21-4.js"
 MODEL_KEYS = {
     "id",
@@ -29,18 +28,6 @@ def canonical_model_id(value: Any) -> str:
     return re.sub(r"\s+", "-", raw)
 
 
-def _ensure_mini_capabilities(row: dict[str, Any]) -> dict[str, Any]:
-    model_id = canonical_model_id(row.get("id") or row.get("model") or "")
-    if model_id != MINI_MODEL:
-        return row
-    capabilities = list(row.get("capabilities") or [])
-    for capability in ("text", "vision", "file-understanding"):
-        if capability not in capabilities:
-            capabilities.append(capability)
-    row["capabilities"] = capabilities
-    return row
-
-
 def _normalize_payload_models(value: Any) -> Any:
     if isinstance(value, list):
         return [_normalize_payload_models(item) for item in value]
@@ -53,7 +40,7 @@ def _normalize_payload_models(value: Any) -> Any:
             normalized[key] = canonical_model_id(item)
         else:
             normalized[key] = _normalize_payload_models(item)
-    return _ensure_mini_capabilities(normalized)
+    return normalized
 
 
 async def _response_bytes(response) -> bytes:
@@ -99,7 +86,7 @@ def install_v21_4_model_contract_patch(app: FastAPI) -> FastAPI:
                 continue
             seen.add(model_id)
             row["id"] = model_id
-            rows.append(_ensure_mini_capabilities(row))
+            rows.append(row)
         return rows
 
     registry.model_catalog = model_catalog_v21_4
@@ -166,8 +153,6 @@ def install_v21_4_model_contract_patch(app: FastAPI) -> FastAPI:
             capabilities = normalized.setdefault("capabilities", {})
             if isinstance(capabilities, dict):
                 capabilities["canonical_hyphenated_model_ids"] = True
-                capabilities["gpt_5_5_mini_vision"] = True
-                capabilities["gpt_5_5_mini_file_understanding"] = True
 
         headers = {
             key: value

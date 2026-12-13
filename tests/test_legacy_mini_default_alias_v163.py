@@ -115,3 +115,25 @@ def test_worker_table_displays_live_extension_version_for_both_platforms():
     assert "workerVersion(ext,worker)" in ui
     assert "metadata.extension_version || metadata.worker_version" in ui
     assert 'colspan="10"' in ui
+
+
+def test_live_legacy_named_model_is_not_overridden_by_compatibility_mapping():
+    rows = models() + [{
+        "id": LEGACY_ID, "source": "worker-validated", "validated": True,
+        "clients": ["ext_actual"], "compatibility_clients": [],
+    }]
+    received, sent = run_request("/v1/chat/completions", LEGACY_ID, rows, minimum="gpt-6")
+    assert sent[0]["status"] == 200
+    scope, message = received[0]
+    assert json.loads(message["body"])["model"] == LEGACY_ID
+    assert "chat2api_effective_model" not in scope
+
+
+def test_compatibility_only_row_does_not_count_as_real_model():
+    rows = models() + [{
+        "id": LEGACY_ID, "source": "free-default-compatibility-unverified",
+        "clients": ["ext_free"], "compatibility_clients": ["ext_free"],
+    }]
+    received, sent = run_request("/v1/chat/completions", LEGACY_ID, rows, minimum="gpt-6")
+    assert sent[0]["status"] == 200
+    assert json.loads(received[0][1]["body"])["model"] == "gpt-6"
