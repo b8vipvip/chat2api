@@ -142,3 +142,44 @@ def test_runtime_contract_still_exposes_supported_features():
     assert payload["features"]["single_response_observer"] is True
     assert payload["features"]["external_account_tool_isolation_fail_closed_v49"] is True
     assert payload["features"]["worker_content_runtime_epoch_v71"] is True
+
+
+def test_worker_tool_isolation_accepts_layoutless_composer_in_real_chromium():
+    import pytest
+
+    playwright = pytest.importorskip("playwright.sync_api")
+    source = ROOT / "chrome_extension" / "content_tool_isolation_v49.js"
+    editor = '<div id="prompt-textarea" contenteditable="true" style="width:300px;height:40px"> </div>'
+    wrapper = '<div style="display:contents">' + editor + '</div>'
+    cases = [
+        ('<form data-type="unified-composer" style="display:contents">' + wrapper + '</form>', True, True, 0),
+        ('<form style="display:contents">' + wrapper + '</form>', True, True, 0),
+        ('<form data-type="unified-composer" style="display:contents">' + wrapper + '<button aria-pressed="true">GitHub</button></form>', True, False, 1),
+        ('<form data-type="unified-composer" aria-hidden="true" style="display:contents">' + wrapper + '</form>', False, False, 0),
+        ('<form data-type="unified-composer" inert style="display:contents">' + wrapper + '</form>', False, False, 0),
+        ('<form><textarea placeholder="Search"></textarea></form>', False, False, 0),
+    ]
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            for html, present, safe, selected in cases:
+                page = browser.new_page()
+                try:
+                    page.set_content(html)
+                    page.evaluate("""() => {
+                      globalThis.chrome = globalThis.chrome || {};
+                      globalThis.chrome.runtime = {onMessage:{addListener(){}},sendMessage:async()=>({ok:true})};
+                    }""")
+                    page.add_script_tag(path=str(source))
+                    observed = page.evaluate("() => globalThis.__CHAT2API_TOOL_ISOLATION_V49__.inspectSurfaces()")
+                    assert observed["composer_present"] is present
+                    assert observed["safe_to_dispatch"] is safe
+                    assert observed["selected_app_controls"] == selected
+                    if present:
+                        assert observed["composer_probe"]["layoutless_scope_matches"] >= 1
+                        assert page.locator("form").evaluate("el => el.getBoundingClientRect().width") == 0
+                        assert page.locator("#prompt-textarea").evaluate("el => el.getBoundingClientRect().width") > 0
+                finally:
+                    page.close()
+        finally:
+            browser.close()
