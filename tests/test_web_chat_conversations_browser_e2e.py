@@ -1377,7 +1377,7 @@ def test_native_citation_hover_and_touch_activation_across_browser_engines() -> 
     }
     references = [{"url": "https://source.example.org/reference", "title": "Example reference"}]
 
-    def render(page):
+    def render(page, native_snapshot=snapshot, native_references=references):
         page.set_content("<main><div id='native-host'></div><p id='outside'>Outside</p></main>")
         page.add_style_tag(path=str(stylesheet))
         page.add_script_tag(path=str(renderer))
@@ -1390,7 +1390,7 @@ def test_native_citation_hover_and_touch_activation_across_browser_engines() -> 
               return window.Chat2APINativeRendererV1.renderNativeSnapshot(
                 document.querySelector("#native-host"), snapshot, references);
             }""",
-            {"snapshot": snapshot, "references": references},
+            {"snapshot": native_snapshot, "references": native_references},
         )
         return page.get_by_text("Sources", exact=True), page.locator(".native-source-chip-trigger")
 
@@ -1461,6 +1461,36 @@ def test_native_citation_hover_and_touch_activation_across_browser_engines() -> 
                 desktop.locator("main").evaluate("(messages) => messages.replaceChildren()")
                 expect(desktop_portal, f"{browser_type.name}: orphan open portal is pruned").to_have_count(0)
                 desktop.close()
+
+                keyboard = browser.new_page()
+                switch_references = [
+                    {"url": "https://first.example.org/", "title": "First citation title"},
+                    {"url": "https://second.example.org/", "title": "Second citation title"},
+                ]
+                switch_snapshot = {**snapshot, "root": {"tag": "div", "children": [
+                    {"tag": "span", "style": {"display": "inline-flex"}, "text": item["title"]}
+                    for item in switch_references
+                ]}}
+                _, triggers = render(keyboard, switch_snapshot, switch_references)
+                first, second = triggers.nth(0), triggers.nth(1)
+                first.focus()
+                keyboard.keyboard.press("Enter")
+                expect(first).to_have_attribute("aria-expanded", "true")
+                second.focus()
+                expect(first, f"{browser_type.name}: first citation is pinned until another activation").to_have_attribute(
+                    "aria-expanded", "true"
+                )
+                keyboard.keyboard.press("Enter")
+                expect(first, f"{browser_type.name}: activating a different citation closes the first").to_have_attribute(
+                    "aria-expanded", "false"
+                )
+                expect(second).to_have_attribute("aria-expanded", "true")
+                expect(second).to_be_focused()
+                open_portal = keyboard.locator('.native-source-chip-links[data-open="true"]')
+                expect(open_portal).to_have_count(1)
+                expect(open_portal.locator("a")).to_have_attribute("href", switch_references[1]["url"])
+                assert keyboard.evaluate("window.lastCitationPointerType") is None, browser_type.name
+                keyboard.close()
 
                 touch = browser.new_page(has_touch=True)
                 label, trigger = render(touch)
