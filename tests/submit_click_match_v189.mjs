@@ -9,7 +9,10 @@ const source = readFileSync("chrome_extension/content_request_v6.js", "utf8");
 const begin = source.indexOf("  async function recoverPageVisibility(active, trigger) {");
 const end = source.indexOf("  async function updateCapturedText(active, text, previous) {", begin);
 assert.ok(begin >= 0 && end > begin);
-const controller = source.slice(begin, end);
+const settlingStart = source.indexOf("  async function settleAfterPromptLeftComposer(");
+const settlingEnd = source.indexOf("  async function rewriteDriftedDraft(", settlingStart);
+assert.ok(settlingStart >= 0 && settlingEnd > settlingStart);
+const controller = source.slice(settlingStart, settlingEnd) + source.slice(begin, end);
 
 let text = "exact prompt";
 let clickCount = 0;
@@ -172,26 +175,35 @@ text="exact prompt";editor.textContent=text;traces.length=0;
 ctx.document.visibilityState="visible";
 ctx.document.hasFocus=()=>true;
 ctx.promptMatchesComposer=(_node,request)=>text===request.promptNormalized;
-let lateChecks=0;
-ctx.waitAfterSend=async()=>null;
-ctx.settleAfterPromptLeftComposer=async(request,attempts)=>{
-  lateChecks++;
-  assert.equal(attempts,1);
+const lateChecks=[];
+ctx.waitAfterSend=async(request, prefix, budget)=>{
   assert.ok(request.submitStartedAt>0);
-  return {reason:"late-request-scoped-sse-accepted"};
+  lateChecks.push([prefix,budget]);
+  return prefix==="late" ? {reason:"late-request-scoped-sse-accepted"} : null;
 };
 ctx.dispatchEnter=()=>{throw Error("unexpected duplicate send");};
 const delayed={...active,requestId:"req_8112_delayed",submitStartedAt:0};
 const beforeDelayed=clickCount;
 await ctx.globalThis.submit(delayed);
 assert.equal(clickCount,beforeDelayed+1);
-assert.equal(lateChecks,1);
+assert.deepEqual(lateChecks,[["click",6000],["late",20000]]);
 assert.equal(delayed.submissionConfirmed,true);
 assert.equal(traces.filter(item=>item.stage==="clicked").length,1);
 assert.equal(traces.filter(item=>item.stage==="confirmed").length,1);
 // No accepted evidence: fail once without another click or Enter.
 text="exact prompt";editor.textContent=text;
-ctx.settleAfterPromptLeftComposer=async()=>{throw Error("duplicate send was suppressed");};
+traces.length=0;
+const unconfirmedChecks=[];
+ctx.waitAfterSend=async(_request,prefix,budget)=>{
+  unconfirmedChecks.push([prefix,budget]);
+  return null;
+};
 const beforeUnconfirmed=clickCount;
-await assert.rejects(ctx.globalThis.submit({...active,requestId:"req_unconfirmed",submitStartedAt:0}),/duplicate send was suppressed/);
+await assert.rejects(ctx.globalThis.submit({...active,requestId:"req_unconfirmed",submitStartedAt:0,attachmentCount:1}),
+  /accepted user turn or response evidence.*duplicate send was suppressed/);
 assert.equal(clickCount,beforeUnconfirmed+1);
+assert.deepEqual(unconfirmedChecks,[["click",6000],["late",45000]]);
+assert.ok(traces.some(item=>item.stage==="post-click-settling"
+  && item.details.submission_retry_suppressed===true));
+assert.equal(traces.filter(item=>item.stage==="confirmed").length,0);
+console.log("v6 post-click settling confirms late evidence or fails without another submit");
