@@ -11,7 +11,9 @@
 
   function isCurrentNativeRender(context) {
     return nativeRenderGenerations.get(context.host)===context.generation &&
-      (!context.hostWasConnected || context.host.isConnected!==false);
+      (!context.hostWasConnected || context.host.isConnected!==false) &&
+      (!context.dialogScope || (context.dialogScope.open &&
+        ownsNativeDialogPortal(context.dialogScope.element.parentElement)));
   }
 
   function ownsNativeDialogPortal(overlay,entry=nativeDialogPortals.get(overlay)) {
@@ -2439,7 +2441,9 @@
       const imageContext=imageLayout?.imageOnly && imageLayout.imagePresentation
         ? {...mediaContext,inImageSlot:true} : mediaContext;
       const ownedChildContext=sourceChip ? {...imageContext,sourceChipOwned:true} : imageContext;
-      const childContext=tag==="pre" ? {...ownedChildContext,inPre:true} : ownedChildContext;
+      const dialogChildContext=value.control?.kind==="dialog"
+        ? {...ownedChildContext,dialogScope:{element,open:value.control.open}} : ownedChildContext;
+      const childContext=tag==="pre" ? {...dialogChildContext,inPre:true} : dialogChildContext;
       for (const child of value.children || []) {
         if (context.layouts.get(value)?.tableShell && context.layouts.get(child)?.empty) continue;
         element.appendChild(createNode(child,snapshot,depth+1,childContext));
