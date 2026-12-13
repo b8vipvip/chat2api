@@ -4,7 +4,6 @@
 
   const REVISION = 91;
   const ALARM_NAME = "chat2api-mini-multimodal-quota-cooldown";
-  const MINI_MODEL = "gpt-5.5-mini";
   const MAX_RESET_MS = 31 * 24 * 60 * 60 * 1000;
   const UNPARSED_RETRY_MS = 5 * 60 * 1000;
   const STORAGE_DEFAULTS = {
@@ -149,13 +148,9 @@
   function adaptModel(model, status) {
     const item = { ...(model || {}) };
     const capabilities = new Set(Array.isArray(item.capabilities) ? item.capabilities : []);
-    if (String(item.id || "").trim().toLowerCase() === MINI_MODEL) capabilities.add("text");
     if (status.cooling) {
       capabilities.delete("vision");
       capabilities.delete("file-understanding");
-    } else if (String(item.id || "").trim().toLowerCase() === MINI_MODEL) {
-      capabilities.add("vision");
-      capabilities.add("file-understanding");
     }
     item.capabilities = [...capabilities];
     item.multimodal_available = !status.cooling;
@@ -173,20 +168,14 @@
     const accountType = normalizedAccountType(base.account_type);
     if (accountType !== "free") return base;
 
-    const models = Array.isArray(base.models) ? base.models.map(item => adaptModel(item, status)) : [];
-    if (!models.some(item => String(item?.id || "").toLowerCase() === MINI_MODEL)) {
-      models.push(adaptModel({
-        id: MINI_MODEL,
-        label: "GPT-5.5 Mini · Free 默认",
-        family: MINI_MODEL,
-        reasoning: null,
-        reasoning_efforts: [],
-        capabilities: ["text"],
-        selected: true,
-        free_default: true,
-      }, status));
-    }
-    base.models = models;
+    // Account upload quota is independent of model identity. Never create
+    // a concrete model, mark it selected, or invent its capabilities.
+    // Remove obsolete synthetic Free-default rows from retained Worker data;
+    // a genuinely verified model remains eligible regardless of its name.
+    base.models = Array.isArray(base.models) ? base.models
+      .filter(item => item && typeof item === "object" &&
+        (item.free_default !== true || item.validated === true))
+      .map(item => adaptModel(item, status)) : [];
 
     const capabilities = new Set(Array.isArray(base.capabilities) ? base.capabilities : []);
     capabilities.add("text");

@@ -94,3 +94,38 @@ assert.equal(
 );
 
 console.log("mini multimodal quota parser v91 contract passed");
+
+
+// Quota status is a decorator, never a producer of concrete model identity.
+const background = fs.readFileSync(new URL("../chrome_extension/background_multimodal_quota_v36.js", import.meta.url), "utf8");
+const first=background.indexOf("  function adaptModel(");
+const last=background.indexOf("  const baseEnsureContent",first);
+assert.ok(first>=0 && last>first);
+let status={cooling:false,cooldown_until:null,cooldown_until_ms:0};
+const metadataContext={
+  ensureFresh:async()=>status,
+  normalizedAccountType:value=>String(value||"").toLowerCase(),
+  REVISION:91,
+};
+const adapt=vm.runInNewContext(background.slice(first,last)+"\nadaptStatusMetadata",metadataContext);
+const empty=await adapt({account_type:"free",model_validation_state:"default-only",models:[],current_model:null});
+assert.equal(empty.models.length,0,"unknown page default must stay unknown");
+assert.equal(empty.current_model,null);
+assert.equal(empty.file_upload_available,true);
+const fake={id:"gpt-5.5-mini",free_default:true,selected:true};
+const real={id:"gpt-future-model",validated:true,selected:false,capabilities:["text","vision","file-understanding"]};
+const textOnly={id:"gpt-another-model",validated:true,capabilities:["text"]};
+const live={account_type:"free",models:[fake,real,textOnly],current_model:null};
+let updated=await adapt(live);
+assert.deepEqual(Array.from(updated.models,x=>x.id),[real.id,textOnly.id]);
+assert.equal(updated.models[0].selected,false);
+assert.deepEqual(Array.from(updated.models[1].capabilities),["text"],"quota reset must not fabricate model capabilities");
+status={cooling:true,cooldown_until:"later",cooldown_until_ms:1,reason:"quota"};
+updated=await adapt(live);
+assert.equal(updated.file_upload_available,false);
+assert.deepEqual(Array.from(updated.models[0].capabilities),["text"]);
+assert.deepEqual(real.capabilities,["text","vision","file-understanding"],"original evidence is not mutated");
+const paid={account_type:"paid",models:[real]};
+assert.equal((await adapt(paid)).models,paid.models);
+assert.equal(background.includes('const MINI_MODEL ='),false);
+console.log("quota metadata preserves model identity and evidence contract passed");
