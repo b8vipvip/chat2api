@@ -3781,12 +3781,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "Passive Playground evidence failure could not be persisted request_id=%s",
                         request_id,
                     )
+        from .external_page_default_v1 import select_external_text_worker
+        from .model_capability_routing_patch import model_target_context
+        from contextlib import nullcontext
+
+        effective_model = body.model
+
+        async def select_worker(resolve):
+            nonlocal effective_model
+            selected, effective_model = await select_external_text_worker(
+                resolve,
+                path=request.url.path, model=body.model, pinned=bool(requested_client),
+                internal=bool(request.scope.get("chat2api_mode1_web_chat") is True
+                              or request.scope.get("chat2api_plugin_execution") is True),
+                snapshot=getattr(app.state, "worker_text_model_management_v146_snapshot", None),
+                needs_multimodal=bool(attachments),
+            )
+            return selected
+
         try:
             client_id = await await_worker_admission_or_cancel(
-                lambda: resolve_client_with_reconnect_grace(
-                    requested_client,
-                    allow_reconnect_grace=request.scope.get("chat2api_mode1_web_chat") is not True,
-                    avoid_busy=request.scope.get("chat2api_mode1_web_chat") is True,
+                lambda: select_worker(
+                    lambda: resolve_client_with_reconnect_grace(
+                        requested_client,
+                        allow_reconnect_grace=request.scope.get("chat2api_mode1_web_chat") is not True,
+                        avoid_busy=request.scope.get("chat2api_mode1_web_chat") is True,
+                    ),
                 ),
                 web_chat_cancel_signal,
             )
@@ -3963,6 +3983,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ) from admission_error
 
         state.diagnostics["request_admission_stage"] = "dispatched"
+        if effective_model != body.model:
+            state.diagnostics["model_route_fallback"] = {
+                "reason": "model_not_available",
+                "requested_model": body.model,
+                "routing_model": effective_model,
+                "served_model_verified": False,
+            }
+            logger.info("External text model fallback request_id=%s requested_model=%s routing_model=%s",
+                        request_id, body.model, effective_model)
         state.diagnostics["request_admission_wait_ms"] = round(
             (time.perf_counter() - request_started) * 1000, 1
         )
@@ -4026,14 +4055,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await asyncio.to_thread(
                     authorize_wallet_dispatch, app, request_id, principal,
                 )
-                await chat_request_service.dispatch(
-                    client_id,
-                    request_id=request_id,
-                    prompt=prompt,
-                    attachments=attachments,
-                    options={"auto_switch_text": True, "timeout_seconds": browser_timeout_seconds, "model": body.model,
-                             "probe_policy": state.probe_policy},
-                )
+                # The v13 send decorator reads the request-scoped target.
+                # Override it only around this single, already reserved dispatch.
+                with (model_target_context("default", needs_multimodal=bool(attachments))
+                      if effective_model != body.model else nullcontext()):
+                    await chat_request_service.dispatch(
+                        client_id,
+                        request_id=request_id,
+                        prompt=prompt,
+                        attachments=attachments,
+                        options={"auto_switch_text": True, "timeout_seconds": browser_timeout_seconds, "model": effective_model,
+                                 "probe_policy": state.probe_policy},
+                    )
         except WebChatAdmissionCancelled:
             state.diagnostics["request_admission_stage"] = "cancelled-before-worker-dispatch"
             try:
@@ -4092,7 +4125,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 stream_request(request, state, response_id, body.model, timeout_seconds, prompt, principal,
                                body.prompt_mode, len(attachments), automatic_media_extension, long_text_requested),
                 media_type="text/event-stream",
-                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no",
+                         **({"X-Chat2API-Routed-Model": effective_model} if effective_model != body.model else {})},
             )
 
         detached_nonstream = False
@@ -4350,7 +4384,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return JSONResponse(
             {"id": response_id, "object": "chat.completion", "created": int(time.time()), "model": body.model,
              "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
-             "usage": usage, "chat2api": meta}
+             "usage": usage, "chat2api": meta},
+            headers={"X-Chat2API-Routed-Model": effective_model} if effective_model != body.model else None,
         )
 
     # The Mode 1 Web Chat adapter is a dedicated user-session + managed-Key
