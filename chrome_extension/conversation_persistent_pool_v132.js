@@ -463,6 +463,7 @@
       if (code === "worker_tool_isolation_preflight_failed") {
         detail.tool_response_received = tools.received_response === true;
         detail.composer_present = tools.composer_present === true;
+        detail.composer_probe = tools.composer_probe || {};
         detail.selected_app_controls = Math.max(0,Number(tools.selected_app_controls)||0);
         detail.unresolved_connection_dialogs = Math.max(0,Number(tools.unresolved_connection_dialogs)||0);
       }
