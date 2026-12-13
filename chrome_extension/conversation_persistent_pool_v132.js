@@ -1199,6 +1199,7 @@
         throw conflict;
       }
       if (existing) {
+        const claimEpoch=state.runtimeDocumentEpoch.get(existing.id);
         try {
           const completedAt = Number(state.runtimePageCompleteAt.get(existing.id) || 0);
           if ((existing.status && existing.status !== "complete") ||
@@ -1213,8 +1214,10 @@
           // A leased route remains owned by its API key even when the browser
           // is slow or its runtime preflight temporarily fails. A failed probe
           // cannot close the tab and destroy an in-progress ChatGPT navigation.
-          state.runtimeReadyTabs.set(existing.id, false);
-          state.runtimeRetryAfter.set(existing.id, Date.now() + RUNTIME_RETRY_COOLDOWN_MS);
+          // Claim failure cannot publish a competing readiness terminal.
+          // The verifier owns its terminal; a superseded claim is evidence only.
+          if(state.runtimeDocumentEpoch.get(existing.id)===claimEpoch && state.runtimeReadyTabs.get(existing.id)!==true)
+            state.runtimeRetryAfter.set(existing.id, Date.now() + RUNTIME_RETRY_COOLDOWN_MS);
           const unavailable = new Error("Leased ChatGPT page is still loading or its Worker runtime is not ready");
           unavailable.code = "worker_window_runtime_pending";
           unavailable.retry_after_ms = RUNTIME_RETRY_COOLDOWN_MS;
