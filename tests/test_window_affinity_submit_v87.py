@@ -73,7 +73,7 @@ def test_legacy_orphan_cleanup_is_retired_and_v30_router_owns_replacement() -> N
     assert "async function retireRoute" in router
 
 
-def test_submit_path_remains_single_owner_and_keeps_v6_confirmed_fallback() -> None:
+def test_submit_path_remains_single_owner_and_waits_without_replaying() -> None:
     source = text("chrome_extension/content_request_v6.js")
     manifest = json.loads(text("chrome_extension/manifest.json"))
     preflight = text("chrome_extension/background_runtime_preflight_v48.js")
@@ -81,11 +81,17 @@ def test_submit_path_remains_single_owner_and_keeps_v6_confirmed_fallback() -> N
     scripts = isolated["js"]
     assert "content_submit_rescue_v87.js" not in scripts
     assert "content_submit_rescue_v87.js" not in preflight
-    assert "ready.button.click()" in source
-    assert "if (!confirmed && promptStillPresent(active))" in source
-    assert "dispatchEnter(composerHoldingPrompt(active) || active.promptComposer || findComposer())" in source
-    assert 'diagnostic(active, "enter-fallback"' in source
-    assert 'waitAfterSend(active, "enter", 6000)' in source
+    submit = source.split("async function submitAndConfirm(", 1)[1].split(
+        "async function updateCapturedText(", 1
+    )[0]
+    assert submit.count("ready.button.click()") == 1
+    after_click = submit.split("ready.button.click()", 1)[1]
+    assert after_click.index('waitAfterSend(active, "click", 6000)') < after_click.index(
+        "settleAfterPromptLeftComposer(active, attempts)"
+    )
+    assert "dispatchEnter(" not in after_click
+    assert 'diagnostic(active, "enter-fallback"' not in after_click
+    assert 'waitAfterSend(active, "enter",' not in after_click
 
 
 def test_v87_runtime_preflight_uses_whole_path_wall_clock_budgets() -> None:

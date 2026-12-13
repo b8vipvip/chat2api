@@ -441,3 +441,29 @@ def test_v291_native_identity_aborted_sse_recovery_has_explicit_terminal_and_fin
         "function isLocalImageBuildCommand", 1
     )[0]
     assert image_intent.rstrip().endswith("true);\n  }")
+
+
+def test_nonstream_worker_error_persists_terminal_with_original_prompt_mode():
+    """8112: Broker released chat.error, but a NameError left history running."""
+    import ast
+    tree = ast.parse(read("app/main.py"))
+    handlers = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.ExceptHandler)
+        and isinstance(node.type, ast.Name) and node.type.id == "RuntimeError"
+        and any(isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
+                and child.func.id == "record_request" for child in ast.walk(node))
+    ]
+    matching = []
+    for handler in handlers:
+        for node in handler.body:
+            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Await):
+                call = node.value.value
+                if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "record_request":
+                    if any(k.arg == "stream" and isinstance(k.value, ast.Constant)
+                           and k.value.value is False for k in call.keywords):
+                        matching.append(call)
+    assert len(matching) == 1
+    mode = next(k.value for k in matching[0].keywords if k.arg == "prompt_mode")
+    assert isinstance(mode, ast.Attribute) and mode.attr == "prompt_mode"
+    assert isinstance(mode.value, ast.Name) and mode.value.id == "body"

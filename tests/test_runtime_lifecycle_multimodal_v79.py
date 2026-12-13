@@ -25,7 +25,13 @@ def test_composer_clear_is_not_submission_confirmation() -> None:
     assert 'reason: "composer-cleared"' not in request
     assert "active.attachmentCount > 0 ? 45000 : 20000" in request
     assert "submission_liveness_revision: 80" in request
-    assert "this request's accepted user turn or response evidence; duplicate send was suppressed" in request
+    settle = request.split("async function settleAfterPromptLeftComposer(", 1)[1].split(
+        "async function rewriteDriftedDraft(", 1
+    )[0]
+    assert 'waitAfterSend(active, "late", lateBudget)' in settle
+    assert "if (confirmed) return confirmed;" in settle
+    assert "this request's accepted user turn or response evidence" in settle
+    assert 'duplicate send was suppressed");' in settle
 
 
 def test_multimodal_waits_for_upload_processing_to_settle() -> None:
