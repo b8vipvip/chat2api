@@ -41,6 +41,9 @@
   function canonicalModelId(value) {
     let text = normalize(value).replace(/_/g, "-");
     if (!text || /gpt[-\s]?(?:image|live)\b/.test(text)) return "";
+    // Machine-readable concrete IDs must survive new family suffixes and
+    // dated revisions. Human labels below retain conservative parsing.
+    if (/^(?:gpt-\d[a-z0-9.]*|o\d+)(?:[-.:][a-z0-9]+)*$/.test(text) && text.length<=128) return text;
 
     let match = text.match(/\bgpt[-\s]?(\d+(?:\.\d+)?)(?:[-\s]+(astra|pro|sol|terra|luna|mini))?\b/i);
     if (match) return `gpt-${match[1]}${match[2] ? `-${match[2].toLowerCase()}` : ""}`;
@@ -73,6 +76,7 @@
     const candidates = [];
     const seen = new Set();
     for (const selector of [
+      "button[data-composer-model-picker]",
       "button[data-testid*='model' i]",
       "button[aria-label*='model' i]",
       "button[aria-label*='模型']",
@@ -93,6 +97,7 @@
         const aria = String(element.getAttribute("aria-label") || "");
         let score = 0;
         if (model) score += 250;
+        if (scope === root && root !== document && element.hasAttribute?.("data-composer-model-picker")) score += 350;
         if (/model/i.test(testId) || /model|模型/i.test(aria)) score += 180;
         if (/composer-pill/i.test(cls)) score += 120;
         if (element.getAttribute("aria-haspopup")) score += 40;
@@ -159,7 +164,7 @@
   // several models caused v0.22.133 to advertise unclickable phantom choices.
   function distinctModelIds(label) {
     const text = normalize(label);
-    const matches = text.match(/\bgpt[-\s]?\d+(?:\.\d+)?(?:[-\s]+(?:astra|pro|sol|terra|luna|mini))?\b/g) || [];
+    const matches = text.match(/\bgpt[-\s]?\d+(?:\.\d+)?(?:-[a-z0-9]+)*(?:\s+(?:astra|pro|sol|terra|luna|mini))?\b|\bo\d+(?:[-.][a-z0-9]+)*\b/g) || [];
     return [...new Set(matches.map(value => canonicalModelId(value)).filter(Boolean))];
   }
 

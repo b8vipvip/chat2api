@@ -1,8 +1,8 @@
 """Backwards-compatible default-model routing for old gpt-5.5-mini clients.
 
-The legacy ID is NOT an actual paid ChatGPT picker option. Use the currently
-advertised, verified lowest default text model instead of rejecting the request.
-Free accounts without a picker may still use their true automatic default.
+The legacy ID is a compatibility alias only if it is not a real live model.
+An explicit administrator mapping is required for alias resolution. Never
+replace a concrete model that is actually advertised by a ready Worker.
 """
 from __future__ import annotations
 
@@ -39,6 +39,23 @@ def current_default_model(registry: Any) -> str | None:
         for row in catalog or []
     ) else None
 
+def live_concrete_model_available(registry: Any, model: str) -> bool:
+    """Keep observed/validated model identities ahead of a retired alias."""
+    try:
+        rows = registry.model_catalog(online_only=True)
+    except Exception:
+        return False
+    return any(
+        isinstance(row, dict) and row.get("id") == model
+        and bool(set(row.get("clients") or []) - set(row.get("compatibility_clients") or []))
+        and row.get("source") in {
+            "worker-validated", "chatgpt-picker-observed",
+            "worker-picker-observed-unverified",
+        }
+        for row in rows or []
+    )
+
+
 class LegacyMiniDefaultAliasMiddleware:
     def __init__(self, app, registry):
         self.app = app
@@ -64,7 +81,8 @@ class LegacyMiniDefaultAliasMiddleware:
         except (ValueError, TypeError, UnicodeError):
             payload = None
         remapped = False
-        if isinstance(payload, dict) and str(payload.get("model") or "").strip().lower() == LEGACY_ID:
+        if (isinstance(payload, dict) and str(payload.get("model") or "").strip().lower() == LEGACY_ID
+                and not live_concrete_model_available(self.registry, LEGACY_ID)):
             target = current_default_model(self.registry)
             if target and target != LEGACY_ID:
                 payload["model"] = target

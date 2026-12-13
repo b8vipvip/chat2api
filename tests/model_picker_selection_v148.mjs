@@ -113,3 +113,17 @@ console.log("v148 model picker: container rejection, selection, disabled, missin
 // Keep the fail-closed zero-choice evidence regression in the existing CI
 // model-picker step; workflows run this suite by its explicit file name.
 await import("./model_picker_zero_choices_evidence_v285.mjs");
+
+// A future concrete slug is preserved rather than shortened to its generation.
+// The original label parser remains conservative around mixed-menu wrappers.
+const idStart=source.indexOf("  function normalize(value)");
+const idEnd=source.indexOf("  function rejectedControl(",idStart);
+assert.ok(idStart>=0&&idEnd>idStart);
+const ids=vm.runInNewContext(source.slice(idStart,idEnd)+"\n({canonicalModelId,modelIdOf})");
+for(const id of ["gpt-7-nova","gpt-7-nova-2027","gpt-99.2-new-tier","o9-future"]){
+  assert.equal(ids.canonicalModelId(id),id);
+  assert.equal(ids.modelIdOf({getAttribute:key=>key==="data-model-id"?id:null}),id);
+}
+assert.equal(ids.canonicalModelId("GPT-5.6 Sol"),"gpt-5.6-sol");
+assert.equal(ids.canonicalModelId("GPT-5.5 Leaving on October 14"),"gpt-5.5");
+assert.equal(ids.canonicalModelId("default"),"");
