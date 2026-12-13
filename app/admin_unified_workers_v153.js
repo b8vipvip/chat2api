@@ -499,13 +499,22 @@
   function onlineRuntimeState(client){
     const used=Number(client?.capacity?.used_units??client?.active_api_calls??0);
     if(client?.busy===true||(Number.isFinite(used)&&used>0))return workerState("忙碌","warn");
+    // Transport online is not an admission proof. Missing or expired pool
+    // evidence must not synthesize a successful readiness transition.
     const proof=client?.metadata?.reserve_window_live_diagnostics;
     const at=Date.parse(proof?.observed_at||"");
-    if(proof && Number.isFinite(at) && Date.now()-at>=-5000 && Date.now()-at<=60000 &&
-      Number(proof.target)>0 && proof.ready===0 && proof.idle===0 && proof.reason!=="ready"){
-      return workerState(Number(proof.retry)>0?"运行时异常":"运行时待就绪","warn");
-    }
-    return workerState("运行正常","good");
+    const fresh=Number.isFinite(at) && Date.now()-at>=-5000 && Date.now()-at<=60000;
+    const valid=proof && Number.isInteger(proof.target) && proof.target>0 &&
+      Number.isInteger(proof.ready) && proof.ready>=0 &&
+      Number.isInteger(proof.idle) && proof.idle>=0 &&
+      Number.isInteger(proof.total) && proof.total>=0 &&
+      proof.idle<=proof.ready && proof.ready<=proof.total;
+    if(!valid)return workerState("状态待核验","warn");
+    const failed=proof.ready===0 && proof.idle===0 && Number(proof.retry)>0;
+    if(!fresh)return workerState(failed?"运行时异常（待复核）":"状态待核验","warn");
+    if(failed)return workerState("运行时异常","warn");
+    if(proof.idle>0 && proof.reason==="ready")return workerState("运行正常","good");
+    return workerState("运行时待就绪","warn");
   }
   function windowsWorkerState(client){
     if(!client)return workerState("未确认","warn");
@@ -531,7 +540,7 @@
       if(!Number.isFinite(seen))return workerState("未确认","warn");
       const used=Number(ext?.capacity?.used_units??ext?.active_api_calls??0);
       return ext?.busy===true||(Number.isFinite(used)&&used>0)?
-        workerState("忙碌","warn"):workerState("运行正常","good");
+        workerState("忙碌","warn"):workerState("状态待核验","warn");
     }
     const labels={
       waiting_login:"待登录",login_checking:"检测登录",
