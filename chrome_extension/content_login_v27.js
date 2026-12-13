@@ -39,7 +39,7 @@
   const HIDDEN_SCOPE = "[hidden],[inert],[aria-hidden='true']";
   const DIALOG_SCOPE = "[role='dialog'],[aria-modal='true']";
 
-  function resolveComposer() {
+  function resolveComposer({diagnostics=false}={}) {
     const probe = {candidate_matches:0,visible_editor_matches:0,dialog_editor_matches:0,
       layoutless_scope_matches:0,control_matches:0,unique_editor_count:0,
       canonical_editor_matches:0,form_ancestor_matches:0,explicit_scope_matches:0,
@@ -78,7 +78,7 @@
         probe.visible_editor_matches++;
         if (seen.has(editor)) continue;
         seen.add(editor);
-        if (probe.ancestor_shapes.length<3)probe.ancestor_shapes.push(shape(editor));
+        if (diagnostics && probe.ancestor_shapes.length<3)probe.ancestor_shapes.push(shape(editor));
         if (editor.closest?.(DIALOG_SCOPE)) { probe.dialog_editor_matches++; continue; }
         if (editor.closest?.(HIDDEN_SCOPE)) { probe.hidden_ancestor_matches++; continue; }
         const canonical=editor.id==="prompt-textarea";
