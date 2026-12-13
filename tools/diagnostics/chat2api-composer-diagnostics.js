@@ -30,7 +30,7 @@
   host.setAttribute('data-chat2api-diagnostic-ui','');
   host.style.cssText='position:fixed;bottom:16px;left:16px;z-index:2147483647;';
   const shadow = host.attachShadow({mode:'open'});
-  shadow.innerHTML = `<style>:host{all:initial} .panel{width:310px;max-width:calc(100vw - 40px);box-sizing:border-box;padding:14px;background:#18181b;color:#fafafa;border:1px solid #52525b;border-radius:12px;font:13px/1.5 system-ui,sans-serif;box-shadow:0 5px 24px #0005}h3{margin:0 0 8px;font-size:15px} .step{padding:3px 0;color:#a1a1aa}.active{color:#93c5fd}.done{color:#86efac}.fail{color:#fca5a5}#msg{margin:10px 0;overflow-wrap:anywhere}button{background:#3f3f46;color:white;border:1px solid #71717a;border-radius:6px;padding:5px 9px;cursor:pointer;margin-right:6px}button:disabled{opacity:.45;cursor:default}</style><div class="panel"><h3>chat2api · 输入框诊断</h3><div id="steps"></div><div id="msg" role="status" aria-live="polite"></div><button id="confirm" hidden>确认当前状态并继续</button><button id="retry" hidden>重新采集当前状态</button><button id="cancel">停止采集并导出</button><button id="export" disabled>重新导出</button><button id="close" disabled>关闭</button></div>`;
+  shadow.innerHTML = `<style>:host{all:initial} .panel{width:310px;max-width:calc(100vw - 40px);box-sizing:border-box;padding:14px;background:#18181b;color:#fafafa;border:1px solid #52525b;border-radius:12px;font:13px/1.5 system-ui,sans-serif;box-shadow:0 5px 24px #0005}h3{margin:0 0 8px;font-size:15px} .step{padding:3px 0;color:#a1a1aa}.active{color:#93c5fd}.done{color:#86efac}.fail{color:#fca5a5}#msg{margin:10px 0;overflow-wrap:anywhere}button{background:#3f3f46;color:white;border:1px solid #71717a;border-radius:6px;padding:5px 9px;cursor:pointer;margin-right:6px}button:disabled{opacity:.45;cursor:default}</style><div class="panel"><h3>chat2api · 输入框诊断</h3><div id="steps"></div><div id="msg" role="status" aria-live="polite"></div><button id="confirm" hidden>确认当前状态并继续</button><button id="retry" hidden>刷新探测信息</button><button id="cancel">停止采集并导出</button><button id="export" disabled>重新导出</button><button id="close" disabled>关闭</button></div>`;
   document.documentElement.append(host);
   const ui = id => shadow.getElementById(id);
   function progress(message, failed=false) {
@@ -66,11 +66,18 @@
     // Count and length only; never persist message content.
     const nodes=q(document,"[data-message-author-role='assistant']");
     const last=nodes.at(-1);
-    return {count:nodes.length,length:last?String(last.innerText||last.textContent||'').length:0,busy:!!last?.closest('[aria-busy="true"]')};
+    return {count:nodes.length,length:last?String(last.innerText||last.textContent||'').length:0,busy:!!last?.closest('[aria-busy="true"]'),
+      structural_counts:{
+        conversation_turn_testids:q(document,"[data-testid^='conversation-turn-']").length,
+        article_nodes:q(document,"main article,main [role='article']").length,
+        message_role_nodes:q(document,"[data-message-author-role]").length,
+        streaming_nodes:q(document,"[data-is-streaming='true'],[data-streaming='true']").length,
+        busy_nodes:q(document,"main [aria-busy='true']").length
+      }};
   }
   function pageKind(){return location.pathname==='/'?'new_chat':/\/c\//.test(location.pathname)?'conversation':'other';}
   // Keep only structural evidence. Arbitrary attribute values and all text nodes are omitted.
-  const enums=/^(true|false|0|1|idle|active|open|closed|loading|ready|disabled|single-line|multi-line|multiline|responsive|home|default|presentation|textbox|button|group|dialog|menu|listbox|submit|reset|auto|ltr|rtl|off|on|polite|assertive|add-context|reasoning|permissions|high|medium|low|instant|extra-high|send|stop|voice|dictation|start|end)$/i;
+  const enums=/^(true|false|0|1|idle|active|open|closed|loading|ready|disabled|single-line|multi-line|multiline|responsive|home|default|conversation|presentation|textbox|button|group|dialog|menu|listbox|submit|reset|auto|ltr|rtl|off|on|polite|assertive|add-context|reasoning|permissions|high|medium|low|instant|extra-high|send|stop|voice|dictation|start|end)$/i;
   const knownLabel=/^(?:询问\s*ChatGPT|Ask\s*(?:ChatGPT|anything)|Message\s*ChatGPT|发送(?:提示|消息)?|停止(?:生成|响应|回答)?|开始语音|开启语音模式|听写|添加文件等内容|选择 ChatGPT 模型|Send(?: prompt| message)?|Stop(?: generating| streaming| response)?|Start voice(?: mode)?|Voice mode|Dictate|Add photos and files|Attach files|Choose ChatGPT model|Select model)$/i;
   const simpleToken=/^[a-z][a-z0-9_-]{0,63}$/i;
   const semanticTestId=/^(?:[a-z0-9_-]*)(?:composer|prompt|send|stop|voice|dictat|attach|input|submit|model|message|chat|editor|toolbar|button|control)(?:[a-z0-9_-]*)$/i;
