@@ -139,7 +139,7 @@ test("Worker preflight requires a composer and no unresolved connected app surfa
 
 
 test("alternate composer structures retain full connected-app isolation", () => {
-  const start=isolationSource.indexOf("  function composerRoot()");
+  const start=isolationSource.indexOf("  function composerRoot(");
   const end=isolationSource.indexOf("  function isSelectedAppControl(",start);
   assert.ok(start>=0 && end>start);
   const inspectStart=isolationSource.indexOf("  function inspectSurfaces(");
