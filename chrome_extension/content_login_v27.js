@@ -15,20 +15,115 @@
     return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity || 1) > 0;
   }
 
-  function composer() {
-    const selectors = [
-      "#prompt-textarea",
-      "form[data-type='unified-composer'] textarea",
-      "form[data-type='unified-composer'] [contenteditable='true']",
-      "textarea[placeholder]",
-      "div[contenteditable='true'][data-lexical-editor='true']",
-      "div[contenteditable='true'].ProseMirror",
-    ];
-    for (const selector of selectors) {
-      const node = [...document.querySelectorAll(selector)].find(visible);
-      if (node) return node;
+  // Single DOM authority for login, request, draft and isolation. A candidate
+  // editor is not itself evidence that its account-tool surfaces are clean.
+  const COMPOSER_SELECTORS = [
+    "#prompt-textarea",
+    "form[data-type='unified-composer'] textarea",
+    "form[data-type='unified-composer'] [contenteditable='true']",
+    "textarea[placeholder]",
+    "div[contenteditable='true'][data-lexical-editor='true']",
+    "div[contenteditable='true'].ProseMirror",
+    "[contenteditable='true'][role='textbox']",
+  ];
+  const CHAT_CONTROLS = [
+    "button[data-testid='send-button']", "button[data-testid='stop-button']",
+    "[data-testid='composer-plus-btn']", "[data-testid='voice-mode-button']",
+    "button[aria-label='Send prompt']", "button[aria-label='Send message']",
+    "button[aria-label*='发送提示']", "button[aria-label*='发送消息']",
+    "button[aria-label='Start voice mode']", "button[aria-label='Start voice']",
+    "button[aria-label='Voice mode']", "button[aria-label='Add photos and files']",
+    "button[aria-label='Attach files']", "button[aria-label='开启语音模式']",
+  ].join(",");
+  const EXPLICIT_SCOPE = "form[data-type='unified-composer'],[data-testid='composer'],[data-testid='composer-container']";
+  const HIDDEN_SCOPE = "[hidden],[inert],[aria-hidden='true']";
+  const DIALOG_SCOPE = "[role='dialog'],[aria-modal='true']";
+
+  function resolveComposer() {
+    const probe = {candidate_matches:0,visible_editor_matches:0,dialog_editor_matches:0,
+      layoutless_scope_matches:0,control_matches:0,unique_editor_count:0,
+      canonical_editor_matches:0,form_ancestor_matches:0,explicit_scope_matches:0,
+      hidden_ancestor_matches:0,ancestor_shapes:[],strategy:"not_found"};
+    const seen = new Set(), candidates = [];
+    const hasControls = root => [...root.querySelectorAll(CHAT_CONTROLS)].some(visible);
+    const eligible = (root, editor) => {
+      if (!root || root===document.body || root===document.documentElement ||
+          !root.contains?.(editor) || root.closest?.(HIDDEN_SCOPE)) return false;
+      if (visible(root)) return true;
+      const style=getComputedStyle(root);
+      if(style.display==="contents" && style.visibility!=="hidden" &&
+         style.visibility!=="collapse" && Number(style.opacity||1)>0){
+        probe.layoutless_scope_matches++;
+        return true;
+      }
+      return false;
+    };
+    // Fixed vocabulary only: no page text, class names, IDs, URLs or attributes.
+    const shape = editor => {
+      const path=[];
+      for(let node=editor,depth=0;node && depth<8;node=node.parentElement,depth++){
+        const raw=String(node.tagName||"").toLowerCase();
+        const tag=["div","form","textarea","main","section","article","span","body","html","p","button"].includes(raw)?raw:"other";
+        const flags=(node.matches?.(EXPLICIT_SCOPE)?1:0)+(node.matches?.(HIDDEN_SCOPE)?2:0)+
+          (getComputedStyle(node).display==="contents"?4:0)+(visible(node)?8:0)+(hasControls(node)?16:0);
+        path.push(tag+":"+flags);
+        if(node===document.body || node===document.documentElement)break;
+      }
+      return path.join("/");
+    };
+    for (const selector of COMPOSER_SELECTORS) {
+      for (const editor of document.querySelectorAll(selector)) {
+        probe.candidate_matches++;
+        if (!visible(editor)) continue;
+        probe.visible_editor_matches++;
+        if (seen.has(editor)) continue;
+        seen.add(editor);
+        if (probe.ancestor_shapes.length<3)probe.ancestor_shapes.push(shape(editor));
+        if (editor.closest?.(DIALOG_SCOPE)) { probe.dialog_editor_matches++; continue; }
+        if (editor.closest?.(HIDDEN_SCOPE)) { probe.hidden_ancestor_matches++; continue; }
+        const canonical=editor.id==="prompt-textarea";
+        const explicit=editor.closest?.(EXPLICIT_SCOPE);
+        const form=editor.closest?.("form");
+        if(canonical)probe.canonical_editor_matches++;
+        if(form)probe.form_ancestor_matches++;
+        if(explicit)probe.explicit_scope_matches++;
+        let scope=null,strategy="not_found",rank=0;
+        if(eligible(explicit,editor)){scope=explicit;strategy="explicit_scope";rank=3;}
+        else if(canonical && eligible(form,editor)){scope=form;strategy="canonical_form";rank=3;}
+        else{
+          let root=editor.parentElement;
+          for(let depth=0;root && depth<6;depth++,root=root.parentElement){
+            if(root===document.body || root===document.documentElement)break;
+            if(!hasControls(root))continue;
+            probe.control_matches++;
+            if(!eligible(root,editor))continue;
+            scope=eligible(form,editor)&&form.contains?.(root)?form:root;
+            strategy=scope===form?"control_form":"control_scope";rank=2;break;
+          }
+        }
+        // Preserve the old canonical editor identity without accepting an
+        // arbitrary form. No local mutation scope is invented: the isolation
+        // caller must inspect the entire document, read-only, in this case.
+        if(canonical && !scope){strategy="canonical_document_scan";rank=1;}
+        candidates.push({editor,scope,strategy,rank,canonical});
+      }
     }
-    return null;
+    probe.unique_editor_count=candidates.length;
+    const ranked=candidates.filter(item=>item.rank>0).sort((a,b)=>Number(b.canonical)-Number(a.canonical)||b.rank-a.rank);
+    const best=ranked[0];
+    const ambiguous=best && ranked.some(item=>item!==best && item.canonical===best.canonical && item.rank===best.rank);
+    if(ambiguous){probe.strategy="ambiguous_editor";return {editor:null,scope:null,scanRoot:null,probe};}
+    if(best){
+      probe.strategy=best.strategy;
+      return {editor:best.editor,scope:best.scope,scanRoot:best.scope||(best.canonical?document:null),probe};
+    }
+    // A passive visible-editor signal can support login diagnostics but
+    // cannot grant mutation or dispatch authority without an isolation scope.
+    return {editor:candidates.length===1?candidates[0].editor:null,scope:null,scanRoot:null,probe};
+  }
+
+  function composer() {
+    return resolveComposer().editor;
   }
 
   function authPathEvidence() {
@@ -117,7 +212,7 @@
     };
   }
 
-  globalThis[KEY] = Object.freeze({ detect });
+  globalThis[KEY] = Object.freeze({ detect, resolveComposer, composerAuthorityRevision: 1 });
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message?.type !== "chat2api.login.detect.v27") return false;
