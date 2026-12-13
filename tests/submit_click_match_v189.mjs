@@ -164,3 +164,34 @@ assert.equal(refusals,1);
 assert.equal(clickCount,priorClicks);
 assert.equal(text,draft);
 console.log("v6 submitter verifies stable editor/button state and refuses hidden-page sends");
+
+
+// Production 8112: response evidence arrives after the initial six-second
+// wait, during editor rehydration. The first click must remain the only send.
+text="exact prompt";editor.textContent=text;traces.length=0;
+ctx.document.visibilityState="visible";
+ctx.document.hasFocus=()=>true;
+ctx.promptMatchesComposer=(_node,request)=>text===request.promptNormalized;
+let lateChecks=0;
+ctx.waitAfterSend=async()=>null;
+ctx.settleAfterPromptLeftComposer=async(request,attempts)=>{
+  lateChecks++;
+  assert.equal(attempts,1);
+  assert.ok(request.submitStartedAt>0);
+  return {reason:"late-request-scoped-sse-accepted"};
+};
+ctx.dispatchEnter=()=>{throw Error("unexpected duplicate send");};
+const delayed={...active,requestId:"req_8112_delayed",submitStartedAt:0};
+const beforeDelayed=clickCount;
+await ctx.globalThis.submit(delayed);
+assert.equal(clickCount,beforeDelayed+1);
+assert.equal(lateChecks,1);
+assert.equal(delayed.submissionConfirmed,true);
+assert.equal(traces.filter(item=>item.stage==="clicked").length,1);
+assert.equal(traces.filter(item=>item.stage==="confirmed").length,1);
+// No accepted evidence: fail once without another click or Enter.
+text="exact prompt";editor.textContent=text;
+ctx.settleAfterPromptLeftComposer=async()=>{throw Error("duplicate send was suppressed");};
+const beforeUnconfirmed=clickCount;
+await assert.rejects(ctx.globalThis.submit({...active,requestId:"req_unconfirmed",submitStartedAt:0}),/duplicate send was suppressed/);
+assert.equal(clickCount,beforeUnconfirmed+1);

@@ -2459,7 +2459,7 @@
     const lateBudget = active.attachmentCount > 0 ? 45000 : 20000;
     const confirmed = await waitAfterSend(active, "late", lateBudget);
     if (confirmed) return confirmed;
-    throw new Error("ChatGPT cleared the composer but did not expose this request's accepted user turn or response evidence; duplicate send was suppressed");
+    throw new Error("ChatGPT did not expose this request's accepted user turn or response evidence after clicking Send; duplicate send was suppressed");
   }
 
   async function rewriteDriftedDraft(active, editor) {
@@ -2678,14 +2678,12 @@
       });
 
       let confirmed = await waitAfterSend(active, "click", 6000);
-      if (!confirmed && promptStillPresent(active)) {
-        assertUiMutationLease(active);
-        dispatchEnter(composerHoldingPrompt(active) || active.promptComposer || findComposer());
-        enterFallbackUsed = true;
-        // Do not invalidate response evidence that arrived after the first click.
-        await diagnostic(active, "enter-fallback", { send_attempts: attempts, enter_fallback_used: true });
-        confirmed = await waitAfterSend(active, "enter", 6000);
-      } else if (!confirmed && !promptStillPresent(active)) {
+      if (!confirmed) {
+        // 8112: the first click was followed by a delayed SSE response while
+        // the editor rehydrated. Never re-enter pre-send readiness after a
+        // potentially accepted submit. A second click may duplicate the send.
+        // Wait for current-request evidence, rather than pressing Enter into
+        // a possibly superseded editor or treating a missing button as failure.
         confirmed = await settleAfterPromptLeftComposer(active, attempts);
       }
       if (confirmed) {
