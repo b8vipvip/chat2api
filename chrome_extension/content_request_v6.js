@@ -170,6 +170,10 @@
       if(semantic.length)return semantic.length===1?semantic[0]:null;
       // No arbitrary submit button or broad text match in an unscoped page.
       if(!resolution.scope)return null;
+      if(String(root.tagName||"").toUpperCase()==="FORM"){
+        const submit=[...root.querySelectorAll("button[type='submit']")].filter(visible);
+        if(submit.length)return submit.length===1?submit[0]:null;
+      }
       const fallback=[...root.querySelectorAll("button")].filter(button=>visible(button)&&/send prompt|send message|发送提示|发送消息|发送$/i.test(labelOf(button)));
       return fallback.length===1?fallback[0]:null;
     }
@@ -2631,7 +2635,6 @@
       assertUiMutationLease(active);
       active.promptComposer = ready.current;
       refreshAssistantBaseline(active);
-      active.submitStartedAt = Date.now();
       ready.button.scrollIntoView?.({ block: "nearest", inline: "nearest" });
       // The pool's standby proof is not a request-level authorization.
       // Revalidate the exact editor and tool surfaces synchronously at submit.
@@ -2646,6 +2649,7 @@
         error.code="worker_pre_submit_authority_changed";
         throw error;
       }
+      active.submitStartedAt = Date.now();
       ready.button.click();
       await diagnostic(active, "clicked", {
         send_prompt_match: ready.promptMatch,
