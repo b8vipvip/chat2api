@@ -337,7 +337,7 @@ const published=[];
 let observed={composer_present:false,composer_empty:false,standby_ready:false};
 const publishContext={state:{lastIdleDraftState:null},poolDraftStatus:()=>observed,
   chrome:{runtime:{sendMessage:async message=>{published.push(message);}}}};
-const publish=vm.runInNewContext(source.slice(publishStart,publishEnd)+"\\npublishIdleDraftState".replace("\\n","\n"),publishContext);
+const publish=vm.runInNewContext(source.slice(publishStart,publishEnd)+"\npublishIdleDraftState",publishContext);
 publish();
 assert.equal(published.length,1);
 assert.equal(published[0].dirty,null);

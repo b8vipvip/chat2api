@@ -148,16 +148,22 @@ test("alternate composer structures retain full connected-app isolation", () => 
   assert.ok(resolveStart>=0 && resolveEnd>resolveStart);
   const inspectStart=isolationSource.indexOf("  function inspectSurfaces(");
   const inspectEnd=isolationSource.indexOf("  function scan(",inspectStart);
-  function fixture({id="",kind="lexical",control=true,semantic=false,hiddenControl=false,explicit=false,hidden=false,dialog=false,chip=false,layoutless=false,hiddenScope=false}={}){
+  function fixture({id="",kind="lexical",control=true,semantic=false,hiddenControl=false,explicit=false,hidden=false,dialog=false,chip=false,layoutless=false,hiddenScope=false,deepForm=false,formControl=false}={}){
     const empty=()=>[];
     const body={tagName:"BODY",querySelectorAll:empty}, docRoot={tagName:"HTML",querySelectorAll:empty};
     const root={tagName:"DIV",parentElement:body,layoutless,closest:()=>hiddenScope?{}:null,querySelectorAll:selector=>control && (!semantic || selector.includes("Start voice mode"))?[{hidden:hiddenControl}]:[],contains:()=>true};
-    const wrapper={tagName:"DIV",parentElement:root,querySelectorAll:empty};
+    const form=deepForm?{tagName:"FORM",parentElement:body,closest:()=>null,contains:()=>true,
+      querySelectorAll:()=>formControl?[{hidden:hiddenControl}]:[]}:null;
+    let wrapper={tagName:"DIV",parentElement:root,querySelectorAll:empty};
+    if(deepForm){
+      wrapper=form;
+      for(let i=0;i<9;i++)wrapper={tagName:"DIV",parentElement:wrapper,querySelectorAll:empty};
+    }
     const editor={tagName:kind==="textarea"?"TEXTAREA":"DIV",id,parentElement:wrapper,hidden,querySelectorAll:empty,closest(selector){
       if(selector.includes("role='dialog'"))return dialog?{}:null;
       if(selector.includes("aria-hidden"))return hiddenScope?{}:null;
       if(selector.includes("unified-composer"))return explicit?root:null;
-      return selector==="form"&&id==="prompt-textarea"?root:null;
+      return selector==="form"?(form||(id==="prompt-textarea"?root:null)):null;
     }};
     const document={body,documentElement:docRoot,querySelectorAll(selector){
       if(id==="prompt-textarea")return selector==="#prompt-textarea"?[editor]:[];
@@ -177,6 +183,12 @@ test("alternate composer structures retain full connected-app isolation", () => 
   assert.equal(fixture({semantic:true}).safe_to_dispatch,true,"idle alternate editor with semantic voice control");
   assert.equal(fixture({hiddenControl:true}).safe_to_dispatch,false,"hidden chat controls cannot prove generic editor");
   assert.equal(fixture({control:false}).safe_to_dispatch,false,"generic editor alone is not chat composer");
+  const deep=fixture({deepForm:true,control:false,formControl:true});
+  assert.equal(deep.safe_to_dispatch,true,"recognized chat control in actual form beyond bounded ancestor walk");
+  assert.equal(deep.composer_probe.form_control_matches,1);
+  assert.equal(fixture({deepForm:true,control:false}).safe_to_dispatch,false,"deep arbitrary form without chat control remains blocked");
+  assert.equal(fixture({deepForm:true,control:false,formControl:true,hiddenControl:true}).safe_to_dispatch,false,"hidden deep form control cannot authorize dispatch");
+  assert.equal(fixture({deepForm:true,control:false,formControl:true,chip:true}).safe_to_dispatch,false,"deep form with selected app still blocks");
   assert.equal(fixture({kind:"textarea",control:false}).safe_to_dispatch,false,"search or login fields cannot qualify");
   assert.equal(fixture({hidden:true}).safe_to_dispatch,false);
   assert.equal(fixture({dialog:true}).safe_to_dispatch,false);

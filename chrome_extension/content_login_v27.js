@@ -43,7 +43,8 @@
     const probe = {candidate_matches:0,visible_editor_matches:0,dialog_editor_matches:0,
       layoutless_scope_matches:0,control_matches:0,unique_editor_count:0,
       canonical_editor_matches:0,form_ancestor_matches:0,explicit_scope_matches:0,
-      hidden_ancestor_matches:0,ancestor_shapes:[],strategy:"not_found"};
+      hidden_ancestor_matches:0,form_eligible_matches:0,form_control_matches:0,
+      editor_kinds:[],ancestor_shapes:[],strategy:"not_found"};
     const seen = new Set(), candidates = [];
     const hasControls = root => [...root.querySelectorAll(CHAT_CONTROLS)].some(visible);
     const eligible = (root, editor) => {
@@ -61,7 +62,7 @@
     // Fixed vocabulary only: no page text, class names, IDs, URLs or attributes.
     const shape = editor => {
       const path=[];
-      for(let node=editor,depth=0;node && depth<8;node=node.parentElement,depth++){
+      for(let node=editor,depth=0;node && depth<16;node=node.parentElement,depth++){
         const raw=String(node.tagName||"").toLowerCase();
         const tag=["div","form","textarea","main","section","article","span","body","html","p","button"].includes(raw)?raw:"other";
         const flags=(node.matches?.(EXPLICIT_SCOPE)?1:0)+(node.matches?.(HIDDEN_SCOPE)?2:0)+
@@ -86,10 +87,23 @@
         const form=editor.closest?.("form");
         if(canonical)probe.canonical_editor_matches++;
         if(form)probe.form_ancestor_matches++;
+        const formEligible=eligible(form,editor);
+        const formHasControls=Boolean(formEligible && hasControls(form));
+        if(formEligible)probe.form_eligible_matches++;
+        if(formHasControls)probe.form_control_matches++;
+        if(diagnostics && probe.editor_kinds.length<3){
+          const tag=String(editor.tagName||"").toLowerCase();
+          probe.editor_kinds.push(tag==="textarea"?"textarea":editor.matches?.("[data-lexical-editor='true']")?"lexical":
+            editor.matches?.(".ProseMirror")?"prosemirror":editor.matches?.("[contenteditable='true'][role='textbox']")?"editable_textbox":"other");
+        }
         if(explicit)probe.explicit_scope_matches++;
         let scope=null,strategy="not_found",rank=0;
         if(eligible(explicit,editor)){scope=explicit;strategy="explicit_scope";rank=3;}
-        else if(canonical && eligible(form,editor)){scope=form;strategy="canonical_form";rank=3;}
+        else if(canonical && formEligible){scope=form;strategy="canonical_form";rank=3;}
+        // Chat controls can be siblings of a deeply nested editor, outside
+        // the bounded ancestor walk. Require the same positive control proof
+        // within its actual visible form; an arbitrary form alone is unsafe.
+        else if(formHasControls){scope=form;strategy="control_form";rank=2;probe.control_matches++;}
         else{
           let root=editor.parentElement;
           for(let depth=0;root && depth<6;depth++,root=root.parentElement){
