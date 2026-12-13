@@ -1177,6 +1177,17 @@ def test_native_modal_dialog_portal_focus_and_cleanup_across_browser_engines() -
                       await Promise.resolve();
                       const externalRefresh=renderer.renderNativeSnapshot(host,snapshot,[],onInteraction);
                       const externalFocusRetained=externalRefresh && document.activeElement===outside;
+                      // Run removal and closed refresh in the same microtask, before the observer can prune.
+                      const preCloseOverlay=document.querySelector('.native-dialog-portal-overlay');
+                      const preCloseMarker=host.querySelector('.native-dialog-portal-placeholder');
+                      preCloseMarker.remove();
+                      const orphanStillMounted=preCloseOverlay.isConnected &&
+                        document.activeElement===outside;
+                      const orphanClosedRendered=renderer.renderNativeSnapshot(host,closed,[],onInteraction);
+                      const orphanClosedFocusRetained=orphanClosedRendered &&
+                        document.activeElement===outside && !preCloseOverlay.isConnected &&
+                        document.querySelector('.native-dialog-portal-overlay')?.hidden===true &&
+                        calls.length===2;
                       return {
                         rendered,overlayInBody:overlayInitiallyInBody,
                         overlayParentTag:overlayParentTagAtMount,bodyPresent:bodyPresentAtMount,
@@ -1185,6 +1196,7 @@ def test_native_modal_dialog_portal_focus_and_cleanup_across_browser_engines() -
                         closedRendered,restoredFocus,oldPortalRemoved,closedHidden,
                         reopenedOk,backdropClosed,backdropFocus,orphanEventsIgnored,orphanPruned,
                         focusFixtureReady,focusEntered,focusRetained,externalFocusEntered,externalFocusRetained,
+                        orphanStillMounted,orphanClosedFocusRetained,
                       };
                     }""",
                     snapshot,
@@ -1210,6 +1222,8 @@ def test_native_modal_dialog_portal_focus_and_cleanup_across_browser_engines() -
                 assert result["focusRetained"] is True, browser_type.name
                 assert result["externalFocusEntered"] is True, browser_type.name
                 assert result["externalFocusRetained"] is True, browser_type.name
+                assert result["orphanStillMounted"] is True, browser_type.name
+                assert result["orphanClosedFocusRetained"] is True, browser_type.name
             finally:
                 browser.close()
 
