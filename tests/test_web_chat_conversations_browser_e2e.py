@@ -1436,6 +1436,26 @@ def test_native_citation_hover_and_touch_activation_across_browser_engines() -> 
                 desktop.evaluate("window.scrollTo(0, 0)")
                 trigger.click()
                 expect(desktop_portal, f"{browser_type.name}: visible anchor can reopen portal").to_be_visible()
+                # Use physical keyboard events across engines: the first Escape
+                # belongs to the open citation, the second to the surrounding UI.
+                desktop.evaluate("""() => {
+                  window.citationEscapesAtDocument = 0;
+                  document.addEventListener('keydown', event => {
+                    if (event.key === 'Escape') window.citationEscapesAtDocument++;
+                  });
+                }""")
+                trigger.focus()
+                desktop.keyboard.press("Tab")
+                expect(desktop_portal.locator(".native-inline-reference").first).to_be_focused()
+                desktop.keyboard.press("Escape")
+                expect(desktop_portal, f"{browser_type.name}: Escape closes the citation").to_be_hidden()
+                expect(trigger, f"{browser_type.name}: Escape restores trigger focus").to_be_focused()
+                assert desktop.evaluate("window.citationEscapesAtDocument") == 0, browser_type.name
+                desktop.keyboard.press("Escape")
+                assert desktop.evaluate("window.citationEscapesAtDocument") == 1, browser_type.name
+                expect(desktop_portal).to_be_hidden()
+                trigger.click()
+                expect(desktop_portal).to_be_visible()
                 # Mirrors clearing the message list when switching to an empty conversation:
                 # no new native render and no outside click drive cleanup.
                 desktop.locator("main").evaluate("(messages) => messages.replaceChildren()")
