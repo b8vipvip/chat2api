@@ -36,6 +36,16 @@
     "button[aria-label='Attach files']", "button[aria-label='开启语音模式']",
   ].join(",");
   const EXPLICIT_SCOPE = "form[data-type='unified-composer'],[data-testid='composer'],[data-testid='composer-container']";
+  // Observed ChatGPT responsive home composer: the footer contains both
+  // the markdown editor and the separate leading/trailing control groups.
+  // Do not use the localized labels, generated classes, or the DOM depth.
+  const RESPONSIVE_FOOTER = "[data-composer-footer-responsive]";
+  const RESPONSIVE_EDITOR = "[contenteditable='true'][role='textbox'][data-composer-markdown]";
+  const RESPONSIVE_INPUT = "[data-composer-input]";
+  const RESPONSIVE_CONTROLS = [
+    "button[data-composer-navigation-target='add-context']",
+    "button[data-composer-voice-start='true']",
+  ].join(",");
   const HIDDEN_SCOPE = "[hidden],[inert],[aria-hidden='true']";
   const DIALOG_SCOPE = "[role='dialog'],[aria-modal='true']";
 
@@ -44,6 +54,7 @@
       layoutless_scope_matches:0,control_matches:0,unique_editor_count:0,
       canonical_editor_matches:0,form_ancestor_matches:0,explicit_scope_matches:0,
       hidden_ancestor_matches:0,form_eligible_matches:0,form_control_matches:0,
+      responsive_footer_matches:0,responsive_structure_matches:0,
       editor_kinds:[],ancestor_shapes:[],strategy:"not_found"};
     const seen = new Set(), candidates = [];
     const hasControls = root => [...root.querySelectorAll(CHAT_CONTROLS)].some(visible);
@@ -97,9 +108,20 @@
             editor.matches?.(".ProseMirror")?"prosemirror":editor.matches?.("[contenteditable='true'][role='textbox']")?"editable_textbox":"other");
         }
         if(explicit)probe.explicit_scope_matches++;
+        const footer=editor.closest?.(RESPONSIVE_FOOTER);
+        if(footer)probe.responsive_footer_matches++;
+        const input=editor.closest?.(RESPONSIVE_INPUT);
+        const responsiveEditors=footer?[...footer.querySelectorAll(RESPONSIVE_EDITOR)].filter(node=>visible(node)&&!node.closest?.(HIDDEN_SCOPE)&&!node.closest?.(DIALOG_SCOPE)):[];
+        const responsive=Boolean(editor.matches?.(RESPONSIVE_EDITOR) &&
+          form && footer && form.contains?.(footer) && eligible(footer,editor) &&
+          input && footer.contains?.(input) && input.contains?.(editor) &&
+          responsiveEditors.length===1 && responsiveEditors[0]===editor &&
+          [...footer.querySelectorAll(RESPONSIVE_CONTROLS)].some(node=>visible(node)&&!node.closest?.(HIDDEN_SCOPE)&&!node.closest?.(DIALOG_SCOPE)));
+        if(responsive)probe.responsive_structure_matches++;
         let scope=null,strategy="not_found",rank=0;
         if(eligible(explicit,editor)){scope=explicit;strategy="explicit_scope";rank=3;}
         else if(canonical && formEligible){scope=form;strategy="canonical_form";rank=3;}
+        else if(responsive){scope=formEligible?form:footer;strategy="responsive_composer";rank=3;}
         // Chat controls can be siblings of a deeply nested editor, outside
         // the bounded ancestor walk. Require the same positive control proof
         // within its actual visible form; an arbitrary form alone is unsafe.

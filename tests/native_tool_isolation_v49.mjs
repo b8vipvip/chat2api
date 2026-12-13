@@ -199,3 +199,57 @@ test("alternate composer structures retain full connected-app isolation", () => 
   assert.equal(fixture({explicit:true,layoutless:true,chip:true}).safe_to_dispatch,false,"layoutless scope still scans provider chips");
   assert.equal(fixture({explicit:true,layoutless:true,hiddenScope:true}).safe_to_dispatch,false,"hidden or inert scope cannot qualify");
 });
+
+
+// Minimal DOM contract transcribed from the reported responsive home composer.
+// No account data, page text, generated IDs, or dynamic classes are retained.
+test("responsive home Composer recognizes markdown editor plus localized-independent controls",()=>{
+  const loginSource=fs.readFileSync(new URL("../chrome_extension/content_login_v27.js",import.meta.url),"utf8");
+  const a=loginSource.indexOf("  const COMPOSER_SELECTORS");
+  const b=loginSource.indexOf("  function composer()",a);
+  const c=isolationSource.indexOf("  function composerRoot(");
+  const d=isolationSource.indexOf("  function isSelectedAppControl(",c);
+  const e=isolationSource.indexOf("  function inspectSurfaces(");
+  const f=isolationSource.indexOf("  function scan(",e);
+  assert.ok(a>=0&&b>a&&c>=0&&d>c&&e>=0&&f>e);
+  function fixture({control=true,hiddenControl=false,hiddenEditor=false,hiddenFooter=false,dialog=false,chip=false,duplicate=false,markdown=true,input=true,form=true}={}){
+    const no=()=>null;
+    const empty=()=>[];
+    const body={tagName:"BODY",querySelectorAll:empty};
+    const docRoot={tagName:"HTML",querySelectorAll:empty};
+    const formNode={tagName:"FORM",parentElement:body,closest:no,contains:()=>true,querySelectorAll:empty};
+    const footer={tagName:"DIV",parentElement:formNode,hidden:hiddenFooter,closest:()=>null,contains:()=>true,querySelectorAll:selector=>{
+      if(selector.includes("data-composer-markdown"))return duplicate?[editor,other]:[editor];
+      if(selector.includes("data-composer-voice-start"))return control?[voice,add]:[];
+      return [];
+    }};
+    const inputNode={tagName:"DIV",parentElement:footer,contains:()=>true,querySelectorAll:empty};
+    const makeEditor=()=>({tagName:"DIV",id:"",parentElement:inputNode,hidden:hiddenEditor,querySelectorAll:empty,
+      matches:selector=>selector.includes("data-composer-markdown")?markdown:selector===".ProseMirror",
+      closest:selector=>{
+        if(selector==="[data-composer-footer-responsive]")return footer;
+        if(selector==="[data-composer-input]")return input?inputNode:null;
+        if(selector==="form")return form?formNode:null;
+        if(selector.includes("role='dialog'"))return dialog?{}:null;
+        if(selector.includes("aria-hidden"))return hiddenFooter?{}:null;
+        return null;
+      }});
+    const editor=makeEditor(),other=makeEditor();
+    const voice={tagName:"BUTTON",hidden:hiddenControl,closest:no};
+    const add={tagName:"BUTTON",hidden:hiddenControl,closest:no};
+    const document={body,documentElement:docRoot,querySelectorAll:selector=>
+      selector.includes("ProseMirror")||selector.includes("role='textbox'")?(duplicate?[editor,other]:[editor]):[]};
+    const context={document,visible:n=>!n.hidden,getComputedStyle:n=>({display:"block",visibility:"visible",opacity:"1"}),
+      selectedAppControls:r=>r&&chip?[{}]:[],candidateRoots:()=>[],classify:()=>null};
+    return vm.runInNewContext(loginSource.slice(a,b)+"\nglobalThis.__CHAT2API_LOGIN_DETECTOR_V27__={resolveComposer};\n"+
+      isolationSource.slice(c,d)+isolationSource.slice(e,f)+"\ninspectSurfaces()",context);
+  }
+  const good=fixture();
+  assert.equal(good.composer_probe.strategy,"responsive_composer");
+  assert.equal(good.composer_probe.unique_editor_count,1,"ProseMirror and textbox selectors identify the same editor");
+  assert.equal(good.composer_probe.responsive_structure_matches,1);
+  assert.equal(good.safe_to_dispatch,true);
+  for(const options of [{control:false},{hiddenControl:true},{hiddenEditor:true},{hiddenFooter:true},{dialog:true},{duplicate:true},{markdown:false},{input:false},{form:false},{chip:true}]){
+    assert.equal(fixture(options).safe_to_dispatch,false,JSON.stringify(options));
+  }
+});
