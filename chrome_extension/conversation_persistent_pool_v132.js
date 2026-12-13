@@ -436,7 +436,13 @@
           error.code = "worker_stalled_loading_unverified";
           throw error;
         }
-      } else if (typeof ensureContent === "function") await ensureContent(id);
+      } else {
+        if (typeof ensureContent !== "function" || await ensureContent(id) !== true) {
+          const error = new Error("Current Worker runtime proof unavailable");
+          error.code = "worker_runtime_preflight_unavailable";
+          throw error;
+        }
+      }
       assertCurrentEpoch();
       const draft=await readVerifiedStandbyDraft(id);
       assertCurrentEpoch();
@@ -463,7 +469,7 @@
       state.runtimeReadyTabs.set(id, false);
       state.runtimeFailures += 1;
       const known = ["chatgpt_runtime_preflight_budget","worker_tool_isolation_preflight_failed",
-        "worker_standby_draft_unready","worker_stalled_loading_unverified"];
+        "worker_standby_draft_unready","worker_stalled_loading_unverified","worker_runtime_preflight_unavailable"];
       const code = known.includes(error?.code) ? error.code : "runtime_unknown_failure";
       const evidence = error?.poolDiagnostic || {};
       const tools = error?.routingDiagnostics?.worker_tool_isolation_preflight_v49 || {};
@@ -659,23 +665,22 @@
     }
 
     const results = await Promise.all(candidates.map(async row => {
+      if (!state.runtimeDocumentEpoch.has(row.tab_id)) state.runtimeDocumentEpoch.set(row.tab_id, {});
+      const epoch = state.runtimeDocumentEpoch.get(row.tab_id);
       try {
         if (row.status === "loading") await verifyRuntimeAndDraft(row.tab_id, true);
         else await ensureRuntimeCurrent(row.tab_id);
-        return { row, ok: true };
+        return { row, epoch, ok: true };
       } catch (error) {
-        return { row, ok: false, error: String(error?.message || error || "runtime-unavailable") };
+        return { row, epoch, ok: false, error: String(error?.message || error || "runtime-unavailable") };
       }
     }));
 
-    let current = rows.slice();
     let failed = 0;
     for (const result of results) {
       const row = result.row;
-      if (result.ok) {
-        current = current.map(item => item.tab_id === row.tab_id ? { ...item, runtime_ready: true } : item);
-        continue;
-      }
+      if (state.runtimeDocumentEpoch.get(row.tab_id) !== result.epoch) continue;
+      if (result.ok) continue;
       failed += 1;
       state.runtimeLastFailure = {tab_id: row.tab_id, window_id: row.window_id,
         reason: String(result.error || "runtime-unavailable").slice(0, 400), at_ms: Date.now()};
@@ -683,8 +688,10 @@
       // Runtime failure is not a physical-window retirement signal. Preserve
       // the existing page, mark it unready and retry after cooldown; otherwise
       // a slow Windows browser loops through close/create before it can load.
-      current = current.map(item => item.tab_id === row.tab_id ? { ...item, runtime_ready: false } : item);
     }
+    // Async result rows are evidence only. The current pool record is the
+    // single terminal authority, including invalidations during the batch.
+    const current = rows.map(row => ({...row, runtime_ready: state.runtimeReadyTabs.get(row.tab_id) === true}));
     return { rows: current, checked: candidates.length, failed, closed: 0,
       deferred, skipped: false, reason };
   }
@@ -1338,6 +1345,7 @@
       state.runtimeLoadingSince.delete(id);
       if (changeInfo.status === "loading") state.runtimeLoadingSince.set(id, Date.now());
       state.runtimeRetryAfter.delete(id);
+      state.runtimeFailureByTab.delete(id);
     }
     if (changeInfo.status === "complete") {
       state.runtimeDocumentEpoch.set(id, {});
@@ -1345,6 +1353,7 @@
       state.runtimeReadyTabs.delete(id);
       state.runtimePageCompleteAt.set(id, Date.now());
       state.runtimeRetryAfter.delete(id);
+      state.runtimeFailureByTab.delete(id);
       scheduleReconcile("tab-document-settled", DOCUMENT_SETTLE_MS + 100);
     } else if (changeInfo.url) {
       scheduleReconcile("tab-navigation", DOCUMENT_SETTLE_MS + 100);
