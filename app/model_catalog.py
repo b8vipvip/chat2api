@@ -28,20 +28,15 @@ MODEL_TRANSPORT_IDS = {
 NON_CONCRETE_MODEL_IDS = {"auto", "default", "chatgpt-web"}
 
 
-def _known_family(model: str) -> str | None:
-    for family in ("gpt-6-astra", "gpt-6-pro", "gpt-6-sol", "gpt-6-terra", "gpt-6-luna"):
-        if model == family or any(model.startswith(family + suffix) for suffix in (".", ":", "_", "-")):
-            return family
-    return None
-
-
 def normalize_model_id(value: Any) -> str | None:
     if value is None:
         return None
     model = "-".join(str(value).strip().lower().split())
     if not model or len(model) > 128 or not all(ch.isalnum() or ch in "._:-" for ch in model):
         return None
-    return _known_family(model) or MODEL_ALIASES.get(model, model)
+    # Only exact historical aliases are recognized. A new suffix or dated
+    # revision is a distinct identity, not evidence of the same model family.
+    return MODEL_ALIASES.get(model, model)
 
 
 def normalize_concrete_model_id(value: Any) -> str | None:

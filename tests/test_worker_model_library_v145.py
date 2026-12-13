@@ -310,3 +310,44 @@ def test_free_default_compatibility_catalog_entry_is_not_selectable_in_the_chat_
     source = (Path(__file__).resolve().parents[1] / "app" / "worker_model_library_v145_patch.py").read_text(encoding="utf-8")
     block = source.split('"source": "free-default-compatibility-unverified"', 1)[1].split("})", 1)[0]
     assert '"selectable": False' in block
+
+
+def test_model_identity_preserves_new_suffixes_and_dated_revisions():
+    from app.model_catalog import normalize_concrete_model_id
+    ids = (
+        "gpt-6-sol", "gpt-6-sol-2027-01-01", "gpt-6-sol-new-tier",
+        "gpt-6-astra:preview", "gpt-7-nova", "gpt-7-nova-2027",
+    )
+    assert [normalize_concrete_model_id(model) for model in ids] == list(ids)
+    assert normalize_concrete_model_id("gpt-6-sol-wm") == "gpt-6-sol"
+    assert normalize_concrete_model_id("default") is None
+    registry = _registry({
+        "model_validation_state": "validated",
+        "model_validation_revision": VALIDATION_REVISION,
+        "models": [
+            {"id": model, "validated": True, "validation_revision": VALIDATION_REVISION}
+            for model in ids
+        ],
+    })
+    assert [row["id"] for row in _validated_model_rows(registry, "ext_test")] == list(ids)
+
+
+def test_model_evidence_does_not_resurrect_removed_choices():
+    from app.worker_model_library_v145_patch import _selectable_observed_model_rows
+    metadata = {
+        "model_validation_state": "discovered",
+        "model_validation_revision": VALIDATION_REVISION,
+        "model_observed_choices": [
+            {"id": "gpt-7-nova", "selectable": True},
+            {"id": "gpt-7-nova-2027", "selectable": True},
+            {"id": "gpt-6-sol-new-tier", "selectable": False},
+        ],
+    }
+    registry = _registry(metadata)
+    assert [row["id"] for row in _selectable_observed_model_rows(registry, "ext_test")] == [
+        "gpt-7-nova", "gpt-7-nova-2027",
+    ]
+    registry.clients["ext_test"].metadata["model_observed_choices"] = [
+        {"id": "gpt-7-nova-2027", "selectable": True},
+    ]
+    assert [row["id"] for row in _selectable_observed_model_rows(registry, "ext_test")] == ["gpt-7-nova-2027"]

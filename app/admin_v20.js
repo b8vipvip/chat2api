@@ -14,7 +14,7 @@
     if (title) title.textContent = "扩展配对与扩展管理";
     const intro = view.querySelector(".panel .muted");
     if (intro) {
-      intro.textContent = "配对成功后扩展会自动识别当前 ChatGPT 账户类型并持续上报。Free 账户用于 gpt-5.5-mini 默认模型；付费账户继续提供可选择模型与推理强度的路由。";
+      intro.textContent = "配对成功后扩展会自动识别当前 ChatGPT 账户类型并持续上报。账户类型不代表具体模型；可用模型及推理选项以实际页面证据和管理员配置为准。";
     }
     if (panel) {
       const heading = panel.querySelector("h3");
