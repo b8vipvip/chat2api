@@ -1,6 +1,6 @@
 (async () => {
   'use strict';
-  // One-shot diagnostic. Only runs in a new ChatGPT chat, sends one synthetic prompt.
+  // Human-confirmed four-stage diagnostic. Only runs in a new ChatGPT chat.
   const KEY = '__chat2apiComposerDiagnosticRunning__';
   if (window[KEY]) { console.warn('诊断已经运行，请勿重复执行。'); return; }
   if (location.hostname !== 'chatgpt.com' || location.pathname !== '/') {
@@ -23,14 +23,14 @@
   const text = el => normalize(el?.matches('textarea,input') ? el.value : el?.innerText || el?.textContent);
   const enabled = el => visible(el) && !el.disabled && el.getAttribute('aria-disabled')!=='true';
   const stages = ['新聊天空闲输入框','输入文字后、尚未发送','ChatGPT 正在生成回复','ChatGPT 回复完成后'];
-  const report = {schema:'chat2api-composer-diagnostics/1',captured_at:new Date().toISOString(),synthetic_prompt:true,privacy:'No cookies, tokens, storage, URLs, conversation text, editor text, or raw HTML. Attribute values are allowlisted/redacted.',stages:[],events:[],errors:[],send_clicks:0};
+  const report = {schema:'chat2api-composer-diagnostics/2',confirmation_mode:'human',captured_at:new Date().toISOString(),synthetic_prompt:true,privacy:'No cookies, tokens, storage, URLs, conversation text, editor text, or raw HTML. Attribute values are allowlisted/redacted.',stages:[],events:[],errors:[],send_clicks:0,manual_send_confirmed:false};
   const entries = [];
-  let cancelled = false, downloaded = false, stageIndex = 0;
+  let cancelled = false, downloaded = false, stageIndex = 0, pendingConfirmation = null;
   const host = document.createElement('div');
   host.setAttribute('data-chat2api-diagnostic-ui','');
   host.style.cssText='position:fixed;bottom:16px;left:16px;z-index:2147483647;';
   const shadow = host.attachShadow({mode:'open'});
-  shadow.innerHTML = `<style>:host{all:initial} .panel{width:310px;max-width:calc(100vw - 40px);box-sizing:border-box;padding:14px;background:#18181b;color:#fafafa;border:1px solid #52525b;border-radius:12px;font:13px/1.5 system-ui,sans-serif;box-shadow:0 5px 24px #0005}h3{margin:0 0 8px;font-size:15px} .step{padding:3px 0;color:#a1a1aa}.active{color:#93c5fd}.done{color:#86efac}.fail{color:#fca5a5}#msg{margin:10px 0;overflow-wrap:anywhere}button{background:#3f3f46;color:white;border:1px solid #71717a;border-radius:6px;padding:5px 9px;cursor:pointer;margin-right:6px}button:disabled{opacity:.45;cursor:default}</style><div class="panel"><h3>chat2api · 输入框诊断</h3><div id="steps"></div><div id="msg" role="status" aria-live="polite"></div><button id="cancel">停止采集并导出</button><button id="export" disabled>重新导出</button><button id="close" disabled>关闭</button></div>`;
+  shadow.innerHTML = `<style>:host{all:initial} .panel{width:310px;max-width:calc(100vw - 40px);box-sizing:border-box;padding:14px;background:#18181b;color:#fafafa;border:1px solid #52525b;border-radius:12px;font:13px/1.5 system-ui,sans-serif;box-shadow:0 5px 24px #0005}h3{margin:0 0 8px;font-size:15px} .step{padding:3px 0;color:#a1a1aa}.active{color:#93c5fd}.done{color:#86efac}.fail{color:#fca5a5}#msg{margin:10px 0;overflow-wrap:anywhere}button{background:#3f3f46;color:white;border:1px solid #71717a;border-radius:6px;padding:5px 9px;cursor:pointer;margin-right:6px}button:disabled{opacity:.45;cursor:default}</style><div class="panel"><h3>chat2api · 输入框诊断</h3><div id="steps"></div><div id="msg" role="status" aria-live="polite"></div><button id="confirm" hidden>确认当前状态并继续</button><button id="retry" hidden>重新采集当前状态</button><button id="cancel">停止采集并导出</button><button id="export" disabled>重新导出</button><button id="close" disabled>关闭</button></div>`;
   document.documentElement.append(host);
   const ui = id => shadow.getElementById(id);
   function progress(message, failed=false) {
@@ -103,18 +103,19 @@
     };
     const result=visit(root,0);return {root:result,node_count:Math.min(count,900),truncated};
   }
-  function snapshot(index, evidence){
+  function snapshot(index, evidence, {preview=false, humanConfirmed=false}={}){
     const loc=locate(), a=assistantMetrics();
     const ancestor=[];for(let n=loc.editor;n&&ancestor.length<24;n=n.parentElement){ancestor.push(shape(n));if(n===loc.form||n===document.body)break;}
     const allControls=uniq([...q(loc.footer,'button,[role="button"]'),...q(loc.form,'button,[role="button"]'),...stopControls(loc)]).slice(0,100);
-    const data={index,name:stages[index-1],at_ms:elapsed(),page_kind:pageKind(),evidence,
+    const data={index,name:stages[index-1],at_ms:elapsed(),page_kind:pageKind(),evidence,human_confirmed:humanConfirmed,
       editor_candidate_count:loc.candidate_count,ambiguous:loc.ambiguous,editor:loc.editor?{...shape(loc.editor),empty:!text(loc.editor),character_count:text(loc.editor).length,matches_test_prompt:text(loc.editor)===normalize(TEST)}:null,
       footer:loc.footer?shape(loc.footer):null,form:loc.form?shape(loc.form):null,ancestors:ancestor,
       controls:allControls.map(n=>({...shape(n),enabled:enabled(n),semantic_send:n.matches(SEND),semantic_stop:n.matches(STOP),form_submit:n.matches("button[type='submit']")})),
       send_strategy:sendControl(loc).strategy,stop_count:stopControls(loc).length,assistant:a,
       footer_tree:tree(loc.footer),form_tree:loc.form!==loc.footer?tree(loc.form):null};
+    if(preview)return data;
     entries.push({name:`0${index}-composer-state.json`,content:JSON.stringify(data,null,2)});
-    report.stages.push({index,name:data.name,at_ms:data.at_ms,evidence,page_kind:data.page_kind,editor_present:!!data.editor,editor_empty:data.editor?.empty??null,stop_count:data.stop_count,assistant_count:a.count});
+    report.stages.push({index,name:data.name,at_ms:data.at_ms,evidence,page_kind:data.page_kind,editor_present:!!data.editor,editor_empty:data.editor?.empty??null,stop_count:data.stop_count,assistant_count:a.count,human_confirmed:humanConfirmed});
     event('stage_captured',{index});
   }
   async function until(fn,timeout,description,interval=100){
@@ -154,44 +155,87 @@
     const blob=zip([{name:'summary.json',content:JSON.stringify(report,null,2)},...entries]);
     const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=filename;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);downloaded=true;
   }
-  ui('cancel').onclick=()=>{cancelled=true;ui('cancel').disabled=true;progress('正在停止诊断，保留已采集证据…');};
+  // User confirmation is independent of the DOM heuristics. The click
+  // captures synchronously, so a short streaming state is not missed
+  // between a confirmation and an awaited snapshot.
+  function confirmStage(index, instructions, validate=()=>true) {
+    if(cancelled)return Promise.reject(Error('cancelled'));
+    stageIndex=index-1;
+    const update=()=>{
+      const l=locate(),a=assistantMetrics();
+      progress(instructions+' | 当前探测：编辑器 '+(l.editor?'已识别':'未识别')+
+        '；停止控件 '+stopControls(l).length+'；助手节点 '+a.count+'。探测结果仅供参考。');
+    };
+    return new Promise((resolve,reject)=>{
+      let timer;
+      const finish=()=>{
+        clearInterval(timer);
+        pendingConfirmation=null;
+        ui('confirm').hidden=true;ui('retry').hidden=true;
+        ui('confirm').onclick=null;ui('retry').onclick=null;
+      };
+      pendingConfirmation=()=>{finish();reject(Error('cancelled'));};
+      ui('confirm').textContent='确认第 '+index+' 步：'+stages[index-1];
+      ui('confirm').hidden=false;ui('retry').hidden=false;
+      ui('retry').onclick=()=>{event('operator_recheck',{index});update();};
+      ui('confirm').onclick=()=>{
+        if(cancelled){pendingConfirmation?.();return;}
+        if(!validate()){event('confirmation_safety_rejected',{index});progress('暂不能继续自动操作：请检查页面，确保符合本阶段的安全条件。'+instructions);return;}
+        try{
+          snapshot(index,'operator_confirmed',{humanConfirmed:true});
+          event('operator_confirmed',{index});
+          finish();resolve();
+        }catch(err){finish();reject(err);}
+      };
+      update();
+      timer=setInterval(update,750);
+    });
+  }
+  ui('cancel').onclick=()=>{cancelled=true;ui('cancel').disabled=true;progress('正在停止诊断，保留已采集证据…');pendingConfirmation?.();};
   ui('export').onclick=exportZip;ui('close').onclick=()=>host.remove();
   try{
-    progress('正在识别新聊天空闲输入框…');
-    await until(()=>{const l=locate();return l.editor&&l.footer&&!text(l.editor)&&!stopControls(l).length&&assistantMetrics().count===0;},30000,'idle_composer_not_found_or_not_empty');
-    await sleep(650);if(cancelled)throw Error('cancelled');
-    const idle=locate();if(!idle.editor||text(idle.editor)||stopControls(idle).length||assistantMetrics().count)throw Error('idle_state_changed');
-    snapshot(1,'unique_visible_empty_editor');stageIndex=1;
-    progress('正在自动输入测试文字（不会采集聊天内容）…');
-    insertPrompt(idle.editor);
-    await until(()=>{const l=locate();return l.editor&&text(l.editor)===normalize(TEST);},10000,'test_prompt_not_verified');
-    // Wait briefly for React to replace idle voice control with send control.
-    let send=await until(()=>{const l=locate(),s=sendControl(l);return l.editor&&text(l.editor)===normalize(TEST)&&s.button?s:null;},10000,'send_control_not_uniquely_identified').catch(err=>{if(cancelled)throw err;event('send_control_unresolved');return null;});
-    snapshot(2,send?'test_prompt_verified_and_send_control_ready':'test_prompt_verified_send_control_unresolved');
-    if(!send)throw Error('send_control_not_uniquely_identified');
-    stageIndex=2;progress('正在发送一次测试消息，等待生成状态…');
-    if(cancelled)throw Error('cancelled');
-    const before=assistantMetrics();const loc=locate();send=sendControl(loc);
-    if(location.pathname!=='/'||!loc.editor||text(loc.editor)!==normalize(TEST)||!send.button||stopControls(loc).length||before.count!==0)throw Error('pre_send_state_changed');
-    report.send_clicks=1;event('send_clicked',{strategy:send.strategy});send.button.click();
-    let previous=before, generationProof=null;
-    await until(()=>{
-      const l=locate(),a=assistantMetrics();
-      if(stopControls(l).length){generationProof='visible_stop_control';return true;}
-      if(a.count>before.count&&a.busy){generationProof='assistant_busy';return true;}
-      if(a.count>before.count&&a.count===previous.count&&a.length>previous.length){generationProof='assistant_text_length_increasing_without_stop_control';return true;}
-      previous=a;return false;
-    },180000,'generation_state_not_observed',80);
-    snapshot(3,generationProof);stageIndex=3;progress('生成状态已采集，等待回复完成…');
-    let stableSince=0,lastKey='';
-    await until(()=>{
-      const l=locate(),a=assistantMetrics();
-      const key=`${a.count}:${a.length}:${pageKind()}`;
-      if(!l.editor||!l.footer||stopControls(l).length||a.busy||a.count<=before.count||!a.length||text(l.editor)||pageKind()!=='conversation'){stableSince=0;lastKey=key;return false;}
-      if(key!==lastKey||!stableSince){stableSince=Date.now();lastKey=key;return false;}
-      return Date.now()-stableSince>=5000;
-    },300000,'completion_state_not_verified',250);
-    snapshot(4,'conversation_editor_empty_no_stop_assistant_length_stable_5s');
+    await confirmStage(1,'请观察新聊天空闲输入框；确认空白且没有正在进行的回复后，点击确认。脚本不会覆盖已有草稿。',()=>location.pathname==='/'&&!assistantMetrics().count&&!stopControls(locate()).length&&(!locate().editor||!text(locate().editor)));
+    stageIndex=1;
+    progress('正在尝试输入测试文字…');
+    const idle=locate();
+    if(idle.editor&&!text(idle.editor)&&location.pathname==='/'&&!stopControls(idle).length){
+      try{insertPrompt(idle.editor);event('auto_insert_attempted');}catch{event('auto_insert_unavailable');}
+    }
+    await confirmStage(2,'请确认输入框中已经输入测试文字、尚未发送。如脚本没有填入，请手动输入：'+TEST+
+      ' 确认后脚本仅在能安全识别这条测试消息及唯一发送按钮时自动发送。');
+    stageIndex=2;
+    // Auto-send only once, only for the exact synthetic test prompt. If
+    // recognition fails, let the user click the real send button manually.
+    const loc=locate(),send=sendControl(loc);
+    let sent=false;
+    if(!cancelled&&location.pathname==='/'&&loc.editor&&text(loc.editor)===normalize(TEST)&&send.button&&
+        !stopControls(loc).length&&assistantMetrics().count===0){
+      report.send_clicks=1;event('send_clicked',{strategy:send.strategy});sent=true;
+      send.button.click();
+    }else event('auto_send_unavailable_manual_required');
+    // Keep a separate early observation even if the operator reacts after
+    // the stop button has already disappeared. It is never labeled confirmed.
+    let early=null;
+    const observer=new MutationObserver(()=>{
+      if(early||cancelled)return;
+      try{
+        const l=locate();
+        if(stopControls(l).length||assistantMetrics().busy)
+          early=snapshot(3,'automatic_generation_hint',{preview:true});
+      }catch{}
+    });
+    observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['aria-busy','aria-label','disabled','data-state']});
+    try{
+      if(stopControls(locate()).length)early=snapshot(3,'automatic_generation_hint',{preview:true});
+      await confirmStage(3,(sent?'测试消息已点击发送，请勿重复发送。':'自动发送未执行；请确认测试文字后手动点击一次发送。')+
+        ' 看到正在思考或生成回复时，立即点击确认；即使脚本未识别停止按钮也可以继续。');
+      report.manual_send_confirmed=!sent;
+    }finally{
+      observer.disconnect();
+      if(early)entries.push({name:'03-generation-automatic-hint.json',content:JSON.stringify(early,null,2)});
+    }
+    stageIndex=3;
+    await confirmStage(4,'请等待回复彻底结束、页面回到空闲输入框状态，再点击确认。无需等待脚本识别助手消息或停止按钮，也没有自动完成超时。');
     report.result='complete';stageIndex=4;progress('四项证据采集完成，正在导出 ZIP…');
   }catch(err){
     report.result=cancelled?'cancelled':'partial';report.errors.push({stage:stageIndex+1,code:typeof err?.message==='string'&&/^[a-z0-9_]+$/i.test(err.message)?err.message:'unexpected_error'});
@@ -199,7 +243,7 @@
     progress('未能完成全部状态，已保留部分证据：'+report.errors.at(-1).code,true);
   }finally{
     report.finished_at=new Date().toISOString();report.elapsed_ms=elapsed();
-    ui('cancel').disabled=true;ui('export').disabled=false;ui('close').disabled=false;
+    ui('confirm').hidden=true;ui('retry').hidden=true;ui('cancel').disabled=true;ui('export').disabled=false;ui('close').disabled=false;
     try{exportZip();}catch{ui('msg').textContent+=' 自动导出失败，请点击重新导出。';}
     if(downloaded&&report.result==='complete')progress('全部 4 项完成，ZIP 已触发浏览器下载。');
     else if(downloaded)ui('msg').textContent+=' 已触发部分诊断包下载。';
