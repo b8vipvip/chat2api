@@ -137,7 +137,18 @@
     }
     if (!isSafe(result)) {
       state.tool_isolation_failures += 1;
+      const probe = result?.composer_probe || {};
+      const composerProbe = {};
+      for (const field of ["candidate_matches","visible_editor_matches","dialog_editor_matches","layoutless_scope_matches","control_matches"]) {
+        if (Number.isFinite(probe[field])) composerProbe[field] = Math.max(0, Math.min(10000, Math.floor(probe[field])));
+      }
+      for (const field of ["login_composer_ready","login_detector_available"]) {
+        if (typeof probe[field] === "boolean") composerProbe[field] = probe[field];
+      }
+      if (["not_found","explicit_scope","canonical_form","control_form","control_scope"].includes(probe.strategy))
+        composerProbe.strategy = probe.strategy;
       const details = {
+        composer_probe: composerProbe,
         received_response: Boolean(result),
         preflight_attempts: attempts,
         composer_present: result?.composer_present === true,

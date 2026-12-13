@@ -134,6 +134,27 @@ assert.equal(blocked.isolationChecks,3);
 assert.equal(blocked.failure.routingDiagnostics.worker_tool_isolation_preflight_v49.selected_app_controls,1);
 assert.equal(blocked.failure.routingDiagnostics.worker_tool_isolation_preflight_v49.preflight_attempts,3);
 assert.equal(blocked.state.last.ok,false,"a real selected app is never permitted after retries");
+
+// Diagnostic evidence must survive the actual background rejection path,
+// without exporting page text, URLs, or arbitrary nested fields.
+const missingComposer=await runScenario({hotHealWorks:true,expectIsolationFailure:true,
+  isolationReplies:[{safe_to_dispatch:false,composer_present:false,composer_probe:{
+    candidate_matches:3,visible_editor_matches:2,dialog_editor_matches:0,
+    layoutless_scope_matches:0,control_matches:0,login_composer_ready:true,
+    login_detector_available:true,strategy:"not_found",page_text:"private draft",
+    document_url:"https://example.invalid/private",arbitrary:{secret:true},
+  }}]});
+const evidence=missingComposer.failure.routingDiagnostics.worker_tool_isolation_preflight_v49;
+assert.equal(evidence.composer_present,false);
+assert.equal(evidence.composer_probe.visible_editor_matches,2);
+assert.equal(evidence.composer_probe.login_composer_ready,true);
+assert.equal(evidence.composer_probe.strategy,"not_found");
+assert.equal("page_text" in evidence.composer_probe,false);
+assert.equal("document_url" in evidence.composer_probe,false);
+assert.equal("arbitrary" in evidence.composer_probe,false);
+assert.equal(missingComposer.state.last.tool_preflight.composer_probe.visible_editor_matches,2);
+assert.equal(missingComposer.isolationChecks,3);
+
 const loading = await runScenario({ hotHealWorks: false });
 assert.equal(loading.reloads, 1, "reload remains a bounded fallback when hot-heal cannot establish the epoch");
 assert.equal(loading.state.last?.ok, true);
@@ -213,6 +234,8 @@ assert.equal(snapshot().modules.draft_pool_guard_v1,false);
 contractContext.__CHAT2API_TOOL_ISOLATION_V49__={version:49,composerGuardRevision:1};
 assert.equal(snapshot().modules.tool_isolation_composer_guard_v1,false,"regressed v1 guard must not pass current contract");
 contractContext.__CHAT2API_TOOL_ISOLATION_V49__={version:49,composerGuardRevision:2};
+assert.equal(snapshot().modules.tool_isolation_composer_guard_v1,false,"v2 rejects layoutless composer scopes");
+contractContext.__CHAT2API_TOOL_ISOLATION_V49__={version:49,composerGuardRevision:3};
 contractContext.__CHAT2API_DRAFT_OWNERSHIP_V44__={poolDraftStatus(){}};
 assert.equal(snapshot().modules.tool_isolation_composer_guard_v1,true);
 assert.equal(snapshot().modules.draft_pool_guard_v1,true);

@@ -139,14 +139,14 @@ test("Worker preflight requires a composer and no unresolved connected app surfa
 
 
 test("alternate composer structures retain full connected-app isolation", () => {
-  const start=isolationSource.indexOf("  function composerRoot()");
+  const start=isolationSource.indexOf("  function composerRoot(");
   const end=isolationSource.indexOf("  function isSelectedAppControl(",start);
   assert.ok(start>=0 && end>start);
   const inspectStart=isolationSource.indexOf("  function inspectSurfaces(");
   const inspectEnd=isolationSource.indexOf("  function scan(",inspectStart);
-  function fixture({id="",kind="lexical",control=true,semantic=false,hiddenControl=false,explicit=false,hidden=false,dialog=false,chip=false}={}){
+  function fixture({id="",kind="lexical",control=true,semantic=false,hiddenControl=false,explicit=false,hidden=false,dialog=false,chip=false,layoutless=false,hiddenScope=false}={}){
     const body={}, docRoot={};
-    const root={parentElement:body,querySelectorAll:selector=>control && (!semantic || selector.includes("Start voice mode"))?[{hidden:hiddenControl}]:[],contains:()=>true};
+    const root={parentElement:body,layoutless,closest:()=>hiddenScope?{}:null,querySelectorAll:selector=>control && (!semantic || selector.includes("Start voice mode"))?[{hidden:hiddenControl}]:[],contains:()=>true};
     const wrapper={parentElement:root,querySelectorAll:()=>[]};
     const editor={id,parentElement:wrapper,hidden,closest(selector){
       if(selector.includes("role='dialog'"))return dialog?{}:null;
@@ -158,7 +158,7 @@ test("alternate composer structures retain full connected-app isolation", () => 
       if(kind==="textarea")return selector==="textarea[placeholder]"?[editor]:[];
       return selector.includes("data-lexical-editor")?[editor]:[];
     }};
-    const context={document,visible:n=>!n.hidden,selectedAppControls:r=>r&&chip?[{}]:[],
+    const context={document,visible:n=>!n.hidden&&!n.layoutless,getComputedStyle:n=>({display:n.layoutless?"contents":"block",visibility:"visible",opacity:"1"}),selectedAppControls:r=>r&&chip?[{}]:[],
       candidateRoots:()=>[],classify:()=>null};
     return vm.runInNewContext(isolationSource.slice(start,end)+isolationSource.slice(inspectStart,inspectEnd)+"\ninspectSurfaces()",context);
   }
@@ -173,4 +173,9 @@ test("alternate composer structures retain full connected-app isolation", () => 
   assert.equal(fixture({hidden:true}).safe_to_dispatch,false);
   assert.equal(fixture({dialog:true}).safe_to_dispatch,false);
   assert.equal(fixture({chip:true}).safe_to_dispatch,false,"alternate composer still blocks provider chips");
+  assert.equal(fixture({explicit:true,layoutless:true,control:false}).safe_to_dispatch,true,"visible editor inside layoutless explicit scope");
+  assert.equal(fixture({id:"prompt-textarea",layoutless:true,control:false}).safe_to_dispatch,true,"canonical form needs no layout box");
+  assert.equal(fixture({layoutless:true}).safe_to_dispatch,true,"visible chat controls inside layoutless wrapper");
+  assert.equal(fixture({explicit:true,layoutless:true,chip:true}).safe_to_dispatch,false,"layoutless scope still scans provider chips");
+  assert.equal(fixture({explicit:true,layoutless:true,hiddenScope:true}).safe_to_dispatch,false,"hidden or inert scope cannot qualify");
 });
