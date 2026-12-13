@@ -3787,14 +3787,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         effective_model = body.model
 
-        async def select_worker():
+        async def select_worker(resolve):
             nonlocal effective_model
             selected, effective_model = await select_external_text_worker(
-                lambda: resolve_client_with_reconnect_grace(
-                    requested_client,
-                    allow_reconnect_grace=request.scope.get("chat2api_mode1_web_chat") is not True,
-                    avoid_busy=request.scope.get("chat2api_mode1_web_chat") is True,
-                ),
+                resolve,
                 path=request.url.path, model=body.model, pinned=bool(requested_client),
                 internal=bool(request.scope.get("chat2api_mode1_web_chat") is True
                               or request.scope.get("chat2api_plugin_execution") is True),
@@ -3804,7 +3800,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return selected
 
         try:
-            client_id = await await_worker_admission_or_cancel(select_worker, web_chat_cancel_signal)
+            client_id = await await_worker_admission_or_cancel(
+                lambda: select_worker(
+                    lambda: resolve_client_with_reconnect_grace(
+                        requested_client,
+                        allow_reconnect_grace=request.scope.get("chat2api_mode1_web_chat") is not True,
+                        avoid_busy=request.scope.get("chat2api_mode1_web_chat") is True,
+                    ),
+                ),
+                web_chat_cancel_signal,
+            )
             if web_chat_cancel_signal is not None and web_chat_cancel_signal.requested.is_set():
                 raise WebChatAdmissionCancelled()
             await telemetry.update(request_id, {
