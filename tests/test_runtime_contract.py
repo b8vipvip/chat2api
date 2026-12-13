@@ -990,3 +990,59 @@ def test_worker_resource_diagnostic_stop_export_contract_is_advertised():
     assert 'return resourceToolStart();' in ui
     assert 'encodeURIComponent(item.job_id)+"/cancel",{method:"POST"}' in ui
     assert 'await resourceToolDownload(resourceLatestCompletedJob);' in ui
+
+
+def test_responsive_composer_blocks_unverified_terminal_until_live_idle():
+    """The missing Stop button alone cannot end a still-busy native request."""
+    import subprocess
+
+    script = r"""
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const request = fs.readFileSync(process.argv[1], "utf8");
+const section = (start, end) => {
+    const a = request.indexOf(start), b = request.indexOf(end, a + 1);
+    assert.ok(a >= 0 && b > a, "request-v6 must own the tested terminal gate");
+    return request.slice(a, b);
+};
+let composerBusy = false, nativeWorking = false, legacyStop = false;
+const ctx = {
+    stopButton: () => legacyStop,
+    __CHAT2API_LOGIN_DETECTOR_V27__: {composerGenerationBusy: () => composerBusy},
+    __CHAT2API_GENERATION_LIVENESS_V49__: {
+        nativeStatus: () => ({kind: nativeWorking ? "working" : "idle"}),
+    },
+};
+vm.runInNewContext(
+    section("  const isGenerating =", "  // Request-scoped editor content") +
+    section("  function unverifiedNetworkFailureReady(", "  const shortReplyStabilityPolicy") +
+    "\nthis.policy = (active, now) => unverifiedNetworkFailureReady(" +
+    "active, now, upstreamStillWorking(), isGenerating());", ctx
+);
+const now = 90000;
+const active = {
+    networkStreamSeen: true,
+    networkStreamEndedWithoutTerminalAt: now - 40000,
+    networkObservedAt: now - 40000,
+    networkStreamResponseId: "fixture-stream",
+    networkUnverifiedStreamId: "fixture-stream",
+};
+const ready = () => ctx.policy(active, now);
+composerBusy = true;
+assert.equal(ready(), false, "busy responsive composer without Stop must keep request alive");
+composerBusy = false;
+assert.equal(ready(), true, "idle composer preserves the normal quiet-network failure");
+nativeWorking = true;
+assert.equal(ready(), false, "independent native working evidence still protects the request");
+nativeWorking = false;
+legacyStop = true;
+assert.equal(ready(), false, "legacy Stop still protects the request");
+legacyStop = false;
+assert.equal(ready(), true, "working state is re-read, not latched");
+"""
+    result = subprocess.run(
+        ["node", "-e", script, str(ROOT / "chrome_extension/content_request_v6.js")],
+        cwd=ROOT, capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
