@@ -1188,6 +1188,34 @@ def test_native_modal_dialog_portal_focus_and_cleanup_across_browser_engines() -
                         document.activeElement===outside && !preCloseOverlay.isConnected &&
                         document.querySelector('.native-dialog-portal-overlay')?.hidden===true &&
                         calls.length===2;
+                      // The stale action remains physically mounted until the observer runs.
+                      const otherHost=document.createElement('div');
+                      document.body.appendChild(otherHost);
+                      const childCalls=[];
+                      let acknowledge;
+                      const ownerReady=renderer.renderNativeSnapshot(host,snapshot,[],payload=>{
+                        childCalls.push(payload);
+                        return new Promise(resolve=>{acknowledge=resolve;});
+                      });
+                      const orphanPortal=[...document.querySelectorAll('.native-dialog-portal-overlay')].at(-1);
+                      const ownerActions=orphanPortal.querySelectorAll('.native-action-control');
+                      ownerActions[0].click();
+                      const submittedBeforeOrphan=ownerReady && childCalls.length===1 && !!acknowledge;
+                      const siblingReady=renderer.renderNativeSnapshot(otherHost,snapshot,[],payload=>{
+                        childCalls.push(payload);
+                        return {ok:true};
+                      });
+                      const siblingPortal=[...document.querySelectorAll('.native-dialog-portal-overlay')].at(-1);
+                      host.querySelector('.native-dialog-portal-placeholder').remove();
+                      ownerActions[1].click();
+                      const orphanActionIgnored=orphanPortal.isConnected && childCalls.length===1;
+                      siblingPortal.querySelector('.native-action-control').click();
+                      const siblingActionWorked=siblingReady && childCalls.length===2 &&
+                        childCalls[1].action==='activate';
+                      acknowledge?.({ok:true,persisted:false});
+                      await Promise.resolve();
+                      const orphanAckIgnored=!ownerActions[0].hasAttribute('title') &&
+                        !orphanPortal.isConnected && siblingPortal.isConnected;
                       return {
                         rendered,overlayInBody:overlayInitiallyInBody,
                         overlayParentTag:overlayParentTagAtMount,bodyPresent:bodyPresentAtMount,
@@ -1197,6 +1225,7 @@ def test_native_modal_dialog_portal_focus_and_cleanup_across_browser_engines() -
                         reopenedOk,backdropClosed,backdropFocus,orphanEventsIgnored,orphanPruned,
                         focusFixtureReady,focusEntered,focusRetained,externalFocusEntered,externalFocusRetained,
                         orphanStillMounted,orphanClosedFocusRetained,
+                        submittedBeforeOrphan,orphanActionIgnored,siblingActionWorked,orphanAckIgnored,
                       };
                     }""",
                     snapshot,
@@ -1224,6 +1253,10 @@ def test_native_modal_dialog_portal_focus_and_cleanup_across_browser_engines() -
                 assert result["externalFocusRetained"] is True, browser_type.name
                 assert result["orphanStillMounted"] is True, browser_type.name
                 assert result["orphanClosedFocusRetained"] is True, browser_type.name
+                assert result["submittedBeforeOrphan"] is True, browser_type.name
+                assert result["orphanActionIgnored"] is True, browser_type.name
+                assert result["siblingActionWorked"] is True, browser_type.name
+                assert result["orphanAckIgnored"] is True, browser_type.name
             finally:
                 browser.close()
 
