@@ -21,7 +21,7 @@
   const POLL_MS = 125;
   const STARTUP_RECOVERY_MS = 90 * 1000;
   const state = {
-    version: 44, listener: null, recovered: 0, cleanedOnFailure: 0,
+    version: 44, composerAuthorityRevision: 1, listener: null, recovered: 0, cleanedOnFailure: 0,
     retainedAfterUnconfirmedSubmit: 0, dispatchingRequestId: "",
     humanComposerInteractionAt: 0,
     tabId: null, windowId: null, managed: false, managedSource: "", poolMember: false,
@@ -116,11 +116,18 @@
   }
 
   function composerRoot() {
+    const authority=globalThis.__CHAT2API_LOGIN_DETECTOR_V27__;
+    if(authority?.resolveComposer)return authority.resolveComposer().scope || null;
     return [...document.querySelectorAll("form[data-type='unified-composer'], form")]
       .find(form => visible(form) && form.querySelector?.("#prompt-textarea,textarea,[contenteditable='true']")) || document;
   }
 
   function composer() {
+    const authority=globalThis.__CHAT2API_LOGIN_DETECTOR_V27__;
+    if(authority?.resolveComposer){
+      const resolution=authority.resolveComposer();
+      return resolution.scanRoot ? resolution.editor : null;
+    }
     const root = composerRoot();
     for (const selector of [
       "#prompt-textarea",
@@ -185,7 +192,7 @@
 
   function removeAutomationAttachmentChips() {
     let removed = 0;
-    for (const button of composerRoot().querySelectorAll("button")) {
+    for (const button of composerRoot()?.querySelectorAll("button") || []) {
       if (!visible(button)) continue;
       const label = normalize(`${button.getAttribute?.("aria-label") || ""} ${button.title || ""}`);
       if (!/(remove|delete|clear).{0,30}(file|attachment|image)|删除.{0,10}(文件|附件|图片)|移除.{0,10}(文件|附件|图片)/i.test(label)) continue;
