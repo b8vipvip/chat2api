@@ -167,6 +167,13 @@
       if(!resolution.scanRoot || !resolution.editor || (composer && composer!==resolution.editor))return null;
       const root=resolution.scope || resolution.scanRoot;
       const semantic=[...root.querySelectorAll("button[data-testid='send-button'],button[aria-label='Send prompt'],button[aria-label='Send message'],button[aria-label*='发送提示'],button[aria-label*='发送消息']")].filter(visible);
+      // The responsive Chinese UI uses an exact Send label and a real submit button.
+      // Only accept it within a verified local scope, never a document-wide scan.
+      if(resolution.scope){
+        for(const button of root.querySelectorAll("button[type=\'submit\'][aria-label=\'发送\']")){
+          if(visible(button) && !button.closest?.("[hidden],[inert],[aria-hidden=\'true\'],[role=\'dialog\'],[aria-modal=\'true\']") && !semantic.includes(button))semantic.push(button);
+        }
+      }
       if(semantic.length)return semantic.length===1?semantic[0]:null;
       // No arbitrary submit button or broad text match in an unscoped page.
       if(!resolution.scope)return null;
@@ -223,7 +230,10 @@
     return null;
   }
 
-  const isGenerating = () => Boolean(stopButton());
+  const isGenerating = () => {
+    const authority=globalThis.__CHAT2API_LOGIN_DETECTOR_V27__;
+    return Boolean(authority?.composerGenerationBusy?.() || stopButton());
+  };
 
   // A redesigned ChatGPT page can continue its reasoning after removing the
   // Stop button. Re-read the live status immediately before DOM-only terminal
