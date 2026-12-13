@@ -19,8 +19,19 @@ const button = {
   scrollIntoView(){},
   click() { clickCount++; text = ""; editor.textContent = ""; },
 };
+const composerAuthority={
+  composerAuthorityRevision:1,
+  resolveComposer:()=>({editor,scope:editor,scanRoot:editor}),
+};
+const isolationAuthority={
+  composerGuardRevision:4,
+  inspectSurfaces:()=>({safe_to_dispatch:true,selected_app_controls:0,unresolved_connection_dialogs:0}),
+};
 const ctx = {
-  globalThis:{}, state:{active:null}, Date, Math, String, Number, Boolean, performance:{now:()=>123},
+  globalThis:{
+    __CHAT2API_LOGIN_DETECTOR_V27__:composerAuthority,
+    __CHAT2API_TOOL_ISOLATION_V49__:isolationAuthority,
+  }, state:{active:null}, Date, Math, String, Number, Boolean, performance:{now:()=>123},
   document:{visibilityState:"visible",hasFocus:()=>true},
   composerHoldingPrompt:()=>editor, findComposer:()=>editor,
   sendButton:()=>button,
@@ -84,6 +95,26 @@ await assert.rejects(ctx.globalThis.submit({...active,requestId:"req_hidden"}),
 assert.equal(clickCount, 1);
 assert.ok(traces.some(item=>item.stage==="send-readiness-failed"
   && item.details.send_page_visibility_state==="hidden"));
+// Exercise the final authorization barrier, not just the earlier ready probe.
+ctx.document.visibilityState="visible";
+ctx.document.hasFocus=()=>true;
+for(const scenario of ["missing-authority","changed-editor","missing-isolation","selected-app","connection-dialog","unsafe"]){
+  text="exact prompt";editor.textContent=text;traces.length=0;
+  ctx.globalThis.__CHAT2API_LOGIN_DETECTOR_V27__=scenario==="missing-authority"?undefined:
+    scenario==="changed-editor"?{resolveComposer:()=>({editor:{},scanRoot:editor})}:composerAuthority;
+  ctx.globalThis.__CHAT2API_TOOL_ISOLATION_V49__=scenario==="missing-isolation"?undefined:
+    {inspectSurfaces:()=>({safe_to_dispatch:scenario!=="unsafe",
+      selected_app_controls:scenario==="selected-app"?1:0,
+      unresolved_connection_dialogs:scenario==="connection-dialog"?1:0})};
+  const request={...active,requestId:"req_"+scenario,submitStartedAt:0};
+  await assert.rejects(ctx.globalThis.submit(request),error=>error.code==="worker_pre_submit_authority_changed");
+  assert.equal(clickCount,1,scenario+" must not click");
+  assert.equal(request.submitStartedAt,0,scenario+" must remain unsent");
+  assert.equal(text,"exact prompt",scenario+" must preserve draft");
+  assert.equal(traces.some(item=>item.stage==="clicked"||item.stage==="confirmed"),false);
+}
+ctx.globalThis.__CHAT2API_LOGIN_DETECTOR_V27__=composerAuthority;
+ctx.globalThis.__CHAT2API_TOOL_ISOLATION_V49__=isolationAuthority;
 // Exercise the real draft matcher with the logged length and four inserted
 // layout spaces. A missed page event and an unsuccessful early recovery must
 // both still permit one guarded recovery at the point of submission.

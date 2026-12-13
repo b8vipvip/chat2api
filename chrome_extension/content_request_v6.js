@@ -15,7 +15,7 @@
   // separately so a retained tab with an old request-v6 listener cannot pass
   // a newly injected bundle marker after an extension update.
   const state = { active: null, listener: null, contract: null, revision: 69,
-    nativeScopeGateRevision: 287, nativeMessageIdentityRevision: 291 };
+    nativeScopeGateRevision: 287, nativeMessageIdentityRevision: 291, composerAuthorityRevision: 1 };
   globalThis[KEY] = state;
 
   const normalize = value => String(value || "")
@@ -55,6 +55,8 @@
   }
 
   function composerRoot() {
+    const authority = globalThis.__CHAT2API_LOGIN_DETECTOR_V27__;
+    if (authority?.resolveComposer) return authority.resolveComposer().scope || null;
     return [...document.querySelectorAll("form[data-type='unified-composer'], form")]
       .find(form => visible(form) && form.querySelector("#prompt-textarea,textarea,[contenteditable='true']")) || null;
   }
@@ -68,6 +70,11 @@
   ];
 
   function findComposer() {
+    const authority = globalThis.__CHAT2API_LOGIN_DETECTOR_V27__;
+    if (authority?.resolveComposer) {
+      const resolution=authority.resolveComposer();
+      return resolution.scanRoot ? resolution.editor : null;
+    }
     const root = composerRoot() || document;
     for (const selector of COMPOSER_SELECTORS) {
       const found = [...root.querySelectorAll(selector)].find(visible);
@@ -77,6 +84,11 @@
   }
 
   function composerCandidates(active = null) {
+    const authority = globalThis.__CHAT2API_LOGIN_DETECTOR_V27__;
+    if (authority?.resolveComposer) {
+      const resolution=authority.resolveComposer();
+      return resolution.scanRoot && resolution.editor ? [resolution.editor] : [];
+    }
     const result = [];
     const seen = new Set();
     const add = element => {
@@ -149,6 +161,22 @@
   }
 
   function sendButton(composer = null) {
+    const authority=globalThis.__CHAT2API_LOGIN_DETECTOR_V27__;
+    if(authority?.resolveComposer){
+      const resolution=authority.resolveComposer();
+      if(!resolution.scanRoot || !resolution.editor || (composer && composer!==resolution.editor))return null;
+      const root=resolution.scope || resolution.scanRoot;
+      const semantic=[...root.querySelectorAll("button[data-testid='send-button'],button[aria-label='Send prompt'],button[aria-label='Send message'],button[aria-label*='发送提示'],button[aria-label*='发送消息']")].filter(visible);
+      if(semantic.length)return semantic.length===1?semantic[0]:null;
+      // No arbitrary submit button or broad text match in an unscoped page.
+      if(!resolution.scope)return null;
+      if(String(root.tagName||"").toUpperCase()==="FORM"){
+        const submit=[...root.querySelectorAll("button[type='submit']")].filter(visible);
+        if(submit.length)return submit.length===1?submit[0]:null;
+      }
+      const fallback=[...root.querySelectorAll("button")].filter(button=>visible(button)&&/send prompt|send message|发送提示|发送消息|发送$/i.test(labelOf(button)));
+      return fallback.length===1?fallback[0]:null;
+    }
     const root = composer?.closest?.("form[data-type='unified-composer'], form") || composerRoot() || document;
     for (const selector of [
       "button[data-testid='send-button']",
@@ -2607,8 +2635,21 @@
       assertUiMutationLease(active);
       active.promptComposer = ready.current;
       refreshAssistantBaseline(active);
-      active.submitStartedAt = Date.now();
       ready.button.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      // The pool's standby proof is not a request-level authorization.
+      // Revalidate the exact editor and tool surfaces synchronously at submit.
+      const authority=globalThis.__CHAT2API_LOGIN_DETECTOR_V27__;
+      const current=authority?.resolveComposer?.();
+      const isolation=globalThis.__CHAT2API_TOOL_ISOLATION_V49__?.inspectSurfaces?.();
+      if (!current?.scanRoot || current.editor!==ready.current ||
+          sendButton(current.editor)!==ready.button ||
+          isolation?.safe_to_dispatch!==true || isolation.selected_app_controls!==0 ||
+          isolation.unresolved_connection_dialogs!==0) {
+        const error=new Error("Worker request pre-submit composer or tool-isolation proof changed; prompt kept unsent");
+        error.code="worker_pre_submit_authority_changed";
+        throw error;
+      }
+      active.submitStartedAt = Date.now();
       ready.button.click();
       await diagnostic(active, "clicked", {
         send_prompt_match: ready.promptMatch,

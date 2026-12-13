@@ -237,6 +237,12 @@ contractContext.__CHAT2API_TOOL_ISOLATION_V49__={version:49,composerGuardRevisio
 assert.equal(snapshot().modules.tool_isolation_composer_guard_v1,false,"v2 rejects layoutless composer scopes");
 contractContext.__CHAT2API_TOOL_ISOLATION_V49__={version:49,composerGuardRevision:3};
 contractContext.__CHAT2API_DRAFT_OWNERSHIP_V44__={poolDraftStatus(){}};
+assert.equal(snapshot().modules.tool_isolation_composer_guard_v1,false,"v3 independent resolver is not current");
+contractContext.__CHAT2API_TOOL_ISOLATION_V49__={version:49,composerGuardRevision:4};
+contractContext.__CHAT2API_LOGIN_DETECTOR_V27__={composerAuthorityRevision:1,resolveComposer(){}};
+contractContext.__CHAT2API_REQUEST_CONTENT_V6__.composerAuthorityRevision=1;
+assert.equal(snapshot().modules.tool_isolation_composer_guard_v1,false,"retained independent draft controller must not pass");
+contractContext.__CHAT2API_DRAFT_OWNERSHIP_V44__.composerAuthorityRevision=1;
 assert.equal(snapshot().modules.tool_isolation_composer_guard_v1,true);
 assert.equal(snapshot().modules.draft_pool_guard_v1,true);
 delete contractContext.__CHAT2API_NATIVE_MESSAGE_IDENTITY_V291__;

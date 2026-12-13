@@ -416,6 +416,16 @@
     const id = Number(tabId);
     if (!Number.isInteger(id)) throw new Error("Persistent ChatGPT runtime preflight requires a valid tab id");
     state.runtimeChecks += 1;
+    if (!state.runtimeDocumentEpoch.has(id)) state.runtimeDocumentEpoch.set(id, {});
+    const epoch = state.runtimeDocumentEpoch.get(id);
+    const currentEpoch = () => state.runtimeDocumentEpoch.get(id) === epoch;
+    const assertCurrentEpoch = () => {
+      if (!currentEpoch()) {
+        const error = new Error("Window readiness proof belongs to a superseded document");
+        error.code = "worker_readiness_epoch_changed";
+        throw error;
+      }
+    };
     try {
       const loadingSince = state.runtimeLoadingSince.get(id);
       if (settledLoading) {
@@ -426,8 +436,16 @@
           error.code = "worker_stalled_loading_unverified";
           throw error;
         }
-      } else if (typeof ensureContent === "function") await ensureContent(id);
+      } else {
+        if (typeof ensureContent !== "function" || await ensureContent(id) !== true) {
+          const error = new Error("Current Worker runtime proof unavailable");
+          error.code = "worker_runtime_preflight_unavailable";
+          throw error;
+        }
+      }
+      assertCurrentEpoch();
       const draft=await readVerifiedStandbyDraft(id);
+      assertCurrentEpoch();
       if(draft?.ok!==true || draft.revision!==1 || draft.standby_ready!==true) {
         if(draft?.ok===true && draft.composer_present===true && draft.composer_empty===false) state.dirtyStandbyTabs.add(id);
         const error=new Error("Persistent ChatGPT composer is not verified empty; standby remains unavailable");
@@ -446,10 +464,12 @@
       state.runtimeRetryAfter.delete(id);
       return true;
     } catch (error) {
+      // A superseded operation may not overwrite the new document’s proof.
+      if (!currentEpoch()) throw error;
       state.runtimeReadyTabs.set(id, false);
       state.runtimeFailures += 1;
       const known = ["chatgpt_runtime_preflight_budget","worker_tool_isolation_preflight_failed",
-        "worker_standby_draft_unready","worker_stalled_loading_unverified"];
+        "worker_standby_draft_unready","worker_stalled_loading_unverified","worker_runtime_preflight_unavailable"];
       const code = known.includes(error?.code) ? error.code : "runtime_unknown_failure";
       const evidence = error?.poolDiagnostic || {};
       const tools = error?.routingDiagnostics?.worker_tool_isolation_preflight_v49 || {};
@@ -645,23 +665,22 @@
     }
 
     const results = await Promise.all(candidates.map(async row => {
+      if (!state.runtimeDocumentEpoch.has(row.tab_id)) state.runtimeDocumentEpoch.set(row.tab_id, {});
+      const epoch = state.runtimeDocumentEpoch.get(row.tab_id);
       try {
         if (row.status === "loading") await verifyRuntimeAndDraft(row.tab_id, true);
         else await ensureRuntimeCurrent(row.tab_id);
-        return { row, ok: true };
+        return { row, epoch, ok: true };
       } catch (error) {
-        return { row, ok: false, error: String(error?.message || error || "runtime-unavailable") };
+        return { row, epoch, ok: false, error: String(error?.message || error || "runtime-unavailable") };
       }
     }));
 
-    let current = rows.slice();
     let failed = 0;
     for (const result of results) {
       const row = result.row;
-      if (result.ok) {
-        current = current.map(item => item.tab_id === row.tab_id ? { ...item, runtime_ready: true } : item);
-        continue;
-      }
+      if (state.runtimeDocumentEpoch.get(row.tab_id) !== result.epoch) continue;
+      if (result.ok) continue;
       failed += 1;
       state.runtimeLastFailure = {tab_id: row.tab_id, window_id: row.window_id,
         reason: String(result.error || "runtime-unavailable").slice(0, 400), at_ms: Date.now()};
@@ -669,8 +688,10 @@
       // Runtime failure is not a physical-window retirement signal. Preserve
       // the existing page, mark it unready and retry after cooldown; otherwise
       // a slow Windows browser loops through close/create before it can load.
-      current = current.map(item => item.tab_id === row.tab_id ? { ...item, runtime_ready: false } : item);
     }
+    // Async result rows are evidence only. The current pool record is the
+    // single terminal authority, including invalidations during the batch.
+    const current = rows.map(row => ({...row, runtime_ready: state.runtimeReadyTabs.get(row.tab_id) === true}));
     return { rows: current, checked: candidates.length, failed, closed: 0,
       deferred, skipped: false, reason };
   }
@@ -1178,6 +1199,7 @@
         throw conflict;
       }
       if (existing) {
+        const claimEpoch=state.runtimeDocumentEpoch.get(existing.id);
         try {
           const completedAt = Number(state.runtimePageCompleteAt.get(existing.id) || 0);
           if ((existing.status && existing.status !== "complete") ||
@@ -1192,8 +1214,10 @@
           // A leased route remains owned by its API key even when the browser
           // is slow or its runtime preflight temporarily fails. A failed probe
           // cannot close the tab and destroy an in-progress ChatGPT navigation.
-          state.runtimeReadyTabs.set(existing.id, false);
-          state.runtimeRetryAfter.set(existing.id, Date.now() + RUNTIME_RETRY_COOLDOWN_MS);
+          // Claim failure cannot publish a competing readiness terminal.
+          // The verifier owns its terminal; a superseded claim is evidence only.
+          if(state.runtimeDocumentEpoch.get(existing.id)===claimEpoch && state.runtimeReadyTabs.get(existing.id)!==true)
+            state.runtimeRetryAfter.set(existing.id, Date.now() + RUNTIME_RETRY_COOLDOWN_MS);
           const unavailable = new Error("Leased ChatGPT page is still loading or its Worker runtime is not ready");
           unavailable.code = "worker_window_runtime_pending";
           unavailable.retry_after_ms = RUNTIME_RETRY_COOLDOWN_MS;
@@ -1293,6 +1317,7 @@
       ownsTab(id).then(owned=>{
         if(!owned)return;
         if(message.dirty===true){
+          state.runtimeDocumentEpoch.set(id, {});
           state.runtimeReadyTabs.delete(id);
           state.dirtyStandbyTabs.add(id);
         }else if(message.dirty===false){
@@ -1323,6 +1348,7 @@
       state.runtimeLoadingSince.delete(id);
       if (changeInfo.status === "loading") state.runtimeLoadingSince.set(id, Date.now());
       state.runtimeRetryAfter.delete(id);
+      state.runtimeFailureByTab.delete(id);
     }
     if (changeInfo.status === "complete") {
       state.runtimeDocumentEpoch.set(id, {});
@@ -1330,6 +1356,7 @@
       state.runtimeReadyTabs.delete(id);
       state.runtimePageCompleteAt.set(id, Date.now());
       state.runtimeRetryAfter.delete(id);
+      state.runtimeFailureByTab.delete(id);
       scheduleReconcile("tab-document-settled", DOCUMENT_SETTLE_MS + 100);
     } else if (changeInfo.url) {
       scheduleReconcile("tab-navigation", DOCUMENT_SETTLE_MS + 100);

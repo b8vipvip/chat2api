@@ -391,3 +391,41 @@ assert.equal((await sampleProof({second:null})).result,null);
 assert.equal((await sampleProof({navigate:true})).result,null);
 assert.equal((await sampleProof({remove:true})).result,null);
 console.log("Background standby composer proof preserves two samples and rejects navigation races");
+
+
+// The complete preflight, not only the split draft sampling, is epoch fenced.
+const terminalStart=splitProofSource.indexOf("  async function verifyRuntimeAndDraft(");
+const terminalEnd=splitProofSource.indexOf("  async function waitForReady(",terminalStart);
+assert.ok(terminalStart>=0 && terminalEnd>terminalStart);
+async function epochTerminalCase({phase="runtime",reject=false,remove=false}={}){
+  const maps=["runtimeDocumentEpoch","runtimeLoadingSince","runtimeReadyTabs",
+    "runtimeFailureByTab","runtimeRetryAfter"];
+  const state={runtimeChecks:0,runtimeFailures:0,dirtyStandbyTabs:new Set()};
+  for(const key of maps)state[key]=new Map();
+  let resume,entered;
+  const reached=new Promise(resolve=>{entered=resolve;});
+  const pause=()=>new Promise((resolve,rejectPromise)=>{
+    resume=()=>reject?rejectPromise(new Error("late failure")):resolve(true);
+    entered();
+  });
+  const context={state,ensureContent:async()=>phase==="runtime"?pause():true,
+    readVerifiedStandbyDraft:async()=>{if(phase==="draft")await pause();return cleanStatus;}};
+  const verify=vm.runInNewContext(splitProofSource.slice(terminalStart,terminalEnd)+"\nverifyRuntimeAndDraft",context);
+  const task=verify(77,false);
+  await reached;
+  if(remove)state.runtimeDocumentEpoch.delete(77);
+  else{
+    state.runtimeDocumentEpoch.set(77,{});
+    state.runtimeReadyTabs.set(77,true);
+    state.runtimeFailureByTab.set(77,{code:"new-document"});
+  }
+  resume();
+  await assert.rejects(task);
+  assert.equal(state.runtimeReadyTabs.get(77),remove?undefined:true);
+  assert.equal(state.runtimeFailureByTab.get(77)?.code,remove?undefined:"new-document");
+  assert.equal(state.runtimeFailures,0,"superseded proof cannot publish competing terminal");
+}
+await epochTerminalCase();
+await epochTerminalCase({reject:true});
+await epochTerminalCase({phase:"draft"});
+await epochTerminalCase({phase:"draft",remove:true});

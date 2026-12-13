@@ -12,6 +12,7 @@ const storage = {
 };
 const tabUpdated = [], tabRemoved = [], windowCreated = [], windowRemoved = [];
 let created=0, removed=0, checked=0, healthy=false, draftVerified=false;
+let runtimeProof=true;
 const draftProbes = [];
 let backgroundSettles = 0;
 const chrome = {
@@ -62,7 +63,7 @@ const sandbox={
     return 1;
   },clearTimeout:()=>{},
   setInterval:()=>1,clearInterval:()=>{},
-  ensureContent:async()=>{checked++;if(!healthy)throw Error("document not ready");},
+  ensureContent:async()=>{checked++;if(!healthy)throw Error("document not ready");return runtimeProof;},
   resolveTargetTabForRequest:async()=>null,
   __CHAT2API_BACKGROUND_RUNTIME_PREFLIGHT_V71__:{revision:71},
   __CHAT2API_CONVERSATION_ROUTING_V1__:{loaded:true,routes:{},activeRequests:new Map()},
@@ -104,6 +105,24 @@ const checkedAfterFailure=checked;
 await pool.reconcile("runtime-cooldown");
 assert.equal(checked,checkedAfterFailure,"preflight reloads must be rate-limited during recovery");
 healthy=true;
+// Match the real v71 contract: only explicit true authorizes draft sampling.
+// A resolved promise without a positive proof is not a healthy document.
+for(const invalidProof of [undefined,false]){
+  runtimeProof=invalidProof;
+  draftVerified=true;
+  const previousChecks=checked;
+  for(const id of tabs.keys())pool.runtimeRetryAfter.delete(id);
+  await pool.reconcile("runtime-proof-missing");
+  const pending=await pool.snapshot();
+  assert.equal(checked,previousChecks+2);
+  assert.equal(pending.runtime_ready_total,0,"missing or negative runtime proof cannot promote a window");
+  assert.equal(pending.standby,0);
+  assert.equal(draftProbes.length,0,"draft sampling must not substitute for runtime proof");
+  assert.equal(removed,0);
+  assert.equal(created,1);
+}
+runtimeProof=true;
+draftVerified=false;
 for(const id of tabs.keys())pool.runtimeRetryAfter.delete(id);
 await pool.reconcile("runtime-without-draft-proof");
 assert.equal((await pool.snapshot()).runtime_ready_total,0,

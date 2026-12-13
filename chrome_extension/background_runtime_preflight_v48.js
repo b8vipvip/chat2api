@@ -14,6 +14,7 @@
   const NATIVE_MAIN_FILES = ["native_tool_stream_main_v63.js", "native_file_main_v210.js"];
   const CURRENT_MAIN_FILES = [MAIN_FILES[0], MAIN_FILES[1], ...NATIVE_MAIN_FILES, MAIN_FILES[2]];
   const OVERLAY_FILES = [
+    "content_login_v27.js",
     "content_model_evidence_v144.js", "content_ui_hygiene_v31.js", "content_rate_limit_guard_v52.js", "content_tool_isolation_v49.js",
     "content_multimodal_v78.js", "content_multimodal_settle_v84.js", "content_multimodal_settle_v85.js",
     "content_request_lifecycle_v50.js", "content_conversation_quota_failover_v95.js", "content_request_hygiene_v42.js",
@@ -139,13 +140,16 @@
       state.tool_isolation_failures += 1;
       const probe = result?.composer_probe || {};
       const composerProbe = {};
-      for (const field of ["candidate_matches","visible_editor_matches","dialog_editor_matches","layoutless_scope_matches","control_matches"]) {
+      for (const field of ["candidate_matches","visible_editor_matches","dialog_editor_matches","layoutless_scope_matches","control_matches","unique_editor_count","canonical_editor_matches","form_ancestor_matches","explicit_scope_matches","hidden_ancestor_matches"]) {
         if (Number.isFinite(probe[field])) composerProbe[field] = Math.max(0, Math.min(10000, Math.floor(probe[field])));
       }
       for (const field of ["login_composer_ready","login_detector_available"]) {
         if (typeof probe[field] === "boolean") composerProbe[field] = probe[field];
       }
-      if (["not_found","explicit_scope","canonical_form","control_form","control_scope"].includes(probe.strategy))
+      if (Array.isArray(probe.ancestor_shapes)) composerProbe.ancestor_shapes = probe.ancestor_shapes
+        .filter(value=>typeof value==="string" && value.length<=160 &&
+          /^(?:(?:div|form|textarea|main|section|article|span|body|html|p|button|other):(?:[0-9]|[12][0-9]|3[01]))(?:\/(?:div|form|textarea|main|section|article|span|body|html|p|button|other):(?:[0-9]|[12][0-9]|3[01])){0,7}$/.test(value)).slice(0,3);
+      if (["not_found","explicit_scope","canonical_form","control_form","control_scope","canonical_document_scan","ambiguous_editor","authority_unavailable"].includes(probe.strategy))
         composerProbe.strategy = probe.strategy;
       const details = {
         composer_probe: composerProbe,
