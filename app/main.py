@@ -4303,8 +4303,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     failure_kind="worker_failed", request_type=request_type,
                     attachments_count=len(attachments), state=state, partial_text=state.text,
                 )
+            state.completed_mono = time.perf_counter()
             await record_request(state, body.model, prompt, failure_status(state, message=message), principal, stream=False,
-                                 prompt_mode=prompt_mode, response_id=response_id, final_text=state.text,
+                                 prompt_mode=body.prompt_mode, response_id=response_id, final_text=state.text,
                                  error=message, request_type=request_type, attachments_count=len(attachments))
             raise HTTPException(status_code=502, detail=message) from error
         except Exception as error:
