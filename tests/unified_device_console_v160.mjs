@@ -103,14 +103,25 @@ assert.ok(src.includes("/api/admin/unified-devices/delete-preview?key="));
 assert.ok(src.includes('confirm:"DELETE_DEVICE"'));
 assert.ok(src.includes('method:"DELETE"'));
 
+const fresh=new Date().toISOString();
+const liveProof={
+  observed_at:fresh,target:1,ready:1,idle:1,total:1,reason:"ready",retry:0
+};
 assert.match(model.windowsWorkerState({connection_enabled:false,online:true}),/>停用<\/span>/);
-assert.match(model.windowsWorkerState({connection_enabled:true,online:true,busy:false}),/>运行正常<\/span>/);
+assert.match(model.windowsWorkerState({connection_enabled:true,online:true,busy:false}),/>状态待核验<\/span>/);
+assert.match(model.windowsWorkerState({
+  connection_enabled:true,online:true,busy:false,
+  metadata:{reserve_window_live_diagnostics:liveProof}
+}),/>运行正常<\/span>/);
 assert.match(model.windowsWorkerState({connection_enabled:true,online:true,busy:true}),/>忙碌<\/span>/);
 assert.match(model.windowsWorkerState({connection_enabled:true,online:false}),/>离线<\/span>/);
 assert.match(model.windowsWorkerState(null),/>未确认<\/span>/);
-const fresh=new Date().toISOString();
 assert.match(model.linuxWorkerState({enabled:false,status:"ready",last_seen_at:fresh}),/>停用<\/span>/);
-assert.match(model.linuxWorkerState({enabled:true,status:"ready",last_seen_at:fresh},{}),/>运行正常<\/span>/);
+assert.match(model.linuxWorkerState({enabled:true,status:"ready",last_seen_at:fresh},{}),/>状态待核验<\/span>/);
+assert.match(model.linuxWorkerState(
+  {enabled:true,status:"ready",last_seen_at:fresh},
+  {online:true,metadata:{reserve_window_live_diagnostics:liveProof}}
+),/>运行正常<\/span>/);
 assert.match(model.linuxWorkerState({enabled:true,status:"ready",last_seen_at:fresh},{busy:true}),/>忙碌<\/span>/);
 assert.match(model.linuxWorkerState({enabled:true,status:"waiting_login",last_seen_at:fresh}),/>待登录<\/span>/);
 assert.match(model.linuxWorkerState({enabled:true,status:"ready",last_seen_at:"2025-01-01T00:00:00Z"}),/>离线<\/span>/);
