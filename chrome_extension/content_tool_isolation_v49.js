@@ -154,78 +154,14 @@
   }
 
   function composerRoot(probe = {}) {
-    Object.assign(probe, {candidate_matches:0,visible_editor_matches:0,dialog_editor_matches:0,
-      layoutless_scope_matches:0,control_matches:0,strategy:"not_found"});
-    // A visible editor is necessary, but arbitrary search/login forms must
-    // never qualify. Prefer an explicit composer container, then require
-    // independent chat composer evidence for generic editor structures.
-    const selectors = [
-      "#prompt-textarea",
-      "form[data-type='unified-composer'] textarea",
-      "form[data-type='unified-composer'] [contenteditable='true']",
-      "textarea[placeholder]",
-      "div[contenteditable='true'][data-lexical-editor='true']",
-      "div[contenteditable='true'].ProseMirror",
-      "[contenteditable='true'][role='textbox']",
-    ];
-    // Match the request-v6 semantic send controls as well as the idle
-    // composer's voice/attachment controls (send may be absent when empty).
-    const controls = [
-      "button[data-testid='send-button']", "button[data-testid='stop-button']",
-      "[data-testid='composer-plus-btn']", "[data-testid='voice-mode-button']",
-      "button[aria-label='Send prompt']", "button[aria-label='Send message']",
-      "button[aria-label*='发送提示']", "button[aria-label*='发送消息']",
-      "button[aria-label='Start voice mode']", "button[aria-label='Start voice']",
-      "button[aria-label='Voice mode']", "button[aria-label='Add photos and files']",
-      "button[aria-label='Attach files']", "button[aria-label='开启语音模式']",
-    ].join(",");
-    // The old 0.22.344 fallback accepted any form, even one without an editor.
-    // Never restore that behavior. Scan all controls in the verified container.
-    const hasChatControls = root => [...root.querySelectorAll(controls)].some(visible);
-    // A verified visible editor can live inside a display:contents form or
-    // wrapper. That scope has no layout box, but still owns all its controls.
-    // Do not treat a hidden/inert scope, or body/document, as a composer.
-    const eligibleScope = (root, editor) => {
-      if (!root || root === document.body || root === document.documentElement ||
-          !root.contains?.(editor) ||
-          root.closest?.("[hidden],[inert],[aria-hidden='true']")) return false;
-      if (visible(root)) return true;
-      const style = getComputedStyle(root);
-      if (style.display === "contents" && style.visibility !== "hidden" &&
-          style.visibility !== "collapse" && Number(style.opacity || 1) > 0) {
-        probe.layoutless_scope_matches++;
-        return true;
-      }
-      return false;
-    };
-    const resolved = (root, strategy) => { probe.strategy = strategy; return root; };
-    for (const selector of selectors) {
-      for (const editor of document.querySelectorAll(selector)) {
-        probe.candidate_matches++;
-        if (!visible(editor)) continue;
-        probe.visible_editor_matches++;
-        if (editor.closest?.("[role='dialog'],[aria-modal='true']")) { probe.dialog_editor_matches++; continue; }
-        if (editor.closest?.("[hidden],[inert],[aria-hidden='true']")) continue;
-        const explicit = editor.closest?.("form[data-type='unified-composer'],[data-testid='composer'],[data-testid='composer-container']");
-        if (eligibleScope(explicit, editor)) return resolved(explicit, "explicit_scope");
-        const form = editor.closest?.("form");
-        if (editor.id === "prompt-textarea" && eligibleScope(form, editor)) return resolved(form, "canonical_form");
-        // Non-form composers and alternate editor IDs: locate the nearest
-        // bounded container that includes genuine composer controls. Prefer
-        // a form enclosing those controls, so selected chips are not missed.
-        let root = editor.parentElement;
-        for (let depth = 0; root && depth < 6; depth++, root = root.parentElement) {
-          if (root === document.body || root === document.documentElement) break;
-          if (hasChatControls(root)) {
-            probe.control_matches++;
-            if (!eligibleScope(root, editor)) continue;
-            if (eligibleScope(form, editor) && form.contains?.(root)) return resolved(form, "control_form");
-            return resolved(root, "control_scope");
-          }
-        }
-      }
+    const authority = globalThis.__CHAT2API_LOGIN_DETECTOR_V27__;
+    const resolution = authority?.resolveComposer?.();
+    if (!resolution) {
+      probe.strategy = "authority_unavailable";
+      return null;
     }
-    return null;
+    Object.assign(probe, resolution.probe);
+    return resolution.scanRoot || null;
   }
 
   function isSelectedAppControl(node) {
@@ -264,7 +200,8 @@
   }
 
   function clearComposerIntegrationChips() {
-    const composer = composerRoot();
+    // Never clear chips in the conservative document-wide scan fallback.
+    const composer = globalThis.__CHAT2API_LOGIN_DETECTOR_V27__?.resolveComposer?.()?.scope;
     if (!composer) return 0;
     let cleared = 0;
     for (const button of composer.querySelectorAll("button,[role='button']")) {
@@ -384,5 +321,5 @@
   setInterval(scan, 1000);
   scan();
 
-  globalThis[KEY] = Object.freeze({ version: 49, composerGuardRevision: 3, state, scan, inspectSurfaces });
+  globalThis[KEY] = Object.freeze({ version: 49, composerGuardRevision: 4, state, scan, inspectSurfaces });
 })();
