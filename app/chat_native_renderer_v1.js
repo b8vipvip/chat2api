@@ -521,6 +521,10 @@
         wrapper.classList.add("native-source-chip-dismissed");
         setExpanded(false);
       } else {
+        // Keyboard and assistive activation do not emit the outside pointerdown.
+        for(const [other,entry] of activeSourceChipPopovers) {
+          if(other!==wrapper)entry.close();
+        }
         clickPinned=true;
         wrapper.classList.remove("native-source-chip-dismissed");
         setExpanded(true);

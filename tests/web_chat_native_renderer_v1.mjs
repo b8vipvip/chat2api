@@ -2285,7 +2285,15 @@ console.log("native-renderer-bounded-dialog-text-input-passed");
     findClass(host,"native-source-chip-trigger").click();
   }
   const [openPortal,closedPortal]=findAll(document.body,node=>node.className==="native-source-chip-links").slice(-2);
-  findClass(closedHost,"native-source-chip-trigger").click();
+  // Keyboard/assistive activation sends click without an outside pointerdown.
+  const firstTrigger=findClass(openHost,"native-source-chip-trigger");
+  const secondTrigger=findClass(closedHost,"native-source-chip-trigger");
+  assert.equal(firstTrigger.getAttribute("aria-expanded"),"false",
+    "activating another citation without pointerdown must close the old one");
+  assert.equal(secondTrigger.getAttribute("aria-expanded"),"true");
+  assert.equal(positioners.size,1,"only the new citation may keep a resize listener");
+  secondTrigger.click();
+  firstTrigger.click();
   assert.equal(closedPortal.isConnected,true,"closing preserves the owned hidden portal");
   assert.equal(positioners.size,1);
   openHost.remove();
