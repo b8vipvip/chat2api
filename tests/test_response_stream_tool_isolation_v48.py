@@ -149,6 +149,7 @@ def test_worker_tool_isolation_accepts_layoutless_composer_in_real_chromium():
 
     playwright = pytest.importorskip("playwright.sync_api")
     source = ROOT / "chrome_extension" / "content_tool_isolation_v49.js"
+    login_source = ROOT / "chrome_extension" / "content_login_v27.js"
     editor = '<div id="prompt-textarea" contenteditable="true" style="width:300px;height:40px"> </div>'
     wrapper = '<div style="display:contents">' + editor + '</div>'
     cases = [
@@ -170,6 +171,7 @@ def test_worker_tool_isolation_accepts_layoutless_composer_in_real_chromium():
                       globalThis.chrome = globalThis.chrome || {};
                       globalThis.chrome.runtime = {onMessage:{addListener(){}},sendMessage:async()=>({ok:true})};
                     }""")
+                    page.add_script_tag(path=str(login_source))
                     page.add_script_tag(path=str(source))
                     observed = page.evaluate("() => globalThis.__CHAT2API_TOOL_ISOLATION_V49__.inspectSurfaces()")
                     assert observed["composer_present"] is present
@@ -179,6 +181,62 @@ def test_worker_tool_isolation_accepts_layoutless_composer_in_real_chromium():
                         assert observed["composer_probe"]["layoutless_scope_matches"] >= 1
                         assert page.locator("form").evaluate("el => el.getBoundingClientRect().width") == 0
                         assert page.locator("#prompt-textarea").evaluate("el => el.getBoundingClientRect().width") > 0
+                finally:
+                    page.close()
+        finally:
+            browser.close()
+
+
+def test_canonical_composer_without_known_container_uses_conservative_shared_authority():
+    """Historical v0.22.344 canonical fallback vs v3 scope failure, same fixture.
+    This is a synthetic fixture based on the incident, not captured production HTML.
+    """
+    import pytest
+
+    playwright = pytest.importorskip("playwright.sync_api")
+    login = ROOT / "chrome_extension" / "content_login_v27.js"
+    isolation = ROOT / "chrome_extension" / "content_tool_isolation_v49.js"
+    cases = [
+        ("", True, "canonical_document_scan"),
+        ('<button aria-pressed="true">GitHub</button>', False, "canonical_document_scan"),
+        ('<div id="prompt-textarea" contenteditable="true" style="width:250px;height:40px"></div>', False, "ambiguous_editor"),
+    ]
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            for extra, safe, strategy in cases:
+                page = browser.new_page()
+                try:
+                    page.set_content('<main><section><div><div id="prompt-textarea" contenteditable="true" style="width:300px;height:40px"> </div></div></section>' + extra + '</main>')
+                    page.evaluate("""() => {
+                      globalThis.chrome = globalThis.chrome || {};
+                      globalThis.chrome.runtime = {onMessage:{addListener(){}},sendMessage:async()=>({ok:true})};
+                    }""")
+                    # Exact historical canonical-root expression from 140576bcc1a7.
+                    assert page.evaluate("""() => {
+                      const editor=document.querySelector("#prompt-textarea");
+                      return Boolean(editor?.closest("form") || editor?.parentElement?.parentElement || document.querySelector("form"));
+                    }""")
+                    page.add_script_tag(path=str(login))
+                    page.add_script_tag(path=str(isolation))
+                    observed = page.evaluate("""() => {
+                      const a=globalThis.__CHAT2API_LOGIN_DETECTOR_V27__;
+                      const r=a.resolveComposer({diagnostics:true});
+                      const isolation=globalThis.__CHAT2API_TOOL_ISOLATION_V49__.inspectSurfaces();
+                      return {strategy:r.probe.strategy, scoped:Boolean(r.scope),
+                        editor:r.editor===document.querySelector("#prompt-textarea"),
+                        safe:isolation.safe_to_dispatch, shapes:r.probe.ancestor_shapes,
+                        selected:isolation.selected_app_controls};
+                    }""")
+                    assert observed["strategy"] == strategy
+                    assert observed["safe"] is safe
+                    assert observed["scoped"] is False
+                    if strategy == "canonical_document_scan":
+                        assert observed["editor"] is True
+                    assert observed["shapes"]
+                    assert all(len(shape) <= 160 for shape in observed["shapes"])
+                    if "GitHub" in extra:
+                        assert observed["selected"] == 1
                 finally:
                     page.close()
         finally:
