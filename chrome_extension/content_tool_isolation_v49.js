@@ -155,7 +155,7 @@
 
   function composerRoot(probe = {}) {
     const authority = globalThis.__CHAT2API_LOGIN_DETECTOR_V27__;
-    const resolution = authority?.resolveComposer?.();
+    const resolution = authority?.resolveComposer?.({diagnostics:true});
     if (!resolution) {
       probe.strategy = "authority_unavailable";
       return null;
