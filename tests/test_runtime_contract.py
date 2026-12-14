@@ -34,8 +34,18 @@ def test_python_package_versions_are_aligned():
 def test_chrome_bridge_contract_matches_manifest_bundle():
     manifest = json.loads((ROOT / "chrome_extension" / "manifest.json").read_text(encoding="utf-8"))
     assert RELEASE_VERSION == SERVER_RUNTIME_VERSION == CHROME_BRIDGE_VERSION == CHROME_BRIDGE_BUNDLE_VERSION
-    assert RELEASE_VERSION == "0.22.372"
+    assert RELEASE_VERSION == "0.22.373"
     assert manifest["version"] == RELEASE_VERSION
+
+
+def test_v373_web_chat_plugin_code_card_and_responses_fallback_features_are_advertised():
+    payload = version_contract_payload(FastAPI(version=SERVER_RUNTIME_VERSION))
+    assert payload["features"]["web_chat_plugin_auto_use_intent_gate_v1"] is True
+    assert payload["features"]["web_chat_code_card_language_toolbar_v1"] is True
+    assert payload["features"]["responses_model_default_fallback_v1"] is True
+    assert "web-chat-plugin-auto-use-intent-gate-v1" in payload["server"]["feature_revision"]
+    assert "web-chat-code-card-language-toolbar-v1" in payload["chrome_bridge"]["build_revision"]
+    assert "responses-model-default-fallback-v1" in payload["server"]["feature_revision"]
 
 
 def test_v324_worker_bundle_markers_and_preflight_share_the_release_contract():
@@ -45,12 +55,12 @@ def test_v324_worker_bundle_markers_and_preflight_share_the_release_contract():
     contract = (ROOT / "chrome_extension" / "content_runtime_contract_v48.js").read_text(encoding="utf-8")
     contract_v71 = (ROOT / "chrome_extension" / "content_runtime_contract_v71.js").read_text(encoding="utf-8")
     preflight = (ROOT / "chrome_extension" / "background_runtime_preflight_v48.js").read_text(encoding="utf-8")
-    assert manifest["version"] == SERVER_RUNTIME_VERSION == CHROME_BRIDGE_BUNDLE_VERSION == "0.22.372"
-    assert 'bundle: "0.22.372"' in marker
-    assert 'bundle: "0.22.372"' in marker_v71
-    assert 'REQUIRED_BUNDLE = "0.22.372"' in contract
-    assert 'REQUIRED_BUNDLE = "0.22.372"' in contract_v71
-    assert 'REQUIRED_BUNDLE = "0.22.372"' in preflight
+    assert manifest["version"] == SERVER_RUNTIME_VERSION == CHROME_BRIDGE_BUNDLE_VERSION == "0.22.373"
+    assert 'bundle: "0.22.373"' in marker
+    assert 'bundle: "0.22.373"' in marker_v71
+    assert 'REQUIRED_BUNDLE = "0.22.373"' in contract
+    assert 'REQUIRED_BUNDLE = "0.22.373"' in contract_v71
+    assert 'REQUIRED_BUNDLE = "0.22.373"' in preflight
     assert "webchat-github-planner-write-policy-v1" in RUNTIME_FEATURE_REVISION
     assert "webchat-github-planner-immediate-abort-retry-v1" in RUNTIME_FEATURE_REVISION
     assert "webchat-github-write-chain-stop-v1" in RUNTIME_FEATURE_REVISION
@@ -118,7 +128,7 @@ def test_native_content_compatibility_hotfix_features_are_advertised():
 
 def test_v0_22_311_request_recovery_and_request_history_features_are_advertised():
     from app.runtime_contract import RUNTIME_FEATURE_REVISION
-    assert SERVER_RUNTIME_VERSION == RELEASE_VERSION == "0.22.372"
+    assert SERVER_RUNTIME_VERSION == RELEASE_VERSION == "0.22.373"
     assert "webchat-github-mutation-outcome-fence-v1" in RUNTIME_FEATURE_REVISION
     assert "github-commit-object-readback-v1" in RUNTIME_FEATURE_REVISION
     assert "mode1-citation-source-popover-interaction-v1" in RUNTIME_FEATURE_REVISION
@@ -159,7 +169,7 @@ def test_realtime_protocol_contract_matches_live_bridge():
 def test_v148_release_contract_keeps_broker_terminal_authority():
     from pathlib import Path
     from app.runtime_contract import RELEASE_VERSION, CHROME_BRIDGE_BUNDLE_VERSION
-    assert RELEASE_VERSION == "0.22.372"
+    assert RELEASE_VERSION == "0.22.373"
     assert CHROME_BRIDGE_BUNDLE_VERSION == RELEASE_VERSION
     root = Path(__file__).resolve().parents[1]
     watchdog = (root / "app/request_stall_patch.py").read_text(encoding="utf-8")
@@ -265,7 +275,7 @@ def test_runtime_contract_is_final_admin_version_owner():
     client = TestClient(runtime)
     html = client.get("/admin").text
     assert f'<script src="{ADMIN_VERSION_ASSET}"></script>' in html
-    assert f'<script src="{ADMIN_EXTENSION_COLUMNS_ASSET}?v=0.22.372"></script>' in html
+    assert f'<script src="{ADMIN_EXTENSION_COLUMNS_ASSET}?v=0.22.373"></script>' in html
     assert html.index('/assets/historical.js') < html.index(ADMIN_VERSION_ASSET) < html.index(ADMIN_EXTENSION_COLUMNS_ASSET)
 
     developers_html = client.get("/developers").text
@@ -306,6 +316,7 @@ def test_readme_describes_version_contract_and_voice_status():
     assert "Server runtime / console：`" in readme
     assert "Chrome Bridge：`" in readme
     assert "GET /version" in readme
+    assert f"Server runtime / console：`{SERVER_RUNTIME_VERSION}`" in readme
     assert "完整版本规则见 `docs/VERSIONING.md`" in readme
     assert "语音生成、语音对话尚未实现" not in readme
 
@@ -930,7 +941,7 @@ def test_windows_platform_os_normalization_is_advertised():
 
 
 def test_v0_22_311_release_contract_preserves_live_video_features():
-    assert SERVER_RUNTIME_VERSION == RELEASE_VERSION == "0.22.372"
+    assert SERVER_RUNTIME_VERSION == RELEASE_VERSION == "0.22.373"
     assert "web-chat-shared-api-key-v1" in RUNTIME_FEATURE_REVISION
     assert "webchat-live-video-track-v1" in RUNTIME_FEATURE_REVISION
     assert "live-video-frame-budget-v1" in RUNTIME_FEATURE_REVISION
@@ -970,7 +981,7 @@ def test_worker_ui_mutation_lease_is_advertised():
 
 def test_worker_resource_diagnostic_stop_export_contract_is_advertised():
     payload = version_contract_payload(FastAPI(version=SERVER_RUNTIME_VERSION))
-    assert SERVER_RUNTIME_VERSION == RELEASE_VERSION == "0.22.372"
+    assert SERVER_RUNTIME_VERSION == RELEASE_VERSION == "0.22.373"
     assert payload["features"]["worker_resource_diagnostic_v1"] is True
     assert payload["features"]["worker_resource_diagnostic_stop_v1"] is True
     assert "worker-resource-diagnostic-stop-export-v1" in payload["server"]["feature_revision"]

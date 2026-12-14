@@ -1,5 +1,12 @@
 # chat2api 版本契约
 
+## v0.22.373
+
+- Web Chat 插件自动使用改为按仓库/邮箱任务意图匹配，普通 JavaScript 技术讨论不会触发 GitHub/Gmail。
+- 统一 Python、JavaScript 与原生快照代码卡片的语言标签、工具栏、复制和滚动布局。
+- Responses 对未被 Worker 模型目录支持的外部文本模型，在默认模型已启用且未指定固定 Worker 时，沿用同一准入流程回退到 `default`；保留原始请求模型与回退诊断。
+- Server runtime、Chrome Bridge、Worker Bundle / manifest 同步升级至 `0.22.373`；Python package 保持 `0.7.4`，Realtime Voice 协议不变。
+
 ## v0.22.323
 
 - 修复 Web Chat GitHub 插件 Mode 2 规划请求在 AbortError / 空响应后的恢复：只接受同一请求、同一插件账户的可信原生 DOM 规划结果。
@@ -13,9 +20,9 @@ chat2api 同时包含服务端 Python 包、分层运行时/控制台、Chrome B
 ## 当前版本面
 
 - Python package：`0.7.4`
-- Server runtime / console：`0.22.323`
-- Chrome Bridge：`0.22.323`
-- Chrome Bundle / manifest：`0.22.323`
+- Server runtime / console：`0.22.373`
+- Chrome Bridge：`0.22.373`
+- Chrome Bundle / manifest：`0.22.373`
 - Realtime Voice protocol：`chat2api-live-v1`
 - 生产入口：`app.entry:app`
 
@@ -47,14 +54,14 @@ GET /version
   "contract_version": 1,
   "server": {
     "package_version": "0.7.4",
-    "runtime_version": "0.22.323",
-    "expected_runtime_version": "0.22.323",
+    "runtime_version": "0.22.373",
+    "expected_runtime_version": "0.22.373",
     "entrypoint": "app.entry:app",
     "runtime_aligned": true
   },
   "chrome_bridge": {
-    "version": "0.22.323",
-    "bundle_version": "0.22.323",
+    "version": "0.22.373",
+    "bundle_version": "0.22.373",
     "multimodal_revision": 85
   },
   "protocols": {
