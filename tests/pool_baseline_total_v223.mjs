@@ -20,7 +20,38 @@ assert.equal(policy(3,32,32),32);
 assert.equal(policy(32,32,32),32);
 assert.equal(policy(3,2,2,true),1,'explicit logout compact mode');
 assert.match(poolSource,/const MAX_PHYSICAL_WINDOWS = MAX_TARGET;/);
-assert.match(poolSource,/const unavailableIds = new Set\(\[\.\.\.routedRows\.map\(row => row\.window_id\), \.\.\.physicalBusyIds\]\)/);
+// Drive the actual snapshot accounting rather than requiring a specific Set literal.
+const snapshotStop = poolSource.indexOf('  async function snapshot()', stop);
+assert.ok(snapshotStop > stop, 'real v132 snapshot must exist');
+const snapshotState = {
+  target: 5,
+  dirtyStandbyTabs: new Set([105]),
+  replenishableDirtyStandbyTabs: new Set([105]),
+  protectedDirtyStandbyTabs: new Set(),
+  runtimeFailureByTab: new Map(),
+  runtimeRetryAfter: new Map(),
+  reservations: new Map(),
+};
+const snapshot = vm.runInNewContext(
+  poolSource.slice(start, snapshotStop) + '\nsnapshotFrom',
+  { ...context, state: snapshotState, STANDBY_SEMANTICS_REVISION: 1,
+    ONLINE_INTEGRITY_INTERVAL_MS: 0, routeByWindow: value => value.routes,
+    busyWindowIds: value => value.busy, standbyRows: rows => rows.filter(row => row.runtime_ready),
+    stalledLoading: () => false },
+);
+const rows = [1, 2, 3, 4, 5].map(id => ({
+  window_id: id, tab_id: id + 100, status: 'complete', routable: id !== 5, runtime_ready: id !== 5,
+}));
+const value = { routes: new Map(), busy: new Set() };
+const withDirty = snapshot(rows, value, { ready: true }, false);
+assert.equal(withDirty.required_total, 5, 'one quarantined window plus four clean windows is five, not six');
+assert.equal(withDirty.unavailable_physical_total, 1);
+assert.equal(withDirty.quarantined_physical_total, 1);
+assert.equal(withDirty.required_idle, 4);
+assert.equal(withDirty.target_reached, true);
+assert.ok(!withDirty.verified_ready_window_ids.includes(5), 'quarantine is not ready capacity');
+const busyAndDirty = snapshot(rows, { ...value, busy: new Set([5, 999]) }, { ready: true }, false);
+assert.equal(busyAndDirty.unavailable_physical_total, 1, 'coincident dirty/reserved windows count once and stale IDs do not count');
 assert.match(poolSource,/while \(rows\.length < requiredTotal && rows\.length < MAX_PHYSICAL_WINDOWS\)/);
 assert.doesNotMatch(poolSource,/createStandby\("request-admission"\)/);
 assert.match(poolSource,/request-window-not-ready-v153/);
