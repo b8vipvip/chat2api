@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +13,7 @@ from app.responses_model_routing_v108_patch import (
     _ResponsesModelContextMiddleware,
     _SSEStreamObserver,
     _record_telemetry,
+    _persist_terminal_fallback,
     _responses_terminal_status,
 )
 from app.responses_v108_patch import _dispatch
@@ -291,3 +293,90 @@ def test_dispatch_correlates_worker_and_protocol_repair_attempts(monkeypatch) ->
     assert trace["worker_attempt_ids"] == ["resp_req_original", "resp_repair_2"]
     assert trace["worker_client_id"] == "ext_worker"
     assert wallet_dispatches == ["resp_req_original"], "trusted repair must not require a second wallet admission"
+
+
+def test_outer_middleware_persists_terminal_error_after_primary_telemetry_failure():
+    class _FailOnceTelemetry(_Telemetry):
+        def __init__(self):
+            super().__init__()
+            self.fail_once = True
+
+        async def upsert(self, row, *, merge_diagnostics=False, create_only=False):
+            if self.fail_once:
+                self.fail_once = False
+                raise RuntimeError("simulated primary telemetry write failure")
+            return await super().upsert(row, merge_diagnostics=merge_diagnostics, create_only=create_only)
+
+    telemetry = _FailOnceTelemetry()
+    server = SimpleNamespace(state=SimpleNamespace(
+        settings=SimpleNamespace(api_key="master"), telemetry=telemetry,
+    ))
+    payload = json.dumps({"model": "gpt-6", "input": "hello", "stream": True}).encode()
+    messages = [{"type": "http.request", "body": payload, "more_body": False}]
+
+    async def receive():
+        return messages.pop(0) if messages else {"type": "http.disconnect"}
+
+    async def send(message):
+        pass
+
+    async def inner(scope, receive, send):
+        await receive()
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": _event("response.failed", {
+            "id": "resp_fallback", "status": "failed",
+            "error": {"code": "model_not_available", "message": "not available"},
+        }), "more_body": True})
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+    scope = {
+        "type": "http", "method": "POST", "path": "/v1/responses",
+        "headers": [
+            (b"authorization", b"Bearer master"),
+            (b"x-chat2api-request-id", b"resp_req_fallback_write"),
+        ],
+    }
+    asyncio.run(_ResponsesModelContextMiddleware(inner, server)(scope, receive, send))
+    row = telemetry.get("resp_req_fallback_write")
+    assert row is not None and row["status"] == "error"
+    assert row["diagnostics"]["responses_telemetry_finalization_fallback"] is True
+    assert row["diagnostics"]["responses_telemetry_primary_failure_type"] == "RuntimeError"
+
+
+def test_outer_middleware_uses_existing_request_identity_when_principal_is_unavailable():
+    telemetry = _Telemetry()
+    telemetry.rows.append({
+        "request_id": "resp_req_existing_identity", "status": "running",
+        "api_key_id": "key_existing", "api_key_name": "existing-key", "auth_kind": "managed",
+        "client_id": "ext_existing", "diagnostics": {},
+    })
+    server = SimpleNamespace(state=SimpleNamespace(
+        settings=SimpleNamespace(api_key="master"), telemetry=telemetry,
+    ))
+    payload = json.dumps({"model": "gpt-6", "input": "hello", "stream": True}).encode()
+    messages = [{"type": "http.request", "body": payload, "more_body": False}]
+
+    async def receive():
+        return messages.pop(0) if messages else {"type": "http.disconnect"}
+
+    async def send(message):
+        pass
+
+    async def inner(scope, receive, send):
+        await receive()
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": _event("response.failed", {
+            "id": "resp_existing", "status": "failed",
+            "error": {"code": "timeout", "message": "timed out"},
+        }), "more_body": True})
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+    scope = {
+        "type": "http", "method": "POST", "path": "/v1/responses",
+        "headers": [(b"x-chat2api-request-id", b"resp_req_existing_identity")],
+    }
+    asyncio.run(_ResponsesModelContextMiddleware(inner, server)(scope, receive, send))
+    row = telemetry.get("resp_req_existing_identity")
+    assert row is not None and row["status"] == "error"
+    assert row["api_key_id"] == "key_existing"
+    assert row["worker_client_id"] == "ext_existing"
