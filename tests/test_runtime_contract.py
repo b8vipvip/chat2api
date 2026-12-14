@@ -28,6 +28,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 
+def test_server_worker_auto_sync_logs_actual_and_target_versions():
+    sync = (ROOT / "app" / "server_worker_sync_patch.py").read_text(encoding="utf-8")
+    assert "Worker auto-sync scheduling upgrade worker_id=%s reason=%s" in sync
+    assert "actual_agent_version=%s target_agent_version=%s" in sync
+    assert "actual_bridge_version=%s target_bridge_version=%s" in sync
+
+
 def test_linux_worker_controller_version_is_shared_by_upgrade_and_device_admission():
     from app.linux_worker_upgrade_patch import TARGET_AGENT_VERSION
 
