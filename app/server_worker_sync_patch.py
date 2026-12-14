@@ -390,7 +390,16 @@ class ServerWorkerSyncCoordinator:
                     return
                 prior = self._sync_meta(worker)
                 attempts = int(prior.get("attempts") or 0) + 1
+                actual_agent_version = str(worker.get("agent_version") or "").strip()
+                actual_bundle_version = self._worker_bundle_version(worker)
 
+            logger.warning(
+                "Worker auto-sync scheduling upgrade worker_id=%s reason=%s "
+                "actual_agent_version=%s target_agent_version=%s "
+                "actual_bridge_version=%s target_bridge_version=%s target_commit=%s",
+                worker_id, reason, actual_agent_version, TARGET_AGENT_VERSION,
+                actual_bundle_version, CHROME_BRIDGE_BUNDLE_VERSION, target_commit,
+            )
             started_at = iso(utcnow())
             self._update_worker_meta(
                 worker_id,

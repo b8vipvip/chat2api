@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import secrets
 import time
 import uuid
@@ -270,8 +271,18 @@ async def _record_telemetry(
     started_mono: float,
     stream_trace: dict[str, Any] | None = None,
 ) -> None:
-    if principal is None:
+    telemetry = server_app.state.telemetry
+    getter = getattr(telemetry, "get", None)
+    observed = getter(request_id) if callable(getter) else None
+    if not observed:
+        archived_reader = getattr(telemetry, "get_archived", None)
+        observed = archived_reader(request_id) if callable(archived_reader) else None
+    observed = observed if isinstance(observed, dict) else {}
+    owner_key_id = str(getattr(principal, "key_id", "") or observed.get("api_key_id") or "")
+    if principal is None and not observed:
         return
+    api_key_name = str(getattr(principal, "name", "") or observed.get("api_key_name") or "")
+    auth_kind = str(getattr(principal, "kind", "") or observed.get("auth_kind") or "")
     stream = bool(payload.get("stream", False))
     model = str(payload.get("model") or DEFAULT_RESPONSES_MODEL)
     response_id = str((response or {}).get("id") or "")
@@ -323,9 +334,9 @@ async def _record_telemetry(
         else "http-error-unclassified" if http_status >= 400
         else ""
     )
-    if response_id:
+    if response_id and owner_key_id:
         owners = _owners(server_app)
-        owners[response_id] = principal.key_id
+        owners[response_id] = owner_key_id
         while len(owners) > 512:
             owners.popitem(last=False)
     trace = stream_trace or {}
@@ -362,8 +373,6 @@ async def _record_telemetry(
     # Responses' outer HTTP middleware owns the public terminal status, but
     # must merge these existing measurements instead of overwriting them with
     # a total-only timing dict or a null client_id.
-    getter = getattr(server_app.state.telemetry, "get", None)
-    observed = (getter(request_id) if callable(getter) else None) or {}
     observed_timings = observed.get("timings")
     if not isinstance(observed_timings, dict):
         observed_timings = {}
@@ -380,9 +389,9 @@ async def _record_telemetry(
             "worker_client_id": routed_client,
             "worker_request_id": trace.get("worker_request_id") or observed.get("worker_request_id"),
             "worker_attempt_ids": trace.get("worker_attempt_ids") or observed.get("worker_attempt_ids") or [],
-            "api_key_id": principal.key_id,
-            "api_key_name": principal.name,
-            "auth_kind": principal.kind,
+            "api_key_id": owner_key_id or None,
+            "api_key_name": api_key_name,
+            "auth_kind": auth_kind,
             "requested_model": model,
             "request_type": "responses",
             "attachments_count": 0,
@@ -455,6 +464,92 @@ async def _record_telemetry(
             ),
         }
     )
+
+
+async def _persist_terminal_fallback(
+    server_app: FastAPI,
+    *,
+    request_id: str,
+    payload: dict[str, Any],
+    response: dict[str, Any] | None,
+    http_status: int,
+    started_mono: float,
+    stream_trace: dict[str, Any] | None,
+    failure: Exception,
+) -> None:
+    """Persist a safe terminal state if the full Responses telemetry owner fails.
+
+    A completed response is downgraded to stalled here: the primary writer owns
+    usage/billing, so this fallback must not mark it completed and accidentally
+    bypass metering. Error/cancel terminal states can be repaired directly.
+    """
+    telemetry = server_app.state.telemetry
+    getter = getattr(telemetry, "get", None)
+    observed = getter(request_id) if callable(getter) else None
+    if not observed:
+        archived_reader = getattr(telemetry, "get_archived", None)
+        observed = archived_reader(request_id) if callable(archived_reader) else None
+    observed = observed if isinstance(observed, dict) else {}
+    if str(observed.get("status") or "").lower() not in {"", "running"}:
+        return
+
+    response = response if isinstance(response, dict) else {}
+    trace = stream_trace if isinstance(stream_trace, dict) else {}
+    response_status = str(response.get("status") or "")
+    error_value = response.get("error")
+    error_code = str(error_value.get("code") or "") if isinstance(error_value, dict) else ""
+    status, reason = _responses_terminal_status(
+        http_status=http_status,
+        response_status=response_status,
+        error_code=error_code,
+        stream=bool(payload.get("stream", False)),
+        trace=trace,
+    )
+    output_text = str(response.get("output_text") or "")
+    error = None
+    if status == "completed":
+        status = "stalled"
+        error = "Responses completed, but server telemetry/billing finalization failed; inspect before retrying."
+    elif status == "error":
+        error = f"Responses terminal failure: {reason or error_code or 'http_error'}"
+    elif status == "cancelled":
+        error = f"Responses stream cancelled: {reason or 'cancelled'}"
+    else:
+        status = "stalled"
+        error = f"Responses telemetry finalization failed: {reason or 'terminal_state_unavailable'}"
+
+    diagnostics = observed.get("diagnostics")
+    diagnostics = dict(diagnostics) if isinstance(diagnostics, dict) else {}
+    diagnostics.update({
+        "responses_telemetry_finalization_fallback": True,
+        "responses_telemetry_primary_failure_type": type(failure).__name__,
+        "response_stream_termination_reason": reason,
+        "response_stream_last_sse_event": trace.get("last_sse_event"),
+        "response_stream_terminal_event": trace.get("terminal_event"),
+        "response_stream_event_count": trace.get("event_count", 0),
+        "response_stream_bytes_sent": trace.get("bytes_sent", 0),
+        "worker_request_id": trace.get("worker_request_id") or observed.get("worker_request_id"),
+        "worker_attempt_ids": trace.get("worker_attempt_ids") or observed.get("worker_attempt_ids") or [],
+        "worker_client_id": trace.get("worker_client_id") or observed.get("worker_client_id") or observed.get("client_id"),
+    })
+    observed_timings = observed.get("timings")
+    timings = dict(observed_timings) if isinstance(observed_timings, dict) else {}
+    timings["total_ms"] = round((time.perf_counter() - started_mono) * 1000, 1)
+    fallback_row = {
+        "request_id": request_id,
+        "request_type": "responses",
+        "response_id": str(response.get("id") or observed.get("response_id") or "") or None,
+        "status": status,
+        "error": error,
+        "completion_chars": len(output_text),
+        "timings": timings,
+        "diagnostics": diagnostics,
+    }
+    if output_text and status == "stalled":
+        fallback_row["response_text_provisional"] = output_text
+    if observed.get("api_key_id"):
+        fallback_row["api_key_id"] = observed.get("api_key_id")
+    await telemetry.upsert(fallback_row)
 
 
 class _ResponsesModelContextMiddleware:
@@ -602,11 +697,27 @@ class _ResponsesModelContextMiddleware:
                     started_mono=started_mono,
                     stream_trace=trace,
                 )
-            except Exception:
-                # Telemetry must never break the API response path. The canonical
-                # request handler remains authoritative even if metering storage is
-                # temporarily unavailable.
-                pass
+            except Exception as error:
+                logging.getLogger(__name__).exception(
+                    "Responses telemetry finalization failed request_id=%s", request_id,
+                    extra={"request_id": request_id, "failure_type": type(error).__name__},
+                )
+                try:
+                    await _persist_terminal_fallback(
+                        self.server_app,
+                        request_id=request_id,
+                        payload=payload,
+                        response=response if isinstance(response, dict) else None,
+                        http_status=status_code,
+                        started_mono=started_mono,
+                        stream_trace=trace,
+                        failure=error,
+                    )
+                except Exception as fallback_error:
+                    logging.getLogger(__name__).exception(
+                        "Responses terminal fallback persistence failed request_id=%s", request_id,
+                        extra={"request_id": request_id, "failure_type": type(fallback_error).__name__},
+                    )
 
 
 def install_responses_model_routing_v108_patch(app: FastAPI) -> FastAPI:

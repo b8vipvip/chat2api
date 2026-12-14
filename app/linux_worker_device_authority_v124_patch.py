@@ -17,6 +17,7 @@ from . import linux_worker_patch as worker_control
 from .admin_auth import SESSION_COOKIE
 from .linux_worker_installs import code_hash
 from .linux_workers import iso, token_hash, utcnow
+from .runtime_contract import LINUX_WORKER_DEVICE_CONTROLLER_VERSION
 
 
 PATCH_REVISION = 124
@@ -754,8 +755,8 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
         primary = next((row for row in device.get("workers", []) if int(row.get("worker_slot") or 0) == 1), None)
         if not primary:
             raise HTTPException(409, "请先完成设备首次安装，再增加 Worker")
-        if str(primary.get("agent_version") or "") != "0.3.10":
-            raise HTTPException(409, "请先点击设备列表中的更新，将该设备升级到总控 Agent 0.3.10 后再增加 Worker")
+        if str(primary.get("agent_version") or "") != LINUX_WORKER_DEVICE_CONTROLLER_VERSION:
+            raise HTTPException(409, f"请先点击设备列表中的更新，将该设备升级到总控 Agent {LINUX_WORKER_DEVICE_CONTROLLER_VERSION} 后再增加 Worker")
         occupied = {int(row.get("worker_slot") or 0) for row in device.get("workers", [])}
         slot = next((value for value in range(MIN_SLOT, MAX_SLOT + 1) if value not in occupied), None)
         if slot is None:

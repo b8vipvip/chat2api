@@ -184,6 +184,29 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
             ))
         except (TypeError, ValueError):
             return {"fresh": False, "age_seconds": round(age, 2)}
+        # Cross-check the pool's capacity IDs against the independent live
+        # Chrome-window observer. A fresh Worker heartbeat can still carry an
+        # old pool ID after a request-scoped window has already been removed.
+        manager = metadata.get("window_manager_v90")
+        manager_ready_ids: set[int] | None = None
+        manager_filtered_ids: list[int] = []
+        manager_reported_ready = None
+        if isinstance(manager, dict) and int(manager.get("revision") or 0) >= 90 and isinstance(manager.get("active"), list):
+            manager_ready_ids = set()
+            for row in manager["active"][:MAX_LIMIT]:
+                if not isinstance(row, dict) or str(row.get("status") or "").lower() != "ready":
+                    continue
+                if row.get("route_key") or row.get("request_id"):
+                    continue
+                try:
+                    identifier = int(row.get("window_id") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if identifier > 0:
+                    manager_ready_ids.add(identifier)
+            manager_reported_ready = len(manager_ready_ids)
+            manager_filtered_ids = [identifier for identifier in verified_ids if identifier not in manager_ready_ids]
+            verified_ids = [identifier for identifier in verified_ids if identifier in manager_ready_ids]
         claims = pool_window_claims.get(client_id, {})
         held_ids = {item for item in claims.values() if item is not None}
         retired = retired_window_claims[client_id]
@@ -206,6 +229,9 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
             "fresh": True,
             "age_seconds": round(age, 2),
             "verified_ready_windows": len(verified_ids),
+            "window_manager_crosscheck": manager_ready_ids is not None,
+            "window_manager_reported_ready_windows": manager_reported_ready,
+            "window_manager_filtered_window_ids": manager_filtered_ids,
             "observed_active_windows": active,
             "reserved_window_ids": sorted(held_ids),
             "retired_window_claims": sorted(retired),

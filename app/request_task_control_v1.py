@@ -17,6 +17,7 @@ async def persist_broker_failure_status(
     *,
     timeout_seconds: int = DEFAULT_REQUEST_RUNNING_TIMEOUT_SECONDS,
     source: str = "broker_terminal_reconciliation",
+    row: dict[str, Any] | None = None,
 ) -> str | None:
     """Persist a failed/cancelled/expired Broker outcome if telemetry is still running.
 
@@ -25,6 +26,15 @@ async def persist_broker_failure_status(
     completion remains owned by the normal response/billing path.
     """
     latest = telemetry.get(str(request_id))
+    if not latest:
+        persisted_reader = getattr(telemetry, "get_many_persisted", None)
+        if callable(persisted_reader):
+            persisted_rows = persisted_reader({str(request_id)})
+            latest = persisted_rows.get(str(request_id)) if isinstance(persisted_rows, dict) else None
+    if not latest:
+        archived_reader = getattr(telemetry, "get_archived", None)
+        latest = archived_reader(str(request_id)) if callable(archived_reader) else None
+    latest = latest or row
     if not isinstance(latest, dict) or str(latest.get("status") or "").lower() != "running":
         return None
 
@@ -75,17 +85,19 @@ async def persist_broker_failure_status(
             event_status = "stalled"
 
     error_by_status = {
-        "error": f"Worker request ended with terminal event {event_type or 'error'}",
+        "error": str(
+            state_diagnostics.get("worker_terminal_error_message")
+            or state_diagnostics.get("worker_error_message")
+            or f"Worker request ended with terminal event {event_type or 'error'}"
+        ),
         "cancelled": "Worker request was cancelled before completion",
         "timeout": f"Request exceeded its {state_timeout:g}-second active timeout without a persisted terminal event",
         "stalled": "Broker released the request without a verified Worker terminal event",
     }
     text = getattr(state, "text", "")
     text = text if isinstance(text, str) else ""
-    latest_diagnostics = latest.get("diagnostics")
-    latest_diagnostics = dict(latest_diagnostics) if isinstance(latest_diagnostics, dict) else {}
-    latest_diagnostics.update(state_diagnostics)
-    latest_diagnostics.update({
+    diagnostics_delta = dict(state_diagnostics)
+    diagnostics_delta.update({
         "broker_failure_status_reconciled": True,
         "broker_failure_status_source": source,
         "broker_failure_status": event_status,
@@ -107,8 +119,8 @@ async def persist_broker_failure_status(
         "response_text_available": bool(text),
         "completion_chars": len(text),
         "timings": timings if isinstance(timings, dict) else {},
-        "diagnostics": latest_diagnostics,
-    }, merge_diagnostics=True)
+        "diagnostics": diagnostics_delta,
+    }, merge_diagnostics=True, reconcile_running=True)
     return event_status if str(saved.get("status") or "").lower() == event_status else None
 
 
@@ -142,6 +154,47 @@ async def expire_stale_running_requests(
         for row in telemetry.recent(telemetry.items.maxlen or 500)
         if str(row.get("request_id") or "")
     }
+    def persisted_running_rows() -> dict[str, dict[str, Any]]:
+        query = getattr(telemetry, "query", None)
+        if not callable(query):
+            return {}
+        rows_by_id: dict[str, dict[str, Any]] = {}
+        offset = 0
+        snapshot = None
+        page_size = 500
+        while True:
+            kwargs = {
+                "limit": page_size,
+                "offset": offset,
+                "status": "running",
+                "include_archived": True,
+            }
+            if snapshot is not None:
+                kwargs["archive_snapshot"] = snapshot
+            try:
+                page = query(**kwargs)
+            except (TypeError, OSError, RuntimeError):
+                break
+            if not isinstance(page, dict):
+                break
+            page_rows = page.get("data") if isinstance(page.get("data"), list) else []
+            for candidate in page_rows:
+                if not isinstance(candidate, dict):
+                    continue
+                candidate_id = str(candidate.get("request_id") or "")
+                if candidate_id:
+                    rows_by_id[candidate_id] = candidate
+            try:
+                total = max(0, int(page.get("total") or len(page_rows)))
+            except (TypeError, ValueError, OverflowError):
+                total = len(page_rows)
+            snapshot = page.get("archive_snapshot", snapshot)
+            if not page_rows or offset + len(page_rows) >= total:
+                break
+            offset += len(page_rows)
+        return rows_by_id
+
+    candidate_rows.update(persisted_running_rows())
     active_request_ids = {
         str(request_id) for request_id in getattr(broker, "requests", {})
         if str(request_id)
@@ -179,7 +232,11 @@ async def expire_stale_running_requests(
         cancel_sent: bool = False,
         cancel_error: str = "",
     ) -> bool:
-        latest = telemetry.get(request_id) or row
+        latest = telemetry.get(request_id)
+        if not latest:
+            archived_reader = getattr(telemetry, "get_archived", None)
+            latest = archived_reader(request_id) if callable(archived_reader) else None
+        latest = latest or row
         if str(latest.get("status") or "").lower() != "running":
             return False
         latest_diagnostics = latest.get("diagnostics")
@@ -210,7 +267,7 @@ async def expire_stale_running_requests(
         if state.terminal_event_type is not None:
             return bool(await persist_broker_failure_status(
                 telemetry, request_id, state, timeout_seconds=timeout,
-                source="request_task_control_watchdog",
+                source="request_task_control_watchdog", row=row,
             ))
         future = getattr(state, "final_future", None)
         if state.completed_mono is not None or (future is not None and future.done()):
@@ -218,7 +275,7 @@ async def expire_stale_running_requests(
                 return False
             return bool(await persist_broker_failure_status(
                 telemetry, request_id, state, timeout_seconds=timeout,
-                source="request_task_control_watchdog",
+                source="request_task_control_watchdog", row=row,
             ))
         if state.delivery_paused or not active_budget_elapsed(row, state):
             return False

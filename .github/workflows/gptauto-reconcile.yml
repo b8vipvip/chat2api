@@ -163,6 +163,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           MERGE_SHA: ${{ inputs.merge_sha }}
+          PR_NUMBER: ${{ inputs.pr_number }}
           RELEASE_REQUIRED: ${{ inputs.release_required }}
         shell: bash
         run: |
@@ -173,19 +174,47 @@ jobs:
             echo "release-run-id=" >> "$GITHUB_OUTPUT"
             echo "release-id=" >> "$GITHUB_OUTPUT"
             echo "release-tag=" >> "$GITHUB_OUTPUT"
+            echo "release-sha=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           find_release_for_merge() {
-            local rid tag resolved
-            while IFS=$'\t' read -r rid tag; do
-              [[ -n "$rid" && -n "$tag" ]] || continue
-              resolved="$(gh api "repos/$REPOSITORY/commits/$tag" --jq '.sha' 2>/dev/null || true)"
-              if [[ "$resolved" == "$MERGE_SHA" ]]; then
-                printf '%s\t%s\n' "$rid" "$tag"
-                return 0
-              fi
-            done < <(gh api "repos/$REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .published_at != null) | [.id, .tag_name] | @tsv')
+            local releases result
+            git fetch --force --tags origin >/dev/null
+            releases="$(gh api "repos/$REPOSITORY/releases?per_page=100")"
+            result="$(PYTHONPATH=.github python -m gptauto.release_proof --merge-sha "$MERGE_SHA" <<<"$releases")"
+            if [[ "$(jq -r 'type' <<<"$result")" != "null" ]]; then
+              jq -r 'if . == null then empty else [.id, .tag, .sha] | @tsv end' <<<"$result"
+              return 0
+            fi
+            [[ -n "$PR_NUMBER" ]] || return 1
+            local pr_json pr_title pr_body candidate_tag release_json release_id
+            local published_at draft tag_sha current_main tag_to_merge merge_to_tag tag_to_main merge_to_main superseded
+            pr_json="$(gh api "repos/$REPOSITORY/pulls/$PR_NUMBER" 2>/dev/null || true)"
+            [[ -n "$pr_json" ]] || return 1
+            pr_title="$(jq -r '.title // ""' <<<"$pr_json")"
+            pr_body="$(jq -r '.body // ""' <<<"$pr_json")"
+            candidate_tag="$(PYTHONPATH=.github python -c 'import sys; from gptauto.release_proof import extract_release_tag; print(extract_release_tag(sys.argv[1], sys.argv[2]))' "$pr_title" "$pr_body")"
+            [[ -n "$candidate_tag" ]] || return 1
+            release_json="$(gh api "repos/$REPOSITORY/releases/tags/$candidate_tag" 2>/dev/null || true)"
+            [[ -n "$release_json" ]] || return 1
+            draft="$(jq -r '.draft // true' <<<"$release_json")"
+            published_at="$(jq -r '.published_at // ""' <<<"$release_json")"
+            [[ "$draft" == "false" && -n "$published_at" && "$published_at" != "null" ]] || return 1
+            release_id="$(jq -r '.id // ""' <<<"$release_json")"
+            tag_sha="$(gh api "repos/$REPOSITORY/commits/$candidate_tag" --jq '.sha' 2>/dev/null || true)"
+            current_main="$(gh api "repos/$REPOSITORY/commits/$DEFAULT_BRANCH" --jq '.sha' 2>/dev/null || true)"
+            [[ -n "$release_id" && -n "$tag_sha" && -n "$current_main" ]] || return 1
+            tag_to_merge="$(gh api "repos/$REPOSITORY/compare/$tag_sha...$MERGE_SHA" --jq '.status' 2>/dev/null || true)"
+            merge_to_tag="$(gh api "repos/$REPOSITORY/compare/$MERGE_SHA...$tag_sha" --jq '.status' 2>/dev/null || true)"
+            tag_to_main="$(gh api "repos/$REPOSITORY/compare/$tag_sha...$current_main" --jq '.status' 2>/dev/null || true)"
+            merge_to_main="$(gh api "repos/$REPOSITORY/compare/$MERGE_SHA...$current_main" --jq '.status' 2>/dev/null || true)"
+            superseded="$(PYTHONPATH=.github python -c 'import sys; from gptauto.release_proof import is_superseded_release_pr; print("true" if is_superseded_release_pr(sys.argv[1], sys.argv[2]) else "false")' "$pr_title" "$pr_body")"
+            if PYTHONPATH=.github python -c 'import sys; from gptauto.release_proof import release_covers_merge; sys.exit(0 if release_covers_merge(*sys.argv[1:8], superseded=sys.argv[8] == "true") else 1)' \
+              "$tag_sha" "$MERGE_SHA" "$current_main" "$tag_to_merge" "$merge_to_tag" "$tag_to_main" "$merge_to_main" "$superseded"; then
+              printf '%s\t%s\t%s\n' "$release_id" "$candidate_tag" "$tag_sha"
+              return 0
+            fi
             return 1
           }
 
@@ -195,26 +224,22 @@ jobs:
             catalog="$(gh api --paginate --slurp "repos/$REPOSITORY/actions/workflows?per_page=100" | jq -c '[.[].workflows[]]')"
             release_path="$(jq -r '[.[] | select(.name == "Release" and ((.state // "") | ascii_downcase | startswith("disabled") | not))][0].path // empty' <<<"$catalog")"
             [[ -n "$release_path" ]] || { echo "::error::Release is required but no enabled Release workflow exists"; exit 1; }
-
-            runs_before="$(gh api "repos/$REPOSITORY/actions/runs?head_sha=$MERGE_SHA&per_page=100")"
+            release_ref_sha="$(gh api "repos/$REPOSITORY/commits/$DEFAULT_BRANCH" --jq '.sha')"
+            runs_before="$(gh api "repos/$REPOSITORY/actions/runs?head_sha=$release_ref_sha&per_page=100")"
             baseline="$(jq '[.workflow_runs[] | select(.name == "Release") | .id] | max // 0' <<<"$runs_before")"
             gh workflow view "$release_path" --repo "$REPOSITORY" --yaml > /tmp/gptauto-release-workflow.yml
-
             if grep -Eq '^[[:space:]]+source_sha:' /tmp/gptauto-release-workflow.yml; then
-              gh workflow run "$release_path" --repo "$REPOSITORY" --ref "$DEFAULT_BRANCH" -f source_sha="$MERGE_SHA"
+              gh workflow run "$release_path" --repo "$REPOSITORY" --ref "$DEFAULT_BRANCH" -f source_sha="$release_ref_sha"
             else
-              current_main="$(gh api "repos/$REPOSITORY/commits/$DEFAULT_BRANCH" --jq '.sha')"
-              [[ "$current_main" == "$MERGE_SHA" ]] || {
-                echo "::error::Release workflow has no source_sha input and $DEFAULT_BRANCH moved to $current_main; refusing to publish the wrong commit"
+              [[ "$release_ref_sha" == "$MERGE_SHA" ]] || {
+                echo "::error::Release workflow has no source_sha input and $DEFAULT_BRANCH moved to $release_ref_sha; refusing to publish the wrong commit"
                 exit 1
               }
               gh workflow run "$release_path" --repo "$REPOSITORY" --ref "$DEFAULT_BRANCH"
             fi
-            echo "Dispatched Release only after all post-merge validation gates passed."
-
             deadline=$((SECONDS + 900))
             while (( SECONDS < deadline )); do
-              runs="$(gh api "repos/$REPOSITORY/actions/runs?head_sha=$MERGE_SHA&per_page=100")"
+              runs="$(gh api "repos/$REPOSITORY/actions/runs?head_sha=$release_ref_sha&per_page=100")"
               row="$(jq -c --argjson baseline "$baseline" '[.workflow_runs[] | select(.name == "Release" and .id > $baseline)] | sort_by(.created_at, .id) | reverse | .[0] // {}' <<<"$runs")"
               status="$(jq -r '.status // "missing"' <<<"$row")"
               conclusion="$(jq -r '.conclusion // ""' <<<"$row")"
@@ -225,28 +250,27 @@ jobs:
                   exit 1
                 }
                 proof="$(find_release_for_merge || true)"
-                [[ -n "$proof" ]] || {
-                  echo "::error::Release workflow succeeded without published GitHub Release evidence targeting merge $MERGE_SHA (run $release_run_id)"
-                  exit 1
-                }
-                break
+                if [[ -n "$proof" ]]; then break; fi
+                echo "::error::Release workflow succeeded but no published release tag contains merge $MERGE_SHA; bump the runtime release version or repair the tag."
+                exit 1
               fi
               sleep 5
             done
-            [[ -n "$proof" ]] || { echo "::error::Timed out waiting for published release evidence"; exit 1; }
-          else
-            runs="$(gh api "repos/$REPOSITORY/actions/runs?head_sha=$MERGE_SHA&per_page=100")"
-            release_run_id="$(jq -r '[.workflow_runs[] | select(.name == "Release" and .conclusion == "success")] | sort_by(.created_at, .id) | reverse | .[0].id // empty' <<<"$runs")"
+            [[ -n "$proof" ]] || { echo "::error::Timed out waiting for a published release containing merge $MERGE_SHA"; exit 1; }
           fi
-
-          release_id="${proof%%$'\t'*}"
-          release_tag="${proof#*$'\t'}"
-          [[ -n "$release_id" && -n "$release_tag" ]] || { echo "::error::Published release proof is malformed"; exit 1; }
+          read -r release_id release_tag release_sha <<<"$proof"
+          [[ -n "$release_id" && -n "$release_tag" && -n "$release_sha" ]] || { echo "::error::Published release proof is malformed"; exit 1; }
+          if [[ -z "$release_run_id" ]]; then
+            release_runs="$(gh api "repos/$REPOSITORY/actions/runs?head_sha=$release_sha&per_page=100")"
+            release_run_id="$(jq -r '[.workflow_runs[] | select(.name == "Release" and .status == "completed" and .conclusion == "success")] | sort_by(.created_at, .id) | reverse | .[0].id // empty' <<<"$release_runs")"
+          fi
           echo "release-published=true" >> "$GITHUB_OUTPUT"
           echo "release-run-id=$release_run_id" >> "$GITHUB_OUTPUT"
           echo "release-id=$release_id" >> "$GITHUB_OUTPUT"
           echo "release-tag=$release_tag" >> "$GITHUB_OUTPUT"
-          echo "Published release evidence: id=$release_id tag=$release_tag merge=$MERGE_SHA"
+          echo "release-sha=$release_sha" >> "$GITHUB_OUTPUT"
+          echo "Published release evidence: id=$release_id tag=$release_tag source=$release_sha merge=$MERGE_SHA"
+
 
       - name: Publish post-merge recovery handoff
         if: ${{ failure() }}

@@ -121,7 +121,7 @@ jobs:
           bootstrap_text = bootstrap.read_text()
           assert "--pairing-code" in bootstrap_text
           assert "ReadWritePaths=/etc/chat2api-worker /var/lib/chat2api-worker/controller /etc/systemd/system /home/chat2api/.config" in bootstrap_text
-          assert "agent_version:\"0.3.10\"" in bootstrap_text
+          assert "agent_version:\"0.3.12\"" in bootstrap_text
           assert "linux_worker_extension_pair.py" in bootstrap_text
           assert "linux_worker_device_controller.py" in bootstrap_text
           assert "linux_worker_device_controller_helper.sh" in bootstrap_text

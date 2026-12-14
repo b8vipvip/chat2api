@@ -30,29 +30,37 @@ def _host_key(worker_id: str, worker: dict[str, Any]) -> str:
 
 
 def _active_request_ids(broker: Any, client_id: str) -> list[str]:
+    """Union the fast client index with Broker's authoritative live request map.
+
+    The client index is a cache and may be briefly empty during reconnect or
+    cleanup. An upgrade must never interpret a missing cache entry as proof
+    that the shared browser host has drained.
+    """
+    active_ids: set[str] = set()
     active_by_client = getattr(broker, "client_active_requests", None)
     if isinstance(active_by_client, dict):
         active = active_by_client.get(str(client_id))
         if isinstance(active, dict):
-            return [str(request_id) for request_id in active]
-        if isinstance(active, (set, list, tuple)):
-            return [str(request_id) for request_id in active]
-        return []
+            active_ids.update(str(request_id) for request_id in active if str(request_id))
+        elif isinstance(active, (set, list, tuple)):
+            active_ids.update(str(request_id) for request_id in active if str(request_id))
 
     client_requests = getattr(broker, "client_requests", None)
     request_id = client_requests.get(str(client_id)) if isinstance(client_requests, dict) else None
-    if request_id and request_id in getattr(broker, "requests", {}):
-        return [str(request_id)]
-
     requests = getattr(broker, "requests", {})
+    if request_id and isinstance(requests, dict) and request_id in requests:
+        state = requests[request_id]
+        if getattr(state, "completed_mono", None) is None:
+            active_ids.add(str(request_id))
+
     if isinstance(requests, dict):
-        return [
+        active_ids.update(
             str(request_id)
             for request_id, state in requests.items()
             if str(getattr(state, "client_id", "") or "") == str(client_id)
             and getattr(state, "completed_mono", None) is None
-        ]
-    return []
+        )
+    return sorted(active_ids)
 
 
 def install_worker_upgrade_drain_patch(app: FastAPI) -> FastAPI:

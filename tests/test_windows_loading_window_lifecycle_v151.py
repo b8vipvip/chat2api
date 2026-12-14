@@ -28,3 +28,17 @@ def test_no_second_physical_window_owner_and_no_reloading_same_loading_url() -> 
     assert 'state.runtimeRetryAfter.set(row.tab_id' in source
     assert 'chrome.windows.remove(created.id); } catch (_) {}\n      throw error;' not in source
     assert 'while (rows.length < requiredTotal && rows.length < MAX_PHYSICAL_WINDOWS)' in source
+
+def test_window_observer_persists_close_causality_and_detects_restart_losses() -> None:
+    observer = (ROOT / "chrome_extension" / "background_window_observer_v90.js").read_text(encoding="utf-8")
+    router = (ROOT / "chrome_extension" / "conversation_routing.js").read_text(encoding="utf-8")
+    for token in (
+        "last_terminal_request_id",
+        "window-missing-after-service-worker-restart-during-active-request",
+        "unexpected-window-removal-during-active-request",
+        "events: state.events.slice(0, 120)",
+        "request-terminal-failure:",
+    ):
+        assert token in observer
+    assert "route.last_terminal_request_id = String(requestId)" in router
+    assert "route.close_reason = route.close_reason ||" in router

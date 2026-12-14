@@ -18,9 +18,17 @@ class FakeTelemetry:
         row = self.rows.get(str(request_id))
         return dict(row) if row is not None else None
 
-    async def upsert(self, item: dict, *, merge_diagnostics: bool = False, create_only: bool = False):
+    async def upsert(
+        self, item: dict, *, merge_diagnostics: bool = False,
+        reconcile_running: bool = False, create_only: bool = False,
+        protected_request_ids: set[str] | None = None,
+    ):
         request_id = str(item.get("request_id") or "")
         existing = self.rows.get(request_id)
+        if reconcile_running and str((existing or {}).get("status") or "").lower() != "running":
+            return {}
+        if protected_request_ids is not None and request_id in protected_request_ids:
+            return dict(existing or {})
         if create_only and existing is not None:
             return dict(existing)
         row = dict(existing or {})
