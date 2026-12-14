@@ -30,15 +30,56 @@ async def expire_stale_running_requests(
     timeout = max(1, int(timeout_seconds))
     expired = 0
 
-    # The admin list cache is intentionally bounded (normally 500 rows), but
-    # an active Broker lease may outlive that display window. Merge the latest
-    # persisted rows for every active Broker request so high request volume
-    # cannot silently exempt an older live request from the 15-minute watchdog.
+    # The admin list cache is intentionally bounded (normally 500 rows).
+    # Query durable running rows as well as the display cache: a Broker request
+    # may already have been released, and its row may already have been evicted.
     candidate_rows = {
         str(row.get("request_id") or ""): row
         for row in telemetry.recent(telemetry.items.maxlen or 500)
         if str(row.get("request_id") or "")
     }
+
+    def persisted_running_rows() -> dict[str, dict[str, Any]]:
+        query = getattr(telemetry, "query", None)
+        if not callable(query):
+            return {}
+        rows_by_id: dict[str, dict[str, Any]] = {}
+        offset = 0
+        snapshot = None
+        page_size = 500
+        while True:
+            kwargs = {
+                "limit": page_size,
+                "offset": offset,
+                "status": "running",
+                "include_archived": True,
+            }
+            if snapshot is not None:
+                kwargs["archive_snapshot"] = snapshot
+            try:
+                page = query(**kwargs)
+            except (TypeError, OSError, RuntimeError):
+                break
+            if not isinstance(page, dict):
+                break
+            page_rows = page.get("data") if isinstance(page.get("data"), list) else []
+            for candidate in page_rows:
+                if not isinstance(candidate, dict):
+                    continue
+                candidate_id = str(candidate.get("request_id") or "")
+                if candidate_id:
+                    rows_by_id[candidate_id] = candidate
+            try:
+                total = max(0, int(page.get("total") or len(page_rows)))
+            except (TypeError, ValueError, OverflowError):
+                total = len(page_rows)
+            snapshot = page.get("archive_snapshot", snapshot)
+            if not page_rows or offset + len(page_rows) >= total:
+                break
+            offset += len(page_rows)
+        return rows_by_id
+
+    candidate_rows.update(persisted_running_rows())
     active_request_ids = {
         str(request_id) for request_id in getattr(broker, "requests", {})
         if str(request_id)
@@ -76,7 +117,12 @@ async def expire_stale_running_requests(
         cancel_sent: bool = False,
         cancel_error: str = "",
     ) -> bool:
-        latest = telemetry.get(request_id) or row
+        latest = telemetry.get(request_id)
+        if not latest:
+            archived_reader = getattr(telemetry, "get_archived", None)
+            if callable(archived_reader):
+                latest = archived_reader(request_id)
+        latest = latest or row
         if str(latest.get("status") or "").lower() != "running":
             return False
         latest_diagnostics = latest.get("diagnostics")
@@ -99,15 +145,98 @@ async def expire_stale_running_requests(
         })
         return str(saved.get("status") or "").lower() == "timeout"
 
+    async def persist_terminal_row(row: dict[str, Any], request_id: str, state: Any) -> bool:
+        latest = telemetry.get(request_id)
+        if not latest:
+            archived_reader = getattr(telemetry, "get_archived", None)
+            if callable(archived_reader):
+                latest = archived_reader(request_id)
+        latest = latest or row
+        if str(latest.get("status") or "").lower() != "running":
+            return False
+
+        event_type = str(getattr(state, "terminal_event_type", "") or "").strip().lower()
+        diagnostics = latest.get("diagnostics")
+        diagnostics = dict(diagnostics) if isinstance(diagnostics, dict) else {}
+        state_diagnostics = getattr(state, "diagnostics", {})
+        if isinstance(state_diagnostics, dict):
+            diagnostics.update(state_diagnostics)
+        diagnostics.update({
+            "request_terminal_persistence_recovered": True,
+            "request_terminal_persistence_recovery_source": "broker_state",
+            "request_terminal_persistence_recovered_at": current.isoformat(),
+            "request_terminal_event_type": event_type,
+        })
+
+        error = None
+        response_text = None
+        completion_chars = None
+        if event_type in {"chat.error", "image.error"}:
+            status = "error"
+            error = str(
+                diagnostics.get("worker_terminal_error_message")
+                or diagnostics.get("worker_error_message")
+                or "Worker returned a terminal error before request history was finalized"
+            )
+        elif event_type in {"chat.cancelled", "image.cancelled"}:
+            status = "cancelled"
+            error = "Worker cancelled the request before request history was finalized"
+        elif event_type == "chat.completed":
+            execution_mode = str(latest.get("execution_mode") or latest.get("mode") or "").strip().lower()
+            is_mode1 = execution_mode in {"mode 1", "mode1"} or bool(
+                diagnostics.get("mode1_web_chat") or diagnostics.get("web_chat_mode1")
+            )
+            response_text = str(getattr(state, "text", "") or "")
+            completion_chars = len(response_text)
+            if is_mode1:
+                status = "stalled"
+                error = (
+                    "Worker completed generation, but Web Chat terminal history finalization "
+                    "was not persisted; the answer may not have been saved to the conversation."
+                )
+            else:
+                status = "completed"
+        elif event_type == "image.completed":
+            try:
+                media_count = int(latest.get("response_media_count") or 0)
+            except (TypeError, ValueError, OverflowError):
+                media_count = 0
+            if media_count > 0:
+                status = "completed"
+            else:
+                status = "stalled"
+                error = (
+                    "Worker completed image generation, but the server did not persist "
+                    "the final media result."
+                )
+        else:
+            status = "stalled"
+            error = (
+                "Broker recorded a terminal request state without a matching persisted "
+                "request-history finalization."
+            )
+
+        payload = {
+            "request_id": request_id,
+            "status": status,
+            "error": error,
+            "diagnostics": diagnostics,
+            "timings": state.timings(),
+        }
+        if response_text is not None and status == "completed":
+            payload["response_text"] = response_text
+            payload["completion_chars"] = completion_chars
+        saved = await telemetry.upsert(payload)
+        return str(saved.get("status") or "").lower() != "running"
+
     async def expire_active_row(row: dict[str, Any], request_id: str, state: Any) -> bool:
         if broker.requests.get(request_id) is not state:
             return False
-        if (
-            state.delivery_paused
-            or state.terminal_event_type is not None
-            or state.completed_mono is not None
-            or not active_budget_elapsed(row, state)
-        ):
+        if state.delivery_paused:
+            return False
+        if state.terminal_event_type is not None or state.completed_mono is not None:
+            return await persist_terminal_row(row, request_id, state)
+        if not active_budget_elapsed(row, state):
             return False
 
         request_type = str(row.get("request_type") or row.get("type") or "").strip().lower()

@@ -208,17 +208,22 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
         if not accepted:
             return
         await _best_effort_cancel(state)
-        if telemetry is not None and callable(getattr(telemetry, "get", None)) and telemetry.get(state.request_id):
+        if telemetry is not None and callable(getattr(telemetry, "upsert", None)):
             try:
-                await telemetry.upsert(
-                    {
-                        "request_id": state.request_id,
-                        "status": "stalled",
-                        "error": message,
-                        "timings": state.timings(),
-                        "diagnostics": dict(state.diagnostics),
-                    }
-                )
+                row = telemetry.get(state.request_id) if callable(getattr(telemetry, "get", None)) else None
+                if not row:
+                    archived_reader = getattr(telemetry, "get_archived", None)
+                    row = archived_reader(state.request_id) if callable(archived_reader) else None
+                if row and str(row.get("status") or "").lower() == "running":
+                    await telemetry.upsert(
+                        {
+                            "request_id": state.request_id,
+                            "status": "stalled",
+                            "error": message,
+                            "timings": state.timings(),
+                            "diagnostics": dict(state.diagnostics),
+                        }
+                    )
             except Exception:
                 logger.exception(
                     "Watchdog could not persist stalled request request_id=%s client=%s",
