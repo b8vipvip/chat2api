@@ -210,7 +210,7 @@ jobs:
             tag_to_main="$(gh api "repos/$REPOSITORY/compare/$tag_sha...$current_main" --jq '.status' 2>/dev/null || true)"
             merge_to_main="$(gh api "repos/$REPOSITORY/compare/$MERGE_SHA...$current_main" --jq '.status' 2>/dev/null || true)"
             superseded="$(PYTHONPATH=.github python -c 'import sys; from gptauto.release_proof import is_superseded_release_pr; print("true" if is_superseded_release_pr(sys.argv[1], sys.argv[2]) else "false")' "$pr_title" "$pr_body")"
-            if PYTHONPATH=.github python -c 'import sys; from gptauto.release_proof import release_covers_merge; sys.exit(0 if release_covers_merge(*sys.argv[1:7], superseded=sys.argv[7] == "true") else 1)' \
+            if PYTHONPATH=.github python -c 'import sys; from gptauto.release_proof import release_covers_merge; sys.exit(0 if release_covers_merge(*sys.argv[1:8], superseded=sys.argv[8] == "true") else 1)' \
               "$tag_sha" "$MERGE_SHA" "$current_main" "$tag_to_merge" "$merge_to_tag" "$tag_to_main" "$merge_to_main" "$superseded"; then
               printf '%s\t%s\t%s\n' "$release_id" "$candidate_tag" "$tag_sha"
               return 0
@@ -443,17 +443,7 @@ jobs:
             echo "- Terminal release intent is pinned to the Executor/Reconcile lease input, not recomputed from mutable PR text."
             echo "- Terminal evidence was captured and uploaded by Reconcile itself; no follow-up Observer run is required."
           } >> "$GITHUB_STEP_SUMMARY"
-\t' read -r release_id release_tag release_sha <<<"$proof"
-          [[ -n "$release_id" && -n "$release_tag" && -n "$release_sha" ]] || { echo "::error::Published release proof is malformed"; exit 1; }
-          if [[ -z "$release_run_id" ]]; then
-            release_runs="$(gh api "repos/$REPOSITORY/actions/runs?head_sha=$release_sha&per_page=100")"
-            release_run_id="$(jq -r '[.workflow_runs[] | select(.name == "Release" and .conclusion == "success")] | sort_by(.created_at, .id) | reverse | .[0].id // empty' <<<"$release_runs")"
-          fi
-          echo "release-published=true" >> "$GITHUB_OUTPUT"
-          echo "release-run-id=$release_run_id" >> "$GITHUB_OUTPUT"
-          echo "release-id=$release_id" >> "$GITHUB_OUTPUT"
-          echo "release-tag=$release_tag" >> "$GITHUB_OUTPUT"
-          echo "Published release evidence: id=$release_id tag=$release_tag source=$release_sha merge=$MERGE_SHA"
+
 
       - name: Publish post-merge recovery handoff
         if: ${{ failure() }}

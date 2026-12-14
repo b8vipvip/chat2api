@@ -1,3 +1,7 @@
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
 from gptauto.release_proof import extract_release_tag, is_superseded_release_pr, release_covers_merge
 
 TITLE = "Superseded: release v0.22.373 already published"
@@ -28,3 +32,11 @@ def test_published_descendant_tag_covers_merge_when_both_are_on_main():
 def test_release_proof_requires_merge_and_tag_to_be_reachable_from_main():
     args = ("df96df", "05d0500", "9bbd9aa", "ahead", "behind", "ahead", "behind")
     assert not release_covers_merge(*args, superseded=True)
+
+
+def test_reconcile_passes_all_release_ancestry_results_to_the_superseded_proof_helper():
+    workflow = (ROOT / ".github" / "workflows" / "gptauto-reconcile.yml").read_text(encoding="utf-8")
+    assert 'release_covers_merge(*sys.argv[1:8], superseded=sys.argv[8] == "true")' in workflow
+    assert 'release_covers_merge(*sys.argv[1:7]' not in workflow
+    assert workflow.count('read -r release_id release_tag release_sha <<<"$proof"') == 1
+    assert "release_source_sha" not in workflow

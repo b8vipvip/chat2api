@@ -86,6 +86,10 @@ def find_release_for_merge(
 
 
 
+_VERSION_RE = re.compile(r"(?<![A-Za-z0-9_.])v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?(?![A-Za-z0-9_.])", re.I)
+_SUPERSEDED_RE = re.compile(r"\bsupersed(?:ed|es|ing)?\b", re.I)
+_ALREADY_PUBLISHED_RE = re.compile(r"\balready\s+(?:been\s+)?published\b|\bpublished\s+already\b|\brelease\s+already\s+exists\b", re.I)
+
 def extract_release_tag(*texts: object) -> str:
     for value in texts:
         match = _VERSION_RE.search(str(value or ""))
