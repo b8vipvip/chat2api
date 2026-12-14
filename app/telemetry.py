@@ -417,6 +417,7 @@ class TelemetryStore:
     async def upsert(
         self, item: dict[str, Any], *,
         merge_diagnostics: bool = False,
+        reconcile_running: bool = False,
         create_only: bool = False,
         protected_request_ids: set[str] | None = None,
     ) -> dict[str, Any]:
@@ -431,9 +432,12 @@ class TelemetryStore:
             existing = self.get(request_id) if request_id else None
             # A passive transport observation must not pull an evicted request
             # back into the live cache. Identity checks for authoritative writes
-            # still consult the archive.
-            if request_id and existing is None and not merge_diagnostics:
+            # still consult the archive. Broker failure reconciliation is an
+            # authoritative write, but it must never create or reopen a row.
+            if request_id and existing is None and (not merge_diagnostics or reconcile_running):
                 existing = await asyncio.to_thread(self.get_archived, request_id)
+            if reconcile_running and str((existing or {}).get("status") or "").lower() != "running":
+                return {}
             # Mode is captured at the authenticated ingress boundary, not
             # inferred from a model name, API-key label, or request type.
             # Existing request identity owns an immutable mode across terminal,

@@ -444,3 +444,28 @@ def test_terminal_worker_error_repairs_running_row_evicted_from_memory_cache(tmp
         assert saved["diagnostics"]["broker_failure_status_reconciled"] is True
 
     asyncio.run(scenario())
+
+
+def test_broker_reconciliation_does_not_create_or_rewrite_terminal_rows(tmp_path) -> None:
+    async def scenario() -> None:
+        telemetry = TelemetryStore(tmp_path, max_items=1)
+        terminal_id = "req_terminal_owner"
+        await telemetry.upsert({
+            "request_id": terminal_id, "status": "error",
+            "error": "first terminal", "diagnostics": {"original_evidence": True},
+        })
+        await telemetry.upsert({"request_id": "req_evict_terminal_owner", "status": "running"})
+        original = telemetry.get_archived(terminal_id)
+        assert telemetry.get(terminal_id) is None
+
+        for request_id in (terminal_id, "req_missing_terminal_owner"):
+            saved = await telemetry.upsert({
+                "request_id": request_id, "status": "error",
+                "error": "late terminal", "diagnostics": {"late_evidence": True},
+            }, merge_diagnostics=True, reconcile_running=True)
+            assert saved == {}
+            assert telemetry.get(request_id) is None
+        assert telemetry.get_archived(terminal_id) == original
+        assert telemetry.get_archived("req_missing_terminal_owner") is None
+
+    asyncio.run(scenario())

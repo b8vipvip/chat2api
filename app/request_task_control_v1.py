@@ -96,10 +96,8 @@ async def persist_broker_failure_status(
     }
     text = getattr(state, "text", "")
     text = text if isinstance(text, str) else ""
-    latest_diagnostics = latest.get("diagnostics")
-    latest_diagnostics = dict(latest_diagnostics) if isinstance(latest_diagnostics, dict) else {}
-    latest_diagnostics.update(state_diagnostics)
-    latest_diagnostics.update({
+    diagnostics_delta = dict(state_diagnostics)
+    diagnostics_delta.update({
         "broker_failure_status_reconciled": True,
         "broker_failure_status_source": source,
         "broker_failure_status": event_status,
@@ -121,8 +119,8 @@ async def persist_broker_failure_status(
         "response_text_available": bool(text),
         "completion_chars": len(text),
         "timings": timings if isinstance(timings, dict) else {},
-        "diagnostics": latest_diagnostics,
-    }, merge_diagnostics=True)
+        "diagnostics": diagnostics_delta,
+    }, merge_diagnostics=True, reconcile_running=True)
     return event_status if str(saved.get("status") or "").lower() == event_status else None
 
 
