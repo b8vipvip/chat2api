@@ -73,7 +73,7 @@ const all = node => [node, ...node.children.flatMap(all)];
 const nodes = all(host);
 assert(!nodes.some(x => ["script", "iframe", "svg", "img", "object", "style"].includes(x.tag)));
 const pythonCodeHost = new Element("root");
-renderer.renderMarkdown(pythonCodeHost,"Python\\n\\n" + ticks + "code\\nx = 1\\n" + ticks);
+renderer.renderMarkdown(pythonCodeHost,"Python\n\n" + ticks + "code\nx = 1\n" + ticks);
 const pythonNodes = all(pythonCodeHost);
 const pythonBlock = pythonNodes.find(x => x.className === "code-block");
 assert(pythonBlock,"a standalone Python label before a generic fence must become a code block label");
@@ -89,7 +89,7 @@ renderer.renderRichBlocks(richPythonHost,[
 assert.equal(richPythonHost.children.length,1,"adjacent rich language and code blocks must be coalesced");
 assert.equal(all(richPythonHost).find(x => x.className === "code-language").textContent,"Python");
 const javascriptCodeHost = new Element("root");
-renderer.renderMarkdown(javascriptCodeHost,ticks + "javascript\\nconsole.log('ok')\\n" + ticks);
+renderer.renderMarkdown(javascriptCodeHost,ticks + "javascript\nconsole.log('ok')\n" + ticks);
 assert.equal(all(javascriptCodeHost).find(x => x.className === "code-language").textContent,"JavaScript");
 assert(!nodes.some(x => x.tag === "a" && !x.href.startsWith("https://")));
 const markdownListHost = new Element("root");
@@ -233,7 +233,7 @@ assert.deepEqual(richCitationLinks.map(x => x.href), [
 assert.deepEqual(richCitationLinks.map(x => x.textContent), ["[1]","[2]"]);
 assert(!richCitationHost.textContent.includes("引用链接（未验证）"));
 const unclosedMath = new Element("root");
-renderer.renderMarkdown(unclosedMath,twoDollar + "\\nnot closed");
+renderer.renderMarkdown(unclosedMath,twoDollar + "\nnot closed");
 assert(unclosedMath.textContent.includes(twoDollar));
 assert(unclosedMath.textContent.includes("not closed"));
 const oversizedMath = new Element("root");

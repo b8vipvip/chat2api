@@ -361,6 +361,13 @@ test("opted-in auto-use providers only enter plugin planning for matching accoun
     [],
     "conceptual explanations are not connected-account operations",
   );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(h.selectionApi.resolveAutomaticPluginProviders(
+      "GitHub Actions workflow failed"
+    ))),
+    ["github"],
+    "a terse failed workflow status is an actionable repository task",
+  );
   assert.match(source,/resolveAutomaticPluginProviders\(clean\)/);
   assert.match(source,/const pluginPlanning = !resumeFrom && turnPluginProviders\.length > 0;/);
 });

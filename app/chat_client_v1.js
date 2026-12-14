@@ -2382,8 +2382,14 @@
 
   function markdownCodeLanguage(value) {
     const highlighter = window.Chat2APINativeRendererV1;
-    const normalized = highlighter?.normalizeCodeLanguage?.(String(value || "").trim());
-    return normalized || "";
+    const raw = String(value || "").trim().toLowerCase();
+    const normalized = highlighter?.normalizeCodeLanguage?.(raw);
+    const aliases = {
+      py:"python",python3:"python",js:"javascript",mjs:"javascript",cjs:"javascript",
+      ts:"typescript",sh:"shell",bash:"shell",zsh:"shell",txt:"plain",text:"plain",
+      plaintext:"plain","plain text":"plain",yml:"yaml",htm:"html",rs:"rust",rb:"ruby",
+    };
+    return normalized || aliases[raw] || "";
   }
 
   function appendMarkdownCodeBlock(container, language, codeLines) {
@@ -3494,7 +3500,7 @@
     // GitHub, JavaScript, programming concepts or public documentation must
     // not enqueue a connected-account task.
     const repositoryScope = /(?:仓库|代码库|\brepos?\b|\brepositories?\b|\bprojects?\b|\bPR\s*#?\d+\b|\bpull\s*requests?\b|\bissues?\b|\bbranches?\b|\bcommits?\b|\bworkflow\b|工作流|合并请求|分支|提交记录|\bCI\b|流水线|(?:GitHub\s+)?Actions.{0,12}(?:运行|失败|状态)|(?:运行|失败|状态).{0,12}Actions)/i.test(value);
-    const taskIntent = /(?:查看|读取|搜索|查找|列出|分析|审查|检查|比较|对比|修复|修改|更新|创建|删除|合并|提交|推送|发布|运行|构建|获取|统计|状态|review|inspect|search|find|list|read|analy[sz]e|check|compare|fix|update|create|delete|merge|commit|push|release|run|build|fetch|show|status)/i.test(value);
+    const taskIntent = /(?:查看|读取|搜索|查找|列出|分析|审查|检查|比较|对比|修复|修改|更新|创建|删除|合并|提交|推送|发布|运行|构建|获取|统计|状态|失败|成功|review|inspect|search|find|list|read|analy[sz]e|check|compare|fix|update|create|delete|merge|commit|push|release|run|build|fetch|show|status|failed|failure|failing|success)/i.test(value);
     return repositoryScope && taskIntent;
   }
 
