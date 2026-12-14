@@ -1269,7 +1269,7 @@
       }
       if (existing) {
         // Once a standby is assigned to an API key the conversation router owns
-        // the physical window. Its five-minute close alarm must never be cleared
+        // the physical window. Its five-second idle-close grace must never be cleared
         // by the standby pool. The inner router will clear/re-arm that lease when
         // the same key starts/completes another request.
         route.window_owned = true;
