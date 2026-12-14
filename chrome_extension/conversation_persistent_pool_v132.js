@@ -377,9 +377,10 @@
         reason, reservations: state.reservations.size,
         terminal_settlements: value?.terminalSettlements?.size || 0,
         dirty_standby_tabs: state.dirtyStandbyTabs.size,
+        quarantined_dirty_standby_tabs: state.dirtyStandbyTabs.size,
         tracked_requests: requestCount, failed_submit_proofs: failedProofs,
       };
-      return reason === "clear";
+      return reason === "clear" || reason === "clear_with_quarantined_dirty_standby";
     };
     if (!value) return report("router_unavailable");
     if (state.reservations.size || value.terminalSettlements?.size) return report("reservation_or_terminal_pending");
@@ -391,7 +392,10 @@
     for(const id of state.dirtyStandbyTabs)if(!tabs.has(id))state.dirtyStandbyTabs.delete(id);
     if(typeof value.pruneMissingRoutes==="function")await value.pruneMissingRoutes(windows);
     if(state.reservations.size || value.terminalSettlements?.size)return report("reservation_or_terminal_pending");
-    if(state.dirtyStandbyTabs.size)return report("confirmed_dirty_standby");
+    // A dirty standby is quarantined by runtime_ready=false and is never
+    // eligible for admission. It is not an in-flight submission, so it must
+    // not prevent the pool from opening clean replacement standbys. Active
+    // requests are still protected by the submission proofs below.
     const requests = new Map();
     for (const route of Object.values(value.routes || {})) {
       if (route?.inflight_request_id) requests.set(String(route.inflight_request_id),route.tab_id);
@@ -408,8 +412,10 @@
     const failed = checks.filter(ok => !ok).length;
     if (failed) return report("request_submit_proof_missing", requests.size, failed);
     if (state.reservations.size || value.terminalSettlements?.size) return report("reservation_or_terminal_pending", requests.size);
-    if (state.dirtyStandbyTabs.size) return report("confirmed_dirty_standby", requests.size);
-    return report("clear", requests.size);
+    return report(
+      state.dirtyStandbyTabs.size ? "clear_with_quarantined_dirty_standby" : "clear",
+      requests.size,
+    );
   }
 
   function observeLoading(tab) {
@@ -733,13 +739,22 @@
     // Ignore stale reservation/route IDs that no longer identify an open physical window.
     const physicalBusyIds = new Set([...busy].filter(id => physicalIds.has(id)));
     const physicalBusyCount = physicalBusyIds.size;
+    // Dirty composer tabs remain physically present but are quarantined:
+    // count them as unavailable capacity, not as a reason to block all warming.
+    const quarantinedIds = new Set(rows
+      .filter(row => state.dirtyStandbyTabs.has(row.tab_id))
+      .map(row => row.window_id));
     const routableRows = rows.filter(row => row.routable);
     const unroutableRows = rows.filter(row => !row.routable);
     const runtimeReadyRows = routableRows.filter(row => row.runtime_ready === true);
     const routedRows = routableRows.filter(row => assigned.has(row.window_id));
     // Route-owned idle windows and active reservations are both unavailable to
     // another request; use their physical union rather than counting either alone.
-    const unavailableIds = new Set([...routedRows.map(row => row.window_id), ...physicalBusyIds]);
+    const unavailableIds = new Set([
+      ...routedRows.map(row => row.window_id),
+      ...physicalBusyIds,
+      ...quarantinedIds,
+    ]);
     const unavailableCount = unavailableIds.size;
     const standby = standbyRows(rows, value);
     const inUse = routedRows.filter(row => busy.has(row.window_id)).length;
@@ -765,6 +780,8 @@
       required_idle: expectedReady,
       unavailable_physical_total: unavailableCount,
       busy_physical_total: physicalBusyCount,
+      quarantined_physical_total: quarantinedIds.size,
+      quarantined_dirty_standby_tabs: state.dirtyStandbyTabs.size,
       total: rows.length,
       routable_total: routableRows.length,
       unroutable_total: unroutableRows.length,
@@ -902,7 +919,10 @@
     const physicalIds = new Set(rows.map(row => row.window_id));
     const physicalBusyIds = new Set([...busyWindowIds(value)].filter(id => physicalIds.has(id)));
     const routedIds = new Set([...routeByWindow(value).keys()].filter(id => physicalIds.has(id)));
-    const unavailableIds = new Set([...routedIds, ...physicalBusyIds]);
+    const quarantinedIds = new Set(rows
+      .filter(row => state.dirtyStandbyTabs.has(row.tab_id))
+      .map(row => row.window_id));
+    const unavailableIds = new Set([...routedIds, ...physicalBusyIds, ...quarantinedIds]);
     const busyCount = physicalBusyIds.size;
     const routedCount = routedIds.size;
     const unavailableCount = unavailableIds.size;
@@ -1019,8 +1039,9 @@
       deferred: reduced.deferred,
       pending_reason: pendingReason,
       composer_open_deferrals: state.composerOpenDeferrals,
-      composer_open_barrier: composerDeferred ? state.composerOpenBarrierDiagnostic : null,
+      composer_open_barrier: state.composerOpenBarrierDiagnostic,
       dirty_standby_tabs: state.dirtyStandbyTabs.size,
+      quarantined_dirty_standby_tabs: state.dirtyStandbyTabs.size,
       error: lastError,
       at: Date.now(),
     };
@@ -1039,6 +1060,7 @@
     else if (!result.login_ready) reason = "login_not_ready";
     else if (validation.skip_reason === "runtime_preflight_unavailable") reason = validation.skip_reason;
     else if (result.last_result?.pending_reason) reason = result.last_result.pending_reason;
+    else if (result.target_reached === true && count(result.quarantined_physical_total)) reason = "ready_with_quarantined_standby";
     else if (result.target_reached !== true) reason = retry ? "runtime_retry_cooldown"
       : stalled ? "stalled_loading" : loading ? "document_loading"
       : count(result.total) < count(result.required_total) ? "warming" : "runtime_unverified";
@@ -1048,6 +1070,8 @@
       total: count(result.total),
       idle: count(result.standby),
       ready, loading, stalled, retry,
+      quarantined_physical_total: count(result.quarantined_physical_total),
+      quarantined_dirty_standby_tabs: count(result.quarantined_dirty_standby_tabs),
       preflight_checks: count(result.runtime_preflight_checks),
       preflight_failures: count(result.runtime_preflight_failures),
       deferred_checks: count(result.runtime_deferred_checks),
