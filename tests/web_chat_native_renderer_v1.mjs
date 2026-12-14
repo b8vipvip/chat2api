@@ -1387,9 +1387,9 @@ assert.equal(findAll(nativeCodeToolbar,node=>node.className==="native-code-langu
 const nativeCodeActions=findAll(nativeCodeToolbar,node=>node.className==="native-code-actions")[0];
 assert.deepEqual(nativeCodeActions.childNodes.map(exactText),["自动换行","复制代码"]);
 assert.equal(findTag(nativeCodeCard,"pre").className,"native-code-pre");
-assert.match(stylesheet,/native-code-toolbar\\{display:flex;flex-direction:row/);
-assert.match(stylesheet,/native-code-actions\\{display:flex;flex:0 0 auto;flex-direction:row/);
-assert.match(stylesheet,/native-code-pre\\.native-code-wrap/);
+assert.match(stylesheet,/native-code-toolbar\{display:flex;flex-direction:row/);
+assert.match(stylesheet,/native-code-actions\{display:flex;flex:0 0 auto;flex-direction:row/);
+assert.match(stylesheet,/native-code-pre\.native-code-wrap/);
 
 const extendedLanguageHost=new FakeElement("div");
 const extendedLanguageSnapshot={version:1,revision:20,finality:"verified-final",assets:[],files:[],root:{tag:"div",children:[
