@@ -46,7 +46,7 @@ def test_persistent_pool_is_active_routing_layer() -> None:
     assert 'worker_persistent_window_pool_exhausted' in source
     assert 'if (!await loginReady().catch(() => false)) return null;' in source
 
-    # The pool is no longer allowed to cancel the route's 5-minute lease.
+    # The pool is no longer allowed to cancel the router's five-second idle-close grace.
     assert 'markPooledRoute' not in source
     assert 'reassign-idle-persistent-route' not in source
 
