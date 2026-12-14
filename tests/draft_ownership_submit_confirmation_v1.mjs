@@ -78,6 +78,41 @@ assert.ok(source.includes("stale_draft_retained_for_recovery"));
 assert.ok(source.includes("request-ended-after-confirmed-submit"));
 assert.ok(source.includes("cleanup_after_confirmed_submit"));
 
+const preflightStart = source.indexOf("  async function standbyDraftPreflight(");
+const preflightEnd = source.indexOf("  function publishIdleDraftState(", preflightStart);
+assert.ok(preflightStart >= 0 && preflightEnd > preflightStart);
+const preflightContext = {
+  state:{humanComposerInteractionAt:0},
+  poolDraftStatus:()=>({
+    active_request:false, mutation_pending:false, composer_present:true,
+    composer_empty:false, standby_ready:false,
+  }),
+  composerText:()=>"stale automation prompt",
+  matchingRecord:async()=>({automation_owned:true,status:"terminal"}),
+  clearIfStillOwned:async()=>({cleared:false,reason:"ui-mutation-lease-unavailable"}),
+  delay:async()=>{},
+};
+const preflight = vm.runInNewContext(
+  source.slice(preflightStart,preflightEnd)+"\\nstandbyDraftPreflight",
+  preflightContext,
+);
+const terminalDraft = await preflight(true);
+assert.equal(terminalDraft.safe_to_quarantine,true,
+  "only a terminal automation-owned draft may be quarantined");
+assert.equal(terminalDraft.draft_record_status,"terminal");
+assert.equal(terminalDraft.draft_human_touched,false);
+const humanPreflightContext = {
+  ...preflightContext,
+  matchingRecord:async()=>null,
+};
+const humanPreflight = vm.runInNewContext(
+  source.slice(preflightStart,preflightEnd)+"\\nstandbyDraftPreflight",
+  humanPreflightContext,
+);
+const humanDraft = await humanPreflight(true);
+assert.equal(humanDraft.safe_to_quarantine,false);
+assert.equal(humanDraft.draft_human_touched,true);
+
 console.log("Worker draft ownership now requires request-scoped submit confirmation before releasing recovery state");
 
 
@@ -306,7 +341,10 @@ assert.equal(shouldRemoveRecord(failedBeforeSubmit,true,"partial or rehydrated d
 const poolSource=readFileSync("chrome_extension/conversation_persistent_pool_v132.js","utf8");
 const barrierStart=poolSource.indexOf("  async function composerOpenBarrier(");
 const barrierEnd=poolSource.indexOf("  async function ensureRuntimeCurrent(",barrierStart);
-const backgroundPoolState={reservations:new Map(),dirtyStandbyTabs:new Set()};
+const backgroundPoolState={
+  reservations:new Map(),dirtyStandbyTabs:new Set(),
+  replenishableDirtyStandbyTabs:new Set(),protectedDirtyStandbyTabs:new Set(),
+};
 let proof={ok:true,revision:1,safe_to_open:false,submission_confirmed:false,composer_empty:false,mutation_pending:true};
 const checks=[];
 let physical=[{id:1,tabs:[{id:101},{id:103}]}];
@@ -323,11 +361,13 @@ backgroundPoolState.reservations.set("pending",102);
 assert.equal(await barrier(router),false);
 backgroundPoolState.reservations.clear();
 backgroundPoolState.dirtyStandbyTabs.add(103);
+backgroundPoolState.replenishableDirtyStandbyTabs.add(103);
 assert.equal(await barrier(router),true,
   "an idle dirty standby is quarantined and must not block clean window creation");
 assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,
   "clear_with_quarantined_dirty_standby");
 backgroundPoolState.dirtyStandbyTabs.clear();
+backgroundPoolState.replenishableDirtyStandbyTabs.clear();
 proof=null;
 assert.equal(await barrier(router),false,"missing live submit proof must defer window opening");
 
@@ -369,8 +409,9 @@ const idleRouter={routes:{},activeRequests:new Map(),terminalSettlements:new Map
 assert.equal(await barrier(idleRouter),true,"unknown idle composer cannot deadlock physical bootstrap");
 assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"clear");
 apply(103,published[1]);
-assert.equal(await barrier(idleRouter),false,"real draft still blocks opening");
-assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"confirmed_dirty_standby");
+assert.equal(backgroundPoolState.protectedDirtyStandbyTabs.has(103),true);
+assert.equal(await barrier(idleRouter),false,"real human draft still blocks opening");
+assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"protected_dirty_standby");
 apply(103,published[0]);
 assert.equal(await barrier(idleRouter),false,"unknown cannot erase a confirmed draft");
 apply(103,published[2]);
