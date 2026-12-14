@@ -11,7 +11,7 @@ from gptauto.model import Task
 from gptauto.observer import capture
 
 
-def observe(tmp_path: Path, *, pr_state: str, pr_merged: str = "false", pr_draft: str = "true"):
+def observe(tmp_path: Path, *, pr_state: str, pr_merged: str = "false", pr_draft: str = "true", pr_body: str = ""):
     result = capture(
         repo="b8vipvip/chat2api",
         event="pull_request",
@@ -21,6 +21,7 @@ def observe(tmp_path: Path, *, pr_state: str, pr_merged: str = "false", pr_draft
         current_pr_head_sha="a" * 40,
         pr_number="813",
         pr_title="W-03 example",
+        pr_body=pr_body,
         pr_state=pr_state,
         pr_merged=pr_merged,
         pr_draft=pr_draft,
@@ -69,3 +70,21 @@ def test_closed_merged_pr_continues_post_merge_verification(tmp_path: Path):
     assert action["action"] == "verify"
     assert action["completion_lease"]["active"] is True
     assert action["completion_lease"]["host_control"]["terminal_done"] is False
+
+
+def test_closed_unmerged_pr_with_explicit_replacement_hands_off_without_done(tmp_path: Path):
+    result, task = observe(tmp_path, pr_state="closed", pr_merged="false", pr_draft="false",
+        pr_body="This work was superseded by PR #814; continue the fix there.")
+    assert result["phase"] == "CLOSED_UNMERGED"
+    assert task.metadata["replacement_pr_number"] == "814"
+    assert task.metadata["terminal_done"] is False
+    action = next_action(task)
+    lease = action["completion_lease"]
+    host = lease["host_control"]
+    assert action["action"] == "closed_unmerged"
+    assert action["replacement_pr_number"] == "814"
+    assert lease["active"] is False
+    assert lease["foreground_completion_status"] == "superseded"
+    assert host["foreground_disposition"] == "PR_SUPERSEDED"
+    assert host["next_host_action"] == "FOLLOW_REPLACEMENT_PR"
+    assert host["terminal_done"] is False
