@@ -374,9 +374,31 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
     registry = app.state.registry
     broker = app.state.broker
     requested = str(body.get("client_id") or request.headers.get("x-chat2api-client") or "").strip() or None
+    raw_id = str(request_id_override or request.headers.get("x-chat2api-request-id") or "").strip()
+    request_id = raw_id if re.fullmatch(r"[A-Za-z0-9_-]{6,120}", raw_id) else "resp_req_" + uuid.uuid4().hex
+    internal_repair = bool(request_id_override and request_id.startswith("resp_repair_"))
+    requested_model = str(body.get("model") or "gpt-5.6-sol")
+    effective_model = requested_model
     registry.set_routing_key(principal.key_id)
+    from .external_page_default_v1 import select_external_text_worker
+
+    async def resolve_worker():
+        return registry.resolve_client(requested)
+
     try:
-        client_id = registry.resolve_client(requested)
+        client_id, effective_model = await select_external_text_worker(
+            lambda: resolve_worker(),
+            path=request.url.path,
+            model=requested_model,
+            pinned=bool(requested),
+            internal=bool(
+                internal_repair
+                or request.scope.get("chat2api_mode1_web_chat") is True
+                or request.scope.get("chat2api_plugin_execution") is True
+            ),
+            snapshot=getattr(app.state, "worker_text_model_management_v146_snapshot", None),
+            needs_multimodal=bool(attachments) or needs_multimodal(body),
+        )
     except (KeyError, ConnectionError) as error:
         raise HTTPException(
             status_code=503,
@@ -386,9 +408,14 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
             },
             headers={"Retry-After": "2"},
         ) from error
-    raw_id = str(request_id_override or request.headers.get("x-chat2api-request-id") or "").strip()
-    request_id = raw_id if re.fullmatch(r"[A-Za-z0-9_-]{6,120}", raw_id) else "resp_req_" + uuid.uuid4().hex
-    internal_repair = bool(request_id_override and request_id.startswith("resp_repair_"))
+    model_route_fallback = None
+    if effective_model != requested_model:
+        model_route_fallback = {
+            "reason": "model_not_available",
+            "requested_model": requested_model,
+            "routing_model": effective_model,
+            "served_model_verified": False,
+        }
     if not internal_repair and app.state.telemetry.get(request_id):
         raise HTTPException(
             status_code=409,
@@ -465,6 +492,9 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
         if request_id not in attempts:
             attempts.append(request_id)
         trace["worker_client_id"] = client_id
+        trace["routing_model"] = effective_model
+        if model_route_fallback:
+            trace["model_route_fallback"] = model_route_fallback
     timeout = max(5, min(int(body.get("timeout") or app.state.settings.request_timeout_seconds), 3600))
     # A bounded tool-bridge correction is an internal browser attempt, not a
     # second billable Responses HTTP request. Initialize its own complete
@@ -521,7 +551,10 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
                 "status": "running",
                 "usage": {},
                 "timings": state.timings(),
-                "diagnostics": {"responses_v108_dispatch": True},
+                "diagnostics": {
+                    "responses_v108_dispatch": True,
+                    **({"model_route_fallback": model_route_fallback} if model_route_fallback else {}),
+                },
                 "error": None,
             }, create_only=True)
         except DuplicateRequestIdentity as error:
@@ -551,6 +584,8 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
             release_wallet_admission_hold("request_admission_telemetry_persistence_failed")
             await broker.release(request_id)
             raise
+    if model_route_fallback and isinstance(getattr(state, "diagnostics", None), dict):
+        state.diagnostics["model_route_fallback"] = model_route_fallback
     registry.busy_clients.add(client_id)
     try:
         # The trusted internal tool-protocol repair is part of the parent
@@ -569,7 +604,7 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
             options={
                 "auto_switch_text": True,
                 "timeout_seconds": timeout,
-                "model": str(body.get("model") or "gpt-5.6-sol"),
+                "model": effective_model,
                 "response_protocol": "responses-v108",
                 "native_tools": native_tools,
             },

@@ -1369,6 +1369,28 @@ assert.equal(exactText(languageCodes[0]),"def ratio(a, b):\n    return a // b # 
 assert.equal(findAll(languageCodes[0],n=>n.className==="native-code-comment").map(exactText).join(""),"# floor");
 assert.equal(exactText(languageCodes[2]),'{"count":42,"ok":true}');
 
+const labeledCodeHost=new FakeElement("div");
+const labeledCodeSnapshot={version:1,revision:21,finality:"verified-final",assets:[],files:[],root:{tag:"div",children:[
+  {tag:"p",text:"Python"},
+  {tag:"div",style:{display:"flex",flexDirection:"column"},children:[
+    {tag:"pre",children:[{tag:"code",text:"x = 1"}]}
+  ]},
+  {tag:"p",text:"After code"},
+]}};
+assert(renderer.renderNativeSnapshot(labeledCodeHost,labeledCodeSnapshot));
+assert.deepEqual(findAll(labeledCodeHost,node=>node.tagName==="p").map(exactText),["After code"],
+  "a standalone language label must move inside the adjacent code card");
+const nativeCodeCard=findAll(labeledCodeHost,node=>node.className==="native-code-block")[0];
+assert(nativeCodeCard,"native preformatted content must render inside a bounded code card");
+const nativeCodeToolbar=findAll(nativeCodeCard,node=>node.className==="native-code-toolbar")[0];
+assert.equal(findAll(nativeCodeToolbar,node=>node.className==="native-code-language")[0].textContent,"Python");
+const nativeCodeActions=findAll(nativeCodeToolbar,node=>node.className==="native-code-actions")[0];
+assert.deepEqual(nativeCodeActions.childNodes.map(exactText),["自动换行","复制代码"]);
+assert.equal(findTag(nativeCodeCard,"pre").className,"native-code-pre");
+assert.match(stylesheet,/native-code-toolbar\\{display:flex;flex-direction:row/);
+assert.match(stylesheet,/native-code-actions\\{display:flex;flex:0 0 auto;flex-direction:row/);
+assert.match(stylesheet,/native-code-pre\\.native-code-wrap/);
+
 const extendedLanguageHost=new FakeElement("div");
 const extendedLanguageSnapshot={version:1,revision:20,finality:"verified-final",assets:[],files:[],root:{tag:"div",children:[
   {tag:"pre",children:[{tag:"code",text:"interface User { id: number }\nconst user: User = { id: 1 };"}]},

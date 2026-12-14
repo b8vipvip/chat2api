@@ -2380,12 +2380,85 @@
     return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
   }
 
+  function markdownCodeLanguage(value) {
+    const highlighter = window.Chat2APINativeRendererV1;
+    const normalized = highlighter?.normalizeCodeLanguage?.(String(value || "").trim());
+    return normalized || "";
+  }
+
+  function appendMarkdownCodeBlock(container, language, codeLines) {
+    const wrapper = document.createElement("div");
+    wrapper.className = "code-block";
+    const toolbar = document.createElement("div");
+    toolbar.className = "code-toolbar";
+    const label = document.createElement("span");
+    label.className = "code-language";
+    const actions = document.createElement("div");
+    actions.className = "code-actions";
+    const pre = document.createElement("pre");
+    pre.className = "code-pre";
+    const code = document.createElement("code");
+    const codeText = codeLines.join("\n");
+    const highlighter = window.Chat2APINativeRendererV1;
+    const highlighted = typeof highlighter?.highlightCodeElement === "function" &&
+      highlighter.highlightCodeElement(code, codeText, language);
+    if (!highlighted) code.textContent = codeText;
+    const normalized = highlighter?.normalizeCodeLanguage?.(language) || code.getAttribute("data-code-language") || language || "code";
+    const display = {
+      python:"Python",javascript:"JavaScript",typescript:"TypeScript",tsx:"TSX",jsx:"JSX",
+      shell:"Shell",sql:"SQL",json:"JSON",yaml:"YAML",html:"HTML",xml:"XML",css:"CSS",
+      diff:"Diff",go:"Go",rust:"Rust",java:"Java",csharp:"C#",cpp:"C++",php:"PHP",
+      ruby:"Ruby",kotlin:"Kotlin",swift:"Swift",powershell:"PowerShell",plain:"Plain text",
+    };
+    label.textContent = display[normalized] || normalized;
+    const wrap = document.createElement("button");
+    wrap.type = "button";
+    wrap.className = "code-wrap-toggle";
+    wrap.textContent = "自动换行";
+    wrap.setAttribute("aria-pressed","false");
+    wrap.addEventListener("click",() => {
+      const enabled = pre.className.split(/\s+/).includes("code-wrap");
+      pre.className = enabled ? "code-pre" : "code-pre code-wrap";
+      wrap.textContent = enabled ? "自动换行" : "取消换行";
+      wrap.setAttribute("aria-pressed",String(!enabled));
+    });
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "code-copy";
+    copy.textContent = "复制代码";
+    copy.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(codeText); toast("代码已复制"); }
+      catch { toast("无法访问剪贴板"); }
+    });
+    actions.append(wrap,copy);
+    toolbar.append(label,actions);
+    pre.appendChild(code);
+    wrapper.append(toolbar,pre);
+    container.appendChild(wrapper);
+  }
+
   function renderMarkdown(container, source) {
     const lines = String(source || "").replace(/\r\n/g, "\n").split("\n");
     let i = 0;
     while (i < lines.length) {
       const line = lines[i];
       if (!line.trim()) { i += 1; continue; }
+
+      const promotedLanguage = markdownCodeLanguage(line);
+      if (promotedLanguage) {
+        let fenceIndex = i + 1;
+        if (fenceIndex < lines.length && !lines[fenceIndex].trim()) fenceIndex += 1;
+        const fence = String(lines[fenceIndex] || "").trim();
+        const fenceLanguage = fence.startsWith("```") ? fence.slice(3).trim() : "not-a-fence";
+        if (fence.startsWith("```") && (!fenceLanguage || /^(?:code|unknown)$/i.test(fenceLanguage))) {
+          const codeLines = [];
+          i = fenceIndex + 1;
+          while (i < lines.length && !lines[i].trim().startsWith("```")) codeLines.push(lines[i++]);
+          if (i < lines.length) i += 1;
+          appendMarkdownCodeBlock(container,promotedLanguage,codeLines);
+          continue;
+        }
+      }
 
       if (line.trim().startsWith("```")) {
         const language = line.trim().slice(3).trim() || "code";
@@ -2396,31 +2469,7 @@
           i += 1;
         }
         if (i < lines.length) i += 1;
-        const wrapper = document.createElement("div");
-        wrapper.className = "code-block";
-        const toolbar = document.createElement("div");
-        toolbar.className = "code-toolbar";
-        const label = document.createElement("span");
-        const copy = document.createElement("button");
-        copy.type = "button";
-        copy.textContent = "复制代码";
-        copy.addEventListener("click", async () => {
-          try { await navigator.clipboard.writeText(codeLines.join("\n")); toast("代码已复制"); }
-          catch { toast("无法访问剪贴板"); }
-        });
-        toolbar.append(label, copy);
-        const pre = document.createElement("pre");
-        const code = document.createElement("code");
-        const codeText = codeLines.join("\n");
-        const highlighter = window.Chat2APINativeRendererV1;
-        const highlighted = typeof highlighter?.highlightCodeElement === "function" &&
-          highlighter.highlightCodeElement(code, codeText, language);
-        if (!highlighted) code.textContent = codeText;
-        label.textContent = highlighter?.normalizeCodeLanguage?.(language) ||
-          code.getAttribute("data-code-language") || language || "code";
-        pre.appendChild(code);
-        wrapper.append(toolbar, pre);
-        container.appendChild(wrapper);
+        appendMarkdownCodeBlock(container,language,codeLines);
         continue;
       }
 
