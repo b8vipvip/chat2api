@@ -386,7 +386,9 @@
         protected_dirty_standby_tabs: state.protectedDirtyStandbyTabs.size,
         tracked_requests: requestCount, failed_submit_proofs: failedProofs,
       };
-      return reason === "clear" || reason === "clear_with_quarantined_dirty_standby";
+      return reason === "clear"
+        || reason === "clear_with_quarantined_dirty_standby"
+        || reason === "clear_with_protected_dirty_standby";
     };
     if (!value) return report("router_unavailable");
     if (state.reservations.size || value.terminalSettlements?.size) return report("reservation_or_terminal_pending");
@@ -404,11 +406,12 @@
     }
     if(typeof value.pruneMissingRoutes==="function")await value.pruneMissingRoutes(windows);
     if(state.reservations.size || value.terminalSettlements?.size)return report("reservation_or_terminal_pending");
-    // Human, unknown, or submission-unconfirmed text remains protected. Only
-    // a terminal automation-owned draft with a verified ownership record may
-    // be quarantined while clean replacement standbys are opened.
+    // Protected human/unknown drafts remain untouched and excluded from
+    // standby admission, but they are local to their own tabs. They must not
+    // block creation of additional unfocused windows while physical capacity
+    // remains. Active requests, reservations and terminal settlements above
+    // still block creation until their ownership is safe.
     const protectedDirty = [...state.protectedDirtyStandbyTabs].filter(id => tabs.has(id));
-    if (protectedDirty.length) return report("protected_dirty_standby");
     const requests = new Map();
     for (const route of Object.values(value.routes || {})) {
       if (route?.inflight_request_id) requests.set(String(route.inflight_request_id),route.tab_id);
@@ -425,10 +428,12 @@
     const failed = checks.filter(ok => !ok).length;
     if (failed) return report("request_submit_proof_missing", requests.size, failed);
     if (state.reservations.size || value.terminalSettlements?.size) return report("reservation_or_terminal_pending", requests.size);
-    return report(
-      state.replenishableDirtyStandbyTabs.size ? "clear_with_quarantined_dirty_standby" : "clear",
-      requests.size,
-    );
+    const barrierReason = protectedDirty.length
+      ? "clear_with_protected_dirty_standby"
+      : state.replenishableDirtyStandbyTabs.size
+        ? "clear_with_quarantined_dirty_standby"
+        : "clear";
+    return report(barrierReason, requests.size);
   }
 
   function observeLoading(tab) {
