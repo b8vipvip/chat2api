@@ -431,6 +431,7 @@ systemctl stop chat2api-worker-watchdog.service >/dev/null 2>&1 || true
 systemctl restart chat2api-xray.service
 systemctl restart chat2api-xvfb.service
 systemctl start chat2api-extension-autoreload.service
+systemctl start chat2api-chrome.service
 systemctl restart chat2api-worker-agent.service
 systemctl enable --now chat2api-worker-watchdog.timer chat2api-extension-autoreload.timer
 systemctl restart chat2api-worker-watchdog.timer chat2api-extension-autoreload.timer

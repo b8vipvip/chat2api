@@ -6,6 +6,24 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _has_direct_chrome_restart(source: str) -> bool:
+    # Match an executable command at line start, not the sudoers declaration.
+    return re.search(
+        r"""^[ \t]*(?:if[ \t]+!?[ \t]*|![ \t]+)?(?:sudo[ \t]+)?"""
+        r"""(?:(?:/usr)?/bin/)?systemctl[ \t]+restart[ \t]+"""
+        r"""(?:["']?)chat2api-chrome\.service(?:["']?)(?=[ \t;&|<>]|$)""",
+        source,
+        flags=re.MULTILINE,
+    ) is not None
+
+
+def test_direct_chrome_restart_detection_distinguishes_command_from_sudoers():
+    authorization = "chat2api ALL=(root) NOPASSWD: /bin/systemctl restart chat2api-chrome.service"
+    assert not _has_direct_chrome_restart(authorization)
+    assert _has_direct_chrome_restart(authorization + "\n  /bin/systemctl restart chat2api-chrome.service")
+    assert _has_direct_chrome_restart('if ! systemctl restart "chat2api-chrome.service"; then')
+
+
 def _runtime_version(source: str) -> tuple[int, int, int]:
     match = re.search(r'SERVER_RUNTIME_VERSION = "(\d+)\.(\d+)\.(\d+)"', source)
     assert match
@@ -28,7 +46,7 @@ def test_worker_uses_chrome_for_testing_to_keep_unpacked_extension_autoload_supp
     assert '--load-extension="$EXTENSION_DIR"' in launcher
     assert '--user-data-dir="$PROFILE_DIR"' in launcher
     assert "systemctl start chat2api-extension-autoreload.service" in bootstrap
-    assert "systemctl restart chat2api-chrome.service" not in bootstrap
+    assert not _has_direct_chrome_restart(bootstrap)
     assert "systemctl restart chat2api-worker-agent.service" in bootstrap
 
 
@@ -40,14 +58,15 @@ def test_upgrade_serializes_extension_sync_before_worker_agent_restart():
         "systemctl stop chat2api-worker-watchdog.timer chat2api-extension-autoreload.timer"
     )
     sync_and_restart_chrome = bootstrap.index("systemctl start chat2api-extension-autoreload.service")
+    ensure_chrome = bootstrap.index("systemctl start chat2api-chrome.service")
     restart_agent = bootstrap.index("systemctl restart chat2api-worker-agent.service")
     restart_timers = bootstrap.index(
         "systemctl enable --now chat2api-worker-watchdog.timer chat2api-extension-autoreload.timer"
     )
 
-    assert stop_timers < sync_and_restart_chrome < restart_agent < restart_timers
-    assert "systemctl restart chat2api-chrome.service" not in bootstrap
-    assert 'systemctl restart "$CHROME_UNIT"' in autoreload
+    assert stop_timers < sync_and_restart_chrome < ensure_chrome < restart_agent < restart_timers
+    assert not _has_direct_chrome_restart(bootstrap)
+    assert re.search(r'systemctl restart "\$\{?CHROME_UNIT\}?"', autoreload)
     assert "APPLIED_FILE" in autoreload
 
 
