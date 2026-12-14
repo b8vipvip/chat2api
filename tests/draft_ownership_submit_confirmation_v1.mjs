@@ -323,7 +323,10 @@ backgroundPoolState.reservations.set("pending",102);
 assert.equal(await barrier(router),false);
 backgroundPoolState.reservations.clear();
 backgroundPoolState.dirtyStandbyTabs.add(103);
-assert.equal(await barrier(router),false);
+assert.equal(await barrier(router),true,
+  "an idle dirty standby is quarantined and must not block clean window creation");
+assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,
+  "clear_with_quarantined_dirty_standby");
 backgroundPoolState.dirtyStandbyTabs.clear();
 proof=null;
 assert.equal(await barrier(router),false,"missing live submit proof must defer window opening");
