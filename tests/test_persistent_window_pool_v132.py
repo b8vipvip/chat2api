@@ -253,6 +253,10 @@ def test_dirty_standby_is_quarantined_without_blocking_pool_replenishment() -> N
     assert "quarantined_physical_total: quarantinedIds.size" in source
     assert 'if(state.dirtyStandbyTabs.size)return report("confirmed_dirty_standby")' not in source
     assert "quarantined_dirty_standby_tabs" in source
+    assert "protectedDirtyStandbyTabs" in source
+    assert "replenishableDirtyStandbyTabs" in source
+    assert 'report("protected_dirty_standby")' in source
+    assert 'draft.safe_to_quarantine === true' in source
 
 
 def test_worker_diagnostics_export_close_causality_without_screenshots_or_route_keys() -> None:
