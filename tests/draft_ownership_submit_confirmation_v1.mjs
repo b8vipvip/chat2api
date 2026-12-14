@@ -420,6 +420,8 @@ apply(103,published[0]);
 assert.equal(backgroundPoolState.dirtyStandbyTabs.has(103),true,
   "an unknown observation cannot erase a confirmed dirty-draft classification");
 assert.equal(backgroundPoolState.protectedDirtyStandbyTabs.has(103),true);
+assert.equal(backgroundPoolState.uncertainDirtyStandbyTabs.has(103),true,
+  "unknown state must demote the tab to protected without making it routable");
 assert.equal(await barrier(idleRouter),true,
   "an unknown observation preserves the draft but still cannot deadlock replacement standbys");
 assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"clear_with_protected_dirty_standby");
