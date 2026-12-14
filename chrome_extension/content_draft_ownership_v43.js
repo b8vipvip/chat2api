@@ -471,13 +471,19 @@
     const now = Date.now();
     const persistOwnership = now - Number(state.humanComposerInteractionAt || 0) >= 2500;
     state.humanComposerInteractionAt = now;
-    if (!persistOwnership) return;
     const current = composerText(node);
     if (current) {
+      // Force a fresh pool-state notification after a trusted human interaction.
+      // The pool treats this as protected until the next verified preflight.
+      state.lastIdleDraftState = null;
+      if (!persistOwnership) {
+        publishIdleDraftState();
+        return;
+      }
       matchingRecord(current).then(record => {
         if (record) return updateRecord(record.request_id, "human_touched");
         return null;
-      }).catch(() => {});
+      }).catch(() => {}).finally(() => publishIdleDraftState());
     }
   }
 
