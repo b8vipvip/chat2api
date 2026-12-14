@@ -173,20 +173,20 @@ jobs:
             echo "release-run-id=" >> "$GITHUB_OUTPUT"
             echo "release-id=" >> "$GITHUB_OUTPUT"
             echo "release-tag=" >> "$GITHUB_OUTPUT"
+            echo "release-sha=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           find_release_for_merge() {
-            local rid tag resolved
-            while IFS=$'\t' read -r rid tag; do
-              [[ -n "$rid" && -n "$tag" ]] || continue
-              resolved="$(gh api "repos/$REPOSITORY/commits/$tag" --jq '.sha' 2>/dev/null || true)"
-              if [[ "$resolved" == "$MERGE_SHA" ]]; then
-                printf '%s\t%s\n' "$rid" "$tag"
-                return 0
-              fi
-            done < <(gh api "repos/$REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .published_at != null) | [.id, .tag_name] | @tsv')
-            return 1
+            local releases result
+            # A published release proves this merge shipped when its tag points
+            # to the merge itself OR to a descendant commit that contains it.
+            # Fetch tags again because a Release workflow may publish after this
+            # Reconcile job's initial checkout.
+            git fetch --force --tags origin >/dev/null
+            releases="$(gh api "repos/$REPOSITORY/releases?per_page=100")"
+            result="$(PYTHONPATH=.github python -m gptauto.release_proof --merge-sha "$MERGE_SHA" <<<"$releases")"
+            jq -r 'if . == null then empty else [.id, .tag, .sha] | @tsv end' <<<"$result"
           }
 
           proof="$(find_release_for_merge || true)"
@@ -196,16 +196,19 @@ jobs:
             release_path="$(jq -r '[.[] | select(.name == "Release" and ((.state // "") | ascii_downcase | startswith("disabled") | not))][0].path // empty' <<<"$catalog")"
             [[ -n "$release_path" ]] || { echo "::error::Release is required but no enabled Release workflow exists"; exit 1; }
 
-            runs_before="$(gh api "repos/$REPOSITORY/actions/runs?head_sha=$MERGE_SHA&per_page=100")"
+            # workflow_dispatch runs are attached to the selected ref, while
+            # source_sha identifies the commit the Release workflow must package.
+            # Discover the run by that dispatch ref, not by MERGE_SHA.
+            release_ref_sha="$(gh api "repos/$REPOSITORY/commits/$DEFAULT_BRANCH" --jq '.sha')"
+            runs_before="$(gh api "repos/$REPOSITORY/actions/runs?head_sha=$release_ref_sha&per_page=100")"
             baseline="$(jq '[.workflow_runs[] | select(.name == "Release") | .id] | max // 0' <<<"$runs_before")"
             gh workflow view "$release_path" --repo "$REPOSITORY" --yaml > /tmp/gptauto-release-workflow.yml
 
             if grep -Eq '^[[:space:]]+source_sha:' /tmp/gptauto-release-workflow.yml; then
               gh workflow run "$release_path" --repo "$REPOSITORY" --ref "$DEFAULT_BRANCH" -f source_sha="$MERGE_SHA"
             else
-              current_main="$(gh api "repos/$REPOSITORY/commits/$DEFAULT_BRANCH" --jq '.sha')"
-              [[ "$current_main" == "$MERGE_SHA" ]] || {
-                echo "::error::Release workflow has no source_sha input and $DEFAULT_BRANCH moved to $current_main; refusing to publish the wrong commit"
+              [[ "$release_ref_sha" == "$MERGE_SHA" ]] || {
+                echo "::error::Release workflow has no source_sha input and $DEFAULT_BRANCH moved to $release_ref_sha; refusing to publish the wrong commit"
                 exit 1
               }
               gh workflow run "$release_path" --repo "$REPOSITORY" --ref "$DEFAULT_BRANCH"
@@ -214,7 +217,7 @@ jobs:
 
             deadline=$((SECONDS + 900))
             while (( SECONDS < deadline )); do
-              runs="$(gh api "repos/$REPOSITORY/actions/runs?head_sha=$MERGE_SHA&per_page=100")"
+              runs="$(gh api "repos/$REPOSITORY/actions/runs?head_sha=$release_ref_sha&per_page=100")"
               row="$(jq -c --argjson baseline "$baseline" '[.workflow_runs[] | select(.name == "Release" and .id > $baseline)] | sort_by(.created_at, .id) | reverse | .[0] // {}' <<<"$runs")"
               status="$(jq -r '.status // "missing"' <<<"$row")"
               conclusion="$(jq -r '.conclusion // ""' <<<"$row")"
@@ -225,28 +228,27 @@ jobs:
                   exit 1
                 }
                 proof="$(find_release_for_merge || true)"
-                [[ -n "$proof" ]] || {
-                  echo "::error::Release workflow succeeded without published GitHub Release evidence targeting merge $MERGE_SHA (run $release_run_id)"
-                  exit 1
-                }
-                break
+                if [[ -n "$proof" ]]; then
+                  break
+                fi
+                echo "Release workflow succeeded; waiting for its published tag to become visible."
               fi
               sleep 5
             done
-            [[ -n "$proof" ]] || { echo "::error::Timed out waiting for published release evidence"; exit 1; }
-          else
-            runs="$(gh api "repos/$REPOSITORY/actions/runs?head_sha=$MERGE_SHA&per_page=100")"
-            release_run_id="$(jq -r '[.workflow_runs[] | select(.name == "Release" and .conclusion == "success")] | sort_by(.created_at, .id) | reverse | .[0].id // empty' <<<"$runs")"
+            [[ -n "$proof" ]] || { echo "::error::Timed out waiting for a published release containing merge $MERGE_SHA"; exit 1; }
           fi
 
-          release_id="${proof%%$'\t'*}"
-          release_tag="${proof#*$'\t'}"
-          [[ -n "$release_id" && -n "$release_tag" ]] || { echo "::error::Published release proof is malformed"; exit 1; }
+          IFS=$'\\t' read -r release_id release_tag release_sha <<<"$proof"
+          [[ -n "$release_id" && -n "$release_tag" && -n "$release_sha" ]] || { echo "::error::Published release proof is malformed"; exit 1; }
+          # A descendant release can have a different head SHA from the merge.
+          # Bind the receipt to the workflow run that actually published that tag.
+          release_run_id="$(gh api "repos/$REPOSITORY/actions/runs?head_sha=$release_sha&per_page=100" --jq '[.workflow_runs[] | select(.name == "Release" and .status == "completed" and .conclusion == "success")] | sort_by(.created_at, .id) | reverse | .[0].id // empty' 2>/dev/null || true)"
           echo "release-published=true" >> "$GITHUB_OUTPUT"
           echo "release-run-id=$release_run_id" >> "$GITHUB_OUTPUT"
           echo "release-id=$release_id" >> "$GITHUB_OUTPUT"
           echo "release-tag=$release_tag" >> "$GITHUB_OUTPUT"
-          echo "Published release evidence: id=$release_id tag=$release_tag merge=$MERGE_SHA"
+          echo "release-sha=$release_sha" >> "$GITHUB_OUTPUT"
+          echo "Published release evidence: id=$release_id tag=$release_tag merge=$MERGE_SHA release_sha=$release_sha"
 
       - name: Publish post-merge recovery handoff
         if: ${{ failure() }}
@@ -323,6 +325,7 @@ jobs:
           RELEASE_RUN_ID: ${{ steps.release-proof.outputs.release-run-id }}
           RELEASE_ID: ${{ steps.release-proof.outputs.release-id }}
           RELEASE_TAG: ${{ steps.release-proof.outputs.release-tag }}
+          RELEASE_SHA: ${{ steps.release-proof.outputs.release-sha }}
           RELEASE_PUBLISHED: ${{ steps.release-proof.outputs.release-published }}
           RELEASE_REQUIRED: ${{ inputs.release_required }}
           RUN_ID: ${{ github.run_id }}
@@ -415,6 +418,7 @@ jobs:
             echo "- Release published: ${RELEASE_PUBLISHED:-false}"
             echo "- Release ID: ${RELEASE_ID:-not-required}"
             echo "- Release tag: ${RELEASE_TAG:-not-required}"
+            echo "- Release commit: ${RELEASE_SHA:-not-required}"
             echo "- Terminal evidence provenance: reconciler"
             echo "- Terminal release intent is pinned to the Executor/Reconcile lease input, not recomputed from mutable PR text."
             echo "- Terminal evidence was captured and uploaded by Reconcile itself; no follow-up Observer run is required."
