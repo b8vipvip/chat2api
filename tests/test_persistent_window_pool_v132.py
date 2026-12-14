@@ -242,3 +242,61 @@ def test_live_pool_diagnostics_is_periodic_and_does_not_change_admission() -> No
     assert "worker_pool_ready_window_ids: Array.isArray(result.verified_ready_window_ids)" in source
     diagnostics = text("app/linux_worker_diagnostics_patch.py")
     assert '"reserve_window_"' in diagnostics
+
+
+
+def test_dirty_standby_is_quarantined_without_blocking_pool_replenishment() -> None:
+    source = text("chrome_extension/conversation_persistent_pool_v132.js")
+    assert "clear_with_quarantined_dirty_standby" in source
+    assert "quarantinedIds = new Set(rows" in source
+    assert "state.dirtyStandbyTabs.has(row.tab_id)" in source
+    assert "quarantined_physical_total: quarantinedIds.size" in source
+    assert 'if(state.dirtyStandbyTabs.size)return report("confirmed_dirty_standby")' not in source
+    assert "quarantined_dirty_standby_tabs" in source
+
+
+def test_worker_diagnostics_export_close_causality_without_screenshots_or_route_keys() -> None:
+    from app.linux_worker_diagnostics_patch import _safe_extension_metadata
+
+    metadata = {
+        "window_manager_v90": {
+            "revision": 90,
+            "policy": "worker-window-manager-v90",
+            "window_decision_authority": "persistent-window-pool-v132",
+            "standby_count": 1,
+            "active": [{
+                "window_no": 7, "window_id": 701, "tab_id": 702,
+                "status": "in_use", "request_id": "req_active",
+                "route_key": "private-api-key-route",
+                "screenshot_data_url": "data:image/jpeg;base64,private",
+            }],
+            "closed": [{
+                "window_no": 6, "window_id": 601, "tab_id": 602,
+                "status": "closed", "request_id": "req_done",
+                "close_reason": "request-completed-idle-close",
+                "last_terminal_request_id": "req_done",
+            }],
+            "events": [{
+                "sequence": 9, "at_ms": 123456, "type": "removed",
+                "window_no": 6, "window_id": 601, "tab_id": 602,
+                "request_id": "req_done", "status": "leased",
+                "source": "route-observer-v152",
+                "close_after_ms": 123400,
+                "close_reason": "request-completed-idle-close",
+                "route_key": "private-api-key-route",
+            }],
+            "updated_at_ms": 123456,
+        },
+        "unapproved_secret": "must-not-export",
+    }
+
+    safe = _safe_extension_metadata(metadata)
+    observer = safe["window_manager_v90"]
+    assert observer["revision"] == 90
+    assert observer["closed"][0]["close_reason"] == "request-completed-idle-close"
+    assert observer["events"][0]["request_id"] == "req_done"
+    assert observer["events"][0]["close_reason"] == "request-completed-idle-close"
+    assert "route_key" not in observer["active"][0]
+    assert "screenshot_data_url" not in observer["active"][0]
+    assert "route_key" not in observer["events"][0]
+    assert "unapproved_secret" not in safe
