@@ -1385,7 +1385,7 @@ assert(nativeCodeCard,"native preformatted content must render inside a bounded 
 const nativeCodeToolbar=findAll(nativeCodeCard,node=>node.className==="native-code-toolbar")[0];
 assert.equal(findAll(nativeCodeToolbar,node=>node.className==="native-code-language")[0].textContent,"Python");
 const nativeCodeActions=findAll(nativeCodeToolbar,node=>node.className==="native-code-actions")[0];
-assert.deepEqual(nativeCodeActions.childNodes.map(exactText),["自动换行","复制代码"]);
+assert.deepEqual(nativeCodeActions.childNodes.map(node=>node.textContent),["自动换行","复制代码"]);
 assert.equal(findTag(nativeCodeCard,"pre").className,"native-code-pre");
 assert.match(stylesheet,/native-code-toolbar\{display:flex;flex-direction:row/);
 assert.match(stylesheet,/native-code-actions\{display:flex;flex:0 0 auto;flex-direction:row/);

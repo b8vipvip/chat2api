@@ -3495,19 +3495,19 @@
 
   function isGithubAutoUseRequest(text) {
     const value = String(text || "");
-    if (isGithubAccountRepositoryRequest(value)) return true;
-    // Auto-use is limited to repository-specific work. Merely discussing
-    // GitHub, JavaScript, programming concepts or public documentation must
-    // not enqueue a connected-account task.
-    const repositoryScope = /(?:仓库|代码库|\brepos?\b|\brepositories?\b|\bprojects?\b|\bPR\s*#?\d+\b|\bpull\s*requests?\b|\bissues?\b|\bbranches?\b|\bcommits?\b|\bworkflow\b|工作流|合并请求|分支|提交记录|\bCI\b|流水线|(?:GitHub\s+)?Actions.{0,12}(?:运行|失败|状态)|(?:运行|失败|状态).{0,12}Actions)/i.test(value);
-    const taskIntent = /(?:查看|读取|搜索|查找|列出|分析|审查|检查|比较|对比|修复|修改|更新|创建|删除|合并|提交|推送|发布|运行|构建|获取|统计|状态|失败|成功|review|inspect|search|find|list|read|analy[sz]e|check|compare|fix|update|create|delete|merge|commit|push|release|run|build|fetch|show|status|failed|failure|failing|success)/i.test(value);
+    // A connected GitHub account is used only for repository-scoped actions.
+    // "my project" or a general GitHub/JavaScript explanation is not enough.
+    const explicitGithub = /(?:@github|\bgithub\b|\bgit\b)/i.test(value);
+    const repositoryScope = /(?:仓库|代码库|\brepos?\b|\brepositories?\b|\bPR\s*#?\d+\b|\bpull\s*requests?\b|\bissues?\b|\bbranches?\b|\bcommits?\b|\bworkflow\b|工作流|合并请求|分支|提交记录|\bCI\b|流水线|(?:GitHub\s+)?Actions.{0,12}(?:运行|失败|状态)|(?:运行|失败|状态).{0,12}Actions)/i.test(value)
+      || (explicitGithub && /(?:项目|\bprojects?\b)/i.test(value));
+    const taskIntent = /(?:查看|看一下|读取|搜索|查找|查询|查|列出|分析|审查|检查|比较|对比|修复|修改|更新|创建|删除|合并|提交|推送|发布|运行|构建|获取|统计|状态|失败|成功|review|inspect|search|find|list|read|analy[sz]e|check|compare|fix|update|create|delete|merge|commit|push|release|run|build|fetch|show|status|failed|failure|failing|success)/i.test(value);
     return repositoryScope && taskIntent;
   }
 
   function isGmailAutoUseRequest(text) {
     const value = String(text || "");
     const mailboxScope = /(?:邮件|邮箱|收件箱|收信|发件人|收件人|邮件主题|邮件附件|邮件线程|\bemail\b|\be-mail\b|\bmailbox\b|\binbox\b|\bthreads?\b|\bmessages?\b)/i.test(value);
-    const taskIntent = /(?:搜索|查找|查看|读取|总结|整理|筛选|列出|下载|发送|回复|转发|归档|删除|标记|找出|检查|获取|有没有|是否包含|search|find|read|summari[sz]e|list|download|send|reply|forward|archive|delete|mark)/i.test(value);
+    const taskIntent = /(?:搜索|查找|查询|查|找|查看|看一下|读取|总结|整理|筛选|列出|下载|发送|回复|转发|归档|删除|标记|找出|检查|获取|有没有|是否包含|search|find|read|summari[sz]e|list|download|send|reply|forward|archive|delete|mark)/i.test(value);
     return mailboxScope && taskIntent;
   }
 

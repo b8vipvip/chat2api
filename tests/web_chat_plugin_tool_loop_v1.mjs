@@ -368,6 +368,20 @@ test("opted-in auto-use providers only enter plugin planning for matching accoun
     ["github"],
     "a terse failed workflow status is an actionable repository task",
   );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(h.selectionApi.resolveAutomaticPluginProviders(
+      "分析我的项目技术栈"
+    ))),
+    [],
+    "a generic project discussion must not access the GitHub account",
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(h.selectionApi.resolveAutomaticPluginProviders(
+      "分析我名下仓库的技术栈"
+    ))),
+    ["github"],
+    "a direct request about the user's repositories is relevant",
+  );
   assert.match(source,/resolveAutomaticPluginProviders\(clean\)/);
   assert.match(source,/const pluginPlanning = !resumeFrom && turnPluginProviders\.length > 0;/);
 });
