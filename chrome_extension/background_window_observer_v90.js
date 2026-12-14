@@ -123,7 +123,7 @@
       window_no: Number(record.window_no || 0),
       window_id: Number(record.window_id),
       tab_id: Number.isInteger(record.tab_id) ? record.tab_id : null,
-      request_id: record.request_id || record.last_terminal_request_id || null,
+      request_id: record.request_id || record.last_terminal_request_id || requestIdFromRouteKey(record.route_key) || null,
       route_key: record.route_key || null,
       status: String(record.status || "").slice(0, 32),
       source: String(record.source || "").slice(0, 80),
@@ -190,16 +190,28 @@
     if (!record) return;
     state.active.delete(Number(windowId));
     const closedAt = Date.now();
+    const requestId = record.request_id || record.last_terminal_request_id || requestIdFromRouteKey(record.route_key);
+    const leaseUntil = Number(record.lease_until_ms || 0);
+    const expectedTerminalRetirement = Boolean(requestId && leaseUntil > 0 && leaseUntil <= closedAt + 1000);
     const closeReason = record.close_reason || (
-      record.status === "in_use" && record.request_id
+      record.status === "in_use" && requestId
         ? "unexpected-window-removal-during-active-request"
-        : String(reason || "chrome-window-removed")
+        : expectedTerminalRetirement
+          ? "request-scoped-window-retired-after-terminal"
+          : requestId
+            ? "request-scoped-window-removed-before-lease-expiry"
+            : String(reason || "chrome-window-removed")
     );
-    recordEvent("removed", record, closeReason);
+    const closedRecord = {
+      ...record,
+      request_id: requestId,
+      last_terminal_request_id: record.last_terminal_request_id || requestId,
+    };
+    recordEvent("removed", closedRecord, closeReason);
     state.closed = [{
-      ...serializable(record),
+      ...serializable(closedRecord),
       status: "closed",
-      request_id: record.request_id || record.last_terminal_request_id || null,
+      request_id: requestId || null,
       closed_at_ms: closedAt,
       closed_at: iso(closedAt),
       close_reason: closeReason,

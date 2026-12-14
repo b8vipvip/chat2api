@@ -292,3 +292,38 @@ def test_v241_verified_zero_ready_windows_stays_in_one_fifo_until_physical_ready
             await broker.release(admitted.request_id)
 
     asyncio.run(scenario())
+
+
+
+def test_v58_filters_closed_or_routed_ids_against_live_window_manager_inventory() -> None:
+    async def scenario() -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _app, registry, broker = build_v58(tmp)
+            registry.clients["ext_test"].metadata.update({
+                "worker_pool_admission_revision": 224,
+                "worker_pool_ready_window_ids": [265051153, 265051159],
+                "worker_pool_active_windows": 0,
+                "worker_pool_login_ready": True,
+                "window_manager_v90": {
+                    "revision": 90,
+                    "updated_at_ms": int(time.time() * 1000),
+                    "active": [
+                        {"window_id": 265051159, "status": "ready", "route_key": None,
+                         "request_id": None, "source": "standby-observer-v152"},
+                        {"window_id": 265051171, "status": "leased", "route_key": "key_a::request::other",
+                         "request_id": None, "source": "route-observer-v152"},
+                    ],
+                    "closed": [{"window_id": 265051153, "status": "closed"}],
+                },
+            })
+            registry.worker_pool_capacity_received_at = {"ext_test": time.monotonic()}
+            state = await broker.create("req_window_inventory_crosscheck", "ext_test")
+            evidence = state.diagnostics["worker_verified_pool_capacity_at_admission"]
+            assert evidence["window_manager_crosscheck"] is True
+            assert evidence["window_manager_reported_ready_windows"] == 1
+            assert evidence["window_manager_filtered_window_ids"] == [265051153]
+            assert evidence["available_window_ids"] == [265051159]
+            assert state.diagnostics["worker_verified_spare_window_claim"] == 265051159
+            await broker.release(state.request_id)
+
+    asyncio.run(scenario())
