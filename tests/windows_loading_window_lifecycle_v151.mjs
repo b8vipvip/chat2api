@@ -14,6 +14,7 @@ const tabUpdated = [], tabRemoved = [], windowCreated = [], windowRemoved = [];
 let created=0, removed=0, checked=0, healthy=false, draftVerified=false;
 let runtimeProof=true;
 const draftProbes = [];
+const dirtyTabs = new Set();
 let backgroundSettles = 0;
 const chrome = {
   storage:{
@@ -47,6 +48,12 @@ const chrome = {
       assert.equal(message.requestId, "");
       assert.equal(message.recover, message.backgroundSettle);
       draftProbes.push({id,recover:message.recover});
+      if (dirtyTabs.has(id)) return {
+        ok:true, revision:1, composer_present:true, composer_empty:false,
+        mutation_pending:false, active_request:false, standby_ready:false,
+        draft_automation_owned:true, draft_record_status:"terminal",
+        draft_human_touched:false, safe_to_quarantine:true,
+      };
       if (!draftVerified) return null;
       return {ok:true, revision:1, composer_present:true, composer_empty:true, standby_ready:true};
     },
@@ -146,4 +153,49 @@ for (const id of tabs.keys()) {
 }
 assert.equal(removed,0);
 assert.equal(created,1);
+
+// A dirty standby is quarantined, not allowed to deadlock all pool warming.
+// Simulate one request-scoped window being retired while the remaining standby
+// contains unsent text but has no active request or pending mutation.
+const dirtyId = [...tabs.keys()][0];
+const retiredId = [...tabs.keys()].find(id => id !== dirtyId);
+assert.ok(Number.isInteger(dirtyId) && Number.isInteger(retiredId));
+const dirtyWindowId = tabs.get(dirtyId).windowId;
+const retiredWindowId = tabs.get(retiredId).windowId;
+dirtyTabs.add(dirtyId);
+tabs.delete(retiredId);
+windows.delete(retiredWindowId);
+pool.runtimeReadyTabs.set(dirtyId,false);
+pool.runtimePageCompleteAt.set(dirtyId,Date.now()-6000);
+pool.runtimeRetryAfter.delete(dirtyId);
+
+await pool.reconcile("dirty-standby-quarantine");
+assert.equal(created,2,"a dirty standby must not block clean replacement-window creation");
+assert.equal(windows.size,2,"the pool must restore the configured physical total without N+1 overflow");
+let quarantined = await pool.snapshot();
+assert.equal(quarantined.total,2);
+assert.equal(quarantined.quarantined_physical_total,1);
+assert.equal(quarantined.quarantined_dirty_standby_tabs,1);
+assert.equal(quarantined.required_idle,1,"the quarantined physical window is unavailable capacity");
+assert.equal(quarantined.standby,0,"a dirty composer must never be admitted as standby");
+assert.equal(quarantined.last_result.composer_open_barrier.reason,"clear_with_quarantined_dirty_standby");
+
+const cleanId = [...tabs.keys()].find(id => id !== dirtyId);
+assert.ok(Number.isInteger(cleanId));
+tabs.get(cleanId).status="complete";
+pool.runtimePageCompleteAt.set(cleanId,Date.now()-6000);
+pool.runtimeRetryAfter.delete(cleanId);
+await pool.reconcile("dirty-standby-replacement-ready");
+quarantined = await pool.snapshot();
+assert.equal(quarantined.total,2);
+assert.equal(quarantined.quarantined_physical_total,1);
+assert.equal(quarantined.required_idle,1);
+assert.equal(quarantined.standby,1,"one clean replacement must be available beside the quarantined tab");
+assert.equal(quarantined.runtime_ready_total,1);
+assert.equal(quarantined.target_reached,true);
+assert.equal(quarantined.verified_ready_window_ids.length,1);
+assert.ok(!quarantined.verified_ready_window_ids.includes(dirtyWindowId),
+  "the dirty composer must remain excluded from verified admission");
+assert.equal(removed,0,"quarantine must preserve the existing tab rather than erase unsent text");
+assert.equal(created,2);
 console.log("Windows loading window lifecycle VM contract passed");

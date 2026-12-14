@@ -121,6 +121,88 @@ def _patch_stable_table(text: str) -> str:
     return text
 
 
+def _safe_window_manager_diagnostics(value: object) -> dict | None:
+    """Keep close-causality evidence in diagnostics without exporting screenshots or route keys."""
+    if not isinstance(value, dict):
+        return None
+
+    integer_fields = {
+        "window_no", "window_id", "tab_id", "sequence", "at_ms",
+        "opened_at_ms", "lease_until_ms", "ready_at_ms", "last_seen_at_ms",
+        "closed_at_ms", "close_after_ms",
+    }
+    string_limits = {
+        "type": 32,
+        "status": 32,
+        "source": 80,
+        "request_id": 160,
+        "last_terminal_request_id": 160,
+        "last_rotation_reason": 160,
+        "close_reason": 200,
+        "opened_at": 48,
+        "closed_at": 48,
+    }
+
+    def safe_rows(rows: object, limit: int) -> list[dict]:
+        if not isinstance(rows, list):
+            return []
+        result: list[dict] = []
+        for row in rows[:limit]:
+            if not isinstance(row, dict):
+                continue
+            clean: dict = {}
+            for field in integer_fields:
+                raw = row.get(field)
+                if isinstance(raw, bool) or raw is None:
+                    continue
+                try:
+                    clean[field] = int(raw)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+            for field, max_length in string_limits.items():
+                raw = row.get(field)
+                if isinstance(raw, str) and raw:
+                    clean[field] = raw[:max_length]
+            if clean:
+                result.append(clean)
+        return result
+
+    def safe_int(field: str) -> int | None:
+        raw = value.get(field)
+        if isinstance(raw, bool) or raw is None:
+            return None
+        try:
+            return int(raw)
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    def safe_text(field: str, limit: int = 100) -> str | None:
+        raw = value.get(field)
+        return raw[:limit] if isinstance(raw, str) and raw else None
+
+    result = {
+        "revision": safe_int("revision") or 0,
+        "policy": safe_text("policy"),
+        "logical_route_authority": safe_text("logical_route_authority"),
+        "window_decision_authority": safe_text("window_decision_authority"),
+        "persistent_window_pool": value.get("persistent_window_pool") is True,
+        "persistent_window_pool_revision": safe_int("persistent_window_pool_revision"),
+        "persistent_window_target": safe_int("persistent_window_target"),
+        "standby_semantics_revision": safe_int("standby_semantics_revision"),
+        "standby_excludes_routed_windows": value.get("standby_excludes_routed_windows") is True,
+        "prewarmed_windows": value.get("prewarmed_windows") is True,
+        "speculative_windows": value.get("speculative_windows") is True,
+        "standby_count": safe_int("standby_count") or 0,
+        "leased_count": safe_int("leased_count") or 0,
+        "in_use_count": safe_int("in_use_count") or 0,
+        "active": safe_rows(value.get("active"), 32),
+        "closed": safe_rows(value.get("closed"), 80),
+        "events": safe_rows(value.get("events"), 120),
+        "updated_at_ms": safe_int("updated_at_ms"),
+    }
+    return {key: item for key, item in result.items() if item is not None}
+
+
 def _safe_extension_metadata(metadata: dict) -> dict:
     prefixes = (
         "extension_control_",
@@ -141,11 +223,18 @@ def _safe_extension_metadata(metadata: dict) -> dict:
         "extension_id",
         "worker_id",
     }
-    return {
+    safe = {
         str(key): value
         for key, value in metadata.items()
         if str(key) in exact or str(key).startswith(prefixes)
     }
+    # The observer already records window creation/removal causes and request IDs.
+    # Preserve that bounded event history in diagnostics, but never export route
+    # keys or screenshot_data_url values from the raw observer records.
+    window_manager = _safe_window_manager_diagnostics(metadata.get("window_manager_v90"))
+    if window_manager is not None:
+        safe["window_manager_v90"] = window_manager
+    return safe
 
 
 def _server_runtime_for_worker(app: FastAPI, worker_id: str, client_id: str) -> str:

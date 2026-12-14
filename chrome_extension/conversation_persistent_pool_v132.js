@@ -57,6 +57,11 @@
     composerOpenDeferrals: 0,
     composerOpenBarrierDiagnostic: null,
     dirtyStandbyTabs: new Set(),
+    // Only terminal, automation-owned stale drafts may be quarantined while
+    // the pool warms replacements. Human/unknown/unconfirmed drafts remain
+    // protected and continue to block new-window creation.
+    replenishableDirtyStandbyTabs: new Set(),
+    protectedDirtyStandbyTabs: new Set(),
     reconcilePromise: null,
     reconcileTimer: null,
     lastResult: null,
@@ -377,9 +382,11 @@
         reason, reservations: state.reservations.size,
         terminal_settlements: value?.terminalSettlements?.size || 0,
         dirty_standby_tabs: state.dirtyStandbyTabs.size,
+        quarantined_dirty_standby_tabs: state.replenishableDirtyStandbyTabs.size,
+        protected_dirty_standby_tabs: state.protectedDirtyStandbyTabs.size,
         tracked_requests: requestCount, failed_submit_proofs: failedProofs,
       };
-      return reason === "clear";
+      return reason === "clear" || reason === "clear_with_quarantined_dirty_standby";
     };
     if (!value) return report("router_unavailable");
     if (state.reservations.size || value.terminalSettlements?.size) return report("reservation_or_terminal_pending");
@@ -388,10 +395,20 @@
     const windows=await chrome.windows.getAll({populate:true}).catch(()=>null);
     if(!Array.isArray(windows) || windows.some(w=>!Number.isInteger(w?.id)||!Array.isArray(w.tabs)))return report("inventory_unavailable");
     const tabs=new Set(windows.flatMap(w=>w.tabs.map(t=>t.id)));
-    for(const id of state.dirtyStandbyTabs)if(!tabs.has(id))state.dirtyStandbyTabs.delete(id);
+    for(const id of state.dirtyStandbyTabs) {
+      if(!tabs.has(id)) {
+        state.dirtyStandbyTabs.delete(id);
+        state.replenishableDirtyStandbyTabs.delete(id);
+        state.protectedDirtyStandbyTabs.delete(id);
+      }
+    }
     if(typeof value.pruneMissingRoutes==="function")await value.pruneMissingRoutes(windows);
     if(state.reservations.size || value.terminalSettlements?.size)return report("reservation_or_terminal_pending");
-    if(state.dirtyStandbyTabs.size)return report("confirmed_dirty_standby");
+    // Human, unknown, or submission-unconfirmed text remains protected. Only
+    // a terminal automation-owned draft with a verified ownership record may
+    // be quarantined while clean replacement standbys are opened.
+    const protectedDirty = [...state.protectedDirtyStandbyTabs].filter(id => tabs.has(id));
+    if (protectedDirty.length) return report("protected_dirty_standby");
     const requests = new Map();
     for (const route of Object.values(value.routes || {})) {
       if (route?.inflight_request_id) requests.set(String(route.inflight_request_id),route.tab_id);
@@ -408,8 +425,10 @@
     const failed = checks.filter(ok => !ok).length;
     if (failed) return report("request_submit_proof_missing", requests.size, failed);
     if (state.reservations.size || value.terminalSettlements?.size) return report("reservation_or_terminal_pending", requests.size);
-    if (state.dirtyStandbyTabs.size) return report("confirmed_dirty_standby", requests.size);
-    return report("clear", requests.size);
+    return report(
+      state.replenishableDirtyStandbyTabs.size ? "clear_with_quarantined_dirty_standby" : "clear",
+      requests.size,
+    );
   }
 
   function observeLoading(tab) {
@@ -463,17 +482,38 @@
       const draft=await readVerifiedStandbyDraft(id);
       assertCurrentEpoch();
       if(draft?.ok!==true || draft.revision!==1 || draft.standby_ready!==true) {
-        if(draft?.ok===true && draft.composer_present===true && draft.composer_empty===false) state.dirtyStandbyTabs.add(id);
+        if(draft?.ok===true && draft.composer_present===true && draft.composer_empty===false) {
+          state.dirtyStandbyTabs.add(id);
+          const safeToQuarantine = draft.safe_to_quarantine === true
+            && draft.draft_automation_owned === true
+            && draft.draft_record_status === "terminal"
+            && draft.draft_human_touched !== true
+            && draft.mutation_pending !== true
+            && draft.active_request !== true;
+          if (safeToQuarantine) {
+            state.replenishableDirtyStandbyTabs.add(id);
+            state.protectedDirtyStandbyTabs.delete(id);
+          } else {
+            state.protectedDirtyStandbyTabs.add(id);
+            state.replenishableDirtyStandbyTabs.delete(id);
+          }
+        }
         const error=new Error("Persistent ChatGPT composer is not verified empty; standby remains unavailable");
         error.code="worker_standby_draft_unready";
         error.poolDiagnostic = {draft_received: Boolean(draft), draft_ok: draft?.ok === true,
           composer_present: draft?.composer_present === true, composer_empty: draft?.composer_empty === true,
-          mutation_pending: draft?.mutation_pending === true, active_request: draft?.active_request === true};
+          mutation_pending: draft?.mutation_pending === true, active_request: draft?.active_request === true,
+          draft_automation_owned: draft?.draft_automation_owned === true,
+          draft_record_status: String(draft?.draft_record_status || "").slice(0, 40),
+          draft_human_touched: draft?.draft_human_touched === true,
+          safe_to_quarantine: draft?.safe_to_quarantine === true};
         throw error;
       }
       if (settledLoading && state.runtimeLoadingSince.get(id) !== loadingSince)
         throw new Error("ChatGPT document changed during stalled-loading verification");
       state.dirtyStandbyTabs.delete(id);
+      state.replenishableDirtyStandbyTabs.delete(id);
+      state.protectedDirtyStandbyTabs.delete(id);
       state.runtimeReadyTabs.set(id, true);
       state.runtimeFailureByTab.delete(id);
       state.runtimeLastPromotionAt = Date.now();
@@ -733,13 +773,28 @@
     // Ignore stale reservation/route IDs that no longer identify an open physical window.
     const physicalBusyIds = new Set([...busy].filter(id => physicalIds.has(id)));
     const physicalBusyCount = physicalBusyIds.size;
+    // Dirty composer tabs remain physically present but unavailable. Terminal
+    // automation-owned drafts may be quarantined; human/unknown drafts stay protected.
+    const dirtyIds = new Set(rows
+      .filter(row => state.dirtyStandbyTabs.has(row.tab_id))
+      .map(row => row.window_id));
+    const quarantinedIds = new Set(rows
+      .filter(row => state.replenishableDirtyStandbyTabs.has(row.tab_id))
+      .map(row => row.window_id));
+    const protectedDirtyIds = new Set(rows
+      .filter(row => state.protectedDirtyStandbyTabs.has(row.tab_id))
+      .map(row => row.window_id));
     const routableRows = rows.filter(row => row.routable);
     const unroutableRows = rows.filter(row => !row.routable);
     const runtimeReadyRows = routableRows.filter(row => row.runtime_ready === true);
     const routedRows = routableRows.filter(row => assigned.has(row.window_id));
     // Route-owned idle windows and active reservations are both unavailable to
     // another request; use their physical union rather than counting either alone.
-    const unavailableIds = new Set([...routedRows.map(row => row.window_id), ...physicalBusyIds]);
+    const unavailableIds = new Set([
+      ...routedRows.map(row => row.window_id),
+      ...physicalBusyIds,
+      ...dirtyIds,
+    ]);
     const unavailableCount = unavailableIds.size;
     const standby = standbyRows(rows, value);
     const inUse = routedRows.filter(row => busy.has(row.window_id)).length;
@@ -765,6 +820,11 @@
       required_idle: expectedReady,
       unavailable_physical_total: unavailableCount,
       busy_physical_total: physicalBusyCount,
+      quarantined_physical_total: quarantinedIds.size,
+      protected_dirty_physical_total: protectedDirtyIds.size,
+      quarantined_dirty_standby_tabs: state.replenishableDirtyStandbyTabs.size,
+      protected_dirty_standby_tabs: state.protectedDirtyStandbyTabs.size,
+      dirty_standby_tabs: state.dirtyStandbyTabs.size,
       total: rows.length,
       routable_total: routableRows.length,
       unroutable_total: unroutableRows.length,
@@ -902,7 +962,10 @@
     const physicalIds = new Set(rows.map(row => row.window_id));
     const physicalBusyIds = new Set([...busyWindowIds(value)].filter(id => physicalIds.has(id)));
     const routedIds = new Set([...routeByWindow(value).keys()].filter(id => physicalIds.has(id)));
-    const unavailableIds = new Set([...routedIds, ...physicalBusyIds]);
+    const dirtyIds = new Set(rows
+      .filter(row => state.dirtyStandbyTabs.has(row.tab_id))
+      .map(row => row.window_id));
+    const unavailableIds = new Set([...routedIds, ...physicalBusyIds, ...dirtyIds]);
     const busyCount = physicalBusyIds.size;
     const routedCount = routedIds.size;
     const unavailableCount = unavailableIds.size;
@@ -997,7 +1060,7 @@
               ? "window_open_failed"
               : (!ready
                   ? "login_not_ready"
-                  : (composerDeferred ? "composer_submit_pending" : reduced.deferred ? "protected_standby" : ""))));
+                  : (composerDeferred ? (state.composerOpenBarrierDiagnostic?.reason || "composer_submit_pending") : reduced.deferred ? "protected_standby" : ""))));
     state.lastResult = {
       ok: !lastError,
       reason,
@@ -1019,8 +1082,10 @@
       deferred: reduced.deferred,
       pending_reason: pendingReason,
       composer_open_deferrals: state.composerOpenDeferrals,
-      composer_open_barrier: composerDeferred ? state.composerOpenBarrierDiagnostic : null,
+      composer_open_barrier: state.composerOpenBarrierDiagnostic,
       dirty_standby_tabs: state.dirtyStandbyTabs.size,
+      quarantined_dirty_standby_tabs: state.replenishableDirtyStandbyTabs.size,
+      protected_dirty_standby_tabs: state.protectedDirtyStandbyTabs.size,
       error: lastError,
       at: Date.now(),
     };
@@ -1039,6 +1104,9 @@
     else if (!result.login_ready) reason = "login_not_ready";
     else if (validation.skip_reason === "runtime_preflight_unavailable") reason = validation.skip_reason;
     else if (result.last_result?.pending_reason) reason = result.last_result.pending_reason;
+    else if (result.target_reached === true && count(result.quarantined_physical_total)) reason = "ready_with_quarantined_standby";
+    else if (result.target_reached === true && count(result.protected_dirty_physical_total)) reason = "ready_with_protected_dirty_standby";
+    else if (result.target_reached !== true && count(result.protected_dirty_physical_total)) reason = "protected_dirty_standby";
     else if (result.target_reached !== true) reason = retry ? "runtime_retry_cooldown"
       : stalled ? "stalled_loading" : loading ? "document_loading"
       : count(result.total) < count(result.required_total) ? "warming" : "runtime_unverified";
@@ -1048,6 +1116,11 @@
       total: count(result.total),
       idle: count(result.standby),
       ready, loading, stalled, retry,
+      quarantined_physical_total: count(result.quarantined_physical_total),
+      protected_dirty_physical_total: count(result.protected_dirty_physical_total),
+      quarantined_dirty_standby_tabs: count(result.quarantined_dirty_standby_tabs),
+      protected_dirty_standby_tabs: count(result.protected_dirty_standby_tabs),
+      dirty_standby_tabs: count(result.dirty_standby_tabs),
       preflight_checks: count(result.runtime_preflight_checks),
       preflight_failures: count(result.runtime_preflight_failures),
       deferred_checks: count(result.runtime_deferred_checks),
@@ -1245,7 +1318,7 @@
       }
       if (existing) {
         // Once a standby is assigned to an API key the conversation router owns
-        // the physical window. Its five-minute close alarm must never be cleared
+        // the physical window. Its five-second idle-close grace must never be cleared
         // by the standby pool. The inner router will clear/re-arm that lease when
         // the same key starts/completes another request.
         route.window_owned = true;
@@ -1335,9 +1408,15 @@
       state.runtimeDocumentEpoch.set(id, {});
       state.runtimeReadyTabs.delete(id);
     }
-    if (message.dirty === true) state.dirtyStandbyTabs.add(id);
-    else if (message.dirty === false) {
+    if (message.dirty === true) {
+      state.dirtyStandbyTabs.add(id);
+      state.protectedDirtyStandbyTabs.add(id);
+      state.replenishableDirtyStandbyTabs.delete(id);
+      state.runtimeRetryAfter.delete(id);
+    } else if (message.dirty === false) {
       state.dirtyStandbyTabs.delete(id);
+      state.protectedDirtyStandbyTabs.delete(id);
+      state.replenishableDirtyStandbyTabs.delete(id);
       state.runtimeRetryAfter.delete(id);
     }
     // An unknown observation cannot erase an already confirmed draft.
@@ -1369,6 +1448,8 @@
     if (changeInfo.url || changeInfo.status === "loading") {
       state.runtimeDocumentEpoch.set(id, {});
       state.dirtyStandbyTabs.delete(id);
+      state.replenishableDirtyStandbyTabs.delete(id);
+      state.protectedDirtyStandbyTabs.delete(id);
       state.runtimeReadyTabs.delete(id);
       state.runtimePageCompleteAt.delete(id);
       state.runtimeLoadingSince.delete(id);
@@ -1391,6 +1472,8 @@
   chrome.tabs.onRemoved.addListener(tabId => {
     state.runtimeReadyTabs.delete(Number(tabId));
     state.dirtyStandbyTabs.delete(Number(tabId));
+    state.replenishableDirtyStandbyTabs.delete(Number(tabId));
+    state.protectedDirtyStandbyTabs.delete(Number(tabId));
     state.runtimePageCompleteAt.delete(Number(tabId));
     state.runtimeDocumentEpoch.delete(Number(tabId));
     state.runtimeLoadingSince.delete(Number(tabId));

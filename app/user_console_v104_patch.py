@@ -348,14 +348,17 @@ def install_user_console_v104_patch(app: FastAPI) -> FastAPI:
         item: dict[str, Any], *,
         merge_diagnostics: bool = False,
         create_only: bool = False,
+        reconcile_running: bool = False,
     ) -> dict[str, Any]:
         # Preserve TelemetryStore's complete keyword-only write contract.
         # Request admission uses create_only to prevent a replay from replacing
-        # an existing request row; diagnostic observers use merge_diagnostics.
+        # an existing request row; diagnostic observers use merge_diagnostics;
+        # Broker terminal reconciliation may transition only a running row.
         row = await original_upsert(
             item,
             merge_diagnostics=merge_diagnostics,
             create_only=create_only,
+            reconcile_running=reconcile_running,
         )
         # Read-only telemetry must never trigger repeated charging on a
         # request already marked completed.

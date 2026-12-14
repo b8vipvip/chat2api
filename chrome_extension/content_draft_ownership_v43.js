@@ -471,13 +471,19 @@
     const now = Date.now();
     const persistOwnership = now - Number(state.humanComposerInteractionAt || 0) >= 2500;
     state.humanComposerInteractionAt = now;
-    if (!persistOwnership) return;
     const current = composerText(node);
     if (current) {
+      // Force a fresh pool-state notification after a trusted human interaction.
+      // The pool treats this as protected until the next verified preflight.
+      state.lastIdleDraftState = null;
+      if (!persistOwnership) {
+        publishIdleDraftState();
+        return;
+      }
       matchingRecord(current).then(record => {
         if (record) return updateRecord(record.request_id, "human_touched");
         return null;
-      }).catch(() => {});
+      }).catch(() => {}).finally(() => publishIdleDraftState());
     }
   }
 
@@ -726,18 +732,45 @@
 
   async function standbyDraftPreflight(backgroundSettle = false) {
     let status = poolDraftStatus();
-    if (status.active_request || status.mutation_pending || !status.composer_present) return status;
-    const current = composerText();
-    if (current) {
-      const record = await matchingRecord(current);
-      if (record) await clearIfStillOwned(current, record, "preflight-owned-draft");
+    if (status.active_request || status.mutation_pending || !status.composer_present) {
+      return {
+        ...status, draft_automation_owned:false, draft_record_status:"",
+        draft_human_touched:false, safe_to_quarantine:false,
+      };
     }
-    status=poolDraftStatus();
-    if(!status.standby_ready || backgroundSettle)return status;
-    // A single empty DOM frame is not proof that ChatGPT has finished
-    // restoring a draft. Sample again before advertising the idle window.
-    await delay(300);
-    return poolDraftStatus();
+    const current = composerText();
+    let record = null;
+    let cleanup = null;
+    if (current) {
+      record = await matchingRecord(current);
+      if (record) cleanup = await clearIfStillOwned(current, record, "preflight-owned-draft");
+    }
+    status = poolDraftStatus();
+    if (status.standby_ready && !backgroundSettle) {
+      // A single empty DOM frame is not proof that ChatGPT has finished
+      // restoring a draft. Sample again before advertising the idle window.
+      await delay(300);
+      status = poolDraftStatus();
+    }
+    const stillDirty = status.composer_present === true && status.composer_empty === false;
+    const recentHumanTouch = Date.now() - Number(state.humanComposerInteractionAt || 0) < 2500;
+    const automationOwned = record?.automation_owned === true;
+    const humanTouched = Boolean(stillDirty && (!automationOwned || recentHumanTouch));
+    // Only a terminal, automation-owned draft may be quarantined while the
+    // pool opens a clean replacement. Human, unknown, submitted-but-not-
+    // terminal, and submission-outcome-uncertain text remains protected.
+    const safeToQuarantine = Boolean(
+      stillDirty && automationOwned && record?.status === "terminal"
+      && !humanTouched && !status.active_request && !status.mutation_pending
+    );
+    return {
+      ...status,
+      draft_automation_owned: Boolean(automationOwned),
+      draft_record_status: String(record?.status || "").slice(0, 40),
+      draft_human_touched: humanTouched,
+      safe_to_quarantine: safeToQuarantine,
+      draft_cleanup_reason: String(cleanup?.reason || "").slice(0, 80),
+    };
   }
 
   function publishIdleDraftState() {

@@ -37,7 +37,9 @@ def test_persistent_pool_is_active_routing_layer() -> None:
     assert 'physicalBusyIds = new Set([...busy].filter(id => physicalIds.has(id)))' in source
     assert 'while (rows.length < requiredTotal && rows.length < MAX_PHYSICAL_WINDOWS)' in source
     assert 'createStandby("request-admission")' not in source
-    assert 'unavailableIds = new Set([...routedRows.map(row => row.window_id), ...physicalBusyIds])' in source
+    assert 'const dirtyIds = new Set(rows' in source
+    assert 'unavailableIds = new Set([' in source
+    assert '...dirtyIds' in source
     assert 'const DOCUMENT_SETTLE_MS = 4000' in source
     assert 'const RUNTIME_RETRY_COOLDOWN_MS = 15000' in source
     assert 'runtime_loading_total:' in source
@@ -46,7 +48,7 @@ def test_persistent_pool_is_active_routing_layer() -> None:
     assert 'worker_persistent_window_pool_exhausted' in source
     assert 'if (!await loginReady().catch(() => false)) return null;' in source
 
-    # The pool is no longer allowed to cancel the route's 5-minute lease.
+    # The pool is no longer allowed to cancel the router's five-second idle-close grace.
     assert 'markPooledRoute' not in source
     assert 'reassign-idle-persistent-route' not in source
 
@@ -58,7 +60,9 @@ def test_persistent_pool_keeps_configured_unassigned_standby_cardinality() -> No
     assert 'physicalBusyIds = new Set([...busy].filter(id => physicalIds.has(id)))' in source
     assert 'while (rows.length < requiredTotal && rows.length < MAX_PHYSICAL_WINDOWS)' in source
     assert 'createStandby("request-admission")' not in source
-    assert 'unavailableIds = new Set([...routedRows.map(row => row.window_id), ...physicalBusyIds])' in source
+    assert 'const dirtyIds = new Set(rows' in source
+    assert 'unavailableIds = new Set([' in source
+    assert '...dirtyIds' in source
     assert 'const compactStandby = isDisabled || auth.explicit_logout === true;' in source
     assert 'const standbyTarget = compactStandby ? Math.min(1, target) : idleTarget;' in source
     assert 'Math.max(0, rows.length - effective)' in source
@@ -242,3 +246,74 @@ def test_live_pool_diagnostics_is_periodic_and_does_not_change_admission() -> No
     assert "worker_pool_ready_window_ids: Array.isArray(result.verified_ready_window_ids)" in source
     diagnostics = text("app/linux_worker_diagnostics_patch.py")
     assert '"reserve_window_"' in diagnostics
+
+
+
+def test_dirty_standby_is_quarantined_without_blocking_pool_replenishment() -> None:
+    source = text("chrome_extension/conversation_persistent_pool_v132.js")
+    assert "clear_with_quarantined_dirty_standby" in source
+    assert "quarantinedIds = new Set(rows" in source
+    assert "state.dirtyStandbyTabs.has(row.tab_id)" in source
+    assert "quarantined_physical_total: quarantinedIds.size" in source
+    assert 'if(state.dirtyStandbyTabs.size)return report("confirmed_dirty_standby")' not in source
+    assert "quarantined_dirty_standby_tabs" in source
+    assert "protectedDirtyStandbyTabs" in source
+    assert "replenishableDirtyStandbyTabs" in source
+    assert 'report("protected_dirty_standby")' in source
+    assert 'draft.safe_to_quarantine === true' in source
+
+
+def test_worker_diagnostics_export_close_causality_without_screenshots_or_route_keys() -> None:
+    from app.linux_worker_diagnostics_patch import _safe_extension_metadata
+
+    metadata = {
+        "window_manager_v90": {
+            "revision": 90,
+            "policy": "worker-window-manager-v90",
+            "window_decision_authority": "persistent-window-pool-v132",
+            "standby_count": 1,
+            "active": [{
+                "window_no": 7, "window_id": 701, "tab_id": 702,
+                "status": "in_use", "request_id": "req_active",
+                "route_key": "private-api-key-route",
+                "screenshot_data_url": "data:image/jpeg;base64,private",
+            }],
+            "closed": [{
+                "window_no": 6, "window_id": 601, "tab_id": 602,
+                "status": "closed", "request_id": "req_done",
+                "close_reason": "request-completed-idle-close",
+                "last_terminal_request_id": "req_done",
+            }],
+            "events": [{
+                "sequence": 9, "at_ms": 123456, "type": "removed",
+                "window_no": 6, "window_id": 601, "tab_id": 602,
+                "request_id": "req_done", "status": "leased",
+                "source": "route-observer-v152",
+                "close_after_ms": 123400,
+                "close_reason": "request-completed-idle-close",
+                "route_key": "private-api-key-route",
+            }],
+            "updated_at_ms": 123456,
+        },
+        "unapproved_secret": "must-not-export",
+    }
+
+    safe = _safe_extension_metadata(metadata)
+    observer = safe["window_manager_v90"]
+    assert observer["revision"] == 90
+    assert observer["closed"][0]["close_reason"] == "request-completed-idle-close"
+    assert observer["events"][0]["request_id"] == "req_done"
+    assert observer["events"][0]["close_reason"] == "request-completed-idle-close"
+    assert "route_key" not in observer["active"][0]
+    assert "screenshot_data_url" not in observer["active"][0]
+    assert "route_key" not in observer["events"][0]
+    assert "unapproved_secret" not in safe
+
+
+
+def test_window_observer_uses_the_router_five_second_terminal_close_grace() -> None:
+    observer = text("chrome_extension/background_window_observer_v90.js")
+    router = text("chrome_extension/conversation_routing.js")
+    assert "terminalSuccess ? Date.now() + 5 * 1000" in observer
+    assert "const IDLE_CLOSE_MS = 5 * 1000" in router
+    assert "five-second idle-close grace" in observer

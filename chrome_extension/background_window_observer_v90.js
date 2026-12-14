@@ -227,8 +227,8 @@
     }
 
     // Every physical ChatGPT window is observed, but only windows with no route
-    // assignment are standby capacity. A completed route stays leased to its API
-    // key for five minutes and therefore never appears as "可接待" standby.
+    // assignment are standby capacity. A completed route remains route-owned during
+    // its five-second idle-close grace and therefore never appears as "可接待" standby.
     const physical = await chrome.windows.getAll({ populate: true }).catch(() => []);
     const seen = new Set();
     for (const win of physical) {
@@ -417,8 +417,8 @@
         last_terminal_request_id: terminal ? requestId : null,
         last_rotation_reason: terminal ? failureCode : null,
         close_reason: terminal ? terminalReason : null,
-        close_after_ms: terminalSuccess ? Date.now() + 5 * 60 * 1000 : Number(route?.close_after || 0),
-        lease_until_ms: terminalSuccess ? Date.now() + 5 * 60 * 1000 : Number(route?.close_after || 0),
+        close_after_ms: terminalSuccess ? Date.now() + 5 * 1000 : Number(route?.close_after || 0),
+        lease_until_ms: terminalSuccess ? Date.now() + 5 * 1000 : Number(route?.close_after || 0),
         status: terminalSuccess ? "leased" : terminalFailure ? "leased" : "in_use",
       });
       if (record) {

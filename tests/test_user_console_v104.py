@@ -1358,3 +1358,69 @@ def test_admin_password_dialog_clears_sensitive_fields_when_closed() -> None:
     assert 'document.getElementById("userPasswordDialog")?.addEventListener("close", clearUserPasswordFields);' in source
     assert 'document.getElementById("userPasswordNew").value = "";' in source
     assert 'document.getElementById("userPasswordConfirm").value = "";' in source
+
+
+
+def test_metered_telemetry_upsert_forwards_running_request_reconciliation(tmp_path) -> None:
+    import asyncio
+
+    from app.config import Settings
+    from app.main import create_app
+    from app.user_console_v104_patch import install_user_console_v104_patch
+
+    app = create_app(Settings(CHAT2API_DATA_DIR=tmp_path))
+    install_user_console_v104_patch(app)
+
+    async def scenario() -> None:
+        request_id = "req_metered_reconcile_running"
+        await app.state.telemetry.upsert({
+            "request_id": request_id,
+            "status": "running",
+            "diagnostics": {"initial_evidence": True},
+        })
+        saved = await app.state.telemetry.upsert({
+            "request_id": request_id,
+            "status": "error",
+            "error": "browser dispatch failed",
+            "diagnostics": {"terminal_evidence": True},
+        }, merge_diagnostics=True, reconcile_running=True)
+
+        assert saved["status"] == "error"
+        assert saved["diagnostics"]["initial_evidence"] is True
+        assert saved["diagnostics"]["terminal_evidence"] is True
+        assert app.state.telemetry.get(request_id)["status"] == "error"
+
+    asyncio.run(scenario())
+
+
+
+def test_metered_telemetry_upsert_forwards_running_request_reconciliation(tmp_path) -> None:
+    import asyncio
+
+    from app.config import Settings
+    from app.main import create_app
+    from app.user_console_v104_patch import install_user_console_v104_patch
+
+    app = create_app(Settings(CHAT2API_DATA_DIR=tmp_path))
+    install_user_console_v104_patch(app)
+
+    async def scenario() -> None:
+        request_id = "req_metered_reconcile_running"
+        await app.state.telemetry.upsert({
+            "request_id": request_id,
+            "status": "running",
+            "diagnostics": {"initial_evidence": True},
+        })
+        saved = await app.state.telemetry.upsert({
+            "request_id": request_id,
+            "status": "error",
+            "error": "browser dispatch failed",
+            "diagnostics": {"terminal_evidence": True},
+        }, merge_diagnostics=True, reconcile_running=True)
+
+        assert saved["status"] == "error"
+        assert saved["diagnostics"]["initial_evidence"] is True
+        assert saved["diagnostics"]["terminal_evidence"] is True
+        assert app.state.telemetry.get(request_id)["status"] == "error"
+
+    asyncio.run(scenario())
