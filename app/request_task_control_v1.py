@@ -9,6 +9,109 @@ from .telemetry import request_record_created_before
 DEFAULT_REQUEST_RUNNING_TIMEOUT_SECONDS = 15 * 60
 
 
+
+async def persist_broker_failure_status(
+    telemetry: Any,
+    request_id: str,
+    state: Any,
+    *,
+    timeout_seconds: int = DEFAULT_REQUEST_RUNNING_TIMEOUT_SECONDS,
+    source: str = "broker_terminal_reconciliation",
+) -> str | None:
+    """Persist a failed/cancelled/expired Broker outcome if telemetry is still running.
+
+    This is a fallback for terminal paths where the API stream or outer ASGI
+    observer exits before it can write the final request status. Successful
+    completion remains owned by the normal response/billing path.
+    """
+    latest = telemetry.get(str(request_id))
+    if not isinstance(latest, dict) or str(latest.get("status") or "").lower() != "running":
+        return None
+
+    state_diagnostics = getattr(state, "diagnostics", None)
+    state_diagnostics = dict(state_diagnostics) if isinstance(state_diagnostics, dict) else {}
+    event_type = str(getattr(state, "terminal_event_type", "") or "")
+    event_status = {
+        "chat.error": "error",
+        "image.error": "error",
+        "chat.cancelled": "cancelled",
+        "image.cancelled": "cancelled",
+    }.get(event_type)
+    if event_type in {"chat.completed", "image.completed"}:
+        return None
+
+    try:
+        elapsed = max(0.0, float(state.active_elapsed_seconds()))
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        try:
+            elapsed = max(0.0, __import__("time").monotonic() - float(getattr(state, "created_mono", 0) or 0))
+        except (TypeError, ValueError, OverflowError):
+            elapsed = 0.0
+    try:
+        state_timeout = max(
+            1.0,
+            float(state_diagnostics.get("request_timeout_seconds") or timeout_seconds),
+        )
+    except (TypeError, ValueError, OverflowError):
+        state_timeout = float(max(1, timeout_seconds))
+
+    future = getattr(state, "final_future", None)
+    if event_status is None:
+        completed = getattr(state, "completed_mono", None) is not None
+        future_done = bool(future is not None and future.done())
+        if not completed and not future_done:
+            return None
+        if elapsed >= state_timeout:
+            event_status = "timeout"
+        elif future is not None and future.cancelled():
+            event_status = "cancelled"
+        elif future_done:
+            try:
+                future_error = future.exception()
+            except BaseException:
+                future_error = True
+            event_status = "error" if future_error else "stalled"
+        else:
+            event_status = "stalled"
+
+    error_by_status = {
+        "error": f"Worker request ended with terminal event {event_type or 'error'}",
+        "cancelled": "Worker request was cancelled before completion",
+        "timeout": f"Request exceeded its {state_timeout:g}-second active timeout without a persisted terminal event",
+        "stalled": "Broker released the request without a verified Worker terminal event",
+    }
+    text = getattr(state, "text", "")
+    text = text if isinstance(text, str) else ""
+    latest_diagnostics = latest.get("diagnostics")
+    latest_diagnostics = dict(latest_diagnostics) if isinstance(latest_diagnostics, dict) else {}
+    latest_diagnostics.update(state_diagnostics)
+    latest_diagnostics.update({
+        "broker_failure_status_reconciled": True,
+        "broker_failure_status_source": source,
+        "broker_failure_status": event_status,
+        "broker_failure_terminal_event_type": event_type or None,
+        "broker_failure_active_elapsed_seconds": round(elapsed, 3),
+        "broker_failure_timeout_seconds": round(state_timeout, 3),
+    })
+    timings_getter = getattr(state, "timings", None)
+    try:
+        timings = timings_getter() if callable(timings_getter) else {}
+    except Exception:
+        timings = {}
+
+    saved = await telemetry.upsert({
+        "request_id": str(request_id),
+        "status": event_status,
+        "error": error_by_status.get(event_status, "Worker request failed"),
+        "response_text": text,
+        "response_text_available": bool(text),
+        "completion_chars": len(text),
+        "timings": timings if isinstance(timings, dict) else {},
+        "diagnostics": latest_diagnostics,
+    }, merge_diagnostics=True)
+    return event_status if str(saved.get("status") or "").lower() == event_status else None
+
+
 async def expire_stale_running_requests(
     telemetry: Any,
     broker: Any,
@@ -102,12 +205,22 @@ async def expire_stale_running_requests(
     async def expire_active_row(row: dict[str, Any], request_id: str, state: Any) -> bool:
         if broker.requests.get(request_id) is not state:
             return False
-        if (
-            state.delivery_paused
-            or state.terminal_event_type is not None
-            or state.completed_mono is not None
-            or not active_budget_elapsed(row, state)
-        ):
+        # Broker terminal state is authoritative even if the API stream/ASGI
+        # observer failed to persist the corresponding telemetry status.
+        if state.terminal_event_type is not None:
+            return bool(await persist_broker_failure_status(
+                telemetry, request_id, state, timeout_seconds=timeout,
+                source="request_task_control_watchdog",
+            ))
+        future = getattr(state, "final_future", None)
+        if state.completed_mono is not None or (future is not None and future.done()):
+            if state.delivery_paused:
+                return False
+            return bool(await persist_broker_failure_status(
+                telemetry, request_id, state, timeout_seconds=timeout,
+                source="request_task_control_watchdog",
+            ))
+        if state.delivery_paused or not active_budget_elapsed(row, state):
             return False
 
         request_type = str(row.get("request_type") or row.get("type") or "").strip().lower()

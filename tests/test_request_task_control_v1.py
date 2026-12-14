@@ -285,3 +285,67 @@ def test_admin_pause_and_timeout_are_serialized_by_request_event_lock(tmp_path) 
         await run_race("pause_first", pause_first=True)
         await run_race("timeout_first", pause_first=False)
     asyncio.run(scenario())
+
+
+def test_worker_error_terminal_reconciles_running_telemetry_before_release(tmp_path) -> None:
+    async def scenario() -> None:
+        telemetry = TelemetryStore(tmp_path)
+        broker = RequestBroker()
+        registry = FakeRegistry()
+        request_id = "req_terminal_error_reconcile"
+        now = datetime.now(timezone.utc)
+        await telemetry.upsert({
+            "request_id": request_id,
+            "status": "running",
+            "recorded_at": now.isoformat(),
+            "diagnostics": {},
+        })
+        state = await broker.create(request_id, "ext_terminal_error")
+        await broker.publish(
+            request_id,
+            {"type": "chat.error", "request_id": request_id, "error": "upstream failed"},
+        )
+
+        reconciled = await expire_stale_running_requests(
+            telemetry, broker, registry, now=now,
+        )
+        saved = telemetry.get(request_id)
+        assert reconciled == 1
+        assert saved is not None and saved["status"] == "error"
+        assert saved["diagnostics"]["broker_failure_status_source"] == "request_task_control_watchdog"
+        with pytest.raises(RuntimeError):
+            await state.final_future
+        await broker.release(request_id)
+
+    asyncio.run(scenario())
+
+
+def test_completed_broker_state_without_terminal_event_becomes_timeout(tmp_path) -> None:
+    async def scenario() -> None:
+        telemetry = TelemetryStore(tmp_path)
+        broker = RequestBroker()
+        registry = FakeRegistry()
+        request_id = "req_completed_without_terminal"
+        now = datetime.now(timezone.utc)
+        await telemetry.upsert({
+            "request_id": request_id,
+            "status": "running",
+            "recorded_at": (now - timedelta(minutes=16)).isoformat(),
+            "diagnostics": {},
+        })
+        state = await broker.create(request_id, "ext_missing_terminal")
+        state.created_mono = time.monotonic() - 16 * 60
+        state.completed_mono = time.monotonic()
+        state.diagnostics["request_timeout_seconds"] = 15 * 60
+
+        reconciled = await expire_stale_running_requests(
+            telemetry, broker, registry, now=now,
+        )
+        saved = telemetry.get(request_id)
+        assert reconciled == 1
+        assert saved is not None and saved["status"] == "timeout"
+        assert saved["diagnostics"]["broker_failure_status_reconciled"] is True
+        assert registry.sent == []
+        await broker.release(request_id)
+
+    asyncio.run(scenario())

@@ -8,6 +8,8 @@ from typing import Any
 
 from fastapi import FastAPI
 
+from .request_task_control_v1 import persist_broker_failure_status
+
 
 DISPATCH_ACK_TIMEOUT_SECONDS = 45.0
 SUBMIT_ACK_TIMEOUT_SECONDS = 120.0
@@ -607,6 +609,30 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
                     tasks.append(task)
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        if state is not None and stage == "terminal":
+            telemetry = getattr(app.state, "telemetry", None)
+            if telemetry is not None:
+                try:
+                    reconciled_status = await persist_broker_failure_status(
+                        telemetry, str(request_id), state,
+                        source="request_stall_release",
+                    )
+                    if reconciled_status:
+                        logger.warning(
+                            "Broker release reconciled missing request status request_id=%s status=%s terminal_event=%s",
+                            request_id, reconciled_status, getattr(state, "terminal_event_type", None),
+                            extra={
+                                "request_id": request_id,
+                                "status": reconciled_status,
+                                "terminal_event_type": getattr(state, "terminal_event_type", None),
+                            },
+                        )
+                except Exception:
+                    logger.exception(
+                        "Failed to reconcile request status during Broker release request_id=%s",
+                        request_id,
+                        extra={"request_id": request_id},
+                    )
         await base_release(request_id)
         if state is not None:
             snapshot = broker.capacity_snapshot(client_id) if callable(getattr(broker, "capacity_snapshot", None)) else {}
