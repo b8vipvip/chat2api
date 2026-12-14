@@ -1412,6 +1412,7 @@
       state.dirtyStandbyTabs.add(id);
       state.protectedDirtyStandbyTabs.add(id);
       state.replenishableDirtyStandbyTabs.delete(id);
+      state.runtimeRetryAfter.delete(id);
     } else if (message.dirty === false) {
       state.dirtyStandbyTabs.delete(id);
       state.protectedDirtyStandbyTabs.delete(id);
