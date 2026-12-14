@@ -65,7 +65,7 @@ def test_initialize_patch_never_splits_sudoers_restart_allowlist() -> None:
     assert "/usr/local/sbin/chat2api-worker-upgrade" in rule
     assert "PROFILE_DIR" not in rule
     lines = patched.splitlines()
-    restart_index = lines.index("systemctl restart chat2api-chrome.service")
+    restart_index = lines.index("systemctl start chat2api-extension-autoreload.service")
     assert lines[restart_index - 1] == 'rm -rf "$PROFILE_DIR/Default/Service Worker" 2>/dev/null || true'
     assert 'visudo -cf "$SUDOERS_TMP"' in patched
     assert 'install -o root -g root -m 440 "$SUDOERS_TMP" /etc/sudoers.d/chat2api-worker' in patched
