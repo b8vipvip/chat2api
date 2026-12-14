@@ -370,6 +370,24 @@ async def _archive_response_media(app: FastAPI, request: Request, principal: Api
     return result, media
 
 
+def _worker_dispatch_options(
+    requested_model: str, effective_model: str, timeout: int, native_tools: list[str],
+) -> dict[str, Any]:
+    """Carry server-authorized model fallback through the v13 Worker send boundary."""
+    options: dict[str, Any] = {
+        "auto_switch_text": True,
+        "timeout_seconds": timeout,
+        "model": effective_model,
+        "response_protocol": "responses-v108",
+        "native_tools": native_tools,
+    }
+    if effective_model != requested_model:
+        # v13's send wrapper must not restore the original request model from
+        # context after Responses has already selected a compatible page default.
+        options["_chat2api_server_routing_model"] = effective_model
+    return options
+
+
 async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], principal: ApiPrincipal, prompt: str, native_tools: list[str], *, request_id_override: str | None = None, attachments: list[dict[str, object]] | None = None):
     registry = app.state.registry
     broker = app.state.broker
@@ -609,13 +627,7 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
             request_id=request_id,
             prompt=prompt,
             attachments=scoped_attachments,
-            options={
-                "auto_switch_text": True,
-                "timeout_seconds": timeout,
-                "model": effective_model,
-                "response_protocol": "responses-v108",
-                "native_tools": native_tools,
-            },
+            options=_worker_dispatch_options(requested_model, effective_model, timeout, native_tools),
         )
     except Exception as error:
         registry.busy_clients.discard(client_id)
