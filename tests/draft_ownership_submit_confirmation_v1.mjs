@@ -417,8 +417,12 @@ assert.equal(await barrier(idleRouter),true,
   "a protected human draft remains untouched but must not block additional unfocused standbys");
 assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"clear_with_protected_dirty_standby");
 apply(103,published[0]);
-assert.equal(await barrier(idleRouter),false,"unknown cannot erase a confirmed draft");
-assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"dirty_standby_state_unknown");
+assert.equal(backgroundPoolState.dirtyStandbyTabs.has(103),true,
+  "an unknown observation cannot erase a confirmed dirty-draft classification");
+assert.equal(backgroundPoolState.protectedDirtyStandbyTabs.has(103),true);
+assert.equal(await barrier(idleRouter),true,
+  "an unknown observation preserves the draft but still cannot deadlock replacement standbys");
+assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"clear_with_protected_dirty_standby");
 apply(103,published[2]);
 assert.equal(await barrier(idleRouter),true,"verified empty composer releases draft protection");
 assert.equal(backgroundPoolState.runtimeReadyTabs.has(103),false,"idle report never promotes admission");
