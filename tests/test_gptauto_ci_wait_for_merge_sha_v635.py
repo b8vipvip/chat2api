@@ -141,3 +141,15 @@ def test_reconcile_reuses_exact_sha_success_after_main_has_advanced():
     branch_tip_guard = plan.index("current_main=")
     assert existing_success < reuse_branch < branch_tip_guard
     assert "no exact-SHA success exists" in plan
+
+
+def test_reconcile_has_one_terminal_evidence_path():
+    workflow = (ROOT / ".github" / "workflows" / "gptauto-reconcile.yml").read_text(encoding="utf-8")
+    for line in (
+        "        id: terminal",
+        "      - name: Publish post-merge recovery handoff",
+        "      - uses: ./.github/actions/upload-gptauto-log",
+        "      - name: Publish terminal foreground receipt",
+        "      - name: Terminal receipt summary",
+    ):
+        assert workflow.splitlines().count(line) == 1, line
