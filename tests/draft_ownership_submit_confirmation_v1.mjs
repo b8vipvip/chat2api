@@ -451,7 +451,7 @@ const draftEnd = source.indexOf("  function publishIdleDraftState(",draftStart);
 assert.ok(draftStart>=0 && draftEnd>draftStart);
 let pageDelayCalls=0;
 const cleanStatus={ok:true,revision:1,composer_present:true,composer_empty:true,standby_ready:true};
-const standbyContext={poolDraftStatus:()=>cleanStatus,composerText:()=>"",
+const standbyContext={state:{humanComposerInteractionAt:0},poolDraftStatus:()=>cleanStatus,composerText:()=>"",
   delay:async()=>{pageDelayCalls++;}};
 vm.runInNewContext(source.slice(draftStart,draftEnd)+"\nthis.probe=standbyDraftPreflight;",standbyContext);
 assert.equal((await standbyContext.probe(true)).standby_ready,true);
