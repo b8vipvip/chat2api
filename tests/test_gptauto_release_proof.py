@@ -1,6 +1,8 @@
 from pathlib import Path
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / ".github"))
 
 from gptauto.release_proof import extract_release_tag, is_superseded_release_pr, release_covers_merge
 
