@@ -55,3 +55,12 @@ def test_online_upgrade_control_plane_is_worker_authenticated_and_progress_survi
     assert '"linux_worker_sudoers_guard": True' in runtime
     assert '"linux_worker_autoreload_self_heal": True' in runtime
     assert '"linux_worker_disable_authority": True' in runtime
+
+
+def test_installed_v44_agent_version_matches_server_upgrade_target_and_enrollment():
+    from app.linux_worker_upgrade_patch import TARGET_AGENT_VERSION
+
+    agent = (ROOT / "scripts" / "linux_worker_agent_v44.py").read_text(encoding="utf-8")
+    bootstrap = (ROOT / "scripts" / "bootstrap_linux_worker.sh").read_text(encoding="utf-8")
+    assert f'AGENT_VERSION = "{TARGET_AGENT_VERSION}"' in agent
+    assert f'agent_version:"{TARGET_AGENT_VERSION}"' in bootstrap
