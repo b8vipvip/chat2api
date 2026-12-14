@@ -163,6 +163,8 @@ const retiredWindowId = tabs.get(retiredId).windowId;
 dirtyTabs.add(dirtyId);
 tabs.delete(retiredId);
 windows.delete(retiredWindowId);
+pool.runtimeReadyTabs.set(dirtyId,false);
+pool.runtimePageCompleteAt.set(dirtyId,Date.now()-6000);
 pool.runtimeRetryAfter.delete(dirtyId);
 
 await pool.reconcile("dirty-standby-quarantine");
