@@ -417,8 +417,8 @@
         last_terminal_request_id: terminal ? requestId : null,
         last_rotation_reason: terminal ? failureCode : null,
         close_reason: terminal ? terminalReason : null,
-        close_after_ms: terminalSuccess ? Date.now() + 5 * 60 * 1000 : Number(route?.close_after || 0),
-        lease_until_ms: terminalSuccess ? Date.now() + 5 * 60 * 1000 : Number(route?.close_after || 0),
+        close_after_ms: terminalSuccess ? Date.now() + 5 * 1000 : Number(route?.close_after || 0),
+        lease_until_ms: terminalSuccess ? Date.now() + 5 * 1000 : Number(route?.close_after || 0),
         status: terminalSuccess ? "leased" : terminalFailure ? "leased" : "in_use",
       });
       if (record) {
