@@ -633,3 +633,21 @@ def test_source_chip_popover_is_operable_and_dismissible():
         cwd=root, capture_output=True, text=True, timeout=20,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_same_canonical_source_merges_ids_and_preserves_each_inline_range():
+    references = normalize_tool_references([
+        {"id": "turn0search0", "url": "https://example.org/source?utm_source=chatgpt",
+         "title": "Example source", "start_index": 0, "end_index": 5},
+        {"id": "turn0search1", "url": "https://example.org/source?utm_medium=web",
+         "title": "Example source duplicate", "start_index": 6, "end_index": 10},
+    ])
+    assert len(references) == 1
+    assert references[0]["id"] == "turn0search0"
+    assert references[0]["ids"] == ["turn0search0", "turn0search1"]
+    assert references[0]["ranges"] == [
+        {"id": "turn0search0", "start_index": 0, "end_index": 5},
+        {"id": "turn0search1", "start_index": 6, "end_index": 10},
+    ]
+    marked = apply_inline_citation_markers("Alpha Beta", references)
+    assert marked == "Alpha〔cite:turn0search0〕 Beta〔cite:turn0search1〕"

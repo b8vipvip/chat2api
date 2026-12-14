@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from .native_content_v1 import _safe_external_link
 
@@ -61,52 +61,130 @@ def _citation_offset(value: Any) -> int | None:
     return value if type(value) is int and 0 <= value <= 1_000_000 else None
 
 
+_TRACKING_REFERENCE_QUERY_PARAM = re.compile(
+    r"^(?:utm_.+|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|_hsenc|_hsmi|yclid|igshid|mkt_tok|vero_id|ref_src|srsltid)$",
+    re.I,
+)
+
+
+def _canonical_reference_url(value: str) -> str:
+    """Normalize tracking-only URL differences for source-card identity."""
+    try:
+        parts = urlsplit(str(value or ""))
+        host = (parts.hostname or "").lower()
+        if not host:
+            return str(value or "")
+        port = parts.port
+        netloc = host if not port or port == 443 else f"{host}:{port}"
+        query = [
+            (key, item)
+            for key, item in parse_qsl(parts.query, keep_blank_values=True)
+            if not _TRACKING_REFERENCE_QUERY_PARAM.match(key)
+        ]
+        query.sort(key=lambda pair: (pair[0].lower(), pair[1]))
+        return urlunsplit((parts.scheme.lower(), netloc, parts.path or "/", urlencode(query, doseq=True), ""))
+    except (TypeError, ValueError):
+        return str(value or "")
+
+
 def normalize_tool_references(value: Any) -> list[dict[str, Any]]:
-    """Normalize client-persisted references; never trust browser-supplied URLs."""
+    """Validate and deduplicate source cards while retaining all inline citation IDs."""
     if not isinstance(value, list):
         return []
-    result: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for item in value[:32]:
+    rows: list[dict[str, Any]] = []
+    ids_by_row: list[list[str]] = []
+    ranges_by_row: list[list[dict[str, Any]]] = []
+    index_by_url: dict[str, int] = {}
+    index_by_id: dict[str, int] = {}
+
+    for item in value[: MAX_TOOL_REFERENCES * 4]:
         if not isinstance(item, dict):
             continue
-        url = item.get("url")
+        url = str(item.get("url") or "").strip()
         if not _safe_external_link(url):
             continue
-        try:
-            host = (urlsplit(url).hostname or "").lower()
-        except ValueError:
-            continue
-        if not host:
-            continue
+        title = str(item.get("title") or "").strip()[:300]
+        snippet = str(item.get("snippet") or "").strip()[:1200]
         reference_id = _reference_id(item.get("id"))
+
+        ids: list[str] = []
+        raw_ids = item.get("ids")
+        if isinstance(raw_ids, list):
+            for raw_id in raw_ids[:MAX_TOOL_REFERENCES]:
+                safe_id = _reference_id(raw_id)
+                if safe_id and safe_id not in ids:
+                    ids.append(safe_id)
+        if reference_id and reference_id not in ids:
+            ids.insert(0, reference_id)
+
+        ranges: list[dict[str, Any]] = []
+        raw_ranges = item.get("ranges")
+        if isinstance(raw_ranges, list):
+            for raw_range in raw_ranges[:MAX_TOOL_REFERENCES]:
+                if not isinstance(raw_range, dict):
+                    continue
+                range_id = _reference_id(raw_range.get("id"))
+                range_start = _citation_offset(raw_range.get("start_index"))
+                range_end = _citation_offset(raw_range.get("end_index"))
+                if not range_id or range_start is None or range_end is None or range_end <= range_start:
+                    continue
+                candidate = {"id": range_id, "start_index": range_start, "end_index": range_end}
+                if candidate not in ranges:
+                    ranges.append(candidate)
+                if range_id not in ids:
+                    ids.append(range_id)
+
         start_index = _citation_offset(item.get("start_index"))
         end_index = _citation_offset(item.get("end_index"))
-        valid_range = (
-            start_index is not None and end_index is not None
-            and start_index < end_index
-        )
-        identity = (
-            ("id:" + reference_id if reference_id else "url:" + url)
-            + (f":{start_index}:{end_index}" if valid_range else "")
-        )
-        if identity in seen:
-            continue
-        seen.add(identity)
-        row = {
-            "url": url,
-            "title": _plain_text(item.get("title"), 180) or host,
-            "snippet": _plain_text(item.get("snippet"), 420),
-        }
-        if reference_id:
-            row["id"] = reference_id
-        if valid_range:
-            row["start_index"] = start_index
-            row["end_index"] = end_index
-        result.append(row)
-        if len(result) >= MAX_TOOL_REFERENCES:
-            break
-    return result
+        if reference_id and start_index is not None and end_index is not None and end_index > start_index:
+            candidate = {"id": reference_id, "start_index": start_index, "end_index": end_index}
+            if candidate not in ranges:
+                ranges.append(candidate)
+
+        canonical_url = _canonical_reference_url(url)
+        row_index = index_by_url.get(canonical_url)
+        if row_index is None:
+            row_index = next((index_by_id[safe_id] for safe_id in ids if safe_id in index_by_id), None)
+
+        if row_index is None:
+            if len(rows) >= MAX_TOOL_REFERENCES:
+                continue
+            row_index = len(rows)
+            rows.append({"url": url, "title": title or urlsplit(url).netloc, "snippet": snippet})
+            ids_by_row.append([])
+            ranges_by_row.append([])
+        else:
+            existing = rows[row_index]
+            if not existing.get("title") and title:
+                existing["title"] = title
+            if not existing.get("snippet") and snippet:
+                existing["snippet"] = snippet
+
+        for safe_id in ids:
+            if safe_id not in ids_by_row[row_index]:
+                ids_by_row[row_index].append(safe_id)
+            index_by_id[safe_id] = row_index
+        for candidate in ranges:
+            if candidate not in ranges_by_row[row_index]:
+                ranges_by_row[row_index].append(candidate)
+        index_by_url[canonical_url] = row_index
+
+    normalized: list[dict[str, Any]] = []
+    for index, row in enumerate(rows):
+        result = dict(row)
+        ids = ids_by_row[index]
+        if ids:
+            result["id"] = ids[0]
+            if len(ids) > 1:
+                result["ids"] = ids
+        ranges = ranges_by_row[index]
+        if len(ranges) == 1 and (not ids or ranges[0]["id"] == ids[0]):
+            result["start_index"] = ranges[0]["start_index"]
+            result["end_index"] = ranges[0]["end_index"]
+        elif ranges:
+            result["ranges"] = ranges
+        normalized.append(result)
+    return normalized
 
 
 def extract_tool_references(metadata: Any) -> list[dict[str, Any]]:
@@ -221,20 +299,27 @@ def apply_inline_citation_markers(
     rows = normalize_tool_references(references)
     by_end: dict[int, list[str]] = {}
     for reference in rows:
-        reference_id = reference.get("id")
-        start_index = reference.get("start_index")
-        end_index = reference.get("end_index")
-        if not isinstance(reference_id, str):
-            continue
-        if type(start_index) is not int or type(end_index) is not int:
-            continue
-        start = _utf16_to_codepoint_offset(text, start_index)
-        end = _utf16_to_codepoint_offset(text, end_index)
-        if start is None or end is None or start >= end or end > len(text):
-            continue
-        ids = by_end.setdefault(end, [])
-        if reference_id not in ids:
-            ids.append(reference_id)
+        raw_ranges = reference.get("ranges")
+        ranges = raw_ranges if isinstance(raw_ranges, list) else [{
+            "id": reference.get("id"),
+            "start_index": reference.get("start_index"),
+            "end_index": reference.get("end_index"),
+        }]
+        for span in ranges[:MAX_TOOL_REFERENCES]:
+            if not isinstance(span, dict):
+                continue
+            reference_id = _reference_id(span.get("id"))
+            start_index = _citation_offset(span.get("start_index"))
+            end_index = _citation_offset(span.get("end_index"))
+            if not reference_id or start_index is None or end_index is None or end_index <= start_index:
+                continue
+            start = _utf16_to_codepoint_offset(text, start_index)
+            end = _utf16_to_codepoint_offset(text, end_index)
+            if start is None or end is None or start >= end or end > len(text):
+                continue
+            ids = by_end.setdefault(end, [])
+            if reference_id not in ids:
+                ids.append(reference_id)
     result = text
     marker_open = "\uE200cite\uE202"
     marker_separator = "\uE202"
