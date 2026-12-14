@@ -73,6 +73,9 @@ const context = {
   AbortController, TextDecoder,
 };
 const readFrame = source.slice(source.indexOf('  class StreamResponseError'), source.indexOf('  function recoveryStatusLabel'));
+const pluginStart = source.indexOf('  function pluginSelectionStorageKey(');
+const pluginEnd = source.indexOf('  function setPluginSelected(', pluginStart + 1);
+const pluginHelpers = source.slice(pluginStart, pluginEnd);
 const selection = source.slice(source.indexOf('  function selectAvailableTextModel('),
   source.indexOf('  async function loadModels('));
 const send = source.slice(source.indexOf('  async function sendMessage'), source.indexOf('  async function loadWebChatSession'));
@@ -80,7 +83,7 @@ const replyStart = source.indexOf('  function replyVariantGroups(');
 const replyEnd = source.indexOf('  function retryUserForMessage(', replyStart + 1);
 assert.ok(replyStart >= 0 && replyEnd > replyStart);
 const replies = source.slice(replyStart, replyEnd);
-const sendMessage = vm.runInNewContext(readFrame + selection + replies + send + '\nsendMessage', context);
+const sendMessage = vm.runInNewContext(readFrame + pluginHelpers + selection + replies + send + '\nsendMessage', context);
 (async () => {
   await sendMessage('question');
   assert.equal(sidebarAttributes.get('aria-disabled'), 'false');

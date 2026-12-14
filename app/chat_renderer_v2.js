@@ -467,7 +467,7 @@
   function displayCodeLanguage(value) {
     const language = normalizeCodeLanguageLabel(value) || String(value || "").trim().slice(0,40);
     const labels = {
-      python:"Python",javascript:"JavaScript",typescript:"TypeScript",tsx:"TSX",jsx:"JSX",
+      python:"Python","javascript":"JavaScript",typescript:"TypeScript",tsx:"TSX",jsx:"JSX",
       shell:"Shell",sql:"SQL",json:"JSON",yaml:"YAML",toml:"TOML",html:"HTML",xml:"XML",
       css:"CSS",diff:"Diff",go:"Go",rust:"Rust",java:"Java",csharp:"C#",cpp:"C++",
       php:"PHP",ruby:"Ruby",kotlin:"Kotlin",swift:"Swift",powershell:"PowerShell",

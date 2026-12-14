@@ -388,7 +388,7 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
     try:
         client_id, effective_model = await select_external_text_worker(
             lambda: resolve_worker(),
-            path=request.url.path,
+            path=str(request.scope.get("path") or "/v1/responses"),
             model=requested_model,
             pinned=bool(requested),
             internal=bool(

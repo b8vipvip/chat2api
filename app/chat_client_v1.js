@@ -2411,7 +2411,7 @@
     if (!highlighted) code.textContent = codeText;
     const normalized = highlighter?.normalizeCodeLanguage?.(language) || code.getAttribute("data-code-language") || language || "code";
     const display = {
-      python:"Python",javascript:"JavaScript",typescript:"TypeScript",tsx:"TSX",jsx:"JSX",
+      python:"Python","javascript":"JavaScript",typescript:"TypeScript",tsx:"TSX",jsx:"JSX",
       shell:"Shell",sql:"SQL",json:"JSON",yaml:"YAML",html:"HTML",xml:"XML",css:"CSS",
       diff:"Diff",go:"Go",rust:"Rust",java:"Java",csharp:"C#",cpp:"C++",php:"PHP",
       ruby:"Ruby",kotlin:"Kotlin",swift:"Swift",powershell:"PowerShell",plain:"Plain text",

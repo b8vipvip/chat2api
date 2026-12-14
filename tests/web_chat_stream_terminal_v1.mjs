@@ -14,7 +14,7 @@ const productionLimit = vm.runInNewContext(source.slice(limitStart, limitEnd) + 
   MAX_ASSISTANT_MESSAGE_CHARS:assistantLimit, ASSISTANT_TRUNCATION_NOTICE:assistantNotice,
 });
 
-const intentStart = source.indexOf("  function isGithubAccountRepositoryRequest(");
+const intentStart = source.indexOf("  function pluginSelectionStorageKey(");
 const intentEnd = source.indexOf("\n  function setPluginSelected(", intentStart + 1);
 assert.ok(intentStart >= 0 && intentEnd > intentStart);
 const intentHelper = source.slice(intentStart, intentEnd);

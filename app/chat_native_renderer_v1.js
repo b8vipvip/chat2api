@@ -769,7 +769,7 @@
     python:codePattern("#[^\\n]*",
       "def|class|import|from|as|return|yield|if|elif|else|for|while|in|is|not|and|or|with|try|except|finally|raise|pass|lambda|async|await|True|False|None|match|case|global|nonlocal|assert|del",
       "\"\"\"[\\s\\S]*?\"\"\"|'''[\\s\\S]*?'''|\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'"),
-    javascript:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+    "javascript":codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
       "const|let|var|function|return|if|else|for|while|class|import|export|from|async|await|try|catch|finally|throw|true|false|null|undefined|new|typeof|instanceof|of|in|do|switch|case|break|continue|default|delete|void|extends|super|this|constructor|static|public|private|protected|get|set"),
     typescript:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
       "const|let|var|function|return|if|else|for|while|class|import|export|from|async|await|try|catch|finally|throw|true|false|null|undefined|new|typeof|instanceof|of|in|do|switch|case|break|continue|default|delete|void|extends|super|this|constructor|static|public|private|protected|get|set|interface|type|enum|implements|readonly|keyof|unknown|never|any|string|number|boolean|as|satisfies|declare|namespace|abstract"),
@@ -2014,7 +2014,7 @@
   function displayNativeCodeLanguage(value) {
     const language=normalizeCodeLanguage(value) || String(value || "").trim();
     const labels={
-      python:"Python",javascript:"JavaScript",typescript:"TypeScript",tsx:"TSX",jsx:"JSX",
+      python:"Python","javascript":"JavaScript",typescript:"TypeScript",tsx:"TSX",jsx:"JSX",
       shell:"Shell",sql:"SQL",json:"JSON",yaml:"YAML",toml:"TOML",html:"HTML",xml:"XML",
       css:"CSS",diff:"Diff",go:"Go",rust:"Rust",java:"Java",csharp:"C#",cpp:"C++",
       php:"PHP",ruby:"Ruby",kotlin:"Kotlin",swift:"Swift",powershell:"PowerShell",
