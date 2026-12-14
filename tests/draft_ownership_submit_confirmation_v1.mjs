@@ -342,7 +342,7 @@ const poolSource=readFileSync("chrome_extension/conversation_persistent_pool_v13
 const barrierStart=poolSource.indexOf("  async function composerOpenBarrier(");
 const barrierEnd=poolSource.indexOf("  async function ensureRuntimeCurrent(",barrierStart);
 const backgroundPoolState={
-  reservations:new Map(),dirtyStandbyTabs:new Set(),
+  reservations:new Map(),dirtyStandbyTabs:new Set(),uncertainDirtyStandbyTabs:new Set(),
   replenishableDirtyStandbyTabs:new Set(),protectedDirtyStandbyTabs:new Set(),
 };
 let proof={ok:true,revision:1,safe_to_open:false,submission_confirmed:false,composer_empty:false,mutation_pending:true};
@@ -410,10 +410,21 @@ assert.equal(await barrier(idleRouter),true,"unknown idle composer cannot deadlo
 assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"clear");
 apply(103,published[1]);
 assert.equal(backgroundPoolState.protectedDirtyStandbyTabs.has(103),true);
-assert.equal(await barrier(idleRouter),false,"real human draft still blocks opening");
-assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"protected_dirty_standby");
+assert.equal(backgroundPoolState.dirtyStandbyTabs.has(103),true);
+assert.equal(backgroundPoolState.runtimeReadyTabs.has(103),false,
+  "a protected human draft must remain excluded from request admission");
+assert.equal(await barrier(idleRouter),true,
+  "a protected human draft remains untouched but must not block additional unfocused standbys");
+assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"clear_with_protected_dirty_standby");
 apply(103,published[0]);
-assert.equal(await barrier(idleRouter),false,"unknown cannot erase a confirmed draft");
+assert.equal(backgroundPoolState.dirtyStandbyTabs.has(103),true,
+  "an unknown observation cannot erase a confirmed dirty-draft classification");
+assert.equal(backgroundPoolState.protectedDirtyStandbyTabs.has(103),true);
+assert.equal(backgroundPoolState.uncertainDirtyStandbyTabs.has(103),true,
+  "unknown state must demote the tab to protected without making it routable");
+assert.equal(await barrier(idleRouter),true,
+  "an unknown observation preserves the draft but still cannot deadlock replacement standbys");
+assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"clear_with_protected_dirty_standby");
 apply(103,published[2]);
 assert.equal(await barrier(idleRouter),true,"verified empty composer releases draft protection");
 assert.equal(backgroundPoolState.runtimeReadyTabs.has(103),false,"idle report never promotes admission");
@@ -442,6 +453,9 @@ backgroundPoolState.dirtyStandbyTabs.add(999);
 assert.equal(await barrier(router),true,"missing historical route and dirty tab must not deadlock bootstrap");
 physical=null;
 assert.equal(await barrier(router),false,"failed physical inventory must fail closed");
+
+// Restore a complete inventory for the subsequent draft-only barrier cases.
+physical=[{id:1,tabs:[{id:101},{id:103}]}];
 
 
 // Exercise the actual split standby proof. No page timer is needed for the

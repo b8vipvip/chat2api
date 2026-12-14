@@ -175,7 +175,7 @@ def test_admin_copy_describes_persistent_windows_without_legacy_helper_copy() ->
 def test_worker_extension_bundle_advertises_pool_contract() -> None:
     manifest = json.loads(text("chrome_extension/manifest.json"))
     source = text("chrome_extension/conversation_persistent_pool_v132.js")
-    assert manifest["version"] == "0.22.377"
+    assert manifest["version"] == "0.22.378"
     assert "async function ownsTab(tabId)" in source
     assert "state.ownsTab = ownsTab" in source
     assert "persistent prewarmed" in manifest["description"]
@@ -259,7 +259,11 @@ def test_dirty_standby_is_quarantined_without_blocking_pool_replenishment() -> N
     assert "quarantined_dirty_standby_tabs" in source
     assert "protectedDirtyStandbyTabs" in source
     assert "replenishableDirtyStandbyTabs" in source
-    assert 'report("protected_dirty_standby")' in source
+    assert "clear_with_protected_dirty_standby" in source
+    assert "uncertain_dirty_standby_tabs" in source
+    assert 'return report("dirty_standby_state_unknown")' not in source
+    assert 'if (protectedDirty.length) return report("protected_dirty_standby")' not in source
+    assert 'const protectedDirty = [...state.protectedDirtyStandbyTabs].filter(id => tabs.has(id));' in source
     assert 'draft.safe_to_quarantine === true' in source
 
 
