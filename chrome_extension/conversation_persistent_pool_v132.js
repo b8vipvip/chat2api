@@ -773,8 +773,8 @@
     // Ignore stale reservation/route IDs that no longer identify an open physical window.
     const physicalBusyIds = new Set([...busy].filter(id => physicalIds.has(id)));
     const physicalBusyCount = physicalBusyIds.size;
-    // Dirty composer tabs remain physically present but are quarantined:
-    // count them as unavailable capacity, not as a reason to block all warming.
+    // Dirty composer tabs remain physically present but unavailable. Terminal
+    // automation-owned drafts may be quarantined; human/unknown drafts stay protected.
     const dirtyIds = new Set(rows
       .filter(row => state.dirtyStandbyTabs.has(row.tab_id))
       .map(row => row.window_id));
@@ -1060,7 +1060,7 @@
               ? "window_open_failed"
               : (!ready
                   ? "login_not_ready"
-                  : (composerDeferred ? "composer_submit_pending" : reduced.deferred ? "protected_standby" : ""))));
+                  : (composerDeferred ? (state.composerOpenBarrierDiagnostic?.reason || "composer_submit_pending") : reduced.deferred ? "protected_standby" : ""))));
     state.lastResult = {
       ok: !lastError,
       reason,
