@@ -51,6 +51,8 @@ const chrome = {
       if (dirtyTabs.has(id)) return {
         ok:true, revision:1, composer_present:true, composer_empty:false,
         mutation_pending:false, active_request:false, standby_ready:false,
+        draft_automation_owned:true, draft_record_status:"terminal",
+        draft_human_touched:false, safe_to_quarantine:true,
       };
       if (!draftVerified) return null;
       return {ok:true, revision:1, composer_present:true, composer_empty:true, standby_ready:true};
