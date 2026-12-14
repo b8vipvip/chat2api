@@ -410,8 +410,12 @@ assert.equal(await barrier(idleRouter),true,"unknown idle composer cannot deadlo
 assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"clear");
 apply(103,published[1]);
 assert.equal(backgroundPoolState.protectedDirtyStandbyTabs.has(103),true);
-assert.equal(await barrier(idleRouter),false,"real human draft still blocks opening");
-assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"protected_dirty_standby");
+assert.equal(backgroundPoolState.dirtyStandbyTabs.has(103),true);
+assert.equal(backgroundPoolState.runtimeReadyTabs.has(103),false,
+  "a protected human draft must remain excluded from request admission");
+assert.equal(await barrier(idleRouter),true,
+  "a protected human draft remains untouched but must not block additional unfocused standbys");
+assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"clear_with_protected_dirty_standby");
 apply(103,published[0]);
 assert.equal(await barrier(idleRouter),false,"unknown cannot erase a confirmed draft");
 apply(103,published[2]);
