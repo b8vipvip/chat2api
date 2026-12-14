@@ -1,5 +1,10 @@
 # chat2api 版本契约
 
+## v0.22.374
+
+- 保留已发布的 v0.22.373 标签不变。新版包含主分支最新的 Web Chat 与 Responses 运行契约声明。
+- Server runtime、Chrome Bridge、Worker Bundle / manifest 同步升级；Python package 和 Realtime Voice 协议不变。
+
 ## v0.22.373
 
 - Web Chat 插件自动使用改为按仓库/邮箱任务意图匹配，普通 JavaScript 技术讨论不会触发 GitHub/Gmail。
@@ -20,9 +25,9 @@ chat2api 同时包含服务端 Python 包、分层运行时/控制台、Chrome B
 ## 当前版本面
 
 - Python package：`0.7.4`
-- Server runtime / console：`0.22.373`
-- Chrome Bridge：`0.22.373`
-- Chrome Bundle / manifest：`0.22.373`
+- Server runtime / console：`0.22.374`
+- Chrome Bridge：`0.22.374`
+- Chrome Bundle / manifest：`0.22.374`
 - Realtime Voice protocol：`chat2api-live-v1`
 - 生产入口：`app.entry:app`
 
@@ -54,14 +59,14 @@ GET /version
   "contract_version": 1,
   "server": {
     "package_version": "0.7.4",
-    "runtime_version": "0.22.373",
-    "expected_runtime_version": "0.22.373",
+    "runtime_version": "0.22.374",
+    "expected_runtime_version": "0.22.374",
     "entrypoint": "app.entry:app",
     "runtime_aligned": true
   },
   "chrome_bridge": {
-    "version": "0.22.373",
-    "bundle_version": "0.22.373",
+    "version": "0.22.374",
+    "bundle_version": "0.22.374",
     "multimodal_revision": 85
   },
   "protocols": {
