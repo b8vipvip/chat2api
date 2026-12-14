@@ -424,7 +424,7 @@ jobs:
             echo "- Terminal release intent is pinned to the Executor/Reconcile lease input, not recomputed from mutable PR text."
             echo "- Terminal evidence was captured and uploaded by Reconcile itself; no follow-up Observer run is required."
           } >> "$GITHUB_STEP_SUMMARY"
-\t' read -r release_id release_tag release_sha <<<"$proof"
+          read -r release_id release_tag release_sha <<<"$proof"
           [[ -n "$release_id" && -n "$release_tag" && -n "$release_sha" ]] || { echo "::error::Published release proof is malformed"; exit 1; }
           # A descendant release can have a different head SHA from the merge.
           # Bind the receipt to the workflow run that actually published that tag.
