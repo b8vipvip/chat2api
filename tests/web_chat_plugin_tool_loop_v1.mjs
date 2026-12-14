@@ -116,7 +116,7 @@ function makeHarness({selectedPlugins = ["github"], catalog = null, planner = []
   );
   const selectionApi = vm.runInNewContext(
     "(() => { " + selectionSource + "\nreturn {" +
-      "pluginAutoUseStorageKey,restorePluginSelection,normalizePluginMention,pluginMentionAliases,resolvePluginMentions,isGithubAccountRepositoryRequest,isGithubWriteTaskRequest}; })()",
+      "pluginAutoUseStorageKey,restorePluginSelection,normalizePluginMention,pluginMentionAliases,resolvePluginMentions,isGithubAccountRepositoryRequest,isGithubWriteTaskRequest,resolveAutomaticPluginProviders}; })()",
     context,
   );
   return {
@@ -331,6 +331,38 @@ test("ordinary prompts without @ do not enter plugin planning by default", () =>
   assert.deepEqual(JSON.parse(JSON.stringify(mentions)),{providers:[],unavailable:[]});
   assert.equal(h.api.selectedPluginToolDefinitions(mentions.providers).length,0);
   assert.ok(source.includes("const pluginPlanning = !resumeFrom && turnPluginProviders.length > 0;"));
+});
+
+test("opted-in auto-use providers only enter plugin planning for matching account tasks", () => {
+  const h = makeHarness({selectedPlugins:["github","gmail"]});
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(h.selectionApi.resolveAutomaticPluginProviders(
+      "解释一个复杂的JS技术概念，并给出实际示例。"
+    ))),
+    [],
+    "an ordinary JavaScript explanation must not enqueue GitHub or Gmail",
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(h.selectionApi.resolveAutomaticPluginProviders(
+      "请检查我 GitHub 仓库最近失败的 Actions 工作流。"
+    ))),
+    ["github"],
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(h.selectionApi.resolveAutomaticPluginProviders(
+      "帮我搜索收件箱里来自 Amazon 的发票邮件。"
+    ))),
+    ["gmail"],
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(h.selectionApi.resolveAutomaticPluginProviders(
+      "请解释 GitHub 是什么，以及 GitHub Actions 的基本概念。"
+    ))),
+    [],
+    "conceptual explanations are not connected-account operations",
+  );
+  assert.match(source,/resolveAutomaticPluginProviders\(clean\)/);
+  assert.match(source,/const pluginPlanning = !resumeFrom && turnPluginProviders\.length > 0;/);
 });
 
 test("@GitHub and @Gmail resolve only connected authorized providers", () => {

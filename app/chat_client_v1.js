@@ -3438,6 +3438,33 @@
     return /(?:写入|写进|写到|直接放入|提交(?:代码|文件)?|创建(?:一个|新)?文件|新增文件|添加文件|修改|更新|编辑|覆盖|替换|修复|改写|删除|移除|创建.{0,12}(?:分支|PR|pull\s*request)|新建.{0,12}(?:分支|PR|pull\s*request)|合并.{0,12}(?:PR|pull\s*request)|\bwrite\b|\bcreate\b|\bcommit\b|\bpush\b|\bmodify\b|\bupdate\b|\bedit\b|\bdelete\b|\bmerge\b)/i.test(value);
   }
 
+  function isGithubAutoUseRequest(text) {
+    const value = String(text || "");
+    if (isGithubAccountRepositoryRequest(value)) return true;
+    // Auto-use is limited to repository-specific work. Merely discussing
+    // GitHub, JavaScript, programming concepts or public documentation must
+    // not enqueue a connected-account task.
+    const repositoryScope = /(?:仓库|代码库|\brepos?\b|\brepositories?\b|\bprojects?\b|\bPR\s*#?\d+\b|\bpull\s*requests?\b|\bissues?\b|\bbranches?\b|\bcommits?\b|\bworkflow\b|工作流|合并请求|分支|提交记录|\bCI\b|流水线|(?:GitHub\s+)?Actions.{0,12}(?:运行|失败|状态)|(?:运行|失败|状态).{0,12}Actions)/i.test(value);
+    const taskIntent = /(?:查看|读取|搜索|查找|列出|分析|审查|检查|比较|对比|修复|修改|更新|创建|删除|合并|提交|推送|发布|运行|构建|获取|统计|状态|review|inspect|search|find|list|read|analy[sz]e|check|compare|fix|update|create|delete|merge|commit|push|release|run|build|fetch|show|status)/i.test(value);
+    return repositoryScope && taskIntent;
+  }
+
+  function isGmailAutoUseRequest(text) {
+    const value = String(text || "");
+    const mailboxScope = /(?:邮件|邮箱|收件箱|收信|发件人|收件人|邮件主题|邮件附件|邮件线程|\bemail\b|\be-mail\b|\bmailbox\b|\binbox\b|\bthreads?\b|\bmessages?\b)/i.test(value);
+    const taskIntent = /(?:搜索|查找|查看|读取|总结|整理|筛选|列出|下载|发送|回复|转发|归档|删除|标记|找出|检查|获取|有没有|是否包含|search|find|read|summari[sz]e|list|download|send|reply|forward|archive|delete|mark)/i.test(value);
+    return mailboxScope && taskIntent;
+  }
+
+  function resolveAutomaticPluginProviders(text) {
+    const value = String(text || "");
+    return [...new Set(state.selectedPlugins || [])]
+      .filter(provider => provider === "github"
+        ? isGithubAutoUseRequest(value)
+        : provider === "gmail" && isGmailAutoUseRequest(value))
+      .slice(0,2);
+  }
+
   function setPluginSelected(providerId, checked) {
     if (state.streaming) {
       toast("当前回复完成后再修改插件选择。");
@@ -9042,7 +9069,8 @@
     }
     const explicitPluginProviders = mentionResolution.providers;
     state.explicitPluginProviders = explicitPluginProviders;
-    const turnPluginProviders = resumeFrom ? [] : [...new Set([...(state.selectedPlugins || []), ...explicitPluginProviders])]
+    const automaticPluginProviders = resumeFrom ? [] : resolveAutomaticPluginProviders(clean);
+    const turnPluginProviders = resumeFrom ? [] : [...new Set([...automaticPluginProviders, ...explicitPluginProviders])]
       .filter(provider => ["github","gmail"].includes(provider)).slice(0,2);
     const extendedGithubToolBudget = turnPluginProviders.includes("github")
       && (isGithubAccountRepositoryRequest(clean) || isGithubWriteTaskRequest(clean));
