@@ -7,7 +7,7 @@ from pathlib import Path
 from app.broker import RequestBroker
 from app.main import web_chat_delivery_text
 from app.chat_tool_references_v1 import (
-    apply_inline_citation_markers, extract_tool_references, normalize_tool_references,
+    apply_inline_citation_markers, extract_tool_references, normalize_tool_references, _canonical_reference_url,
 )
 
 
@@ -650,7 +650,7 @@ def test_same_canonical_source_merges_ids_and_preserves_each_inline_range():
         {"id": "turn0search1", "start_index": 6, "end_index": 10},
     ]
     marked = apply_inline_citation_markers("Alpha Beta", references)
-    assert marked == "Alpha〔cite:turn0search0〕 Beta〔cite:turn0search1〕"
+    assert marked == "Alpha\uE200cite\uE202turn0search0\uE201 Beta\uE200cite\uE202turn0search1\uE201"
 
 
 
@@ -674,6 +674,13 @@ def test_duplicate_canonical_source_prefers_later_real_title_and_keeps_snippet()
 
 
 def test_reference_url_canonicalization_respects_scheme_default_ports():
+    assert _canonical_reference_url("https://example.org:443/source") == _canonical_reference_url("https://example.org/source")
+    assert _canonical_reference_url("http://example.org:80/source") == _canonical_reference_url("http://example.org/source")
+    assert _canonical_reference_url("http://example.org:443/source") != _canonical_reference_url("http://example.org/source")
+    assert _canonical_reference_url("https://example.org/source") != _canonical_reference_url("http://example.org/source")
+
+    # Public tool references intentionally allow HTTPS only. Canonicalization
+    # still distinguishes schemes internally, while the public normalizer drops HTTP.
     references = normalize_tool_references([
         {"id": "turnHttpsDefault", "url": "https://example.org:443/source"},
         {"id": "turnHttpsNoPort", "url": "https://example.org/source"},
@@ -681,7 +688,5 @@ def test_reference_url_canonicalization_respects_scheme_default_ports():
         {"id": "turnHttpDefault", "url": "http://example.org/source"},
         {"id": "turnHttp80", "url": "http://example.org:80/source"},
     ])
-    assert len(references) == 3
+    assert len(references) == 1
     assert references[0]["ids"] == ["turnHttpsDefault", "turnHttpsNoPort"]
-    assert references[1]["id"] == "turnHttp443"
-    assert references[2]["ids"] == ["turnHttpDefault", "turnHttp80"]

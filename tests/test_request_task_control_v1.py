@@ -442,6 +442,5 @@ def test_terminal_worker_error_repairs_running_row_evicted_from_memory_cache(tmp
         assert saved is not None and saved["status"] == "error"
         assert saved["error"] == "model_not_available"
         assert saved["diagnostics"]["broker_failure_status_reconciled"] is True
-        await broker.release(request_id)
 
     asyncio.run(scenario())

@@ -106,8 +106,8 @@ def normalize_tool_references(value: Any) -> list[dict[str, Any]]:
         url = str(item.get("url") or "").strip()
         if not _safe_external_link(url):
             continue
-        title = str(item.get("title") or "").strip()[:300]
-        snippet = str(item.get("snippet") or "").strip()[:1200]
+        title = _plain_text(item.get("title"), 300)
+        snippet = _plain_text(item.get("snippet"), 420)
         reference_id = _reference_id(item.get("id"))
 
         ids: list[str] = []
