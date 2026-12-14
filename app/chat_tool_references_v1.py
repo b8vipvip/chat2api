@@ -74,15 +74,18 @@ def _canonical_reference_url(value: str) -> str:
         host = (parts.hostname or "").lower()
         if not host:
             return str(value or "")
+        scheme = parts.scheme.lower()
         port = parts.port
-        netloc = host if not port or port == 443 else f"{host}:{port}"
+        default_port = 443 if scheme == "https" else 80 if scheme == "http" else None
+        display_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
+        netloc = display_host if port is None or port == default_port else f"{display_host}:{port}"
         query = [
             (key, item)
             for key, item in parse_qsl(parts.query, keep_blank_values=True)
             if not _TRACKING_REFERENCE_QUERY_PARAM.match(key)
         ]
         query.sort(key=lambda pair: (pair[0].lower(), pair[1]))
-        return urlunsplit((parts.scheme.lower(), netloc, parts.path or "/", urlencode(query, doseq=True), ""))
+        return urlunsplit((scheme, netloc, parts.path or "/", urlencode(query, doseq=True), ""))
     except (TypeError, ValueError):
         return str(value or "")
 
@@ -150,7 +153,7 @@ def normalize_tool_references(value: Any) -> list[dict[str, Any]]:
             if len(rows) >= MAX_TOOL_REFERENCES:
                 continue
             row_index = len(rows)
-            rows.append({"url": url, "title": title or urlsplit(url).netloc, "snippet": snippet})
+            rows.append({"url": url, "title": title, "snippet": snippet})
             ids_by_row.append([])
             ranges_by_row.append([])
         else:
@@ -172,6 +175,8 @@ def normalize_tool_references(value: Any) -> list[dict[str, Any]]:
     normalized: list[dict[str, Any]] = []
     for index, row in enumerate(rows):
         result = dict(row)
+        if not result.get("title"):
+            result["title"] = urlsplit(str(result.get("url") or "")).netloc
         ids = ids_by_row[index]
         if ids:
             result["id"] = ids[0]

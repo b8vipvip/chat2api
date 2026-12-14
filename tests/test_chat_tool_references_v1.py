@@ -651,3 +651,37 @@ def test_same_canonical_source_merges_ids_and_preserves_each_inline_range():
     ]
     marked = apply_inline_citation_markers("Alpha Beta", references)
     assert marked == "Alpha〔cite:turn0search0〕 Beta〔cite:turn0search1〕"
+
+
+
+def test_duplicate_canonical_source_prefers_later_real_title_and_keeps_snippet():
+    references = normalize_tool_references([
+        {
+            "id": "turnTitle0",
+            "url": "https://example.org/source?utm_source=chat",
+            "snippet": "Useful source summary",
+        },
+        {
+            "id": "turnTitle1",
+            "url": "https://example.org/source?utm_medium=web",
+            "title": "Human-readable source title",
+        },
+    ])
+    assert len(references) == 1
+    assert references[0]["title"] == "Human-readable source title"
+    assert references[0]["snippet"] == "Useful source summary"
+    assert references[0]["ids"] == ["turnTitle0", "turnTitle1"]
+
+
+def test_reference_url_canonicalization_respects_scheme_default_ports():
+    references = normalize_tool_references([
+        {"id": "turnHttpsDefault", "url": "https://example.org:443/source"},
+        {"id": "turnHttpsNoPort", "url": "https://example.org/source"},
+        {"id": "turnHttp443", "url": "http://example.org:443/source"},
+        {"id": "turnHttpDefault", "url": "http://example.org/source"},
+        {"id": "turnHttp80", "url": "http://example.org:80/source"},
+    ])
+    assert len(references) == 3
+    assert references[0]["ids"] == ["turnHttpsDefault", "turnHttpsNoPort"]
+    assert references[1]["id"] == "turnHttp443"
+    assert references[2]["ids"] == ["turnHttpDefault", "turnHttp80"]

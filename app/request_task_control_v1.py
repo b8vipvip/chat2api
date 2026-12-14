@@ -17,6 +17,7 @@ async def persist_broker_failure_status(
     *,
     timeout_seconds: int = DEFAULT_REQUEST_RUNNING_TIMEOUT_SECONDS,
     source: str = "broker_terminal_reconciliation",
+    row: dict[str, Any] | None = None,
 ) -> str | None:
     """Persist a failed/cancelled/expired Broker outcome if telemetry is still running.
 
@@ -26,8 +27,14 @@ async def persist_broker_failure_status(
     """
     latest = telemetry.get(str(request_id))
     if not latest:
+        persisted_reader = getattr(telemetry, "get_many_persisted", None)
+        if callable(persisted_reader):
+            persisted_rows = persisted_reader({str(request_id)})
+            latest = persisted_rows.get(str(request_id)) if isinstance(persisted_rows, dict) else None
+    if not latest:
         archived_reader = getattr(telemetry, "get_archived", None)
         latest = archived_reader(str(request_id)) if callable(archived_reader) else None
+    latest = latest or row
     if not isinstance(latest, dict) or str(latest.get("status") or "").lower() != "running":
         return None
 
@@ -262,7 +269,7 @@ async def expire_stale_running_requests(
         if state.terminal_event_type is not None:
             return bool(await persist_broker_failure_status(
                 telemetry, request_id, state, timeout_seconds=timeout,
-                source="request_task_control_watchdog",
+                source="request_task_control_watchdog", row=row,
             ))
         future = getattr(state, "final_future", None)
         if state.completed_mono is not None or (future is not None and future.done()):
@@ -270,7 +277,7 @@ async def expire_stale_running_requests(
                 return False
             return bool(await persist_broker_failure_status(
                 telemetry, request_id, state, timeout_seconds=timeout,
-                source="request_task_control_watchdog",
+                source="request_task_control_watchdog", row=row,
             ))
         if state.delivery_paused or not active_budget_elapsed(row, state):
             return False

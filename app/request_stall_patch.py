@@ -214,6 +214,11 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
             try:
                 row = telemetry.get(state.request_id) if callable(getattr(telemetry, "get", None)) else None
                 if not row:
+                    persisted_reader = getattr(telemetry, "get_many_persisted", None)
+                    if callable(persisted_reader):
+                        persisted_rows = persisted_reader({state.request_id})
+                        row = persisted_rows.get(state.request_id) if isinstance(persisted_rows, dict) else None
+                if not row:
                     archived_reader = getattr(telemetry, "get_archived", None)
                     row = archived_reader(state.request_id) if callable(archived_reader) else None
                 if row and str(row.get("status") or "").lower() == "running":
