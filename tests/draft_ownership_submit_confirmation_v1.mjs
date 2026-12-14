@@ -93,7 +93,7 @@ const preflightContext = {
   delay:async()=>{},
 };
 const preflight = vm.runInNewContext(
-  source.slice(preflightStart,preflightEnd)+"\\nstandbyDraftPreflight",
+  source.slice(preflightStart,preflightEnd)+"\nstandbyDraftPreflight",
   preflightContext,
 );
 const terminalDraft = await preflight(true);
@@ -106,7 +106,7 @@ const humanPreflightContext = {
   matchingRecord:async()=>null,
 };
 const humanPreflight = vm.runInNewContext(
-  source.slice(preflightStart,preflightEnd)+"\\nstandbyDraftPreflight",
+  source.slice(preflightStart,preflightEnd)+"\nstandbyDraftPreflight",
   humanPreflightContext,
 );
 const humanDraft = await humanPreflight(true);
