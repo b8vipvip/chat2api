@@ -300,3 +300,12 @@ def test_worker_diagnostics_export_close_causality_without_screenshots_or_route_
     assert "screenshot_data_url" not in observer["active"][0]
     assert "route_key" not in observer["events"][0]
     assert "unapproved_secret" not in safe
+
+
+
+def test_window_observer_uses_the_router_five_second_terminal_close_grace() -> None:
+    observer = text("chrome_extension/background_window_observer_v90.js")
+    router = text("chrome_extension/conversation_routing.js")
+    assert "terminalSuccess ? Date.now() + 5 * 1000" in observer
+    assert "const IDLE_CLOSE_MS = 5 * 1000" in router
+    assert "five-second idle-close grace" in observer
