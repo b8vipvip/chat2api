@@ -27,8 +27,28 @@ def test_worker_uses_chrome_for_testing_to_keep_unpacked_extension_autoload_supp
     assert "https://storage.googleapis.com/chrome-for-testing-public/" in launcher
     assert '--load-extension="$EXTENSION_DIR"' in launcher
     assert '--user-data-dir="$PROFILE_DIR"' in launcher
-    assert "systemctl restart chat2api-chrome.service" in bootstrap
+    assert "systemctl start chat2api-extension-autoreload.service" in bootstrap
+    assert "systemctl restart chat2api-chrome.service" not in bootstrap
     assert "systemctl restart chat2api-worker-agent.service" in bootstrap
+
+
+def test_upgrade_serializes_extension_sync_before_worker_agent_restart():
+    bootstrap = (ROOT / "scripts" / "bootstrap_linux_worker.sh").read_text(encoding="utf-8")
+    autoreload = (ROOT / "scripts" / "linux_extension_autoreload.sh").read_text(encoding="utf-8")
+
+    stop_timers = bootstrap.index(
+        "systemctl stop chat2api-worker-watchdog.timer chat2api-extension-autoreload.timer"
+    )
+    sync_and_restart_chrome = bootstrap.index("systemctl start chat2api-extension-autoreload.service")
+    restart_agent = bootstrap.index("systemctl restart chat2api-worker-agent.service")
+    restart_timers = bootstrap.index(
+        "systemctl enable --now chat2api-worker-watchdog.timer chat2api-extension-autoreload.timer"
+    )
+
+    assert stop_timers < sync_and_restart_chrome < restart_agent < restart_timers
+    assert "systemctl restart chat2api-chrome.service" not in bootstrap
+    assert 'systemctl restart "$CHROME_UNIT"' in autoreload
+    assert "APPLIED_FILE" in autoreload
 
 
 def test_remote_login_watchdog_and_reload_follow_the_dedicated_worker_profile_not_branded_binary_name():
@@ -57,7 +77,11 @@ def test_linux_worker_extension_binding_remains_automatic_and_has_no_manual_pair
 
 
 def test_shell_launchers_are_syntax_valid():
-    for relative in ("scripts/bootstrap_linux_worker.sh", "scripts/linux_worker_chrome_launcher.sh"):
+    for relative in (
+        "scripts/bootstrap_linux_worker.sh",
+        "scripts/linux_worker_chrome_launcher.sh",
+        "scripts/linux_extension_autoreload.sh",
+    ):
         result = subprocess.run(["bash", "-n", str(ROOT / relative)], capture_output=True, text=True, check=False)
         assert result.returncode == 0, result.stderr
 
