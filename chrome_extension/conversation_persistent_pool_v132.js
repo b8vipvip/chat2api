@@ -58,9 +58,9 @@
     composerOpenBarrierDiagnostic: null,
     dirtyStandbyTabs: new Set(),
     uncertainDirtyStandbyTabs: new Set(),
-    // Only terminal, automation-owned stale drafts may be quarantined while
-    // the pool warms replacements. A later unknown observation of a confirmed
-    // dirty tab defers creation until the composer state is verified again.
+    // Only terminal, automation-owned stale drafts may be quarantined.
+    // Unknown observations demote a dirty tab to protected; neither state
+    // may erase the draft or globally block unrelated standby creation.
     replenishableDirtyStandbyTabs: new Set(),
     protectedDirtyStandbyTabs: new Set(),
     reconcilePromise: null,
@@ -385,6 +385,7 @@
         dirty_standby_tabs: state.dirtyStandbyTabs.size,
         quarantined_dirty_standby_tabs: state.replenishableDirtyStandbyTabs.size,
         protected_dirty_standby_tabs: state.protectedDirtyStandbyTabs.size,
+        uncertain_dirty_standby_tabs: state.uncertainDirtyStandbyTabs.size,
         tracked_requests: requestCount, failed_submit_proofs: failedProofs,
       };
       return reason === "clear"
@@ -406,8 +407,9 @@
         state.uncertainDirtyStandbyTabs.delete(id);
       }
     }
-    if ([...state.uncertainDirtyStandbyTabs].some(id => tabs.has(id)))
-      return report("dirty_standby_state_unknown");
+    // Unknown observations preserve the dirty classification but do not
+    // block opening another unfocused standby; the affected tab remains
+    // unavailable and is included in dirty physical-capacity accounting.
     if(typeof value.pruneMissingRoutes==="function")await value.pruneMissingRoutes(windows);
     if(state.reservations.size || value.terminalSettlements?.size)return report("reservation_or_terminal_pending");
     // Protected human/unknown drafts remain untouched and excluded from
@@ -1433,6 +1435,8 @@
       state.runtimeRetryAfter.delete(id);
     } else if (message.dirty === null && state.dirtyStandbyTabs.has(id)) {
       state.uncertainDirtyStandbyTabs.add(id);
+      state.protectedDirtyStandbyTabs.add(id);
+      state.replenishableDirtyStandbyTabs.delete(id);
     }
     // An unknown observation cannot erase an already confirmed draft.
   }
