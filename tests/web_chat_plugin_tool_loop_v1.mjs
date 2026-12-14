@@ -365,8 +365,29 @@ test("opted-in auto-use providers only enter plugin planning for matching accoun
     JSON.parse(JSON.stringify(h.selectionApi.resolveAutomaticPluginProviders(
       "GitHub Actions workflow failed"
     ))),
+    [],
+    "a terse workflow status without an account-scoped action must not trigger a plugin",
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(h.selectionApi.resolveAutomaticPluginProviders(
+      "请检查我 GitHub 仓库最近失败的 Actions 工作流。"
+    ))),
     ["github"],
-    "a terse failed workflow status is an actionable repository task",
+    "an explicit account-scoped GitHub inspection remains actionable",
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(h.selectionApi.resolveAutomaticPluginProviders(
+      "Fix PR #1047"
+    ))),
+    ["github"],
+    "a concrete pull request plus an action is an explicit GitHub task",
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(h.selectionApi.resolveAutomaticPluginProviders(
+      "workflow failed"
+    ))),
+    [],
+    "generic workflow language must not access a connected GitHub account",
   );
   assert.deepEqual(
     JSON.parse(JSON.stringify(h.selectionApi.resolveAutomaticPluginProviders(
