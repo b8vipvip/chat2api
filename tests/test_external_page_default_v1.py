@@ -94,3 +94,16 @@ def test_pinned_worker_and_disabled_fallback_do_not_silently_reroute():
         assert error.detail["code"] == "model_not_available"
     else:
         raise AssertionError("pinned/disabled fallback must not reroute")
+
+def test_server_selected_default_fallback_is_the_model_sent_to_the_browser_worker():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    sender = (root / "app" / "v13_patch.py").read_text(encoding="utf-8")
+    assert 'dispatch_options["_chat2api_server_routing_model"] = effective_model' in main
+    assert '"model": effective_model' in main
+    assert 'routing_model = _server_routing_model(target, options)' in sender
+    assert 'options["model"] = routing_model' in sender
+    assert 'free_route(client_id, routing_model)' in sender
+
