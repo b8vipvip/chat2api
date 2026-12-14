@@ -4007,6 +4007,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         browser_timeout_seconds = worker_chat_timeout(
             timeout_seconds, automatic_extension=automatic_media_extension, stream=body.stream,
         )
+        dispatch_options = {
+            "auto_switch_text": True,
+            "timeout_seconds": browser_timeout_seconds,
+            "model": effective_model,
+            "probe_policy": state.probe_policy,
+        }
+        if effective_model != body.model:
+            # This marker is created by the server after model-capability
+            # admission. v13's send wrapper consumes it before the Worker sees
+            # the payload, so an API caller cannot forge a default-route grant.
+            dispatch_options["_chat2api_server_routing_model"] = effective_model
+
+        def worker_dispatch_model_context():
+            return (
+                model_target_context(effective_model, needs_multimodal=bool(attachments))
+                if effective_model != body.model else nullcontext()
+            )
+
         try:
             if web_chat_cancel_signal is not None:
                 async with app.state.web_chat_cancel_lock:
@@ -4032,14 +4050,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     )
                     if guard is not None and not await guard():
                         raise WebChatAdmissionCancelled()
-                    await chat_request_service.dispatch(
-                        client_id,
-                        request_id=request_id,
-                        prompt=prompt,
-                        attachments=attachments,
-                        options={"auto_switch_text": True, "timeout_seconds": browser_timeout_seconds, "model": body.model,
-                                 "probe_policy": state.probe_policy},
-                    )
+                    with worker_dispatch_model_context():
+                        await chat_request_service.dispatch(
+                            client_id,
+                            request_id=request_id,
+                            prompt=prompt,
+                            attachments=attachments,
+                            options=dispatch_options,
+                        )
                     state.diagnostics["request_admission_stage"] = "dispatched"
                     web_chat_cancel_signal.finalized.set()
                     app.state.web_chat_cancel_events.pop(request_id, None)
@@ -4059,17 +4077,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await asyncio.to_thread(
                     authorize_wallet_dispatch, app, request_id, principal,
                 )
-                # The v13 send decorator reads the request-scoped target.
-                # Override it only around this single, already reserved dispatch.
-                with (model_target_context("default", needs_multimodal=bool(attachments))
-                      if effective_model != body.model else nullcontext()):
+                # The v13 send decorator reads the request-scoped target. Keep
+                # the server-selected model (including page-default fallback)
+                # consistent in both context and the dispatch payload.
+                with worker_dispatch_model_context():
                     await chat_request_service.dispatch(
                         client_id,
                         request_id=request_id,
                         prompt=prompt,
                         attachments=attachments,
-                        options={"auto_switch_text": True, "timeout_seconds": browser_timeout_seconds, "model": effective_model,
-                                 "probe_policy": state.probe_policy},
+                        options=dispatch_options,
                     )
         except WebChatAdmissionCancelled:
             state.diagnostics["request_admission_stage"] = "cancelled-before-worker-dispatch"
