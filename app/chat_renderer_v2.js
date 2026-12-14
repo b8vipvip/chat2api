@@ -447,13 +447,71 @@
     return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(s => s.trim());
   }
 
+  function normalizeCodeLanguageLabel(value) {
+    const raw = String(value || "").trim().toLowerCase().replace(/^language-/, "");
+    const aliases = {
+      py:"python",python3:"python",js:"javascript",mjs:"javascript",cjs:"javascript",
+      ts:"typescript",tsx:"tsx",jsx:"jsx",sh:"shell",bash:"shell",zsh:"shell",
+      txt:"plain",text:"plain",plaintext:"plain","plain text":"plain",
+      yml:"yaml",htm:"html",xhtml:"html",c:"cpp","c++":"cpp",cs:"csharp",
+      "c#":"csharp",rs:"rust",rb:"ruby",kt:"kotlin",ps1:"powershell",
+      gql:"graphql",proto:"protobuf",patch:"diff",docker:"dockerfile",
+    };
+    const normalized = aliases[raw] || raw;
+    return ["python","javascript","typescript","tsx","jsx","shell","sql","json","yaml",
+      "toml","html","xml","css","diff","go","rust","java","csharp","cpp","php","ruby",
+      "kotlin","swift","powershell","dockerfile","graphql","protobuf","ini","plain"].includes(normalized)
+      ? normalized : "";
+  }
+
+  function displayCodeLanguage(value) {
+    const language = normalizeCodeLanguageLabel(value) || String(value || "").trim().slice(0,40);
+    const labels = {
+      python:"Python","javascript":"JavaScript",typescript:"TypeScript",tsx:"TSX",jsx:"JSX",
+      shell:"Shell",sql:"SQL",json:"JSON",yaml:"YAML",toml:"TOML",html:"HTML",xml:"XML",
+      css:"CSS",diff:"Diff",go:"Go",rust:"Rust",java:"Java",csharp:"C#",cpp:"C++",
+      php:"PHP",ruby:"Ruby",kotlin:"Kotlin",swift:"Swift",powershell:"PowerShell",
+      dockerfile:"Dockerfile",graphql:"GraphQL",protobuf:"Protocol Buffers",ini:"INI",plain:"Plain text",
+    };
+    return labels[language] || language || "code";
+  }
+
+  function genericCodeLanguage(value) {
+    const raw = String(value || "").trim();
+    return !raw || /^(?:code|unknown)$/i.test(raw);
+  }
+
+  function codeLanguageLabelAhead(lines, index) {
+    const language = normalizeCodeLanguageLabel(lines[index]);
+    if (!language) return null;
+    let fenceIndex = index + 1;
+    if (fenceIndex < lines.length && !lines[fenceIndex].trim()) fenceIndex += 1;
+    const fence = String(lines[fenceIndex] || "").trim();
+    if (!fence.startsWith(FENCE)) return null;
+    const fenceLanguage = fence.slice(FENCE.length).trim();
+    if (!genericCodeLanguage(fenceLanguage)) return null;
+    return {language, fenceIndex};
+  }
+
   function codeBlock(host, language, lines) {
     const wrapper = node("div", "code-block");
     const toolbar = node("div", "code-toolbar");
-    toolbar.appendChild(node("span", "", language.slice(0, 40) || "code"));
-    const copy = node("button", "", "复制代码");
-    copy.type = "button";
+    toolbar.appendChild(node("span", "code-language", displayCodeLanguage(language)));
+    const actions = node("div", "code-actions");
+    const pre = node("pre", "code-pre");
     const value = lines.join("\n");
+    pre.appendChild(node("code", "", value));
+    const wrap = node("button", "code-wrap-toggle", "自动换行");
+    wrap.type = "button";
+    wrap.setAttribute("aria-pressed", "false");
+    wrap.addEventListener("click", () => {
+      const enabled = String(pre.className || "").split(/\s+/).includes("code-wrap");
+      pre.className = enabled ? "code-pre" : "code-pre code-wrap";
+      wrap.textContent = enabled ? "自动换行" : "取消换行";
+      wrap.setAttribute("aria-pressed", String(!enabled));
+    });
+    const copy = node("button", "code-copy", "复制代码");
+    copy.type = "button";
     copy.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(value);
@@ -462,9 +520,8 @@
         copy.textContent = "复制失败";
       }
     });
-    toolbar.appendChild(copy);
-    const pre = node("pre");
-    pre.appendChild(node("code", "", value));
+    actions.append(wrap, copy);
+    toolbar.appendChild(actions);
     wrapper.append(toolbar, pre);
     host.appendChild(wrapper);
   }
@@ -600,6 +657,15 @@
     while (i < lines.length) {
       const line = lines[i];
       if (!line.trim()) { i++; continue; }
+      const promotedLanguage = codeLanguageLabelAhead(lines, i);
+      if (promotedLanguage) {
+        i = promotedLanguage.fenceIndex + 1;
+        const code = [];
+        while (i < lines.length && !lines[i].trim().startsWith(FENCE)) code.push(lines[i++]);
+        if (i < lines.length) i++;
+        codeBlock(host, promotedLanguage.language, code);
+        continue;
+      }
       if (line.trim().startsWith(FENCE)) {
         const language = line.trim().slice(FENCE.length).trim();
         const code = [];
@@ -706,13 +772,21 @@
     // Only display evidence supplied by an authorized API; this method does
     // not fetch external media, execute tools or claim any request is final.
     if (!Array.isArray(blocks)) return;
-    blocks.slice(0, MAX_BLOCKS).forEach(part => {
-      if (!part || typeof part !== "object") return;
+    const parts = blocks.slice(0, MAX_BLOCKS);
+    for (let index = 0; index < parts.length; index += 1) {
+      const part = parts[index];
+      if (!part || typeof part !== "object") continue;
       const type = String(part.type || "");
       if (type === "text") {
-        // Rich text blocks share the same authorized citation envelope as the
-        // parent assistant message. Dropping it here rendered valid inline
-        // citation markers as unresolved placeholders.
+        // A standalone language line adjacent to an unlabelled rich code block
+        // belongs in that block's toolbar, not in the surrounding prose.
+        const language = normalizeCodeLanguageLabel(part.text);
+        const next = parts[index + 1];
+        if (language && next && next.type === "code" && genericCodeLanguage(next.language)) {
+          codeBlock(host, language, String(next.text || "").slice(0, MAX_TEXT).split("\n"));
+          index += 1;
+          continue;
+        }
         renderMarkdown(host, part.text, sourceReferences);
       } else if (type === "code") {
         codeBlock(host, String(part.language || "code"), String(part.text || "").slice(0, MAX_TEXT).split("\n"));
@@ -777,7 +851,7 @@
       } else {
         host.appendChild(node("div", "rich-unsupported", "此内容暂不支持安全预览"));
       }
-    });
+    }
     if (blocks.length > MAX_BLOCKS) {
       host.appendChild(node("div", "render-truncated", "[内容块过多，已截断]"));
     }

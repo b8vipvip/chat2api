@@ -226,3 +226,167 @@ def test_responses_dispatch_returns_retryable_worker_unavailable_error():
         assert error.headers["Retry-After"] == "2"
     else:
         raise AssertionError("a missing Worker must not be admitted")
+
+
+def test_responses_dispatch_retries_unavailable_external_model_through_enabled_default(monkeypatch):
+    from app import model_capability_routing_patch as model_routing
+    from app import quota_reservation_runtime_v1 as quota_runtime
+    from app.model_capability_routing_patch import model_target_context
+
+    seen_models = []
+    dispatched = {}
+    telemetry_rows = []
+
+    class Registry:
+        def __init__(self):
+            self.busy_clients = set()
+
+        def set_routing_key(self, _key):
+            return None
+
+        def resolve_client(self, _requested):
+            target = model_routing._MODEL_CONTEXT.get()
+            model = target["model"] if isinstance(target, dict) else None
+            seen_models.append(model)
+            if model == "gpt-6-luna":
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "code": "model_not_available",
+                        "model": "gpt-6-luna",
+                        "worker_model_admission": [{"catalog_supports_model": False}],
+                    },
+                )
+            if model == "default":
+                return "default-worker"
+            raise AssertionError("unexpected model route: " + str(model))
+
+    class Telemetry:
+        def get(self, _request_id):
+            return None
+
+        async def upsert(self, row, create_only=False):
+            telemetry_rows.append(dict(row))
+
+    class RequestState:
+        def __init__(self):
+            self.diagnostics = {}
+
+        def timings(self):
+            return {}
+
+    class Service:
+        async def reserve(self, _request_id, _client_id):
+            return RequestState()
+
+        async def dispatch(self, client_id, **kwargs):
+            dispatched["client_id"] = client_id
+            dispatched.update(kwargs)
+
+    class Broker:
+        async def release(self, _request_id):
+            return None
+
+    app = SimpleNamespace(state=SimpleNamespace(
+        registry=Registry(),
+        broker=Broker(),
+        telemetry=Telemetry(),
+        chat_request_service=Service(),
+        settings=SimpleNamespace(request_timeout_seconds=300),
+        worker_text_model_management_v146_snapshot=lambda: {
+            "data": [{"id": "default", "enabled": True}],
+            "disabled": [],
+            "legacy_minimum_model": None,
+        },
+    ))
+    async def no_quota(*_args, **_kwargs):
+        return None
+    monkeypatch.setattr(quota_runtime, "reserve_request_quota", no_quota)
+    monkeypatch.setattr(quota_runtime, "authorize_wallet_dispatch", lambda *_args, **_kwargs: None)
+
+    request = Request({
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/responses",
+        "headers": [(b"x-chat2api-request-id", b"resp_model_fallback_01")],
+        "query_string": b"",
+        "server": ("localhost", 80),
+        "scheme": "http",
+    })
+    principal = SimpleNamespace(key_id="managed-key", kind="managed", name="codex")
+
+    with model_target_context("gpt-6-luna"):
+        state, request_id, client_id, _timeout = asyncio.run(_dispatch(
+            app, request, {"model": "gpt-6-luna", "stream": False},
+            principal, "explain JavaScript", [],
+        ))
+
+    assert seen_models == ["gpt-6-luna", "default"]
+    assert (request_id, client_id) == ("resp_model_fallback_01", "default-worker")
+    assert dispatched["options"]["model"] == "default"
+    assert telemetry_rows[0]["requested_model"] == "gpt-6-luna"
+    assert telemetry_rows[0]["diagnostics"]["model_route_fallback"] == {
+        "reason": "model_not_available",
+        "requested_model": "gpt-6-luna",
+        "routing_model": "default",
+        "served_model_verified": False,
+    }
+    assert state.diagnostics["model_route_fallback"]["routing_model"] == "default"
+
+
+def test_responses_dispatch_does_not_fallback_for_a_pinned_worker():
+    from app import model_capability_routing_patch as model_routing
+    from app.model_capability_routing_patch import model_target_context
+
+    seen_models = []
+
+    class Registry:
+        def set_routing_key(self, _key):
+            return None
+
+        def resolve_client(self, requested):
+            target = model_routing._MODEL_CONTEXT.get()
+            seen_models.append(target["model"] if isinstance(target, dict) else None)
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "model_not_available",
+                    "model": "gpt-6-luna",
+                    "worker_model_admission": [{"catalog_supports_model": False}],
+                },
+            )
+
+    app = SimpleNamespace(state=SimpleNamespace(
+        registry=Registry(),
+        broker=SimpleNamespace(),
+        telemetry=SimpleNamespace(get=lambda _request_id: None),
+        worker_text_model_management_v146_snapshot=lambda: {
+            "data": [{"id": "default", "enabled": True}],
+            "disabled": [],
+        },
+    ))
+    request = Request({
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/responses",
+        "headers": [(b"x-chat2api-request-id", b"resp_model_pinned_01")],
+        "query_string": b"",
+        "server": ("localhost", 80),
+        "scheme": "http",
+    })
+    principal = SimpleNamespace(key_id="managed-key", kind="managed", name="codex")
+
+    with model_target_context("gpt-6-luna"):
+        try:
+            asyncio.run(_dispatch(
+                app, request,
+                {"model": "gpt-6-luna", "client_id": "pinned-worker", "stream": False},
+                principal, "explain JavaScript", [],
+            ))
+        except HTTPException as error:
+            assert error.status_code == 400
+            assert error.detail["code"] == "model_not_available"
+        else:
+            raise AssertionError("a pinned Worker request must not be silently rerouted")
+
+    assert seen_models == ["gpt-6-luna"]

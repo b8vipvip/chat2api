@@ -14,7 +14,7 @@ const productionLimit = vm.runInNewContext(source.slice(limitStart, limitEnd) + 
   MAX_ASSISTANT_MESSAGE_CHARS:assistantLimit, ASSISTANT_TRUNCATION_NOTICE:assistantNotice,
 });
 
-const intentStart = source.indexOf("  function isGithubAccountRepositoryRequest(");
+const intentStart = source.indexOf("  function pluginSelectionStorageKey(");
 const intentEnd = source.indexOf("\n  function setPluginSelected(", intentStart + 1);
 assert.ok(intentStart >= 0 && intentEnd > intentStart);
 const intentHelper = source.slice(intentStart, intentEnd);
@@ -140,7 +140,7 @@ async function send(chunks, close = true, onCancel = () => {}, scenario = {}) {
   const sendSource = intentHelper + "\n" + replyHelpers + "\n" + source.slice(start, end).replace("      void streamNativeContent(requestId);\n", "");
   assert.ok(!sendSource.includes("void streamNativeContent(requestId);"));
   const sendMessage = vm.runInContext(sendSource + "\nsendMessage", context);
-  await sendMessage("test question");
+  await sendMessage(pluginScenario ? "检查 GitHub PR #123 的 CI 状态和失败记录" : "test question");
   assert.equal(sidebarAttributes.get("aria-disabled"), "false",
     "ordinary generation must leave the new-chat link available");
   // The production client deliberately starts recovery without blocking sendMessage.

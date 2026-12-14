@@ -2380,12 +2380,91 @@
     return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
   }
 
+  function markdownCodeLanguage(value) {
+    const highlighter = window.Chat2APINativeRendererV1;
+    const raw = String(value || "").trim().toLowerCase();
+    const normalized = highlighter?.normalizeCodeLanguage?.(raw);
+    const aliases = {
+      py:"python",python3:"python",js:"javascript",mjs:"javascript",cjs:"javascript",
+      ts:"typescript",sh:"shell",bash:"shell",zsh:"shell",txt:"plain",text:"plain",
+      plaintext:"plain","plain text":"plain",yml:"yaml",htm:"html",rs:"rust",rb:"ruby",
+    };
+    return normalized || aliases[raw] || "";
+  }
+
+  function appendMarkdownCodeBlock(container, language, codeLines) {
+    const wrapper = document.createElement("div");
+    wrapper.className = "code-block";
+    const toolbar = document.createElement("div");
+    toolbar.className = "code-toolbar";
+    const label = document.createElement("span");
+    label.className = "code-language";
+    const actions = document.createElement("div");
+    actions.className = "code-actions";
+    const pre = document.createElement("pre");
+    pre.className = "code-pre";
+    const code = document.createElement("code");
+    const codeText = codeLines.join("\n");
+    const highlighter = window.Chat2APINativeRendererV1;
+    const highlighted = typeof highlighter?.highlightCodeElement === "function" &&
+      highlighter.highlightCodeElement(code, codeText, language);
+    if (!highlighted) code.textContent = codeText;
+    const normalized = highlighter?.normalizeCodeLanguage?.(language) || code.getAttribute("data-code-language") || language || "code";
+    const display = {
+      python:"Python","javascript":"JavaScript",typescript:"TypeScript",tsx:"TSX",jsx:"JSX",
+      shell:"Shell",sql:"SQL",json:"JSON",yaml:"YAML",html:"HTML",xml:"XML",css:"CSS",
+      diff:"Diff",go:"Go",rust:"Rust",java:"Java",csharp:"C#",cpp:"C++",php:"PHP",
+      ruby:"Ruby",kotlin:"Kotlin",swift:"Swift",powershell:"PowerShell",plain:"Plain text",
+    };
+    label.textContent = display[normalized] || normalized;
+    const wrap = document.createElement("button");
+    wrap.type = "button";
+    wrap.className = "code-wrap-toggle";
+    wrap.textContent = "自动换行";
+    wrap.setAttribute("aria-pressed","false");
+    wrap.addEventListener("click",() => {
+      const enabled = pre.className.split(/\s+/).includes("code-wrap");
+      pre.className = enabled ? "code-pre" : "code-pre code-wrap";
+      wrap.textContent = enabled ? "自动换行" : "取消换行";
+      wrap.setAttribute("aria-pressed",String(!enabled));
+    });
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "code-copy";
+    copy.textContent = "复制代码";
+    copy.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(codeText); toast("代码已复制"); }
+      catch { toast("无法访问剪贴板"); }
+    });
+    actions.append(wrap,copy);
+    toolbar.append(label,actions);
+    pre.appendChild(code);
+    wrapper.append(toolbar,pre);
+    container.appendChild(wrapper);
+  }
+
   function renderMarkdown(container, source) {
     const lines = String(source || "").replace(/\r\n/g, "\n").split("\n");
     let i = 0;
     while (i < lines.length) {
       const line = lines[i];
       if (!line.trim()) { i += 1; continue; }
+
+      const promotedLanguage = markdownCodeLanguage(line);
+      if (promotedLanguage) {
+        let fenceIndex = i + 1;
+        if (fenceIndex < lines.length && !lines[fenceIndex].trim()) fenceIndex += 1;
+        const fence = String(lines[fenceIndex] || "").trim();
+        const fenceLanguage = fence.startsWith("```") ? fence.slice(3).trim() : "not-a-fence";
+        if (fence.startsWith("```") && (!fenceLanguage || /^(?:code|unknown)$/i.test(fenceLanguage))) {
+          const codeLines = [];
+          i = fenceIndex + 1;
+          while (i < lines.length && !lines[i].trim().startsWith("```")) codeLines.push(lines[i++]);
+          if (i < lines.length) i += 1;
+          appendMarkdownCodeBlock(container,promotedLanguage,codeLines);
+          continue;
+        }
+      }
 
       if (line.trim().startsWith("```")) {
         const language = line.trim().slice(3).trim() || "code";
@@ -2396,31 +2475,7 @@
           i += 1;
         }
         if (i < lines.length) i += 1;
-        const wrapper = document.createElement("div");
-        wrapper.className = "code-block";
-        const toolbar = document.createElement("div");
-        toolbar.className = "code-toolbar";
-        const label = document.createElement("span");
-        const copy = document.createElement("button");
-        copy.type = "button";
-        copy.textContent = "复制代码";
-        copy.addEventListener("click", async () => {
-          try { await navigator.clipboard.writeText(codeLines.join("\n")); toast("代码已复制"); }
-          catch { toast("无法访问剪贴板"); }
-        });
-        toolbar.append(label, copy);
-        const pre = document.createElement("pre");
-        const code = document.createElement("code");
-        const codeText = codeLines.join("\n");
-        const highlighter = window.Chat2APINativeRendererV1;
-        const highlighted = typeof highlighter?.highlightCodeElement === "function" &&
-          highlighter.highlightCodeElement(code, codeText, language);
-        if (!highlighted) code.textContent = codeText;
-        label.textContent = highlighter?.normalizeCodeLanguage?.(language) ||
-          code.getAttribute("data-code-language") || language || "code";
-        pre.appendChild(code);
-        wrapper.append(toolbar, pre);
-        container.appendChild(wrapper);
+        appendMarkdownCodeBlock(container,language,codeLines);
         continue;
       }
 
@@ -3436,6 +3491,33 @@
     // The caller already knows GitHub is selected for this turn. A menu
     // selection is equivalent to an explicit @github mention for task budget.
     return /(?:写入|写进|写到|直接放入|提交(?:代码|文件)?|创建(?:一个|新)?文件|新增文件|添加文件|修改|更新|编辑|覆盖|替换|修复|改写|删除|移除|创建.{0,12}(?:分支|PR|pull\s*request)|新建.{0,12}(?:分支|PR|pull\s*request)|合并.{0,12}(?:PR|pull\s*request)|\bwrite\b|\bcreate\b|\bcommit\b|\bpush\b|\bmodify\b|\bupdate\b|\bedit\b|\bdelete\b|\bmerge\b)/i.test(value);
+  }
+
+  function isGithubAutoUseRequest(text) {
+    const value = String(text || "");
+    // A connected GitHub account is used only for repository-scoped actions.
+    // "my project" or a general GitHub/JavaScript explanation is not enough.
+    const explicitGithub = /(?:@github|\bgithub\b|\bgit\b)/i.test(value);
+    const repositoryScope = /(?:仓库|代码库|\brepos?\b|\brepositories?\b|\bPR\s*#?\d+\b|\bpull\s*requests?\b|\bissues?\b|\bbranches?\b|\bcommits?\b|\bworkflow\b|工作流|合并请求|分支|提交记录|\bCI\b|流水线|(?:GitHub\s+)?Actions.{0,12}(?:运行|失败|状态)|(?:运行|失败|状态).{0,12}Actions)/i.test(value)
+      || (explicitGithub && /(?:项目|\bprojects?\b)/i.test(value));
+    const taskIntent = /(?:查看|看一下|读取|搜索|查找|查询|查|列出|分析|审查|检查|比较|对比|修复|修改|更新|创建|删除|合并|提交|推送|发布|运行|构建|获取|统计|状态|失败|成功|review|inspect|search|find|list|read|analy[sz]e|check|compare|fix|update|create|delete|merge|commit|push|release|run|build|fetch|show|status|failed|failure|failing|success)/i.test(value);
+    return repositoryScope && taskIntent;
+  }
+
+  function isGmailAutoUseRequest(text) {
+    const value = String(text || "");
+    const mailboxScope = /(?:邮件|邮箱|收件箱|收信|发件人|收件人|邮件主题|邮件附件|邮件线程|\bemail\b|\be-mail\b|\bmailbox\b|\binbox\b|\bthreads?\b|\bmessages?\b)/i.test(value);
+    const taskIntent = /(?:搜索|查找|查询|查|找|查看|看一下|读取|总结|整理|筛选|列出|下载|发送|回复|转发|归档|删除|标记|找出|检查|获取|有没有|是否包含|search|find|read|summari[sz]e|list|download|send|reply|forward|archive|delete|mark)/i.test(value);
+    return mailboxScope && taskIntent;
+  }
+
+  function resolveAutomaticPluginProviders(text) {
+    const value = String(text || "");
+    return [...new Set(state.selectedPlugins || [])]
+      .filter(provider => provider === "github"
+        ? isGithubAutoUseRequest(value)
+        : provider === "gmail" && isGmailAutoUseRequest(value))
+      .slice(0,2);
   }
 
   function setPluginSelected(providerId, checked) {
@@ -9042,7 +9124,8 @@
     }
     const explicitPluginProviders = mentionResolution.providers;
     state.explicitPluginProviders = explicitPluginProviders;
-    const turnPluginProviders = resumeFrom ? [] : [...new Set([...(state.selectedPlugins || []), ...explicitPluginProviders])]
+    const automaticPluginProviders = resumeFrom ? [] : resolveAutomaticPluginProviders(clean);
+    const turnPluginProviders = resumeFrom ? [] : [...new Set([...automaticPluginProviders, ...explicitPluginProviders])]
       .filter(provider => ["github","gmail"].includes(provider)).slice(0,2);
     const extendedGithubToolBudget = turnPluginProviders.includes("github")
       && (isGithubAccountRepositoryRequest(clean) || isGithubWriteTaskRequest(clean));

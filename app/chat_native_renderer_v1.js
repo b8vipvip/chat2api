@@ -769,7 +769,7 @@
     python:codePattern("#[^\\n]*",
       "def|class|import|from|as|return|yield|if|elif|else|for|while|in|is|not|and|or|with|try|except|finally|raise|pass|lambda|async|await|True|False|None|match|case|global|nonlocal|assert|del",
       "\"\"\"[\\s\\S]*?\"\"\"|'''[\\s\\S]*?'''|\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'"),
-    javascript:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+    "javascript":codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
       "const|let|var|function|return|if|else|for|while|class|import|export|from|async|await|try|catch|finally|throw|true|false|null|undefined|new|typeof|instanceof|of|in|do|switch|case|break|continue|default|delete|void|extends|super|this|constructor|static|public|private|protected|get|set"),
     typescript:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
       "const|let|var|function|return|if|else|for|while|class|import|export|from|async|await|try|catch|finally|throw|true|false|null|undefined|new|typeof|instanceof|of|in|do|switch|case|break|continue|default|delete|void|extends|super|this|constructor|static|public|private|protected|get|set|interface|type|enum|implements|readonly|keyof|unknown|never|any|string|number|boolean|as|satisfies|declare|namespace|abstract"),
@@ -853,7 +853,7 @@
 
   // Only highlight a canonical, plain-text code child. Rich nested code
   // markup is retained as captured rather than flattened or reinterpreted.
-  function highlightPlainCode(element,value) {
+  function highlightPlainCode(element,value,hint="") {
     const children=value.children || [];
     const simple=typeof value.text==="string" && children.length===0;
     const single=typeof value.text!=="string" && children.length===1 &&
@@ -861,7 +861,8 @@
       !(children[0].children || []).length && !children[0].style;
     if(!simple && !single)return false;
     const text=simple?value.text:children[0].text;
-    return highlightCodeElement(element,text,"");
+    const detected=codeLanguage(text,"");
+    return highlightCodeElement(element,text,detected && detected!=="plain" ? detected : hint);
   }
 
   function detectCodeLanguage(text,hint) {
@@ -1973,6 +1974,92 @@
     }
   }
 
+  function nativeElementText(node) {
+    if(!node || typeof node!=="object")return "";
+    if(node.nodeType===3)return String(node.textContent || "");
+    return Array.from(node.childNodes || []).map(nativeElementText).join("");
+  }
+  function nativeSnapshotText(value) {
+    if (!value || typeof value !== "object") return "";
+    return (typeof value.text === "string" ? value.text : "") +
+      (value.children || []).map(nativeSnapshotText).join("");
+  }
+  function nativePreCount(value) {
+    if (!value || typeof value !== "object") return 0;
+    return (value.tag === "pre" ? 1 : 0) +
+      (value.children || []).reduce((total,child)=>total+nativePreCount(child),0);
+  }
+  function nativeTextOutsidePre(value,inPre=false) {
+    if (!value || typeof value !== "object") return "";
+    const inside = inPre || value.tag === "pre";
+    const own = !inside && typeof value.text === "string" ? value.text : "";
+    return own + (value.children || []).map(child=>nativeTextOutsidePre(child,inside)).join("");
+  }
+  function nativeLanguageLabel(value) {
+    if (!value || !["p","div","span"].includes(value.tag) || value.control || value.interaction_id) return "";
+    const text = nativeSnapshotText(value).trim();
+    if (!text || text.length > 32) return "";
+    return normalizeCodeLanguage(text);
+  }
+  function nativeCodeLanguageForNode(value) {
+    const pending=[value];
+    while(pending.length){
+      const current=pending.pop();
+      if(!current || typeof current!=="object")continue;
+      if(current.tag==="pre")return codeLanguage(nativeSnapshotText(current),"");
+      pending.push(...(current.children || []));
+    }
+    return "";
+  }
+  function displayNativeCodeLanguage(value) {
+    const language=normalizeCodeLanguage(value) || String(value || "").trim();
+    const labels={
+      python:"Python","javascript":"JavaScript",typescript:"TypeScript",tsx:"TSX",jsx:"JSX",
+      shell:"Shell",sql:"SQL",json:"JSON",yaml:"YAML",toml:"TOML",html:"HTML",xml:"XML",
+      css:"CSS",diff:"Diff",go:"Go",rust:"Rust",java:"Java",csharp:"C#",cpp:"C++",
+      php:"PHP",ruby:"Ruby",kotlin:"Kotlin",swift:"Swift",powershell:"PowerShell",
+      dockerfile:"Dockerfile",graphql:"GraphQL",protobuf:"Protocol Buffers",ini:"INI",plain:"Plain text",
+    };
+    return labels[language] || language || "code";
+  }
+  function nativeCodeBlockElement(pre,language,source) {
+    const wrapper=document.createElement("div");
+    wrapper.className="native-code-block";
+    const toolbar=document.createElement("div");
+    toolbar.className="native-code-toolbar";
+    const label=document.createElement("span");
+    label.className="native-code-language";
+    label.textContent=displayNativeCodeLanguage(language);
+    const actions=document.createElement("div");
+    actions.className="native-code-actions";
+    const wrap=document.createElement("button");
+    wrap.type="button";
+    wrap.className="native-code-wrap-toggle";
+    wrap.textContent="自动换行";
+    wrap.setAttribute("aria-pressed","false");
+    wrap.addEventListener("click",()=>{
+      const enabled=String(pre.className || "").split(/\s+/).includes("native-code-wrap");
+      pre.className=enabled?"native-code-pre":"native-code-pre native-code-wrap";
+      wrap.textContent=enabled?"自动换行":"取消换行";
+      wrap.setAttribute("aria-pressed",String(!enabled));
+    });
+    const copy=document.createElement("button");
+    copy.type="button";
+    copy.className="native-code-copy";
+    copy.textContent="复制代码";
+    copy.addEventListener("click",async()=>{
+      try{
+        if(typeof navigator==="undefined" || !navigator.clipboard?.writeText)throw new Error("clipboard unavailable");
+        await navigator.clipboard.writeText(source);
+        copy.textContent="已复制";
+      }catch(_){copy.textContent="复制失败";}
+    });
+    actions.append(wrap,copy);
+    toolbar.append(label,actions);
+    wrapper.append(toolbar,pre);
+    return wrapper;
+  }
+
   function createNode(value,snapshot,depth,context) {
     if (depth > 64) throw new Error("native tree depth exceeded");
     const tag = value.tag;
@@ -2432,7 +2519,7 @@
         else element.addEventListener?.('load',()=>resize(element.naturalWidth,element.naturalHeight),{once:true});
       }
     }
-    const highlighted=tag==="code" && context.inPre && highlightPlainCode(element,value);
+    const highlighted=tag==="code" && context.inPre && highlightPlainCode(element,value,context.codeLanguageHint || "");
     if(!highlighted){
       if (typeof value.text === "string") element.appendChild(document.createTextNode(value.text));
       const imageLayout=context.layouts.get(value);
@@ -2444,9 +2531,22 @@
       const dialogChildContext=value.control?.kind==="dialog"
         ? {...ownedChildContext,dialogScope:{element,open:value.control.open}} : ownedChildContext;
       const childContext=tag==="pre" ? {...dialogChildContext,inPre:true} : dialogChildContext;
-      for (const child of value.children || []) {
-        if (context.layouts.get(value)?.tableShell && context.layouts.get(child)?.empty) continue;
-        element.appendChild(createNode(child,snapshot,depth+1,childContext));
+      const children=value.children || [];
+      for(let childIndex=0;childIndex<children.length;childIndex++){
+        let child=children[childIndex];
+        if(context.layouts.get(value)?.tableShell && context.layouts.get(child)?.empty)continue;
+        let nextContext=childContext;
+        const languageHint=nativeLanguageLabel(child);
+        const next=children[childIndex+1];
+        if(languageHint && next && nativePreCount(next)===1 && !nativeTextOutsidePre(next).trim()){
+          const detected=nativeCodeLanguageForNode(next);
+          if(!detected || detected==="plain" || detected===languageHint){
+            child=next;
+            childIndex+=1;
+            nextContext={...childContext,codeLanguageHint:languageHint};
+          }
+        }
+        element.appendChild(createNode(child,snapshot,depth+1,nextContext));
       }
     }
     if(value.control?.kind==="treegrid" && typeof element.querySelectorAll==="function"){
@@ -2493,6 +2593,16 @@
       wrapper.className="native-table-scroll";
       wrapper.appendChild(element);
       return wrapper;
+    }
+    if(tag==="pre"){
+      const code=element.querySelector?.("code") || null;
+      const source=nativeElementText(code || element);
+      const detected=codeLanguage(source,"");
+      const hinted=normalizeCodeLanguage(context.codeLanguageHint || "");
+      const stored=normalizeCodeLanguage(code?.getAttribute?.("data-code-language") || "");
+      const language=detected && detected!=="plain" ? detected : (hinted || stored || detected || "plain");
+      if(code && language)code.setAttribute("data-code-language",language);
+      return nativeCodeBlockElement(element,language,source);
     }
     if(value.control?.kind==="dialog") {
       const portalHost=document.body || document.documentElement;

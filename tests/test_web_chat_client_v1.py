@@ -173,6 +173,7 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert "if (state.streaming)" not in active_conversation_switch
         assert "function resolvePluginMentions(text)" in script.text
         assert "movePluginMentionSelection" in script.text
+        assert "resolveAutomaticPluginProviders(clean)" in script.text
         assert "turnPluginProviders.length > 0" in script.text
         assert "enqueueServerPluginTurn(conversation,assistant,turnPluginProviders)" in script.text
         assert '$("composerAddImageMenuItem").addEventListener("click"' in script.text

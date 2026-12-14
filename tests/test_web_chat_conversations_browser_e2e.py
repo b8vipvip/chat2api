@@ -591,7 +591,8 @@ def test_web_chat_native_reply_has_no_outer_scroll_frame_and_cards_reflow() -> N
                       const envelope=root.firstElementChild;
                       const card=envelope.children[1];
                       const after=envelope.children[2];
-                      const code=envelope.children[3];
+                      const codeCard=envelope.children[3];
+    const code=codeCard.querySelector?.("pre.native-code-pre") || codeCard;
                       const next=document.querySelector('#next');
                       const rect=el=>el.getBoundingClientRect();
                       return {
