@@ -1,5 +1,9 @@
 # chat2api 版本契约
 
+## v0.22.376
+
+- 发布 #1117 的 Linux Worker 版本一致性修复。保留 v0.22.375 标签，Server runtime、Chrome Bridge 与 Worker Bundle / manifest 同步升级；Python package 和 Realtime Voice 协议不变。
+
 ## v0.22.375
 
 - 发布 #1047 的原生引用弹窗关闭修复。保留 v0.22.374 标签；Server runtime、Chrome Bridge、Worker Bundle / manifest 同步升级。Python package 和 Realtime Voice 协议不变。
@@ -29,9 +33,9 @@ chat2api 同时包含服务端 Python 包、分层运行时/控制台、Chrome B
 ## 当前版本面
 
 - Python package：`0.7.4`
-- Server runtime / console：`0.22.375`
-- Chrome Bridge：`0.22.375`
-- Chrome Bundle / manifest：`0.22.375`
+- Server runtime / console：`0.22.376`
+- Chrome Bridge：`0.22.376`
+- Chrome Bundle / manifest：`0.22.376`
 - Realtime Voice protocol：`chat2api-live-v1`
 - 生产入口：`app.entry:app`
 
@@ -63,14 +67,14 @@ GET /version
   "contract_version": 1,
   "server": {
     "package_version": "0.7.4",
-    "runtime_version": "0.22.375",
-    "expected_runtime_version": "0.22.375",
+    "runtime_version": "0.22.376",
+    "expected_runtime_version": "0.22.376",
     "entrypoint": "app.entry:app",
     "runtime_aligned": true
   },
   "chrome_bridge": {
-    "version": "0.22.375",
-    "bundle_version": "0.22.375",
+    "version": "0.22.376",
+    "bundle_version": "0.22.376",
     "multimodal_revision": 85
   },
   "protocols": {
