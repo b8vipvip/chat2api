@@ -452,6 +452,9 @@ assert.equal(await barrier(router),true,"missing historical route and dirty tab 
 physical=null;
 assert.equal(await barrier(router),false,"failed physical inventory must fail closed");
 
+// Restore a complete inventory for the subsequent draft-only barrier cases.
+physical=[{id:1,tabs:[{id:101},{id:103}]}];
+
 
 // Exercise the actual split standby proof. No page timer is needed for the
 // background-owned settle interval, but both samples must remain valid.
