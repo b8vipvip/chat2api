@@ -38,6 +38,16 @@ def test_chrome_bridge_contract_matches_manifest_bundle():
     assert manifest["version"] == RELEASE_VERSION
 
 
+def test_v373_web_chat_plugin_code_card_and_responses_fallback_features_are_advertised():
+    payload = version_contract_payload(FastAPI(version=SERVER_RUNTIME_VERSION))
+    assert payload["features"]["web_chat_plugin_auto_use_intent_gate_v1"] is True
+    assert payload["features"]["web_chat_code_card_language_toolbar_v1"] is True
+    assert payload["features"]["responses_model_default_fallback_v1"] is True
+    assert "web-chat-plugin-auto-use-intent-gate-v1" in payload["server"]["feature_revision"]
+    assert "web-chat-code-card-language-toolbar-v1" in payload["chrome_bridge"]["build_revision"]
+    assert "responses-model-default-fallback-v1" in payload["server"]["feature_revision"]
+
+
 def test_v324_worker_bundle_markers_and_preflight_share_the_release_contract():
     manifest = json.loads((ROOT / "chrome_extension" / "manifest.json").read_text(encoding="utf-8"))
     marker = (ROOT / "chrome_extension" / "content_bundle_marker_v48.js").read_text(encoding="utf-8")
@@ -306,6 +316,7 @@ def test_readme_describes_version_contract_and_voice_status():
     assert "Server runtime / console：`" in readme
     assert "Chrome Bridge：`" in readme
     assert "GET /version" in readme
+    assert f"Server runtime / console：`{SERVER_RUNTIME_VERSION}`" in readme
     assert "完整版本规则见 `docs/VERSIONING.md`" in readme
     assert "语音生成、语音对话尚未实现" not in readme
 

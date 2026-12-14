@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.22.373 — 2026-12-14
+
+- 修复 Web Chat 自动插件误调用：只有当前消息确实包含仓库/邮件相关任务意图时，才自动规划已启用的 GitHub/Gmail 插件；普通 JS 技术解释不再触发账户工具。
+- 修复 Python、JavaScript 及原生快照代码卡片：语言标签统一放在代码卡片工具栏，按钮布局一致，长代码保持卡片内滚动。
+- 修复 Responses 外部模型不匹配时未使用默认模型的问题：默认模型必须在服务端模型管理中启用，且不覆盖固定 Worker、内部请求或暂时不可用的兼容 Worker；请求记录保留原始模型并记录回退诊断。
+- Server Runtime、Chrome Bridge、Chrome Worker Bundle / manifest 同步升级至 `0.22.373`；Python package 保持 `0.7.4`，Realtime Voice 协议不变。
+
+
 ## v0.22.326 — 2026-12-08
 
 - GitHub 工程文件写入支持用户拥有的上传文件与生成资产引用，避免将图片、音频、视频等二进制内容放入 Mode 2 Prompt 或 SQLite 工具计划。
