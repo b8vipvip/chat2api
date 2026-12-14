@@ -37,7 +37,9 @@ def test_persistent_pool_is_active_routing_layer() -> None:
     assert 'physicalBusyIds = new Set([...busy].filter(id => physicalIds.has(id)))' in source
     assert 'while (rows.length < requiredTotal && rows.length < MAX_PHYSICAL_WINDOWS)' in source
     assert 'createStandby("request-admission")' not in source
-    assert 'unavailableIds = new Set([...routedRows.map(row => row.window_id), ...physicalBusyIds])' in source
+    assert 'const dirtyIds = new Set(rows' in source
+    assert 'unavailableIds = new Set([' in source
+    assert '...dirtyIds' in source
     assert 'const DOCUMENT_SETTLE_MS = 4000' in source
     assert 'const RUNTIME_RETRY_COOLDOWN_MS = 15000' in source
     assert 'runtime_loading_total:' in source
@@ -58,7 +60,9 @@ def test_persistent_pool_keeps_configured_unassigned_standby_cardinality() -> No
     assert 'physicalBusyIds = new Set([...busy].filter(id => physicalIds.has(id)))' in source
     assert 'while (rows.length < requiredTotal && rows.length < MAX_PHYSICAL_WINDOWS)' in source
     assert 'createStandby("request-admission")' not in source
-    assert 'unavailableIds = new Set([...routedRows.map(row => row.window_id), ...physicalBusyIds])' in source
+    assert 'const dirtyIds = new Set(rows' in source
+    assert 'unavailableIds = new Set([' in source
+    assert '...dirtyIds' in source
     assert 'const compactStandby = isDisabled || auth.explicit_logout === true;' in source
     assert 'const standbyTarget = compactStandby ? Math.min(1, target) : idleTarget;' in source
     assert 'Math.max(0, rows.length - effective)' in source
