@@ -365,6 +365,9 @@
     route.window_id = tab.windowId;
     route.last_active_at = Date.now();
     route.inflight_request_id = requestId;
+    route.last_terminal_request_id = null;
+    route.last_rotation_reason = null;
+    route.close_reason = null;
     state.activeRequests.set(requestId, {
       key,
       kind: requestKind(message),
@@ -447,6 +450,9 @@
       if (requestId) state.activeRequests.delete(requestId);
       resetClosedRoute(route, reason || "terminal-failure");
       route.last_active_at = Date.now();
+      route.last_terminal_request_id = requestId || null;
+      route.last_rotation_reason = String(reason || "terminal-failure").slice(0, 120);
+      route.close_reason = "route-retired:" + route.last_rotation_reason;
       await persist();
       if (Number.isInteger(windowId)) {
         // If a newer request already took this physical window, only the
@@ -484,7 +490,9 @@
     if (route.inflight_request_id !== String(requestId)) return false;
     route.inflight_request_id = null;
     route.live_session = false;
-    route.last_rotation_reason = String(reason || "request-terminal-failure").slice(0, 90);
+    route.last_terminal_request_id = String(requestId);
+    route.last_rotation_reason = String(reason || "request-terminal-failure").slice(0, 120);
+    route.close_reason = "request-terminal-failure:" + route.last_rotation_reason;
     route.last_active_at = Date.now();
     state.activeRequests.delete(String(requestId));
     await persist();
@@ -554,7 +562,9 @@
     // A second stop/control from an old client must never close a replacement.
     route.inflight_request_id = null;
     route.live_session = false;
-    route.last_rotation_reason = String(reason || "voice-live-stopped").slice(0,90);
+    route.last_terminal_request_id = String(requestId);
+    route.last_rotation_reason = String(reason || "voice-live-stopped").slice(0, 120);
+    route.close_reason = "live-session-terminal:" + route.last_rotation_reason;
     route.last_active_at = Date.now();
     state.activeRequests.delete(String(requestId));
     await persist();
@@ -600,6 +610,9 @@
       route.attachment_count = Number(route.attachment_count || 0) + Number(active.attachments || 0);
     }
     if (route.inflight_request_id === requestId) route.inflight_request_id = null;
+    route.last_terminal_request_id = requestId;
+    route.last_rotation_reason = "request-completed";
+    route.close_reason = "request-completed-idle-close";
     route.last_active_at = Date.now();
     state.activeRequests.delete(requestId);
     await persist();
@@ -745,6 +758,13 @@
     if (state.retiringWindows.has(windowId)) return false;
     state.retiringWindows.add(windowId);
     try {
+      route.close_reason = route.close_reason || (
+        route.last_rotation_reason
+          ? "idle-close-after:" + String(route.last_rotation_reason).slice(0, 120)
+          : "idle-route-close"
+      );
+      const observer = globalThis.__CHAT2API_WINDOW_OBSERVER_V90__;
+      if (typeof observer?.report === "function") await observer.report(true).catch(() => {});
       await chrome.windows.remove(windowId);
       // Recheck exact identity after asynchronous removal.
       if (state.routes[key] === route && route.window_id === windowId && !route.inflight_request_id) {
