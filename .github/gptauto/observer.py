@@ -23,6 +23,19 @@ _SECONDARY_RELEASE_INTENT_RE = re.compile(
 _RELEASE_WORKFLOW_RE = re.compile(r"(?:^|[\s_-])(?:release|publish)(?:$|[\s_-])", re.I)
 _NON_RELEASE_PREFIX_RE = re.compile(r"^\s*(?:chore|docs|test|ci|build|deps|refactor)(?:\([^)]*\))?\s*:", re.I)
 _FAILURES = {"failure", "timed_out", "startup_failure"}
+_REPLACEMENT_PR_RE = re.compile(
+    r"\b(?:superseded\s+by|replaced\s+by|merged\s+through|carried\s+by|replacement(?:\s+PR)?\s+(?:is\s+)?)\s*(?:PR\s*)?#?\s*(\d+)\b",
+    re.I,
+)
+
+
+def _replacement_pr_number(*texts):
+    for value in texts:
+        match = _REPLACEMENT_PR_RE.search(str(value or ""))
+        if match:
+            return match.group(1)
+    return ""
+
 
 
 def release_expected(*texts):
@@ -62,6 +75,7 @@ def observation_dispatch_key(task: Task, phase: str) -> str:
         "release_run_id": m.get("release_run_id") or "",
         "release_published": bool(m.get("release_published")),
         "release_required": bool(m.get("release_required")),
+        "replacement_pr_number": str(m.get("replacement_pr_number") or ""),
         "blocked_reason": m.get("blocked_reason") or "",
         "pr_draft": bool(m.get("pr_draft")),
         "pr_state": str(m.get("pr_state") or "").lower(),
@@ -129,6 +143,9 @@ def capture(
     merged = str(pr_merged).lower() == "true"
     closed_unmerged = bool(pr_number) and str(pr_state or "").strip().lower() == "closed" and not merged
     release_required = _release_required_with_override(release_required_override, pr_title, pr_body, release_tag)
+    replacement_pr = str(_replacement_pr_number(pr_title, pr_body) or "").strip()
+    if replacement_pr == str(pr_number or "").strip():
+        replacement_pr = ""
     evidence_provenance = str(provenance or "repository_observer").strip() or "repository_observer"
     workflow_success = _passed(workflow_conclusion)
     workflow_conclusion_lc = str(workflow_conclusion or "").lower()
@@ -330,6 +347,7 @@ def capture(
             "release_run_id": effective_release_run_id,
             "release_published": bool(release_done),
             "release_id": str(release_id or ""),
+            "replacement_pr_number": replacement_pr,
             "blocked_reason": effective_blocked_reason,
         },
     )
@@ -350,6 +368,7 @@ def capture(
                     "pr_ci_status": pr_ci_status,
                     "pr_ci_conclusion": pr_ci_conclusion,
                     "release_tag": release_tag,
+                    "replacement_pr_number": replacement_pr,
                     "completion_gate": completion_gate,
                     "blocked_reason": effective_blocked_reason,
                 },

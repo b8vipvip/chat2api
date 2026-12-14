@@ -148,3 +148,48 @@ def test_entry_installs_upgrade_drain_before_server_worker_auto_sync() -> None:
     assert entry.index("install_worker_upgrade_drain_patch(app)") < entry.index(
         "install_server_worker_sync_patch(app)"
     )
+
+
+def test_upgrade_drain_falls_back_to_broker_requests_when_client_index_is_empty() -> None:
+    store = SimpleNamespace(
+        data={"workers": {"wrk_test": {
+            "worker_id": "wrk_test", "platform": "linux", "hostname": "ubuntu-worker",
+            "extension_client_id": "ext_test", "metadata": {},
+        }}},
+        _lock=threading.RLock(),
+    )
+    registry = SimpleNamespace(
+        clients={"ext_test": SimpleNamespace(metadata={})},
+        chatgpt_routing_ready=lambda client_id: True,
+        online_client_ids=lambda: ["ext_test"],
+    )
+    broker = SimpleNamespace(
+        client_active_requests={},
+        client_requests={},
+        requests={"req_live": SimpleNamespace(client_id="ext_test", completed_mono=None)},
+    )
+    sent: list[str] = []
+
+    async def send(worker_id, command, arguments, *, wait, timeout):
+        sent.append(command)
+        return {"accepted": True, "result": {"ok": True, "scheduled": True}}
+
+    app = FastAPI()
+    app.state.linux_workers = store
+    app.state.registry = registry
+    app.state.broker = broker
+    app.state.send_linux_worker_command = send
+    app.state.worker_upgrade_drain_timeout_seconds = 0.1
+    app.state.worker_upgrade_drain_settle_seconds = 0.0
+    install_worker_upgrade_drain_patch(app)
+
+    async def scenario():
+        result = await app.state.send_linux_worker_command(
+            "wrk_test", "upgrade_worker", {}, wait=True, timeout=20
+        )
+        assert result["accepted"] is False
+        assert result["result"]["error"] == "worker_active_requests_drain_timeout"
+        assert sent == []
+        assert registry.chatgpt_routing_ready("ext_test") is True
+
+    asyncio.run(scenario())

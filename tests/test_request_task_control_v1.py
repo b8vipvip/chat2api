@@ -349,3 +349,63 @@ def test_completed_broker_state_without_terminal_event_becomes_timeout(tmp_path)
         await broker.release(request_id)
 
     asyncio.run(scenario())
+
+
+def test_orphaned_stale_running_request_evicted_from_cache_is_timed_out(tmp_path) -> None:
+    async def scenario() -> None:
+        telemetry = TelemetryStore(tmp_path, max_items=2)
+        broker = RequestBroker()
+        registry = FakeRegistry()
+        now = datetime.now(timezone.utc)
+        request_id = "req_orphan_stale_after_release"
+        await telemetry.upsert({
+            "request_id": request_id,
+            "status": "running",
+            "recorded_at": (now - timedelta(minutes=16)).isoformat(),
+            "diagnostics": {},
+        })
+        await telemetry.upsert({"request_id": "req_recent_one", "status": "completed"})
+        await telemetry.upsert({"request_id": "req_recent_two", "status": "completed"})
+        assert telemetry.get(request_id) is None
+        assert request_id not in broker.requests
+
+        expired = await expire_stale_running_requests(telemetry, broker, registry, now=now)
+
+        assert expired == 1
+        saved = telemetry.get(request_id)
+        assert saved is not None and saved["status"] == "timeout"
+        assert saved["diagnostics"]["admin_request_timeout"] is True
+        assert registry.sent == []
+
+    asyncio.run(scenario())
+
+
+def test_terminal_worker_error_repairs_running_telemetry_row(tmp_path) -> None:
+    async def scenario() -> None:
+        telemetry = TelemetryStore(tmp_path)
+        broker = RequestBroker()
+        registry = FakeRegistry()
+        now = datetime.now(timezone.utc)
+        request_id = "req_terminal_error_not_persisted"
+        await telemetry.upsert({
+            "request_id": request_id,
+            "status": "running",
+            "recorded_at": (now - timedelta(seconds=20)).isoformat(),
+            "diagnostics": {},
+        })
+        state = await broker.create(request_id, "ext_terminal_error")
+        state.terminal_event_type = "chat.error"
+        state.completed_mono = time.monotonic()
+        state.diagnostics["worker_terminal_error_message"] = "model_not_available"
+
+        expired = await expire_stale_running_requests(telemetry, broker, registry, now=now)
+
+        saved = telemetry.get(request_id)
+        assert expired == 1
+        assert saved is not None and saved["status"] == "error"
+        assert saved["error"] == "model_not_available"
+        assert saved["diagnostics"]["broker_failure_status_reconciled"] is True
+        assert registry.sent == []
+        await broker.release(request_id)
+
+    asyncio.run(scenario())

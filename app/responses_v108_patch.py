@@ -396,6 +396,13 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
                 or request.scope.get("chat2api_mode1_web_chat") is True
                 or request.scope.get("chat2api_plugin_execution") is True
             ),
+            allow_internal_fallback=bool(
+                not internal_repair
+                and (
+                    request.scope.get("chat2api_mode1_web_chat") is True
+                    or request.scope.get("chat2api_plugin_execution") is True
+                )
+            ),
             snapshot=getattr(app.state, "worker_text_model_management_v146_snapshot", None),
             needs_multimodal=bool(attachments) or needs_multimodal(body),
         )
@@ -414,6 +421,7 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
             "reason": "model_not_available",
             "requested_model": requested_model,
             "routing_model": effective_model,
+            "fallback_source": "server_model_management" if effective_model != "default" else "worker_page_default",
             "served_model_verified": False,
         }
     if not internal_repair and app.state.telemetry.get(request_id):

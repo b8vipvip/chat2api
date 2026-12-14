@@ -3794,6 +3794,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 path=request.url.path, model=body.model, pinned=bool(requested_client),
                 internal=bool(request.scope.get("chat2api_mode1_web_chat") is True
                               or request.scope.get("chat2api_plugin_execution") is True),
+                allow_internal_fallback=bool(
+                    request.scope.get("chat2api_mode1_web_chat") is True
+                    or request.scope.get("chat2api_plugin_execution") is True
+                ),
                 snapshot=getattr(app.state, "worker_text_model_management_v146_snapshot", None),
                 needs_multimodal=bool(attachments),
             )

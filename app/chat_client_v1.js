@@ -3495,13 +3495,22 @@
 
   function isGithubAutoUseRequest(text) {
     const value = String(text || "");
-    // A connected GitHub account is used only for repository-scoped actions.
-    // "my project" or a general GitHub/JavaScript explanation is not enough.
     const explicitGithub = /(?:@github|\bgithub\b|\bgit\b)/i.test(value);
-    const repositoryScope = /(?:仓库|代码库|\brepos?\b|\brepositories?\b|\bPR\s*#?\d+\b|\bpull\s*requests?\b|\bissues?\b|\bbranches?\b|\bcommits?\b|\bworkflow\b|工作流|合并请求|分支|提交记录|\bCI\b|流水线|(?:GitHub\s+)?Actions.{0,12}(?:运行|失败|状态)|(?:运行|失败|状态).{0,12}Actions)/i.test(value)
-      || (explicitGithub && /(?:项目|\bprojects?\b)/i.test(value));
-    const taskIntent = /(?:查看|看一下|读取|搜索|查找|查询|查|列出|分析|审查|检查|比较|对比|修复|修改|更新|创建|删除|合并|提交|推送|发布|运行|构建|获取|统计|状态|失败|成功|review|inspect|search|find|list|read|analy[sz]e|check|compare|fix|update|create|delete|merge|commit|push|release|run|build|fetch|show|status|failed|failure|failing|success)/i.test(value);
-    return repositoryScope && taskIntent;
+    const accountScope = /(?:我的|我名下|我账户|我仓库|我自己的|帮我|我最近|\bmy\b|\bmine\b|\bour\b)/i.test(value);
+    const repositoryScope = /(?:仓库|代码库|\brepos?\b|\brepositories?\b|\bPR\s*#?\d+\b|\bpull\s*requests?\b|\bissues?\b|\bbranches?\b|\bcommits?\b|\bworkflow\b|工作流|合并请求|分支|提交记录|\bCI\b|流水线|\bActions\b)/i.test(value);
+    const explicitResource = /(?:\bPR\s*#?\d+\b|\bpull\s*request\s*#?\d+\b|\b[a-z0-9_.-]+\/[a-z0-9_.-]+\b)/i.test(value);
+    const taskAction = /(?:查看|看一下|读取|搜索|查找|查询|查|列出|分析|审查|检查|比较|对比|修复|修改|更新|创建|删除|合并|提交|推送|发布|运行|构建|获取|统计|review|inspect|search|find|list|read|analy[sz]e|check|compare|fix|update|create|delete|merge|commit|push|release|run|build|fetch|show)/i.test(value);
+    const statusIntent = /(?:状态|失败|成功|\bstatus\b|\bfailed\b|\bfailure\b|\bfailing\b|\bsuccess\b)/i.test(value);
+    // A provider being connected, or a generic mention of an issue/workflow,
+    // is not permission to read the user's account. Require an explicit
+    // provider, an account-scoped repository request, or a concrete PR/repo.
+    return Boolean(
+      taskAction && (
+        (explicitGithub && repositoryScope) ||
+        (accountScope && repositoryScope) ||
+        (explicitResource && !/^(?:what|why|explain|定义|解释)/i.test(value.trim()))
+      )
+    ) || Boolean(accountScope && repositoryScope && statusIntent);
   }
 
   function isGmailAutoUseRequest(text) {
