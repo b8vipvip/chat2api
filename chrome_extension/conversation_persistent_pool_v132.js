@@ -914,7 +914,7 @@
     return snapshotFrom(rows, value, auth, isDisabled);
   }
 
-  async function shrinkStandby(value, rows, target, reason) {
+  async function shrinkStandby(value, rows, target, reason, compactStandby) {
     let current = rows.slice();
     const protectedIds = await protectedWindowIds();
     let candidates = standbyRows(current, value)
@@ -924,6 +924,14 @@
     for (const row of candidates) {
       if (excess <= 0) break;
       if (protectedIds.has(row.window_id)) continue;
+      // An earlier removal may have yielded while this candidate navigated
+      // or moved. Let the next inventory settle normal capacity, not this one.
+      const tab = await chrome.tabs.get(row.tab_id).catch(() => null);
+      if (tab?.id !== row.tab_id || tab?.windowId !== row.window_id) {
+        if (!compactStandby) break;
+        continue;
+      }
+      if (!compactStandby && state.runtimeReadyTabs.get(row.tab_id) !== true) break;
       if (await closeWindow(row.window_id)) {
         current = current.filter(item => item.window_id !== row.window_id);
         state.runtimeReadyTabs.delete(row.tab_id);
@@ -987,7 +995,7 @@
     // belong to the conversation router; a pool reconciliation never kills them.
     const idleTarget = Math.max(0, requiredTotal - unavailableCount);
     const standbyTarget = compactStandby ? Math.min(1, target) : idleTarget;
-    const reduced = await shrinkStandby(value, rows, standbyTarget, reason);
+    const reduced = await shrinkStandby(value, rows, standbyTarget, reason, compactStandby);
     rows = reduced.rows;
 
     let opened = 0;

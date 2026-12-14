@@ -79,3 +79,34 @@ assert.match(cap,/owner: "persistent-window-pool-v132", closed: 0/);
 const router=fs.readFileSync(new URL('../chrome_extension/conversation_routing.js',import.meta.url),'utf8');
 assert.match(router,/const IDLE_CLOSE_MS = 5 \* 1000/);
 console.log('v153 total window-count policy verified');
+
+const slice=(a,b)=>poolSource.slice(poolSource.indexOf(a),poolSource.indexOf(b,poolSource.indexOf(a)+1));
+const compile=()=>slice("  function routeEntries(","  async function clearRouteAlarm")+slice("  async function closeWindow(","  async function protectedWindowIds")+slice("  async function shrinkStandby(","  async function reconcileNow")+slice("  chrome.tabs.onUpdated.addListener(","  chrome.tabs.onRemoved.addListener(")+"\nshrinkStandby";
+async function scenario(mode,{event="loading"}={}){
+ const state={runtimeReadyTabs:new Map([[1,true],[2,true],[3,true]]),reservations:new Map(),closed:0};
+ for(const k of ["runtimeDocumentEpoch","dirtyStandbyTabs","uncertainDirtyStandbyTabs","replenishableDirtyStandbyTabs","protectedDirtyStandbyTabs","runtimePageCompleteAt","runtimeLoadingSince","runtimeRetryAfter","runtimeFailureByTab"])state[k]=new Map();
+ let handler, release, started;
+ const began=new Promise(r=>{started=r});
+ const calls=[], router={routes:{}};
+ const chrome={tabs:{async get(id){return {id,windowId:id===2 && event==="replacement"?88:id};},onUpdated:{addListener(fn){handler=fn}}},windows:{remove(id){calls.push(id); if(id===1)return new Promise(r=>{release=r;started()});return Promise.resolve()}}};
+ const context={state,chrome,ROUTER_KEY:"router",router,scheduleReconcile(){},protectedWindowIds:async()=>new Set()};
+ const shrink=vm.runInNewContext(compile(),context);
+ const rows=[1,2,3].map(id=>({window_id:id,tab_id:id,routable:true,runtime_ready:true}));
+ const result=shrink(router,rows,1,mode,mode==="compact");
+ await began;
+ if(event==="loading"){handler(2,{status:"loading"});assert.equal(state.runtimeReadyTabs.has(2),false);}
+ if(event==="route"){router.routes.normal={window_id:2};}
+ release();const out=await result;
+ return {calls,closed:out.closed,deferred:out.deferred};
+}
+
+assert.deepEqual(await scenario("normal"),{calls:[1],closed:1,deferred:1},
+  "navigation while a prior removal is pending must defer the remaining normal trim");
+assert.deepEqual(await scenario("compact"),{calls:[1,2],closed:2,deferred:0},
+  "valid explicit compaction is not blocked by runtime readiness loss");
+assert.deepEqual(await scenario("normal",{event:"replacement"}),{calls:[1],closed:1,deferred:1},
+  "do not remove a window after its original tab moves away");
+assert.deepEqual(await scenario("compact",{event:"replacement"}),{calls:[1,3],closed:2,deferred:0},
+  "explicit compaction can continue, but must never remove a replacement");
+assert.deepEqual(await scenario("normal",{event:"route"}),{calls:[1,3],closed:2,deferred:0},
+  "new route ownership remains protected");
