@@ -259,7 +259,9 @@ def test_dirty_standby_is_quarantined_without_blocking_pool_replenishment() -> N
     assert "quarantined_dirty_standby_tabs" in source
     assert "protectedDirtyStandbyTabs" in source
     assert "replenishableDirtyStandbyTabs" in source
-    assert 'report("protected_dirty_standby")' in source
+    assert "clear_with_protected_dirty_standby" in source
+    assert 'if (protectedDirty.length) return report("protected_dirty_standby")' not in source
+    assert 'const protectedDirty = [...state.protectedDirtyStandbyTabs].filter(id => tabs.has(id));' in source
     assert 'draft.safe_to_quarantine === true' in source
 
 
