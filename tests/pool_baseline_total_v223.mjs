@@ -50,6 +50,23 @@ assert.equal(withDirty.quarantined_physical_total, 1);
 assert.equal(withDirty.required_idle, 4);
 assert.equal(withDirty.target_reached, true);
 assert.ok(!withDirty.verified_ready_window_ids.includes(5), 'quarantine is not ready capacity');
+
+// A protected human/unknown draft has identical physical accounting: preserve
+// its tab, exclude it from admission, and still use the remaining N-1 slots.
+snapshotState.replenishableDirtyStandbyTabs.clear();
+snapshotState.protectedDirtyStandbyTabs.add(105);
+const withProtectedDirty = snapshot(rows, value, { ready: true }, false);
+assert.equal(withProtectedDirty.required_total, 5);
+assert.equal(withProtectedDirty.unavailable_physical_total, 1);
+assert.equal(withProtectedDirty.protected_dirty_physical_total, 1);
+assert.equal(withProtectedDirty.quarantined_physical_total, 0);
+assert.equal(withProtectedDirty.required_idle, 4);
+assert.equal(withProtectedDirty.target_reached, true);
+assert.ok(!withProtectedDirty.verified_ready_window_ids.includes(5),
+  'protected draft remains excluded from request admission');
+
+snapshotState.replenishableDirtyStandbyTabs.add(105);
+snapshotState.protectedDirtyStandbyTabs.clear();
 const busyAndDirty = snapshot(rows, { ...value, busy: new Set([5, 999]) }, { ready: true }, false);
 assert.equal(busyAndDirty.unavailable_physical_total, 1, 'coincident dirty/reserved windows count once and stale IDs do not count');
 assert.match(poolSource,/while \(rows\.length < requiredTotal && rows\.length < MAX_PHYSICAL_WINDOWS\)/);
