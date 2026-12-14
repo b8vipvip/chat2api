@@ -342,7 +342,7 @@ const poolSource=readFileSync("chrome_extension/conversation_persistent_pool_v13
 const barrierStart=poolSource.indexOf("  async function composerOpenBarrier(");
 const barrierEnd=poolSource.indexOf("  async function ensureRuntimeCurrent(",barrierStart);
 const backgroundPoolState={
-  reservations:new Map(),dirtyStandbyTabs:new Set(),
+  reservations:new Map(),dirtyStandbyTabs:new Set(),uncertainDirtyStandbyTabs:new Set(),
   replenishableDirtyStandbyTabs:new Set(),protectedDirtyStandbyTabs:new Set(),
 };
 let proof={ok:true,revision:1,safe_to_open:false,submission_confirmed:false,composer_empty:false,mutation_pending:true};
@@ -418,6 +418,7 @@ assert.equal(await barrier(idleRouter),true,
 assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"clear_with_protected_dirty_standby");
 apply(103,published[0]);
 assert.equal(await barrier(idleRouter),false,"unknown cannot erase a confirmed draft");
+assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"dirty_standby_state_unknown");
 apply(103,published[2]);
 assert.equal(await barrier(idleRouter),true,"verified empty composer releases draft protection");
 assert.equal(backgroundPoolState.runtimeReadyTabs.has(103),false,"idle report never promotes admission");

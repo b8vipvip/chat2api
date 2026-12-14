@@ -57,9 +57,10 @@
     composerOpenDeferrals: 0,
     composerOpenBarrierDiagnostic: null,
     dirtyStandbyTabs: new Set(),
+    uncertainDirtyStandbyTabs: new Set(),
     // Only terminal, automation-owned stale drafts may be quarantined while
-    // the pool warms replacements. Human/unknown/unconfirmed drafts remain
-    // protected and continue to block new-window creation.
+    // the pool warms replacements. A later unknown observation of a confirmed
+    // dirty tab defers creation until the composer state is verified again.
     replenishableDirtyStandbyTabs: new Set(),
     protectedDirtyStandbyTabs: new Set(),
     reconcilePromise: null,
@@ -402,8 +403,11 @@
         state.dirtyStandbyTabs.delete(id);
         state.replenishableDirtyStandbyTabs.delete(id);
         state.protectedDirtyStandbyTabs.delete(id);
+        state.uncertainDirtyStandbyTabs.delete(id);
       }
     }
+    if ([...state.uncertainDirtyStandbyTabs].some(id => tabs.has(id)))
+      return report("dirty_standby_state_unknown");
     if(typeof value.pruneMissingRoutes==="function")await value.pruneMissingRoutes(windows);
     if(state.reservations.size || value.terminalSettlements?.size)return report("reservation_or_terminal_pending");
     // Protected human/unknown drafts remain untouched and excluded from
@@ -489,6 +493,7 @@
       if(draft?.ok!==true || draft.revision!==1 || draft.standby_ready!==true) {
         if(draft?.ok===true && draft.composer_present===true && draft.composer_empty===false) {
           state.dirtyStandbyTabs.add(id);
+          state.uncertainDirtyStandbyTabs.delete(id);
           const safeToQuarantine = draft.safe_to_quarantine === true
             && draft.draft_automation_owned === true
             && draft.draft_record_status === "terminal"
@@ -517,6 +522,7 @@
       if (settledLoading && state.runtimeLoadingSince.get(id) !== loadingSince)
         throw new Error("ChatGPT document changed during stalled-loading verification");
       state.dirtyStandbyTabs.delete(id);
+      state.uncertainDirtyStandbyTabs.delete(id);
       state.replenishableDirtyStandbyTabs.delete(id);
       state.protectedDirtyStandbyTabs.delete(id);
       state.runtimeReadyTabs.set(id, true);
@@ -1415,14 +1421,18 @@
     }
     if (message.dirty === true) {
       state.dirtyStandbyTabs.add(id);
+      state.uncertainDirtyStandbyTabs.delete(id);
       state.protectedDirtyStandbyTabs.add(id);
       state.replenishableDirtyStandbyTabs.delete(id);
       state.runtimeRetryAfter.delete(id);
     } else if (message.dirty === false) {
       state.dirtyStandbyTabs.delete(id);
+      state.uncertainDirtyStandbyTabs.delete(id);
       state.protectedDirtyStandbyTabs.delete(id);
       state.replenishableDirtyStandbyTabs.delete(id);
       state.runtimeRetryAfter.delete(id);
+    } else if (message.dirty === null && state.dirtyStandbyTabs.has(id)) {
+      state.uncertainDirtyStandbyTabs.add(id);
     }
     // An unknown observation cannot erase an already confirmed draft.
   }
@@ -1453,6 +1463,7 @@
     if (changeInfo.url || changeInfo.status === "loading") {
       state.runtimeDocumentEpoch.set(id, {});
       state.dirtyStandbyTabs.delete(id);
+      state.uncertainDirtyStandbyTabs.delete(id);
       state.replenishableDirtyStandbyTabs.delete(id);
       state.protectedDirtyStandbyTabs.delete(id);
       state.runtimeReadyTabs.delete(id);
@@ -1477,6 +1488,7 @@
   chrome.tabs.onRemoved.addListener(tabId => {
     state.runtimeReadyTabs.delete(Number(tabId));
     state.dirtyStandbyTabs.delete(Number(tabId));
+    state.uncertainDirtyStandbyTabs.delete(Number(tabId));
     state.replenishableDirtyStandbyTabs.delete(Number(tabId));
     state.protectedDirtyStandbyTabs.delete(Number(tabId));
     state.runtimePageCompleteAt.delete(Number(tabId));
