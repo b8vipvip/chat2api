@@ -111,4 +111,7 @@ def test_stagger_is_the_only_direct_chrome_window_creator():
     assert "chat2apiWithComposerWindowPermit" in diagnostic
     assert "registerPendingWindow" in diagnostic
     assert "composerOpenBarrier(router)" in diagnostic
+    assert "verifyDiagnosticComposerEmpty(tab.id)" in diagnostic
+    assert "stableSamples>=4" in diagnostic
+    assert "coordinator.markWindowReady(tabId)" in diagnostic
     assert "chrome.windows.create(" not in diagnostic
