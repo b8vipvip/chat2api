@@ -47,7 +47,7 @@ const chrome = {
       assert.equal(message.type, "chat2api.draft.pool-status");
       assert.equal(message.requestId, "");
       assert.equal(message.recover, message.backgroundSettle);
-      draftProbes.push({id,recover:message.recover});
+      draftProbes.push({id,recover:message.recover,backgroundSettle:message.backgroundSettle});
       if (dirtyTabs.has(id)) return {
         ok:true, revision:1, composer_present:true, composer_empty:false,
         mutation_pending:false, active_request:false, standby_ready:false,
@@ -166,7 +166,8 @@ await pool.reconcile("runtime-recovered");
 const snapshot=await pool.snapshot();
 assert.equal(snapshot.standby,2,"healthy existing pages become available without reopening");
 assert.equal(snapshot.runtime_ready_total,2);
-assert.equal(backgroundSettles,2,"each recovered window waits once in the background");
+assert.equal(draftProbes.filter(probe=>probe.recover && probe.backgroundSettle===true).length,2,
+  "each recovered window must request one ownership-safe background settle");
 for (const id of tabs.keys()) {
   assert.deepEqual(draftProbes.filter(probe=>probe.id===id).map(probe=>probe.recover),[true,false,false,false],
     "three settled read-only samples must follow the ownership-safe first probe");
