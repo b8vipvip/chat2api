@@ -86,6 +86,8 @@ def test_every_managed_pool_and_route_page_is_verified_empty_before_prompt_mutat
     assert "Verify every idle managed ChatGPT page, including route-owned pages." in pool
     assert "chat2apiWithComposerWindowPermit" in pool
     assert "composerOpenBarrier(router())" in pool
+    assert "if (!value || value.loaded !== true) value = await routerReady();" in pool
+    assert 'return report("router_not_ready")' in pool
     assert "markComposerDirty" in pool
     assert "clearDirtyComposer" in pool
     assert "chrome.windows.create.bind(chrome.windows)" not in pool
