@@ -305,6 +305,17 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
             expires_at = 0
         return not expires_at or expires_at > time.time()
 
+    def worker_queue_wait_limit_seconds(client_id: str) -> float:
+        override = getattr(app.state, "worker_capacity_queue_wait_seconds", None)
+        raw = override
+        if raw is None:
+            raw = account_generation_snapshot(client_id).get("account_generation_queue_wait_seconds")
+        try:
+            value = float(raw) if raw is not None else 600.0
+        except (TypeError, ValueError):
+            value = 600.0
+        return max(0.1, min(1800.0, value))
+
     def first_eligible(client_id: str) -> str | None:
         queue = worker_queues.get(str(client_id))
         return queue[0] if queue else None
@@ -357,6 +368,9 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
         client_id = str(client_id)
         key_id = logical_key()
         started = time.perf_counter()
+        loop = asyncio.get_running_loop()
+        queue_wait_limit = worker_queue_wait_limit_seconds(client_id)
+        queue_deadline = loop.time() + queue_wait_limit
         worker_queue = worker_queues[client_id]
         worker_queue.append(request_id)
         maintenance_wait_total = 0.0
@@ -365,10 +379,11 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
         try:
             async with condition:
                 while True:
+                    now = loop.time()
                     if client_id not in registry.online_client_ids():
                         if worker_upgrade_maintenance_active(client_id):
                             if maintenance_wait_started is None:
-                                maintenance_wait_started = time.perf_counter()
+                                maintenance_wait_started = now
                             # A planned Worker upgrade removes the host from
                             # routing while its shared browser runtime restarts.
                             # Keep the same FIFO item queued across that short
@@ -383,8 +398,16 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
                             "selected extension went offline while waiting in the canonical API queue"
                         )
                     if maintenance_wait_started is not None:
-                        maintenance_wait_total += time.perf_counter() - maintenance_wait_started
+                        maintenance_duration = max(0.0, now - maintenance_wait_started)
+                        maintenance_wait_total += maintenance_duration
+                        queue_deadline += maintenance_duration
                         maintenance_wait_started = None
+                    queue_remaining = queue_deadline - now
+                    if queue_remaining <= 0:
+                        raise RuntimeError(
+                            "worker_capacity_queue_timeout "
+                            f"(configured={worker_limit(client_id)}, waited={round(queue_wait_limit, 1)}s)"
+                        )
                     remaining = rate_limit_remaining(client_id)
                     # A fresh v224 pool report with ZERO unclaimed ready
                     # physical windows must never be routed immediately. Such
@@ -405,7 +428,7 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
                         break
                     if remaining > 0:
                         try:
-                            await asyncio.wait_for(condition.wait(), timeout=max(0.1, min(remaining, 30.0)))
+                            await asyncio.wait_for(condition.wait(), timeout=max(0.1, min(remaining, queue_remaining, 30.0)))
                         except asyncio.TimeoutError:
                             pass
                     else:
@@ -413,7 +436,7 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
                         # verified idle window evidence may unblock FIFO, but
                         # physical standby never increases the configured N.
                         try:
-                            await asyncio.wait_for(condition.wait(), timeout=1.0)
+                            await asyncio.wait_for(condition.wait(), timeout=max(0.1, min(queue_remaining, 1.0)))
                         except asyncio.TimeoutError:
                             pass
 
@@ -444,6 +467,8 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
                     "account_generation_configured_limit": worker_baseline_total(client_id),
                     "worker_maintenance_waited": maintenance_wait_total > 0,
                     "worker_maintenance_wait_ms": round(maintenance_wait_total * 1000, 1),
+                    "worker_queue_wait_limit_seconds": round(queue_wait_limit, 1),
+                    "worker_queue_wait_ms": round(max(0.0, (time.perf_counter() - started - maintenance_wait_total) * 1000), 1),
                     "extension_capacity_limit_units": worker_limit(client_id),
                     "worker_verified_pool_capacity_at_admission": evidence_at_admission,
                     "worker_verified_spare_window_claim": selected_window_id,
