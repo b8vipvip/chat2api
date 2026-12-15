@@ -337,6 +337,9 @@ assert.ok(source.includes("state.acquireUiMutationLease = acquireUiMutationLease
 assert.ok(requestSource.includes("acquireUiMutationLease?.("));
 assert.ok(requestSource.includes("cancelUiMutationLease?.(message.requestId)"));
 assert.ok(requestSource.includes("assertUiMutationLease(active);"));
+assert.ok(requestSource.includes("profile_composer_empty_after_submit"));
+assert.ok(requestSource.includes("markProfileComposerDirty?.("));
+assert.ok(source.includes("confirmed-submit-prompt-restored"));
 assert.ok(source.includes('"chat2api.composer-profile.mark-dirty"'));
 assert.ok(source.includes('"chat2api.composer-profile.mark-clean"'));
 assert.ok(source.includes('await preserveDirty("submission-outcome-unconfirmed")'));
