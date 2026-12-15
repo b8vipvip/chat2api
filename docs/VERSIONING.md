@@ -1,5 +1,13 @@
 # chat2api 版本契约
 
+## v0.22.383
+
+- 修复最终 Broker FIFO 覆盖 Free 账号并发策略的问题：Free 账号保持 5 个物理预热窗口，但同时只允许 1 个生成请求；付费账号继续使用配置的并发上限。
+- Worker 计划升级期间，新请求进入服务端 FIFO；队列等待跨越重启和浏览器窗口预热，直到收到升级后的新鲜可接待窗口心跳。
+- 队列等待有界，Worker 离线、队列超时和计划维护不再误报请求身份冲突 409；返回可重试 503 和 Retry-After。
+- 窗口管理区分物理窗口数量与账号实际生成并发，并增加代理实时探测诊断。
+- Server runtime、Chrome Bridge 和 Worker Bundle / manifest 同步升级至 `0.22.383`；Python package 和 Realtime Voice 协议保持不变。
+
 ## v0.22.382
 
 - Web Chat 代码卡片去除重复背景和源页面的滚动按钮。已关闭窗口的同一快照停止自动回传，真实控件保留版本校验。
@@ -44,9 +52,9 @@ chat2api 同时包含服务端 Python 包、分层运行时/控制台、Chrome B
 ## 当前版本面
 
 - Python package：`0.7.4`
-- Server runtime / console：`0.22.382`
-- Chrome Bridge：`0.22.382`
-- Chrome Bundle / manifest：`0.22.382`
+- Server runtime / console：`0.22.383`
+- Chrome Bridge：`0.22.383`
+- Chrome Bundle / manifest：`0.22.383`
 - Realtime Voice protocol：`chat2api-live-v1`
 - 生产入口：`app.entry:app`
 
@@ -78,14 +86,14 @@ GET /version
   "contract_version": 1,
   "server": {
     "package_version": "0.7.4",
-    "runtime_version": "0.22.382",
-    "expected_runtime_version": "0.22.382",
+    "runtime_version": "0.22.383",
+    "expected_runtime_version": "0.22.383",
     "entrypoint": "app.entry:app",
     "runtime_aligned": true
   },
   "chrome_bridge": {
-    "version": "0.22.382",
-    "bundle_version": "0.22.382",
+    "version": "0.22.383",
+    "bundle_version": "0.22.383",
     "multimodal_revision": 85
   },
   "protocols": {
