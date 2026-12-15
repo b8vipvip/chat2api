@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import FastAPI
 
 
-PATCH_ID = "worker-upgrade-drain-v1"
+PATCH_ID = "worker-upgrade-drain-v2"
 logger = logging.getLogger(__name__)
 UPGRADE_DRAIN_TIMEOUT_SECONDS = 960.0
 UPGRADE_DRAIN_POLL_SECONDS = 0.25
