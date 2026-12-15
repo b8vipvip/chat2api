@@ -74,9 +74,10 @@ assert.equal((await coordinator.tryAcquireWindowPermit("second-window")).busy,tr
   "a second window cannot open while the first new page is still unverified");
 
 const restarted=makeContext();
+const restartedBusy=await restarted.acquireMutationLease("req_writing_c","request-compose-submit",senderB);
+assert.equal(restartedBusy.busy,true);
 assert.equal(restarted.snapshot().pending_window_verification,1,
   "pending new-window verification survives an MV3 service-worker restart");
-assert.equal((await restarted.acquireMutationLease("req_writing_c","request-compose-submit",senderB)).busy,true);
 assert.equal(await restarted.markWindowReady(22),true);
 const afterReady=await restarted.acquireMutationLease("req_writing_c","request-compose-submit",senderB);
 assert.equal(afterReady.ok,true);
