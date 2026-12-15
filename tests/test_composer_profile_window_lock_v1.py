@@ -16,7 +16,7 @@ def test_profile_coordinator_loads_before_every_window_creator():
         '"background_window_open_stagger_v85.js"'
     ) < entry.index('"conversation_routing.js"')
     for token in (
-        "chrome.storage.session",
+        "chrome?.storage?.session",
         "acquireMutationLease",
         "tryAcquireWindowPermit",
         "registerPendingWindow",
