@@ -194,6 +194,29 @@ const invalidSender=await restarted.acquireMutationLease("req_bad","request-comp
 assert.equal(invalidSender.ok,false);
 assert.equal(invalidSender.error,"invalid_composer_mutation_owner");
 
+// Race both directions at the same time: the serialized coordinator must
+// grant exactly one side of the composer-write/window-create exclusion.
+const raceContext=makeContext();
+const [raceMutation,raceWindow]=await Promise.all([
+  raceContext.acquireMutationLease("req_writing_m","request-compose-submit",senderA),
+  raceContext.tryAcquireWindowPermit("concurrent-window-open"),
+]);
+assert.equal(Number(raceMutation.ok===true)+Number(raceWindow.ok===true),1,
+  "a concurrent prompt write and window creation cannot both acquire ownership");
+if (raceMutation.ok) {
+  await raceContext.releaseMutationLease("req_writing_m",raceMutation.token,senderA);
+} else {
+  await raceContext.releaseWindowPermit(raceWindow.token);
+}
+const [raceTabA,raceTabB]=await Promise.all([
+  raceContext.acquireMutationLease("req_writing_n","request-compose-submit",senderA),
+  raceContext.acquireMutationLease("req_writing_o","request-compose-submit",senderB),
+]);
+assert.equal(Number(raceTabA.ok===true)+Number(raceTabB.ok===true),1,
+  "two tabs cannot concurrently own the shared composer mutation lease");
+if (raceTabA.ok) await raceContext.releaseMutationLease("req_writing_n",raceTabA.token,senderA);
+if (raceTabB.ok) await raceContext.releaseMutationLease("req_writing_o",raceTabB.token,senderB);
+
 const order=[];
 let permitHeld=false;
 const staggerContext={
