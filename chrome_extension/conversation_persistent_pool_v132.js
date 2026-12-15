@@ -589,12 +589,33 @@
   }
 
   async function createBootstrapSurface(reason = "login-bootstrap", { focused = false, userVisible = false } = {}) {
-    const createWindow = typeof globalThis.chat2apiCreateWindowStaggered === "function"
-      ? globalThis.chat2apiCreateWindowStaggered
-      : chrome.windows.create.bind(chrome.windows);
+    const createWindow = globalThis.chat2apiCreateWindowStaggered;
+    if (typeof createWindow !== "function") {
+      throw new Error("Worker-wide composer/window coordinator is unavailable for login bootstrap");
+    }
     const created = await createWindow(
       { url: NEW_CHAT_URL, focused: Boolean(focused), type: "normal" },
-      { reason: `persistent-window-pool-v132:login-bootstrap:${reason}` },
+      {
+        reason: `persistent-window-pool-v132:login-bootstrap:${reason}`,
+        trackComposerReady: true,
+        beforeCreate: async () => {
+          const currentRouter = router();
+          if (currentRouter) {
+            if (!await composerOpenBarrier(currentRouter)) {
+              const error = new Error("Login bootstrap window opening deferred until all existing managed composers are verified empty");
+              error.code = "worker_composer_submit_pending";
+              throw error;
+            }
+          } else {
+            const existing = await physicalWindows();
+            if (existing.length) {
+              const error = new Error("Login bootstrap cannot bypass the profile composer/window coordinator while existing ChatGPT windows are present");
+              error.code = "worker_composer_submit_pending";
+              throw error;
+            }
+          }
+        },
+      },
     );
     if (!Number.isInteger(created?.id)) throw new Error("Chrome did not create the ChatGPT login bootstrap window");
     let tab = Array.isArray(created.tabs) ? created.tabs.find(item => Number.isInteger(item?.id)) : null;
@@ -639,9 +660,10 @@
   }
 
   async function createStandby(reason = "persistent-pool-warm") {
-    const createWindow = typeof globalThis.chat2apiCreateWindowStaggered === "function"
-      ? globalThis.chat2apiCreateWindowStaggered
-      : chrome.windows.create.bind(chrome.windows);
+    const createWindow = globalThis.chat2apiCreateWindowStaggered;
+    if (typeof createWindow !== "function") {
+      throw new Error("Worker-wide composer/window coordinator is unavailable for persistent standby creation");
+    }
     const created = await createWindow(
       { url: NEW_CHAT_URL, focused: false, type: "normal" },
       { reason: `persistent-window-pool-v132:${reason}`, trackComposerReady: true, deferIfBusy: true, beforeCreate: async () => {
