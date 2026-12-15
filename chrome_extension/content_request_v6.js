@@ -2456,9 +2456,18 @@
       composer_chars: composerText(findComposer()).length,
       generating_observed: isGenerating(),
     });
-    const lateBudget = active.attachmentCount > 0 ? 45000 : 20000;
-    const confirmed = await waitAfterSend(active, "late", lateBudget);
-    if (confirmed) return confirmed;
+    // Long native editor transactions can leave the user turn collapsed
+    // while request-bound acceptance is still in flight. Wait passively,
+    // without retrying Send or accepting a generic generation indicator.
+    const lateBudget = active.attachmentCount > 0 || active.prompt?.length >= 8192 ? 45000 : 20000;
+    const elapsed = Number.isFinite(active.dispatchTimingStartedAt)
+      ? Math.max(0, performance.now() - active.dispatchTimingStartedAt) : 0;
+    const remaining = Number(active.options?.timeout_seconds || 300) * 1000 - elapsed;
+    if (!active.cancelled && remaining > 0) {
+      const confirmed = await waitAfterSend(active, "late", Math.min(lateBudget, remaining));
+      if (confirmed) return confirmed;
+    }
+    active.composerFailureCode = "composer_send_unconfirmed";
     throw new Error("ChatGPT did not expose this request's accepted user turn or response evidence after clicking Send; duplicate send was suppressed");
   }
 
@@ -2653,11 +2662,11 @@
           send_readiness_wait_ms: Math.round((performance.now() - readyStarted) * 10) / 10,
         });
         if (String(document.visibilityState || "unknown") !== "visible" || document.hasFocus?.() !== true) {
-          throw Object.assign(new Error("Worker ChatGPT page lost foreground before submission; the prompt was kept unsent"),
-            {code:"composer_foreground_lost"});
+          active.composerFailureCode = "composer_foreground_lost";
+          throw new Error("Worker ChatGPT page lost foreground before submission; the prompt was kept unsent");
         }
-        throw Object.assign(new Error("ChatGPT send button did not become ready for the current editor state"),
-          {code:"composer_send_not_ready"});
+        active.composerFailureCode = "composer_send_not_ready";
+        throw new Error("ChatGPT send button did not become ready for the current editor state");
       }
 
       assertUiMutationLease(active);
@@ -4437,8 +4446,9 @@
         type: "chat.error",
         request_id: active.requestId,
         error: String(error?.message || error),
-        ...(typeof error?.code === "string" && /^composer_[a-z_]{1,60}$/.test(error.code)
-          ? {error_code:error.code} : {}),
+        ...(active.composerFailureCode ? {error_code:active.composerFailureCode} :
+          typeof error?.code === "string" && /^composer_[a-z_]{1,60}$/.test(error.code)
+            ? {error_code:error.code} : {}),
         diagnostics: {
           request_controller: "request-v6",
           response_epoch_revision: 69,

@@ -1007,6 +1007,7 @@ class RequestBroker:
                     "composer_writer_timeout", "composer_not_verified", "composer_dirty",
                     "composer_window_creation_timeout", "composer_window_recovery_timeout",
                     "composer_wait_timeout", "composer_foreground_lost", "composer_send_not_ready",
+                    "composer_send_unconfirmed",
                     "response_boundary_unverified", "network_stream_unverified_terminal",
                 }:
                     failure_code = "unknown"

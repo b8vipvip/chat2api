@@ -209,7 +209,21 @@
     return ownsComposer() && after?.visibility_state === "visible" && after.has_focus === true;
   }
 
-  async function recoverRequestPageVisibility(requestId, senderTabId, prepareSubmit = false) {
+  async function prepareWorkerSubmitVisibility(requestId, senderTabId) {
+    const result = await recoverRequestPageVisibility(requestId, senderTabId);
+    if (result.reason !== "another-request-holds-worker-visibility-lease") return result;
+    const target = state.requestTabs.get(requestId);
+    const lease = state.visibilityFocusLeases.get(requestId);
+    if (!target || target.tabId !== senderTabId || !lease || lease.workerWindowId !== target.windowId)
+      return result;
+    const ownsRoute = () => state.requestTabs.get(requestId) === target
+      && state.visibilityFocusLeases.get(requestId) === lease;
+    return await handOffWorkerFocus(requestId,target,ownsRoute)
+      ? {ok:true,reason:"composer-owner-foreground-restored",visibility_state:"visible",has_focus:true}
+      : result;
+  }
+
+  async function recoverRequestPageVisibility(requestId, senderTabId) {
     await hydrateVisibilityFocusLeases();
     const target = state.requestTabs.get(requestId);
     const lease = state.visibilityFocusLeases.get(requestId);
@@ -220,11 +234,7 @@
       && state.visibilityFocusLeases.get(requestId) === lease;
     const competingLease = () => [...state.requestTabs.keys()]
       .some(id => id !== requestId && state.visibilityFocusLeases.has(id));
-    if (competingLease()) {
-      if (prepareSubmit && await handOffWorkerFocus(requestId,target,ownsRoute))
-        return {ok:true,reason:"composer-owner-foreground-restored",visibility_state:"visible",has_focus:true};
-      return {ok:false,reason:"another-request-holds-worker-visibility-lease"};
-    }
+    if (competingLease()) return {ok:false,reason:"another-request-holds-worker-visibility-lease"};
     const [focused, liveTab] = await Promise.all([
       chrome.windows.getLastFocused({populate:false}).catch(() => null),
       chrome.tabs.get(target.tabId).catch(() => null),
@@ -711,7 +721,8 @@
     if (message?.type === "chat2api.page.visibility.recover") {
       const requestId = String(message.requestId || "");
       const senderTabId = Number(sender?.tab?.id);
-      recoverRequestPageVisibility(requestId,senderTabId,message.prepareSubmit===true)
+      const recover = message.prepareSubmit === true ? prepareWorkerSubmitVisibility : recoverRequestPageVisibility;
+      recover(requestId,senderTabId)
         .then(sendResponse)
         .catch(error=>sendResponse({ok:false,reason:"visibility-recovery-error",error:String(error?.message||error)}));
       return true;
