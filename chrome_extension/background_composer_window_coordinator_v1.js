@@ -5,7 +5,7 @@
   const STORAGE_KEY = "chat2apiComposerWindowCoordinatorV1";
   const MUTATION_TTL_MS = 5 * 60 * 1000;
   const WINDOW_PERMIT_TTL_MS = 60 * 1000;
-  const REQUEST_ID = /^req_[A-Za-z0-9_-]{8,120}$/;
+  const REQUEST_ID = /^[a-z][a-z0-9_-]{1,32}_[A-Za-z0-9_-]{8,120}$/i;
   const HOSTS = new Set(["chatgpt.com", "www.chatgpt.com", "chat.openai.com"]);
   const state = {
     version: 1,
