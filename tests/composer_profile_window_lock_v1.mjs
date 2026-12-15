@@ -83,6 +83,15 @@ const afterReady=await restarted.acquireMutationLease("req_writing_c","request-c
 assert.equal(afterReady.ok,true);
 await restarted.releaseMutationLease("req_writing_c",afterReady.token,senderB);
 
+const persistedMutation=await restarted.acquireMutationLease("req_writing_d","request-compose-submit",senderA);
+assert.equal(persistedMutation.ok,true);
+const afterMutationRestart=makeContext();
+const blockedAfterMutationRestart=await afterMutationRestart.tryAcquireWindowPermit("pool-after-mv3-restart");
+assert.equal(blockedAfterMutationRestart.busy,true,
+  "an in-progress composer mutation remains protected across an MV3 service-worker restart");
+assert.equal(blockedAfterMutationRestart.reason,"composer_mutation_in_progress");
+await afterMutationRestart.releaseMutationLease("req_writing_d",persistedMutation.token,senderA);
+
 const invalidSender=await restarted.acquireMutationLease("req_bad","request-compose-submit",{tab:{id:12,url:"https://example.com/"}});
 assert.equal(invalidSender.ok,false);
 assert.equal(invalidSender.error,"invalid_composer_mutation_owner");
