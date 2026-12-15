@@ -29,9 +29,21 @@
       }
       await delay(50);
     }
-    const error = new Error("Window creation deferred: another tab is writing a prompt or a new window is not verified empty");
+    const error = new Error("Window operation deferred: another tab is writing a prompt or a new page is not verified empty");
     error.code = "worker_composer_profile_busy";
     throw error;
+  }
+
+  async function withComposerWindowPermit(reason, task) {
+    const coordinator = globalThis[COORDINATOR_KEY];
+    const token = await acquirePermit(reason);
+    const registerPendingWindow = async (tabId, windowId, detail = reason) =>
+      coordinator.registerPendingWindow(token, tabId, windowId, detail);
+    try {
+      return await task({ registerPendingWindow });
+    } finally {
+      await coordinator.releaseWindowPermit(token).catch(() => false);
+    }
   }
 
   async function create(options = {}, meta = {}) {
@@ -40,12 +52,11 @@
       const waitMs = Math.max(0, Number(state.last_started_at || 0) + MIN_INTERVAL_MS - now);
       if (waitMs > 0) await delay(waitMs);
 
-      // The permit closes the old TOCTOU gap: no request may acquire the
-      // profile composer lease between the final guard and chrome.windows.create.
+      // Acquire after the stagger delay, then hold the permit through the
+      // final guard, storage write, Chrome create and pending-tab registration.
+      // This closes the TOCTOU gap between beforeCreate and windows.create.
       const reason = String(meta?.reason || "managed-chatgpt-window");
-      const token = await acquirePermit(reason);
-      const coordinator = globalThis[COORDINATOR_KEY];
-      try {
+      return withComposerWindowPermit(reason, async ({ registerPendingWindow }) => {
         if (typeof meta.beforeCreate === "function") await meta.beforeCreate();
         const startedAt = Date.now();
         state.last_started_at = startedAt;
@@ -68,7 +79,7 @@
             tab = tabs.find(item => Number.isInteger(item?.id)) || null;
           }
           if (!Number.isInteger(tab?.id) || !Number.isInteger(created?.id)
-              || !await coordinator.registerPendingWindow(token, tab.id, created.id, reason)) {
+              || !await registerPendingWindow(tab.id, created.id, reason)) {
             if (Number.isInteger(created?.id)) await chrome.windows.remove(created.id).catch(() => {});
             const error = new Error("New Worker window could not be registered for composer-empty verification");
             error.code = "worker_window_composer_verification_untracked";
@@ -76,9 +87,7 @@
           }
         }
         return created;
-      } finally {
-        await coordinator.releaseWindowPermit(token).catch(() => false);
-      }
+      });
     };
     const task = state.tail.then(run, run);
     state.tail = task.then(() => undefined, () => undefined);
@@ -86,5 +95,6 @@
   }
 
   globalThis[KEY] = state;
+  globalThis.chat2apiWithComposerWindowPermit = withComposerWindowPermit;
   globalThis.chat2apiCreateWindowStaggered = create;
 })();
