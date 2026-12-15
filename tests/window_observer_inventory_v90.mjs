@@ -191,4 +191,41 @@ const afterOlderEmpty = await olderReport;
 assert.equal(afterOlderEmpty.active.length, 1, "an older valid listing cannot overwrite a newer successful inventory");
 assert.equal(afterOlderEmpty.closed.length, 0);
 assert.equal(afterOlderEmpty.inventory_verified_at_ms, 2200);
+// A progress event caches a request's assignment. It must never make
+// an earlier unrelated route eligible when completion arrives.
+const terminalRouting = await boot();
+const trackedKey = "target-conversation";
+const otherKey = "other::request::other-request";
+const trackedRoute = { window_id: windowId, tab_id: tabId, inflight_request_id: "target-request" };
+const otherRoute = { window_id: unaffected.id, tab_id: tabId + 1, inflight_request_id: "other-request" };
+terminalRouting.context.__CHAT2API_CONVERSATION_ROUTING_V1__ = {
+  routes: { [otherKey]: otherRoute, [trackedKey]: trackedRoute },
+};
+terminalRouting.setInventory(() => Promise.resolve([...live, unaffected]));
+await terminalRouting.observer.reconcile();
+const runtimeEvent = (type, request_id = "target-request") =>
+  terminalRouting.onMessage({ type: "chat2api.event", event: { type, request_id } });
+const rowFor = id => terminalRouting.observer.snapshot().active.find(row => row.window_id === id);
+runtimeEvent("chat.delta");
+delete trackedRoute.inflight_request_id;
+runtimeEvent("chat.completed");
+assert.equal(rowFor(unaffected.id).status, "in_use", "completion cannot change a different in-flight window");
+assert.equal(rowFor(unaffected.id).request_id, "other-request");
+assert.equal(rowFor(windowId).last_terminal_request_id, "target-request");
+assert.equal(rowFor(windowId).status, "leased");
+
+const switched = await boot();
+const sharedRoute = { window_id: windowId, tab_id: tabId, inflight_request_id: "former" };
+switched.context.__CHAT2API_CONVERSATION_ROUTING_V1__ = { routes: { "shared::request::former": sharedRoute } };
+const switchedEvent = request_id => switched.onMessage({
+  type: "chat2api.event", event: { type: request_id === "former" ? "chat.completed" : "chat.delta", request_id },
+});
+switched.onMessage({ type: "chat2api.event", event: { type: "chat.delta", request_id: "former" } });
+sharedRoute.inflight_request_id = "current";
+switchedEvent("current");
+switchedEvent("former");
+assert.equal(switched.observer.snapshot().active[0].request_id, "current",
+  "late completion cannot overwrite the newer owner of the same live route");
+assert.equal(switched.observer.snapshot().active[0].status, "in_use");
+
 console.log("Window observer inventory VM contract passed");

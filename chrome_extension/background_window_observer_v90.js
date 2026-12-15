@@ -443,10 +443,17 @@
     if (!requestId) return false;
     const terminalSuccess = ["chat.completed", "image.completed"].includes(event.type);
     const terminalFailure = ["chat.error", "chat.cancelled", "image.error", "image.cancelled"].includes(event.type);
-    const routes = globalThis[ROUTER_KEY]?.routes || {};
-    for (const [key, route] of Object.entries(routes)) {
-      if (route?.inflight_request_id !== requestId && !state.assignments.has(requestId)
-          && requestIdFromRouteKey(key) !== requestId) continue;
+    const routes = Object.entries(globalThis[ROUTER_KEY]?.routes || {});
+    const assignment = state.assignments.get(requestId);
+    // Prefer the live owner. A cached assignment is only evidence for the
+    // same route/window/tab, never for a route already serving another request.
+    const match = routes.find(([, route]) => route?.inflight_request_id === requestId)
+      || routes.find(([key, route]) => route && !route.inflight_request_id && (
+        assignment ? assignment.route_key === key && assignment.window_id === route.window_id
+          && assignment.tab_id === route.tab_id : requestIdFromRouteKey(key) === requestId
+      ));
+    if (match) {
+      const [key, route] = match;
       const terminal = terminalSuccess || terminalFailure;
       const failureCode = String(event?.diagnostics?.route_failure_code
         || event?.diagnostics?.error_code || event?.error_code || "terminal-error").slice(0, 100);
@@ -469,7 +476,6 @@
         recordEvent("terminal", record, terminalReason);
         state.assignments.set(requestId, { window_id: record.window_id, tab_id: record.tab_id, route_key: key });
       }
-      break;
     }
     if (terminalSuccess || terminalFailure) {
       setTimeout(() => state.assignments.delete(requestId), 5000);
