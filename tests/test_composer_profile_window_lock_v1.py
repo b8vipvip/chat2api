@@ -115,3 +115,28 @@ def test_stagger_is_the_only_direct_chrome_window_creator():
     assert "stableSamples>=4" in diagnostic
     assert "coordinator.markWindowReady(tabId)" in diagnostic
     assert "chrome.windows.create(" not in diagnostic
+
+def test_active_image_and_voice_prompt_writers_share_the_profile_window_lock():
+    image = text("chrome_extension/content_image_v3.js")
+    voice = text("chrome_extension/content_voice_v2.js")
+    voice_preflight = text("chrome_extension/content_voice_fix_v4.js")
+    image_router = text("chrome_extension/image_routing_v3.js")
+    voice_router = text("chrome_extension/audio_routing_v4.js")
+
+    assert '"chat2api.image.request.v3"' in image_router
+    assert '"chat2api.voice.request.v2"' in voice_router
+    assert '"image-compose-submit"' in image
+    assert "acquireUiMutationLease" in image
+    assert "mutationLease.assertActive()" in image
+    assert "waitForComposerEmpty(20000)" in image
+    assert "markProfileComposerDirty" in image
+    assert "markProfileComposerClean" in image
+    assert '"voice-compose-submit"' in voice
+    assert "acquireUiMutationLease" in voice
+    assert "mutationLease.assertActive()" in voice
+    assert "VOICE_COMPOSER_NOT_EMPTY_AFTER_SUBMIT" in voice
+    assert "markProfileComposerDirty" in voice
+    assert "markProfileComposerClean" in voice
+    assert '"draft-cleanup:voice-preflight"' in voice_preflight
+    assert "acquireUiMutationLease" in voice_preflight
+    assert "markProfileComposerClean" in voice_preflight
