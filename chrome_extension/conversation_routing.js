@@ -76,13 +76,13 @@
         && status.standby_ready === true && status.active_request !== true
         && status.mutation_pending !== true;
       stableSamples = ready ? stableSamples + 1 : 0;
-      if (stableSamples >= 2) {
+      if (stableSamples >= 4) {
         await coordinator.markWindowReady(tabId);
         return true;
       }
       await sleepLocal(150);
     }
-    const error = new Error("New routed ChatGPT page did not pass two composer-empty samples");
+    const error = new Error("New routed ChatGPT page did not pass four composer-empty samples");
     error.code = "worker_window_composer_not_empty";
     throw error;
   }
