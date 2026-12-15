@@ -468,6 +468,46 @@ assert.equal(await barrier(idleRouter),true,"verified empty composer releases dr
 assert.equal(backgroundPoolState.runtimeReadyTabs.has(103),false,"idle report never promotes admission");
 
 
+// A service-worker restart clears in-memory dirty flags. The barrier must
+// rebuild composer truth from completed idle ChatGPT tabs before it opens a
+// new surface, rather than assuming that an empty Set means every composer is clean.
+const restartPoolState={
+  reservations:new Map(),dirtyStandbyTabs:new Set(),uncertainDirtyStandbyTabs:new Set(),
+  replenishableDirtyStandbyTabs:new Set(),protectedDirtyStandbyTabs:new Set(),
+  runtimeDocumentEpoch:new Map(),runtimeReadyTabs:new Map([[103,true]]),runtimeRetryAfter:new Map(),
+};
+let restartIdleProof={ok:true,revision:1,composer_present:true,composer_empty:true,
+  standby_ready:true,active_request:false,mutation_pending:false};
+const restartContext={
+  state:restartPoolState,
+  chrome:{windows:{getAll:async()=>[{id:1,tabs:[{id:103,status:"complete",url:"https://chatgpt.com/"}]}]}},
+  readVerifiedStandbyDraft:async()=>restartIdleProof,
+  readDraftStatus:async()=>({ok:true,revision:1,safe_to_open:true,submission_confirmed:true,
+    composer_empty:true,mutation_pending:false}),
+  isChatGpt:url=>String(url).startsWith("https://chatgpt.com/"),
+  isAuthSurface:()=>false,
+};
+vm.createContext(restartContext);
+const restartBarrier=vm.runInContext(
+  poolSource.slice(barrierStart,barrierEnd)+"\ncomposerOpenBarrier",restartContext,
+);
+const noActiveRoutes={routes:{},activeRequests:new Map(),terminalSettlements:new Map()};
+assert.equal(await restartBarrier(noActiveRoutes),true,
+  "a fresh empty-composer proof allows the next window operation after restart");
+restartIdleProof={ok:true,revision:1,composer_present:true,composer_empty:false,
+  standby_ready:false,active_request:false,mutation_pending:false,safe_to_quarantine:false};
+assert.equal(await restartBarrier(noActiveRoutes),false,
+  "a dirty composer discovered after restart blocks all new ChatGPT surfaces");
+assert.equal(restartPoolState.dirtyStandbyTabs.has(103),true);
+assert.equal(restartPoolState.runtimeReadyTabs.has(103),false,
+  "dirty proof revokes cached runtime admission");
+restartPoolState.dirtyStandbyTabs.clear();
+restartPoolState.protectedDirtyStandbyTabs.clear();
+restartIdleProof=null;
+assert.equal(await restartBarrier(noActiveRoutes),false,
+  "a missing composer proof after restart also blocks new ChatGPT surfaces");
+assert.equal(restartPoolState.composerOpenBarrierDiagnostic.reason,"composer_state_unknown");
+
 const pruneStart=routingSource.indexOf("  async function pruneMissingRoutes(");
 const pruneEnd=routingSource.indexOf("  state.pruneMissingRoutes=",pruneStart);
 let persisted=0;
