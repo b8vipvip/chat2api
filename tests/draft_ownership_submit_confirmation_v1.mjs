@@ -448,7 +448,7 @@ apply(103,published[1]);
 assert.equal(backgroundPoolState.protectedDirtyStandbyTabs.has(103),true);
 assert.equal(backgroundPoolState.dirtyStandbyTabs.has(103),true);
 assert.equal(backgroundPoolState.runtimeReadyTabs.has(103),false,
-  "a protected human draft must remain excluded from request admission");
+  "unverified composer residue must remain excluded from request admission");
 assert.equal(await barrier(idleRouter),false,
   "an unverified automation draft must block new windows until the shared composer is clean");
 assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"dirty_composer_present");
