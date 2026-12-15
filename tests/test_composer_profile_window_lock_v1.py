@@ -38,6 +38,7 @@ def test_profile_coordinator_loads_before_every_window_creator():
     assert "deferIfBusy = false" in stagger
     assert "if (deferIfBusy)" in stagger
     assert "deferIfBusy: true" in text("chrome_extension/conversation_persistent_pool_v132.js")
+    assert stagger.index("chrome.storage.local.set({ chat2apiWindowOpenStaggerV85: state.last })") < stagger.index("await meta.beforeCreate()")
     assert stagger.index("await meta.beforeCreate()") < stagger.index("chrome.windows.create(options)")
     assert stagger.index("chrome.windows.create(options)") < stagger.index("registerPendingWindow(tab.id")
     assert "releaseWindowPermit(token)" in stagger
