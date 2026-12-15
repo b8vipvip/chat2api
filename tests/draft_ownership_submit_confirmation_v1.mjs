@@ -251,10 +251,37 @@ const leaseEnd = source.indexOf("  function visible(", leaseStart);
 assert.ok(leaseStart >= 0 && leaseEnd > leaseStart, "missing shared UI mutation lease helpers");
 const leaseState = {uiMutationLease: null};
 const leaseV5 = {active: null};
+const profileLeaseState = {lease:null,refCount:0,token:"profile-lock-token"};
 const leaseContext = {
   state: leaseState,
   v5: leaseV5,
   delay: ms => new Promise(resolve => setTimeout(resolve, ms)),
+  chrome: {runtime:{sendMessage:async message => {
+    if (message.type === "chat2api.composer-profile.acquire") {
+      if (!profileLeaseState.lease) {
+        profileLeaseState.lease = {requestId:message.requestId,token:profileLeaseState.token};
+        profileLeaseState.refCount = 1;
+        return {ok:true,token:profileLeaseState.token};
+      }
+      if (profileLeaseState.lease.requestId === message.requestId) {
+        profileLeaseState.refCount += 1;
+        return {ok:true,token:profileLeaseState.token,reentrant:true};
+      }
+      return {ok:false,busy:true,reason:"another_tab_is_writing_composer"};
+    }
+    if (message.type === "chat2api.composer-profile.renew") {
+      return profileLeaseState.lease?.requestId === message.requestId
+        && profileLeaseState.lease?.token === message.token ? {ok:true} : {ok:false,lost:true};
+    }
+    if (message.type === "chat2api.composer-profile.release") {
+      if (profileLeaseState.lease?.requestId !== message.requestId
+          || profileLeaseState.lease?.token !== message.token) return {ok:false};
+      profileLeaseState.refCount -= 1;
+      if (profileLeaseState.refCount <= 0) profileLeaseState.lease = null;
+      return {ok:true};
+    }
+    return {ok:false,error:"unexpected-message"};
+  }}},
 };
 vm.runInNewContext(
   source.slice(leaseStart, leaseEnd) + String.fromCharCode(10) +
@@ -281,6 +308,15 @@ assert.throws(() => secondLease.assertActive(), /another active request/);
 leaseV5.active = null;
 secondLease.release();
 assert.equal(leaseState.uiMutationLease, null);
+assert.equal(profileLeaseState.lease, null,
+  "the profile-wide lease must release only after the last local/reentrant owner exits");
+const deferredLease = await acquireUiMutationLease("req_deferred", "request-compose-submit", 1000);
+const deferredProfileLease = deferredLease.profileLease;
+deferredLease.release({deferProfileRelease:true});
+assert.equal(profileLeaseState.lease?.requestId, "req_deferred",
+  "request error handling must keep the profile lock while failed-draft cleanup runs");
+await deferredProfileLease.release();
+assert.equal(profileLeaseState.lease, null);
 assert.ok(source.includes("acquireUiMutationLease(record.request_id"));
 assert.ok(source.includes("state.acquireUiMutationLease = acquireUiMutationLease"));
 assert.ok(requestSource.includes("acquireUiMutationLease?.("));
@@ -292,7 +328,7 @@ const humanHandler = source.slice(humanStart, humanEnd);
 assert.ok(humanHandler.includes("const persistOwnership ="));
 assert.ok(humanHandler.includes('updateRecord(record.request_id, "human_touched")'));
 
-console.log("Worker composer write/send/cancel/cleanup now share a request-scoped UI mutation lease");
+console.log("Worker composer write/send/cancel/cleanup now share a tab-local and profile-wide mutation lease");
 
 
 // Pool ownership authorizes only fingerprinted terminal recovery; unknown
@@ -362,10 +398,10 @@ assert.equal(await barrier(router),false);
 backgroundPoolState.reservations.clear();
 backgroundPoolState.dirtyStandbyTabs.add(103);
 backgroundPoolState.replenishableDirtyStandbyTabs.add(103);
-assert.equal(await barrier(router),true,
-  "an idle dirty standby is quarantined and must not block clean window creation");
+assert.equal(await barrier(router),false,
+  "a non-empty composer is profile-level contamination and must block new window creation");
 assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,
-  "clear_with_quarantined_dirty_standby");
+  "dirty_composer_present");
 backgroundPoolState.dirtyStandbyTabs.clear();
 backgroundPoolState.replenishableDirtyStandbyTabs.clear();
 proof=null;
@@ -413,18 +449,18 @@ assert.equal(backgroundPoolState.protectedDirtyStandbyTabs.has(103),true);
 assert.equal(backgroundPoolState.dirtyStandbyTabs.has(103),true);
 assert.equal(backgroundPoolState.runtimeReadyTabs.has(103),false,
   "a protected human draft must remain excluded from request admission");
-assert.equal(await barrier(idleRouter),true,
-  "a protected human draft remains untouched but must not block additional unfocused standbys");
-assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"clear_with_protected_dirty_standby");
+assert.equal(await barrier(idleRouter),false,
+  "an unverified automation draft must block new windows until the shared composer is clean");
+assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"dirty_composer_present");
 apply(103,published[0]);
 assert.equal(backgroundPoolState.dirtyStandbyTabs.has(103),true,
   "an unknown observation cannot erase a confirmed dirty-draft classification");
 assert.equal(backgroundPoolState.protectedDirtyStandbyTabs.has(103),true);
 assert.equal(backgroundPoolState.uncertainDirtyStandbyTabs.has(103),true,
   "unknown state must demote the tab to protected without making it routable");
-assert.equal(await barrier(idleRouter),true,
-  "an unknown observation preserves the draft but still cannot deadlock replacement standbys");
-assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"clear_with_protected_dirty_standby");
+assert.equal(await barrier(idleRouter),false,
+  "an unknown observation cannot release the profile-level dirty-composer barrier");
+assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"dirty_composer_present");
 apply(103,published[2]);
 assert.equal(await barrier(idleRouter),true,"verified empty composer releases draft protection");
 assert.equal(backgroundPoolState.runtimeReadyTabs.has(103),false,"idle report never promotes admission");
