@@ -217,6 +217,7 @@ assert.equal(ownedWindows.length,beforeLive,
 assert.ok(events.some(x=>x.type==="native.page.windows.finished"&&
   x.ok===false&&x.error==="worker_busy_visual_diagnosis"&&x.job_id==="a".repeat(32)));
 delete scope.__CHAT2API_CONVERSATION_ROUTING_V1__;
+scope.__CHAT2API_CONVERSATION_ROUTING_V1__={loaded:true,routes:{},activeRequests:new Map(),terminalSettlements:new Map()};
 scope.chrome.tabs.get=originalTabsGet;
 
 // Router-owned tabs remain usable even when the legacy boundTabId is absent.
@@ -229,6 +230,7 @@ assert.ok(events.some(x=>x.type==="native.page.windows.finished"&&x.ok&&x.job_id
 // An idle Worker can still diagnose using a previously runtime-verified pool
 // standby, without borrowing a random ChatGPT tab.
 delete scope.__CHAT2API_CONVERSATION_ROUTING_V1__;
+scope.__CHAT2API_CONVERSATION_ROUTING_V1__={loaded:true,routes:{},activeRequests:new Map(),terminalSettlements:new Map()};
 scope.__CHAT2API_PERSISTENT_WINDOW_POOL_V132__={
   runtimeReadyTabs:new Map([[8,true]]),composerOpenBarrier:async()=>true
 };
@@ -273,6 +275,7 @@ assert.equal(scope.__CHAT2API_NATIVE_PAGE_DIAG_TAB_IDS_V1__.size,0);
 // A request that starts during capture must win over the diagnostic's
 // original foreground tab restoration.
 delete scope.__CHAT2API_CONVERSATION_ROUTING_V1__;
+scope.__CHAT2API_CONVERSATION_ROUTING_V1__={loaded:true,routes:{},activeRequests:new Map(),terminalSettlements:new Map()};
 const oldExecute=scope.chrome.scripting.executeScript;
 scope.chrome.scripting.executeScript=async (...args)=>{
   scope.__CHAT2API_CONVERSATION_ROUTING_V1__={
@@ -306,6 +309,7 @@ assert.ok((await diag.getToolStatus()).ready);
 assert.equal((await diag.getToolStatus()).version,"1.0.0");
 assert.equal(localStorage.chat2apiWindowsNativePageToolV1?.sha256,toolDigest);
 delete scope.__CHAT2API_CONVERSATION_ROUTING_V1__;
+scope.__CHAT2API_CONVERSATION_ROUTING_V1__={loaded:true,routes:{},activeRequests:new Map(),terminalSettlements:new Map()};
 scope.chrome.scripting.executeScript=async()=>{throw Error("Bundled capture not expected after hot install");};
 await diag.execute({job_id:"6".repeat(32),
   conversation_url:"https://chatgpt.com/c/01234567-89ab-cdef-0123-456789abcdef"});
