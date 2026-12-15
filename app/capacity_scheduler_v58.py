@@ -386,20 +386,20 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
             async with condition:
                 while True:
                     now = loop.time()
+                    if worker_upgrade_maintenance_active(client_id):
+                        if maintenance_wait_started is None:
+                            maintenance_wait_started = now
+                        # Keep the same FIFO item queued through both the
+                        # restart outage and post-restart browser warmup. During
+                        # warmup the Worker may be selectable, but it must not
+                        # consume a request slot until at least one window is
+                        # verified ready.
+                        try:
+                            await asyncio.wait_for(condition.wait(), timeout=1.0)
+                        except asyncio.TimeoutError:
+                            pass
+                        continue
                     if client_id not in registry.online_client_ids():
-                        if worker_upgrade_maintenance_active(client_id):
-                            if maintenance_wait_started is None:
-                                maintenance_wait_started = now
-                            # A planned Worker upgrade removes the host from
-                            # routing while its shared browser runtime restarts.
-                            # Keep the same FIFO item queued across that short
-                            # maintenance window instead of failing every waiter
-                            # with a request_admission_conflict/409.
-                            try:
-                                await asyncio.wait_for(condition.wait(), timeout=1.0)
-                            except asyncio.TimeoutError:
-                                pass
-                            continue
                         raise RuntimeError(
                             "selected extension went offline while waiting in the canonical API queue"
                         )
