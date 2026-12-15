@@ -626,21 +626,21 @@ async function sampleProof({first=cleanStatus,second=cleanStatus,navigate=false,
   const calls=[];
   const state={runtimeDocumentEpoch:new Map()};
   const ctx={state,readDraftStatus:async(...args)=>{calls.push(args);return calls.length===1?first:second;},
-    sleep:async(ms)=>{assert.equal(ms,300);if(navigate)state.runtimeDocumentEpoch.set(7,{});if(remove)state.runtimeDocumentEpoch.delete(7);}};
+    sleep:async(ms)=>{assert.equal(ms,150);if(navigate)state.runtimeDocumentEpoch.set(7,{});if(remove)state.runtimeDocumentEpoch.delete(7);}};
   vm.runInNewContext(splitProofSource.slice(proofStart,proofEnd)+"\nthis.probe=readVerifiedStandbyDraft;",ctx);
   return {result:await ctx.probe(7),calls};
 }
 const goodProof=await sampleProof();
 assert.equal(goodProof.result.standby_ready,true);
-assert.equal(goodProof.calls.length,2);
+assert.equal(goodProof.calls.length,4);
 assert.deepEqual(goodProof.calls[0],[7,"",true,true]);
-assert.deepEqual(goodProof.calls[1],[7]);
+assert.ok(goodProof.calls.slice(1).every(args=>JSON.stringify(args)==JSON.stringify([7])));
 assert.equal((await sampleProof({first:null})).calls.length,1);
 assert.equal((await sampleProof({second:{...cleanStatus,standby_ready:false}})).result.standby_ready,false);
 assert.equal((await sampleProof({second:null})).result,null);
 assert.equal((await sampleProof({navigate:true})).result,null);
 assert.equal((await sampleProof({remove:true})).result,null);
-console.log("Background standby composer proof preserves two samples and rejects navigation races");
+console.log("Background standby composer proof requires four stable samples and rejects navigation races");
 
 
 // The complete preflight, not only the split draft sampling, is epoch fenced.
