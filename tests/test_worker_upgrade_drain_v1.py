@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 from types import SimpleNamespace
 
 from fastapi import FastAPI
@@ -193,3 +194,75 @@ def test_upgrade_drain_falls_back_to_broker_requests_when_client_index_is_empty(
         assert registry.chatgpt_routing_ready("ext_test") is True
 
     asyncio.run(scenario())
+
+
+def test_worker_upgrade_stays_in_warmup_until_a_fresh_ready_window_is_reported() -> None:
+    store = SimpleNamespace(
+        data={"workers": {"wrk_test": {
+            "worker_id": "wrk_test",
+            "platform": "linux",
+            "hostname": "ubuntu-worker",
+            "extension_client_id": "ext_test",
+            "metadata": {},
+        }}},
+        _lock=threading.RLock(),
+    )
+    client = SimpleNamespace(metadata={
+        "worker_maintenance": {
+            "active": True,
+            "phase": "draining",
+            "expires_at_epoch": time.time() + 30,
+        },
+        "worker_pool_admission_revision": 224,
+        "worker_pool_login_ready": False,
+        "worker_pool_ready_window_ids": [],
+    })
+    registry = SimpleNamespace(
+        clients={"ext_test": client},
+        chatgpt_routing_ready=lambda client_id: True,
+        online_client_ids=lambda: ["ext_test"],
+        worker_pool_capacity_received_at={},
+    )
+    broker = SimpleNamespace(client_active_requests={"ext_test": {}}, client_requests={}, requests={})
+
+    async def send(worker_id, command, arguments, *, wait, timeout):
+        return {"accepted": True, "result": {"ok": True}}
+
+    app = FastAPI()
+    app.state.linux_workers = store
+    app.state.registry = registry
+    app.state.broker = broker
+    app.state.send_linux_worker_command = send
+    app.state.worker_upgrade_warmup_timeout_seconds = 1.0
+    app.state.worker_upgrade_warmup_poll_seconds = 0.01
+    install_worker_upgrade_drain_patch(app)
+
+    async def scenario():
+        task = await app.state.begin_worker_upgrade_warmup("wrk_test")
+        assert task is not None
+        assert client.metadata["worker_maintenance"]["phase"] == "warmup"
+        assert registry.chatgpt_routing_ready("ext_test") is True
+        assert registry.online_client_ids() == ["ext_test"]
+        await asyncio.sleep(0.05)
+        assert "worker_maintenance" in client.metadata
+
+        client.metadata.update({
+            "worker_pool_login_ready": True,
+            "worker_pool_ready_window_ids": ["window-ready-1"],
+        })
+        registry.worker_pool_capacity_received_at["ext_test"] = time.monotonic()
+        await asyncio.wait_for(task, timeout=1.0)
+
+        assert "worker_maintenance" not in client.metadata
+        assert registry.chatgpt_routing_ready("ext_test") is True
+
+    asyncio.run(scenario())
+
+
+def test_terminal_upgrade_progress_starts_pool_warmup_instead_of_clearing_drain_immediately() -> None:
+    from pathlib import Path
+
+    source = Path("app/worker_upgrade_drain_patch.py").read_text(encoding="utf-8")
+    assert "await begin_worker_upgrade_warmup(worker_id)" in source
+    assert '"phase": "warmup"' in source
+    assert "worker_pool_ready_window_ids" in source
