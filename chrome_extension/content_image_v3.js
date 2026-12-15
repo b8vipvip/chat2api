@@ -347,6 +347,7 @@
         throw new Error("Image request refused to overwrite a non-empty ChatGPT composer");
       }
       const written = await writePrompt(active, prompt, mutationLease);
+      await mutationLease.profileLease?.finishWriting?.();
       submissionAttempted = written.submittedEarly === true;
       let submitted;
       if (written.submittedEarly) {
@@ -433,6 +434,7 @@
       else await emit({ type: "image.error", request_id: active.requestId, error: "Timed out waiting for a generated image after confirmed Images submission" });
     } catch (error) {
       if (mutationLease && ownership) {
+        await mutationLease.profileLease?.finishWriting?.();
         const current = normalize(composerText(composer()));
         const target = normalize(prompt);
         if (!current) {

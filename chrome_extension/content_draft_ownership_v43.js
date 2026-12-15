@@ -58,6 +58,7 @@
         let released = false;
         let lost = false;
         let renewing = null;
+        let finished = null;
         let heartbeat = null;
         const token = String(response.token);
         const lease = {
@@ -79,6 +80,24 @@
             }).finally(() => { renewing = null; });
             return renewing;
           },
+          finishWriting() {
+            if (released || lost) return Promise.resolve(false);
+            // The coordinator authenticates the tab, request and token. This
+            // transition is independent of heartbeats arriving out of order.
+            if (!finished) finished = chrome.runtime.sendMessage({
+              type: "chat2api.composer-profile.renew", requestId: id, token, writePhase: "finished",
+            }).then(result => result?.ok === true).catch(() => false);
+            return finished;
+          },
+          async beginRepair() {
+            if (released || lost || !await finished) return false;
+            const result = await chrome.runtime.sendMessage({
+              type: "chat2api.composer-profile.renew", requestId: id, token, writePhase: "repair",
+            }).catch(() => null);
+            if (result?.ok !== true) return false;
+            finished = null;
+            return true;
+          },
           release() {
             if (released) return Promise.resolve(false);
             released = true;
@@ -91,9 +110,9 @@
             }).then(result => result?.ok === true).catch(() => false);
           },
         };
-        // Attachments and very large native editor writes can legitimately
+        // Very large native editor writes can legitimately
         // exceed a single lease TTL. Renew independently of UI callbacks so
-        // hidden tabs and long-running uploads cannot silently lose the lock.
+        // hidden tabs cannot silently lose the lock during a write.
         heartbeat = setInterval(() => { void lease.renew(); }, 30000);
         return lease;
       }
@@ -122,7 +141,7 @@
 
   async function markProfileComposerClean() {
     // A single empty DOM frame can precede ChatGPT draft restoration. Require
-    // four stable empty observations before clearing the profile-wide blocker.
+    // four stable empty observations before removing the tab marker.
     for (let sample = 0; sample < 4; sample += 1) {
       if (composerText()) return false;
       await delay(75);
@@ -574,7 +593,7 @@
       resetLegacyMarkers();
       state.recovered += 1;
       // The empty composer is the only proof that may clear a persisted
-      // profile-wide dirty marker. Keep the local mutation lease until this
+      // per-tab dirty marker. Keep the local mutation lease until this
       // acknowledgement has been sent.
       await markProfileComposerClean();
       return { cleared: true, reason, removedAttachments, requestId: record.request_id };
@@ -803,7 +822,7 @@
     if (Number(active.submitStartedAt || 0) > 0) {
       // A click may have reached ChatGPT even when its response confirmation
       // was missed. Retain the fingerprint and mark the profile dirty; no
-      // other tab may write or open until this exact composer is recovered.
+      // new request may reuse this tab until the composer is recovered.
       await updateRecord(requestId, "submission_attempted_unconfirmed");
       await preserveDirty("submission-outcome-unconfirmed");
       return { cleared: false, reason: "submission-outcome-unconfirmed" };
@@ -820,7 +839,7 @@
     const current = composerText();
     if (current !== target) {
       // A rehydrated or mismatched draft must never be silently released.
-      // Keep a profile-wide dirty marker until a later exact recovery proves empty.
+      // Keep a per-tab dirty marker until a later exact recovery proves empty.
       await preserveDirty("failed-request-draft-mismatch");
       return { cleared: false, reason: "draft-not-current", cleanup_pending: true };
     }
@@ -860,10 +879,12 @@
     }
   }
 
-  // Metadata only. The background window owner uses exact request identity,
-  // confirmed submit and a genuinely empty editor as the opening barrier.
+  // Report requests even outside the write phase, including non-text
+  // controllers. Standby cleanup must never edit a page doing other work.
   function poolDraftStatus(requestId = "") {
-    const active = v5?.active;
+    const active = v5?.active || globalThis.__CHAT2API_IMAGE_CONTROLLER_V3__?.active
+      || globalThis.__CHAT2API_VOICE_CONTENT_V2__?.active
+      || globalThis.__CHAT2API_VOICE_LIVE_CONTENT_V2__?.active;
     const editor = composer();
     const empty = Boolean(editor) && !composerText(editor);
     const mutation = Boolean(state.dispatchingRequestId || state.uiMutationLease);
@@ -879,6 +900,32 @@
     };
   }
 
+  async function clearIdlePoolResidue(editor, expectedText) {
+    if (!editor || !expectedText || generating()) return null;
+    // Only the background pool knows the sender's current physical ownership,
+    // reservations and routes. No composer text crosses the message boundary.
+    let approval;
+    try {
+      approval = await chrome.runtime.sendMessage({ type: "chat2api.draft.can-clear-idle" });
+    } catch (_) { return null; }
+    if (approval?.ok !== true) return null;
+    // No await between the final local checks and deletion. Do not take a
+    // profile write lease, press Send, or touch another editor/attachments.
+    const current = poolDraftStatus();
+    if (current.active_request || current.mutation_pending || generating()
+        || editor.isConnected === false || composer() !== editor
+        || composerText(editor) !== expectedText) {
+      return { cleared: false, reason: "idle-composer-changed" };
+    }
+    setComposerText(editor, "");
+    const cleared = composer() === editor && !composerText(editor);
+    if (cleared) {
+      resetLegacyMarkers();
+      state.recovered += 1;
+    }
+    return { cleared, reason: cleared ? "idle-pool-residue-cleared" : "idle-pool-clear-unconfirmed" };
+  }
+
   async function standbyDraftPreflight(backgroundSettle = false) {
     let status = poolDraftStatus();
     if (status.active_request || status.mutation_pending || !status.composer_present) {
@@ -891,8 +938,12 @@
     let record = null;
     let cleanup = null;
     if (current) {
-      record = await matchingRecord(current);
-      if (record) cleanup = await clearIfStillOwned(current, record, "preflight-owned-draft");
+      if (backgroundSettle) cleanup = await clearIdlePoolResidue(composer(), current);
+      if (!cleanup) {
+        // Outside an idle pool slot retain fingerprint-based recovery.
+        record = await matchingRecord(current);
+        if (record) cleanup = await clearIfStillOwned(current, record, "preflight-owned-draft");
+      }
     }
     status = poolDraftStatus();
     if (status.standby_ready && !backgroundSettle) {
@@ -905,9 +956,7 @@
     const recentHumanTouch = Date.now() - Number(state.humanComposerInteractionAt || 0) < 2500;
     const automationOwned = record?.automation_owned === true;
     const humanTouched = Boolean(stillDirty && (!automationOwned || recentHumanTouch));
-    // Only a terminal, automation-owned draft may be cleared. Any other
-    // non-empty text is unverified composer residue and remains unavailable;
-    // the profile-wide coordinator prevents another page from inheriting it.
+    // An unsuccessful cleanup excludes this tab until a later clean proof.
     const safeToQuarantine = Boolean(
       stillDirty && automationOwned && record?.status === "terminal"
       && !humanTouched && !status.active_request && !status.mutation_pending

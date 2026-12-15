@@ -15,6 +15,8 @@ let created=0, removed=0, checked=0, healthy=false, draftVerified=false;
 let runtimeProof=true;
 const draftProbes = [];
 const dirtyTabs = new Set();
+const listeners = [];
+let writing = false;
 let backgroundSettles = 0;
 const chrome = {
   storage:{
@@ -61,7 +63,7 @@ const chrome = {
     onRemoved:{addListener(fn){tabRemoved.push(fn);}},
   },
   alarms:{create:async()=>{},clear:async()=>{},onAlarm:{addListener(){}}},
-  runtime:{onMessage:{addListener(){}}},
+  runtime:{onMessage:{addListener(fn){listeners.push(fn);}}},
 };
 const sandbox={
   chrome,URL,Date,console,
@@ -77,6 +79,7 @@ const sandbox={
   __CHAT2API_CONVERSATION_ROUTING_V1__:{loaded:true,routes:{},activeRequests:new Map(),terminalSettlements:new Map()},
   __CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__:{
     pending:new Set(),
+    snapshot:()=>({prompt_write_active:writing,mutation_tab_id:writing?11:null}),
     async registerPendingWindow(token,tabId,windowId){this.pending.add(tabId);return true;},
     async markWindowReady(tabId){this.pending.delete(tabId);return true;},
   },
@@ -175,9 +178,8 @@ for (const id of tabs.keys()) {
 assert.equal(removed,0);
 assert.equal(created,1);
 
-// In an all-automatic Worker, a non-empty composer is abnormal profile
-// contamination. It blocks all new windows until the existing composer is
-// verified empty; only then may the pool replenish its physical target.
+// Quarantine the contaminated page, keep replenishing, and admit only
+// verified slots. A real write must still defer the physical create.
 const dirtyId = [...tabs.keys()][0];
 const retiredId = [...tabs.keys()].find(id => id !== dirtyId);
 assert.ok(Number.isInteger(dirtyId) && Number.isInteger(retiredId));
@@ -190,24 +192,29 @@ pool.runtimeReadyTabs.set(dirtyId,false);
 pool.runtimePageCompleteAt.set(dirtyId,Date.now()-6000);
 pool.runtimeRetryAfter.delete(dirtyId);
 
-await pool.reconcile("dirty-composer-profile-barrier");
-assert.equal(created,1,"a dirty composer must block creation of a replacement window");
-assert.equal(windows.size,1,"the existing dirty window must remain untouched while creation is blocked");
+writing=true;
+await pool.reconcile("request-writing");
+assert.equal(created,1,"an actual prompt write must exclude creation");
+assert.equal((await pool.snapshot()).last_result.composer_open_barrier.reason,"composer_mutation_in_progress");
+writing=false;
+await pool.reconcile("idle-prompt-residue");
+assert.equal(created,2,"the dirty idle page must not block replenishment");
+assert.equal(windows.size,2);
 let quarantined = await pool.snapshot();
-assert.equal(quarantined.total,1);
+assert.equal(quarantined.total,2);
 assert.equal(quarantined.quarantined_physical_total,1);
 assert.equal(quarantined.quarantined_dirty_standby_tabs,1);
 assert.equal(quarantined.required_idle,1,"the dirty physical window is unavailable capacity");
 assert.equal(quarantined.standby,0,"a dirty composer must never be admitted as standby");
 assert.equal(quarantined.target_reached,false);
-assert.equal(quarantined.last_result.composer_open_barrier.reason,"dirty_composer_present");
+assert.equal(quarantined.last_result.composer_open_barrier.reason,"clear");
 assert.equal(removed,0,"the dirty tab must not be erased as a substitute for proving it empty");
 
 dirtyTabs.delete(dirtyId);
 pool.runtimePageCompleteAt.set(dirtyId,Date.now()-6000);
 pool.runtimeRetryAfter.delete(dirtyId);
 await pool.reconcile("dirty-composer-verified-empty");
-assert.equal(created,2,"the pool may replenish only after the dirty composer is cleared and reverified");
+assert.equal(created,2,"recovery must not exceed the configured total");
 assert.equal(windows.size,2);
 const cleanId = [...tabs.keys()].find(id => id !== dirtyId);
 assert.ok(Number.isInteger(cleanId));
@@ -227,4 +234,88 @@ assert.ok(quarantined.verified_ready_window_ids.includes(dirtyWindowId),
   "the former dirty window may be admitted only after it is reverified empty");
 assert.equal(removed,0);
 assert.equal(created,2);
+// Reproduce the two-physical/one-ready/target-five diagnostic. The first
+// tab fails cleanup, the second accepts work and all three missing slots open.
+await pool.setTarget(5);
+dirtyTabs.add(dirtyId);
+pool.runtimeReadyTabs.delete(dirtyId);
+pool.runtimeRetryAfter.delete(dirtyId);
+await pool.reconcile("one-dirty-one-clean-target-five");
+const replenished=await pool.snapshot();
+assert.equal(replenished.total,5);
+assert.equal(replenished.standby,1);
+assert.equal(replenished.runtime_loading_total,3);
+assert.equal(removed,0);
+assert.equal(created,5);
+assert.deepEqual([...replenished.verified_ready_window_ids],[tabs.get(cleanId).windowId]);
+await assert.rejects(pool.claimSlotForRequest({routing:{api_key_id:"bad",worker_verified_spare_window_claim:dirtyWindowId}}),
+  error=>error.code==="worker_verified_window_claim_stale");
+const claim=await pool.claimSlotForRequest({routing:{api_key_id:"ok",worker_verified_spare_window_claim:tabs.get(cleanId).windowId}});
+assert.equal(claim.tab_id,cleanId);
+assert.equal(windows.size,5);
+
+// Use the actual content-side preflight and the real background approval
+// listener. A partial prompt has no matching ownership fingerprint.
+const owner=readFileSync(new URL("../chrome_extension/content_draft_ownership_v43.js",import.meta.url),"utf8");
+const editor={isConnected:true,text:"partial restored prompt"};
+let editCount=0, duringApproval=()=>{}, generating=false;
+const page={
+  state:{recovered:0},v5:{active:null},composer:()=>editor,composerText:()=>editor.text,
+  generating:()=>generating,matchingRecord:async()=>null,resetLegacyMarkers:()=>{},
+  setComposerText:(node,text)=>{assert.equal(node,editor);assert.equal(text,"");editCount++;node.text=text;},
+  chrome:{runtime:{sendMessage:async message=>{
+    assert.equal(message.type,"chat2api.draft.can-clear-idle");
+    assert.deepEqual(Object.keys(message),["type"]);
+    const result=await new Promise(resolve=>{
+      const handled=listeners.some(fn=>fn(message,{tab:tabs.get(dirtyId)},resolve)===true);
+      assert.ok(handled);
+    });
+    duringApproval();
+    return result;
+  }}},
+};
+vm.runInNewContext(owner.slice(owner.indexOf("  function poolDraftStatus("),
+  owner.indexOf("  function publishIdleDraftState("))+"\nthis.verify=standbyDraftPreflight;",page);
+const router=sandbox.__CHAT2API_CONVERSATION_ROUTING_V1__;
+const rejectCleanup=async()=>{
+  assert.equal((await page.verify(true)).standby_ready,false);
+  assert.equal(editCount,0);
+};
+router.activeRequests.set("live",{tab_id:dirtyId});
+await rejectCleanup();
+router.activeRequests.clear();
+pool.reservations.set("hold",dirtyWindowId);
+await rejectCleanup();
+pool.reservations.delete("hold");
+router.routes.leased={tab_id:dirtyId,window_id:dirtyWindowId};
+await rejectCleanup();
+delete router.routes.leased;
+sandbox.__CHAT2API_NATIVE_PAGE_DIAG_TAB_IDS_V1__=new Set([dirtyId]);
+await rejectCleanup();
+sandbox.__CHAT2API_NATIVE_PAGE_DIAG_TAB_IDS_V1__.clear();
+generating=true;
+await rejectCleanup();
+generating=false;
+for (const controller of ["__CHAT2API_IMAGE_CONTROLLER_V3__","__CHAT2API_VOICE_CONTENT_V2__","__CHAT2API_VOICE_LIVE_CONTENT_V2__"]){
+  page[controller]={active:{requestId:"live"}};
+  await rejectCleanup();
+  delete page[controller];
+}
+duringApproval=()=>{page.v5.active={requestId:"new-request"};};
+await rejectCleanup();
+page.v5.active=null;
+duringApproval=()=>{page.state.dispatchingRequestId="preparing";};
+await rejectCleanup();
+page.state.dispatchingRequestId="";
+duringApproval=()=>{editor.text="changed during authorization";};
+await rejectCleanup();
+duringApproval=()=>{};
+const recovered=await page.verify(true);
+assert.equal(recovered.draft_cleanup_reason,"idle-pool-residue-cleared");
+assert.equal(editor.text,"");
+assert.equal(editCount,1);
+assert.equal(page.state.recovered,1);
+assert.equal(recovered.standby_ready,true);
+assert.equal((await page.verify(true)).standby_ready,true);
+assert.equal(editCount,1,"empty editor is left alone");
 console.log("Windows loading window lifecycle VM contract passed");

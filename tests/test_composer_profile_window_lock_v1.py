@@ -72,7 +72,7 @@ def test_composer_mutation_lease_is_worker_wide_and_survives_failed_request_clea
     assert "state.dirtyTabs.set(id, previous)" in coordinator
 
 
-def test_every_managed_pool_and_route_page_is_verified_empty_before_prompt_mutation():
+def test_each_managed_page_is_verified_empty_before_its_own_prompt_mutation():
     pool = text("chrome_extension/conversation_persistent_pool_v132.js")
     routing = text("chrome_extension/conversation_routing.js")
     browser_tabs = text("chrome_extension/browser_tabs.js")
@@ -81,8 +81,13 @@ def test_every_managed_pool_and_route_page_is_verified_empty_before_prompt_mutat
 
     assert "trackComposerReady: true" in pool
     assert "await coordinator.markWindowReady(id)" in pool
-    assert "const unverifiedIdleWindows = rows.filter(row =>" in pool
-    assert "if (unverifiedIdleWindows.length)" in pool
+    assert "unverifiedIdleWindows" not in pool
+    assert "readySlots.find(row => row.window_id === claimedId)" in pool
+    assert "clearIdlePoolResidue" in ownership
+    assert "composer() !== editor" in ownership
+    assert "composerText(editor) !== expectedText" in ownership
+    assert 'writePhase: "finished"' in ownership
+    assert 'writePhase: "repair"' in ownership
     assert "Verify every idle managed ChatGPT page, including route-owned pages." in pool
     assert "chat2apiWithComposerWindowPermit" in pool
     assert "composerOpenBarrier(router())" in pool
@@ -157,7 +162,13 @@ def test_active_image_and_voice_prompt_writers_share_the_profile_window_lock():
     assert '"draft-cleanup:voice-preflight"' in voice_preflight
     assert "acquireUiMutationLease" in voice_preflight
     assert "markProfileComposerClean" in voice_preflight
-    assert "const barrierCleanupPurpose = purposeText === \"draft-cleanup:preflight-owned-draft\"" in coordinator
-    assert "mayRunCleanupDuringWindowCheck = barrierCleanupPurpose && Boolean(state.windowPermit)" in coordinator
-    assert "mayVerifyPendingTab = barrierCleanupPurpose" in coordinator
-    assert "draft-cleanup:startup-restored-owned-draft" not in coordinator.split("const barrierCleanupPurpose =",1)[1].split(";",1)[0]
+    assert "state.pendingWindows.has(tabId)" in coordinator
+    assert "state.dirtyTabs.has(tabId)" in coordinator
+    assert "if (promptWriteActive() || state.windowPermit)" in coordinator
+    assert "!lease.write_finished && !isCleanup(lease.purpose)" in coordinator
+    assert "finishWriting" in image and "finishWriting" in voice
+    request = text("chrome_extension/content_request_v6.js")
+    assert request.index('runDispatchStage(active, "prepare_attachments"') < request.index("acquireUiMutationLease?.(")
+    write = request.index("await writePrompt(active, prompt)")
+    assert write < request.index("finishWriting()", write) < request.index('runDispatchStage(active, "submit_and_confirm"')
+    assert request.index("beginRepair?.()") < request.index("await rewriteDriftedDraft(active, current)")
