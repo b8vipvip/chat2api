@@ -7,6 +7,9 @@
   const STORAGE_KEY = "chat2apiWindowObserverV90";
   const CLOSED_LIMIT = 80;
   const REPORT_DELAY_MS = 80;
+  const pendingInventories = new Set();
+  let inventorySequence = 0;
+  let lastAppliedInventory = 0;
 
   const state = {
     revision: 90,
@@ -242,16 +245,27 @@
     // assignment are standby capacity. A completed route remains route-owned during
     // its five-second idle-close grace and therefore never appears as "可接待" standby.
     const sampledAt = Date.now();
-    const physical = await chrome.windows.getAll({ populate: true }).catch(() => null);
+    const sequence = ++inventorySequence;
+    const removedSinceRequest = new Set();
+    pendingInventories.add(removedSinceRequest);
+    let physical;
+    try {
+      physical = await chrome.windows.getAll({ populate: true }).catch(() => null);
+    } finally {
+      pendingInventories.delete(removedSinceRequest);
+    }
     // An unavailable or incomplete listing is not evidence of window removal.
     // Keep the last known observations until we have a complete inventory again.
-    if (!Array.isArray(physical) || physical.some(win => !Number.isInteger(win?.id) || !Array.isArray(win.tabs))) {
+    if (sequence < lastAppliedInventory || !Array.isArray(physical)
+        || physical.some(win => !Number.isInteger(win?.id) || !Array.isArray(win.tabs))) {
       return [...state.active.values()].map(serializable);
     }
+    lastAppliedInventory = sequence;
     const seen = new Set();
     for (const win of physical) {
-      const windowId = Number(win?.id);
-      if (!Number.isInteger(windowId)) continue;
+      const windowId = win.id;
+      // A Chrome removal event is newer than any result already in flight.
+      if (removedSinceRequest.has(windowId)) continue;
       seen.add(windowId);
       const diagnostic=globalThis.__CHAT2API_NATIVE_PAGE_DIAG_TAB_IDS_V1__;
       const tab = (win.tabs || []).find(item => Number.isInteger(item?.id)
@@ -467,6 +481,7 @@
   });
 
   chrome.windows.onRemoved.addListener(windowId => {
+    for (const pending of pendingInventories) pending.add(Number(windowId));
     const record = state.active.get(Number(windowId));
     const reason = record?.close_reason || (
       record?.status === "in_use" && record?.request_id

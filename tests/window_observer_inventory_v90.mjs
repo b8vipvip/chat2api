@@ -160,4 +160,35 @@ assert.equal(missingDuringRestart.observer.snapshot().closed.length, 0);
 missingDuringRestart.setInventory(() => Promise.resolve([]));
 assert.equal((await missingDuringRestart.observer.report(true)).closed.length, 1);
 
+
+const removedDuringRead = await boot();
+let returnStaleWindows;
+removedDuringRead.setNow(2000);
+removedDuringRead.setInventory(() => new Promise(resolve => { returnStaleWindows = resolve; }));
+const latePhysicalReport = removedDuringRead.observer.report(true);
+await new Promise(resolve => setImmediate(resolve));
+removedDuringRead.remove();
+const unaffected = { id: windowId + 1, tabs: [{ id: tabId + 1, url: "https://chatgpt.com/", status: "complete" }] };
+returnStaleWindows([...live, unaffected]);
+const afterPhysicalRemoval = await latePhysicalReport;
+assert.deepEqual([...afterPhysicalRemoval.active].map(row => row.window_id), [unaffected.id],
+  "a stale listing must not resurrect the removed window or discard an independent window");
+assert.equal(afterPhysicalRemoval.standby_count, 0);
+assert.equal(afterPhysicalRemoval.closed.length, 1, "the real Chrome removal stays in history");
+assert.equal(afterPhysicalRemoval.events.filter(event => event.type === "created" && event.window_id === windowId).length, 1);
+
+const olderEmpty = await boot();
+let releaseOlderEmpty;
+olderEmpty.setNow(2100);
+olderEmpty.setInventory(() => new Promise(resolve => { releaseOlderEmpty = resolve; }));
+const olderReport = olderEmpty.observer.report(true);
+await new Promise(resolve => setImmediate(resolve));
+olderEmpty.setNow(2200);
+olderEmpty.setInventory(() => Promise.resolve(live));
+await olderEmpty.observer.reconcile();
+releaseOlderEmpty([]);
+const afterOlderEmpty = await olderReport;
+assert.equal(afterOlderEmpty.active.length, 1, "an older valid listing cannot overwrite a newer successful inventory");
+assert.equal(afterOlderEmpty.closed.length, 0);
+assert.equal(afterOlderEmpty.inventory_verified_at_ms, 2200);
 console.log("Window observer inventory VM contract passed");
