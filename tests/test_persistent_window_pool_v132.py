@@ -249,22 +249,28 @@ def test_live_pool_diagnostics_is_periodic_and_does_not_change_admission() -> No
 
 
 
-def test_dirty_standby_is_quarantined_without_blocking_pool_replenishment() -> None:
+def test_dirty_standby_blocks_profile_window_creation_until_composer_is_empty() -> None:
     source = text("chrome_extension/conversation_persistent_pool_v132.js")
-    assert "clear_with_quarantined_dirty_standby" in source
+    barrier = source.split("async function composerOpenBarrier(value)", 1)[1].split(
+        "function observeLoading(tab)", 1
+    )[0]
+    assert 'return reason === "clear"' in barrier
+    assert 'if (dirtyPresent) return report("dirty_composer_present")' in barrier
+    assert "clear_with_quarantined_dirty_standby" not in barrier
+    assert "clear_with_protected_dirty_standby" not in barrier
     assert "quarantinedIds = new Set(rows" in source
     assert "state.dirtyStandbyTabs.has(row.tab_id)" in source
     assert "quarantined_physical_total: quarantinedIds.size" in source
-    assert 'if(state.dirtyStandbyTabs.size)return report("confirmed_dirty_standby")' not in source
     assert "quarantined_dirty_standby_tabs" in source
     assert "protectedDirtyStandbyTabs" in source
     assert "replenishableDirtyStandbyTabs" in source
-    assert "clear_with_protected_dirty_standby" in source
     assert "uncertain_dirty_standby_tabs" in source
-    assert 'return report("dirty_standby_state_unknown")' not in source
-    assert 'if (protectedDirty.length) return report("protected_dirty_standby")' not in source
-    assert 'const protectedDirty = [...state.protectedDirtyStandbyTabs].filter(id => tabs.has(id));' in source
     assert 'draft.safe_to_quarantine === true' in source
+    assert "trackComposerReady: true" in source
+    assert "await coordinator.markWindowReady(id)" in source
+    assert "const unverifiedStandbys = unassignedWindowRows(rows, value).filter(row =>" in source
+    assert "if (unverifiedStandbys.length)" in source
+    assert "chat2apiWithComposerWindowPermit" in source
 
 
 def test_worker_diagnostics_export_close_causality_without_screenshots_or_route_keys() -> None:
