@@ -61,8 +61,9 @@ def test_every_managed_pool_and_route_page_is_verified_empty_before_prompt_mutat
 
     assert "trackComposerReady: true" in pool
     assert "await coordinator.markWindowReady(id)" in pool
-    assert "const unverifiedStandbys = unassignedWindowRows(rows, value).filter(row =>" in pool
-    assert "if (unverifiedStandbys.length)" in pool
+    assert "const unverifiedIdleWindows = rows.filter(row =>" in pool
+    assert "if (unverifiedIdleWindows.length)" in pool
+    assert "Verify every idle managed ChatGPT page, including route-owned pages." in pool
     assert "chat2apiWithComposerWindowPermit" in pool
     assert "trackComposerReady: true" in routing
     assert "verifyNewComposerEmpty(tab.id)" in routing
