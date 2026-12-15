@@ -221,7 +221,7 @@ assert.equal(quarantined.standby,2,"both clean windows become available after co
 assert.equal(quarantined.runtime_ready_total,2);
 assert.equal(quarantined.target_reached,true);
 assert.equal(quarantined.verified_ready_window_ids.length,2);
-assert.ok(!quarantined.verified_ready_window_ids.includes(dirtyWindowId) === false,
+assert.ok(quarantined.verified_ready_window_ids.includes(dirtyWindowId),
   "the former dirty window may be admitted only after it is reverified empty");
 assert.equal(removed,0);
 assert.equal(created,2);
