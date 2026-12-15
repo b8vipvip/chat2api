@@ -35,7 +35,9 @@ def test_window_manager_displays_physical_state_without_false_unavailable_standb
     manager = src("app/admin_window_manager_v88.js")
     backend = src("app/window_manager_v88_patch.py")
     assert "窗口数量 N 是该 Worker 需要保持打开的物理窗口总数" in manager
-    assert "空闲窗口可直接接待" in manager
+    assert "空闲物理窗口会继续预热" in manager
+    assert "实际生成并发上限" in manager
+    assert "scheduler_generation_limit_units" in manager
     assert "备用（并发已满，暂不可调用）" not in manager
     assert 'if (value === "ready") return "可接待"' in manager
     assert '"current_window_count": len(cached_active)' in backend
