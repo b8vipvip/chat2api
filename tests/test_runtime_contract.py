@@ -254,6 +254,14 @@ def test_runtime_contract_payload_names_each_version_surface():
     assert payload["chrome_bridge"]["persistent_window_pool_runtime_ready_revision"] == 146
     assert payload["features"]["persistent_window_runtime_preflight_v146"] is True
     assert payload["features"]["runtime_ready_standby_semantics_v146"] is True
+    assert payload["features"]["worker_free_account_generation_capacity_v1"] is True
+    assert payload["features"]["worker_upgrade_warmup_fifo_v1"] is True
+    assert payload["features"]["worker_generation_queue_deadline_v1"] is True
+    assert payload["features"]["worker_proxy_live_probe_v1"] is True
+    assert payload["features"]["worker_physical_window_generation_capacity_separation_v1"] is True
+    assert "worker-free-account-generation-capacity-v1" in payload["server"]["feature_revision"]
+    assert "worker-upgrade-warmup-fifo-v1" in payload["server"]["feature_revision"]
+    assert "worker-proxy-live-probe-v1" in payload["chrome_bridge"]["build_revision"]
     assert payload["protocols"]["realtime_voice"] == LIVE_PROTOCOL_VERSION
 
 
