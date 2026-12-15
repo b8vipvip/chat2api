@@ -123,6 +123,47 @@ assert.equal(blockedAfterMutationRestart.busy,true,
 assert.equal(blockedAfterMutationRestart.reason,"composer_mutation_in_progress");
 await afterMutationRestart.releaseMutationLease("req_writing_e",persistedMutation.token,senderA);
 
+// A terminal/ambiguous leftover is a persistent profile-wide blocker, not
+// merely a local standby classification.
+assert.equal(await afterMutationRestart.markComposerDirty(11,"req_writing_f","submission-outcome-unconfirmed",42),true);
+const dirtyRestart=makeContext();
+assert.equal(dirtyRestart.snapshot().dirty_composer_tabs,1,
+  "dirty composer quarantine survives an MV3 service-worker restart");
+const blockedByDirty=await dirtyRestart.tryAcquireWindowPermit("must-not-open");
+assert.equal(blockedByDirty.busy,true);
+assert.equal(blockedByDirty.reason,"profile_composer_dirty");
+const blockedOtherRequest=await dirtyRestart.acquireMutationLease("req_writing_g","request-compose-submit",senderB);
+assert.equal(blockedOtherRequest.busy,true);
+assert.equal(blockedOtherRequest.reason,"profile_composer_dirty");
+const blockedSameTabWrite=await dirtyRestart.acquireMutationLease("req_writing_h","request-compose-submit",senderA);
+assert.equal(blockedSameTabWrite.busy,true,
+  "a dirty tab cannot begin another prompt write before exact recovery");
+const exactCleanup=await dirtyRestart.acquireMutationLease(
+  "req_writing_f","draft-cleanup:request-failed-before-submit",senderA,
+);
+assert.equal(exactCleanup.ok,true,
+  "the dirty tab may acquire the cleanup-only recovery lease for its exact prior request");
+await dirtyRestart.releaseMutationLease("req_writing_f",exactCleanup.token,senderA);
+assert.equal(await dirtyRestart.clearDirtyComposer(11),true);
+const afterDirtyRecovery=await dirtyRestart.tryAcquireWindowPermit("safe-after-cleanup");
+assert.equal(afterDirtyRecovery.ok,true);
+await dirtyRestart.releaseWindowPermit(afterDirtyRecovery.token);
+
+// During a window-create preflight, exact cleanup may run while ordinary
+// prompt mutations remain blocked by the creation permit.
+const preflightPermit=await dirtyRestart.tryAcquireWindowPermit("preflight-cleanup");
+assert.equal(preflightPermit.ok,true);
+const preflightCleanup=await dirtyRestart.acquireMutationLease(
+  "req_writing_i","draft-cleanup:preflight-owned-draft",senderB,
+);
+assert.equal(preflightCleanup.ok,true);
+const preflightNewWrite=await dirtyRestart.acquireMutationLease(
+  "req_writing_j","request-compose-submit",senderB,
+);
+assert.equal(preflightNewWrite.busy,true);
+await dirtyRestart.releaseMutationLease("req_writing_i",preflightCleanup.token,senderB);
+await dirtyRestart.releaseWindowPermit(preflightPermit.token);
+
 const invalidSender=await restarted.acquireMutationLease("req_bad","request-compose-submit",{tab:{id:12,url:"https://example.com/"}});
 assert.equal(invalidSender.ok,false);
 assert.equal(invalidSender.error,"invalid_composer_mutation_owner");
