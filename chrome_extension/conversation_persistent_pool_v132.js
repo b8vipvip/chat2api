@@ -382,9 +382,11 @@
     return state.runtimeDocumentEpoch.get(tabId) === epoch ? latest : null;
   }
 
-  async function composerOpenBarrier(value) {
+  async function composerOpenBarrier(value, options = {}) {
     // Reconcile and slot allocation share the pool's serial gate. A reserved
     // slot without a fully established route cannot yet prove submission.
+    const allowedRequestId = String(options?.allowUnsubmittedRequestId || "");
+    const allowedTabId = Number(options?.allowTabId);
     const report = (reason, requestCount = 0, failedProofs = 0) => {
       state.composerOpenBarrierDiagnostic = {
         reason, reservations: state.reservations.size,
@@ -394,6 +396,8 @@
         protected_dirty_standby_tabs: state.protectedDirtyStandbyTabs.size,
         uncertain_dirty_standby_tabs: state.uncertainDirtyStandbyTabs.size,
         tracked_requests: requestCount, failed_submit_proofs: failedProofs,
+        allowed_unsubmitted_request: allowedRequestId || null,
+        allowed_request_tab_id: Number.isInteger(allowedTabId) ? allowedTabId : null,
       };
       return reason === "clear";
     };
@@ -432,6 +436,33 @@
       if (Number.isInteger(active?.tab_id)) activeRequestTabs.add(active.tab_id);
     }
     if ([...requests.values()].some(id=>!Number.isInteger(id))) return report("request_tab_unknown", requests.size);
+
+    // Saved-route recovery is the sole exception to the normal rule that an
+    // active request must prove its submit completed before another window
+    // operation can proceed. It may exclude only the exact request owning the
+    // exact tab being reset, and only while that tab is still empty and no UI
+    // mutation has started. The held window permit prevents the request from
+    // acquiring its composer lease until navigation and readiness proof finish.
+    if (allowedRequestId) {
+      if (!Number.isInteger(allowedTabId) || requests.get(allowedRequestId) !== allowedTabId) {
+        return report("allowed_request_tab_mismatch", requests.size, 1);
+      }
+      const routeOwnsTab = Object.values(value.routes || {}).some(route =>
+        String(route?.inflight_request_id || "") === allowedRequestId &&
+        Number(route?.tab_id) === allowedTabId);
+      const active = value.activeRequests?.get?.(allowedRequestId);
+      if (!routeOwnsTab || Number(active?.tab_id) !== allowedTabId) {
+        return report("allowed_request_tab_mismatch", requests.size, 1);
+      }
+      const current = await readDraftStatus(allowedTabId, allowedRequestId);
+      if (current?.ok !== true || current.revision !== 1 ||
+          current.composer_present !== true || current.composer_empty !== true ||
+          current.mutation_pending !== false || current.submission_confirmed === true ||
+          (current.active_request === true && current.active_request_matches !== true)) {
+        return report("allowed_request_not_idle", requests.size, 1);
+      }
+      requests.delete(allowedRequestId);
+    }
 
     const diagnosticTabs = globalThis.__CHAT2API_NATIVE_PAGE_DIAG_TAB_IDS_V1__;
     const idleChatTabs = windows.flatMap(win => (Array.isArray(win.tabs) ? win.tabs : [])
