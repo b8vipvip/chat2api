@@ -121,6 +121,12 @@
   }
 
   async function markProfileComposerClean() {
+    // A single empty DOM frame can precede ChatGPT draft restoration. Require
+    // four stable empty observations before clearing the profile-wide blocker.
+    for (let sample = 0; sample < 4; sample += 1) {
+      if (composerText()) return false;
+      await delay(75);
+    }
     if (composerText()) return false;
     try {
       const result = await chrome.runtime.sendMessage({
