@@ -452,10 +452,14 @@ let proof={ok:true,revision:1,safe_to_open:false,submission_confirmed:false,comp
 const checks=[];
 let physical=[{id:1,tabs:[{id:101},{id:103}]}];
 const barrierContext={state:backgroundPoolState,chrome:{windows:{getAll:async()=>physical}},
+  routerReady:async()=>null,
   readDraftStatus:async(tab,id)=>{checks.push([tab,id]);return proof;}};
 vm.createContext(barrierContext);
 const barrier=vm.runInContext(poolSource.slice(barrierStart,barrierEnd)+"\ncomposerOpenBarrier",barrierContext);
-const router={routes:{a:{inflight_request_id:"req_long",tab_id:101}},activeRequests:new Map(),terminalSettlements:new Map()};
+const router={loaded:true,routes:{a:{inflight_request_id:"req_long",tab_id:101}},activeRequests:new Map(),terminalSettlements:new Map()};
+assert.equal(await barrier({loaded:false,routes:{},activeRequests:new Map(),terminalSettlements:new Map()}),false,
+  "an unhydrated route snapshot must never authorize a new ChatGPT window");
+assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"router_not_ready");
 assert.equal(await barrier(router),false);
 assert.deepEqual(checks[0],[101,"req_long"]);
 proof={ok:true,revision:1,safe_to_open:true,submission_confirmed:true,composer_empty:true,mutation_pending:false};
