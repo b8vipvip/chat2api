@@ -181,6 +181,11 @@ def test_final_worker_fifo_preserves_free_account_limit_without_shrinking_warm_p
             assert snapshot["account_type"] == "free"
             assert snapshot["limit_source"] == "configured-window-count-v59"
             assert snapshot["generation_limit_source"] == "account-free-safety"
+            summary = next(row for row in app.state.registry.summaries() if row["client_id"] == free_id)
+            assert summary["busy"] is True
+            assert summary["account_generation_limit"] == 1
+            assert summary["account_generation_configured_limit"] == 5
+            assert summary["max_concurrency"] == 5
             assert not broker.can_accept(free_id, 1)
 
             second_task = asyncio.create_task(broker.create("req_final_free_2", free_id))
