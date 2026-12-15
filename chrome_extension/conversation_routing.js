@@ -35,11 +35,27 @@
   globalThis[KEY] = state;
 
   const sleepLocal = ms => new Promise(resolve => setTimeout(resolve, ms));
+  async function assertComposerOpenAllowed(reason) {
+    const pool = globalThis.__CHAT2API_PERSISTENT_WINDOW_POOL_V132__;
+    if (typeof pool?.composerOpenBarrier !== "function") {
+      throw new Error("Persistent-pool composer safety barrier is unavailable");
+    }
+    if (!await pool.composerOpenBarrier(state)) {
+      const error = new Error(`Routed ChatGPT window operation deferred: composer state is not safe (${String(reason || "unknown")})`);
+      error.code = "worker_composer_submit_pending";
+      throw error;
+    }
+    return true;
+  }
   const createManagedWindow = (options, reason) => {
     if (typeof globalThis.chat2apiCreateWindowStaggered !== "function") {
       throw new Error("Worker-wide composer/window coordinator is unavailable");
     }
-    return globalThis.chat2apiCreateWindowStaggered(options, { reason, trackComposerReady: true });
+    return globalThis.chat2apiCreateWindowStaggered(options, {
+      reason,
+      trackComposerReady: true,
+      beforeCreate: async () => assertComposerOpenAllowed(reason),
+    });
   };
 
   async function verifyNewComposerEmpty(tabId, timeoutMs = 30000) {
@@ -238,6 +254,7 @@
     const withPermit = globalThis.chat2apiWithComposerWindowPermit;
     if (typeof withPermit !== "function") throw new Error("Worker-wide composer/window coordinator is unavailable");
     const ready = await withPermit("routed-window-navigation", async ({ registerPendingWindow }) => {
+      await assertComposerOpenAllowed("routed-window-navigation");
       await chrome.tabs.update(route.tab_id, { url: NEW_CHAT_URL, active: true });
       if (!await registerPendingWindow(route.tab_id, route.window_id, "routed-window-navigation")) {
         throw new Error("Routed navigation could not register its composer-empty verification lease");
