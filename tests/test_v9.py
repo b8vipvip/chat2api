@@ -97,4 +97,4 @@ def test_extension_does_not_steal_os_window_focus_and_can_create_worker_window()
     assert "trackComposerReady: true" in tabs
     assert "composerOpenBarrier(router)" in tabs
     assert "beforeCreate: async () =>" in tabs
-    assert "two composer-empty samples" in tabs
+    assert "four composer-empty samples" in tabs
