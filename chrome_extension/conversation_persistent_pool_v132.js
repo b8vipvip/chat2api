@@ -711,8 +711,12 @@
       return { rows, checked: 0, failed: 0, closed: 0, deferred: 0, skipped: true, skip_reason: "runtime_preflight_unavailable" };
     }
     const now = Date.now();
-    const pending = unassignedWindowRows(rows, value).filter(row =>
-      row.routable && row.runtime_ready !== true
+    const activePhysicalWindows = busyWindowIds(value);
+    // Verify every idle managed ChatGPT page, including route-owned pages.
+    // A browser restart clears the in-memory runtime-ready cache, but a stale
+    // route tab can still be loading the shared profile draft in the background.
+    const pending = rows.filter(row =>
+      row.routable && row.runtime_ready !== true && !activePhysicalWindows.has(row.window_id)
     );
     // Chrome's 'loading' state and the first seconds after 'complete' are
     // normal navigation, not runtime corruption. The v71 preflight may reload
@@ -1355,10 +1359,11 @@
       let physical = await physicalWindows();
       const runtimeValidation = await validateIdleRuntime(value, physical, "request-admission-v152");
       let rows = runtimeValidation.rows;
-      const unverifiedStandbys = unassignedWindowRows(rows, value).filter(row =>
-        row.routable && row.runtime_ready !== true
+      const activePhysicalWindows = busyWindowIds(value);
+      const unverifiedIdleWindows = rows.filter(row =>
+        row.routable && row.runtime_ready !== true && !activePhysicalWindows.has(row.window_id)
       );
-      if (unverifiedStandbys.length) {
+      if (unverifiedIdleWindows.length) {
         const pending = new Error("A managed ChatGPT window is still loading or has not passed the composer-empty proof");
         pending.code = "worker_window_runtime_pending";
         pending.retry_after_ms = 1500;
