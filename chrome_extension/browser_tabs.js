@@ -53,7 +53,22 @@
       url: "https://chatgpt.com/",
       focused: false,
       type: "normal",
-    }, { reason: "browser-tabs-automation-fallback", trackComposerReady: true });
+    }, {
+      reason: "browser-tabs-automation-fallback",
+      trackComposerReady: true,
+      beforeCreate: async () => {
+        const pool = globalThis.__CHAT2API_PERSISTENT_WINDOW_POOL_V132__;
+        const router = globalThis.__CHAT2API_CONVERSATION_ROUTING_V1__;
+        if (typeof pool?.composerOpenBarrier !== "function" || !router) {
+          throw new Error("Persistent-pool composer safety barrier is unavailable for browser fallback");
+        }
+        if (!await pool.composerOpenBarrier(router)) {
+          const error = new Error("Browser fallback window deferred until every existing managed composer is verified empty");
+          error.code = "worker_composer_submit_pending";
+          throw error;
+        }
+      },
+    });
     if (!created?.id) throw new Error("Chrome did not create a ChatGPT automation window");
     let tab = Array.isArray(created.tabs) ? created.tabs.find(item => Number.isInteger(item.id)) : null;
     if (!tab) {
