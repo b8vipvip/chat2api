@@ -331,6 +331,7 @@
     let ownership = null;
     let mutationLease = null;
     let submissionAttempted = false;
+    let preflightRejected = false;
     try {
       const baseline = await stableBaseline();
       const input = await waitForComposer();
@@ -341,6 +342,7 @@
       mutationLease = await ownership.acquireUiMutationLease(active.requestId, "image-compose-submit", 60000);
       mutationLease.assertActive();
       if (composerText(input)) {
+        preflightRejected = true;
         await ownership.markProfileComposerDirty?.(active.requestId, "image-preflight-composer-not-empty");
         throw new Error("Image request refused to overwrite a non-empty ChatGPT composer");
       }
@@ -436,13 +438,13 @@
         const current = normalize(composerText(composer()));
         const target = normalize(prompt);
         if (!current) {
-          await ownership.markProfileComposerClean?.().catch?.(() => false);
-        } else if (!submissionAttempted && !generationIndicator()
+          await ownership.markProfileComposerClean?.();
+        } else if (!preflightRejected && !submissionAttempted && !generationIndicator()
             && (target.startsWith(current) || current.startsWith(target))) {
           const input = composer();
           if (input) setText(input, "");
           if (await waitForComposerEmpty(4000)) {
-            await ownership.markProfileComposerClean?.().catch?.(() => false);
+            await ownership.markProfileComposerClean?.();
           } else {
             await ownership.markProfileComposerDirty?.(active.requestId, "image-unsubmitted-prompt-cleanup-failed");
           }
