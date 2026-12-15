@@ -127,9 +127,16 @@
     if (typeof pool?.composerOpenBarrier !== "function" || !router) {
       throw new Error("Persistent-pool composer safety barrier is unavailable for saved-route recovery");
     }
+    const requestId = String(route?.inflight_request_id || "");
+    if (!requestId) {
+      throw new Error("Saved-route recovery requires the exact active request that owns this tab");
+    }
     return withPermit(reason, async ({ registerPendingWindow }) => {
-      if (!await pool.composerOpenBarrier(router)) {
-        const error = new Error("Saved-route navigation deferred until every managed composer is verified empty");
+      if (!await pool.composerOpenBarrier(router, {
+        allowUnsubmittedRequestId: requestId,
+        allowTabId: tabId,
+      })) {
+        const error = new Error("Saved-route navigation deferred until every managed composer is verified empty and its exact request tab is idle");
         error.code = "worker_composer_submit_pending";
         throw error;
       }
