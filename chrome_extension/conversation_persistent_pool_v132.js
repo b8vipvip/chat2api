@@ -644,7 +644,7 @@
       : chrome.windows.create.bind(chrome.windows);
     const created = await createWindow(
       { url: NEW_CHAT_URL, focused: false, type: "normal" },
-      { reason: `persistent-window-pool-v132:${reason}`, trackComposerReady: true, beforeCreate: async () => {
+      { reason: `persistent-window-pool-v132:${reason}`, trackComposerReady: true, deferIfBusy: true, beforeCreate: async () => {
         if (!await composerOpenBarrier(router())) {
           const error = new Error("Worker window opening deferred until all managed composers are empty and request mutation is settled");
           error.code = "worker_composer_submit_pending";
