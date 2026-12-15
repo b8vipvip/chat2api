@@ -784,8 +784,8 @@
     // Ignore stale reservation/route IDs that no longer identify an open physical window.
     const physicalBusyIds = new Set([...busy].filter(id => physicalIds.has(id)));
     const physicalBusyCount = physicalBusyIds.size;
-    // Dirty composer tabs remain physically present but unavailable. Terminal
-    // automation-owned drafts may be quarantined; human/unknown drafts stay protected.
+    // Dirty composer tabs remain physically present but unavailable. Only
+    // terminal automation-owned residue may be cleared; other residue blocks the profile.
     const dirtyIds = new Set(rows
       .filter(row => state.dirtyStandbyTabs.has(row.tab_id))
       .map(row => row.window_id));
