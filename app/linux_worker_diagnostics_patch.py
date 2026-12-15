@@ -12,7 +12,7 @@ from fastapi.responses import Response
 from .admin_auth import SESSION_COOKIE
 
 
-PATCH_VERSION = "0.22.23"
+PATCH_VERSION = "0.22.24"
 STABLE_TABLE_ASSET = "/assets/chat2api-linux-worker-stable-table-v22-19.js"
 BOOTSTRAP_PATH = "/bootstrap/linux-worker.sh"
 MAX_DIAGNOSTICS_BYTES = 50 * 1024 * 1024
