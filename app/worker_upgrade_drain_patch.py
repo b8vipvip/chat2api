@@ -138,15 +138,15 @@ def install_worker_upgrade_drain_patch(app: FastAPI) -> FastAPI:
         return True
 
     def routing_maintenance_active(client_id: str) -> bool:
+        if not maintenance_active(str(client_id)):
+            return False
         client = registry.clients.get(str(client_id))
         if client is None:
             return False
         metadata = getattr(client, "metadata", None)
         metadata = dict(metadata) if isinstance(metadata, dict) else {}
         marker = metadata.get("worker_maintenance")
-        if not isinstance(marker, dict) or marker.get("active") is not True:
-            return False
-        phase = str(marker.get("phase") or "draining").strip().lower()
+        phase = str(marker.get("phase") or "draining").strip().lower() if isinstance(marker, dict) else "draining"
         return phase != "warmup"
 
     def set_maintenance(client_id: str, marker: dict[str, Any]) -> None:
