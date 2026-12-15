@@ -324,31 +324,37 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
         configured = worker_window_count(client_id)
         account = account_generation_snapshot(client_id)
         account_type = str(account.get("account_type") or "unknown").lower()
-        limit = worker_limit(client_id)
+        generation_limit = worker_limit(client_id)
         used = used_units(client_id)
         remaining = rate_limit_remaining(client_id)
         evidence = verified_window_capacity(client_id)
-        limit_source = (
+        generation_limit_source = (
             "account-free-safety"
-            if account_type == "free" and limit < configured
+            if account_type == "free" and generation_limit < configured
             else "configured-window-count-v59"
         )
         return {
             "verified_pool_capacity": evidence,
-            "limit_units": limit,
-            "configured_limit_units": worker_window_count(client_id),
-            "window_count": worker_window_count(client_id),
-            "configured_window_count": worker_window_count(client_id),
-            "baseline_total_window_target": worker_window_count(client_id),
+            # Keep the legacy limit_units field physical: other window-pool
+            # consumers use it to describe the warm browser pool. Admission
+            # uses generation_limit_units, which may be lower for Free accounts.
+            "limit_units": configured,
+            "generation_limit_units": generation_limit,
+            "generation_available_units": max(0, generation_limit - used),
+            "configured_limit_units": configured,
+            "window_count": configured,
+            "configured_window_count": configured,
+            "baseline_total_window_target": configured,
             "dynamic_window_buffer": 0,
             "standby_admission_permits": 0,
             "verified_ready_required_when_fresh": True,
             "used_units": used,
-            "available_units": max(0, limit - used),
+            "available_units": max(0, configured - used),
             "active_requests": used,
             "request_weights": dict(broker.client_active_requests.get(str(client_id), {}) or {}),
             "queued_requests": queue_depth(client_id),
-            "limit_source": limit_source,
+            "limit_source": "configured-window-count-v59",
+            "generation_limit_source": generation_limit_source,
             "worker_explicit_limit": str(client_id) in config["workers"],
             "account_type": account_type,
             "account_generation_limit": limit,
