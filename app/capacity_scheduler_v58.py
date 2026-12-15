@@ -406,7 +406,7 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
                     "server_api_fifo_revision": 58,
                     "capacity_queue_mode": "server-worker-fifo-v147",
                     "capacity_queue_scheduler": "oldest-request-worker-capacity-v147",
-                    "account_generation_account_type": capacity_snapshot(client_id)["account_type"],
+                    "account_generation_account_type": str(account_generation_snapshot(client_id).get("account_type") or "unknown").lower(),
                     "account_generation_limit": worker_limit(client_id),
                     "account_generation_configured_limit": worker_baseline_total(client_id),
                     "extension_capacity_limit_units": worker_limit(client_id),
