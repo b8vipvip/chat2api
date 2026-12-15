@@ -172,3 +172,64 @@ def test_active_image_and_voice_prompt_writers_share_the_profile_window_lock():
     write = request.index("await writePrompt(active, prompt)")
     assert write < request.index("finishWriting()", write) < request.index('runDispatchStage(active, "submit_and_confirm"')
     assert request.index("beginRepair?.()") < request.index("await rewriteDriftedDraft(active, current)")
+
+
+def test_idle_prompt_cleanup_in_chromium_editors():
+    """Exercise native deletion, input events and the real preflight listener."""
+    from playwright.sync_api import sync_playwright
+
+    bootstrap = """
+      const chrome = {
+        runtime: {
+          onMessage: {addListener() {}, removeListener() {}},
+          async sendMessage(message) {
+            if (message.type === "chat2api.draft.can-clear-idle") return {ok: window.approved};
+            if (message.type === "chat2api.composer-profile.acquire") window.acquires++;
+            return {ok: false};
+          },
+        },
+        storage: {local: {get: async () => ({})}, onChanged: {addListener() {}}},
+      };
+      window.__CHAT2API_REQUEST_CONTENT_V5__ = {active:null, listener() {}};
+      window.acquires = window.sends = window.edits = 0;
+      window.approved = false;
+      document.querySelector("#prompt-textarea").addEventListener("input", () => window.edits++);
+      document.querySelector("button").addEventListener("click", () => window.sends++);
+      window.verifyIdle = () => new Promise(resolve => {
+        window.__CHAT2API_DRAFT_MANAGED_RECOVERY_V55__.listener(
+          {type:"chat2api.draft.pool-status", recover:true, backgroundSettle:true}, {}, resolve);
+      });
+    """
+    scripts = "\n".join(text("chrome_extension/" + name) for name in (
+        "content_login_v27.js", "content_request_hygiene_v42.js",
+        "content_draft_ownership_v43.js", "content_draft_managed_recovery_v55.js",
+    ))
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        try:
+            for markup in (
+                '<textarea id="prompt-textarea">partial prompt</textarea>',
+                '<div contenteditable="true" data-lexical-editor="true" id="prompt-textarea">'
+                '<p>partial prompt</p></div>',
+            ):
+                page = browser.new_page()
+                page.set_content(
+                    '<form data-type="unified-composer">' + markup +
+                    '<button type="button" data-testid="send-button">Send</button></form>'
+                    '<textarea id="unrelated">keep me</textarea>'
+                )
+                page.add_script_tag(content="(() => {\n" + bootstrap + scripts + "\n})();")
+                assert page.evaluate("verifyIdle()")["composer_empty"] is False
+                page.evaluate("window.approved=true; window.__CHAT2API_REQUEST_CONTENT_V5__.active={requestId:'live'}")
+                assert page.evaluate("verifyIdle()")["active_request"] is True
+                assert page.evaluate("edits") == 0
+                page.evaluate("window.__CHAT2API_REQUEST_CONTENT_V5__.active=null")
+                status = page.evaluate("verifyIdle()")
+                assert status["draft_cleanup_reason"] == "idle-pool-residue-cleared"
+                assert status["standby_ready"] is True
+                assert page.evaluate("edits") > 0
+                assert page.evaluate("[sends,acquires]") == [0, 0]
+                assert page.locator("#unrelated").input_value() == "keep me"
+                page.close()
+        finally:
+            browser.close()
