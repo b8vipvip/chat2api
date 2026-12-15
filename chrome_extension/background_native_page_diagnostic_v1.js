@@ -291,6 +291,36 @@
     return {tab,windowId:created.id};
   }
 
+  async function verifyDiagnosticComposerEmpty(tabId,timeoutMs=30000) {
+    const coordinator=globalThis.__CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__;
+    if(typeof coordinator?.markWindowReady!=="function")
+      throw new Error("Worker-wide composer/window coordinator is unavailable during diagnostic readiness");
+    const deadline=Date.now()+Math.max(1000,Number(timeoutMs)||30000);
+    let stableSamples=0;
+    while(Date.now()<deadline){
+      const firstSample=stableSamples===0;
+      const status=await chrome.tabs.sendMessage(tabId,{
+        type:"chat2api.draft.pool-status",
+        recover:firstSample,
+        backgroundSettle:firstSample,
+      }).catch(()=>null);
+      const empty=status?.ok===true&&status.revision===1
+        &&status.composer_present===true&&status.composer_empty===true
+        &&status.standby_ready===true&&status.active_request!==true
+        &&status.mutation_pending!==true;
+      stableSamples=empty?stableSamples+1:0;
+      if(stableSamples>=4){
+        if(!await coordinator.markWindowReady(tabId))
+          throw new Error("Diagnostic composer-empty proof could not release its pending-window lease");
+        return true;
+      }
+      await sleep(150);
+    }
+    const error=new Error("Diagnostic ChatGPT page did not pass four composer-empty samples");
+    error.code="worker_window_composer_not_empty";
+    throw error;
+  }
+
   async function execute(job) {
     const jobId=String(job.job_id||"");
     if(!JOB_RE.test(jobId)||!validUrl(job.conversation_url))
@@ -380,7 +410,11 @@
             !["chatgpt.com","www.chatgpt.com","chat.openai.com"].includes(loaded.hostname)||
             loaded.pathname.replace(/\/$/,"")!==expectedPath)
           throw new Error("diagnostic_conversation_redirected");
-        if(!pageReady){pageReady=true;await progress("page_ready");}
+        if(!pageReady){
+          await verifyDiagnosticComposerEmpty(tab.id);
+          pageReady=true;
+          await progress("page_ready");
+        }
         if(!scanning||[10,25,45].includes(attempt)){
           scanning=true;await progress("assistant_scanning");
         }
