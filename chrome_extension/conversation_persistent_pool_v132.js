@@ -58,9 +58,10 @@
     composerOpenBarrierDiagnostic: null,
     dirtyStandbyTabs: new Set(),
     uncertainDirtyStandbyTabs: new Set(),
-    // Only terminal, automation-owned stale drafts may be quarantined.
-    // Unknown observations demote a dirty tab to protected; neither state
-    // may erase the draft or globally block unrelated standby creation.
+    // Every Worker is automated: a non-empty composer is abnormal state,
+    // never a user draft. The quarantine/protected sets are diagnostic
+    // classifications only; confirmed dirty or uncertain composers both
+    // block every new ChatGPT surface until that page is verified empty.
     replenishableDirtyStandbyTabs: new Set(),
     protectedDirtyStandbyTabs: new Set(),
     reconcilePromise: null,
@@ -1469,8 +1470,8 @@
   }
 
   function applyIdleDraftState(id, message) {
-    // Unknown/unready observations revoke admission, but only actual draft
-    // evidence enters the global window-opening protection set.
+    // This Worker has no manual drafts. Confirmed dirty and unknown composer
+    // observations both revoke admission and block new profile surfaces.
     if (message.dirty === true || message.dirty === null || message.standby_ready === false) {
       state.runtimeDocumentEpoch.set(id, {});
       state.runtimeReadyTabs.delete(id);
