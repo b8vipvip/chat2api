@@ -30,7 +30,18 @@ function makeContext() {
       onRemoved:{addListener:listener=>removedTabListeners.push(listener)},
       onUpdated:{addListener:()=>{}},
     },
-    windows:{onRemoved:{addListener:listener=>removedWindowListeners.push(listener)}},
+    windows:{
+      getAll:async()=> {
+        const grouped=new Map();
+        for(const tab of tabs.values()){
+          const id=Number(tab.windowId);
+          if(!grouped.has(id)) grouped.set(id,[]);
+          grouped.get(id).push({...tab});
+        }
+        return [...grouped].map(([id,items])=>({id,tabs:items}));
+      },
+      onRemoved:{addListener:listener=>removedWindowListeners.push(listener)},
+    },
   };
   const context={chrome,crypto:{randomUUID},URL,Date,Promise,Map,Set,Number,String,Boolean,Math,Array,Object,RegExp,Error};
   vm.runInNewContext(source,context,{filename:"background_composer_window_coordinator_v1.js"});
@@ -82,6 +93,26 @@ assert.equal(await restarted.markWindowReady(22),true);
 const afterReady=await restarted.acquireMutationLease("req_writing_c","request-compose-submit",senderB);
 assert.equal(afterReady.ok,true);
 await restarted.releaseMutationLease("req_writing_c",afterReady.token,senderB);
+
+// Simulate the MV3 service worker stopping after Chrome created a new window
+// but before registerPendingWindow could persist its tab ID.
+const crashPermit=await restarted.tryAcquireWindowPermit("crash-during-create");
+assert.equal(crashPermit.ok,true);
+tabs.set(33,{id:33,windowId:303,url:"https://chatgpt.com/",status:"loading"});
+const afterCreateCrash=makeContext();
+const recoveredCreation=await afterCreateCrash.acquireMutationLease(
+  "req_writing_d","request-compose-submit",senderB,
+);
+assert.equal(recoveredCreation.busy,true);
+assert.equal(recoveredCreation.reason,"new_window_not_verified");
+assert.equal(afterCreateCrash.snapshot().pending_window_verification,1,
+  "a window created immediately before an MV3 restart is rediscovered from the permit baseline");
+assert.equal(await afterCreateCrash.markWindowReady(33),true);
+const recoveredAfterCrash=await afterCreateCrash.acquireMutationLease(
+  "req_writing_d","request-compose-submit",senderB,
+);
+assert.equal(recoveredAfterCrash.ok,true);
+await afterCreateCrash.releaseMutationLease("req_writing_d",recoveredAfterCrash.token,senderB);
 
 const persistedMutation=await restarted.acquireMutationLease("req_writing_d","request-compose-submit",senderA);
 assert.equal(persistedMutation.ok,true);
