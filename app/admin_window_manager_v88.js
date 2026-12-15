@@ -2,7 +2,7 @@
   const KEY = "__CHAT2API_ADMIN_WINDOW_MANAGER_V88__";
   if (globalThis[KEY]) return;
   const state = {
-    revision: 153,
+    revision: 154,
     navigation_revision: 94,
     truth_revision: 90,
     structural_owner: "window-manager-only",
@@ -94,7 +94,7 @@
       section.innerHTML = `
         <div class="panel">
           <div style="display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap">
-            <div><h2 style="margin:0">窗口管理</h2><div class="muted">窗口数量 N 是该 Worker 需要保持打开的物理窗口总数，包含正在执行请求的窗口。N 个窗口全部占用时，新请求进入队列；空闲窗口可直接接待，不会额外创建第 N+1 个窗口。</div></div>
+            <div><h2 style="margin:0">窗口管理</h2><div class="muted">窗口数量 N 是该 Worker 需要保持打开的物理窗口总数。实际生成并发上限还受账号策略限制，可能低于 N（例如 Free 账号同时只执行 1 个生成请求）；达到实际并发上限后，新请求进入队列。空闲物理窗口会继续预热，不会额外创建第 N+1 个窗口。</div></div>
             <button class="action" id="wmRefresh">刷新</button>
           </div>
           <div id="wmTruthStatus" class="muted" style="margin-top:10px"></div>
@@ -207,7 +207,7 @@
     box.replaceChildren();
     const note = document.createElement("div");
     note.className = "muted";
-    note.textContent = "窗口数量 N 是当前打开窗口的总数，包含正在执行请求的窗口。所有 N 个窗口均被占用时新请求排队；空闲窗口可直接分配，不额外保留 N+1 个不可调用窗口。";
+    note.textContent = "窗口数量 N 是保持打开的物理窗口数；实际生成并发上限由账号策略和窗口配置共同决定，可能低于 N（例如 Free 账号同一时间只执行 1 个生成请求）。达到实际并发上限后，新请求排队，空闲窗口仍保持预热。";
     box.appendChild(note);
     for (const worker of state.workers.filter(row => row.online && row.live_verified)) {
       const line = document.createElement("div");
@@ -218,7 +218,8 @@
       const windowCount = Number(worker.window_count || worker.scheduler_baseline_total || 0);
       const queued = Number(worker.scheduler_queued_requests || 0);
       const used = Number(worker.scheduler_used_units || 0);
-      line.textContent = `${worker.device_name || worker.client_id} · 窗口数量 ${windowCount} · 当前窗口 ${total} · 执行 ${inUse} · 空闲 ${idle} · 请求 ${used}/${windowCount} · 排队 ${queued}`;
+      const generationLimit = Number(worker.scheduler_limit_units ?? windowCount);
+      line.textContent = `${worker.device_name || worker.client_id} · 物理窗口 ${windowCount} · 当前窗口 ${total} · 执行 ${inUse} · 空闲 ${idle} · 生成并发 ${used}/${generationLimit} · 排队 ${queued}`;
       box.appendChild(line);
     }
   }
