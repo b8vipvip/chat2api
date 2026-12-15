@@ -120,6 +120,7 @@ def test_active_image_and_voice_prompt_writers_share_the_profile_window_lock():
     image = text("chrome_extension/content_image_v3.js")
     voice = text("chrome_extension/content_voice_v2.js")
     voice_preflight = text("chrome_extension/content_voice_fix_v4.js")
+    coordinator = text("chrome_extension/background_composer_window_coordinator_v1.js")
     image_router = text("chrome_extension/image_routing_v3.js")
     voice_router = text("chrome_extension/audio_routing_v4.js")
 
@@ -140,3 +141,7 @@ def test_active_image_and_voice_prompt_writers_share_the_profile_window_lock():
     assert '"draft-cleanup:voice-preflight"' in voice_preflight
     assert "acquireUiMutationLease" in voice_preflight
     assert "markProfileComposerClean" in voice_preflight
+    assert "const barrierCleanupPurpose = purposeText === \"draft-cleanup:preflight-owned-draft\"" in coordinator
+    assert "mayRunCleanupDuringWindowCheck = barrierCleanupPurpose && Boolean(state.windowPermit)" in coordinator
+    assert "mayVerifyPendingTab = barrierCleanupPurpose" in coordinator
+    assert "draft-cleanup:startup-restored-owned-draft" not in coordinator.split("const barrierCleanupPurpose =",1)[1].split(";",1)[0]
