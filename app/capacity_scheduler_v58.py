@@ -149,6 +149,22 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
     base_publish = broker.publish
     base_send = registry.send
     base_summaries = registry.summaries
+    # The final Worker FIFO is installed after account-generation admission.
+    # Preserve that earlier account policy instead of silently replacing a
+    # Free account's one-generation safety limit with its warm-window count.
+    base_account_generation_limit_for = getattr(broker, "account_generation_limit_for", None)
+    base_account_capacity_snapshot = getattr(broker, "capacity_snapshot", None)
+
+    def account_generation_snapshot(client_id: str) -> dict[str, Any]:
+        if callable(base_account_capacity_snapshot):
+            try:
+                value = base_account_capacity_snapshot(str(client_id))
+                if isinstance(value, dict):
+                    return value
+            except Exception:
+                pass
+        return {}
+
 
     def worker_window_count(client_id: str) -> int:
         row = config["workers"].get(str(client_id)) or {}
@@ -241,10 +257,25 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
         }
 
     def worker_limit(client_id: str) -> int:
-        # One configured window can own one request. The configured window count
-        # therefore remains the request-admission ceiling; idle windows are usable
-        # until all N physical windows are occupied.
-        return worker_window_count(client_id)
+        # Physical warm-window capacity and account generation capacity are
+        # separate. A Free ChatGPT account may keep N warm windows but must only
+        # dispatch one generation at a time; paid/unknown accounts retain the
+        # configured physical limit.
+        configured = worker_window_count(client_id)
+        account = account_generation_snapshot(client_id)
+        if str(account.get("account_type") or "").lower() != "free":
+            return configured
+        raw_limit = account.get("limit_units")
+        if raw_limit is None and callable(base_account_generation_limit_for):
+            try:
+                raw_limit = base_account_generation_limit_for(str(client_id))
+            except Exception:
+                raw_limit = None
+        try:
+            account_limit = max(1, int(raw_limit))
+        except (TypeError, ValueError):
+            account_limit = 1
+        return min(configured, account_limit)
 
     def logical_key() -> str:
         return str(registry.routing_key_context.get() or "master")
@@ -264,10 +295,18 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
         return queue[0] if queue else None
 
     def capacity_snapshot(client_id: str) -> dict[str, Any]:
+        configured = worker_window_count(client_id)
+        account = account_generation_snapshot(client_id)
+        account_type = str(account.get("account_type") or "unknown").lower()
         limit = worker_limit(client_id)
         used = used_units(client_id)
         remaining = rate_limit_remaining(client_id)
         evidence = verified_window_capacity(client_id)
+        limit_source = (
+            "account-free-safety"
+            if account_type == "free" and limit < configured
+            else "configured-window-count-v59"
+        )
         return {
             "verified_pool_capacity": evidence,
             "limit_units": limit,
@@ -283,11 +322,12 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
             "active_requests": used,
             "request_weights": dict(broker.client_active_requests.get(str(client_id), {}) or {}),
             "queued_requests": queue_depth(client_id),
-            "limit_source": "configured-window-count-v59",
+            "limit_source": limit_source,
             "worker_explicit_limit": str(client_id) in config["workers"],
+            "account_type": account_type,
             "account_generation_limit": limit,
-            "account_generation_queue": True,
-            "account_generation_queue_wait_seconds": None,
+            "account_generation_queue": bool(account.get("account_generation_queue", True)),
+            "account_generation_queue_wait_seconds": account.get("account_generation_queue_wait_seconds"),
             "reserve_window_target": 0,
             "current_window_count_includes_active": True,
             "speculative_window_pool": False,
@@ -366,6 +406,9 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
                     "server_api_fifo_revision": 58,
                     "capacity_queue_mode": "server-worker-fifo-v147",
                     "capacity_queue_scheduler": "oldest-request-worker-capacity-v147",
+                    "account_generation_account_type": capacity_snapshot(client_id)["account_type"],
+                    "account_generation_limit": worker_limit(client_id),
+                    "account_generation_configured_limit": worker_baseline_total(client_id),
                     "extension_capacity_limit_units": worker_limit(client_id),
                     "worker_verified_pool_capacity_at_admission": evidence_at_admission,
                     "worker_verified_spare_window_claim": selected_window_id,
