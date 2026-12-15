@@ -45,29 +45,64 @@
 
   async function createAutomationWindow() {
     await beforeWindowCreate("automation-fallback");
-    const created = await chrome.windows.create({
+    const createWindow = globalThis.chat2apiCreateWindowStaggered;
+    if (typeof createWindow !== "function") {
+      throw new Error("Worker-wide composer/window coordinator is unavailable");
+    }
+    const created = await createWindow({
       url: "https://chatgpt.com/",
       focused: false,
       type: "normal",
-    });
+    }, { reason: "browser-tabs-automation-fallback", trackComposerReady: true });
     if (!created?.id) throw new Error("Chrome did not create a ChatGPT automation window");
     let tab = Array.isArray(created.tabs) ? created.tabs.find(item => Number.isInteger(item.id)) : null;
     if (!tab) {
       const tabs = await chrome.tabs.query({ windowId: created.id });
       tab = tabs.find(item => Number.isInteger(item.id)) || null;
     }
-    if (!tab?.id) throw new Error("The ChatGPT automation window contains no usable tab");
-    const ready = await waitForController(tab.id);
-    await chrome.storage.local.set({
-      boundTabId: ready.id,
-      autoBind: false,
-      modelsUpdatedAt: 0,
-      automationTabCreatedAt: new Date().toISOString(),
-      automationWindowId: created.id,
-      automationWindowStrategy: "single-tab-window",
-    });
-    await sendExtensionStatus(false);
-    return ready;
+    if (!tab?.id) {
+      try { await chrome.windows.remove(created.id); } catch (_) {}
+      throw new Error("The ChatGPT automation window contains no usable tab");
+    }
+    try {
+      const ready = await waitForController(tab.id);
+      const coordinator = globalThis.__CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__;
+      if (typeof coordinator?.markWindowReady !== "function") {
+        throw new Error("Worker-wide composer/window coordinator is unavailable during fallback readiness");
+      }
+      const deadline = Date.now() + 30000;
+      let stableSamples = 0;
+      while (Date.now() < deadline) {
+        const status = await chrome.tabs.sendMessage(tab.id, {
+          type: "chat2api.draft.pool-status", recover: true, backgroundSettle: true,
+        }).catch(() => null);
+        const empty = status?.ok === true && status.revision === 1
+          && status.composer_present === true && status.composer_empty === true
+          && status.standby_ready === true && status.active_request !== true
+          && status.mutation_pending !== true;
+        stableSamples = empty ? stableSamples + 1 : 0;
+        if (stableSamples >= 2) {
+          await coordinator.markWindowReady(tab.id);
+          await chrome.storage.local.set({
+            boundTabId: ready.id,
+            autoBind: false,
+            modelsUpdatedAt: 0,
+            automationTabCreatedAt: new Date().toISOString(),
+            automationWindowId: created.id,
+            automationWindowStrategy: "single-tab-window",
+          });
+          await sendExtensionStatus(false);
+          return ready;
+        }
+        await sleep(150);
+      }
+      const error = new Error("Automation fallback window did not pass two composer-empty samples");
+      error.code = "worker_window_composer_not_empty";
+      throw error;
+    } catch (error) {
+      try { await chrome.windows.remove(created.id); } catch (_) {}
+      throw error;
+    }
   }
 
   resolveTargetTab = async function resolveBrowserTarget() {
