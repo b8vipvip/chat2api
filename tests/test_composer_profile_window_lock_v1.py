@@ -1,0 +1,107 @@
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def text(path: str) -> str:
+    return (ROOT / path).read_text(encoding="utf-8")
+
+
+def test_profile_coordinator_loads_before_every_window_creator():
+    entry = text("chrome_extension/background_entry.js")
+    coordinator = text("chrome_extension/background_composer_window_coordinator_v1.js")
+    stagger = text("chrome_extension/background_window_open_stagger_v85.js")
+
+    assert entry.index('"background_composer_window_coordinator_v1.js"') < entry.index(
+        '"background_window_open_stagger_v85.js"'
+    ) < entry.index('"conversation_routing.js"')
+    for token in (
+        "chrome?.storage?.session",
+        "acquireMutationLease",
+        "tryAcquireWindowPermit",
+        "registerPendingWindow",
+        "markWindowReady",
+        "pendingWindows",
+        "dirtyTabs",
+        "markComposerDirty",
+        "clearDirtyComposer",
+        "profile_composer_dirty",
+        "another_tab_is_writing_composer",
+        "baseline_tab_ids",
+        "recoverPersistedWindowPermit",
+        "WINDOW_RECOVERY_GRACE_MS",
+    ):
+        assert token in coordinator
+    assert "chat2apiWithComposerWindowPermit" in stagger
+    assert "return withComposerWindowPermit(reason" in stagger
+    assert "deferIfBusy = false" in stagger
+    assert "if (deferIfBusy)" in stagger
+    assert "deferIfBusy: true" in text("chrome_extension/conversation_persistent_pool_v132.js")
+    assert stagger.index("await meta.beforeCreate()") < stagger.index("chrome.windows.create(options)")
+    assert stagger.index("chrome.windows.create(options)") < stagger.index("registerPendingWindow(tab.id")
+    assert "releaseWindowPermit(token)" in stagger
+
+
+def test_composer_mutation_lease_is_worker_wide_and_survives_failed_request_cleanup():
+    ownership = text("chrome_extension/content_draft_ownership_v43.js")
+    request = text("chrome_extension/content_request_v6.js")
+    coordinator = text("chrome_extension/background_composer_window_coordinator_v1.js")
+
+    assert '"chat2api.composer-profile.acquire"' in ownership
+    assert '"chat2api.composer-profile.renew"' in ownership
+    assert '"chat2api.composer-profile.release"' in ownership
+    assert "lease.profileLease?.renew?.()" in ownership
+    assert "profileLease" in ownership
+    assert "active.profileComposerLease = uiMutationLease.profileLease" in request
+    assert "uiMutationLease.release({ deferProfileRelease: true })" in request
+    cleanup = request.index("cleanupFailedRequest?.(active)")
+    release = request.index("active.profileComposerLease?.release?.()", cleanup)
+    assert cleanup < release
+    assert "ref_count" in coordinator
+    assert "MUTATION_TTL_MS" in coordinator
+    assert "setInterval(() => { void lease.renew(); }, 30000)" in ownership
+    assert "chat2api.composer-profile.mark-dirty" in ownership
+    assert "chat2api.composer-profile.mark-clean" in ownership
+    assert "submission-outcome-unconfirmed" in ownership
+    assert "await preserveDirty(" in ownership
+    assert "dirty_tabs: [...state.dirtyTabs.values()]" in coordinator
+    assert "state.mutation = previous" in coordinator
+    assert "state.windowPermit = previous" in coordinator
+    assert "state.dirtyTabs.set(id, previous)" in coordinator
+
+
+def test_every_managed_pool_and_route_page_is_verified_empty_before_prompt_mutation():
+    pool = text("chrome_extension/conversation_persistent_pool_v132.js")
+    routing = text("chrome_extension/conversation_routing.js")
+    browser_tabs = text("chrome_extension/browser_tabs.js")
+
+    assert "trackComposerReady: true" in pool
+    assert "await coordinator.markWindowReady(id)" in pool
+    assert "const unverifiedIdleWindows = rows.filter(row =>" in pool
+    assert "if (unverifiedIdleWindows.length)" in pool
+    assert "Verify every idle managed ChatGPT page, including route-owned pages." in pool
+    assert "chat2apiWithComposerWindowPermit" in pool
+    assert "composerOpenBarrier(router())" in pool
+    assert "markComposerDirty" in pool
+    assert "clearDirtyComposer" in pool
+    assert "chrome.windows.create.bind(chrome.windows)" not in pool
+    assert "trackComposerReady: true" in routing
+    assert "verifyNewComposerEmpty(tab.id)" in routing
+    assert "assertComposerOpenAllowed(reason)" in routing
+    assert 'assertComposerOpenAllowed("routed-window-navigation")' in routing
+    assert "chrome.windows.create(options)" not in browser_tabs
+    assert "trackComposerReady: true" in browser_tabs
+    assert "two composer-empty samples" in browser_tabs
+    assert "composerOpenBarrier(router)" in browser_tabs
+    assert "beforeCreate: async () =>" in browser_tabs
+
+
+def test_stagger_is_the_only_direct_chrome_window_creator():
+    entry = text("chrome_extension/background_entry.js")
+    imported = re.findall(r'"([^"]+\.js)"', entry)
+    direct_creators = [
+        path for path in imported
+        if "chrome.windows.create" in text(f"chrome_extension/{path}")
+    ]
+    assert direct_creators == ["background_window_open_stagger_v85.js"]
