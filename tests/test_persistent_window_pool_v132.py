@@ -152,6 +152,19 @@ def test_saved_conversation_is_validated_after_slot_reassignment_without_losing_
     assert 'prewarmed_windows: true' in source
 
 
+def test_active_route_window_is_never_reloaded_by_request_admission_preflight() -> None:
+    source = text("chrome_extension/conversation_persistent_pool_v132.js")
+    claim = source.index("async function claimSlotForRequest(message)")
+    active_guard = source.index("const activeRouteRequestId = String(route.inflight_request_id || \"\")", claim)
+    busy_guard = source.index("if (existing && activeRouteRequestId && activeRouteRequestId !== incomingRequestId)", active_guard)
+    active_branch = source.index("if (existing && activeRouteRequestId)", busy_guard)
+    preflight_branch = source.index("else if (existing)", active_branch)
+    preflight = source.index("await ensureRuntimeCurrent(existing.id)", preflight_branch)
+    assert claim < active_guard < busy_guard < active_branch < preflight_branch < preflight
+    assert "Never run a reload-capable runtime preflight on a route that already" in source
+    assert "worker_request_window_busy" in source
+
+
 def test_capacity_control_uses_persistent_pool_as_window_authority() -> None:
     source = text("chrome_extension/background_capacity_control_v35.js")
     assert '__CHAT2API_PERSISTENT_WINDOW_POOL_V132__' in source
