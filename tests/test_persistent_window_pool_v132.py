@@ -268,8 +268,9 @@ def test_dirty_standby_blocks_profile_window_creation_until_composer_is_empty() 
     assert 'draft.safe_to_quarantine === true' in source
     assert "trackComposerReady: true" in source
     assert "await coordinator.markWindowReady(id)" in source
-    assert "const unverifiedStandbys = unassignedWindowRows(rows, value).filter(row =>" in source
-    assert "if (unverifiedStandbys.length)" in source
+    assert "const unverifiedIdleWindows = rows.filter(row =>" in source
+    assert "if (unverifiedIdleWindows.length)" in source
+    assert "Verify every idle managed ChatGPT page, including route-owned pages." in source
     assert "chat2apiWithComposerWindowPermit" in source
 
 
