@@ -46,6 +46,7 @@ async function routeScenario({stale = false, strict = true} = {}) {
   const ctx={chrome,URL,setTimeout:boundedTimer,clearTimeout,Date,Math,Number,Promise,console,
     ensureContent:async()=>true,trySendSocket:async event=>{diagnostics.push(event)},
     sendExtensionStatus:async()=>true,resolveTargetTab:async()=>({id:101,windowId:100,url:"https://chatgpt.com/"}),
+    __CHAT2API_PERSISTENT_WINDOW_POOL_V132__:{composerOpenBarrier:async()=>true},
     __CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__:{
       pending:new Set(),
       async registerPendingWindow(token,tabId,windowId){this.pending.add(tabId);return true;},
