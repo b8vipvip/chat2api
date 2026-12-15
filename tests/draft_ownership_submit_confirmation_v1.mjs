@@ -251,11 +251,15 @@ const leaseEnd = source.indexOf("  function visible(", leaseStart);
 assert.ok(leaseStart >= 0 && leaseEnd > leaseStart, "missing shared UI mutation lease helpers");
 const leaseState = {uiMutationLease: null};
 const leaseV5 = {active: null};
-const profileLeaseState = {lease:null,refCount:0,token:"profile-lock-token"};
+const profileLeaseState = {lease:null,refCount:0,token:"profile-lock-token",renewCount:0};
+let heartbeatCallback = null;
+const clearedHeartbeats = new Set();
 const leaseContext = {
   state: leaseState,
   v5: leaseV5,
   delay: ms => new Promise(resolve => setTimeout(resolve, ms)),
+  setInterval: callback => { heartbeatCallback = callback; return 1; },
+  clearInterval: id => { clearedHeartbeats.add(id); },
   chrome: {runtime:{sendMessage:async message => {
     if (message.type === "chat2api.composer-profile.acquire") {
       if (!profileLeaseState.lease) {
@@ -270,8 +274,10 @@ const leaseContext = {
       return {ok:false,busy:true,reason:"another_tab_is_writing_composer"};
     }
     if (message.type === "chat2api.composer-profile.renew") {
-      return profileLeaseState.lease?.requestId === message.requestId
-        && profileLeaseState.lease?.token === message.token ? {ok:true} : {ok:false,lost:true};
+      const ok = profileLeaseState.lease?.requestId === message.requestId
+        && profileLeaseState.lease?.token === message.token;
+      if (ok) profileLeaseState.renewCount += 1;
+      return ok ? {ok:true} : {ok:false,lost:true};
     }
     if (message.type === "chat2api.composer-profile.release") {
       if (profileLeaseState.lease?.requestId !== message.requestId
@@ -290,6 +296,13 @@ vm.runInNewContext(
 );
 const {acquireUiMutationLease, cancelUiMutationLease} = leaseContext.leaseProbe;
 const firstLease = await acquireUiMutationLease("req_write", "write-submit", 1000);
+assert.equal(typeof heartbeatCallback, "function",
+  "profile lease starts an independent heartbeat for long native writes/uploads");
+const renewBeforeHeartbeat = profileLeaseState.renewCount;
+heartbeatCallback();
+await new Promise(resolve => setTimeout(resolve, 0));
+assert.ok(profileLeaseState.renewCount > renewBeforeHeartbeat,
+  "the heartbeat renews the Worker-wide lease even without a UI assertion");
 assert.equal(firstLease.assertActive(), true);
 assert.equal(cancelUiMutationLease("other_request"), false);
 let secondLeaseAcquired = false;
@@ -307,6 +320,8 @@ leaseV5.active = {requestId: "req_other_active"};
 assert.throws(() => secondLease.assertActive(), /another active request/);
 leaseV5.active = null;
 secondLease.release();
+assert.ok(clearedHeartbeats.has(1),
+  "releasing the last profile lease stops its renewal heartbeat");
 assert.equal(leaseState.uiMutationLease, null);
 assert.equal(profileLeaseState.lease, null,
   "the profile-wide lease must release only after the last local/reentrant owner exits");
@@ -322,6 +337,31 @@ assert.ok(source.includes("state.acquireUiMutationLease = acquireUiMutationLease
 assert.ok(requestSource.includes("acquireUiMutationLease?.("));
 assert.ok(requestSource.includes("cancelUiMutationLease?.(message.requestId)"));
 assert.ok(requestSource.includes("assertUiMutationLease(active);"));
+assert.ok(source.includes('"chat2api.composer-profile.mark-dirty"'));
+assert.ok(source.includes('"chat2api.composer-profile.mark-clean"'));
+assert.ok(source.includes('await preserveDirty("submission-outcome-unconfirmed")'));
+assert.ok(source.includes("await markProfileComposerClean()"));
+
+const cleanupStart = source.indexOf("  async function cleanupFailedRequest(active) {");
+const cleanupEnd = source.indexOf("  async function startupRecovery() {", cleanupStart);
+assert.ok(cleanupStart >= 0 && cleanupEnd > cleanupStart);
+const dirtyCalls = [];
+const cleanupContext = {
+  composerText: () => "unsent prompt residue",
+  submissionConfirmed: () => false,
+  getRecord: async () => ({request_id:"req_ambiguous",status:"draft_written"}),
+  updateRecord: async () => true,
+  markProfileComposerDirty: async (id,reason) => {dirtyCalls.push({id,reason});return true;},
+};
+const cleanup = vm.runInNewContext(
+  source.slice(cleanupStart,cleanupEnd)+"\\ncleanupFailedRequest",
+  cleanupContext,
+);
+const ambiguous = await cleanup({requestId:"req_ambiguous",prompt:"unsent prompt residue",submitStartedAt:123});
+assert.equal(ambiguous.reason,"submission-outcome-unconfirmed");
+assert.deepEqual(dirtyCalls,[{id:"req_ambiguous",reason:"submission-outcome-unconfirmed"}],
+  "an ambiguous submit with non-empty composer persists a profile-wide dirty marker");
+
 const humanStart = source.indexOf("  function noteHumanComposerInteraction(event) {");
 const humanEnd = source.indexOf("  for (const type of", humanStart);
 const humanHandler = source.slice(humanStart, humanEnd);
