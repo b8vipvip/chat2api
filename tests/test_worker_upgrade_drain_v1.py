@@ -224,14 +224,14 @@ def test_worker_upgrade_stays_in_warmup_until_a_fresh_ready_window_is_reported()
             "expires_at_epoch": time.time() + 30,
         },
         "worker_pool_admission_revision": 224,
-        "worker_pool_login_ready": False,
-        "worker_pool_ready_window_ids": [],
+        "worker_pool_login_ready": True,
+        "worker_pool_ready_window_ids": ["stale-window-before-upgrade"],
     })
     registry = SimpleNamespace(
         clients={"ext_test": client},
         chatgpt_routing_ready=lambda client_id: True,
         online_client_ids=lambda: ["ext_test"],
-        worker_pool_capacity_received_at={},
+        worker_pool_capacity_received_at={"ext_test": time.monotonic()},
     )
     broker = SimpleNamespace(client_active_requests={"ext_test": {}}, client_requests={}, requests={})
 
