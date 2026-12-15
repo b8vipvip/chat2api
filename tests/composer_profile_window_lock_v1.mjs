@@ -42,32 +42,32 @@ assert.ok(coordinator,"coordinator singleton must initialize");
 const senderA={tab:{id:11,url:"https://chatgpt.com/"}};
 const senderB={tab:{id:12,url:"https://chatgpt.com/"}};
 
-const first=await coordinator.acquireMutationLease("req_write_a","request-compose-submit",senderA);
+const first=await coordinator.acquireMutationLease("req_writing_a","request-compose-submit",senderA);
 assert.equal(first.ok,true);
 const blockedWindow=await coordinator.tryAcquireWindowPermit("pool-standby");
 assert.equal(blockedWindow.ok,false);
 assert.equal(blockedWindow.reason,"composer_mutation_in_progress");
-const blockedOtherTab=await coordinator.acquireMutationLease("req_write_b","request-compose-submit",senderB);
+const blockedOtherTab=await coordinator.acquireMutationLease("req_writing_b","request-compose-submit",senderB);
 assert.equal(blockedOtherTab.ok,false);
 assert.equal(blockedOtherTab.busy,true);
 
-const reentrant=await coordinator.acquireMutationLease("req_write_a","draft-cleanup",senderA);
+const reentrant=await coordinator.acquireMutationLease("req_writing_a","draft-cleanup",senderA);
 assert.equal(reentrant.ok,true);
 assert.equal(reentrant.token,first.token);
-await coordinator.releaseMutationLease("req_write_a",first.token,senderA);
+await coordinator.releaseMutationLease("req_writing_a",first.token,senderA);
 assert.equal((await coordinator.tryAcquireWindowPermit("still-held")).busy,true,
   "a reentrant profile lease remains held until every local owner releases");
-await coordinator.releaseMutationLease("req_write_a",reentrant.token,senderA);
+await coordinator.releaseMutationLease("req_writing_a",reentrant.token,senderA);
 
 const permit=await coordinator.tryAcquireWindowPermit("pool-standby");
 assert.equal(permit.ok,true);
-const blockedDuringCreate=await coordinator.acquireMutationLease("req_write_c","request-compose-submit",senderB);
+const blockedDuringCreate=await coordinator.acquireMutationLease("req_writing_c","request-compose-submit",senderB);
 assert.equal(blockedDuringCreate.busy,true);
 assert.equal(blockedDuringCreate.reason,"window_creation_in_progress");
 assert.equal(await coordinator.registerPendingWindow(permit.token,22,202,"pool-standby"),true);
 assert.equal(await coordinator.releaseWindowPermit(permit.token),true);
 
-const blockedUntilEmptyProof=await coordinator.acquireMutationLease("req_write_c","request-compose-submit",senderB);
+const blockedUntilEmptyProof=await coordinator.acquireMutationLease("req_writing_c","request-compose-submit",senderB);
 assert.equal(blockedUntilEmptyProof.busy,true);
 assert.equal(blockedUntilEmptyProof.reason,"new_window_not_verified");
 assert.equal((await coordinator.tryAcquireWindowPermit("second-window")).busy,true,
@@ -76,11 +76,11 @@ assert.equal((await coordinator.tryAcquireWindowPermit("second-window")).busy,tr
 const restarted=makeContext();
 assert.equal(restarted.snapshot().pending_window_verification,1,
   "pending new-window verification survives an MV3 service-worker restart");
-assert.equal((await restarted.acquireMutationLease("req_write_c","request-compose-submit",senderB)).busy,true);
+assert.equal((await restarted.acquireMutationLease("req_writing_c","request-compose-submit",senderB)).busy,true);
 assert.equal(await restarted.markWindowReady(22),true);
-const afterReady=await restarted.acquireMutationLease("req_write_c","request-compose-submit",senderB);
+const afterReady=await restarted.acquireMutationLease("req_writing_c","request-compose-submit",senderB);
 assert.equal(afterReady.ok,true);
-await restarted.releaseMutationLease("req_write_c",afterReady.token,senderB);
+await restarted.releaseMutationLease("req_writing_c",afterReady.token,senderB);
 
 const invalidSender=await restarted.acquireMutationLease("req_bad","request-compose-submit",{tab:{id:12,url:"https://example.com/"}});
 assert.equal(invalidSender.ok,false);
