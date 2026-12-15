@@ -39,11 +39,70 @@
   const UI_MUTATION_LEASE_STALE_MS = 30000;
   const UI_MUTATION_LEASE_WAIT_MS = 20000;
 
+  async function acquireProfileMutationLease(requestId, purpose, timeoutMs = UI_MUTATION_LEASE_WAIT_MS) {
+    const id = String(requestId || "").trim();
+    const startedAt = Date.now();
+    const maxWait = Math.max(250, Math.min(60000, Number(timeoutMs) || UI_MUTATION_LEASE_WAIT_MS));
+    while (Date.now() - startedAt < maxWait) {
+      let response;
+      try {
+        response = await chrome.runtime.sendMessage({
+          type: "chat2api.composer-profile.acquire",
+          requestId: id,
+          purpose: String(purpose || "unknown").slice(0, 80),
+        });
+      } catch (_) {
+        throw new Error("Worker-wide composer/window coordinator is unavailable");
+      }
+      if (response?.ok === true && response.token) {
+        let released = false;
+        let lost = false;
+        let renewing = null;
+        const token = String(response.token);
+        return {
+          token,
+          get lost() { return lost; },
+          renew() {
+            if (released || lost) return Promise.resolve(false);
+            if (renewing) return renewing;
+            renewing = chrome.runtime.sendMessage({
+              type: "chat2api.composer-profile.renew",
+              requestId: id,
+              token,
+            }).then(result => {
+              if (result?.ok !== true) lost = true;
+              return result?.ok === true;
+            }).catch(() => {
+              lost = true;
+              return false;
+            }).finally(() => { renewing = null; });
+            return renewing;
+          },
+          release() {
+            if (released) return Promise.resolve(false);
+            released = true;
+            return chrome.runtime.sendMessage({
+              type: "chat2api.composer-profile.release",
+              requestId: id,
+              token,
+            }).then(result => result?.ok === true).catch(() => false);
+          },
+        };
+      }
+      if (response?.busy !== true) {
+        throw new Error(String(response?.error || "Worker-wide composer mutation lease could not be acquired"));
+      }
+      await delay(50);
+    }
+    throw new Error("Worker-wide composer mutation is busy: another tab is writing a prompt or a new window is not verified empty");
+  }
+
   function uiMutationLeaseHandle(lease, purpose) {
     let released = false;
     return {
       requestId: lease.requestId,
       purpose: String(purpose || lease.purpose || "unknown").slice(0, 80),
+      profileLease: lease.profileLease,
       assertActive() {
         if (released || state.uiMutationLease !== lease) {
           throw new Error("ChatGPT UI mutation lease is no longer held");
@@ -51,17 +110,22 @@
         if (lease.cancelRequested) {
           throw new Error("ChatGPT UI mutation lease was cancelled");
         }
+        if (lease.profileLease?.lost) {
+          throw new Error("Worker-wide composer mutation lease was lost");
+        }
         const activeId = String(v5?.active?.requestId || "");
         if (activeId && activeId !== lease.requestId) {
           throw new Error("ChatGPT composer is owned by another active request");
         }
         lease.updatedAt = Date.now();
+        lease.profileLease?.renew?.().catch(() => {});
         return true;
       },
-      release() {
+      release({ deferProfileRelease = false } = {}) {
         if (released) return false;
         released = true;
         if (state.uiMutationLease === lease) state.uiMutationLease = null;
+        if (!deferProfileRelease) lease.profileLease?.release?.().catch(() => {});
         return true;
       },
     };
@@ -72,28 +136,39 @@
     if (!id) throw new Error("ChatGPT UI mutation lease requires a request ID");
     const startedAt = Date.now();
     const maxWait = Math.max(250, Math.min(60000, Number(timeoutMs) || UI_MUTATION_LEASE_WAIT_MS));
-    while (state.uiMutationLease) {
-      const held = state.uiMutationLease;
-      const activeId = String(v5?.active?.requestId || "");
-      const age = Date.now() - Number(held.updatedAt || held.acquiredAt || 0);
-      if ((!activeId || activeId !== held.requestId) && age > UI_MUTATION_LEASE_STALE_MS) {
-        if (state.uiMutationLease === held) state.uiMutationLease = null;
+    while (Date.now() - startedAt < maxWait) {
+      while (state.uiMutationLease) {
+        const held = state.uiMutationLease;
+        const activeId = String(v5?.active?.requestId || "");
+        const age = Date.now() - Number(held.updatedAt || held.acquiredAt || 0);
+        if ((!activeId || activeId !== held.requestId) && age > UI_MUTATION_LEASE_STALE_MS) {
+          if (state.uiMutationLease === held) state.uiMutationLease = null;
+          held.profileLease?.release?.().catch(() => {});
+          continue;
+        }
+        if (Date.now() - startedAt >= maxWait) {
+          throw new Error("ChatGPT composer is busy with another UI mutation");
+        }
+        await delay(25);
+      }
+      const remaining = Math.max(250, maxWait - (Date.now() - startedAt));
+      const profileLease = await acquireProfileMutationLease(id, purpose, remaining);
+      if (state.uiMutationLease) {
+        await profileLease.release();
         continue;
       }
-      if (Date.now() - startedAt >= maxWait) {
-        throw new Error("ChatGPT composer is busy with another UI mutation");
-      }
-      await delay(25);
+      const lease = {
+        requestId: id,
+        purpose: String(purpose || "unknown").slice(0, 80),
+        acquiredAt: Date.now(),
+        updatedAt: Date.now(),
+        cancelRequested: false,
+        profileLease,
+      };
+      state.uiMutationLease = lease;
+      return uiMutationLeaseHandle(lease, purpose);
     }
-    const lease = {
-      requestId: id,
-      purpose: String(purpose || "unknown").slice(0, 80),
-      acquiredAt: Date.now(),
-      updatedAt: Date.now(),
-      cancelRequested: false,
-    };
-    state.uiMutationLease = lease;
-    return uiMutationLeaseHandle(lease, purpose);
+    throw new Error("ChatGPT composer is busy with another UI mutation");
   }
 
   function cancelUiMutationLease(requestId) {
