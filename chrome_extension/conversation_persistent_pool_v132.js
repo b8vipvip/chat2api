@@ -398,7 +398,7 @@
     const windows=await chrome.windows.getAll({populate:true}).catch(()=>null);
     if(!Array.isArray(windows) || windows.some(w=>!Number.isInteger(w?.id)||!Array.isArray(w.tabs)))return report("inventory_unavailable");
     const tabs=new Set(windows.flatMap(w=>w.tabs.map(t=>t.id)));
-    for(const id of state.dirtyStandbyTabs) {
+    for(const id of [...state.dirtyStandbyTabs, ...state.uncertainDirtyStandbyTabs]) {
       if(!tabs.has(id)) {
         state.dirtyStandbyTabs.delete(id);
         state.replenishableDirtyStandbyTabs.delete(id);
@@ -451,6 +451,11 @@
         state.protectedDirtyStandbyTabs.delete(id);
         continue;
       }
+      // Any failed/dirty composer proof revokes the cached ready state so
+      // request admission cannot race this window-operation safety check.
+      state.runtimeDocumentEpoch.set(id, {});
+      state.runtimeReadyTabs.delete(id);
+      state.runtimeRetryAfter.delete(id);
       if (draft?.ok === true && draft.composer_present === true && draft.composer_empty === false) {
         state.dirtyStandbyTabs.add(id);
         state.uncertainDirtyStandbyTabs.delete(id);
