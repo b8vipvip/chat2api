@@ -234,7 +234,7 @@ def install_worker_upgrade_drain_patch(app: FastAPI) -> FastAPI:
             "Worker upgrade warmup timed out worker_id=%s client_ids=%s timeout_seconds=%.1f",
             worker_id, client_ids, timeout,
         )
-        # Leave the marker in place. Its bounded TTL will release routing if
+        # Leave the marker in place. Its bounded TTL releases the FIFO hold if
         # the Worker never reports a ready browser window.
         return False
 
