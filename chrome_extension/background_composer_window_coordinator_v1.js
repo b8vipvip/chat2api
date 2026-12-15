@@ -474,7 +474,9 @@
           return false;
         }
       }
-      return removed;
+      // "No marker existed" is also a successful clean state. False is
+      // reserved for an unsafe owner or a failed persistence operation.
+      return true;
     });
   }
 
