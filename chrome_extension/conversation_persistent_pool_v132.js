@@ -440,6 +440,7 @@
     })));
     for (const {tab,draft} of idleProofs) {
       const id = tab.id;
+      const coordinator = globalThis.__CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__;
       const empty = draft?.ok === true && draft.revision === 1
         && draft.composer_present === true && draft.composer_empty === true
         && draft.standby_ready === true && draft.active_request !== true
@@ -449,6 +450,7 @@
         state.uncertainDirtyStandbyTabs.delete(id);
         state.replenishableDirtyStandbyTabs.delete(id);
         state.protectedDirtyStandbyTabs.delete(id);
+        await coordinator?.clearDirtyComposer?.(id);
         continue;
       }
       // Any failed/dirty composer proof revokes the cached ready state so
@@ -457,6 +459,7 @@
       state.runtimeReadyTabs.delete(id);
       state.runtimeRetryAfter.delete(id);
       if (draft?.ok === true && draft.composer_present === true && draft.composer_empty === false) {
+        await coordinator?.markComposerDirty?.(id, "", "pool-window-barrier-composer-not-empty", Number(draft.composer_chars || 0));
         state.dirtyStandbyTabs.add(id);
         state.uncertainDirtyStandbyTabs.delete(id);
         const safeToQuarantine = draft.safe_to_quarantine === true
@@ -473,6 +476,7 @@
           state.replenishableDirtyStandbyTabs.delete(id);
         }
       } else {
+        await coordinator?.markComposerDirty?.(id, "", "pool-window-barrier-composer-state-unknown", 0);
         state.uncertainDirtyStandbyTabs.add(id);
         state.protectedDirtyStandbyTabs.add(id);
         state.replenishableDirtyStandbyTabs.delete(id);
@@ -1562,6 +1566,14 @@
       ownsTab(id).then(owned=>{
         if(!owned)return;
         applyIdleDraftState(id, message);
+        const coordinator = globalThis.__CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__;
+        if (message.dirty === true || message.dirty === null || message.standby_ready === false) {
+          coordinator?.markComposerDirty?.(id, "", message.dirty === true
+            ? "content-reported-composer-not-empty" : "content-reported-composer-state-unknown",
+            Number(message.composer_chars || 0)).catch?.(() => {});
+        } else if (message.dirty === false) {
+          coordinator?.clearDirtyComposer?.(id).catch?.(() => {});
+        }
         scheduleReconcile("composer-state-changed",350);
       }).catch(()=>{});
       return false;
