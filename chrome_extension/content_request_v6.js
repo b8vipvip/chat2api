@@ -4364,6 +4364,21 @@
           await writePrompt(active, prompt);
         });
         await runDispatchStage(active, "submit_and_confirm", () => submitAndConfirm(active));
+        // A confirmed click is not enough to release the profile lock if
+        // ChatGPT still exposes the prompt in the composer. Any such residue
+        // remains a global blocker until the same tab proves it empty.
+        const composerEmptyAfterSubmit = !composerText();
+        if (composerEmptyAfterSubmit) {
+          await draftOwnership?.markProfileComposerClean?.();
+        } else {
+          await draftOwnership?.markProfileComposerDirty?.(
+            active.requestId, "submit-confirmed-but-composer-not-empty",
+          );
+        }
+        void diagnostic(active, "profile-composer-post-submit", {
+          profile_composer_empty_after_submit: composerEmptyAfterSubmit,
+          profile_composer_lock_revision: 1,
+        }).catch(() => {});
       } finally {
         // The tab-local lease ends after submit confirmation, but the
         // Worker-wide profile lease remains held until success is known or
