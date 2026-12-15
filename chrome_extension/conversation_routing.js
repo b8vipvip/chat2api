@@ -35,9 +35,41 @@
   globalThis[KEY] = state;
 
   const sleepLocal = ms => new Promise(resolve => setTimeout(resolve, ms));
-  const createManagedWindow = (options, reason) => typeof globalThis.chat2apiCreateWindowStaggered === "function"
-    ? globalThis.chat2apiCreateWindowStaggered(options, { reason })
-    : chrome.windows.create(options);
+  const createManagedWindow = (options, reason) => {
+    if (typeof globalThis.chat2apiCreateWindowStaggered !== "function") {
+      throw new Error("Worker-wide composer/window coordinator is unavailable");
+    }
+    return globalThis.chat2apiCreateWindowStaggered(options, { reason, trackComposerReady: true });
+  };
+
+  async function verifyNewComposerEmpty(tabId, timeoutMs = 30000) {
+    const coordinator = globalThis.__CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__;
+    if (typeof coordinator?.markWindowReady !== "function") {
+      throw new Error("Worker-wide composer/window coordinator is unavailable during route readiness");
+    }
+    const deadline = Date.now() + Math.max(1000, Number(timeoutMs) || 30000);
+    let stableSamples = 0;
+    while (Date.now() < deadline) {
+      const status = await chrome.tabs.sendMessage(tabId, {
+        type: "chat2api.draft.pool-status",
+        recover: true,
+        backgroundSettle: true,
+      }).catch(() => null);
+      const ready = status?.ok === true && status.revision === 1
+        && status.composer_present === true && status.composer_empty === true
+        && status.standby_ready === true && status.active_request !== true
+        && status.mutation_pending !== true;
+      stableSamples = ready ? stableSamples + 1 : 0;
+      if (stableSamples >= 2) {
+        await coordinator.markWindowReady(tabId);
+        return true;
+      }
+      await sleepLocal(150);
+    }
+    const error = new Error("New routed ChatGPT page did not pass two composer-empty samples");
+    error.code = "worker_window_composer_not_empty";
+    throw error;
+  }
 
   function isChatGpt(value = "") {
     try {
@@ -200,9 +232,20 @@
   }
 
   async function navigateFresh(route, reason) {
-    if (!Number.isInteger(route?.tab_id)) throw new Error("Cannot rotate conversation without a routed tab");
-    await chrome.tabs.update(route.tab_id, { url: NEW_CHAT_URL, active: true });
-    const ready = await waitForChatReady(route.tab_id);
+    if (!Number.isInteger(route?.tab_id) || !Number.isInteger(route?.window_id)) {
+      throw new Error("Cannot rotate conversation without a routed tab/window");
+    }
+    const withPermit = globalThis.chat2apiWithComposerWindowPermit;
+    if (typeof withPermit !== "function") throw new Error("Worker-wide composer/window coordinator is unavailable");
+    const ready = await withPermit("routed-window-navigation", async ({ registerPendingWindow }) => {
+      await chrome.tabs.update(route.tab_id, { url: NEW_CHAT_URL, active: true });
+      if (!await registerPendingWindow(route.tab_id, route.window_id, "routed-window-navigation")) {
+        throw new Error("Routed navigation could not register its composer-empty verification lease");
+      }
+      const loaded = await waitForChatReady(route.tab_id);
+      await verifyNewComposerEmpty(route.tab_id);
+      return loaded;
+    });
     route.conversation_id = null;
     route.conversation_url = null;
     route.generation = Number(route.generation || 1) + 1;
@@ -239,6 +282,9 @@
     let ready;
     try {
       ready = await waitForChatReady(tab.id);
+      // Keep the profile composer lock blocked until this new document has
+      // loaded and the shared ChatGPT composer is verified empty twice.
+      await verifyNewComposerEmpty(tab.id);
     } catch (error) {
       // Creation and its failure cleanup are one atomic router-owned operation.
       try { await chrome.windows.remove(created.id); } catch (_) {}
