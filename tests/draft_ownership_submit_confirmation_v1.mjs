@@ -365,6 +365,30 @@ assert.equal(ambiguous.reason,"submission-outcome-unconfirmed");
 assert.deepEqual(dirtyCalls,[{id:"req_ambiguous",reason:"submission-outcome-unconfirmed"}],
   "an ambiguous submit with non-empty composer persists a profile-wide dirty marker");
 
+const cleanStart = source.indexOf("  async function markProfileComposerClean() {");
+const cleanEnd = source.indexOf("  function uiMutationLeaseHandle(", cleanStart);
+assert.ok(cleanStart >= 0 && cleanEnd > cleanStart);
+let cleanSamples = ["", "", "rehydrated prompt"];
+const cleanMessages = [];
+const cleanContext = {
+  state:{tabId:11},
+  composerText:()=>cleanSamples.shift() || "",
+  delay:async()=>{},
+  chrome:{runtime:{sendMessage:async message=>{cleanMessages.push(message);return {ok:true};}}},
+};
+const markClean = vm.runInNewContext(
+  source.slice(cleanStart,cleanEnd)+String.fromCharCode(10)+"markProfileComposerClean",
+  cleanContext,
+);
+assert.equal(await markClean(),false,
+  "a prompt restored during the empty sampling window must keep the profile dirty");
+assert.equal(cleanMessages.length,0);
+cleanSamples = ["","","","",""];
+assert.equal(await markClean(),true,
+  "only four stable empty samples may clear the profile-wide dirty marker");
+assert.equal(cleanMessages.length,1);
+assert.equal(cleanMessages[0].type,"chat2api.composer-profile.mark-clean");
+
 const humanStart = source.indexOf("  function noteHumanComposerInteraction(event) {");
 const humanEnd = source.indexOf("  for (const type of", humanStart);
 const humanHandler = source.slice(humanStart, humanEnd);
