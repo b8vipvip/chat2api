@@ -643,10 +643,20 @@
     const deadline = Date.now() + Math.max(120000, Number(v5?.active?.options?.timeout_seconds || 300) * 1000 + 30000);
     let sawWritten = false;
     let writtenAt = 0;
+    let profileComposerState = "unknown";
     while (Date.now() < deadline) {
       const active = v5?.active;
       const activeMatches = Boolean(active && String(active.requestId || "") === String(requestId));
       const current = composerText();
+      if (activeMatches && submissionConfirmed(active)) {
+        if (current && profileComposerState !== "dirty") {
+          await markProfileComposerDirty(requestId, "confirmed-submit-prompt-restored");
+          profileComposerState = "dirty";
+        } else if (!current && profileComposerState !== "clean") {
+          await markProfileComposerClean();
+          profileComposerState = "clean";
+        }
+      }
       if (!sawWritten && current === target) {
         sawWritten = true;
         writtenAt = Date.now();
