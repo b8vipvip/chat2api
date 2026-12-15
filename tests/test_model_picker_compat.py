@@ -119,7 +119,7 @@ def test_browser_fallback_creates_one_inactive_window_tab() -> None:
     assert "trackComposerReady: true" in source
     assert "composerOpenBarrier(router)" in source
     assert "beforeCreate: async () =>" in source
-    assert "two composer-empty samples" in source
+    assert "four composer-empty samples" in source
     assert "chrome.tabs.create" not in source
 
 
