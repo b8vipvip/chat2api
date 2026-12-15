@@ -408,7 +408,8 @@ proof=null;
 assert.equal(await barrier(router),false,"missing live submit proof must defer window opening");
 
 // Unknown composer evidence must never be advertised as a dirty draft,
-// nor may it promote an unverified window to admission-ready.
+// but it is not proof of an empty shared profile composer and must block
+// additional ChatGPT surfaces until a clean sample arrives.
 const publishStart=source.indexOf("  function publishIdleDraftState(");
 const publishEnd=source.indexOf("  function scheduleTerminalRecovery(",publishStart);
 assert.ok(publishStart>=0 && publishEnd>publishStart);
@@ -441,9 +442,10 @@ const apply=vm.runInNewContext(poolSource.slice(applyStart,applyEnd)+"\napplyIdl
 apply(103,published[0]);
 assert.equal(backgroundPoolState.runtimeReadyTabs.has(103),false);
 assert.equal(backgroundPoolState.dirtyStandbyTabs.has(103),false);
+assert.equal(backgroundPoolState.uncertainDirtyStandbyTabs.has(103),true);
 const idleRouter={routes:{},activeRequests:new Map(),terminalSettlements:new Map()};
-assert.equal(await barrier(idleRouter),true,"unknown idle composer cannot deadlock physical bootstrap");
-assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"clear");
+assert.equal(await barrier(idleRouter),false,"unknown idle composer is not proof of a clean shared profile");
+assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"composer_state_unknown");
 apply(103,published[1]);
 assert.equal(backgroundPoolState.protectedDirtyStandbyTabs.has(103),true);
 assert.equal(backgroundPoolState.dirtyStandbyTabs.has(103),true);
