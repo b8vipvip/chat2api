@@ -12,6 +12,8 @@ async function boot({ stored = undefined, firstInventory = () => Promise.resolve
   let inventory = firstInventory;
   let removed;
   const writes = [];
+  const sent = [];
+  let now = 1000;
   const chrome = {
     storage: { local: { get: async () => ({ [storageKey]: stored }), set: async data => { writes.push(data[storageKey]); } } },
     windows: {
@@ -27,6 +29,9 @@ async function boot({ stored = undefined, firstInventory = () => Promise.resolve
   };
   const context = vm.createContext({
     chrome, URL,
+    Date: class extends Date { static now() { return now; } },
+    handleServerMessage: async () => {},
+    trySendSocket: async report => { sent.push(report); return true; },
     __CHAT2API_PERSISTENT_WINDOW_POOL_V132__: { version: 132, runtimeReadyTabs: new Map([[tabId, true]]) },
     // Background timers are irrelevant to these explicit inventory and Chrome event steps.
     setTimeout: () => 1, clearTimeout() {},
@@ -34,10 +39,11 @@ async function boot({ stored = undefined, firstInventory = () => Promise.resolve
   vm.runInContext(source, context, { filename: "background_window_observer_v90.js" });
   // Let the startup inventory report finish before mutating the mock.
   await new Promise(resolve => setImmediate(resolve));
+  vm.runInContext(readFileSync(new URL("../chrome_extension/background_window_refresh_v129.js", import.meta.url), "utf8"), context);
   const observer = context.chat2apiWindowObserverV90;
   assert.equal(observer.snapshot().active[0].status, "ready");
   assert.equal(observer.snapshot().closed.length, 0);
-  return { observer, writes, setInventory: next => { inventory = next; }, remove: () => removed(windowId) };
+  return { observer, writes, sent, setNow: value => { now = value; }, refresh: () => context.handleServerMessage({ type: "window.manager.refresh", control_id: "test" }), setInventory: next => { inventory = next; }, remove: () => removed(windowId) };
 }
 
 for (const [label, incomplete] of [
@@ -45,17 +51,24 @@ for (const [label, incomplete] of [
   ["null", () => Promise.resolve(null)],
   ["missing tabs", () => Promise.resolve([{ id: windowId }])],
 ]) {
-  const { observer, writes, setInventory, remove } = await boot();
+  const { observer, writes, sent, refresh, setNow, setInventory, remove } = await boot();
   const writesBefore = writes.length;
   const ready = observer.snapshot().active[0];
+  assert.equal(observer.snapshot().inventory_verified_at_ms, 1000, label);
+  setNow(1500);
   setInventory(incomplete);
-  const failedRefresh = await observer.report(true);
+  await refresh();
+  const failedRefresh = sent.at(-2).metadata.window_manager_v88;
+  assert.equal(failedRefresh.updated_at_ms, 1500, label + " status is newly published");
+  assert.equal(failedRefresh.inventory_verified_at_ms, 1000, label + " inventory proof is old");
   assert.equal(failedRefresh.active[0]?.window_id, windowId, label + " must not close tracked window");
   assert.equal(failedRefresh.active[0].last_seen_at_ms, ready.last_seen_at_ms, label + " must not claim a fresh sighting");
   assert.equal(failedRefresh.closed.length, 0, label);
   assert.equal(writes.length, writesBefore, label + " must not persist an inferred close");
+  setNow(1600);
   setInventory(() => Promise.resolve(live));
   const refreshed = await observer.report(true);
+  assert.equal(refreshed.inventory_verified_at_ms, 1600, label + " no-op inventory still proves freshness");
   assert.equal(refreshed.active[0].status, "ready", label);
   assert.equal(refreshed.active[0].window_no, ready.window_no, label + " preserves logical identity");
   remove();
@@ -70,14 +83,37 @@ const restarted = await boot({
   stored: persisted,
   firstInventory: () => Promise.reject(new Error("synthetic inventory unavailable at startup")),
 });
+assert.equal(restarted.observer.snapshot().inventory_verified_at_ms, 0);
 assert.equal(restarted.observer.snapshot().active[0].window_id, windowId);
 assert.equal(restarted.writes.length, 0, "failed startup inventory must not overwrite persisted observations");
 restarted.setInventory(() => Promise.resolve(live));
 assert.equal((await restarted.observer.report(true)).active[0].window_no, persisted.active[0].window_no);
 
-const { observer, setInventory } = await boot();
+const { observer, setNow, setInventory } = await boot();
+setNow(1700);
 setInventory(() => Promise.resolve([]));
 const empty = await observer.report(true);
+assert.equal(empty.inventory_verified_at_ms, 1700);
 assert.equal(empty.active.length, 0);
 assert.equal(empty.closed[0].close_reason, "window-missing-after-service-worker-restart");
+// A later response from an older inventory read must not make that read look newer.
+const overlap = await boot();
+let finishInventory;
+overlap.setNow(1800);
+overlap.setInventory(() => new Promise(resolve => { finishInventory = resolve; }));
+const pending = overlap.observer.report(true);
+await new Promise(resolve => setImmediate(resolve));
+overlap.setNow(1900);
+let forced = 0;
+overlap.setInventory(() => { forced += 1; return Promise.resolve(live); });
+const requested = overlap.refresh();
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(forced, 0, "explicit refresh waits for the outstanding status report");
+finishInventory(live);
+const old = await pending;
+await requested;
+assert.equal(old.inventory_verified_at_ms, 1800);
+assert.equal(old.updated_at_ms, 1900);
+assert.equal(overlap.sent.at(-2).metadata.window_manager_v88.inventory_verified_at_ms, 1900);
+assert.equal(forced, 1, "the bridge performs a new Chrome inventory after waiting");
 console.log("Window observer inventory VM contract passed");
