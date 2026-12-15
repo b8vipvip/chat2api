@@ -439,11 +439,11 @@
     });
   }
 
-  async function clearDirtyComposer(tabId) {
+  async function clearDirtyComposer(tabId, allowOwnedMutation = false) {
     const id = Number(tabId);
     if (!Number.isInteger(id) || !await hydrate()) return false;
     return serial(async () => {
-      if (state.mutation?.tab_id === id) return false;
+      if (!allowOwnedMutation && state.mutation?.tab_id === id) return false;
       const removed = state.dirtyTabs.delete(id);
       if (removed) {
         state.last_transition_at = Date.now();
@@ -519,7 +519,7 @@
           ? releaseMutationLease(message.requestId, message.token, sender)
           : type === "chat2api.composer-profile.mark-dirty"
             ? markComposerDirty(senderTabId, message.requestId, message.reason, message.chars)
-            : clearDirtyComposer(senderTabId);
+            : clearDirtyComposer(senderTabId, true);
     Promise.resolve(task).then(sendResponse).catch(error => sendResponse({
       ok: false, error: String(error?.message || error).slice(0, 180),
     }));
