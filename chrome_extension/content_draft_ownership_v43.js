@@ -872,7 +872,8 @@
     return {
       ok: true, revision: 1, composer_present: Boolean(editor),
       composer_empty: empty, mutation_pending: mutation,
-      active_request: Boolean(active), submission_confirmed: confirmed,
+      active_request: Boolean(active), active_request_matches: exact,
+      submission_confirmed: confirmed,
       safe_to_open: Boolean(requestId) && exact && confirmed && empty && !mutation,
       standby_ready: !active && !mutation && empty && !generating(),
     };
