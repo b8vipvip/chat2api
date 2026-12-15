@@ -103,6 +103,12 @@ def test_stagger_is_the_only_direct_chrome_window_creator():
     imported = re.findall(r'"([^"]+\.js)"', entry)
     direct_creators = [
         path for path in imported
-        if "chrome.windows.create" in text(f"chrome_extension/{path}")
+        if re.search(r"\\bchrome\\.windows\\.create\\s*\\(", text(f"chrome_extension/{path}"))
     ]
     assert direct_creators == ["background_window_open_stagger_v85.js"]
+    diagnostic = text("chrome_extension/background_native_page_diagnostic_v1.js")
+    assert "chat2apiCreateWindowStaggered" in diagnostic
+    assert "chat2apiWithComposerWindowPermit" in diagnostic
+    assert "registerPendingWindow" in diagnostic
+    assert "composerOpenBarrier(router)" in diagnostic
+    assert "chrome.windows.create(" not in diagnostic
