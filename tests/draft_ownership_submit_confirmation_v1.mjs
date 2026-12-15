@@ -514,7 +514,7 @@ apply(103,published[0]);
 assert.equal(backgroundPoolState.runtimeReadyTabs.has(103),false);
 assert.equal(backgroundPoolState.dirtyStandbyTabs.has(103),false);
 assert.equal(backgroundPoolState.uncertainDirtyStandbyTabs.has(103),true);
-const idleRouter={routes:{},activeRequests:new Map(),terminalSettlements:new Map()};
+const idleRouter={loaded:true,routes:{},activeRequests:new Map(),terminalSettlements:new Map()};
 assert.equal(await barrier(idleRouter),false,"unknown idle composer is not proof of a clean shared profile");
 assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"composer_state_unknown");
 apply(103,published[1]);
