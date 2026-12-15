@@ -66,8 +66,7 @@ const chrome = {
 const sandbox={
   chrome,URL,Date,console,
   setTimeout:(fn, delay)=>{
-    if (delay===300) {backgroundSettles++;queueMicrotask(fn);}
-    else if (delay===150) queueMicrotask(fn);
+    if (delay===150) {backgroundSettles++;queueMicrotask(fn);}
     return 1;
   },clearTimeout:()=>{},
   setInterval:()=>1,clearInterval:()=>{},
@@ -166,7 +165,7 @@ await pool.reconcile("runtime-recovered");
 const snapshot=await pool.snapshot();
 assert.equal(snapshot.standby,2,"healthy existing pages become available without reopening");
 assert.equal(snapshot.runtime_ready_total,2);
-assert.equal(backgroundSettles,2,"each recovered window waits once in the background");
+assert.equal(backgroundSettles,6,"each recovered window waits for three read-only background samples");
 for (const id of tabs.keys()) {
   assert.deepEqual(draftProbes.filter(probe=>probe.id===id).map(probe=>probe.recover),[true,false,false,false],
     "three settled read-only samples must follow the ownership-safe first probe");
