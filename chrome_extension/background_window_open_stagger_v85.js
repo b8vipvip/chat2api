@@ -58,12 +58,11 @@
       const waitMs = Math.max(0, Number(state.last_started_at || 0) + MIN_INTERVAL_MS - now);
       if (waitMs > 0) await delay(waitMs);
 
-      // Acquire after the stagger delay, then hold the permit through the
-      // final guard, storage write, Chrome create and pending-tab registration.
-      // This closes the TOCTOU gap between beforeCreate and windows.create.
+      // Acquire after the stagger delay and hold the permit through the
+      // storage write, final composer barrier, Chrome create and pending-tab
+      // registration. The final guard runs after the last await before create.
       const reason = String(meta?.reason || "managed-chatgpt-window");
       return withComposerWindowPermit(reason, async ({ registerPendingWindow }) => {
-        if (typeof meta.beforeCreate === "function") await meta.beforeCreate();
         const startedAt = Date.now();
         state.last_started_at = startedAt;
         state.sequence += 1;
@@ -76,6 +75,7 @@
           composer_coordinator_revision: 1,
         };
         await chrome.storage.local.set({ chat2apiWindowOpenStaggerV85: state.last }).catch(() => {});
+        if (typeof meta.beforeCreate === "function") await meta.beforeCreate();
         const created = await chrome.windows.create(options);
         if (meta.trackComposerReady === true) {
           let tab = Array.isArray(created?.tabs)
