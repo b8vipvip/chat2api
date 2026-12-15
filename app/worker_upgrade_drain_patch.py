@@ -253,12 +253,13 @@ def install_worker_upgrade_drain_patch(app: FastAPI) -> FastAPI:
             if not isinstance(marker, dict) or marker.get("active") is not True:
                 continue
             next_marker = dict(marker)
-            next_marker.update({
-                "active": True,
-                "phase": "warmup",
-                "upgrade_terminal_at_epoch": terminal_at,
-                "expires_at_epoch": int(time.time() + UPGRADE_DRAIN_TTL_SECONDS),
-            })
+            if str(next_marker.get("phase") or "").strip().lower() != "warmup":
+                next_marker.update({
+                    "active": True,
+                    "phase": "warmup",
+                    "upgrade_terminal_at_epoch": terminal_at,
+                    "expires_at_epoch": int(time.time() + UPGRADE_DRAIN_TTL_SECONDS),
+                })
             next_metadata["worker_maintenance"] = next_marker
             client.metadata = next_metadata
             changed = True
