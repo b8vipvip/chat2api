@@ -67,6 +67,7 @@ const sandbox={
   chrome,URL,Date,console,
   setTimeout:(fn, delay)=>{
     if (delay===300) {backgroundSettles++;queueMicrotask(fn);}
+    else if (delay===150) queueMicrotask(fn);
     return 1;
   },clearTimeout:()=>{},
   setInterval:()=>1,clearInterval:()=>{},
@@ -167,8 +168,8 @@ assert.equal(snapshot.standby,2,"healthy existing pages become available without
 assert.equal(snapshot.runtime_ready_total,2);
 assert.equal(backgroundSettles,2,"each recovered window waits once in the background");
 for (const id of tabs.keys()) {
-  assert.deepEqual(draftProbes.filter(probe=>probe.id===id).map(probe=>probe.recover),[true,false],
-    "a settled read-only second sample must follow the ownership-safe first probe");
+  assert.deepEqual(draftProbes.filter(probe=>probe.id===id).map(probe=>probe.recover),[true,false,false,false],
+    "three settled read-only samples must follow the ownership-safe first probe");
 }
 assert.equal(removed,0);
 assert.equal(created,1);
