@@ -65,9 +65,12 @@ def test_every_managed_pool_and_route_page_is_verified_empty_before_prompt_mutat
     assert "if (unverifiedIdleWindows.length)" in pool
     assert "Verify every idle managed ChatGPT page, including route-owned pages." in pool
     assert "chat2apiWithComposerWindowPermit" in pool
+    assert "composerOpenBarrier(router())" in pool
+    assert "chrome.windows.create.bind(chrome.windows)" not in pool
     assert "trackComposerReady: true" in routing
     assert "verifyNewComposerEmpty(tab.id)" in routing
-    assert "chat2apiWithComposerWindowPermit" in routing
+    assert "assertComposerOpenAllowed(reason)" in routing
+    assert 'assertComposerOpenAllowed("routed-window-navigation")' in routing
     assert "chrome.windows.create(options)" not in browser_tabs
     assert "trackComposerReady: true" in browser_tabs
     assert "two composer-empty samples" in browser_tabs
