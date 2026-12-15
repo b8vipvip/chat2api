@@ -1441,13 +1441,29 @@
       if (!value) return null;
       const route = value.routes[key] || (value.routes[key] = freshRoute(key));
       let existing = await routeLiveTab(route);
+      const activeRouteRequestId = String(route.inflight_request_id || "");
+      const incomingRequestId = String(message?.request_id || "");
+      if (existing && activeRouteRequestId && activeRouteRequestId !== incomingRequestId) {
+        const busy = new Error("Leased ChatGPT window is still owned by another active request");
+        busy.code = "worker_request_window_busy";
+        busy.retry_after_ms = 1000;
+        throw busy;
+      }
       if (existing && hasServerClaim && existing.windowId !== claimedId) {
         const conflict = new Error("Request window differs from its server-reserved physical standby");
         conflict.code = "worker_verified_window_claim_conflict";
         conflict.retry_after_ms = 1000;
         throw conflict;
       }
-      if (existing) {
+      if (existing && activeRouteRequestId) {
+        // Never run a reload-capable runtime preflight on a route that already
+        // owns an active request. It may be writing its prompt or generating.
+        // The same request may reuse its tab, but only waits for an in-flight
+        // navigation to finish; a different request was rejected above.
+        if (existing.status && existing.status !== "complete") {
+          existing = await waitForReady(existing.id, 12000);
+        }
+      } else if (existing) {
         const claimEpoch=state.runtimeDocumentEpoch.get(existing.id);
         try {
           const completedAt = Number(state.runtimePageCompleteAt.get(existing.id) || 0);
