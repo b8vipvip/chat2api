@@ -23,6 +23,10 @@ def test_profile_coordinator_loads_before_every_window_creator():
         "registerPendingWindow",
         "markWindowReady",
         "pendingWindows",
+        "dirtyTabs",
+        "markComposerDirty",
+        "clearDirtyComposer",
+        "profile_composer_dirty",
         "another_tab_is_writing_composer",
         "baseline_tab_ids",
         "recoverPersistedWindowPermit",
@@ -56,6 +60,12 @@ def test_composer_mutation_lease_is_worker_wide_and_survives_failed_request_clea
     assert cleanup < release
     assert "ref_count" in coordinator
     assert "MUTATION_TTL_MS" in coordinator
+    assert "setInterval(() => { void lease.renew(); }, 30000)" in ownership
+    assert "chat2api.composer-profile.mark-dirty" in ownership
+    assert "chat2api.composer-profile.mark-clean" in ownership
+    assert "submission-outcome-unconfirmed" in ownership
+    assert "await preserveDirty(" in ownership
+    assert "dirty_tabs: [...state.dirtyTabs.values()]" in coordinator
 
 
 def test_every_managed_pool_and_route_page_is_verified_empty_before_prompt_mutation():
@@ -70,6 +80,8 @@ def test_every_managed_pool_and_route_page_is_verified_empty_before_prompt_mutat
     assert "Verify every idle managed ChatGPT page, including route-owned pages." in pool
     assert "chat2apiWithComposerWindowPermit" in pool
     assert "composerOpenBarrier(router())" in pool
+    assert "markComposerDirty" in pool
+    assert "clearDirtyComposer" in pool
     assert "chrome.windows.create.bind(chrome.windows)" not in pool
     assert "trackComposerReady: true" in routing
     assert "verifyNewComposerEmpty(tab.id)" in routing
