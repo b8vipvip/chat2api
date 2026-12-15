@@ -229,7 +229,12 @@
     // Every physical ChatGPT window is observed, but only windows with no route
     // assignment are standby capacity. A completed route remains route-owned during
     // its five-second idle-close grace and therefore never appears as "可接待" standby.
-    const physical = await chrome.windows.getAll({ populate: true }).catch(() => []);
+    const physical = await chrome.windows.getAll({ populate: true }).catch(() => null);
+    // An unavailable or incomplete listing is not evidence of window removal.
+    // Keep the last known observations until we have a complete inventory again.
+    if (!Array.isArray(physical) || physical.some(win => !Number.isInteger(win?.id) || !Array.isArray(win.tabs))) {
+      return [...state.active.values()].map(serializable);
+    }
     const seen = new Set();
     for (const win of physical) {
       const windowId = Number(win?.id);
