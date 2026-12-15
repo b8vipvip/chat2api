@@ -364,16 +364,22 @@
   }
 
   async function readVerifiedStandbyDraft(tabId) {
-    // Keep the two samples, but let the extension service worker own the
-    // settle interval. Hidden page timers can exceed the message deadline.
+    // Require four stable empty samples. Keep the settle interval in the
+    // extension service worker because hidden page timers may be throttled.
     if (!state.runtimeDocumentEpoch.has(tabId)) state.runtimeDocumentEpoch.set(tabId, {});
     const epoch = state.runtimeDocumentEpoch.get(tabId);
-    const first = await readDraftStatus(tabId,"",true,true);
-    if(first?.ok!==true || first.revision!==1 || first.standby_ready!==true) return first;
-    await sleep(300);
-    if (state.runtimeDocumentEpoch.get(tabId) !== epoch) return null;
-    const second = await readDraftStatus(tabId);
-    return state.runtimeDocumentEpoch.get(tabId) === epoch ? second : null;
+    let latest = await readDraftStatus(tabId,"",true,true);
+    if(latest?.ok!==true || latest.revision!==1 || latest.standby_ready!==true
+        || latest.composer_present!==true || latest.composer_empty!==true) return latest;
+    for (let sample = 1; sample < 4; sample += 1) {
+      await sleep(150);
+      if (state.runtimeDocumentEpoch.get(tabId) !== epoch) return null;
+      latest = await readDraftStatus(tabId);
+      if (latest?.ok!==true || latest.revision!==1 || latest.standby_ready!==true
+          || latest.composer_present!==true || latest.composer_empty!==true
+          || latest.active_request===true || latest.mutation_pending===true) return latest;
+    }
+    return state.runtimeDocumentEpoch.get(tabId) === epoch ? latest : null;
   }
 
   async function composerOpenBarrier(value) {
