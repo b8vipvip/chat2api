@@ -138,6 +138,9 @@ def test_entry_installs_account_admission_after_final_model_routing():
     assert '"account_generation_admission": PATCH_ID' in patch
     assert "install_account_generation_admission_patch(app)" in entry
     assert entry.index("install_model_capability_routing_patch(app)") < entry.index("install_account_generation_admission_patch(app)")
+    assert entry.index("install_account_generation_admission_patch(app)") < entry.index("install_server_worker_sync_patch(app)")
+    lifespan = (root / "app" / "server_worker_sync_lifespan_patch.py").read_text(encoding="utf-8")
+    assert "install_capacity_scheduler_v58(app)" in lifespan
 
 
 def _write_final_window_capacity(data_dir: Path, client_id: str) -> None:
