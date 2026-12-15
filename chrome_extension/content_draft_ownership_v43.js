@@ -39,11 +39,20 @@
   const UI_MUTATION_LEASE_STALE_MS = 30000;
   const UI_MUTATION_LEASE_WAIT_MS = 20000;
 
-  async function acquireProfileMutationLease(requestId, purpose, timeoutMs = UI_MUTATION_LEASE_WAIT_MS) {
+  function mutationWaitBudget(purpose, timeoutMs) {
+    // Another writer may still be within its 180s native insertion budget.
+    // Startup recovery, voice and cleanup keep their shorter deadlines.
+    const cap = purpose === "request-compose-submit" ? 210000 : 60000;
+    return Math.max(250, Math.min(cap, Number(timeoutMs) || UI_MUTATION_LEASE_WAIT_MS));
+  }
+
+  async function acquireProfileMutationLease(requestId, purpose, timeoutMs, cancelled) {
     const id = String(requestId || "").trim();
     const startedAt = Date.now();
-    const maxWait = Math.max(250, Math.min(60000, Number(timeoutMs) || UI_MUTATION_LEASE_WAIT_MS));
+    const maxWait = mutationWaitBudget(purpose, timeoutMs);
+    let reason = "unknown";
     while (Date.now() - startedAt < maxWait) {
+      if (cancelled?.()) throw new Error("Composer wait cancelled");
       let response;
       try {
         response = await chrome.runtime.sendMessage({
@@ -119,9 +128,20 @@
       if (response?.busy !== true) {
         throw new Error(String(response?.error || "Worker-wide composer mutation lease could not be acquired"));
       }
-      await delay(50);
+      reason = response.reason;
+      // Only contention with a live writer justifies the additional grace.
+      if (reason !== "another_tab_is_writing_composer" && Date.now() - startedAt >= 60000) break;
+      await delay(Date.now() - startedAt < 2000 ? 50 : 250);
     }
-    throw new Error("Worker-wide composer mutation is busy: another tab is writing a prompt or a new window is not verified empty");
+    const error = new Error("Worker-wide composer mutation is busy: another tab is writing a prompt or a new window is not verified empty");
+    error.code = ({
+      another_tab_is_writing_composer: "composer_writer_timeout",
+      new_window_not_verified: "composer_not_verified",
+      profile_composer_dirty: "composer_dirty",
+      window_creation_in_progress: "composer_window_creation_timeout",
+      window_creation_recovery_pending: "composer_window_recovery_timeout",
+    })[reason] || "composer_wait_timeout";
+    throw error;
   }
 
   async function markProfileComposerDirty(requestId, reason = "composer-not-empty") {
@@ -190,13 +210,14 @@
     };
   }
 
-  async function acquireUiMutationLease(requestId, purpose = "unknown", timeoutMs = UI_MUTATION_LEASE_WAIT_MS) {
+  async function acquireUiMutationLease(requestId, purpose = "unknown", timeoutMs = UI_MUTATION_LEASE_WAIT_MS, cancelled) {
     const id = String(requestId || "").trim();
     if (!id) throw new Error("ChatGPT UI mutation lease requires a request ID");
     const startedAt = Date.now();
-    const maxWait = Math.max(250, Math.min(60000, Number(timeoutMs) || UI_MUTATION_LEASE_WAIT_MS));
+    const maxWait = mutationWaitBudget(purpose, timeoutMs);
     while (Date.now() - startedAt < maxWait) {
       while (state.uiMutationLease) {
+        if (cancelled?.()) throw new Error("Composer wait cancelled");
         const held = state.uiMutationLease;
         const activeId = String(v5?.active?.requestId || "");
         const age = Date.now() - Number(held.updatedAt || held.acquiredAt || 0);
@@ -211,7 +232,11 @@
         await delay(25);
       }
       const remaining = Math.max(250, maxWait - (Date.now() - startedAt));
-      const profileLease = await acquireProfileMutationLease(id, purpose, remaining);
+      const profileLease = await acquireProfileMutationLease(id, purpose, remaining, cancelled);
+      if (cancelled?.() || Date.now() - startedAt >= maxWait) {
+        await profileLease.release();
+        throw new Error("Composer wait cancelled or expired");
+      }
       if (state.uiMutationLease) {
         await profileLease.release();
         continue;

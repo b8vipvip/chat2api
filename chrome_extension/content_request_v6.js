@@ -2456,9 +2456,18 @@
       composer_chars: composerText(findComposer()).length,
       generating_observed: isGenerating(),
     });
-    const lateBudget = active.attachmentCount > 0 ? 45000 : 20000;
-    const confirmed = await waitAfterSend(active, "late", lateBudget);
-    if (confirmed) return confirmed;
+    // Long native editor transactions can leave the user turn collapsed
+    // while request-bound acceptance is still in flight. Wait passively,
+    // without retrying Send or accepting a generic generation indicator.
+    const lateBudget = active.attachmentCount > 0 || active.prompt?.length >= 8192 ? 45000 : 20000;
+    const elapsed = Number.isFinite(active.dispatchTimingStartedAt)
+      ? Math.max(0, performance.now() - active.dispatchTimingStartedAt) : 0;
+    const remaining = Number(active.options?.timeout_seconds || 300) * 1000 - elapsed;
+    if (!active.cancelled && remaining > 0) {
+      const confirmed = await waitAfterSend(active, "late", Math.min(lateBudget, remaining));
+      if (confirmed) return confirmed;
+    }
+    active.composerFailureCode = "composer_send_unconfirmed";
     throw new Error("ChatGPT did not expose this request's accepted user turn or response evidence after clicking Send; duplicate send was suppressed");
   }
 
@@ -2485,7 +2494,7 @@
     const evidence = {
       visibility_recovery_attempt: active.visibilityRecoveryTriggers.size,
       visibility_recovery_trigger: trigger,
-      visibility_recovery_policy: "same-foreground-window-only",
+      visibility_recovery_policy: trigger === "page-event" ? "same-foreground-window-only" : "verified-worker-composer-owner",
     };
     void diagnostic(active, "page-visibility-hidden-during-request", {
       ...evidence, page_visibility_state: document.visibilityState, page_has_focus: document.hasFocus?.() === true,
@@ -2494,6 +2503,7 @@
     try {
       result = await chrome.runtime.sendMessage({
         type:"chat2api.page.visibility.recover", requestId: active.requestId,
+        prepareSubmit: !active.submitStartedAt && ["before-submit","submit-recheck"].includes(trigger),
       });
     } catch (_) {
       result = {ok: false, reason: "runtime-message-failed"};
@@ -2501,6 +2511,7 @@
       active.visibilityRecoveryInFlight = false;
     }
     if (state.active === active && !active.cancelled && !active.completed) {
+      active.visibilityBlockedByPeer = result?.reason === "another-request-holds-worker-visibility-lease";
       void diagnostic(active, "page-visibility-recovery", {...result, ...evidence}).catch(() => {});
     }
   }
@@ -2570,6 +2581,8 @@
       // writePrompt verified this *same editor* before submission. If its
       // framework silently alters a few characters while hydrating, recover
       // only that original draft, once, before any click or network evidence.
+      if (!ready && !active.submitStartedAt && active.visibilityBlockedByPeer)
+        void recoverPageVisibility(active, "submit-recheck");
       if (!ready && attempts === 1 && active.prompt.length >= 8192
           && !isGenerating()) {
         // A verified long draft may need another hydration epoch. Passive
@@ -2649,8 +2662,10 @@
           send_readiness_wait_ms: Math.round((performance.now() - readyStarted) * 10) / 10,
         });
         if (String(document.visibilityState || "unknown") !== "visible" || document.hasFocus?.() !== true) {
+          active.composerFailureCode = "composer_foreground_lost";
           throw new Error("Worker ChatGPT page lost foreground before submission; the prompt was kept unsent");
         }
+        active.composerFailureCode = "composer_send_not_ready";
         throw new Error("ChatGPT send button did not become ready for the current editor state");
       }
 
@@ -4367,9 +4382,17 @@
 
       const draftOwnership = globalThis.__CHAT2API_DRAFT_OWNERSHIP_V44__;
       active.requireUiMutationLease = true;
-      const uiMutationLease = await draftOwnership?.acquireUiMutationLease?.(
-        active.requestId, "request-compose-submit", 60000,
-      );
+      // Wait only inside this request's remaining budget, leaving time for
+      // verification and submit. Never write after a cancellation in the queue.
+      const remainingMs = Number(active.options.timeout_seconds || 300) * 1000 - (dispatchElapsedMs(active) || 0);
+      const waitMs = remainingMs - Math.min(15000, remainingMs / 2);
+      const uiMutationLease = await runDispatchStage(active, "wait_for_composer", async () => {
+        if (!Number.isFinite(waitMs) || waitMs < 250) throw new Error("Request deadline reached before composer acquisition");
+        return draftOwnership?.acquireUiMutationLease?.(
+          active.requestId, "request-compose-submit", waitMs,
+          () => active.cancelled || state.active !== active,
+        );
+      });
       if (!uiMutationLease) throw new Error("Worker composer UI mutation lease is unavailable");
       active.uiMutationLease = uiMutationLease;
       active.profileComposerLease = uiMutationLease.profileLease || null;
@@ -4423,6 +4446,9 @@
         type: "chat.error",
         request_id: active.requestId,
         error: String(error?.message || error),
+        ...(active.composerFailureCode ? {error_code:active.composerFailureCode} :
+          typeof error?.code === "string" && /^composer_[a-z_]{1,60}$/.test(error.code)
+            ? {error_code:error.code} : {}),
         diagnostics: {
           request_controller: "request-v6",
           response_epoch_revision: 69,

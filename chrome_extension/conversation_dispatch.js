@@ -176,6 +176,53 @@
     throw error;
   }
 
+  // Parallel dispatch can focus B while A owns the composer and B waits
+  // for it. Hand focus back only between two live, active Worker tabs.
+  async function handOffWorkerFocus(requestId, target, ownsRoute) {
+    const ownsComposer = () => {
+      const coordinator = globalThis.__CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__;
+      const current = coordinator?.snapshot?.();
+      return ownsRoute() && current?.mutation_active === true &&
+        current.mutation_tab_id === target.tabId && current.mutation_request_id === requestId &&
+        coordinator.mutation?.purpose === "request-compose-submit";
+    };
+    if (!ownsComposer()) return false;
+    const focused = await chrome.windows.getLastFocused({populate:false}).catch(()=>null);
+    if (!focused?.focused || focused.state === "minimized" || focused.id === target.windowId) return false;
+    const donor = [...state.requestTabs].find(([id,other]) => id !== requestId &&
+      other.windowId === focused.id && state.visibilityFocusLeases.get(id)?.workerWindowId === focused.id);
+    if (!donor) return false;
+    const [id,other] = donor;
+    const [from,to,destination] = await Promise.all([
+      chrome.tabs.get(other.tabId).catch(()=>null), chrome.tabs.get(target.tabId).catch(()=>null),
+      chrome.windows.get(target.windowId).catch(()=>null),
+    ]);
+    const matches = (tab, route) => tab?.active === true && tab.id === route.tabId &&
+      tab.windowId === route.windowId && isChatGptUrl(tab.url || "");
+    if (!matches(from,other) || !matches(to,target) || !destination || destination.state === "minimized") return false;
+    const current = await chrome.windows.getLastFocused({populate:false}).catch(()=>null);
+    if (!current?.focused || current.id !== focused.id || current.state === "minimized" ||
+        state.requestTabs.get(id) !== other || state.visibilityFocusLeases.get(id)?.workerWindowId !== focused.id ||
+        !ownsComposer()) return false;
+    await chrome.windows.update(target.windowId,{focused:true});
+    const after = await readWorkerPageState(target.tabId);
+    return ownsComposer() && after?.visibility_state === "visible" && after.has_focus === true;
+  }
+
+  async function prepareWorkerSubmitVisibility(requestId, senderTabId) {
+    const result = await recoverRequestPageVisibility(requestId, senderTabId);
+    if (result.reason !== "another-request-holds-worker-visibility-lease") return result;
+    const target = state.requestTabs.get(requestId);
+    const lease = state.visibilityFocusLeases.get(requestId);
+    if (!target || target.tabId !== senderTabId || !lease || lease.workerWindowId !== target.windowId)
+      return result;
+    const ownsRoute = () => state.requestTabs.get(requestId) === target
+      && state.visibilityFocusLeases.get(requestId) === lease;
+    return await handOffWorkerFocus(requestId,target,ownsRoute)
+      ? {ok:true,reason:"composer-owner-foreground-restored",visibility_state:"visible",has_focus:true}
+      : result;
+  }
+
   async function recoverRequestPageVisibility(requestId, senderTabId) {
     await hydrateVisibilityFocusLeases();
     const target = state.requestTabs.get(requestId);
@@ -674,7 +721,8 @@
     if (message?.type === "chat2api.page.visibility.recover") {
       const requestId = String(message.requestId || "");
       const senderTabId = Number(sender?.tab?.id);
-      recoverRequestPageVisibility(requestId,senderTabId)
+      const recover = message.prepareSubmit === true ? prepareWorkerSubmitVisibility : recoverRequestPageVisibility;
+      recover(requestId,senderTabId)
         .then(sendResponse)
         .catch(error=>sendResponse({ok:false,reason:"visibility-recovery-error",error:String(error?.message||error)}));
       return true;
