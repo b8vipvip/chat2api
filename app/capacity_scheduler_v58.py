@@ -357,7 +357,7 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
             "generation_limit_source": generation_limit_source,
             "worker_explicit_limit": str(client_id) in config["workers"],
             "account_type": account_type,
-            "account_generation_limit": limit,
+            "account_generation_limit": generation_limit,
             "account_generation_queue": bool(account.get("account_generation_queue", True)),
             "account_generation_queue_wait_seconds": account.get("account_generation_queue_wait_seconds"),
             "reserve_window_target": 0,
