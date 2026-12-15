@@ -16,7 +16,9 @@ def test_configured_window_count_is_the_request_admission_ceiling():
     worker_limit_start = scheduler.index("def worker_limit(client_id: str) -> int:")
     worker_limit_end = scheduler.index("\n    def logical_key()", worker_limit_start)
     worker_limit = scheduler[worker_limit_start:worker_limit_end]
-    assert "return worker_window_count(client_id)" in worker_limit
+    assert "configured = worker_window_count(client_id)" in worker_limit
+    assert "return configured" in worker_limit
+    assert "account_type" in worker_limit and "account_limit" in worker_limit
     assert "min(configured, 1)" not in scheduler
     assert '"available_units": max(0, limit - used)' in scheduler
     assert '"current_window_count_includes_active": True' in scheduler
