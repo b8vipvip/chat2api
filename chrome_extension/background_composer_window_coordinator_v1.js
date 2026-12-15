@@ -256,13 +256,17 @@
       const cleanupPurpose = /^draft-cleanup:/.test(purposeText)
         || purposeText === "preflight-owned-draft"
         || purposeText === "startup-restored-owned-draft";
+      const barrierCleanupPurpose = purposeText === "draft-cleanup:preflight-owned-draft"
+        || purposeText === "draft-cleanup:startup-restored-owned-draft"
+        || purposeText === "preflight-owned-draft"
+        || purposeText === "startup-restored-owned-draft";
       const mayRecoverDirtyTab = cleanupPurpose && state.dirtyTabs.has(tabId);
-      const mayVerifyPendingTab = cleanupPurpose
+      const mayVerifyPendingTab = barrierCleanupPurpose
         && state.pendingWindows.size === 1 && state.pendingWindows.has(tabId);
-      // Window creation holds the permit while its pre-create barrier probes
-      // existing pages. Permit only exact draft cleanup during that probe;
-      // ordinary request writes remain blocked until the permit is released.
-      const mayRunCleanupDuringWindowCheck = cleanupPurpose && Boolean(state.windowPermit);
+      // Only the pool's exact owned-draft preflight may mutate a page while a
+      // window permit is held. Other cleanup (including Voice preflight) must
+      // wait, otherwise it could write/clear a composer during window creation.
+      const mayRunCleanupDuringWindowCheck = barrierCleanupPurpose && Boolean(state.windowPermit);
       if ((state.windowPermit && !mayRunCleanupDuringWindowCheck)
           || (state.pendingWindows.size && !mayVerifyPendingTab && !mayRunCleanupDuringWindowCheck)
           || (state.dirtyTabs.size && !mayRecoverDirtyTab && !mayRunCleanupDuringWindowCheck)) {
