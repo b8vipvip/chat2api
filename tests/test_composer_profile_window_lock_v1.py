@@ -1,0 +1,69 @@
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def text(path: str) -> str:
+    return (ROOT / path).read_text(encoding="utf-8")
+
+
+def test_profile_coordinator_loads_before_every_window_creator():
+    entry = text("chrome_extension/background_entry.js")
+    coordinator = text("chrome_extension/background_composer_window_coordinator_v1.js")
+    stagger = text("chrome_extension/background_window_open_stagger_v85.js")
+
+    assert entry.index('"background_composer_window_coordinator_v1.js"') < entry.index(
+        '"background_window_open_stagger_v85.js"'
+    ) < entry.index('"conversation_routing.js"')
+    for token in (
+        "chrome.storage.session",
+        "acquireMutationLease",
+        "tryAcquireWindowPermit",
+        "registerPendingWindow",
+        "markWindowReady",
+        "pendingWindows",
+        "another_tab_is_writing_composer",
+    ):
+        assert token in coordinator
+    assert "chat2apiWithComposerWindowPermit" in stagger
+    assert "return withComposerWindowPermit(reason" in stagger
+    assert stagger.index("await meta.beforeCreate()") < stagger.index("chrome.windows.create(options)")
+    assert stagger.index("chrome.windows.create(options)") < stagger.index("registerPendingWindow(tab.id")
+    assert "releaseWindowPermit(token)" in stagger
+
+
+def test_composer_mutation_lease_is_worker_wide_and_survives_failed_request_cleanup():
+    ownership = text("chrome_extension/content_draft_ownership_v43.js")
+    request = text("chrome_extension/content_request_v6.js")
+    coordinator = text("chrome_extension/background_composer_window_coordinator_v1.js")
+
+    assert '"chat2api.composer-profile.acquire"' in ownership
+    assert '"chat2api.composer-profile.renew"' in ownership
+    assert '"chat2api.composer-profile.release"' in ownership
+    assert "lease.profileLease?.renew?.()" in ownership
+    assert "profileLease" in ownership
+    assert "active.profileComposerLease = uiMutationLease.profileLease" in request
+    assert "uiMutationLease.release({ deferProfileRelease: true })" in request
+    cleanup = request.index("cleanupFailedRequest?.(active)")
+    release = request.index("active.profileComposerLease?.release?.()", cleanup)
+    assert cleanup < release
+    assert "ref_count" in coordinator
+    assert "MUTATION_TTL_MS" in coordinator
+
+
+def test_every_managed_pool_and_route_page_is_verified_empty_before_prompt_mutation():
+    pool = text("chrome_extension/conversation_persistent_pool_v132.js")
+    routing = text("chrome_extension/conversation_routing.js")
+    browser_tabs = text("chrome_extension/browser_tabs.js")
+
+    assert "trackComposerReady: true" in pool
+    assert "await coordinator.markWindowReady(id)" in pool
+    assert "const unverifiedStandbys = unassignedWindowRows(rows, value).filter(row =>" in pool
+    assert "if (unverifiedStandbys.length)" in pool
+    assert "chat2apiWithComposerWindowPermit" in pool
+    assert "trackComposerReady: true" in routing
+    assert "verifyNewComposerEmpty(tab.id)" in routing
+    assert "chat2apiWithComposerWindowPermit" in routing
+    assert "chrome.windows.create(options)" not in browser_tabs
+    assert "trackComposerReady: true" in browser_tabs
+    assert "two composer-empty samples" in browser_tabs
