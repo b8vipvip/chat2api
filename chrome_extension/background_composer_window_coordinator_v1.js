@@ -5,6 +5,7 @@
   const STORAGE_KEY = "chat2apiComposerWindowCoordinatorV1";
   const MUTATION_TTL_MS = 5 * 60 * 1000;
   const WINDOW_PERMIT_TTL_MS = 60 * 1000;
+  const WINDOW_RECOVERY_GRACE_MS = 30 * 1000;
   const REQUEST_ID = /^[a-z][a-z0-9_-]{1,32}_[A-Za-z0-9_-]{8,120}$/i;
   const HOSTS = new Set(["chatgpt.com", "www.chatgpt.com", "chat.openai.com"]);
   const state = {
@@ -76,13 +77,18 @@
           });
         }
         const permit = saved.window_permit;
+        const hasCreationBaseline = Array.isArray(permit?.baseline_tab_ids);
         if (permit && /^[a-f0-9-]{16,80}$/i.test(String(permit.token || ""))
-            && Number(permit.expires_at) > now) {
+            && (hasCreationBaseline || Number(permit.expires_at) > now)) {
           state.windowPermit = {
             token: String(permit.token),
             reason: String(permit.reason || "managed-window").slice(0, 100),
             acquired_at: Number(permit.acquired_at) || now,
-            expires_at: Number(permit.expires_at),
+            expires_at: Number(permit.expires_at) || now + WINDOW_PERMIT_TTL_MS,
+            baseline_tab_ids: hasCreationBaseline
+              ? permit.baseline_tab_ids.filter(Number.isInteger).slice(0, 512)
+              : [],
+            recovery_pending: hasCreationBaseline,
           };
         }
         state.storageAvailable = true;
@@ -106,7 +112,14 @@
       await session.set({
         [STORAGE_KEY]: {
           mutation: state.mutation ? { ...state.mutation } : null,
-          window_permit: state.windowPermit ? { ...state.windowPermit } : null,
+          window_permit: state.windowPermit ? {
+            token: state.windowPermit.token,
+            reason: state.windowPermit.reason,
+            acquired_at: state.windowPermit.acquired_at,
+            expires_at: state.windowPermit.expires_at,
+            baseline_tab_ids: Array.isArray(state.windowPermit.baseline_tab_ids)
+              ? state.windowPermit.baseline_tab_ids.slice(0, 512) : [],
+          } : null,
           pending_windows: [...state.pendingWindows.values()].map(row => ({ ...row })),
           saved_at: Date.now(),
         },
@@ -119,7 +132,8 @@
 
   function expireLeases(now = Date.now()) {
     if (state.mutation && Number(state.mutation.expires_at) <= now) state.mutation = null;
-    if (state.windowPermit && Number(state.windowPermit.expires_at) <= now) state.windowPermit = null;
+    if (state.windowPermit && !state.windowPermit.recovery_pending
+        && Number(state.windowPermit.expires_at) <= now) state.windowPermit = null;
   }
 
   async function pruneMissingPendingWindows() {
@@ -141,6 +155,58 @@
     if (changed) await persist();
   }
 
+  async function recoverPersistedWindowPermit() {
+    const permit = state.windowPermit;
+    if (!permit?.recovery_pending) return true;
+    let windows;
+    try {
+      windows = await chrome.windows.getAll({ populate: true });
+    } catch (_) { return false; }
+    if (!Array.isArray(windows) || windows.some(win =>
+      !Number.isInteger(win?.id) || !Array.isArray(win.tabs))) return false;
+
+    const baseline = new Set(Array.isArray(permit.baseline_tab_ids) ? permit.baseline_tab_ids : []);
+    const discovered = [];
+    for (const win of windows) {
+      for (const tab of win.tabs) {
+        if (!Number.isInteger(tab?.id) || baseline.has(tab.id)) continue;
+        try {
+          const url = new URL(tab.url || tab.pendingUrl || "");
+          if (url.protocol === "https:" && HOSTS.has(url.hostname)) {
+            discovered.push({ tab_id: tab.id, window_id: win.id });
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (discovered.length) {
+      for (const row of discovered.slice(0, 32)) {
+        state.pendingWindows.set(row.tab_id, {
+          tab_id: row.tab_id,
+          window_id: row.window_id,
+          reason: "recovered-window-create-after-service-worker-restart",
+          created_at: Number(permit.acquired_at) || Date.now(),
+        });
+      }
+      state.windowPermit = null;
+      if (!await persist()) {
+        state.windowPermit = permit;
+        return false;
+      }
+      state.last_transition_at = Date.now();
+      return true;
+    }
+
+    if (Date.now() - Number(permit.acquired_at || 0) < WINDOW_RECOVERY_GRACE_MS) return false;
+    state.windowPermit = null;
+    if (!await persist()) {
+      state.windowPermit = permit;
+      return false;
+    }
+    state.last_transition_at = Date.now();
+    return true;
+  }
+
   async function acquireMutationLease(requestId, purpose, sender) {
     const id = String(requestId || "").trim();
     const tabId = Number(sender?.tab?.id);
@@ -149,6 +215,10 @@
     }
     if (!await hydrate()) return { ok: false, error: "composer_window_coordinator_unavailable" };
     return serial(async () => {
+      if (!await recoverPersistedWindowPermit()) {
+        state.acquire_busy += 1;
+        return { ok: false, busy: true, reason: "window_creation_recovery_pending" };
+      }
       expireLeases();
       const purposeText = String(purpose || "unknown");
       const isSinglePendingTabRecovery = state.pendingWindows.size === 1
@@ -228,6 +298,10 @@
   async function tryAcquireWindowPermit(reason = "managed-window") {
     if (!await hydrate()) return { ok: false, busy: false, error: "composer_window_coordinator_unavailable" };
     return serial(async () => {
+      if (!await recoverPersistedWindowPermit()) {
+        state.window_open_busy += 1;
+        return { ok: false, busy: true, reason: "window_creation_recovery_pending" };
+      }
       expireLeases();
       if (state.mutation || state.windowPermit || state.pendingWindows.size) {
         state.window_open_busy += 1;
@@ -238,12 +312,21 @@
               : "new_window_not_verified",
         };
       }
+      const inventory = await chrome.windows.getAll({ populate: true }).catch(() => null);
+      if (!Array.isArray(inventory) || inventory.some(win =>
+        !Number.isInteger(win?.id) || !Array.isArray(win.tabs))) {
+        return { ok: false, busy: false, error: "window_inventory_unavailable" };
+      }
+      const baselineTabIds = inventory.flatMap(win => win.tabs)
+        .map(tab => Number(tab?.id)).filter(Number.isInteger).slice(0, 512);
       const now = Date.now();
       state.windowPermit = {
         token: crypto.randomUUID(),
         reason: String(reason || "managed-window").slice(0, 100),
         acquired_at: now,
         expires_at: now + WINDOW_PERMIT_TTL_MS,
+        baseline_tab_ids: baselineTabIds,
+        recovery_pending: false,
       };
       if (!await persist()) {
         state.windowPermit = null;
@@ -266,7 +349,9 @@
         created_at: Date.now(),
       });
       if (!await persist()) {
-        state.pendingWindows.delete(id);
+        // Keep the in-memory pending row. The caller will remove the new
+        // window; if removal or persistence also fails, the permit's saved
+        // baseline lets the next service-worker instance rediscover it.
         return false;
       }
       return true;
