@@ -256,6 +256,7 @@ def test_dirty_standby_blocks_profile_window_creation_until_composer_is_empty() 
     )[0]
     assert 'return reason === "clear"' in barrier
     assert 'if (dirtyPresent) return report("dirty_composer_present")' in barrier
+    assert 'if (uncertainPresent) return report("composer_state_unknown")' in barrier
     assert "clear_with_quarantined_dirty_standby" not in barrier
     assert "clear_with_protected_dirty_standby" not in barrier
     assert "quarantinedIds = new Set(rows" in source
