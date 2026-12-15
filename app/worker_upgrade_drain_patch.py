@@ -201,9 +201,18 @@ def install_worker_upgrade_drain_patch(app: FastAPI) -> FastAPI:
         received_at_map = getattr(registry, "worker_pool_capacity_received_at", {})
         received_at = received_at_map.get(client_id) if isinstance(received_at_map, dict) else None
         try:
-            age = time.monotonic() - float(received_at)
+            received_mono = float(received_at)
+            age = time.monotonic() - received_mono
         except (TypeError, ValueError):
             return False
+        marker = metadata.get("worker_maintenance")
+        if isinstance(marker, dict) and str(marker.get("phase") or "").strip().lower() == "warmup":
+            try:
+                terminal_mono = float(marker.get("upgrade_terminal_at_monotonic") or 0)
+            except (TypeError, ValueError):
+                terminal_mono = 0
+            if terminal_mono and received_mono < terminal_mono:
+                return False
         freshness = max(
             5.0,
             float(getattr(app.state, "worker_pool_capacity_fresh_seconds", 45.0)),
@@ -258,6 +267,7 @@ def install_worker_upgrade_drain_patch(app: FastAPI) -> FastAPI:
                     "active": True,
                     "phase": "warmup",
                     "upgrade_terminal_at_epoch": terminal_at,
+                    "upgrade_terminal_at_monotonic": time.monotonic(),
                     "expires_at_epoch": int(time.time() + UPGRADE_DRAIN_TTL_SECONDS),
                 })
             next_metadata["worker_maintenance"] = next_marker
