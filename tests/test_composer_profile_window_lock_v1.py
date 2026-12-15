@@ -66,6 +66,9 @@ def test_composer_mutation_lease_is_worker_wide_and_survives_failed_request_clea
     assert "submission-outcome-unconfirmed" in ownership
     assert "await preserveDirty(" in ownership
     assert "dirty_tabs: [...state.dirtyTabs.values()]" in coordinator
+    assert "state.mutation = previous" in coordinator
+    assert "state.windowPermit = previous" in coordinator
+    assert "state.dirtyTabs.set(id, previous)" in coordinator
 
 
 def test_every_managed_pool_and_route_page_is_verified_empty_before_prompt_mutation():
