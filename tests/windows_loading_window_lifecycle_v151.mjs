@@ -73,9 +73,28 @@ const sandbox={
   ensureContent:async()=>{checked++;if(!healthy)throw Error("document not ready");return runtimeProof;},
   resolveTargetTabForRequest:async()=>null,
   __CHAT2API_BACKGROUND_RUNTIME_PREFLIGHT_V71__:{revision:71},
-  __CHAT2API_CONVERSATION_ROUTING_V1__:{loaded:true,routes:{},activeRequests:new Map()},
+  __CHAT2API_CONVERSATION_ROUTING_V1__:{loaded:true,routes:{},activeRequests:new Map(),terminalSettlements:new Map()},
+  __CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__:{
+    pending:new Set(),
+    async registerPendingWindow(token,tabId,windowId){this.pending.add(tabId);return true;},
+    async markWindowReady(tabId){this.pending.delete(tabId);return true;},
+  },
 };
 sandbox.globalThis=sandbox;
+sandbox.chat2apiCreateWindowStaggered=async (options,meta={})=>{
+  if(typeof meta.beforeCreate==="function") await meta.beforeCreate();
+  const created=await chrome.windows.create(options);
+  if(meta.trackComposerReady===true){
+    const tab=Array.isArray(created?.tabs)?created.tabs.find(item=>Number.isInteger(item?.id)):null;
+    if(!tab?.id || !await sandbox.__CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__.registerPendingWindow("test",tab.id,created.id,meta.reason)){
+      throw new Error("test window could not register pending composer proof");
+    }
+  }
+  return created;
+};
+sandbox.chat2apiWithComposerWindowPermit=async (reason,task)=>task({
+  registerPendingWindow:async()=>true,
+});
 vm.createContext(sandbox);
 vm.runInContext(source,sandbox,{filename:"conversation_persistent_pool_v132.js"});
 const pool=sandbox.__CHAT2API_PERSISTENT_WINDOW_POOL_V132__;
@@ -154,9 +173,9 @@ for (const id of tabs.keys()) {
 assert.equal(removed,0);
 assert.equal(created,1);
 
-// A dirty standby is quarantined, not allowed to deadlock all pool warming.
-// Simulate one request-scoped window being retired while the remaining standby
-// contains unsent text but has no active request or pending mutation.
+// In an all-automatic Worker, a non-empty composer is abnormal profile
+// contamination. It blocks all new windows until the existing composer is
+// verified empty; only then may the pool replenish its physical target.
 const dirtyId = [...tabs.keys()][0];
 const retiredId = [...tabs.keys()].find(id => id !== dirtyId);
 assert.ok(Number.isInteger(dirtyId) && Number.isInteger(retiredId));
@@ -169,33 +188,41 @@ pool.runtimeReadyTabs.set(dirtyId,false);
 pool.runtimePageCompleteAt.set(dirtyId,Date.now()-6000);
 pool.runtimeRetryAfter.delete(dirtyId);
 
-await pool.reconcile("dirty-standby-quarantine");
-assert.equal(created,2,"a dirty standby must not block clean replacement-window creation");
-assert.equal(windows.size,2,"the pool must restore the configured physical total without N+1 overflow");
+await pool.reconcile("dirty-composer-profile-barrier");
+assert.equal(created,1,"a dirty composer must block creation of a replacement window");
+assert.equal(windows.size,1,"the existing dirty window must remain untouched while creation is blocked");
 let quarantined = await pool.snapshot();
-assert.equal(quarantined.total,2);
+assert.equal(quarantined.total,1);
 assert.equal(quarantined.quarantined_physical_total,1);
 assert.equal(quarantined.quarantined_dirty_standby_tabs,1);
-assert.equal(quarantined.required_idle,1,"the quarantined physical window is unavailable capacity");
+assert.equal(quarantined.required_idle,1,"the dirty physical window is unavailable capacity");
 assert.equal(quarantined.standby,0,"a dirty composer must never be admitted as standby");
-assert.equal(quarantined.last_result.composer_open_barrier.reason,"clear_with_quarantined_dirty_standby");
+assert.equal(quarantined.target_reached,false);
+assert.equal(quarantined.last_result.composer_open_barrier.reason,"dirty_composer_present");
+assert.equal(removed,0,"the dirty tab must not be erased as a substitute for proving it empty");
 
+dirtyTabs.delete(dirtyId);
+pool.runtimePageCompleteAt.set(dirtyId,Date.now()-6000);
+pool.runtimeRetryAfter.delete(dirtyId);
+await pool.reconcile("dirty-composer-verified-empty");
+assert.equal(created,2,"the pool may replenish only after the dirty composer is cleared and reverified");
+assert.equal(windows.size,2);
 const cleanId = [...tabs.keys()].find(id => id !== dirtyId);
 assert.ok(Number.isInteger(cleanId));
 tabs.get(cleanId).status="complete";
 pool.runtimePageCompleteAt.set(cleanId,Date.now()-6000);
 pool.runtimeRetryAfter.delete(cleanId);
-await pool.reconcile("dirty-standby-replacement-ready");
+await pool.reconcile("new-window-runtime-ready");
 quarantined = await pool.snapshot();
 assert.equal(quarantined.total,2);
-assert.equal(quarantined.quarantined_physical_total,1);
-assert.equal(quarantined.required_idle,1);
-assert.equal(quarantined.standby,1,"one clean replacement must be available beside the quarantined tab");
-assert.equal(quarantined.runtime_ready_total,1);
+assert.equal(quarantined.quarantined_physical_total,0);
+assert.equal(quarantined.required_idle,2);
+assert.equal(quarantined.standby,2,"both clean windows become available after composer verification");
+assert.equal(quarantined.runtime_ready_total,2);
 assert.equal(quarantined.target_reached,true);
-assert.equal(quarantined.verified_ready_window_ids.length,1);
-assert.ok(!quarantined.verified_ready_window_ids.includes(dirtyWindowId),
-  "the dirty composer must remain excluded from verified admission");
-assert.equal(removed,0,"quarantine must preserve the existing tab rather than erase unsent text");
+assert.equal(quarantined.verified_ready_window_ids.length,2);
+assert.ok(!quarantined.verified_ready_window_ids.includes(dirtyWindowId) === false,
+  "the former dirty window may be admitted only after it is reverified empty");
+assert.equal(removed,0);
 assert.equal(created,2);
 console.log("Windows loading window lifecycle VM contract passed");
