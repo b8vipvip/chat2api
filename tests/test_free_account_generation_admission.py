@@ -293,6 +293,8 @@ def test_final_worker_fifo_bounds_queue_wait_when_no_ready_window_appears():
                 "worker_pool_login_ready": True,
             })
             client.metadata = metadata
+            if not hasattr(registry, "worker_pool_capacity_received_at"):
+                registry.worker_pool_capacity_received_at = {}
             registry.worker_pool_capacity_received_at[free_id] = time.monotonic()
 
             try:
