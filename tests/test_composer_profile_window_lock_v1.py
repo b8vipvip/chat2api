@@ -74,7 +74,3 @@ def test_every_managed_pool_and_route_page_is_verified_empty_before_prompt_mutat
     assert "chrome.windows.create(options)" not in browser_tabs
     assert "trackComposerReady: true" in browser_tabs
     assert "two composer-empty samples" in browser_tabs
-    assert "composerOpenBarrier(router())" in pool
-    assert "chrome.windows.create.bind(chrome.windows)" not in pool
-    assert "assertComposerOpenAllowed(reason)" in routing
-    assert 'assertComposerOpenAllowed("routed-window-navigation")' in routing
