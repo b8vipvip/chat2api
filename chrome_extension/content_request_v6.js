@@ -4328,10 +4328,11 @@
       const draftOwnership = globalThis.__CHAT2API_DRAFT_OWNERSHIP_V44__;
       active.requireUiMutationLease = true;
       const uiMutationLease = await draftOwnership?.acquireUiMutationLease?.(
-        active.requestId, "request-compose-submit", 20000,
+        active.requestId, "request-compose-submit", 60000,
       );
       if (!uiMutationLease) throw new Error("Worker composer UI mutation lease is unavailable");
       active.uiMutationLease = uiMutationLease;
+      active.profileComposerLease = uiMutationLease.profileLease || null;
       try {
         assertUiMutationLease(active);
         await runDispatchStage(active, "prepare_attachments", async () => {
@@ -4364,10 +4365,15 @@
         });
         await runDispatchStage(active, "submit_and_confirm", () => submitAndConfirm(active));
       } finally {
-        try { uiMutationLease.release(); } catch (_) {}
+        // The tab-local lease ends after submit confirmation, but the
+        // Worker-wide profile lease remains held until success is known or
+        // failure cleanup has completed in the outer catch.
+        try { uiMutationLease.release({ deferProfileRelease: true }); } catch (_) {}
         if (active.uiMutationLease === uiMutationLease) active.uiMutationLease = null;
         active.requireUiMutationLease = false;
       }
+      try { await active.profileComposerLease?.release?.(); } catch (_) {}
+      active.profileComposerLease = null;
       await monitor(active);
     } catch (error) {
       // Clean the exact unsent automation draft before emitting the terminal:
@@ -4376,6 +4382,10 @@
       try {
         draftCleanup = await globalThis.__CHAT2API_DRAFT_OWNERSHIP_V44__?.cleanupFailedRequest?.(active);
       } catch (_) { draftCleanup = { cleared: false, reason: "cleanup-exception" }; }
+      // Keep the profile-wide lock through exact failed-draft cleanup. Releasing
+      // it before this point would let a standby open and inherit the stale prompt.
+      try { await active.profileComposerLease?.release?.(); } catch (_) {}
+      active.profileComposerLease = null;
       await emit({
         type: "chat.error",
         request_id: active.requestId,
