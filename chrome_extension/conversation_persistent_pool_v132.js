@@ -407,22 +407,76 @@
       }
     }
     // A non-empty composer in an automatic Worker is not a user draft. It is
-    // an abnormal automation residue or cross-tab profile contamination.
-    // Never create another ChatGPT surface while any managed composer is dirty.
+    // abnormal automation residue or cross-tab profile contamination. Rebuild
+    // the idle-tab evidence on every window operation instead of trusting only
+    // in-memory flags, which are lost on an MV3 service-worker restart.
     if(typeof value.pruneMissingRoutes==="function")await value.pruneMissingRoutes(windows);
     if(state.reservations.size || value.terminalSettlements?.size)return report("reservation_or_terminal_pending");
-    const dirtyPresent = [...state.dirtyStandbyTabs].some(id => tabs.has(id));
-    const uncertainPresent = [...state.uncertainDirtyStandbyTabs].some(id => tabs.has(id));
-    if (dirtyPresent) return report("dirty_composer_present");
-    if (uncertainPresent) return report("composer_state_unknown");
+
     const requests = new Map();
+    const activeRequestTabs = new Set();
     for (const route of Object.values(value.routes || {})) {
-      if (route?.inflight_request_id) requests.set(String(route.inflight_request_id),route.tab_id);
+      if (route?.inflight_request_id) {
+        requests.set(String(route.inflight_request_id),route.tab_id);
+        if (Number.isInteger(route.tab_id)) activeRequestTabs.add(route.tab_id);
+      }
     }
     for (const [id, active] of value.activeRequests || []) {
       if (!requests.has(String(id))) requests.set(String(id),active?.tab_id);
+      if (Number.isInteger(active?.tab_id)) activeRequestTabs.add(active.tab_id);
     }
     if ([...requests.values()].some(id=>!Number.isInteger(id))) return report("request_tab_unknown", requests.size);
+
+    const diagnosticTabs = globalThis.__CHAT2API_NATIVE_PAGE_DIAG_TAB_IDS_V1__;
+    const idleChatTabs = windows.flatMap(win => (Array.isArray(win.tabs) ? win.tabs : [])
+      .filter(tab => Number.isInteger(tab?.id)
+        && !diagnosticTabs?.has?.(tab.id)
+        && tab.status === "complete"
+        && isChatGpt(tab.url || tab.pendingUrl || "")
+        && !activeRequestTabs.has(tab.id)));
+    const idleProofs = await Promise.all(idleChatTabs.map(async tab => ({
+      tab,
+      draft: await readVerifiedStandbyDraft(tab.id),
+    })));
+    for (const {tab,draft} of idleProofs) {
+      const id = tab.id;
+      const empty = draft?.ok === true && draft.revision === 1
+        && draft.composer_present === true && draft.composer_empty === true
+        && draft.standby_ready === true && draft.active_request !== true
+        && draft.mutation_pending !== true;
+      if (empty) {
+        state.dirtyStandbyTabs.delete(id);
+        state.uncertainDirtyStandbyTabs.delete(id);
+        state.replenishableDirtyStandbyTabs.delete(id);
+        state.protectedDirtyStandbyTabs.delete(id);
+        continue;
+      }
+      if (draft?.ok === true && draft.composer_present === true && draft.composer_empty === false) {
+        state.dirtyStandbyTabs.add(id);
+        state.uncertainDirtyStandbyTabs.delete(id);
+        const safeToQuarantine = draft.safe_to_quarantine === true
+          && draft.draft_automation_owned === true
+          && draft.draft_record_status === "terminal"
+          && draft.draft_human_touched !== true
+          && draft.mutation_pending !== true
+          && draft.active_request !== true;
+        if (safeToQuarantine) {
+          state.replenishableDirtyStandbyTabs.add(id);
+          state.protectedDirtyStandbyTabs.delete(id);
+        } else {
+          state.protectedDirtyStandbyTabs.add(id);
+          state.replenishableDirtyStandbyTabs.delete(id);
+        }
+      } else {
+        state.uncertainDirtyStandbyTabs.add(id);
+        state.protectedDirtyStandbyTabs.add(id);
+        state.replenishableDirtyStandbyTabs.delete(id);
+      }
+    }
+    const dirtyPresent = [...state.dirtyStandbyTabs].some(id => tabs.has(id));
+    const uncertainPresent = [...state.uncertainDirtyStandbyTabs].some(id => tabs.has(id));
+    if (dirtyPresent) return report("dirty_composer_present", requests.size);
+    if (uncertainPresent) return report("composer_state_unknown", requests.size);
     const checks = await Promise.all([...requests].map(async ([id,tabId])=>{
       const result=await readDraftStatus(tabId,id);
       return result?.ok===true && result.revision===1 && result.safe_to_open===true
