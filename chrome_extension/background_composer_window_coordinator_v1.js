@@ -1,0 +1,361 @@
+(() => {
+  const KEY = "__CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__";
+  if (globalThis[KEY]) return;
+
+  const STORAGE_KEY = "chat2apiComposerWindowCoordinatorV1";
+  const MUTATION_TTL_MS = 5 * 60 * 1000;
+  const WINDOW_PERMIT_TTL_MS = 60 * 1000;
+  const REQUEST_ID = /^req_[A-Za-z0-9_-]{8,120}$/;
+  const HOSTS = new Set(["chatgpt.com", "www.chatgpt.com", "chat.openai.com"]);
+  const state = {
+    version: 1,
+    hydrated: false,
+    storageAvailable: false,
+    hydration: null,
+    mutation: null,
+    windowPermit: null,
+    pendingWindows: new Map(),
+    gate: Promise.resolve(),
+    acquire_busy: 0,
+    window_open_busy: 0,
+    last_transition_at: 0,
+  };
+  globalThis[KEY] = state;
+
+  function serial(task) {
+    const next = state.gate.catch(() => {}).then(task);
+    state.gate = next.catch(() => {});
+    return next;
+  }
+
+  function validTab(sender) {
+    const tabId = Number(sender?.tab?.id);
+    if (!Number.isInteger(tabId)) return false;
+    try {
+      const url = new URL(sender.tab.url || sender.tab.pendingUrl || "");
+      return url.protocol === "https:" && HOSTS.has(url.hostname);
+    } catch (_) { return false; }
+  }
+
+  async function hydrate() {
+    if (state.hydrated) return state.storageAvailable;
+    if (state.hydration) return state.hydration;
+    state.hydration = (async () => {
+      const session = chrome?.storage?.session;
+      if (!session || typeof session.get !== "function" || typeof session.set !== "function") {
+        state.storageAvailable = false;
+        return false;
+      }
+      try {
+        const stored = await session.get(STORAGE_KEY);
+        const saved = stored?.[STORAGE_KEY] || {};
+        const now = Date.now();
+        const mutation = saved.mutation;
+        if (mutation && REQUEST_ID.test(String(mutation.request_id || ""))
+            && Number.isInteger(mutation.tab_id) && /^[a-f0-9-]{16,80}$/i.test(String(mutation.token || ""))
+            && Number(mutation.expires_at) > now) {
+          state.mutation = {
+            token: String(mutation.token),
+            request_id: String(mutation.request_id),
+            tab_id: Number(mutation.tab_id),
+            purpose: String(mutation.purpose || "unknown").slice(0, 80),
+            acquired_at: Number(mutation.acquired_at) || now,
+            updated_at: Number(mutation.updated_at) || now,
+            expires_at: Number(mutation.expires_at),
+            ref_count: Math.max(1, Math.min(16, Number(mutation.ref_count) || 1)),
+          };
+        }
+        const rows = Array.isArray(saved.pending_windows) ? saved.pending_windows : [];
+        for (const row of rows.slice(0, 32)) {
+          if (!Number.isInteger(row?.tab_id) || !Number.isInteger(row?.window_id)) continue;
+          state.pendingWindows.set(Number(row.tab_id), {
+            tab_id: Number(row.tab_id),
+            window_id: Number(row.window_id),
+            reason: String(row.reason || "managed-window").slice(0, 100),
+            created_at: Number(row.created_at) || now,
+          });
+        }
+        const permit = saved.window_permit;
+        if (permit && /^[a-f0-9-]{16,80}$/i.test(String(permit.token || ""))
+            && Number(permit.expires_at) > now) {
+          state.windowPermit = {
+            token: String(permit.token),
+            reason: String(permit.reason || "managed-window").slice(0, 100),
+            acquired_at: Number(permit.acquired_at) || now,
+            expires_at: Number(permit.expires_at),
+          };
+        }
+        state.storageAvailable = true;
+        state.hydrated = true;
+        await pruneMissingPendingWindows();
+        return true;
+      } catch (_) {
+        state.storageAvailable = false;
+        return false;
+      }
+    })();
+    const result = await state.hydration;
+    state.hydration = null;
+    return result;
+  }
+
+  async function persist() {
+    const session = chrome?.storage?.session;
+    if (!session || typeof session.set !== "function") return false;
+    try {
+      await session.set({
+        [STORAGE_KEY]: {
+          mutation: state.mutation ? { ...state.mutation } : null,
+          window_permit: state.windowPermit ? { ...state.windowPermit } : null,
+          pending_windows: [...state.pendingWindows.values()].map(row => ({ ...row })),
+          saved_at: Date.now(),
+        },
+      });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function expireLeases(now = Date.now()) {
+    if (state.mutation && Number(state.mutation.expires_at) <= now) state.mutation = null;
+    if (state.windowPermit && Number(state.windowPermit.expires_at) <= now) state.windowPermit = null;
+  }
+
+  async function pruneMissingPendingWindows() {
+    let changed = false;
+    for (const [tabId] of [...state.pendingWindows]) {
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      if (!tab) {
+        state.pendingWindows.delete(tabId);
+        changed = true;
+      }
+    }
+    if (changed) await persist();
+  }
+
+  async function acquireMutationLease(requestId, purpose, sender) {
+    const id = String(requestId || "").trim();
+    const tabId = Number(sender?.tab?.id);
+    if (!REQUEST_ID.test(id) || !Number.isInteger(tabId) || !validTab(sender)) {
+      return { ok: false, error: "invalid_composer_mutation_owner" };
+    }
+    if (!await hydrate()) return { ok: false, error: "composer_window_coordinator_unavailable" };
+    return serial(async () => {
+      expireLeases();
+      if (state.windowPermit || state.pendingWindows.size) {
+        state.acquire_busy += 1;
+        return { ok: false, busy: true, reason: state.windowPermit ? "window_creation_in_progress" : "new_window_not_verified" };
+      }
+      if (state.mutation) {
+        if (state.mutation.request_id === id && state.mutation.tab_id === tabId) {
+          state.mutation.ref_count = Math.min(16, state.mutation.ref_count + 1);
+          state.mutation.updated_at = Date.now();
+          state.mutation.expires_at = Date.now() + MUTATION_TTL_MS;
+          if (!await persist()) return { ok: false, error: "composer_window_lease_persist_failed" };
+          return { ok: true, token: state.mutation.token, reentrant: true, expires_at: state.mutation.expires_at };
+        }
+        state.acquire_busy += 1;
+        return { ok: false, busy: true, reason: "another_tab_is_writing_composer" };
+      }
+      const now = Date.now();
+      state.mutation = {
+        token: crypto.randomUUID(),
+        request_id: id,
+        tab_id: tabId,
+        purpose: String(purpose || "unknown").slice(0, 80),
+        acquired_at: now,
+        updated_at: now,
+        expires_at: now + MUTATION_TTL_MS,
+        ref_count: 1,
+      };
+      if (!await persist()) {
+        state.mutation = null;
+        return { ok: false, error: "composer_window_lease_persist_failed" };
+      }
+      state.last_transition_at = now;
+      return { ok: true, token: state.mutation.token, reentrant: false, expires_at: state.mutation.expires_at };
+    });
+  }
+
+  async function renewMutationLease(requestId, token, sender) {
+    const id = String(requestId || "");
+    const tabId = Number(sender?.tab?.id);
+    if (!await hydrate()) return { ok: false, error: "composer_window_coordinator_unavailable" };
+    return serial(async () => {
+      expireLeases();
+      const lease = state.mutation;
+      if (!lease || lease.request_id !== id || lease.tab_id !== tabId || lease.token !== String(token || "")) {
+        return { ok: false, lost: true, error: "composer_mutation_lease_lost" };
+      }
+      lease.updated_at = Date.now();
+      lease.expires_at = lease.updated_at + MUTATION_TTL_MS;
+      if (!await persist()) return { ok: false, lost: true, error: "composer_window_lease_persist_failed" };
+      return { ok: true, expires_at: lease.expires_at };
+    });
+  }
+
+  async function releaseMutationLease(requestId, token, sender) {
+    const id = String(requestId || "");
+    const tabId = Number(sender?.tab?.id);
+    if (!await hydrate()) return { ok: false, error: "composer_window_coordinator_unavailable" };
+    return serial(async () => {
+      const lease = state.mutation;
+      if (!lease || lease.request_id !== id || lease.tab_id !== tabId || lease.token !== String(token || "")) {
+        return { ok: false, released: false, reason: "lease_not_owned" };
+      }
+      lease.ref_count = Math.max(0, Number(lease.ref_count || 1) - 1);
+      if (lease.ref_count === 0) state.mutation = null;
+      state.last_transition_at = Date.now();
+      if (!await persist()) return { ok: false, error: "composer_window_lease_persist_failed" };
+      return { ok: true, released: lease.ref_count === 0, ref_count: lease.ref_count };
+    });
+  }
+
+  async function tryAcquireWindowPermit(reason = "managed-window") {
+    if (!await hydrate()) return { ok: false, busy: false, error: "composer_window_coordinator_unavailable" };
+    return serial(async () => {
+      expireLeases();
+      if (state.mutation || state.windowPermit || state.pendingWindows.size) {
+        state.window_open_busy += 1;
+        return {
+          ok: false, busy: true,
+          reason: state.mutation ? "composer_mutation_in_progress"
+            : state.windowPermit ? "another_window_creation_in_progress"
+              : "new_window_not_verified",
+        };
+      }
+      const now = Date.now();
+      state.windowPermit = {
+        token: crypto.randomUUID(),
+        reason: String(reason || "managed-window").slice(0, 100),
+        acquired_at: now,
+        expires_at: now + WINDOW_PERMIT_TTL_MS,
+      };
+      if (!await persist()) {
+        state.windowPermit = null;
+        return { ok: false, busy: false, error: "composer_window_permit_persist_failed" };
+      }
+      state.last_transition_at = now;
+      return { ok: true, token: state.windowPermit.token };
+    });
+  }
+
+  async function registerPendingWindow(token, tabId, windowId, reason = "managed-window") {
+    const id = Number(tabId), win = Number(windowId);
+    if (!Number.isInteger(id) || !Number.isInteger(win)) return false;
+    if (!await hydrate()) return false;
+    return serial(async () => {
+      if (!state.windowPermit || state.windowPermit.token !== String(token || "")) return false;
+      state.pendingWindows.set(id, {
+        tab_id: id, window_id: win,
+        reason: String(reason || "managed-window").slice(0, 100),
+        created_at: Date.now(),
+      });
+      if (!await persist()) {
+        state.pendingWindows.delete(id);
+        return false;
+      }
+      return true;
+    });
+  }
+
+  async function releaseWindowPermit(token) {
+    if (!await hydrate()) return false;
+    return serial(async () => {
+      if (!state.windowPermit || state.windowPermit.token !== String(token || "")) return false;
+      state.windowPermit = null;
+      state.last_transition_at = Date.now();
+      return persist();
+    });
+  }
+
+  async function markWindowReady(tabId) {
+    const id = Number(tabId);
+    if (!Number.isInteger(id) || !await hydrate()) return false;
+    return serial(async () => {
+      const removed = state.pendingWindows.delete(id);
+      if (removed) {
+        state.last_transition_at = Date.now();
+        await persist();
+      }
+      return removed;
+    });
+  }
+
+  async function markWindowRemoved(tabId) {
+    const id = Number(tabId);
+    if (!Number.isInteger(id) || !await hydrate()) return false;
+    return serial(async () => {
+      const removed = state.pendingWindows.delete(id);
+      if (state.mutation?.tab_id === id) {
+        state.mutation.expires_at = Date.now() + 60 * 1000;
+        state.mutation.updated_at = Date.now();
+      }
+      if (removed || state.mutation?.tab_id === id) await persist();
+      return removed;
+    });
+  }
+
+  function snapshot() {
+    expireLeases();
+    return {
+      version: 1,
+      mutation_active: Boolean(state.mutation),
+      mutation_request_id: state.mutation?.request_id || "",
+      mutation_tab_id: state.mutation?.tab_id || null,
+      mutation_expires_at: state.mutation?.expires_at || null,
+      window_creation_active: Boolean(state.windowPermit),
+      pending_window_verification: state.pendingWindows.size,
+      pending_window_tab_ids: [...state.pendingWindows.keys()].slice(0, 32),
+      acquire_busy: state.acquire_busy,
+      window_open_busy: state.window_open_busy,
+      storage_available: state.storageAvailable,
+    };
+  }
+
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    const type = String(message?.type || "");
+    if (![
+      "chat2api.composer-profile.acquire",
+      "chat2api.composer-profile.renew",
+      "chat2api.composer-profile.release",
+    ].includes(type)) return false;
+    const task = type === "chat2api.composer-profile.acquire"
+      ? acquireMutationLease(message.requestId, message.purpose, sender)
+      : type === "chat2api.composer-profile.renew"
+        ? renewMutationLease(message.requestId, message.token, sender)
+        : releaseMutationLease(message.requestId, message.token, sender);
+    Promise.resolve(task).then(sendResponse).catch(error => sendResponse({
+      ok: false, error: String(error?.message || error).slice(0, 180),
+    }));
+    return true;
+  });
+
+  chrome.tabs.onRemoved.addListener(tabId => { markWindowRemoved(tabId).catch(() => {}); });
+  chrome.windows.onRemoved.addListener(windowId => {
+    for (const [tabId, row] of state.pendingWindows) {
+      if (row.window_id === Number(windowId)) markWindowRemoved(tabId).catch(() => {});
+    }
+  });
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    if (!changeInfo.url || !state.mutation || state.mutation.tab_id !== Number(tabId)) return;
+    serial(async () => {
+      if (!state.mutation || state.mutation.tab_id !== Number(tabId)) return;
+      state.mutation.expires_at = Date.now() + 60 * 1000;
+      state.mutation.updated_at = Date.now();
+      await persist();
+    }).catch(() => {});
+  });
+
+  state.acquireMutationLease = acquireMutationLease;
+  state.renewMutationLease = renewMutationLease;
+  state.releaseMutationLease = releaseMutationLease;
+  state.tryAcquireWindowPermit = tryAcquireWindowPermit;
+  state.registerPendingWindow = registerPendingWindow;
+  state.releaseWindowPermit = releaseWindowPermit;
+  state.markWindowReady = markWindowReady;
+  state.markWindowRemoved = markWindowRemoved;
+  state.snapshot = snapshot;
+  hydrate().catch(() => {});
+})();
