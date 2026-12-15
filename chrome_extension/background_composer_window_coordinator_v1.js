@@ -125,7 +125,14 @@
   async function pruneMissingPendingWindows() {
     let changed = false;
     for (const [tabId] of [...state.pendingWindows]) {
-      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      let tab = null;
+      try {
+        tab = await chrome.tabs.get(tabId);
+      } catch (error) {
+        // Only a definitive "no such tab" response proves that the pending
+        // page disappeared. Transient Chrome API failures must fail closed.
+        if (!/no tab with id/i.test(String(error?.message || error))) continue;
+      }
       if (!tab) {
         state.pendingWindows.delete(tabId);
         changed = true;
