@@ -257,9 +257,7 @@
         || purposeText === "preflight-owned-draft"
         || purposeText === "startup-restored-owned-draft";
       const barrierCleanupPurpose = purposeText === "draft-cleanup:preflight-owned-draft"
-        || purposeText === "draft-cleanup:startup-restored-owned-draft"
-        || purposeText === "preflight-owned-draft"
-        || purposeText === "startup-restored-owned-draft";
+        || purposeText === "preflight-owned-draft";
       const mayRecoverDirtyTab = cleanupPurpose && state.dirtyTabs.has(tabId);
       const mayVerifyPendingTab = barrierCleanupPurpose
         && state.pendingWindows.size === 1 && state.pendingWindows.has(tabId);
