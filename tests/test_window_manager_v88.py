@@ -48,5 +48,6 @@ def test_window_manager_distinguishes_physical_windows_from_generation_limit() -
     source = text("app/admin_window_manager_v88.js")
     assert "实际生成并发上限" in source
     assert "scheduler_limit_units" in source
+    assert "scheduler_generation_limit_units" in source
     assert "生成并发 ${used}/${generationLimit}" in source
     assert "物理窗口 ${windowCount}" in source
