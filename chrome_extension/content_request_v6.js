@@ -4328,10 +4328,11 @@
       const draftOwnership = globalThis.__CHAT2API_DRAFT_OWNERSHIP_V44__;
       active.requireUiMutationLease = true;
       const uiMutationLease = await draftOwnership?.acquireUiMutationLease?.(
-        active.requestId, "request-compose-submit", 20000,
+        active.requestId, "request-compose-submit", 60000,
       );
       if (!uiMutationLease) throw new Error("Worker composer UI mutation lease is unavailable");
       active.uiMutationLease = uiMutationLease;
+      active.profileComposerLease = uiMutationLease.profileLease || null;
       try {
         assertUiMutationLease(active);
         await runDispatchStage(active, "prepare_attachments", async () => {
@@ -4363,11 +4364,34 @@
           await writePrompt(active, prompt);
         });
         await runDispatchStage(active, "submit_and_confirm", () => submitAndConfirm(active));
+        // A confirmed click is not enough to release the profile lock if
+        // ChatGPT still exposes the prompt in the composer. Any such residue
+        // remains a global blocker until the same tab proves it empty.
+        const composerEmptyAfterSubmit = !composerText();
+        const stableComposerClean = composerEmptyAfterSubmit
+          ? await draftOwnership?.markProfileComposerClean?.() === true
+          : false;
+        if (!stableComposerClean) {
+          await draftOwnership?.markProfileComposerDirty?.(
+            active.requestId, composerEmptyAfterSubmit
+              ? "submit-confirmed-but-empty-proof-not-stable"
+              : "submit-confirmed-but-composer-not-empty",
+          );
+        }
+        void diagnostic(active, "profile-composer-post-submit", {
+          profile_composer_empty_after_submit: composerEmptyAfterSubmit,
+          profile_composer_lock_revision: 1,
+        }).catch(() => {});
       } finally {
-        try { uiMutationLease.release(); } catch (_) {}
+        // The tab-local lease ends after submit confirmation, but the
+        // Worker-wide profile lease remains held until success is known or
+        // failure cleanup has completed in the outer catch.
+        try { uiMutationLease.release({ deferProfileRelease: true }); } catch (_) {}
         if (active.uiMutationLease === uiMutationLease) active.uiMutationLease = null;
         active.requireUiMutationLease = false;
       }
+      try { await active.profileComposerLease?.release?.(); } catch (_) {}
+      active.profileComposerLease = null;
       await monitor(active);
     } catch (error) {
       // Clean the exact unsent automation draft before emitting the terminal:
@@ -4376,6 +4400,10 @@
       try {
         draftCleanup = await globalThis.__CHAT2API_DRAFT_OWNERSHIP_V44__?.cleanupFailedRequest?.(active);
       } catch (_) { draftCleanup = { cleared: false, reason: "cleanup-exception" }; }
+      // Keep the profile-wide lock through exact failed-draft cleanup. Releasing
+      // it before this point would let a standby open and inherit the stale prompt.
+      try { await active.profileComposerLease?.release?.(); } catch (_) {}
+      active.profileComposerLease = null;
       await emit({
         type: "chat.error",
         request_id: active.requestId,

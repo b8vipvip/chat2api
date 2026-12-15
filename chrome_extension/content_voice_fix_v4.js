@@ -89,33 +89,64 @@
     return removed;
   }
 
-  async function cleanupKnownAutomationDraft() {
-    const input = composerInput();
-    const current = composerText(input);
-    if (!current) return { stale_automation_draft_cleared: false, stale_attachments_removed: 0, composer_chars_before: 0 };
-
-    const saved = await chrome.storage.local.get(AUTOMATION_DRAFT_KEY).catch(() => ({}));
-    const record = saved?.[AUTOMATION_DRAFT_KEY] || null;
-    if (!record?.sha256 || Number(record.chars || 0) !== current.length) {
-      throw new Error(`Voice preflight found a non-empty composer (${current.length} chars) that is not a known chat2api automation draft; refusing to erase it`);
+  async function cleanupKnownAutomationDraft(requestId) {
+    const initial = composerText(composerInput());
+    if (!initial) return { stale_automation_draft_cleared: false, stale_attachments_removed: 0, composer_chars_before: 0 };
+    const ownership = globalThis.__CHAT2API_DRAFT_OWNERSHIP_V44__;
+    if (!String(requestId || "").trim() || typeof ownership?.acquireUiMutationLease !== "function") {
+      throw new Error("Worker-wide composer mutation coordinator is unavailable for Voice draft cleanup");
     }
-    const digest = await sha256(current);
-    if (digest !== record.sha256) {
-      throw new Error(`Voice preflight found a non-empty composer (${current.length} chars) whose fingerprint does not match the last chat2api automation draft; refusing to erase it`);
-    }
+    const mutationLease = await ownership.acquireUiMutationLease(
+      String(requestId), "draft-cleanup:voice-preflight", 60000,
+    );
+    try {
+      mutationLease.assertActive();
+      const input = composerInput();
+      const current = composerText(input);
+      if (!current) {
+        await ownership.markProfileComposerClean?.();
+        return { stale_automation_draft_cleared: false, stale_attachments_removed: 0, composer_chars_before: 0 };
+      }
 
-    setComposerText(input, "");
-    const clearDeadline = Date.now() + 4000;
-    while (Date.now() < clearDeadline && composerText(input)) await delay(100);
-    if (composerText(input)) throw new Error("Voice preflight matched the stale automation draft but could not clear it");
-    const removed = await removeComposerAttachments();
-    await delay(250);
-    return {
-      stale_automation_draft_cleared: true,
-      stale_automation_request_id: record.request_id || null,
-      stale_attachments_removed: removed,
-      composer_chars_before: current.length,
-    };
+      const saved = await chrome.storage.local.get(AUTOMATION_DRAFT_KEY).catch(() => ({}));
+      const record = saved?.[AUTOMATION_DRAFT_KEY] || null;
+      if (!record?.sha256 || Number(record.chars || 0) !== current.length) {
+        await ownership.markProfileComposerDirty?.(String(requestId), "voice-preflight-unknown-composer");
+        throw new Error(`Voice preflight found a non-empty composer (${current.length} chars) that is not a known chat2api automation draft; refusing to erase it`);
+      }
+      const digest = await sha256(current);
+      if (digest !== record.sha256) {
+        await ownership.markProfileComposerDirty?.(String(requestId), "voice-preflight-fingerprint-mismatch");
+        throw new Error(`Voice preflight found a non-empty composer (${current.length} chars) whose fingerprint does not match the last chat2api automation draft; refusing to erase it`);
+      }
+
+      mutationLease.assertActive();
+      setComposerText(input, "");
+      const clearDeadline = Date.now() + 4000;
+      while (Date.now() < clearDeadline && composerText(input)) await delay(100);
+      if (composerText(input)) {
+        await ownership.markProfileComposerDirty?.(String(requestId), "voice-preflight-cleanup-failed");
+        throw new Error("Voice preflight matched the stale automation draft but could not clear it");
+      }
+      const removed = await removeComposerAttachments();
+      await delay(250);
+      if (await ownership.markProfileComposerClean?.() === false) {
+        throw new Error("Voice preflight cleared the composer but could not persist the clean state");
+      }
+      return {
+        stale_automation_draft_cleared: true,
+        stale_automation_request_id: record.request_id || null,
+        stale_attachments_removed: removed,
+        composer_chars_before: current.length,
+      };
+    } catch (error) {
+      if (composerText(composerInput())) {
+        await ownership.markProfileComposerDirty?.(String(requestId), "voice-preflight-cleanup-unconfirmed");
+      }
+      throw error;
+    } finally {
+      mutationLease.release();
+    }
   }
 
   // A page-wide "Ready when you are" string is not Voice transport proof.
@@ -167,8 +198,8 @@
     return snapshot;
   }
 
-  async function prepare(timeout = 25000) {
-    const cleanup = await cleanupKnownAutomationDraft();
+  async function prepare(requestId, timeout = 25000) {
+    const cleanup = await cleanupKnownAutomationDraft(requestId);
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {
       const existing = voiceReady();
@@ -184,7 +215,7 @@
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message.type === "chat2api.voice.trigger.prepare.v4") {
-      prepare(Number(message.timeout_ms || 25000))
+      prepare(String(message.requestId || ""), Number(message.timeout_ms || 25000))
         .then(data => sendResponse({ ok: true, data, controller: "voice-trigger-v4" }))
         .catch(error => sendResponse({ ok: false, error: String(error?.message || error), controller: "voice-trigger-v4" }));
       return true;

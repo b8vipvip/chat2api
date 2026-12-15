@@ -38,6 +38,7 @@ def test_profile_coordinator_loads_before_every_window_creator():
     assert "deferIfBusy = false" in stagger
     assert "if (deferIfBusy)" in stagger
     assert "deferIfBusy: true" in text("chrome_extension/conversation_persistent_pool_v132.js")
+    assert stagger.index("chrome.storage.local.set({ chat2apiWindowOpenStaggerV85: state.last })") < stagger.index("await meta.beforeCreate()")
     assert stagger.index("await meta.beforeCreate()") < stagger.index("chrome.windows.create(options)")
     assert stagger.index("chrome.windows.create(options)") < stagger.index("registerPendingWindow(tab.id")
     assert "releaseWindowPermit(token)" in stagger
@@ -75,6 +76,8 @@ def test_every_managed_pool_and_route_page_is_verified_empty_before_prompt_mutat
     pool = text("chrome_extension/conversation_persistent_pool_v132.js")
     routing = text("chrome_extension/conversation_routing.js")
     browser_tabs = text("chrome_extension/browser_tabs.js")
+    restore = text("chrome_extension/conversation_persistent_route_restore_v132.js")
+    ownership = text("chrome_extension/content_draft_ownership_v43.js")
 
     assert "trackComposerReady: true" in pool
     assert "await coordinator.markWindowReady(id)" in pool
@@ -83,6 +86,8 @@ def test_every_managed_pool_and_route_page_is_verified_empty_before_prompt_mutat
     assert "Verify every idle managed ChatGPT page, including route-owned pages." in pool
     assert "chat2apiWithComposerWindowPermit" in pool
     assert "composerOpenBarrier(router())" in pool
+    assert "if (!value || value.loaded !== true) value = await routerReady();" in pool
+    assert 'return report("router_not_ready")' in pool
     assert "markComposerDirty" in pool
     assert "clearDirtyComposer" in pool
     assert "chrome.windows.create.bind(chrome.windows)" not in pool
@@ -92,9 +97,21 @@ def test_every_managed_pool_and_route_page_is_verified_empty_before_prompt_mutat
     assert 'assertComposerOpenAllowed("routed-window-navigation")' in routing
     assert "chrome.windows.create(options)" not in browser_tabs
     assert "trackComposerReady: true" in browser_tabs
-    assert "two composer-empty samples" in browser_tabs
+    assert "four composer-empty samples" in browser_tabs
     assert "composerOpenBarrier(router)" in browser_tabs
     assert "beforeCreate: async () =>" in browser_tabs
+    assert "chat2apiWithComposerWindowPermit" in restore
+    assert "allowUnsubmittedRequestId: requestId" in restore
+    assert "allowTabId: tabId" in restore
+    assert "registerPendingWindow(tabId, current.windowId, reason)" in restore
+    assert "await verifyComposerEmpty(tabId)" in restore
+    assert restore.index("registerPendingWindow(tabId, current.windowId, reason)") < restore.index(
+        "chrome.tabs.update(tabId, { url: NEW_CHAT_URL, active: true })"
+    )
+    assert "allowedRequestId" in pool
+    assert "readDraftStatus(allowedTabId, allowedRequestId)" in pool
+    assert "active_request_matches !== true" in pool
+    assert "active_request_matches: exact" in ownership
 
 
 def test_stagger_is_the_only_direct_chrome_window_creator():
@@ -102,6 +119,45 @@ def test_stagger_is_the_only_direct_chrome_window_creator():
     imported = re.findall(r'"([^"]+\.js)"', entry)
     direct_creators = [
         path for path in imported
-        if "chrome.windows.create" in text(f"chrome_extension/{path}")
+        if re.search(r"\bchrome\.windows\.create\s*\(", text(f"chrome_extension/{path}"))
     ]
     assert direct_creators == ["background_window_open_stagger_v85.js"]
+    diagnostic = text("chrome_extension/background_native_page_diagnostic_v1.js")
+    assert "chat2apiCreateWindowStaggered" in diagnostic
+    assert "chat2apiWithComposerWindowPermit" in diagnostic
+    assert "registerPendingWindow" in diagnostic
+    assert "composerOpenBarrier(router)" in diagnostic
+    assert "verifyDiagnosticComposerEmpty(tab.id)" in diagnostic
+    assert "stableSamples>=4" in diagnostic
+    assert "coordinator.markWindowReady(tabId)" in diagnostic
+    assert "chrome.windows.create(" not in diagnostic
+
+def test_active_image_and_voice_prompt_writers_share_the_profile_window_lock():
+    image = text("chrome_extension/content_image_v3.js")
+    voice = text("chrome_extension/content_voice_v2.js")
+    voice_preflight = text("chrome_extension/content_voice_fix_v4.js")
+    coordinator = text("chrome_extension/background_composer_window_coordinator_v1.js")
+    image_router = text("chrome_extension/image_routing_v3.js")
+    voice_router = text("chrome_extension/audio_routing_v4.js")
+
+    assert '"chat2api.image.request.v3"' in image_router
+    assert '"chat2api.voice.request.v2"' in voice_router
+    assert '"image-compose-submit"' in image
+    assert "acquireUiMutationLease" in image
+    assert "mutationLease.assertActive()" in image
+    assert "waitForComposerEmpty(20000)" in image
+    assert "markProfileComposerDirty" in image
+    assert "markProfileComposerClean" in image
+    assert '"voice-compose-submit"' in voice
+    assert "acquireUiMutationLease" in voice
+    assert "mutationLease.assertActive()" in voice
+    assert "VOICE_COMPOSER_NOT_EMPTY_AFTER_SUBMIT" in voice
+    assert "markProfileComposerDirty" in voice
+    assert "markProfileComposerClean" in voice
+    assert '"draft-cleanup:voice-preflight"' in voice_preflight
+    assert "acquireUiMutationLease" in voice_preflight
+    assert "markProfileComposerClean" in voice_preflight
+    assert "const barrierCleanupPurpose = purposeText === \"draft-cleanup:preflight-owned-draft\"" in coordinator
+    assert "mayRunCleanupDuringWindowCheck = barrierCleanupPurpose && Boolean(state.windowPermit)" in coordinator
+    assert "mayVerifyPendingTab = barrierCleanupPurpose" in coordinator
+    assert "draft-cleanup:startup-restored-owned-draft" not in coordinator.split("const barrierCleanupPurpose =",1)[1].split(";",1)[0]

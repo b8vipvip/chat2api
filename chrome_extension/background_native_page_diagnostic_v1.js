@@ -236,6 +236,91 @@
     });
   }
 
+  async function assertComposerOpenAllowed(reason) {
+    const pool=globalThis.__CHAT2API_PERSISTENT_WINDOW_POOL_V132__;
+    const router=globalThis.__CHAT2API_CONVERSATION_ROUTING_V1__;
+    if(typeof pool?.composerOpenBarrier!=="function"||!router){
+      throw new Error("Persistent-pool composer safety barrier is unavailable for native page diagnosis");
+    }
+    if(!await pool.composerOpenBarrier(router)){
+      const error=new Error("Native page diagnosis deferred until every existing managed composer is verified empty");
+      error.code="worker_composer_submit_pending";
+      throw error;
+    }
+    return true;
+  }
+
+  async function createDiagnosticSurface(existing,showTab,windowId) {
+    const reason="native-page-diagnostic-surface";
+    if(existing){
+      const withPermit=globalThis.chat2apiWithComposerWindowPermit;
+      if(typeof withPermit!=="function")
+        throw new Error("Worker-wide composer/window coordinator is unavailable for diagnostic tab creation");
+      return withPermit(reason,async({registerPendingWindow})=>{
+        await assertComposerOpenAllowed(reason);
+        const createdTab=await chrome.tabs.create({url:"about:blank",active:showTab,windowId});
+        if(!Number.isInteger(createdTab?.id)||!Number.isInteger(createdTab?.windowId)
+            ||!await registerPendingWindow(createdTab.id,createdTab.windowId,reason)){
+          if(Number.isInteger(createdTab?.id))await chrome.tabs.remove(createdTab.id).catch(()=>{});
+          const error=new Error("Diagnostic tab could not be registered for composer-empty exclusion");
+          error.code="worker_window_composer_verification_untracked";
+          throw error;
+        }
+        return {tab:createdTab,windowId:createdTab.windowId};
+      });
+    }
+
+    const createWindow=globalThis.chat2apiCreateWindowStaggered;
+    if(typeof createWindow!=="function")
+      throw new Error("Worker-wide composer/window coordinator is unavailable for diagnostic window creation");
+    const created=await createWindow(
+      {url:"about:blank",focused:showTab,type:"normal"},
+      {reason,trackComposerReady:true,beforeCreate:async()=>assertComposerOpenAllowed(reason)},
+    );
+    if(!Number.isInteger(created?.id))
+      throw new Error("Diagnostic window could not be created through the composer coordinator");
+    let tab=Array.isArray(created.tabs)?created.tabs.find(item=>Number.isInteger(item?.id)):null;
+    if(!tab){
+      const inWindow=await chrome.tabs.query({windowId:created.id});
+      tab=(inWindow||[]).find(item=>Number.isInteger(item?.id))||null;
+    }
+    if(!Number.isInteger(tab?.id)){
+      await chrome.windows.remove(created.id).catch(()=>{});
+      throw new Error("Diagnostic window contains no registered temporary tab");
+    }
+    return {tab,windowId:created.id};
+  }
+
+  async function verifyDiagnosticComposerEmpty(tabId,timeoutMs=30000) {
+    const coordinator=globalThis.__CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__;
+    if(typeof coordinator?.markWindowReady!=="function")
+      throw new Error("Worker-wide composer/window coordinator is unavailable during diagnostic readiness");
+    const deadline=Date.now()+Math.max(1000,Number(timeoutMs)||30000);
+    let stableSamples=0;
+    while(Date.now()<deadline){
+      const firstSample=stableSamples===0;
+      const status=await chrome.tabs.sendMessage(tabId,{
+        type:"chat2api.draft.pool-status",
+        recover:firstSample,
+        backgroundSettle:firstSample,
+      }).catch(()=>null);
+      const empty=status?.ok===true&&status.revision===1
+        &&status.composer_present===true&&status.composer_empty===true
+        &&status.standby_ready===true&&status.active_request!==true
+        &&status.mutation_pending!==true;
+      stableSamples=empty?stableSamples+1:0;
+      if(stableSamples>=4){
+        if(!await coordinator.markWindowReady(tabId))
+          throw new Error("Diagnostic composer-empty proof could not release its pending-window lease");
+        return true;
+      }
+      await sleep(150);
+    }
+    const error=new Error("Diagnostic ChatGPT page did not pass four composer-empty samples");
+    error.code="worker_window_composer_not_empty";
+    throw error;
+  }
+
   async function execute(job) {
     const jobId=String(job.job_id||"");
     if(!JOB_RE.test(jobId)||!validUrl(job.conversation_url))
@@ -292,34 +377,17 @@
         }
       }
       await progress("tab_opening");
-      if(existing){
-        // Start with an inert blank tab; register its lease *before*
-        // navigating to ChatGPT so the pool/supervisor never adopts it.
-        tab=await chrome.tabs.create({url:"about:blank",active:showTab,windowId});
-      }else{
-        // No Worker-owned ChatGPT tab is not a fatal condition. Create a new
-        // independent, same-profile Chrome window instead of borrowing tabs.
-        // about:blank avoids a race with supervisor onCreated handlers.
-        await progress("window_creating");
-        const ownedWindow=await chrome.windows.create({
-          url:"about:blank",focused:showTab,type:"normal"
-        });
-        if(!Number.isInteger(ownedWindow?.id))
-          throw new Error("diagnostic_owned_window_not_created");
-        windowId=ownedWindow.id;
-        const fresh=Array.isArray(ownedWindow.tabs)?
-          ownedWindow.tabs.find(item=>Number.isInteger(item?.id)):null;
-        if(fresh)tab=fresh;
-        else{
-          const inWindow=await chrome.tabs.query({windowId});
-          tab=(inWindow||[]).find(item=>Number.isInteger(item?.id)
-            && (item.url==="about:blank"||item.pendingUrl==="about:blank"))||null;
-        }
-        await progress("window_created");
-      }
+      // Both a new tab in an existing Worker window and a new diagnostic
+      // window are profile-composer mutations. Acquire the same Worker-wide
+      // permit and register the temporary page before navigating it to ChatGPT.
+      if(!existing)await progress("window_creating");
+      const surface=await createDiagnosticSurface(existing,showTab,windowId);
+      tab=surface.tab;
+      windowId=surface.windowId;
       if(!Number.isInteger(tab?.id))
         throw new Error("independent_tab_not_created");
       diagnosticTabs.add(tab.id);
+      if(!existing)await progress("window_created");
       // A purely blank, owned temporary tab is never a live API route.
       // Navigating only this tab preserves existing ChatGPT request windows.
       await chrome.tabs.update(tab.id,{url:job.conversation_url});
@@ -342,7 +410,11 @@
             !["chatgpt.com","www.chatgpt.com","chat.openai.com"].includes(loaded.hostname)||
             loaded.pathname.replace(/\/$/,"")!==expectedPath)
           throw new Error("diagnostic_conversation_redirected");
-        if(!pageReady){pageReady=true;await progress("page_ready");}
+        if(!pageReady){
+          await verifyDiagnosticComposerEmpty(tab.id);
+          pageReady=true;
+          await progress("page_ready");
+        }
         if(!scanning||[10,25,45].includes(attempt)){
           scanning=true;await progress("assistant_scanning");
         }

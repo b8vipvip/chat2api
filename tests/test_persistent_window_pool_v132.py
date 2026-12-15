@@ -152,6 +152,19 @@ def test_saved_conversation_is_validated_after_slot_reassignment_without_losing_
     assert 'prewarmed_windows: true' in source
 
 
+def test_active_route_window_is_never_reloaded_by_request_admission_preflight() -> None:
+    source = text("chrome_extension/conversation_persistent_pool_v132.js")
+    claim = source.index("async function claimSlotForRequest(message)")
+    active_guard = source.index("const activeRouteRequestId = String(route.inflight_request_id || \"\")", claim)
+    busy_guard = source.index("if (existing && activeRouteRequestId && activeRouteRequestId !== incomingRequestId)", active_guard)
+    active_branch = source.index("if (existing && activeRouteRequestId)", busy_guard)
+    preflight_branch = source.index("else if (existing)", active_branch)
+    preflight = source.index("await ensureRuntimeCurrent(existing.id)", preflight_branch)
+    assert claim < active_guard < busy_guard < active_branch < preflight_branch < preflight
+    assert "Never run a reload-capable runtime preflight on a route that already" in source
+    assert "worker_request_window_busy" in source
+
+
 def test_capacity_control_uses_persistent_pool_as_window_authority() -> None:
     source = text("chrome_extension/background_capacity_control_v35.js")
     assert '__CHAT2API_PERSISTENT_WINDOW_POOL_V132__' in source
@@ -175,7 +188,7 @@ def test_admin_copy_describes_persistent_windows_without_legacy_helper_copy() ->
 def test_worker_extension_bundle_advertises_pool_contract() -> None:
     manifest = json.loads(text("chrome_extension/manifest.json"))
     source = text("chrome_extension/conversation_persistent_pool_v132.js")
-    assert manifest["version"] == "0.22.378"
+    assert manifest["version"] == "0.22.380"
     assert "async function ownsTab(tabId)" in source
     assert "state.ownsTab = ownsTab" in source
     assert "persistent prewarmed" in manifest["description"]
@@ -249,22 +262,39 @@ def test_live_pool_diagnostics_is_periodic_and_does_not_change_admission() -> No
 
 
 
-def test_dirty_standby_is_quarantined_without_blocking_pool_replenishment() -> None:
+def test_dirty_standby_blocks_profile_window_creation_until_composer_is_empty() -> None:
     source = text("chrome_extension/conversation_persistent_pool_v132.js")
-    assert "clear_with_quarantined_dirty_standby" in source
+    barrier = source.split("async function composerOpenBarrier(value, options = {})", 1)[1].split(
+        "function observeLoading(tab)", 1
+    )[0]
+    assert 'return reason === "clear"' in barrier
+    assert 'if (dirtyPresent) return report("dirty_composer_present", requests.size)' in barrier
+    assert 'if (uncertainPresent) return report("composer_state_unknown", requests.size)' in barrier
+    assert "const idleProofs = await Promise.all(idleChatTabs.map" in barrier
+    assert "pool-window-barrier-composer-not-empty" in barrier
+    assert "pool-window-barrier-composer-state-unknown" in barrier
+    assert "const idleProofs = await Promise.all(idleChatTabs.map" in barrier
+    assert "readVerifiedStandbyDraft(tab.id)" in barrier
+    assert "state.runtimeReadyTabs.delete(id)" in barrier
+    assert "clear_with_quarantined_dirty_standby" not in barrier
+    assert "clear_with_protected_dirty_standby" not in barrier
     assert "quarantinedIds = new Set(rows" in source
     assert "state.dirtyStandbyTabs.has(row.tab_id)" in source
     assert "quarantined_physical_total: quarantinedIds.size" in source
-    assert 'if(state.dirtyStandbyTabs.size)return report("confirmed_dirty_standby")' not in source
     assert "quarantined_dirty_standby_tabs" in source
     assert "protectedDirtyStandbyTabs" in source
     assert "replenishableDirtyStandbyTabs" in source
-    assert "clear_with_protected_dirty_standby" in source
     assert "uncertain_dirty_standby_tabs" in source
-    assert 'return report("dirty_standby_state_unknown")' not in source
-    assert 'if (protectedDirty.length) return report("protected_dirty_standby")' not in source
-    assert 'const protectedDirty = [...state.protectedDirtyStandbyTabs].filter(id => tabs.has(id));' in source
     assert 'draft.safe_to_quarantine === true' in source
+    assert "trackComposerReady: true" in source
+    assert "await coordinator.markWindowReady(id)" in source
+    assert "const unverifiedIdleWindows = rows.filter(row =>" in source
+    assert "if (unverifiedIdleWindows.length)" in source
+    assert "Verify every idle managed ChatGPT page, including route-owned pages." in source
+    assert "chat2apiWithComposerWindowPermit" in source
+    assert "allowUnsubmittedRequestId" in barrier
+    assert "allowedRequestId" in barrier
+    assert "active_request_matches !== true" in barrier
 
 
 def test_worker_diagnostics_export_close_causality_without_screenshots_or_route_keys() -> None:
