@@ -250,6 +250,7 @@ def test_final_worker_fifo_keeps_requests_queued_during_planned_maintenance():
             base_online_client_ids = registry.online_client_ids
             metadata["worker_maintenance"] = {
                 "active": True,
+                "phase": "warmup",
                 "expires_at_epoch": time.time() + 30,
             }
             client.metadata = metadata
@@ -260,7 +261,11 @@ def test_final_worker_fifo_keeps_requests_queued_during_planned_maintenance():
             def online_client_ids():
                 online = base_online_client_ids()
                 marker = (registry.clients[free_id].metadata or {}).get("worker_maintenance")
-                if isinstance(marker, dict) and marker.get("active") is True:
+                if (
+                    isinstance(marker, dict)
+                    and marker.get("active") is True
+                    and str(marker.get("phase") or "draining") != "warmup"
+                ):
                     return [item for item in online if item != free_id]
                 return online
 
