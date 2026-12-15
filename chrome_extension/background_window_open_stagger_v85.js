@@ -4,6 +4,7 @@
 
   const REVISION = 85;
   const MIN_INTERVAL_MS = 15 * 1000;
+  const COORDINATOR_KEY = "__CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__";
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   const state = {
     revision: REVISION,
@@ -14,27 +15,70 @@
     last: null,
   };
 
+  async function acquirePermit(reason) {
+    const coordinator = globalThis[COORDINATOR_KEY];
+    if (!coordinator || typeof coordinator.tryAcquireWindowPermit !== "function") {
+      throw new Error("Worker-wide composer/window coordinator is unavailable");
+    }
+    const deadline = Date.now() + 180000;
+    while (Date.now() < deadline) {
+      const result = await coordinator.tryAcquireWindowPermit(reason);
+      if (result?.ok === true && result.token) return result.token;
+      if (result?.busy !== true) {
+        throw new Error(String(result?.error || "Worker-wide window creation permit unavailable"));
+      }
+      await delay(50);
+    }
+    const error = new Error("Window creation deferred: another tab is writing a prompt or a new window is not verified empty");
+    error.code = "worker_composer_profile_busy";
+    throw error;
+  }
+
   async function create(options = {}, meta = {}) {
     const run = async () => {
       const now = Date.now();
       const waitMs = Math.max(0, Number(state.last_started_at || 0) + MIN_INTERVAL_MS - now);
       if (waitMs > 0) await delay(waitMs);
-      // Recheck after the stagger delay, immediately before creation. The
-      // pool supplies this guard while holding its allocation/reconcile gate.
-      if(typeof meta.beforeCreate==="function")await meta.beforeCreate();
-      const startedAt = Date.now();
-      state.last_started_at = startedAt;
-      state.sequence += 1;
+
+      // The permit closes the old TOCTOU gap: no request may acquire the
+      // profile composer lease between the final guard and chrome.windows.create.
       const reason = String(meta?.reason || "managed-chatgpt-window");
-      state.last = {
-        sequence: state.sequence,
-        reason,
-        waited_ms: waitMs,
-        started_at_ms: startedAt,
-        min_interval_ms: MIN_INTERVAL_MS,
-      };
-      await chrome.storage.local.set({ chat2apiWindowOpenStaggerV85: state.last }).catch(() => {});
-      return chrome.windows.create(options);
+      const token = await acquirePermit(reason);
+      const coordinator = globalThis[COORDINATOR_KEY];
+      try {
+        if (typeof meta.beforeCreate === "function") await meta.beforeCreate();
+        const startedAt = Date.now();
+        state.last_started_at = startedAt;
+        state.sequence += 1;
+        state.last = {
+          sequence: state.sequence,
+          reason,
+          waited_ms: waitMs,
+          started_at_ms: startedAt,
+          min_interval_ms: MIN_INTERVAL_MS,
+          composer_coordinator_revision: 1,
+        };
+        await chrome.storage.local.set({ chat2apiWindowOpenStaggerV85: state.last }).catch(() => {});
+        const created = await chrome.windows.create(options);
+        if (meta.trackComposerReady === true) {
+          let tab = Array.isArray(created?.tabs)
+            ? created.tabs.find(item => Number.isInteger(item?.id)) : null;
+          if (!tab && Number.isInteger(created?.id)) {
+            const tabs = await chrome.tabs.query({ windowId: created.id }).catch(() => []);
+            tab = tabs.find(item => Number.isInteger(item?.id)) || null;
+          }
+          if (!Number.isInteger(tab?.id) || !Number.isInteger(created?.id)
+              || !await coordinator.registerPendingWindow(token, tab.id, created.id, reason)) {
+            if (Number.isInteger(created?.id)) await chrome.windows.remove(created.id).catch(() => {});
+            const error = new Error("New Worker window could not be registered for composer-empty verification");
+            error.code = "worker_window_composer_verification_untracked";
+            throw error;
+          }
+        }
+        return created;
+      } finally {
+        await coordinator.releaseWindowPermit(token).catch(() => false);
+      }
     };
     const task = state.tail.then(run, run);
     state.tail = task.then(() => undefined, () => undefined);
