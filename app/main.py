@@ -3890,7 +3890,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     failure_kind="worker_unavailable" if (worker_busy or worker_unavailable) else "worker_failed",
                     request_type=request_type, attachments_count=len(attachments),
                 )
-                release_admission_holds("web_chat_worker_unavailable" if (worker_busy or worker_unavailable) else "web_chat_admission_failed")
+                release_admission_holds("web_chat_worker_busy" if worker_busy else "web_chat_worker_unavailable" if worker_unavailable else "web_chat_admission_failed")
                 if web_chat_cancel_signal is not None:
                     web_chat_cancel_signal.finalized.set()
                     app.state.web_chat_cancel_events.pop(request_id, None)
