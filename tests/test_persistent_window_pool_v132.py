@@ -255,8 +255,11 @@ def test_dirty_standby_blocks_profile_window_creation_until_composer_is_empty() 
         "function observeLoading(tab)", 1
     )[0]
     assert 'return reason === "clear"' in barrier
-    assert 'if (dirtyPresent) return report("dirty_composer_present")' in barrier
-    assert 'if (uncertainPresent) return report("composer_state_unknown")' in barrier
+    assert 'if (dirtyPresent) return report("dirty_composer_present", requests.size)' in barrier
+    assert 'if (uncertainPresent) return report("composer_state_unknown", requests.size)' in barrier
+    assert "const idleProofs = await Promise.all(idleChatTabs.map" in barrier
+    assert "pool-window-barrier-composer-not-empty" in barrier
+    assert "pool-window-barrier-composer-state-unknown" in barrier
     assert "const idleProofs = await Promise.all(idleChatTabs.map" in barrier
     assert "readVerifiedStandbyDraft(tab.id)" in barrier
     assert "state.runtimeReadyTabs.delete(id)" in barrier
