@@ -13,6 +13,7 @@
     policy: "observe-only-single-route-authority-v90",
     nextWindowNo: 1,
     active: new Map(),
+    untracked: new Map(),
     closed: [],
     events: [],
     eventSeq: 1,
@@ -97,6 +98,9 @@
     state.active = new Map((Array.isArray(value?.active) ? value.active : [])
       .filter(row => Number.isInteger(Number(row?.window_id)))
       .map(row => [Number(row.window_id), {...row, window_id:Number(row.window_id)}]));
+    state.untracked = new Map((Array.isArray(value?.untracked) ? value.untracked : [])
+      .filter(row => Number.isInteger(row?.window_id) && !state.active.has(row.window_id))
+      .map(row => [row.window_id, row]));
     state.events = Array.isArray(value?.events) ? value.events.slice(0, 120) : [];
     state.eventSeq = Math.max(1, ...state.events.map(row => Number(row?.sequence || 0) + 1));
   }
@@ -108,6 +112,7 @@
         revision: 90,
         next_window_no: state.nextWindowNo,
         active: [...state.active.values()].map(serializable),
+        untracked: [...state.untracked.values()].map(serializable),
         closed: state.closed.slice(0, CLOSED_LIMIT).map(serializable),
         events: state.events.slice(0, 120),
         updated_at_ms: Date.now(),
@@ -141,9 +146,14 @@
     return at >= 0 ? key.slice(at + marker.length).slice(0, 160) || null : null;
   }
 
-  function recordFor(windowId, tabId, source = {}) {
+  function recordFor(windowId, tabId, source = {}, observed = false) {
     if (!Number.isInteger(windowId)) return null;
-    let record = state.active.get(windowId) || null;
+    const untracked = state.untracked.get(windowId);
+    let record = state.active.get(windowId) || untracked || null;
+    if (untracked && observed) {
+      state.untracked.delete(windowId);
+      state.active.set(windowId, untracked);
+    }
     const isNew = !record;
     if (!record) {
       const opened = Number(source.opened_at_ms || Date.now());
@@ -187,9 +197,10 @@
   }
 
   function markClosed(windowId, reason = "chrome-window-removed") {
-    const record = state.active.get(Number(windowId));
+    const record = state.active.get(Number(windowId)) || state.untracked.get(Number(windowId));
     if (!record) return;
     state.active.delete(Number(windowId));
+    state.untracked.delete(Number(windowId));
     const closedAt = Date.now();
     const requestId = record.request_id || record.last_terminal_request_id || requestIdFromRouteKey(record.route_key);
     const leaseUntil = Number(record.lease_until_ms || 0);
@@ -241,11 +252,20 @@
     for (const win of physical) {
       const windowId = Number(win?.id);
       if (!Number.isInteger(windowId)) continue;
+      seen.add(windowId);
       const diagnostic=globalThis.__CHAT2API_NATIVE_PAGE_DIAG_TAB_IDS_V1__;
       const tab = (win.tabs || []).find(item => Number.isInteger(item?.id)
         && !diagnostic?.has?.(item.id) && isChatGpt(item.url || item.pendingUrl || ""));
-      if (!tab) continue;
-      seen.add(windowId);
+      if (!tab) {
+        // The Chrome window still exists; it is only outside the tracked set.
+        // Do not publish it as available or infer a physical removal.
+        const record = state.active.get(windowId);
+        if (record) {
+          state.active.delete(windowId);
+          state.untracked.set(windowId, record);
+        }
+        continue;
+      }
       const routed = routeByWindow.get(windowId);
       const route = routed?.route || null;
       const inflight = String(route?.inflight_request_id || "");
@@ -268,12 +288,12 @@
         status: routed ? (inflight ? "in_use" : "leased")
           : standbyStatus,
         opened_at_ms: Number(route?.window_opened_at_ms || route?.last_active_at || state.active.get(windowId)?.opened_at_ms || Date.now()),
-      });
+      }, true);
     }
 
-    for (const windowId of [...state.active.keys()]) {
+    for (const windowId of [...state.active.keys(), ...state.untracked.keys()]) {
       if (!seen.has(windowId)) {
-        const record = state.active.get(windowId);
+        const record = state.active.get(windowId) || state.untracked.get(windowId);
         const reason = record?.close_reason || (
           record?.status === "in_use" && record?.request_id
             ? "window-missing-after-service-worker-restart-during-active-request"

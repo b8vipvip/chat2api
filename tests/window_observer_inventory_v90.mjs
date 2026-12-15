@@ -8,9 +8,10 @@ const tabId = 51;
 const storageKey = "chat2apiWindowObserverV90";
 const live = [{ id: windowId, tabs: [{ id: tabId, url: "https://chatgpt.com/", status: "complete" }] }];
 
-async function boot({ stored = undefined, firstInventory = () => Promise.resolve(live) } = {}) {
+async function boot({ stored = undefined, firstInventory = () => Promise.resolve(live), expectedActive = 1 } = {}) {
   let inventory = firstInventory;
   let removed;
+  let onMessage;
   const writes = [];
   const sent = [];
   let now = 1000;
@@ -25,7 +26,7 @@ async function boot({ stored = undefined, firstInventory = () => Promise.resolve
       onCreated: { addListener() {} },
     },
     tabs: { onUpdated: { addListener() {} } },
-    runtime: { onMessage: { addListener() {} } },
+    runtime: { onMessage: { addListener: callback => { onMessage = callback; } } },
   };
   const context = vm.createContext({
     chrome, URL,
@@ -41,9 +42,10 @@ async function boot({ stored = undefined, firstInventory = () => Promise.resolve
   await new Promise(resolve => setImmediate(resolve));
   vm.runInContext(readFileSync(new URL("../chrome_extension/background_window_refresh_v129.js", import.meta.url), "utf8"), context);
   const observer = context.chat2apiWindowObserverV90;
-  assert.equal(observer.snapshot().active[0].status, "ready");
+  assert.equal(observer.snapshot().active.length, expectedActive);
+  if (expectedActive) assert.equal(observer.snapshot().active[0].status, "ready");
   assert.equal(observer.snapshot().closed.length, 0);
-  return { observer, writes, sent, setNow: value => { now = value; }, refresh: () => context.handleServerMessage({ type: "window.manager.refresh", control_id: "test" }), setInventory: next => { inventory = next; }, remove: () => removed(windowId) };
+  return { observer, writes, sent, context, onMessage, setNow: value => { now = value; }, refresh: () => context.handleServerMessage({ type: "window.manager.refresh", control_id: "test" }), setInventory: next => { inventory = next; }, remove: () => removed(windowId) };
 }
 
 for (const [label, incomplete] of [
@@ -116,4 +118,46 @@ assert.equal(old.inventory_verified_at_ms, 1800);
 assert.equal(old.updated_at_ms, 1900);
 assert.equal(overlap.sent.at(-2).metadata.window_manager_v88.inventory_verified_at_ms, 1900);
 assert.equal(forced, 1, "the bridge performs a new Chrome inventory after waiting");
+
+const outside = [{ id: windowId, tabs: [{ id: tabId, url: "https://example.test/", status: "complete" }] }];
+const parked = await boot();
+const originalNo = parked.observer.snapshot().active[0].window_no;
+parked.setInventory(() => Promise.resolve(outside));
+let inactive = await parked.observer.report(true);
+assert.equal(inactive.active.length, 0, "present but ineligible, not active");
+assert.equal(inactive.standby_count, 0);
+assert.equal(inactive.closed.length, 0, "a present window must not be listed as closed");
+assert.equal(inactive.events.filter(event => event.type === "removed").length, 0);
+assert.equal(JSON.stringify(inactive).includes("example.test"), false);
+await assert.rejects(parked.observer.capture(windowId), /Unknown active Worker route window/);
+
+// A terminal event may update historical accounting, but cannot activate
+// a window that no longer has a tracked tab.
+parked.context.__CHAT2API_CONVERSATION_ROUTING_V1__ = {
+  routes: { "route::request::synthetic": { window_id: windowId, tab_id: tabId, inflight_request_id: "synthetic" } },
+};
+parked.onMessage({ type: "chat2api.event", event: { request_id: "synthetic", type: "chat.completed" } });
+assert.equal(parked.observer.snapshot().active.length, 0);
+
+const parkedStorage = parked.writes.at(-1);
+const offOriginRestart = await boot({
+  stored: parkedStorage, firstInventory: () => Promise.resolve(outside), expectedActive: 0,
+});
+offOriginRestart.setInventory(() => Promise.resolve(live));
+const returned = await offOriginRestart.observer.report(true);
+assert.equal(returned.active[0].window_no, originalNo);
+assert.equal(returned.closed.length, 0);
+assert.equal(returned.events.filter(event => event.type === "created").length, 1);
+parked.remove();
+parked.remove();
+assert.equal(parked.observer.snapshot().closed.length, 1, "real onRemoved still closes once while parked");
+assert.equal(parked.observer.snapshot().events.filter(event => event.type === "removed").length, 1);
+
+const missingDuringRestart = await boot({
+  stored: parkedStorage, firstInventory: () => Promise.reject(new Error("test unavailable")), expectedActive: 0,
+});
+assert.equal(missingDuringRestart.observer.snapshot().closed.length, 0);
+missingDuringRestart.setInventory(() => Promise.resolve([]));
+assert.equal((await missingDuringRestart.observer.report(true)).closed.length, 1);
+
 console.log("Window observer inventory VM contract passed");
