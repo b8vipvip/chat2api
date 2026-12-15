@@ -10,6 +10,12 @@ from fastapi import FastAPI
 from app.worker_upgrade_drain_patch import install_worker_upgrade_drain_patch
 
 
+
+def client_maintenance_active(client) -> bool:
+    marker = (getattr(client, "metadata", None) or {}).get("worker_maintenance")
+    return isinstance(marker, dict) and marker.get("active") is True
+
+
 def test_upgrade_command_waits_for_all_same_host_requests_before_restarting(tmp_path) -> None:
     workers = {
         "wrk_primary": {
@@ -69,9 +75,13 @@ def test_upgrade_command_waits_for_all_same_host_requests_before_restarting(tmp_
         )
         await asyncio.sleep(0.05)
 
-        assert registry.chatgpt_routing_ready("ext_primary") is False
-        assert registry.chatgpt_routing_ready("ext_slot2") is False
-        assert registry.online_client_ids() == []
+        # Selection remains available; the canonical Broker FIFO sees the
+        # maintenance marker and queues new requests without dispatching them.
+        assert registry.chatgpt_routing_ready("ext_primary") is True
+        assert registry.chatgpt_routing_ready("ext_slot2") is True
+        assert registry.online_client_ids() == ["ext_primary", "ext_slot2"]
+        assert client_maintenance_active(registry.clients["ext_primary"])
+        assert client_maintenance_active(registry.clients["ext_slot2"])
         assert sent == []
 
         broker.client_active_requests["ext_primary"] = {}
@@ -80,8 +90,8 @@ def test_upgrade_command_waits_for_all_same_host_requests_before_restarting(tmp_
 
         assert result["result"]["ok"] is True
         assert sent == [("wrk_primary", "upgrade_worker")]
-        assert registry.chatgpt_routing_ready("ext_primary") is False
-        assert registry.chatgpt_routing_ready("ext_slot2") is False
+        assert registry.chatgpt_routing_ready("ext_primary") is True
+        assert registry.chatgpt_routing_ready("ext_slot2") is True
 
         await app.state.clear_worker_upgrade_drain("wrk_primary")
         assert registry.chatgpt_routing_ready("ext_primary") is True
