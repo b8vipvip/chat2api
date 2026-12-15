@@ -388,9 +388,7 @@
         uncertain_dirty_standby_tabs: state.uncertainDirtyStandbyTabs.size,
         tracked_requests: requestCount, failed_submit_proofs: failedProofs,
       };
-      return reason === "clear"
-        || reason === "clear_with_quarantined_dirty_standby"
-        || reason === "clear_with_protected_dirty_standby";
+      return reason === "clear";
     };
     if (!value) return report("router_unavailable");
     if (state.reservations.size || value.terminalSettlements?.size) return report("reservation_or_terminal_pending");
@@ -407,17 +405,13 @@
         state.uncertainDirtyStandbyTabs.delete(id);
       }
     }
-    // Unknown observations preserve the dirty classification but do not
-    // block opening another unfocused standby; the affected tab remains
-    // unavailable and is included in dirty physical-capacity accounting.
+    // A non-empty composer in an automatic Worker is not a user draft. It is
+    // an abnormal automation residue or cross-tab profile contamination.
+    // Never create another ChatGPT surface while any managed composer is dirty.
     if(typeof value.pruneMissingRoutes==="function")await value.pruneMissingRoutes(windows);
     if(state.reservations.size || value.terminalSettlements?.size)return report("reservation_or_terminal_pending");
-    // Protected human/unknown drafts remain untouched and excluded from
-    // standby admission, but they are local to their own tabs. They must not
-    // block creation of additional unfocused windows while physical capacity
-    // remains. Active requests, reservations and terminal settlements above
-    // still block creation until their ownership is safe.
-    const protectedDirty = [...state.protectedDirtyStandbyTabs].filter(id => tabs.has(id));
+    const dirtyPresent = [...state.dirtyStandbyTabs].some(id => tabs.has(id));
+    if (dirtyPresent) return report("dirty_composer_present");
     const requests = new Map();
     for (const route of Object.values(value.routes || {})) {
       if (route?.inflight_request_id) requests.set(String(route.inflight_request_id),route.tab_id);
@@ -434,12 +428,7 @@
     const failed = checks.filter(ok => !ok).length;
     if (failed) return report("request_submit_proof_missing", requests.size, failed);
     if (state.reservations.size || value.terminalSettlements?.size) return report("reservation_or_terminal_pending", requests.size);
-    const barrierReason = protectedDirty.length
-      ? "clear_with_protected_dirty_standby"
-      : state.replenishableDirtyStandbyTabs.size
-        ? "clear_with_quarantined_dirty_standby"
-        : "clear";
-    return report(barrierReason, requests.size);
+    return report("clear", requests.size);
   }
 
   function observeLoading(tab) {
@@ -531,6 +520,11 @@
       state.runtimeFailureByTab.delete(id);
       state.runtimeLastPromotionAt = Date.now();
       state.runtimeRetryAfter.delete(id);
+      const coordinator = globalThis.__CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__;
+      if (typeof coordinator?.markWindowReady !== "function") {
+        throw new Error("Worker-wide composer/window coordinator is unavailable during standby promotion");
+      }
+      await coordinator.markWindowReady(id);
       return true;
     } catch (error) {
       // A superseded operation may not overwrite the new document’s proof.
@@ -650,9 +644,9 @@
       : chrome.windows.create.bind(chrome.windows);
     const created = await createWindow(
       { url: NEW_CHAT_URL, focused: false, type: "normal" },
-      { reason: `persistent-window-pool-v132:${reason}`, beforeCreate: async () => {
+      { reason: `persistent-window-pool-v132:${reason}`, trackComposerReady: true, beforeCreate: async () => {
         if (!await composerOpenBarrier(router())) {
-          const error = new Error("Worker window opening deferred until composer submission is confirmed");
+          const error = new Error("Worker window opening deferred until all managed composers are empty and request mutation is settled");
           error.code = "worker_composer_submit_pending";
           throw error;
         }
@@ -1260,7 +1254,17 @@
     let tab = await chrome.tabs.get(row.tab_id);
     const current = tab?.url || tab?.pendingUrl || "";
     if (current !== desired) {
-      tab = await chrome.tabs.update(row.tab_id, { url: desired, active: true });
+      const withPermit = globalThis.chat2apiWithComposerWindowPermit;
+      if (typeof withPermit !== "function") throw new Error("Worker-wide composer/window coordinator is unavailable");
+      return withPermit("persistent-pool-tab-navigation", async ({ registerPendingWindow }) => {
+        tab = await chrome.tabs.update(row.tab_id, { url: desired, active: true });
+        if (!await registerPendingWindow(row.tab_id, row.window_id, "persistent-pool-tab-navigation")) {
+          throw new Error("Pool navigation could not register its composer-empty verification lease");
+        }
+        const ready = await waitForReady(row.tab_id);
+        await ensureRuntimeCurrent(row.tab_id);
+        return await chrome.tabs.get(row.tab_id).catch(() => ready.tab);
+      });
     } else if (tab.status === "complete") {
       try { tab = await chrome.tabs.update(row.tab_id, { active: true }); } catch (_) {}
     }
@@ -1351,6 +1355,15 @@
       let physical = await physicalWindows();
       const runtimeValidation = await validateIdleRuntime(value, physical, "request-admission-v152");
       let rows = runtimeValidation.rows;
+      const unverifiedStandbys = unassignedWindowRows(rows, value).filter(row =>
+        row.routable && row.runtime_ready !== true
+      );
+      if (unverifiedStandbys.length) {
+        const pending = new Error("A managed ChatGPT window is still loading or has not passed the composer-empty proof");
+        pending.code = "worker_window_runtime_pending";
+        pending.retry_after_ms = 1500;
+        throw pending;
+      }
       const readySlots = standbyRows(rows, value);
       let slot = hasServerClaim
         ? readySlots.find(row => row.window_id === claimedId) || null
