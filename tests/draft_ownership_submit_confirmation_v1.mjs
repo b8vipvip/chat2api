@@ -354,7 +354,7 @@ const cleanupContext = {
   markProfileComposerDirty: async (id,reason) => {dirtyCalls.push({id,reason});return true;},
 };
 const cleanup = vm.runInNewContext(
-  source.slice(cleanupStart,cleanupEnd)+"\\ncleanupFailedRequest",
+  source.slice(cleanupStart,cleanupEnd)+String.fromCharCode(10)+"cleanupFailedRequest",
   cleanupContext,
 );
 const ambiguous = await cleanup({requestId:"req_ambiguous",prompt:"unsent prompt residue",submitStartedAt:123});
