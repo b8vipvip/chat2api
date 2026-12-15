@@ -465,6 +465,18 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
                 status_code=409,
                 detail={"code": "request_id_conflict", "message": "request_id already exists"},
             ) from error
+        if (
+            "worker_capacity_queue_timeout" in reason.casefold()
+            or "selected extension went offline while waiting in the canonical api queue" in reason.casefold()
+        ):
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "worker_unavailable",
+                    "message": "Worker capacity is temporarily unavailable; retry shortly.",
+                },
+                headers={"Retry-After": "2"},
+            ) from error
         raise HTTPException(
             status_code=409,
             detail={"code": "request_admission_conflict", "message": "The request could not be admitted."},
