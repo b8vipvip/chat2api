@@ -264,7 +264,7 @@ def test_live_pool_diagnostics_is_periodic_and_does_not_change_admission() -> No
 
 def test_dirty_standby_blocks_profile_window_creation_until_composer_is_empty() -> None:
     source = text("chrome_extension/conversation_persistent_pool_v132.js")
-    barrier = source.split("async function composerOpenBarrier(value)", 1)[1].split(
+    barrier = source.split("async function composerOpenBarrier(value, options = {})", 1)[1].split(
         "function observeLoading(tab)", 1
     )[0]
     assert 'return reason === "clear"' in barrier
@@ -292,6 +292,9 @@ def test_dirty_standby_blocks_profile_window_creation_until_composer_is_empty() 
     assert "if (unverifiedIdleWindows.length)" in source
     assert "Verify every idle managed ChatGPT page, including route-owned pages." in source
     assert "chat2apiWithComposerWindowPermit" in source
+    assert "allowUnsubmittedRequestId" in barrier
+    assert "allowedRequestId" in barrier
+    assert "active_request_matches !== true" in barrier
 
 
 def test_worker_diagnostics_export_close_causality_without_screenshots_or_route_keys() -> None:
