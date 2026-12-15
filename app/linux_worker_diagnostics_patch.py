@@ -449,9 +449,13 @@ def install_linux_worker_diagnostics_patch(app: FastAPI) -> FastAPI:
                 probe_result = probe_command.get("result") if isinstance(probe_command, dict) else None
                 live_proxy_probe = _safe_live_proxy_probe(probe_result)
                 if live_proxy_probe is None:
+                    probe_error_text = (
+                        str(probe_result.get("error") or "")
+                        if isinstance(probe_result, dict) else ""
+                    )
                     live_proxy_probe = {
                         "ok": False,
-                        "error": str((probe_result or {}).get("error") or "proxy_probe_result_unavailable")[:120],
+                        "error": probe_error_text[:120] or "proxy_probe_result_unavailable",
                         "probes": [],
                         "failed_probes": [],
                     }
