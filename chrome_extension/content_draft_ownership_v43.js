@@ -831,9 +831,9 @@
     const recentHumanTouch = Date.now() - Number(state.humanComposerInteractionAt || 0) < 2500;
     const automationOwned = record?.automation_owned === true;
     const humanTouched = Boolean(stillDirty && (!automationOwned || recentHumanTouch));
-    // Only a terminal, automation-owned draft may be quarantined while the
-    // pool opens a clean replacement. Human, unknown, submitted-but-not-
-    // terminal, and submission-outcome-uncertain text remains protected.
+    // Only a terminal, automation-owned draft may be cleared. Any other
+    // non-empty text is unverified composer residue and remains unavailable;
+    // the profile-wide coordinator prevents another page from inheriting it.
     const safeToQuarantine = Boolean(
       stillDirty && automationOwned && record?.status === "terminal"
       && !humanTouched && !status.active_request && !status.mutation_pending
@@ -851,7 +851,7 @@
   function publishIdleDraftState() {
     const status = poolDraftStatus();
     if (status.active_request || status.mutation_pending) return;
-    // Missing composer proof is unknown, not evidence of a human draft.
+    // Missing composer proof is unknown, not evidence that the shared composer is empty.
     const dirty = status.composer_present ? !status.composer_empty : null;
     const standbyReady = status.standby_ready === true;
     const key = `${dirty}:${standbyReady}`;
@@ -947,7 +947,7 @@
           sendResponse({ ok: true, data: recovered, controller: "draft-ownership-v44" });
           return;
         }
-        // Non-owned text is treated as a possible human draft. Bypass v42's broad
+        // Non-owned text is unverified composer residue. Bypass v42's broad
         // managed-tab cleanup and retain the older conservative v5/v4 preflight.
         callListener(legacyListener, message, sender, sendResponse);
       })().catch(error => sendResponse({ ok: false, error: String(error?.message || error), controller: "draft-ownership-v44" }));
