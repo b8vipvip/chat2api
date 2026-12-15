@@ -600,7 +600,7 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
         for row in rows:
             client_id = str(row.get("client_id") or "")
             snapshot = capacity_snapshot(client_id)
-            row["busy"] = snapshot["used_units"] >= snapshot["limit_units"]
+            row["busy"] = snapshot["used_units"] >= snapshot["generation_limit_units"]
             row["capacity"] = snapshot
             row["window_count"] = snapshot["window_count"]
             row["configured_window_count"] = snapshot["configured_window_count"]
@@ -608,7 +608,8 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
             row["max_concurrency"] = snapshot["window_count"]
             row["configured_max_concurrency"] = snapshot["window_count"]
             row["concurrency_limit_source"] = snapshot["limit_source"]
-            row["account_generation_limit"] = snapshot["limit_units"]
+            row["account_generation_limit"] = snapshot["generation_limit_units"]
+            row["account_generation_configured_limit"] = snapshot["configured_limit_units"]
             row["worker_window_settings"] = {
                 "window_count": snapshot["window_count"],
                 "max_concurrency": snapshot["window_count"],
