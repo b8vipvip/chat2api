@@ -228,4 +228,29 @@ assert.equal(switched.observer.snapshot().active[0].request_id, "current",
   "late completion cannot overwrite the newer owner of the same live route");
 assert.equal(switched.observer.snapshot().active[0].status, "in_use");
 
+
+const afterRemoval = await boot();
+const residualRoute = { window_id: windowId, tab_id: tabId, inflight_request_id: "removed-request" };
+afterRemoval.context.__CHAT2API_CONVERSATION_ROUTING_V1__ = { routes: { residual: residualRoute } };
+afterRemoval.onMessage({ type: "chat2api.event", event: { type: "chat.delta", request_id: "removed-request" } });
+afterRemoval.setInventory(() => Promise.reject(new Error("inventory unavailable")));
+afterRemoval.setNow(2000);
+afterRemoval.remove();
+const closed = afterRemoval.observer.snapshot().closed[0];
+afterRemoval.setNow(2100);
+for (const type of ["chat.delta", "chat.completed"]) {
+  afterRemoval.onMessage({ type: "chat2api.event", event: { type, request_id: "removed-request" } });
+  const snapshot = await afterRemoval.refresh();
+  const published = afterRemoval.sent.at(-2).metadata.window_manager_v88;
+  assert.equal(published.active.length, 0, "a residual route event cannot recreate a removed window");
+  assert.equal(published.closed.length, 1);
+  assert.equal(published.closed[0].closed_at_ms, closed.closed_at_ms);
+  assert.equal(published.closed[0].close_reason, "unexpected-window-removal-during-active-request");
+}
+delete afterRemoval.context.__CHAT2API_CONVERSATION_ROUTING_V1__.routes.residual;
+afterRemoval.setInventory(() => Promise.resolve([{ id: windowId, tabs: [{ id: tabId + 1, url: "https://chatgpt.com/", status: "complete" }] }]));
+await afterRemoval.observer.reconcile();
+assert.equal(afterRemoval.observer.snapshot().active[0].tab_id, tabId + 1,
+  "new Chrome inventory remains authoritative even if a window identifier reappears");
+
 console.log("Window observer inventory VM contract passed");

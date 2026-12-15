@@ -157,7 +157,9 @@
       state.untracked.delete(windowId);
       state.active.set(windowId, untracked);
     }
-    const isNew = !record;
+    // Residual request events are not evidence that a removed Chrome window
+    // reopened. Only a subsequent inventory may reintroduce that ID.
+    if (!observed && !record && state.closed.some(row => row.window_id === windowId)) return null;
     if (!record) {
       const opened = Number(source.opened_at_ms || Date.now());
       record = {
