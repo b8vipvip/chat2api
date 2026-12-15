@@ -250,7 +250,7 @@ def test_final_worker_fifo_keeps_requests_queued_during_planned_maintenance():
             base_online_client_ids = registry.online_client_ids
             metadata["worker_maintenance"] = {
                 "active": True,
-                "phase": "warmup",
+                "phase": "draining",
                 "expires_at_epoch": time.time() + 30,
             }
             client.metadata = metadata
