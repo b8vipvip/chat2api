@@ -225,6 +225,7 @@ def test_final_worker_fifo_keeps_requests_queued_during_planned_maintenance():
             app = build_app(data_dir)
             free_id = await add_online_client(app, "free-maintenance", "free", ["gpt-5.5-mini"])
             app.state.concurrency_config["client_limits"][free_id] = 5
+            app.state.worker_capacity_queue_wait_seconds = 0.1
             _write_final_window_capacity(data_dir, free_id)
             install_capacity_scheduler_v58(app)
             broker = app.state.broker
@@ -258,8 +259,8 @@ def test_final_worker_fifo_keeps_requests_queued_during_planned_maintenance():
 
             registry.online_client_ids = online_client_ids
             await broker.release(first.request_id)
-            await asyncio.sleep(0.05)
-            assert not second_task.done(), "planned maintenance must not fail queued requests"
+            await asyncio.sleep(0.2)
+            assert not second_task.done(), "planned maintenance must not fail queued requests even beyond the normal queue deadline"
 
             next_metadata = dict(client.metadata or {})
             next_metadata.pop("worker_maintenance", None)
