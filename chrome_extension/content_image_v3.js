@@ -432,8 +432,6 @@
       if (active.cancelled) await emit({ type: "image.cancelled", request_id: active.requestId, reason: "Cancelled" });
       else await emit({ type: "image.error", request_id: active.requestId, error: "Timed out waiting for a generated image after confirmed Images submission" });
     } catch (error) {
-      await emit({ type: "image.error", request_id: active.requestId, error: String(error?.message || error) });
-    } catch (error) {
       if (mutationLease && ownership) {
         const current = normalize(composerText(composer()));
         const target = normalize(prompt);
@@ -452,7 +450,7 @@
           await ownership.markProfileComposerDirty?.(active.requestId, "image-prompt-submit-unconfirmed");
         }
       }
-      throw error;
+      await emit({ type: "image.error", request_id: active.requestId, error: String(error?.message || error) });
     } finally {
       mutationLease?.release?.();
       if (state.active === active) state.active = null;
