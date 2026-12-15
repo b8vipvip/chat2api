@@ -174,10 +174,13 @@ def test_final_worker_fifo_preserves_free_account_limit_without_shrinking_warm_p
             snapshot = broker.capacity_snapshot(free_id)
             assert snapshot["configured_limit_units"] == 5
             assert snapshot["window_count"] == 5
-            assert snapshot["limit_units"] == 1
+            assert snapshot["limit_units"] == 5
+            assert snapshot["generation_limit_units"] == 1
+            assert snapshot["generation_available_units"] == 0
             assert snapshot["account_generation_limit"] == 1
             assert snapshot["account_type"] == "free"
-            assert snapshot["limit_source"] == "account-free-safety"
+            assert snapshot["limit_source"] == "configured-window-count-v59"
+            assert snapshot["generation_limit_source"] == "account-free-safety"
             assert not broker.can_accept(free_id, 1)
 
             second_task = asyncio.create_task(broker.create("req_final_free_2", free_id))
@@ -211,6 +214,7 @@ def test_final_worker_fifo_keeps_paid_account_configured_parallel_capacity():
             snapshot = broker.capacity_snapshot(paid_id)
             assert snapshot["configured_limit_units"] == 5
             assert snapshot["limit_units"] == 5
+            assert snapshot["generation_limit_units"] == 5
             assert snapshot["account_type"] == "paid"
             assert snapshot["active_requests"] == 3
             assert broker.can_accept(paid_id, 1)
