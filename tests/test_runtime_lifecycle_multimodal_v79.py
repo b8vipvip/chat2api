@@ -23,12 +23,15 @@ def test_worker_disable_is_blocked_while_broker_owns_active_requests() -> None:
 def test_composer_clear_is_not_submission_confirmation() -> None:
     request = read("chrome_extension/content_request_v6.js")
     assert 'reason: "composer-cleared"' not in request
-    assert "active.attachmentCount > 0 ? 45000 : 20000" in request
     assert "submission_liveness_revision: 80" in request
     settle = request.split("async function settleAfterPromptLeftComposer(", 1)[1].split(
         "async function rewriteDriftedDraft(", 1
     )[0]
-    assert 'waitAfterSend(active, "late", lateBudget)' in settle
+    # Preserve the attachment/short-text budgets and allow long native editor
+    # transactions the same passive settlement budget, bounded by the deadline.
+    assert "active.attachmentCount > 0 || active.prompt?.length >= 8192 ? 45000 : 20000" in settle
+    assert "if (!active.cancelled && remaining > 0)" in settle
+    assert 'waitAfterSend(active, "late", Math.min(lateBudget, remaining))' in settle
     assert "if (confirmed) return confirmed;" in settle
     assert "this request's accepted user turn or response evidence" in settle
     assert 'duplicate send was suppressed");' in settle
