@@ -101,3 +101,35 @@ def test_bundle_and_runtime_publish_generation_backend_health_revision() -> None
     assert '"network_response_parser_v62": True' in runtime
     assert "generation-backend-health-v54" in runtime
     assert "proxy-health-v55" in runtime
+
+
+def test_generation_backend_health_preserves_failed_probe_details() -> None:
+    now = int(routing.time.time())
+    worker = {
+        "metadata": {
+            "generation_backend_health": {
+                "ready": False,
+                "checked_at_epoch": now - 10,
+                "source": "linux-worker-watchdog-generation-v54",
+                "probes": [
+                    {"name": "conversation_route", "ok": False, "http_status": "000", "curl_exit": 35, "connect_s": "5.001", "tls_s": "0.000", "total_s": "8.000"},
+                    {"name": "sentinel_route", "ok": True, "http_status": "403", "curl_exit": 0, "connect_s": "0.020", "tls_s": "0.080", "total_s": "0.100"},
+                    {"name": "untrusted_probe", "ok": False, "http_status": "000", "curl_exit": 99},
+                ],
+            }
+        }
+    }
+    state = routing._health(worker)
+    assert state is not None
+    assert state["fresh"] is True
+    assert state["ready"] is False
+    assert state["failed_probes"] == [
+        {"name": "conversation_route", "http_status": "000", "curl_exit": 35}
+    ]
+    assert [item["name"] for item in state["probes"]] == ["conversation_route", "sentinel_route"]
+
+
+def test_generation_backend_admission_error_identifies_failed_probe_names() -> None:
+    source = read("app/generation_backend_routing_patch.py")
+    assert "Failed probes:" in source
+    assert "curl=" in source

@@ -28,12 +28,45 @@ def _health(worker: dict[str, Any] | None) -> dict[str, Any] | None:
     if not checked:
         return None
     age = max(0, int(time.time()) - checked)
+    known_probes = {"network_access", "chatgpt_home", "conversation_route", "sentinel_route"}
+    probes: list[dict[str, Any]] = []
+    raw_probes = value.get("probes")
+    if isinstance(raw_probes, list):
+        for item in raw_probes[:8]:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "")[:80]
+            if name not in known_probes:
+                continue
+            try:
+                curl_exit = max(0, min(255, int(item.get("curl_exit") or 0)))
+            except (TypeError, ValueError):
+                curl_exit = 255
+            probes.append({
+                "name": name,
+                "ok": item.get("ok") is True,
+                "http_status": str(item.get("http_status") or "000")[:8],
+                "curl_exit": curl_exit,
+                "connect_s": str(item.get("connect_s") or "")[:24],
+                "tls_s": str(item.get("tls_s") or "")[:24],
+                "total_s": str(item.get("total_s") or "")[:24],
+            })
+    failed_probes = [
+        {
+            "name": item["name"],
+            "http_status": item["http_status"],
+            "curl_exit": item["curl_exit"],
+        }
+        for item in probes if item["ok"] is not True
+    ]
     return {
         "ready": bool(value.get("ready")),
         "checked_at_epoch": checked,
         "age_seconds": age,
         "fresh": age <= HEALTH_MAX_AGE_SECONDS,
         "source": str(value.get("source") or "")[:120],
+        "probes": probes,
+        "failed_probes": failed_probes,
     }
 
 
@@ -128,13 +161,25 @@ def install_generation_backend_routing_patch(app: FastAPI) -> FastAPI:
                     unhealthy.append(str(client_id))
             if unhealthy:
                 names: list[str] = []
+                probe_details: list[str] = []
                 for client_id in unhealthy[:5]:
                     worker = store.worker_for_extension(client_id) if store is not None else None
-                    names.append(str((worker or {}).get("name") or client_id))
+                    name = str((worker or {}).get("name") or client_id)
+                    names.append(name)
+                    health = _health(worker) or {}
+                    failed = health.get("failed_probes") or []
+                    if failed:
+                        summary = ", ".join(
+                            f"{item.get('name')}(HTTP {item.get('http_status')}, curl={item.get('curl_exit')})"
+                            for item in failed[:4] if isinstance(item, dict)
+                        )
+                        if summary:
+                            probe_details.append(f"{name}: {summary}")
+                detail = f" Failed probes: {'; '.join(probe_details)}." if probe_details else ""
                 raise ConnectionError(
                     "Compatible Linux Worker generation backend proxy is unhealthy; "
-                    "ChatGPT landing/login may still be reachable but generation transport is not. "
-                    f"Workers: {', '.join(names)}"
+                    "ChatGPT landing/login may still be reachable but generation transport is not."
+                    f"{detail} Workers: {', '.join(names)}"
                 ) from original
             raise
 
