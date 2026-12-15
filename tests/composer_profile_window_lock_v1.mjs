@@ -6,6 +6,7 @@ import {randomUUID} from "node:crypto";
 const source = readFileSync("chrome_extension/background_composer_window_coordinator_v1.js", "utf8");
 const staggerSource = readFileSync("chrome_extension/background_window_open_stagger_v85.js", "utf8");
 const sessionData = {};
+let failNextSessionWrite = false;
 const tabs = new Map([
   [11,{id:11,windowId:101,url:"https://chatgpt.com/"}],
   [12,{id:12,windowId:102,url:"https://chatgpt.com/"}],
@@ -18,7 +19,13 @@ function makeContext() {
   const chrome = {
     storage:{session:{
       get:async key => ({[key]:sessionData[key]}),
-      set:async value => Object.assign(sessionData,value),
+      set:async value => {
+        if (failNextSessionWrite) {
+          failNextSessionWrite = false;
+          throw new Error("session storage write failed");
+        }
+        Object.assign(sessionData,value);
+      },
     }},
     runtime:{onMessage:{addListener:listener=>runtimeListeners.push(listener)}},
     tabs:{
@@ -148,6 +155,25 @@ assert.equal(await dirtyRestart.clearDirtyComposer(11),true);
 const afterDirtyRecovery=await dirtyRestart.tryAcquireWindowPermit("safe-after-cleanup");
 assert.equal(afterDirtyRecovery.ok,true);
 await dirtyRestart.releaseWindowPermit(afterDirtyRecovery.token);
+
+// A storage failure must not clear the in-memory dirty or mutation barrier.
+assert.equal(await dirtyRestart.markComposerDirty(11,"req_writing_k","persistence-failure-test",12),true);
+failNextSessionWrite = true;
+assert.equal(await dirtyRestart.clearDirtyComposer(11),false);
+assert.equal(dirtyRestart.snapshot().dirty_composer_tabs,1,
+  "a failed dirty-marker write restores the fail-closed in-memory marker");
+assert.equal((await dirtyRestart.tryAcquireWindowPermit("must-stay-blocked")).reason,"profile_composer_dirty");
+assert.equal(await dirtyRestart.clearDirtyComposer(11),true);
+
+const persistenceLease=await dirtyRestart.acquireMutationLease("req_writing_l","request-compose-submit",senderB);
+assert.equal(persistenceLease.ok,true);
+failNextSessionWrite = true;
+assert.equal((await dirtyRestart.releaseMutationLease("req_writing_l",persistenceLease.token,senderB)).ok,false);
+assert.equal(dirtyRestart.snapshot().mutation_active,true,
+  "a failed release persistence keeps the in-memory composer lease held");
+assert.equal((await dirtyRestart.tryAcquireWindowPermit("must-not-open-after-release-failure")).reason,
+  "composer_mutation_in_progress");
+assert.equal((await dirtyRestart.releaseMutationLease("req_writing_l",persistenceLease.token,senderB)).ok,true);
 
 // During a window-create preflight, exact cleanup may run while ordinary
 // prompt mutations remain blocked by the creation permit.
