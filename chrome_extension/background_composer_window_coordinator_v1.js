@@ -257,14 +257,18 @@
       const mayRecoverDirtyTab = cleanupPurpose && state.dirtyTabs.has(tabId);
       const mayVerifyPendingTab = cleanupPurpose
         && state.pendingWindows.size === 1 && state.pendingWindows.has(tabId);
-      if (state.windowPermit
-          || (state.pendingWindows.size && !mayVerifyPendingTab)
-          || (state.dirtyTabs.size && !mayRecoverDirtyTab)) {
+      // Window creation holds the permit while its pre-create barrier probes
+      // existing pages. Permit only exact draft cleanup during that probe;
+      // ordinary request writes remain blocked until the permit is released.
+      const mayRunCleanupDuringWindowCheck = cleanupPurpose && Boolean(state.windowPermit);
+      if ((state.windowPermit && !mayRunCleanupDuringWindowCheck)
+          || (state.pendingWindows.size && !mayVerifyPendingTab && !mayRunCleanupDuringWindowCheck)
+          || (state.dirtyTabs.size && !mayRecoverDirtyTab && !mayRunCleanupDuringWindowCheck)) {
         state.acquire_busy += 1;
         return {
           ok: false, busy: true,
-          reason: state.windowPermit ? "window_creation_in_progress"
-            : state.dirtyTabs.size && !mayRecoverDirtyTab ? "profile_composer_dirty"
+          reason: state.windowPermit && !mayRunCleanupDuringWindowCheck ? "window_creation_in_progress"
+            : state.dirtyTabs.size && !mayRecoverDirtyTab && !mayRunCleanupDuringWindowCheck ? "profile_composer_dirty"
               : "new_window_not_verified",
         };
       }
