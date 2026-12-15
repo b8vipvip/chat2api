@@ -137,6 +137,18 @@ def install_worker_upgrade_drain_patch(app: FastAPI) -> FastAPI:
             return False
         return True
 
+    def routing_maintenance_active(client_id: str) -> bool:
+        client = registry.clients.get(str(client_id))
+        if client is None:
+            return False
+        metadata = getattr(client, "metadata", None)
+        metadata = dict(metadata) if isinstance(metadata, dict) else {}
+        marker = metadata.get("worker_maintenance")
+        if not isinstance(marker, dict) or marker.get("active") is not True:
+            return False
+        phase = str(marker.get("phase") or "draining").strip().lower()
+        return phase != "warmup"
+
     def set_maintenance(client_id: str, marker: dict[str, Any]) -> None:
         client = registry.clients.get(str(client_id))
         if client is None:
@@ -274,13 +286,13 @@ def install_worker_upgrade_drain_patch(app: FastAPI) -> FastAPI:
         return task
 
     def routing_ready(client_id: str) -> bool:
-        return not maintenance_active(str(client_id)) and bool(base_routing_ready(str(client_id)))
+        return not routing_maintenance_active(str(client_id)) and bool(base_routing_ready(str(client_id)))
 
     def online_client_ids() -> list[str]:
         return [
             str(client_id)
             for client_id in base_online_client_ids()
-            if not maintenance_active(str(client_id))
+            if not routing_maintenance_active(str(client_id))
         ]
 
     registry.chatgpt_routing_ready = routing_ready
@@ -316,6 +328,7 @@ def install_worker_upgrade_drain_patch(app: FastAPI) -> FastAPI:
             marker = {
                 "active": True,
                 "reason": "worker-upgrade",
+                "phase": "draining",
                 "owner_worker_id": str(worker_id),
                 "started_at_epoch": int(time.time()),
                 "expires_at_epoch": int(time.time() + UPGRADE_DRAIN_TTL_SECONDS),
@@ -457,6 +470,7 @@ def install_worker_upgrade_drain_patch(app: FastAPI) -> FastAPI:
         return response
 
     app.state.begin_worker_upgrade_warmup = begin_worker_upgrade_warmup
+    app.state.routing_maintenance_active = routing_maintenance_active
     app.state.wait_for_worker_pool_ready = wait_for_worker_pool_ready
     app.state.worker_pool_has_ready_window = worker_pool_has_ready_window
     app.state.worker_upgrade_drain_patch_installed = True
