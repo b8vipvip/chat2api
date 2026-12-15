@@ -555,6 +555,7 @@ const restartContext={
   readVerifiedStandbyDraft:async()=>restartIdleProof,
   readDraftStatus:async()=>({ok:true,revision:1,safe_to_open:true,submission_confirmed:true,
     composer_empty:true,mutation_pending:false}),
+  routerReady:async()=>null,
   isChatGpt:url=>String(url).startsWith("https://chatgpt.com/"),
   isAuthSurface:()=>false,
 };
@@ -562,7 +563,7 @@ vm.createContext(restartContext);
 const restartBarrier=vm.runInContext(
   poolSource.slice(barrierStart,barrierEnd)+"\ncomposerOpenBarrier",restartContext,
 );
-const noActiveRoutes={routes:{},activeRequests:new Map(),terminalSettlements:new Map()};
+const noActiveRoutes={loaded:true,routes:{},activeRequests:new Map(),terminalSettlements:new Map()};
 assert.equal(await restartBarrier(noActiveRoutes),true,
   "a fresh empty-composer proof allows the next window operation after restart");
 restartIdleProof={ok:true,revision:1,composer_present:true,composer_empty:false,
