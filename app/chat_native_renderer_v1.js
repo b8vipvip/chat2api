@@ -68,9 +68,10 @@
   }
   function nativeDialogFocusableElements(root) {
     const focusable=[];
-    const pending=Array.from(root?.childNodes || []);
+    // Preserve DOM order so initial focus and Tab wrap follow nested actions.
+    const pending=Array.from(root?.childNodes || []).reverse();
     while(pending.length) {
-      const node=pending.shift();
+      const node=pending.pop();
       if(!node || typeof node!=="object")continue;
       const tag=String(node.tagName||"").toLowerCase();
       const hidden=node.hidden===true || node.getAttribute?.("aria-hidden")==="true" ||
@@ -94,7 +95,7 @@
           node.isConnected!==false && (nativeFocusable || tabFocusable))
         focusable.push(node);
       if(hidden || inert || styleHidden || disabled)continue;
-      pending.push(...Array.from(node.childNodes || []).filter(child=>child && typeof child==="object"));
+      pending.push(...Array.from(node.childNodes || []).filter(child=>child && typeof child==="object").reverse());
     }
     return focusable;
   }

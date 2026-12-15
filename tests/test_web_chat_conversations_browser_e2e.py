@@ -1036,13 +1036,18 @@ def test_native_modal_dialog_portal_focus_and_cleanup_across_browser_engines() -
                     },
                     "children": [
                         {
-                            "tag": "button",
-                            "interaction_id": "nc_61_2",
-                            "control": {
-                                "kind": "action",
-                                "label": "Confirm export",
-                                "disabled": False,
-                            },
+                            "tag": "div",
+                            "children": [
+                                {
+                                    "tag": "button",
+                                    "interaction_id": "nc_61_2",
+                                    "control": {
+                                        "kind": "action",
+                                        "label": "Confirm export",
+                                        "disabled": False,
+                                    },
+                                },
+                            ],
                         },
                         {
                             "tag": "button",
