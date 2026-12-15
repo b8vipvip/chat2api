@@ -401,7 +401,11 @@
       };
       return reason === "clear";
     };
-    if (!value) return report("router_unavailable");
+    // Startup may expose the router singleton before its persisted route
+    // inventory has hydrated. Never interpret that empty in-memory snapshot as
+    // proof that no request is active; wait for the router's real authority.
+    if (!value || value.loaded !== true) value = await routerReady();
+    if (!value || value.loaded !== true) return report("router_not_ready");
     if (state.reservations.size || value.terminalSettlements?.size) return report("reservation_or_terminal_pending");
     // Never infer absence from the pool's best-effort filtered inventory.
     // A failed Chrome query must defer, not grant permission to open.
