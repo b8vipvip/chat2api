@@ -49,7 +49,10 @@ def test_window_limit_guard_remains_compatibility_admission_layer_for_persistent
     assert "worker_window_limit_exhausted" in guard
     assert "worker-window-limit-admission" in guard
 
-    assert "chrome.windows.create" in pool
+    assert "chat2apiCreateWindowStaggered" in pool
+    assert "chrome.windows.create" not in pool
+    assert "trackComposerReady: true" in pool
+    assert "beforeCreate: async () =>" in pool
     assert "chrome.windows.remove" in pool
     assert "persistent-prewarmed-window-count-v153" in pool
     assert 'standby_excludes_routed_windows: true' in pool
