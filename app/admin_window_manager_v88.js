@@ -196,9 +196,9 @@
     }
     box.className = unverified > 0 ? "warnText" : "muted";
     const scheduled = Math.max(0, Number(truth.scheduler_used_units || 0));
-    const limit = Math.max(0, Number(truth.scheduler_limit_units || 0));
+    const generationLimit = Math.max(0, Number(truth.scheduler_generation_limit_units ?? truth.scheduler_limit_units ?? 0));
     const queued = Math.max(0, Number(truth.scheduler_queued_requests || 0));
-    box.textContent = `实时物理核验：${verified}/${online} 个在线 Worker 已核验；当前打开窗口 ${currentWindows} 个（空闲 ${standby}、执行中 ${inUse}、会话租约 ${leased}）；服务端已分配请求 ${scheduled} 个，排队 ${queued} 个。${unverified > 0 ? `另有 ${unverified} 个 Worker 未完成核验。` : ""}`;
+    box.textContent = `实时物理核验：${verified}/${online} 个在线 Worker 已核验；当前打开窗口 ${currentWindows} 个（空闲 ${standby}、执行中 ${inUse}、会话租约 ${leased}）；生成并发 ${scheduled}/${generationLimit}，排队 ${queued} 个。${unverified > 0 ? `另有 ${unverified} 个 Worker 未完成核验。` : ""}`;
   }
 
   function renderCapacityControls() {
@@ -218,7 +218,7 @@
       const windowCount = Number(worker.window_count || worker.scheduler_baseline_total || 0);
       const queued = Number(worker.scheduler_queued_requests || 0);
       const used = Number(worker.scheduler_used_units || 0);
-      const generationLimit = Number(worker.scheduler_limit_units ?? windowCount);
+      const generationLimit = Number(worker.scheduler_generation_limit_units ?? worker.scheduler_limit_units ?? windowCount);
       line.textContent = `${worker.device_name || worker.client_id} · 物理窗口 ${windowCount} · 当前窗口 ${total} · 执行 ${inUse} · 空闲 ${idle} · 生成并发 ${used}/${generationLimit} · 排队 ${queued}`;
       box.appendChild(line);
     }
@@ -253,7 +253,7 @@
         const truthRevision = Number(payload.truth_revision || 0);
         const signature = JSON.stringify([
           truthRevision, truth,
-          workers.map(row => [row.client_id, row.live_verified, row.truth_status, row.current_window_count, row.window_count, row.standby_window_count, row.leased_route_window_count, row.scheduler_limit_units, row.scheduler_used_units, row.scheduler_queued_requests]),
+          workers.map(row => [row.client_id, row.live_verified, row.truth_status, row.current_window_count, row.window_count, row.standby_window_count, row.leased_route_window_count, row.scheduler_limit_units, row.scheduler_generation_limit_units, row.scheduler_used_units, row.scheduler_queued_requests]),
           active.map(row => [row.client_id, row.window_no, row.status, row.request_id, row.route_key, row.api_key_name, row.lease_until_ms, row.screenshot_at_ms]),
           closed.map(row => [row.client_id, row.window_no, row.closed_at_ms, row.screenshot_at_ms]),
         ]);
