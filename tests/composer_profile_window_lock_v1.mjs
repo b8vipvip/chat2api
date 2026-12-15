@@ -219,6 +219,6 @@ const opened=await staggerContext.chat2apiCreateWindowStaggered(
   {reason:"vm-test",trackComposerReady:true,beforeCreate:async()=>{assert.equal(permitHeld,true);order.push("beforeCreate");}},
 );
 assert.equal(opened.id,303);
-assert.deepEqual(order,["permit","beforeCreate","storage","create","pending","release"]);
+assert.deepEqual(order,["permit","storage","beforeCreate","create","pending","release"]);
 
 console.log("Worker profile-wide composer lease blocks window creation, survives MV3 restart, and holds new pages until empty-composer verification");
