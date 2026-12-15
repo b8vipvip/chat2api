@@ -143,7 +143,13 @@
     if (!await hydrate()) return { ok: false, error: "composer_window_coordinator_unavailable" };
     return serial(async () => {
       expireLeases();
-      if (state.windowPermit || state.pendingWindows.size) {
+      const purposeText = String(purpose || "unknown");
+      const isSinglePendingTabRecovery = state.pendingWindows.size === 1
+        && state.pendingWindows.has(tabId)
+        && (/^draft-cleanup:/.test(purposeText)
+          || purposeText === "preflight-owned-draft"
+          || purposeText === "startup-restored-owned-draft");
+      if (state.windowPermit || (state.pendingWindows.size && !isSinglePendingTabRecovery)) {
         state.acquire_busy += 1;
         return { ok: false, busy: true, reason: state.windowPermit ? "window_creation_in_progress" : "new_window_not_verified" };
       }
