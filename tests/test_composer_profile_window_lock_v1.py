@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,3 +75,13 @@ def test_every_managed_pool_and_route_page_is_verified_empty_before_prompt_mutat
     assert "chrome.windows.create(options)" not in browser_tabs
     assert "trackComposerReady: true" in browser_tabs
     assert "two composer-empty samples" in browser_tabs
+
+
+def test_stagger_is_the_only_direct_chrome_window_creator():
+    entry = text("chrome_extension/background_entry.js")
+    imported = re.findall(r'"([^"]+\\.js)"', entry)
+    direct_creators = [
+        path for path in imported
+        if "chrome.windows.create" in text(f"chrome_extension/{path}")
+    ]
+    assert direct_creators == ["background_window_open_stagger_v85.js"]
