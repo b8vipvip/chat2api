@@ -195,6 +195,8 @@ def install_worker_upgrade_drain_patch(app: FastAPI) -> FastAPI:
         # the scheduler's compatibility behavior for those clients.
         if revision < 224:
             return True
+        if metadata.get("worker_pool_login_ready") is not True:
+            return False
         ready_ids = metadata.get("worker_pool_ready_window_ids")
         if not isinstance(ready_ids, (list, tuple, set)) or not ready_ids:
             return False
