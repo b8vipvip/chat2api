@@ -940,3 +940,54 @@ def test_native_video_cleanup_scheduler_is_owned_by_custom_lifespan(tmp_path: Pa
         )
 
     assert app.state.native_video_cleanup_task is None
+
+
+def test_native_code_card_owns_its_margins_and_toolbar_in_chromium():
+    from playwright.sync_api import sync_playwright
+
+    root = Path(__file__).resolve().parents[1] / "app"
+
+    def shell(*children):
+        return {"tag": "div", "style": {"display": "flex", "flexDirection": "column",
+                                        "backgroundColor": "#eeeeee"}, "children": list(children)}
+
+    code = ".container {\n  display: grid;\n}"
+    scroll = {"tag": "button", "interaction_id": "nc_1_1",
+              "control": {"kind": "action", "label": "Scroll to bottom", "disabled": False}}
+    pre = {"tag": "pre", "children": [{"tag": "code", "text": code}]}
+    editor = shell(shell(shell(), shell({"tag": "span", "text": "CSS"}), shell(scroll)),
+                   shell(shell(shell(pre))))
+    snapshot = {"version": 1, "revision": 1, "finality": "verified-final", "assets": [], "files": [],
+                "root": {"tag": "div", "children": [
+                    {"tag": "p", "text": "Before"}, editor, {"tag": "p", "text": "After"}]}}
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        try:
+            for width in (390, 780):
+                page = browser.new_page(viewport={"width": width, "height": 480})
+                page.set_content('<div id="example" style="width:90%;margin:16px"></div>')
+                page.add_style_tag(path=str(root / "chat_client_v1.css"))
+                page.add_script_tag(path=str(root / "chat_native_renderer_v1.js"))
+                assert page.evaluate(
+                    "(s)=>window.Chat2APINativeRendererV1.renderNativeSnapshot(document.getElementById('example'),s)",
+                    snapshot,
+                )
+                card = page.locator(".native-code-block")
+                assert card.count() == 1
+                assert card.evaluate("""element => {
+                  const rect = element.getBoundingClientRect();
+                  if (!rect.width || !rect.height || rect.right > innerWidth) return false;
+                  for (let node = element.parentElement; node && !node.classList.contains('native-rich-root');
+                       node = node.parentElement) {
+                    if (getComputedStyle(node).backgroundColor === 'rgb(238, 238, 238)') return false;
+                  }
+                  return true;
+                }""")
+                assert page.get_by_text("Scroll to bottom", exact=True).count() == 0
+                assert card.locator("pre").text_content() == code
+                assert card.locator(".native-code-copy").count() == 1
+                card.locator(".native-code-wrap-toggle").click(timeout=3000)
+                assert "native-code-wrap" in card.locator("pre").get_attribute("class")
+                page.close()
+        finally:
+            browser.close()

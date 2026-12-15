@@ -2377,3 +2377,28 @@ console.log("native-renderer-bounded-dialog-text-input-passed");
   outsideAction.remove();
   focusHost.remove();
 }
+
+// Painted editor wrappers and viewport buttons belong to the source page.
+// Replaying their fills behind a card paints its 12px/16px outer margins.
+{
+  const shell=(...children)=>({tag:"div",style:{display:"flex",backgroundColor:"#eeeeee",padding:"12px"},children});
+  const scroll={tag:"button",interaction_id:"nc_1_1",control:{kind:"action",label:"Scroll to bottom",disabled:false}};
+  const pre={tag:"pre",children:[{tag:"code",text:".demo { display: grid; }"}]};
+  const editor=shell(shell(shell(),shell({tag:"span",text:"CSS"}),shell(scroll)),shell(shell(shell(pre))));
+  const host=new FakeElement("div");
+  const root={tag:"div",children:[{tag:"p",text:"Before"},editor,{tag:"p",text:"After"}]};
+  assert(renderer.renderNativeSnapshot(host,{version:1,revision:1,finality:"verified-final",assets:[],files:[],root}));
+  assert.equal(findAll(host,n=>n.style?.backgroundColor==="#eeeeee").length,0);
+  assert.equal(findAll(host,n=>n.className==="native-code-block").length,1);
+  assert.equal(findAll(host,n=>n.className==="native-code-language")[0].textContent,"CSS");
+  assert.equal(exactText(findTag(host,"pre")),".demo { display: grid; }");
+  assert.equal(findAll(host,n=>n.textContent==="Scroll to bottom").length>0,false);
+  assert.equal(renderer.codeCardFilter(root)(editor),true);
+  const widget=shell({tag:"p",text:"CSS examples"},pre,
+    {...scroll,control:{...scroll.control,label:"Run"}});
+  assert.equal(renderer.codeCardFilter(widget)(widget),false);
+  const mixed=new FakeElement("div");
+  assert(renderer.renderNativeSnapshot(mixed,{version:1,revision:1,finality:"verified-final",
+    assets:[],files:[],root:widget}));
+  assert.ok(exactText(mixed).includes("CSS examples") && findAll(mixed,n=>n.textContent==="Run").length===1);
+}

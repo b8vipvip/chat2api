@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import re
 import time
@@ -439,7 +440,7 @@ _WORKER_DISPATCH_FAILURE_STAGES = frozenset({
     "target-tab-lookup", "ensure-content", "content-script-message",
 })
 _REQUEST_V6_DISPATCH_STAGES = (
-    "resolve_blocking_interruption", "prepare_attachments", "write_prompt", "submit_and_confirm",
+    "resolve_blocking_interruption", "prepare_attachments", "wait_for_composer", "write_prompt", "submit_and_confirm",
 )
 
 
@@ -640,7 +641,7 @@ def _worker_dispatch_failure_provenance(event: dict[str, Any]) -> dict[str, Any]
     evidence = raw.get("request_v6_dispatch_stage_evidence_v1")
     if isinstance(evidence, dict):
         safe_evidence: dict[str, dict[str, Any]] = {}
-        # Iterate only the four known stages. Do not scan an untrusted
+        # Iterate only the known stages. Do not scan an untrusted
         # Worker-supplied mapping with an arbitrary number of keys.
         for stage_name in _REQUEST_V6_DISPATCH_STAGES:
             entry = evidence.get(stage_name)
@@ -993,6 +994,27 @@ class RequestBroker:
             state.diagnostics.update(_worker_dispatch_failure_provenance(event))
             error_provenance = _worker_terminal_error_provenance(event)
             state.diagnostics.update(error_provenance)
+            if event_type == "chat.error":
+                # The archived list can be pinned to a pre-terminal snapshot.
+                # Leave bounded, content-free evidence in runtime logs too.
+                stages = state.diagnostics.get("request_v6_dispatch_stage_evidence_v1")
+                stages = stages if isinstance(stages, dict) else {}
+                failed_stage = next((name for name in _REQUEST_V6_DISPATCH_STAGES
+                                     if isinstance(stages.get(name), dict)
+                                     and stages[name].get("status") == "failed"), None)
+                failure_code = error_provenance.get("worker_terminal_error_code")
+                if failure_code not in {
+                    "composer_writer_timeout", "composer_not_verified", "composer_dirty",
+                    "composer_window_creation_timeout", "composer_window_recovery_timeout",
+                    "composer_wait_timeout", "composer_foreground_lost", "composer_send_not_ready",
+                    "response_boundary_unverified", "network_stream_unverified_terminal",
+                }:
+                    failure_code = "unknown"
+                logging.getLogger(__name__).warning(
+                    "Worker chat.error request_id=%s stage=%s code=%s",
+                    request_id, failed_stage or "unknown",
+                    failure_code,
+                )
             state.diagnostics["worker_terminal_event_type"] = str(event_type)
             state.terminal_event_type = str(event_type)
             state.completed_mono = now

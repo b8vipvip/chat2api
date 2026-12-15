@@ -671,3 +671,32 @@ await epochTerminalCase();
 await epochTerminalCase({reject:true});
 await epochTerminalCase({phase:"draft"});
 await epochTerminalCase({phase:"draft",remove:true});
+
+// A waiting text request can outlive the former one-minute limit while
+// another writer is progressing. Never type if cancelled during acquisition.
+{
+  let elapsed=0, released=0, cancelled=false, reason="another_tab_is_writing_composer";
+  const context={state:{uiMutationLease:null},v5:{active:null},Date:{now:()=>elapsed},
+    delay:async ms=>{elapsed+=ms;},setInterval:()=>1,clearInterval:()=>{},
+    chrome:{runtime:{sendMessage:async message=>{
+      if(message.type.endsWith(".release")){released++;return {ok:true};}
+      if(elapsed<70000)return {ok:false,busy:true,reason};
+      if(message.requestId==="req_cancelled")cancelled=true;
+      return {ok:true,token:"t"};
+    }}}};
+  const acquire=vm.runInNewContext(source.slice(leaseStart,leaseEnd)+"\nacquireUiMutationLease",context);
+  const lease=await acquire("req_queued","request-compose-submit",120000);
+  assert.ok(elapsed>=70000);
+  lease.release();
+  assert.equal(released,1);
+  elapsed=0;
+  await assert.rejects(acquire("req_short","request-compose-submit",3000),{code:"composer_writer_timeout"});
+  assert.equal(elapsed,3000);
+  elapsed=0;
+  await assert.rejects(acquire("req_cancelled","request-compose-submit",120000,()=>cancelled),/cancelled/);
+  assert.equal(released,2);
+  assert.equal(context.state.uiMutationLease,null);
+  elapsed=0;reason="profile_composer_dirty";
+  await assert.rejects(acquire("req_dirty","request-compose-submit",120000),{code:"composer_dirty"});
+  assert.equal(elapsed,60000);
+}

@@ -107,3 +107,72 @@ def test_server_selected_default_fallback_is_the_model_sent_to_the_browser_worke
     assert 'options["model"] = routing_model' in sender
     assert 'free_route(client_id, routing_model)' in sender
 
+
+
+def test_responses_reconnect_before_dispatch_and_recheck_original_model(monkeypatch):
+    import asyncio
+    from app import external_page_default_v1 as policy
+
+    waits = []
+    attempts = []
+
+    async def sleep(delay):
+        waits.append(delay)
+
+    async def select():
+        context = _MODEL_CONTEXT.get()
+        attempts.append(context["model"])
+        if len(attempts) == 1:
+            raise _unavailable("gpt-6-luna")
+        if len(attempts) == 2:
+            raise ConnectionError("No ChatGPT-ready Chrome extension is available for the current page model.")
+        return "ready"
+
+    async def run():
+        with model_target_context("gpt-6-luna", needs_multimodal=False):
+            return await select_external_text_worker(
+                select, path="/v1/responses", model="gpt-6-luna", pinned=False, internal=False,
+                snapshot=_snapshot(), needs_multimodal=False,
+            )
+
+    monkeypatch.setattr(policy.asyncio, "sleep", sleep)
+    assert asyncio.run(run()) == ("ready", "gpt-6-luna")
+    assert attempts == ["gpt-6-luna", "gpt-5.6-sol", "gpt-6-luna"]
+    assert waits == [0.5]
+
+
+def test_responses_reconnect_is_bounded_and_respects_admission(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from app import external_page_default_v1 as policy
+
+    clock = [0.0]
+
+    async def sleep(delay):
+        clock[0] += delay
+
+    monkeypatch.setattr(policy, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(policy, "asyncio", SimpleNamespace(sleep=sleep))
+
+    async def run(error, *, pinned=False, internal=False):
+        async def select():
+            raise error
+
+        try:
+            await select_external_text_worker(
+                select, path="/v1/responses", model="gpt-6-luna", pinned=pinned, internal=internal,
+                snapshot=_snapshot(), needs_multimodal=False,
+            )
+        except Exception as result:
+            assert result is error
+        else:
+            raise AssertionError("ineligible Worker admitted")
+
+    offline = ConnectionError("No Chrome extension is online.")
+    asyncio.run(run(offline, pinned=True))
+    asyncio.run(run(offline, internal=True))
+    asyncio.run(run(ConnectionError("All compatible ChatGPT Workers are rate limited")))
+    asyncio.run(run(HTTPException(status_code=403, detail="denied")))
+    assert clock[0] == 0
+    asyncio.run(run(offline))
+    assert clock[0] == 8.0

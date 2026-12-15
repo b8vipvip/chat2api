@@ -582,3 +582,47 @@ assert.equal(actions.length,beforeBackoff,"do not poll during Voice");
   assert.equal(estimate(opened,100000,100200,5000,5100),null,
     "wall-clock jumps are rejected instead of shifting the media timeline");
 }
+
+{
+  const window={};
+  vm.runInNewContext(readFileSync("app/chat_native_renderer_v1.js","utf8"),{window,URL,Set,Map,WeakMap});
+  const scroll={tag:"button",interaction_id:"nc_1_1",control:{kind:"action",label:"Scroll to bottom",disabled:false}};
+  const root={tag:"div",children:[{tag:"div",children:[scroll,{tag:"pre",text:"a = 1"}]}]};
+  const state={user:{user_id:"owner"},storageKey:"one",nativeSnapshots:new Map([
+    ["code",{revision:1,finality:"verified-final",root}]])};
+  const calls=[];
+  const refresh=vm.runInNewContext(source.slice(pollStart,pollEnd)+"\nrefreshInteractiveNativeSnapshots",{
+    window,state,document:{hidden:false},currentConversation:()=>({id:"c",messages:[{role:"assistant",requestId:"code"}]}),
+    refreshNativeSnapshot:async id=>calls.push("get"),submitNativeInteraction:async(id,action)=>calls.push(action.action)
+  });
+  await refresh();
+  assert.deepEqual(calls,[],"static editor controls do not cause remote readbacks");
+  state.nativeSnapshots.set("code",{revision:2,finality:"verified-final",root:{tag:"div",children:[root,
+    {tag:"button",interaction_id:"nc_2_1",control:{kind:"action",label:"Run"}}]}});
+  await refresh();
+  assert.deepEqual(calls,["get","refresh_controls"]);
+  const start=source.indexOf("  async function submitNativeInteraction(");
+  const end=source.indexOf("  function consumeNativeSseFrame(",start);
+  const action={interaction_id:"native_refresh",action:"refresh_controls",revision:2,value:null};
+  let now=1000, status=409, detail="native-interaction-route-unavailable", sends=0;
+  const submit=vm.runInNewContext(source.slice(start,end)+"\nsubmitNativeInteraction",{
+    state,Date:{now:()=>now},refreshNativeSnapshot:async()=>{},fetch:async()=>{
+      sends++;return {status,ok:status===200,json:async()=>({detail,ok:status===200,revision:2})};
+    }
+  });
+  await assert.rejects(submit("code",action),/route-unavailable/);
+  now+=60000;
+  assert.equal((await submit("code",action)).deferred,true);
+  assert.equal(sends,1);
+  status=200;
+  await submit("code",{...action,interaction_id:"nc_2_1",action:"activate"});
+  assert.equal(sends,2,"a real user action must still reach the server");
+  status=429;detail="rate limit";
+  await assert.rejects(submit("code",{...action,revision:3}),/rate limit/);
+  assert.equal((await submit("code",{...action,revision:3})).deferred,true);
+  now+=15001;status=200;
+  await submit("code",{...action,revision:3});
+  state.storageKey="two";
+  await submit("code",action);
+  assert.equal(sends,5);
+}
