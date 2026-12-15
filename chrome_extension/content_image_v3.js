@@ -149,11 +149,27 @@
     throw new Error("ChatGPT Images composer did not become ready");
   }
 
-  async function writePrompt(active, prompt) {
+  async function waitForComposerEmpty(timeoutMs = 20000) {
+    const deadline = Date.now() + Math.max(1000, Number(timeoutMs) || 20000);
+    let stable = 0;
+    while (Date.now() < deadline) {
+      if (!composerText(composer())) {
+        stable += 1;
+        if (stable >= 4) return true;
+      } else {
+        stable = 0;
+      }
+      await delay(100);
+    }
+    return false;
+  }
+
+  async function writePrompt(active, prompt, mutationLease) {
     const target = normalize(prompt);
     let last = null;
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       const input = await waitForComposer(attempt === 1 ? 30000 : 7000);
+      mutationLease?.assertActive?.();
       setText(input, prompt);
       const deadline = Date.now() + 3500;
       while (Date.now() < deadline) {
@@ -187,7 +203,7 @@
     }
   }
 
-  async function submitAndConfirm(active, prompt) {
+  async function submitAndConfirm(active, prompt, mutationLease) {
     const target = normalize(prompt);
     const started = performance.now();
     let strategy = "";
@@ -203,6 +219,7 @@
       }
       const button = sendButton();
       if (text && (text === target || text.includes(target)) && buttonReady(button)) {
+        mutationLease?.assertActive?.();
         strategy = button.dataset?.testid === "send-button" ? "send-button-testid" : "send-button";
         button.click();
         clicked = true;
@@ -216,6 +233,7 @@
       const current = composer();
       const text = composerText(current);
       if (current && text && (text === target || text.includes(target))) {
+        mutationLease?.assertActive?.();
         dispatchEnter(current);
         strategy = "enter-key";
         await diagnostic(active, "submit-enter", { submission_strategy: strategy });
@@ -239,6 +257,7 @@
     const current = composer();
     const text = composerText(current);
     if (current && text && (text === target || text.includes(target)) && strategy !== "enter-key") {
+      mutationLease?.assertActive?.();
       dispatchEnter(current);
       strategy += "+enter-fallback";
       deadline = Date.now() + 9000;
@@ -309,12 +328,40 @@
     try { globalThis.__CHAT2API_PROBE_SUPERVISOR_V1__?.begin?.(active); } catch (_) {}
     const started = performance.now();
 
+    let ownership = null;
+    let mutationLease = null;
+    let submissionAttempted = false;
     try {
       const baseline = await stableBaseline();
-      const written = await writePrompt(active, prompt);
-      const submitted = written.submittedEarly
-        ? { strategy: "auto-submitted", reason: generationIndicator() || "prompt-echo", submit_ms: 0 }
-        : await submitAndConfirm(active, prompt);
+      const input = await waitForComposer();
+      ownership = globalThis.__CHAT2API_DRAFT_OWNERSHIP_V44__;
+      if (typeof ownership?.acquireUiMutationLease !== "function") {
+        throw new Error("Worker-wide composer mutation coordinator is unavailable for image prompt submission");
+      }
+      mutationLease = await ownership.acquireUiMutationLease(active.requestId, "image-compose-submit", 60000);
+      mutationLease.assertActive();
+      if (composerText(input)) {
+        await ownership.markProfileComposerDirty?.(active.requestId, "image-preflight-composer-not-empty");
+        throw new Error("Image request refused to overwrite a non-empty ChatGPT composer");
+      }
+      const written = await writePrompt(active, prompt, mutationLease);
+      submissionAttempted = written.submittedEarly === true;
+      let submitted;
+      if (written.submittedEarly) {
+        submitted = { strategy: "auto-submitted", reason: generationIndicator() || "prompt-echo", submit_ms: 0 };
+      } else {
+        submissionAttempted = true;
+        submitted = await submitAndConfirm(active, prompt, mutationLease);
+      }
+      if (!await waitForComposerEmpty(20000)) {
+        await ownership.markProfileComposerDirty?.(active.requestId, "image-composer-not-empty-after-submit");
+        throw new Error("Image prompt submission was detected but the composer did not become empty");
+      }
+      if (await ownership.markProfileComposerClean?.() === false) {
+        throw new Error("Image composer-empty state could not be persisted by the Worker coordinator");
+      }
+      mutationLease.release();
+      mutationLease = null;
 
       await emit({
         type: "image.started",
@@ -384,7 +431,28 @@
       else await emit({ type: "image.error", request_id: active.requestId, error: "Timed out waiting for a generated image after confirmed Images submission" });
     } catch (error) {
       await emit({ type: "image.error", request_id: active.requestId, error: String(error?.message || error) });
+    } catch (error) {
+      if (mutationLease && ownership) {
+        const current = normalize(composerText(composer()));
+        const target = normalize(prompt);
+        if (!current) {
+          await ownership.markProfileComposerClean?.().catch?.(() => false);
+        } else if (!submissionAttempted && !generationIndicator()
+            && (target.startsWith(current) || current.startsWith(target))) {
+          const input = composer();
+          if (input) setText(input, "");
+          if (await waitForComposerEmpty(4000)) {
+            await ownership.markProfileComposerClean?.().catch?.(() => false);
+          } else {
+            await ownership.markProfileComposerDirty?.(active.requestId, "image-unsubmitted-prompt-cleanup-failed");
+          }
+        } else {
+          await ownership.markProfileComposerDirty?.(active.requestId, "image-prompt-submit-unconfirmed");
+        }
+      }
+      throw error;
     } finally {
+      mutationLease?.release?.();
       if (state.active === active) state.active = null;
     }
   }
