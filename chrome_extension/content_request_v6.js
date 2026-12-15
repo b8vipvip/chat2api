@@ -4368,11 +4368,14 @@
         // ChatGPT still exposes the prompt in the composer. Any such residue
         // remains a global blocker until the same tab proves it empty.
         const composerEmptyAfterSubmit = !composerText();
-        if (composerEmptyAfterSubmit) {
-          await draftOwnership?.markProfileComposerClean?.();
-        } else {
+        const stableComposerClean = composerEmptyAfterSubmit
+          ? await draftOwnership?.markProfileComposerClean?.() === true
+          : false;
+        if (!stableComposerClean) {
           await draftOwnership?.markProfileComposerDirty?.(
-            active.requestId, "submit-confirmed-but-composer-not-empty",
+            active.requestId, composerEmptyAfterSubmit
+              ? "submit-confirmed-but-empty-proof-not-stable"
+              : "submit-confirmed-but-composer-not-empty",
           );
         }
         void diagnostic(active, "profile-composer-post-submit", {
