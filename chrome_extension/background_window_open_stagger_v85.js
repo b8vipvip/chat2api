@@ -15,7 +15,7 @@
     last: null,
   };
 
-  async function acquirePermit(reason) {
+  async function acquirePermit(reason, deferIfBusy = false) {
     const coordinator = globalThis[COORDINATOR_KEY];
     if (!coordinator || typeof coordinator.tryAcquireWindowPermit !== "function") {
       throw new Error("Worker-wide composer/window coordinator is unavailable");
@@ -27,6 +27,12 @@
       if (result?.busy !== true) {
         throw new Error(String(result?.error || "Worker-wide window creation permit unavailable"));
       }
+      if (deferIfBusy) {
+        const error = new Error("Pool window creation deferred until the active composer mutation or pending page verification settles");
+        error.code = "worker_composer_submit_pending";
+        error.composer_busy_reason = String(result.reason || "profile_busy");
+        throw error;
+      }
       await delay(50);
     }
     const error = new Error("Window operation deferred: another tab is writing a prompt or a new page is not verified empty");
@@ -34,9 +40,9 @@
     throw error;
   }
 
-  async function withComposerWindowPermit(reason, task) {
+  async function withComposerWindowPermit(reason, task, deferIfBusy = false) {
     const coordinator = globalThis[COORDINATOR_KEY];
-    const token = await acquirePermit(reason);
+    const token = await acquirePermit(reason, deferIfBusy);
     const registerPendingWindow = async (tabId, windowId, detail = reason) =>
       coordinator.registerPendingWindow(token, tabId, windowId, detail);
     try {
@@ -87,7 +93,7 @@
           }
         }
         return created;
-      });
+      }, meta.deferIfBusy === true);
     };
     const task = state.tail.then(run, run);
     state.tail = task.then(() => undefined, () => undefined);
