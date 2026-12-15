@@ -172,7 +172,7 @@ assert.ok(source.includes('state.managedSource === "persistent-pool"'));
 assert.ok(source.includes("chrome.storage.onChanged"));
 assert.ok(source.includes("terminalRecoveryObserver"));
 assert.ok(source.includes('updateRecord(record.request_id, "terminal")'));
-assert.ok(source.includes('updateRecord(active.requestId, "submission_attempted_unconfirmed")'));
+assert.ok(source.includes('updateRecord(requestId, "submission_attempted_unconfirmed")'));
 assert.ok(source.includes('if (saved?.status === "submission_attempted_unconfirmed")'));
 assert.ok(source.includes("humanComposerInteractionAt"));
 assert.ok(source.includes('updateRecord(record.request_id, "human_touched")'));
