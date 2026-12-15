@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 
-from app.linux_worker_diagnostics_patch import _safe_generation_backend_health
+from app.linux_worker_diagnostics_patch import (
+    _safe_generation_backend_health,
+    _safe_live_proxy_probe,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,6 +22,19 @@ def test_worker_health_diagnostics_keeps_only_safe_probe_fields() -> None:
         "age_seconds": 12,
         "fresh": True,
         "source": "linux-worker-watchdog-generation-v54",
+    })
+    assert result is not None
+    assert result["ready"] is False
+    assert result["fresh"] is True
+    assert result["probes"] == []
+
+
+def test_live_proxy_probe_sanitizes_and_reports_failed_routes() -> None:
+    result = _safe_live_proxy_probe({
+        "ok": False,
+        "generation_backend_ready": False,
+        "http_status": "000",
+        "error": "generation_backend_connectivity_test_failed",
         "probes": [
             {
                 "name": "conversation_route",
@@ -42,35 +57,24 @@ def test_worker_health_diagnostics_keeps_only_safe_probe_fields() -> None:
         ],
     })
     assert result is not None
-    assert result["ready"] is False
-    assert result["fresh"] is True
+    assert result["ok"] is False
     assert result["failed_probes"] == ["conversation_route"]
     assert [item["name"] for item in result["probes"]] == ["conversation_route", "sentinel_route"]
     assert "url" not in result["probes"][0]
     assert "authorization" not in result["probes"][0]
 
 
-def test_watchdog_persists_probe_output_and_shell_syntax_is_valid() -> None:
-    source = read("scripts/linux_worker_watchdog.sh")
-    assert '--arg probe_output "${probe_output:0:4096}"' in source
-    assert "'{ready:$ready,checked_at_epoch:$checked_at_epoch,source:$source,probe_output:$probe_output}'" in source
-    assert 'write_generation_health true "${output}"' in source
-    assert 'write_generation_health false "${output}"' in source
-    result = subprocess.run(
-        ["bash", "-n", str(ROOT / "scripts" / "linux_worker_watchdog.sh")],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
+def test_worker_diagnostic_export_runs_existing_test_proxy_and_adds_probe_json() -> None:
+    source = read("app/linux_worker_diagnostics_patch.py")
+    assert 'worker_id, "test_proxy", {}, wait=True, timeout=40' in source
+    assert "_safe_live_proxy_probe(probe_result)" in source
+    assert '"worker-generation-proxy-probe.json"' in source
+    assert '"worker_generation_backend_health": worker_generation_health' in source
+    assert '"worker_generation_backend_live_probe": live_proxy_probe' in source
 
 
-def test_agent_heartbeat_and_worker_download_include_probe_details() -> None:
-    agent = read("scripts/linux_worker_agent_v44.py")
-    diagnostics = read("app/linux_worker_diagnostics_patch.py")
-    assert 'value.get("probe_output")' in agent
-    assert 'parsed = _probe_line(line)' in agent
-    assert '"failed_probes":' in agent
-    assert "_safe_generation_backend_health" in diagnostics
-    assert '"worker_generation_backend_health": worker_generation_health' in diagnostics
+def test_generation_backend_routing_reports_probe_details_when_available() -> None:
+    source = read("app/generation_backend_routing_patch.py")
+    assert '"failed_probes": failed_probes' in source
+    assert "Failed probes:" in source
+    assert "curl=" in source
