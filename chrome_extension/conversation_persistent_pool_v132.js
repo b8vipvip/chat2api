@@ -411,7 +411,9 @@
     if(typeof value.pruneMissingRoutes==="function")await value.pruneMissingRoutes(windows);
     if(state.reservations.size || value.terminalSettlements?.size)return report("reservation_or_terminal_pending");
     const dirtyPresent = [...state.dirtyStandbyTabs].some(id => tabs.has(id));
+    const uncertainPresent = [...state.uncertainDirtyStandbyTabs].some(id => tabs.has(id));
     if (dirtyPresent) return report("dirty_composer_present");
+    if (uncertainPresent) return report("composer_state_unknown");
     const requests = new Map();
     for (const route of Object.values(value.routes || {})) {
       if (route?.inflight_request_id) requests.set(String(route.inflight_request_id),route.tab_id);
@@ -498,6 +500,13 @@
             state.protectedDirtyStandbyTabs.add(id);
             state.replenishableDirtyStandbyTabs.delete(id);
           }
+        } else {
+          // A missing or incomplete composer proof is not evidence of an
+          // empty profile composer. Keep the page unavailable and block any
+          // new ChatGPT surface until a later probe verifies it empty.
+          state.uncertainDirtyStandbyTabs.add(id);
+          state.protectedDirtyStandbyTabs.add(id);
+          state.replenishableDirtyStandbyTabs.delete(id);
         }
         const error=new Error("Persistent ChatGPT composer is not verified empty; standby remains unavailable");
         error.code="worker_standby_draft_unready";
@@ -1283,6 +1292,11 @@
       const withPermit = globalThis.chat2apiWithComposerWindowPermit;
       if (typeof withPermit !== "function") throw new Error("Worker-wide composer/window coordinator is unavailable");
       return withPermit("persistent-pool-tab-navigation", async ({ registerPendingWindow }) => {
+        if (!await composerOpenBarrier(router())) {
+          const error = new Error("Pool navigation deferred until every managed composer is verified empty");
+          error.code = "worker_composer_submit_pending";
+          throw error;
+        }
         tab = await chrome.tabs.update(row.tab_id, { url: desired, active: true });
         if (!await registerPendingWindow(row.tab_id, row.window_id, "persistent-pool-tab-navigation")) {
           throw new Error("Pool navigation could not register its composer-empty verification lease");
@@ -1473,7 +1487,7 @@
       state.protectedDirtyStandbyTabs.delete(id);
       state.replenishableDirtyStandbyTabs.delete(id);
       state.runtimeRetryAfter.delete(id);
-    } else if (message.dirty === null && state.dirtyStandbyTabs.has(id)) {
+    } else {
       state.uncertainDirtyStandbyTabs.add(id);
       state.protectedDirtyStandbyTabs.add(id);
       state.replenishableDirtyStandbyTabs.delete(id);
@@ -1567,6 +1581,7 @@
 
   state.setTarget = setTarget;
   state.reconcile = reconcile;
+  state.composerOpenBarrier = composerOpenBarrier;
   state.ownsTab = ownsTab;
   state.snapshot = snapshot;
   state.claimSlotForRequest = claimSlotForRequest;
