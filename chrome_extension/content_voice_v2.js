@@ -388,6 +388,7 @@
       const baselineAssistants = assistantNodes().length;
       mutationLease.assertActive();
       setText(input, prompt);
+      await mutationLease.profileLease?.finishWriting?.();
       const written = await waitFor(() =>
         normVoiceText(composerText(input)) === normVoiceText(prompt) ? true : false, 3500, 100);
       if (!written) throw voiceFailure("VOICE_PROMPT_EDITOR_MISMATCH",
@@ -428,6 +429,7 @@
         prompt_chars: prompt.length, confirmation: accepted,
       });
     } catch (error) {
+      await mutationLease.profileLease?.finishWriting?.();
       const current = normVoiceText(composerText(input));
       const target = normVoiceText(prompt);
       if (!current) {

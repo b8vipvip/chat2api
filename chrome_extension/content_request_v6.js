@@ -2601,7 +2601,19 @@
             prompt_repair_delta_chars: observed.length - intended.length,
             prompt_repair_same_editor: true,
           });
-          const verified = await rewriteDriftedDraft(active, current);
+          // A short draft may need one native rewrite after hydration.
+          // Re-enter the same atomic exclusion before touching the editor.
+          let verified = false;
+          if (await active.profileComposerLease?.beginRepair?.()) {
+            try {
+              assertUiMutationLease(active);
+              if (composerText(current) === observed && !isGenerating()) {
+                verified = await rewriteDriftedDraft(active, current);
+              }
+            } finally {
+              await active.profileComposerLease.finishWriting();
+            }
+          }
           await diagnostic(active, "editor-native-rewrite", {
             native_rewrite_verified: verified,
             prompt_repair_same_editor: true,
@@ -4325,6 +4337,34 @@
           : null,
       );
 
+      // Upload preparation does not write the prompt. The page stays
+      // request-owned and cannot be cleaned by the standby preflight.
+      assertUiMutationLease(active);
+      await runDispatchStage(active, "prepare_attachments", async () => {
+        const attachmentSpecs = Array.isArray(message.attachments) ? message.attachments : [];
+        if (!attachmentSpecs.length) return;
+        // The server grants this Worker access only to files attached to this
+        // exact live request; preserve the same request ID through the bridge.
+        const multimodal = globalThis.__CHAT2API_MULTIMODAL_V4__;
+        if (typeof multimodal?.attach !== "function") {
+          throw new Error("The request-scoped multimodal attachment controller is unavailable");
+        }
+        const prepared = await multimodal.attach(attachmentSpecs, {
+          request_id: active.requestId,
+        });
+        if (prepared?.attachment_verified !== true
+            || Number(prepared.attachments_count) !== attachmentSpecs.length) {
+          throw new Error("ChatGPT did not verify every attachment for this request");
+        }
+        active.attachmentPrepare = {
+          attachments_count: Number(prepared.attachments_count),
+          attachment_prepare_ms: Number(prepared.attachment_prepare_ms || 0),
+          attachment_verification_revision: Number(prepared.attachment_verification_revision || 0),
+          attachment_names: Array.isArray(prepared.attachment_names) ? prepared.attachment_names : [],
+        };
+        void diagnostic(active, "attachments-prepared", active.attachmentPrepare).catch(() => {});
+      });
+
       const draftOwnership = globalThis.__CHAT2API_DRAFT_OWNERSHIP_V44__;
       active.requireUiMutationLease = true;
       const uiMutationLease = await draftOwnership?.acquireUiMutationLease?.(
@@ -4335,38 +4375,12 @@
       active.profileComposerLease = uiMutationLease.profileLease || null;
       try {
         assertUiMutationLease(active);
-        await runDispatchStage(active, "prepare_attachments", async () => {
-          const attachmentSpecs = Array.isArray(message.attachments) ? message.attachments : [];
-          if (!attachmentSpecs.length) return;
-          // The server grants this Worker access only to files attached to this
-          // exact live request; preserve the same request ID through the bridge.
-          const multimodal = globalThis.__CHAT2API_MULTIMODAL_V4__;
-          if (typeof multimodal?.attach !== "function") {
-            throw new Error("The request-scoped multimodal attachment controller is unavailable");
-          }
-          const prepared = await multimodal.attach(attachmentSpecs, {
-            request_id: active.requestId,
-          });
-          if (prepared?.attachment_verified !== true
-              || Number(prepared.attachments_count) !== attachmentSpecs.length) {
-            throw new Error("ChatGPT did not verify every attachment for this request");
-          }
-          active.attachmentPrepare = {
-            attachments_count: Number(prepared.attachments_count),
-            attachment_prepare_ms: Number(prepared.attachment_prepare_ms || 0),
-            attachment_verification_revision: Number(prepared.attachment_verification_revision || 0),
-            attachment_names: Array.isArray(prepared.attachment_names) ? prepared.attachment_names : [],
-          };
-          void diagnostic(active, "attachments-prepared", active.attachmentPrepare).catch(() => {});
-        });
-
         await runDispatchStage(active, "write_prompt", async () => {
           await writePrompt(active, prompt);
+          await active.profileComposerLease.finishWriting();
         });
         await runDispatchStage(active, "submit_and_confirm", () => submitAndConfirm(active));
-        // A confirmed click is not enough to release the profile lock if
-        // ChatGPT still exposes the prompt in the composer. Any such residue
-        // remains a global blocker until the same tab proves it empty.
+        // Retained text keeps this tab out of service until verified clean.
         const composerEmptyAfterSubmit = !composerText();
         const stableComposerClean = composerEmptyAfterSubmit
           ? await draftOwnership?.markProfileComposerClean?.() === true
@@ -4383,6 +4397,8 @@
           profile_composer_lock_revision: 1,
         }).catch(() => {});
       } finally {
+        // Failed writes may terminate before verification.
+        await active.profileComposerLease?.finishWriting?.();
         // The tab-local lease ends after submit confirmation, but the
         // Worker-wide profile lease remains held until success is known or
         // failure cleanup has completed in the outer catch.
@@ -4400,8 +4416,7 @@
       try {
         draftCleanup = await globalThis.__CHAT2API_DRAFT_OWNERSHIP_V44__?.cleanupFailedRequest?.(active);
       } catch (_) { draftCleanup = { cleared: false, reason: "cleanup-exception" }; }
-      // Keep the profile-wide lock through exact failed-draft cleanup. Releasing
-      // it before this point would let a standby open and inherit the stale prompt.
+      // Finish exact cleanup before another writer can take ownership.
       try { await active.profileComposerLease?.release?.(); } catch (_) {}
       active.profileComposerLease = null;
       await emit({

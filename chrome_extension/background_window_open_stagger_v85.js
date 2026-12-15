@@ -28,14 +28,14 @@
         throw new Error(String(result?.error || "Worker-wide window creation permit unavailable"));
       }
       if (deferIfBusy) {
-        const error = new Error("Pool window creation deferred until the active composer mutation or pending page verification settles");
+        const error = new Error("Pool window creation deferred until the prompt write or window operation finishes");
         error.code = "worker_composer_submit_pending";
         error.composer_busy_reason = String(result.reason || "profile_busy");
         throw error;
       }
       await delay(50);
     }
-    const error = new Error("Window operation deferred: another tab is writing a prompt or a new page is not verified empty");
+    const error = new Error("Window operation deferred: a prompt write or window operation is in progress");
     error.code = "worker_composer_profile_busy";
     throw error;
   }

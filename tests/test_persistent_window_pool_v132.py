@@ -188,7 +188,7 @@ def test_admin_copy_describes_persistent_windows_without_legacy_helper_copy() ->
 def test_worker_extension_bundle_advertises_pool_contract() -> None:
     manifest = json.loads(text("chrome_extension/manifest.json"))
     source = text("chrome_extension/conversation_persistent_pool_v132.js")
-    assert manifest["version"] == "0.22.380"
+    assert manifest["version"] == "0.22.381"
     assert "async function ownsTab(tabId)" in source
     assert "state.ownsTab = ownsTab" in source
     assert "persistent prewarmed" in manifest["description"]
@@ -262,22 +262,22 @@ def test_live_pool_diagnostics_is_periodic_and_does_not_change_admission() -> No
 
 
 
-def test_dirty_standby_blocks_profile_window_creation_until_composer_is_empty() -> None:
+def test_dirty_standby_is_local_and_only_prompt_writes_block_window_creation() -> None:
     source = text("chrome_extension/conversation_persistent_pool_v132.js")
     barrier = source.split("async function composerOpenBarrier(value, options = {})", 1)[1].split(
         "function observeLoading(tab)", 1
     )[0]
     assert 'return reason === "clear"' in barrier
-    assert 'if (dirtyPresent) return report("dirty_composer_present", requests.size)' in barrier
-    assert 'if (uncertainPresent) return report("composer_state_unknown", requests.size)' in barrier
-    assert "const idleProofs = await Promise.all(idleChatTabs.map" in barrier
-    assert "pool-window-barrier-composer-not-empty" in barrier
-    assert "pool-window-barrier-composer-state-unknown" in barrier
-    assert "const idleProofs = await Promise.all(idleChatTabs.map" in barrier
-    assert "readVerifiedStandbyDraft(tab.id)" in barrier
-    assert "state.runtimeReadyTabs.delete(id)" in barrier
-    assert "clear_with_quarantined_dirty_standby" not in barrier
-    assert "clear_with_protected_dirty_standby" not in barrier
+    assert 'return report("composer_mutation_in_progress", requests.size)' in barrier
+    assert "prompt_write_active" in barrier
+    assert "readVerifiedStandbyDraft(" not in barrier
+    assert "dirty_composer_present" not in barrier
+    assert "request_submit_proof_missing" not in barrier
+    assert "chat2api.draft.can-clear-idle" in source
+    assert "busyWindowIds(value).has(windowId)" in source
+    assert "routeByWindow(value).has(windowId)" in source
+    assert 'latest.composer_empty === false' in source
+    assert 'idle_composer_clears' in source
     assert "quarantinedIds = new Set(rows" in source
     assert "state.dirtyStandbyTabs.has(row.tab_id)" in source
     assert "quarantined_physical_total: quarantinedIds.size" in source
@@ -288,8 +288,9 @@ def test_dirty_standby_blocks_profile_window_creation_until_composer_is_empty() 
     assert 'draft.safe_to_quarantine === true' in source
     assert "trackComposerReady: true" in source
     assert "await coordinator.markWindowReady(id)" in source
-    assert "const unverifiedIdleWindows = rows.filter(row =>" in source
-    assert "if (unverifiedIdleWindows.length)" in source
+    assert "unverifiedIdleWindows" not in source
+    assert "const readySlots = standbyRows(rows, value)" in source
+    assert "readySlots.find(row => row.window_id === claimedId)" in source
     assert "Verify every idle managed ChatGPT page, including route-owned pages." in source
     assert "chat2apiWithComposerWindowPermit" in source
     assert "allowUnsubmittedRequestId" in barrier

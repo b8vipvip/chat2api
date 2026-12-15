@@ -72,7 +72,7 @@ def test_composer_mutation_lease_is_worker_wide_and_survives_failed_request_clea
     assert "state.dirtyTabs.set(id, previous)" in coordinator
 
 
-def test_every_managed_pool_and_route_page_is_verified_empty_before_prompt_mutation():
+def test_each_managed_page_is_verified_empty_before_its_own_prompt_mutation():
     pool = text("chrome_extension/conversation_persistent_pool_v132.js")
     routing = text("chrome_extension/conversation_routing.js")
     browser_tabs = text("chrome_extension/browser_tabs.js")
@@ -81,8 +81,13 @@ def test_every_managed_pool_and_route_page_is_verified_empty_before_prompt_mutat
 
     assert "trackComposerReady: true" in pool
     assert "await coordinator.markWindowReady(id)" in pool
-    assert "const unverifiedIdleWindows = rows.filter(row =>" in pool
-    assert "if (unverifiedIdleWindows.length)" in pool
+    assert "unverifiedIdleWindows" not in pool
+    assert "readySlots.find(row => row.window_id === claimedId)" in pool
+    assert "clearIdlePoolResidue" in ownership
+    assert "composer() !== editor" in ownership
+    assert "composerText(editor) !== expectedText" in ownership
+    assert 'writePhase: "finished"' in ownership
+    assert 'writePhase: "repair"' in ownership
     assert "Verify every idle managed ChatGPT page, including route-owned pages." in pool
     assert "chat2apiWithComposerWindowPermit" in pool
     assert "composerOpenBarrier(router())" in pool
@@ -157,7 +162,74 @@ def test_active_image_and_voice_prompt_writers_share_the_profile_window_lock():
     assert '"draft-cleanup:voice-preflight"' in voice_preflight
     assert "acquireUiMutationLease" in voice_preflight
     assert "markProfileComposerClean" in voice_preflight
-    assert "const barrierCleanupPurpose = purposeText === \"draft-cleanup:preflight-owned-draft\"" in coordinator
-    assert "mayRunCleanupDuringWindowCheck = barrierCleanupPurpose && Boolean(state.windowPermit)" in coordinator
-    assert "mayVerifyPendingTab = barrierCleanupPurpose" in coordinator
-    assert "draft-cleanup:startup-restored-owned-draft" not in coordinator.split("const barrierCleanupPurpose =",1)[1].split(";",1)[0]
+    assert "state.pendingWindows.has(tabId)" in coordinator
+    assert "state.dirtyTabs.has(tabId)" in coordinator
+    assert "if (promptWriteActive() || state.windowPermit)" in coordinator
+    assert "!lease.write_finished && !isCleanup(lease.purpose)" in coordinator
+    assert "finishWriting" in image and "finishWriting" in voice
+    request = text("chrome_extension/content_request_v6.js")
+    assert request.index('runDispatchStage(active, "prepare_attachments"') < request.index("acquireUiMutationLease?.(")
+    write = request.index("await writePrompt(active, prompt)")
+    assert write < request.index("finishWriting()", write) < request.index('runDispatchStage(active, "submit_and_confirm"')
+    assert request.index("beginRepair?.()") < request.index("await rewriteDriftedDraft(active, current)")
+
+
+def test_idle_prompt_cleanup_in_chromium_editors():
+    """Exercise native deletion, input events and the real preflight listener."""
+    from playwright.sync_api import sync_playwright
+
+    bootstrap = """
+      const chrome = {
+        runtime: {
+          onMessage: {addListener() {}, removeListener() {}},
+          async sendMessage(message) {
+            if (message.type === "chat2api.draft.can-clear-idle") return {ok: window.approved};
+            if (message.type === "chat2api.composer-profile.acquire") window.acquires++;
+            return {ok: false};
+          },
+        },
+        storage: {local: {get: async () => ({})}, onChanged: {addListener() {}}},
+      };
+      window.__CHAT2API_REQUEST_CONTENT_V5__ = {active:null, listener() {}};
+      window.acquires = window.sends = window.edits = 0;
+      window.approved = false;
+      document.querySelector("#prompt-textarea").addEventListener("input", () => window.edits++);
+      document.querySelector("button").addEventListener("click", () => window.sends++);
+      window.verifyIdle = () => new Promise(resolve => {
+        window.__CHAT2API_DRAFT_MANAGED_RECOVERY_V55__.listener(
+          {type:"chat2api.draft.pool-status", recover:true, backgroundSettle:true}, {}, resolve);
+      });
+    """
+    scripts = "\n".join(text("chrome_extension/" + name) for name in (
+        "content_login_v27.js", "content_request_hygiene_v42.js",
+        "content_draft_ownership_v43.js", "content_draft_managed_recovery_v55.js",
+    ))
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        try:
+            for markup in (
+                '<textarea id="prompt-textarea">partial prompt</textarea>',
+                '<div contenteditable="true" data-lexical-editor="true" id="prompt-textarea">'
+                '<p>partial prompt</p></div>',
+            ):
+                page = browser.new_page()
+                page.set_content(
+                    '<form data-type="unified-composer">' + markup +
+                    '<button type="button" data-testid="send-button">Send</button></form>'
+                    '<textarea id="unrelated">keep me</textarea>'
+                )
+                page.add_script_tag(content="(() => {\n" + bootstrap + scripts + "\n})();")
+                assert page.evaluate("verifyIdle()")["composer_empty"] is False
+                page.evaluate("window.approved=true; window.__CHAT2API_REQUEST_CONTENT_V5__.active={requestId:'live'}")
+                assert page.evaluate("verifyIdle()")["active_request"] is True
+                assert page.evaluate("edits") == 0
+                page.evaluate("window.__CHAT2API_REQUEST_CONTENT_V5__.active=null")
+                status = page.evaluate("verifyIdle()")
+                assert status["draft_cleanup_reason"] == "idle-pool-residue-cleared"
+                assert status["standby_ready"] is True
+                assert page.evaluate("edits") > 0
+                assert page.evaluate("[sends,acquires]") == [0, 0]
+                assert page.locator("#unrelated").input_value() == "keep me"
+                page.close()
+        finally:
+            browser.close()
