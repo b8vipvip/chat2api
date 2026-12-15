@@ -58,8 +58,9 @@
         let released = false;
         let lost = false;
         let renewing = null;
+        let heartbeat = null;
         const token = String(response.token);
-        return {
+        const lease = {
           token,
           get lost() { return lost; },
           renew() {
@@ -81,6 +82,8 @@
           release() {
             if (released) return Promise.resolve(false);
             released = true;
+            if (heartbeat !== null) clearInterval(heartbeat);
+            heartbeat = null;
             return chrome.runtime.sendMessage({
               type: "chat2api.composer-profile.release",
               requestId: id,
@@ -88,6 +91,11 @@
             }).then(result => result?.ok === true).catch(() => false);
           },
         };
+        // Attachments and very large native editor writes can legitimately
+        // exceed a single lease TTL. Renew independently of UI callbacks so
+        // hidden tabs and long-running uploads cannot silently lose the lock.
+        heartbeat = setInterval(() => { void lease.renew(); }, 30000);
+        return lease;
       }
       if (response?.busy !== true) {
         throw new Error(String(response?.error || "Worker-wide composer mutation lease could not be acquired"));
@@ -95,6 +103,32 @@
       await delay(50);
     }
     throw new Error("Worker-wide composer mutation is busy: another tab is writing a prompt or a new window is not verified empty");
+  }
+
+  async function markProfileComposerDirty(requestId, reason = "composer-not-empty") {
+    const current = composerText();
+    if (!current) return false;
+    try {
+      const result = await chrome.runtime.sendMessage({
+        type: "chat2api.composer-profile.mark-dirty",
+        tabId: state.tabId,
+        requestId: String(requestId || ""),
+        reason: String(reason || "composer-not-empty").slice(0, 100),
+        chars: current.length,
+      });
+      return result?.ok === true;
+    } catch (_) { return false; }
+  }
+
+  async function markProfileComposerClean() {
+    if (composerText()) return false;
+    try {
+      const result = await chrome.runtime.sendMessage({
+        type: "chat2api.composer-profile.mark-clean",
+        tabId: state.tabId,
+      });
+      return result?.ok === true;
+    } catch (_) { return false; }
   }
 
   function uiMutationLeaseHandle(lease, purpose) {
@@ -533,6 +567,10 @@
       await updateRecord(record.request_id, "terminal");
       resetLegacyMarkers();
       state.recovered += 1;
+      // The empty composer is the only proof that may clear a persisted
+      // profile-wide dirty marker. Keep the local mutation lease until this
+      // acknowledgement has been sent.
+      await markProfileComposerClean();
       return { cleared: true, reason, removedAttachments, requestId: record.request_id };
     } finally {
       lease.release();
@@ -733,31 +771,50 @@
   }
 
   async function cleanupFailedRequest(active) {
-    if (!active?.requestId || submissionConfirmed(active)) return { cleared: false, reason: "submitted" };
-    const record = await getRecord(active.requestId);
-    if (!record) return { cleared: false, reason: "no-record" };
+    const requestId = String(active?.requestId || "");
+    const preserveDirty = async reason => {
+      if (composerText()) await markProfileComposerDirty(requestId, reason);
+    };
+    if (!requestId || submissionConfirmed(active)) {
+      if (composerText()) await preserveDirty("terminal-with-nonempty-composer");
+      return { cleared: false, reason: "submitted" };
+    }
+    const record = await getRecord(requestId);
+    if (!record) {
+      await preserveDirty("failed-request-ownership-record-missing");
+      return { cleared: false, reason: "no-record" };
+    }
     if (Number(active.submitStartedAt || 0) > 0) {
       // A click may have reached ChatGPT even when its response confirmation
-      // was missed. Retain a non-recoverable fingerprint rather than clearing
-      // a prompt whose submission outcome is ambiguous.
-      await updateRecord(active.requestId, "submission_attempted_unconfirmed");
+      // was missed. Retain the fingerprint and mark the profile dirty; no
+      // other tab may write or open until this exact composer is recovered.
+      await updateRecord(requestId, "submission_attempted_unconfirmed");
+      await preserveDirty("submission-outcome-unconfirmed");
       return { cleared: false, reason: "submission-outcome-unconfirmed" };
     }
     if (!recoverableRecordStatus(record.status)) {
+      await preserveDirty("failed-request-record-not-recoverable");
       return { cleared: false, reason: "no-record" };
     }
     const target = normalize(active.prompt);
     if (!target || !canClearOwnedDraft(record, "request-failed-before-submit")) {
+      await preserveDirty("failed-request-not-safe-to-clear");
       return { cleared: false, reason: "active-request" };
     }
     const current = composerText();
     if (current !== target) {
-      // A rehydrated draft may appear only after the route is recycled.
-      // Preserve its fingerprint without touching unrelated editor content.
+      // A rehydrated or mismatched draft must never be silently released.
+      // Keep a profile-wide dirty marker until a later exact recovery proves empty.
+      await preserveDirty("failed-request-draft-mismatch");
       return { cleared: false, reason: "draft-not-current", cleanup_pending: true };
     }
     const result = await clearIfStillOwned(target, record, "request-failed-before-submit");
-    if (result.cleared) state.cleanedOnFailure += 1;
+    if (result.cleared) {
+      state.cleanedOnFailure += 1;
+      await markProfileComposerClean();
+    } else {
+      await preserveDirty(String(result.reason || "failed-request-cleanup-unconfirmed"));
+    }
     return result;
   }
 
@@ -981,6 +1038,8 @@
   state.listener = listener;
   state.acquireUiMutationLease = acquireUiMutationLease;
   state.cancelUiMutationLease = cancelUiMutationLease;
+  state.markProfileComposerDirty = markProfileComposerDirty;
+  state.markProfileComposerClean = markProfileComposerClean;
   state.fingerprint = fingerprint;
   state.matchingRecord = matchingRecord;
   state.poolDraftStatus = poolDraftStatus;
