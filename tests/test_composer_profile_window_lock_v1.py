@@ -24,6 +24,9 @@ def test_profile_coordinator_loads_before_every_window_creator():
         "markWindowReady",
         "pendingWindows",
         "another_tab_is_writing_composer",
+        "baseline_tab_ids",
+        "recoverPersistedWindowPermit",
+        "WINDOW_RECOVERY_GRACE_MS",
     ):
         assert token in coordinator
     assert "chat2apiWithComposerWindowPermit" in stagger
