@@ -79,7 +79,7 @@ def test_every_managed_pool_and_route_page_is_verified_empty_before_prompt_mutat
 
 def test_stagger_is_the_only_direct_chrome_window_creator():
     entry = text("chrome_extension/background_entry.js")
-    imported = re.findall(r'"([^"]+\\.js)"', entry)
+    imported = re.findall(r'"([^"]+\.js)"', entry)
     direct_creators = [
         path for path in imported
         if "chrome.windows.create" in text(f"chrome_extension/{path}")
