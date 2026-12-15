@@ -97,17 +97,16 @@ const staggerContext={
     },
     tabs:{query:async()=>[]},
   },
-  globalThis:{},
   Date,Promise,Map,Set,Number,String,Boolean,Math,Array,Object,RegExp,Error,
   setTimeout,
 };
-staggerContext.globalThis.__CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__={
+staggerContext.__CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__={
   tryAcquireWindowPermit:async reason=>{order.push("permit");permitHeld=true;return {ok:true,token:"permit-token"};},
   registerPendingWindow:async(token,tabId,windowId,reason)=>{assert.equal(permitHeld,true);order.push("pending");return true;},
   releaseWindowPermit:async token=>{assert.equal(permitHeld,true);order.push("release");permitHeld=false;return true;},
 };
 vm.runInNewContext(staggerSource,staggerContext,{filename:"background_window_open_stagger_v85.js"});
-const opened=await staggerContext.globalThis.chat2apiCreateWindowStaggered(
+const opened=await staggerContext.chat2apiCreateWindowStaggered(
   {url:"https://chatgpt.com/",focused:false},
   {reason:"vm-test",trackComposerReady:true,beforeCreate:async()=>{assert.equal(permitHeld,true);order.push("beforeCreate");}},
 );
