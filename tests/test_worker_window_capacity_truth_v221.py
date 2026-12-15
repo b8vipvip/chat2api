@@ -9,7 +9,7 @@ def src(path: str) -> str:
     return (ROOT / path).read_text(encoding="utf-8")
 
 
-def test_configured_window_count_is_the_request_admission_ceiling():
+def test_physical_window_count_and_account_generation_ceiling_are_separate():
     scheduler = src("app/capacity_scheduler_v58.py")
     assert 'def worker_window_count(client_id: str) -> int:' in scheduler
     assert 'row.get("window_count", row.get("max_concurrency"))' in scheduler
@@ -20,7 +20,10 @@ def test_configured_window_count_is_the_request_admission_ceiling():
     assert "return configured" in worker_limit
     assert "account_type" in worker_limit and "account_limit" in worker_limit
     assert "min(configured, 1)" not in scheduler
-    assert '"available_units": max(0, limit - used)' in scheduler
+    assert '"limit_units": configured' in scheduler
+    assert '"available_units": max(0, configured - used)' in scheduler
+    assert '"generation_limit_units": generation_limit' in scheduler
+    assert '"generation_available_units": max(0, generation_limit - used)' in scheduler
     assert '"current_window_count_includes_active": True' in scheduler
     assert '"reserve_window_target": 0' in scheduler
     assert 'metadata.get("worker_page_focus_required")' not in scheduler
