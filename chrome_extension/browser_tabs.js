@@ -96,7 +96,7 @@
           && status.standby_ready === true && status.active_request !== true
           && status.mutation_pending !== true;
         stableSamples = empty ? stableSamples + 1 : 0;
-        if (stableSamples >= 2) {
+        if (stableSamples >= 4) {
           await coordinator.markWindowReady(tab.id);
           await chrome.storage.local.set({
             boundTabId: ready.id,
@@ -111,7 +111,7 @@
         }
         await sleep(150);
       }
-      const error = new Error("Automation fallback window did not pass two composer-empty samples");
+      const error = new Error("Automation fallback window did not pass four composer-empty samples");
       error.code = "worker_window_composer_not_empty";
       throw error;
     } catch (error) {
