@@ -129,23 +129,12 @@ def _generation_health_state() -> dict[str, object] | None:
     except (TypeError, ValueError):
         checked = 0
     age = max(0, int(time.time()) - checked) if checked else 10**9
-    probe_output = str(value.get("probe_output") or "")[:4096]
-    probes: list[dict[str, object]] = []
-    for line in probe_output.splitlines():
-        try:
-            parsed = _probe_line(line)
-        except (TypeError, ValueError):
-            parsed = None
-        if parsed:
-            probes.append(parsed)
     return {
         "ready": bool(value.get("ready")),
         "checked_at_epoch": checked,
         "age_seconds": age,
         "fresh": age <= GENERATION_HEALTH_MAX_AGE_SECONDS,
         "source": str(value.get("source") or "")[:120],
-        "probes": probes[:8],
-        "failed_probes": [str(item.get("name") or "") for item in probes if item.get("ok") is not True][:8],
     }
 
 
