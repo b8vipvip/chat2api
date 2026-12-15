@@ -5,6 +5,7 @@ import tempfile
 from pathlib import Path
 
 from app.account_generation_admission_patch import install_account_generation_admission_patch
+from app.capacity_scheduler_v58 import install_capacity_scheduler_v58
 from app.config import Settings
 from app.main import create_app
 from app.model_capability_routing_patch import _MODEL_CONTEXT, install_model_capability_routing_patch
@@ -135,3 +136,81 @@ def test_entry_installs_account_admission_after_final_model_routing():
     assert '"account_generation_admission": PATCH_ID' in patch
     assert "install_account_generation_admission_patch(app)" in entry
     assert entry.index("install_model_capability_routing_patch(app)") < entry.index("install_account_generation_admission_patch(app)")
+
+
+def _write_final_window_capacity(data_dir: Path, client_id: str) -> None:
+    (data_dir / "capacity_v57.json").write_text(
+        json.dumps({
+            "default_window_count": 5,
+            "workers": {
+                client_id: {"window_count": 5, "max_concurrency": 5, "reserve_windows": 0}
+            },
+        }),
+        encoding="utf-8",
+    )
+
+
+def test_final_worker_fifo_preserves_free_account_limit_without_shrinking_warm_pool():
+    async def scenario():
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            app = build_app(data_dir)
+            free_id = await add_online_client(app, "free-final", "free", ["gpt-5.5-mini"])
+            app.state.concurrency_config["client_limits"][free_id] = 5
+            _write_final_window_capacity(data_dir, free_id)
+
+            # Production installs this final FIFO during lifespan, after the
+            # account-generation patch. It must compose with, not overwrite,
+            # the Free-account safety cap.
+            install_capacity_scheduler_v58(app)
+            broker = app.state.broker
+
+            first = await broker.create("req_final_free_1", free_id)
+            snapshot = broker.capacity_snapshot(free_id)
+            assert snapshot["configured_limit_units"] == 5
+            assert snapshot["window_count"] == 5
+            assert snapshot["limit_units"] == 1
+            assert snapshot["account_generation_limit"] == 1
+            assert snapshot["account_type"] == "free"
+            assert snapshot["limit_source"] == "account-free-safety"
+            assert not broker.can_accept(free_id, 1)
+
+            second_task = asyncio.create_task(broker.create("req_final_free_2", free_id))
+            await asyncio.sleep(0.05)
+            assert not second_task.done(), "final FIFO must not dispatch a second Free generation"
+
+            await broker.release(first.request_id)
+            second = await asyncio.wait_for(second_task, timeout=1.0)
+            assert second.request_id == "req_final_free_2"
+            assert second.diagnostics["extension_capacity_limit_units"] == 1
+            assert second.diagnostics["account_generation_limit"] == 1
+            assert second.diagnostics["account_generation_account_type"] == "free"
+            assert second.diagnostics["account_generation_configured_limit"] == 5
+            await broker.release(second.request_id)
+
+    asyncio.run(scenario())
+
+
+def test_final_worker_fifo_keeps_paid_account_configured_parallel_capacity():
+    async def scenario():
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            app = build_app(data_dir)
+            paid_id = await add_online_client(app, "paid-final", "paid", ["gpt-5.6-sol", "gpt-5.5-mini"])
+            app.state.concurrency_config["client_limits"][paid_id] = 5
+            _write_final_window_capacity(data_dir, paid_id)
+            install_capacity_scheduler_v58(app)
+            broker = app.state.broker
+
+            states = [await broker.create(f"req_final_paid_{index}", paid_id) for index in range(3)]
+            snapshot = broker.capacity_snapshot(paid_id)
+            assert snapshot["configured_limit_units"] == 5
+            assert snapshot["limit_units"] == 5
+            assert snapshot["account_type"] == "paid"
+            assert snapshot["active_requests"] == 3
+            assert broker.can_accept(paid_id, 1)
+
+            for state in states:
+                await broker.release(state.request_id)
+
+    asyncio.run(scenario())
