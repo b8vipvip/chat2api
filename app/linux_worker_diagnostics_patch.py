@@ -203,6 +203,51 @@ def _safe_window_manager_diagnostics(value: object) -> dict | None:
     return {key: item for key, item in result.items() if item is not None}
 
 
+def _safe_generation_backend_health(value: object) -> dict | None:
+    if not isinstance(value, dict) or not isinstance(value.get("ready"), bool):
+        return None
+    try:
+        checked = max(0, int(value.get("checked_at_epoch") or 0))
+    except (TypeError, ValueError):
+        checked = 0
+    try:
+        age = max(0, int(value.get("age_seconds") or 0))
+    except (TypeError, ValueError):
+        age = 0
+    allowed = {"network_access", "chatgpt_home", "conversation_route", "sentinel_route"}
+    probes: list[dict] = []
+    raw_probes = value.get("probes")
+    if isinstance(raw_probes, list):
+        for item in raw_probes[:8]:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "")[:80]
+            if name not in allowed:
+                continue
+            try:
+                curl_exit = max(0, min(255, int(item.get("curl_exit") or 0)))
+            except (TypeError, ValueError):
+                curl_exit = 255
+            probes.append({
+                "name": name,
+                "ok": item.get("ok") is True,
+                "http_status": str(item.get("http_status") or "000")[:8],
+                "curl_exit": curl_exit,
+                "connect_s": str(item.get("connect_s") or "")[:24],
+                "tls_s": str(item.get("tls_s") or "")[:24],
+                "total_s": str(item.get("total_s") or "")[:24],
+            })
+    return {
+        "ready": value.get("ready") is True,
+        "checked_at_epoch": checked,
+        "age_seconds": age,
+        "fresh": value.get("fresh") is True,
+        "source": str(value.get("source") or "")[:120],
+        "failed_probes": [item["name"] for item in probes if item["ok"] is not True],
+        "probes": probes,
+    }
+
+
 def _safe_extension_metadata(metadata: dict) -> dict:
     prefixes = (
         "extension_control_",
@@ -352,6 +397,10 @@ def install_linux_worker_diagnostics_patch(app: FastAPI) -> FastAPI:
             text_log = raw.decode("utf-8", errors="replace")
             registry_item = app.state.registry.clients.get(client_id) if client_id else None
             registry_metadata = dict(getattr(registry_item, "metadata", {}) or {}) if registry_item else {}
+            worker_metadata = worker.get("metadata") if isinstance(worker.get("metadata"), dict) else {}
+            worker_generation_health = _safe_generation_backend_health(
+                worker_metadata.get("generation_backend_health")
+            )
             extension_state = {
                 "worker_id": worker_id,
                 "client_id": client_id or None,
@@ -359,6 +408,7 @@ def install_linux_worker_diagnostics_patch(app: FastAPI) -> FastAPI:
                 "connection_enabled": bool(getattr(registry_item, "connection_enabled", False)) if registry_item else False,
                 "version": getattr(registry_item, "version", None) if registry_item else None,
                 "metadata": _safe_extension_metadata(registry_metadata),
+                "worker_generation_backend_health": worker_generation_health,
             }
             server_runtime = _server_runtime_for_worker(app, worker_id, client_id)
             pairing_evidence = _pairing_evidence(
