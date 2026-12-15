@@ -290,6 +290,21 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
     def rate_limit_remaining(client_id: str) -> float:
         return max(0.0, float(cooldown_until.get(str(client_id), 0.0)) - time.time())
 
+    def worker_upgrade_maintenance_active(client_id: str) -> bool:
+        client = registry.clients.get(str(client_id))
+        if client is None:
+            return False
+        metadata = getattr(client, "metadata", None)
+        metadata = dict(metadata) if isinstance(metadata, dict) else {}
+        marker = metadata.get("worker_maintenance")
+        if not isinstance(marker, dict) or marker.get("active") is not True:
+            return False
+        try:
+            expires_at = float(marker.get("expires_at_epoch") or 0)
+        except (TypeError, ValueError):
+            expires_at = 0
+        return not expires_at or expires_at > time.time()
+
     def first_eligible(client_id: str) -> str | None:
         queue = worker_queues.get(str(client_id))
         return queue[0] if queue else None
@@ -344,14 +359,32 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
         started = time.perf_counter()
         worker_queue = worker_queues[client_id]
         worker_queue.append(request_id)
+        maintenance_wait_total = 0.0
+        maintenance_wait_started: float | None = None
 
         try:
             async with condition:
                 while True:
                     if client_id not in registry.online_client_ids():
+                        if worker_upgrade_maintenance_active(client_id):
+                            if maintenance_wait_started is None:
+                                maintenance_wait_started = time.perf_counter()
+                            # A planned Worker upgrade removes the host from
+                            # routing while its shared browser runtime restarts.
+                            # Keep the same FIFO item queued across that short
+                            # maintenance window instead of failing every waiter
+                            # with a request_admission_conflict/409.
+                            try:
+                                await asyncio.wait_for(condition.wait(), timeout=1.0)
+                            except asyncio.TimeoutError:
+                                pass
+                            continue
                         raise RuntimeError(
                             "selected extension went offline while waiting in the canonical API queue"
                         )
+                    if maintenance_wait_started is not None:
+                        maintenance_wait_total += time.perf_counter() - maintenance_wait_started
+                        maintenance_wait_started = None
                     remaining = rate_limit_remaining(client_id)
                     # A fresh v224 pool report with ZERO unclaimed ready
                     # physical windows must never be routed immediately. Such
@@ -409,6 +442,8 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
                     "account_generation_account_type": str(account_generation_snapshot(client_id).get("account_type") or "unknown").lower(),
                     "account_generation_limit": worker_limit(client_id),
                     "account_generation_configured_limit": worker_baseline_total(client_id),
+                    "worker_maintenance_waited": maintenance_wait_total > 0,
+                    "worker_maintenance_wait_ms": round(maintenance_wait_total * 1000, 1),
                     "extension_capacity_limit_units": worker_limit(client_id),
                     "worker_verified_pool_capacity_at_admission": evidence_at_admission,
                     "worker_verified_spare_window_claim": selected_window_id,
