@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import tempfile
 from pathlib import Path
 
@@ -213,5 +214,60 @@ def test_final_worker_fifo_keeps_paid_account_configured_parallel_capacity():
 
             for state in states:
                 await broker.release(state.request_id)
+
+    asyncio.run(scenario())
+
+
+def test_final_worker_fifo_keeps_requests_queued_during_planned_maintenance():
+    async def scenario():
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            app = build_app(data_dir)
+            free_id = await add_online_client(app, "free-maintenance", "free", ["gpt-5.5-mini"])
+            app.state.concurrency_config["client_limits"][free_id] = 5
+            _write_final_window_capacity(data_dir, free_id)
+            install_capacity_scheduler_v58(app)
+            broker = app.state.broker
+            registry = app.state.registry
+
+            first = await broker.create("req_maintenance_first", free_id)
+            second_task = asyncio.create_task(
+                broker.create("req_maintenance_waiter", free_id)
+            )
+            await asyncio.sleep(0.05)
+            assert not second_task.done()
+
+            client = registry.clients[free_id]
+            metadata = dict(client.metadata or {})
+            base_online_client_ids = registry.online_client_ids
+            metadata["worker_maintenance"] = {
+                "active": True,
+                "expires_at_epoch": time.time() + 30,
+            }
+            client.metadata = metadata
+
+            # Match worker_upgrade_drain_patch: the socket remains connected,
+            # but the planned-maintenance marker temporarily hides the Worker
+            # from new routing decisions.
+            def online_client_ids():
+                online = base_online_client_ids()
+                marker = (registry.clients[free_id].metadata or {}).get("worker_maintenance")
+                if isinstance(marker, dict) and marker.get("active") is True:
+                    return [item for item in online if item != free_id]
+                return online
+
+            registry.online_client_ids = online_client_ids
+            await broker.release(first.request_id)
+            await asyncio.sleep(0.05)
+            assert not second_task.done(), "planned maintenance must not fail queued requests"
+
+            next_metadata = dict(client.metadata or {})
+            next_metadata.pop("worker_maintenance", None)
+            client.metadata = next_metadata
+            second = await asyncio.wait_for(second_task, timeout=2.0)
+            assert second.request_id == "req_maintenance_waiter"
+            assert second.diagnostics["worker_maintenance_waited"] is True
+            assert second.diagnostics["worker_maintenance_wait_ms"] > 0
+            await broker.release(second.request_id)
 
     asyncio.run(scenario())
