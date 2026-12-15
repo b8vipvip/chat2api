@@ -63,26 +63,17 @@ chrome_process_ready() {
 
 write_generation_health() {
   local ready="$1"
-  local probe_output="${2:-}"
   mkdir -p "${STATE_DIR}"
-  local temp="${GENERATION_HEALTH_FILE}.tmp.$"
-  # Keep the sanitized, fixed-endpoint probe lines beside the readiness bit.
-  # The server can then explain which route failed instead of returning only a
-  # generic "generation backend proxy is unhealthy" admission error.
-  jq -n \
-    --argjson ready "${ready}" \
-    --argjson checked_at_epoch "$(date +%s)" \
-    --arg source "linux-worker-watchdog-generation-v54" \
-    --arg probe_output "${probe_output:0:4096}" \
-    '{ready:$ready,checked_at_epoch:$checked_at_epoch,source:$source,probe_output:$probe_output}' \
-    >"${temp}"
+  local temp="${GENERATION_HEALTH_FILE}.tmp.$$"
+  printf '{"ready":%s,"checked_at_epoch":%s,"source":"linux-worker-watchdog-generation-v54"}\n' \
+    "${ready}" "$(date +%s)" >"${temp}"
   chmod 644 "${temp}" 2>/dev/null || true
   mv -f "${temp}" "${GENERATION_HEALTH_FILE}"
 }
 
 generation_backend_ready() {
   if [[ ! -x "${GENERATION_PROBE}" ]]; then
-    write_generation_health false "probe=missing ok=false curl_exit=127 http_status=000"
+    write_generation_health false
     log ERROR "generation backend probe is missing or not executable: ${GENERATION_PROBE}"
     return 1
   fi
@@ -98,10 +89,10 @@ generation_backend_ready() {
   done <<<"${output}"
 
   if [[ "${rc}" -eq 0 ]]; then
-    write_generation_health true "${output}"
+    write_generation_health true
     return 0
   fi
-  write_generation_health false "${output}"
+  write_generation_health false
   return "${rc}"
 }
 
