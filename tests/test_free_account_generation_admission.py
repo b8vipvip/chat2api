@@ -271,3 +271,48 @@ def test_final_worker_fifo_keeps_requests_queued_during_planned_maintenance():
             await broker.release(second.request_id)
 
     asyncio.run(scenario())
+
+
+def test_final_worker_fifo_bounds_queue_wait_when_no_ready_window_appears():
+    async def scenario():
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            app = build_app(data_dir)
+            free_id = await add_online_client(app, "free-timeout", "free", ["gpt-5.5-mini"])
+            app.state.concurrency_config["client_limits"][free_id] = 5
+            app.state.worker_capacity_queue_wait_seconds = 0.1
+            _write_final_window_capacity(data_dir, free_id)
+            install_capacity_scheduler_v58(app)
+            registry = app.state.registry
+            client = registry.clients[free_id]
+            metadata = dict(client.metadata or {})
+            metadata.update({
+                "worker_pool_admission_revision": 224,
+                "worker_pool_active_windows": 0,
+                "worker_pool_ready_window_ids": [],
+                "worker_pool_login_ready": True,
+            })
+            client.metadata = metadata
+            registry.worker_pool_capacity_received_at[free_id] = time.monotonic()
+
+            try:
+                await app.state.broker.create("req_final_queue_timeout", free_id)
+            except RuntimeError as error:
+                assert "worker_capacity_queue_timeout" in str(error)
+            else:
+                raise AssertionError("an unavailable Worker pool must not leave a request queued indefinitely")
+
+            assert app.state.broker.capacity_snapshot(free_id)["queued_requests"] == 0
+
+    asyncio.run(scenario())
+
+
+def test_worker_queue_timeout_and_planned_offline_are_retryable_503s():
+    root = Path(__file__).resolve().parents[1]
+    responses = (root / "app" / "responses_v108_patch.py").read_text(encoding="utf-8")
+    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    for source in (responses, main):
+        assert '"worker_capacity_queue_timeout" in' in source
+        assert '"selected extension went offline while waiting in the canonical api queue" in' in source
+        assert "status_code=503" in source
+        assert '"Retry-After": "2"' in source
