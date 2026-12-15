@@ -329,11 +329,17 @@
       if (!lease || lease.request_id !== id || lease.tab_id !== tabId || lease.token !== String(token || "")) {
         return { ok: false, released: false, reason: "lease_not_owned" };
       }
+      const previous = { ...lease };
       lease.ref_count = Math.max(0, Number(lease.ref_count || 1) - 1);
       if (lease.ref_count === 0) state.mutation = null;
       state.last_transition_at = Date.now();
-      if (!await persist()) return { ok: false, error: "composer_window_lease_persist_failed" };
-      return { ok: true, released: lease.ref_count === 0, ref_count: lease.ref_count };
+      if (!await persist()) {
+        // A failed persistence must never release the in-memory exclusion
+        // while storage still contains the previous live lease.
+        state.mutation = previous;
+        return { ok: false, error: "composer_window_lease_persist_failed" };
+      }
+      return { ok: true, released: !state.mutation, ref_count: state.mutation?.ref_count || 0 };
     });
   }
 
@@ -405,9 +411,12 @@
     if (!await hydrate()) return false;
     return serial(async () => {
       if (!state.windowPermit || state.windowPermit.token !== String(token || "")) return false;
+      const previous = state.windowPermit;
       state.windowPermit = null;
       state.last_transition_at = Date.now();
-      return persist();
+      if (await persist()) return true;
+      state.windowPermit = previous;
+      return false;
     });
   }
 
@@ -416,11 +425,17 @@
     if (!Number.isInteger(id) || !await hydrate()) return false;
     return serial(async () => {
       if (state.mutation?.tab_id === id) return false;
+      const previousPending = state.pendingWindows.get(id);
+      const previousDirty = state.dirtyTabs.get(id);
       const removedPending = state.pendingWindows.delete(id);
       const removedDirty = state.dirtyTabs.delete(id);
       if (removedPending || removedDirty) {
         state.last_transition_at = Date.now();
-        await persist();
+        if (!await persist()) {
+          if (previousPending) state.pendingWindows.set(id, previousPending);
+          if (previousDirty) state.dirtyTabs.set(id, previousDirty);
+          return false;
+        }
       }
       return removedPending || removedDirty;
     });
@@ -448,10 +463,14 @@
     if (!Number.isInteger(id) || !await hydrate()) return false;
     return serial(async () => {
       if (!allowOwnedMutation && state.mutation?.tab_id === id) return false;
+      const previous = state.dirtyTabs.get(id);
       const removed = state.dirtyTabs.delete(id);
       if (removed) {
         state.last_transition_at = Date.now();
-        await persist();
+        if (!await persist()) {
+          state.dirtyTabs.set(id, previous);
+          return false;
+        }
       }
       return removed;
     });
@@ -461,13 +480,23 @@
     const id = Number(tabId);
     if (!Number.isInteger(id) || !await hydrate()) return false;
     return serial(async () => {
+      const previousPending = state.pendingWindows.get(id);
+      const previousDirty = state.dirtyTabs.get(id);
+      const previousMutation = state.mutation ? { ...state.mutation } : null;
       const removed = state.pendingWindows.delete(id);
       const removedDirty = state.dirtyTabs.delete(id);
       if (state.mutation?.tab_id === id) {
         state.mutation.expires_at = Date.now() + 60 * 1000;
         state.mutation.updated_at = Date.now();
       }
-      if (removed || removedDirty || state.mutation?.tab_id === id) await persist();
+      if (removed || removedDirty || state.mutation?.tab_id === id) {
+        if (!await persist()) {
+          if (previousPending) state.pendingWindows.set(id, previousPending);
+          if (previousDirty) state.dirtyTabs.set(id, previousDirty);
+          state.mutation = previousMutation;
+          return false;
+        }
+      }
       return removed || removedDirty;
     });
   }
