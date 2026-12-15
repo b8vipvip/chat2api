@@ -127,10 +127,10 @@ await afterMutationRestart.releaseMutationLease("req_writing_e",persistedMutatio
 // merely a local standby classification.
 assert.equal(await afterMutationRestart.markComposerDirty(11,"req_writing_f","submission-outcome-unconfirmed",42),true);
 const dirtyRestart=makeContext();
-assert.equal(dirtyRestart.snapshot().dirty_composer_tabs,1,
-  "dirty composer quarantine survives an MV3 service-worker restart");
 const blockedByDirty=await dirtyRestart.tryAcquireWindowPermit("must-not-open");
 assert.equal(blockedByDirty.busy,true);
+assert.equal(dirtyRestart.snapshot().dirty_composer_tabs,1,
+  "dirty composer quarantine survives an MV3 service-worker restart");
 assert.equal(blockedByDirty.reason,"profile_composer_dirty");
 const blockedOtherRequest=await dirtyRestart.acquireMutationLease("req_writing_g","request-compose-submit",senderB);
 assert.equal(blockedOtherRequest.busy,true);
