@@ -76,6 +76,8 @@ def test_every_managed_pool_and_route_page_is_verified_empty_before_prompt_mutat
     pool = text("chrome_extension/conversation_persistent_pool_v132.js")
     routing = text("chrome_extension/conversation_routing.js")
     browser_tabs = text("chrome_extension/browser_tabs.js")
+    restore = text("chrome_extension/conversation_persistent_route_restore_v132.js")
+    ownership = text("chrome_extension/content_draft_ownership_v43.js")
 
     assert "trackComposerReady: true" in pool
     assert "await coordinator.markWindowReady(id)" in pool
@@ -96,6 +98,18 @@ def test_every_managed_pool_and_route_page_is_verified_empty_before_prompt_mutat
     assert "four composer-empty samples" in browser_tabs
     assert "composerOpenBarrier(router)" in browser_tabs
     assert "beforeCreate: async () =>" in browser_tabs
+    assert "chat2apiWithComposerWindowPermit" in restore
+    assert "allowUnsubmittedRequestId: requestId" in restore
+    assert "allowTabId: tabId" in restore
+    assert "registerPendingWindow(tabId, current.windowId, reason)" in restore
+    assert "await verifyComposerEmpty(tabId)" in restore
+    assert restore.index("registerPendingWindow(tabId, current.windowId, reason)") < restore.index(
+        "chrome.tabs.update(tabId, { url: NEW_CHAT_URL, active: true })"
+    )
+    assert "allowedRequestId" in pool
+    assert "readDraftStatus(allowedTabId, allowedRequestId)" in pool
+    assert "active_request_matches !== true" in pool
+    assert "active_request_matches: exact" in ownership
 
 
 def test_stagger_is_the_only_direct_chrome_window_creator():
