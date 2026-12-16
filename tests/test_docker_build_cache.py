@@ -47,3 +47,10 @@ def test_dockerignore_excludes_churn_but_allows_worker_bundle_payload():
     assert "chrome_extension/**" in entries
     assert "!chrome_extension/" in entries
     assert "!chrome_extension/**" in entries
+
+
+
+def test_video_renderer_base_image_is_overridable_without_changing_default():
+    source = (ROOT / "Dockerfile.video-renderer").read_text(encoding="utf-8")
+    assert source.startswith("ARG VIDEO_RENDERER_BASE_IMAGE=ubuntu:24.04\\nFROM ${VIDEO_RENDERER_BASE_IMAGE}\\n")
+    assert "apt-get install -y --no-install-recommends" in source
