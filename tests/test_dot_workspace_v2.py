@@ -202,3 +202,14 @@ def test_dot_workspace_api_scopes_conversations_and_settings(tmp_path, monkeypat
     desktop_task = client.post(base + "/tasks", headers=a, json=desktop_body)
     assert desktop_task.status_code == 200
     assert desktop_task.json()["data"]["desktop_vision"] is True
+
+
+
+def test_dot_workspace_never_advertises_unpersisted_desktop_workspace_exports():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "app" / "dot_workspace_v2.js").read_text(encoding="utf-8")
+    assert "保存工作区" not in source
+    assert "保存并关闭桌面" not in source
+    assert 'const manual=task.status==="paused"&&!task.stop_requested;' in source
+    assert "正在执行当前人工操作，请等待完成后再继续接管。" in source
