@@ -1205,11 +1205,15 @@ class DotStore:
             task_id=str(uuid.uuid4())
             profile=db.execute("SELECT instructions FROM dot_profiles WHERE owner=?",(owner,)).fetchone()
             conversation_id=rule["conversation_id"]
-            history_rows=db.execute("""SELECT goal,result,status FROM dot_tasks
+            history_rows=db.execute("""SELECT goal,result,status,provider FROM dot_tasks
                 WHERE owner=? AND conversation_id=? ORDER BY created DESC,id DESC LIMIT 12""",
                 (owner,conversation_id)).fetchall()
             history=[]
             for prior in reversed(history_rows):
+                # Never carry private results or prompts from one tool provider
+                # into another provider's model/tool request.
+                if str(prior["provider"] or "") != str(rule["provider"] or ""):
+                    continue
                 history.append({"role":"user","content":str(prior["goal"] or "")[:2000]})
                 if prior["status"]=="completed" and prior["result"]:
                     history.append({"role":"assistant","content":str(prior["result"])[:3000]})
@@ -1290,11 +1294,14 @@ class DotStore:
                 title=" ".join(str(body.goal).split())[:80] or "新对话"
                 db.execute("UPDATE dot_conversations SET title=?,updated=? WHERE owner=? AND id=?",
                            (title,now,owner,conversation_id))
-            history_rows=db.execute("""SELECT goal,result,status FROM dot_tasks
+            history_rows=db.execute("""SELECT goal,result,status,provider FROM dot_tasks
                 WHERE owner=? AND conversation_id=? ORDER BY created DESC,id DESC LIMIT 12""",
                 (owner,conversation_id)).fetchall()
             history=[]
             for prior in reversed(history_rows):
+                # Tool outputs are scoped to the provider that produced them.
+                if str(prior["provider"] or "") != str(body.provider or ""):
+                    continue
                 history.append({"role":"user","content":str(prior["goal"] or "")[:2000]})
                 if prior["status"]=="completed" and prior["result"]:
                     history.append({"role":"assistant","content":str(prior["result"])[:3000]})
