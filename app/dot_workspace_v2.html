@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>小D · Dot 工作台</title>
+  <link rel="stylesheet" href="/assets/chat2api-dot-workspace-v2.css">
+</head>
+<body>
+<div class="dot-app" id="dotApp">
+  <aside class="dot-sidebar" aria-label="Dot 导航">
+    <a class="dot-brand" href="/chat" aria-label="返回 Chat2API">
+      <span class="dot-brand-mark">✳</span><span>Chat2API</span>
+    </a>
+    <button class="dot-new-chat" id="dotNewConversation" type="button"><span>＋</span> 新建任务</button>
+    <a class="dot-side-link" href="/settings#dot"><span>⚙</span> DOT 配置</a>
+    <a class="dot-side-link" href="/chat"><span>▣</span> 聊天客户端</a>
+    <div class="dot-history-heading">最近</div>
+    <div class="dot-conversation-list" id="dotConversationList" role="navigation" aria-label="最近对话"></div>
+    <div class="dot-sidebar-footer">
+      <div class="dot-user-avatar" id="dotUserAvatar">U</div>
+      <div class="dot-user-copy"><strong id="dotUserName">当前账户</strong><small>个人 Dot 工作空间</small></div>
+      <a href="/settings#dot" title="DOT 配置" aria-label="DOT 配置">⚙</a>
+    </div>
+  </aside>
+
+  <main class="dot-main">
+    <header class="dot-header">
+      <div class="dot-header-identity">
+        <div class="dot-avatar">✳</div>
+        <div class="dot-header-copy"><strong id="dotName">小D</strong><small id="dotStatus">正在连接服务端…</small></div>
+      </div>
+      <div class="dot-header-actions">
+        <button class="dot-icon-button" id="dotMenuButton" type="button" aria-label="更多操作" aria-expanded="false">•••</button>
+        <button class="dot-icon-button" id="dotActivityToggle" type="button" aria-label="切换活动面板" aria-pressed="true">☷</button>
+      </div>
+      <div class="dot-menu hidden" id="dotMenu" role="menu">
+        <button type="button" data-action="browser">▣ <span>打开小D的浏览器</span></button>
+        <button type="button" data-action="pause">Ⅱ <span>暂停所有任务</span></button>
+        <button type="button" data-action="resume">▶ <span>继续所有任务</span></button>
+        <a href="/settings#dot">⚙ <span>高级 · DOT 配置</span></a>
+      </div>
+    </header>
+
+    <div class="dot-workspace">
+      <section class="dot-chat-column" aria-label="小D对话">
+        <div class="dot-messages" id="dotMessages" aria-live="polite">
+          <div class="dot-welcome" id="dotWelcome">
+            <div class="dot-welcome-mark">✳</div>
+            <h1>你好，我是小D。</h1>
+            <p>告诉我你希望完成什么。我可以持续执行任务、使用已授权工具，并在后台保存进度。</p>
+            <div class="dot-suggestions">
+              <button type="button" data-prompt="检查我的项目进度，整理当前最重要的待办事项，并给出下一步计划。"><strong>整理项目进度</strong><span>检查任务、问题和待办</span></button>
+              <button type="button" data-prompt="帮我分析一个问题，列出证据、原因、风险和可验证的解决步骤。"><strong>分析并解决问题</strong><span>从证据到可验证的方案</span></button>
+              <button type="button" data-prompt="为我制定一个可以持续执行的工作计划，并明确每一步的完成条件。"><strong>制定持续计划</strong><span>拆解任务并跟踪进度</span></button>
+            </div>
+          </div>
+        </div>
+
+        <form class="dot-composer" id="dotComposerForm">
+          <textarea id="dotPrompt" rows="1" maxlength="8000" placeholder="给小D发送消息…" aria-label="给小D发送消息"></textarea>
+          <div class="dot-composer-footer">
+            <span id="dotComposerHint">任务由服务端持续执行；关闭页面不会自动取消任务。</span>
+            <div class="dot-composer-actions">
+              <button class="dot-add-button" type="button" id="dotComposerSettings" title="DOT 配置">＋</button>
+              <button class="dot-send-button" type="submit" id="dotSend" aria-label="发送消息" disabled>↑</button>
+            </div>
+          </div>
+        </form>
+        <div class="dot-disclaimer">小D可能会出错。涉及外部写入、账号操作或敏感数据时，请检查授权和执行结果。</div>
+      </section>
+
+      <aside class="dot-activity-panel" id="dotActivityPanel" aria-label="任务详情">
+        <div class="dot-panel-header">
+          <strong>工作详情</strong>
+          <button type="button" id="dotPanelClose" aria-label="关闭活动面板">×</button>
+        </div>
+        <div class="dot-panel-tabs" role="tablist" aria-label="工作详情标签">
+          <button type="button" role="tab" aria-selected="true" data-panel="activity">活动</button>
+          <button type="button" role="tab" aria-selected="false" data-panel="files">文件</button>
+          <button type="button" role="tab" aria-selected="false" data-panel="customize">自定义</button>
+        </div>
+        <div class="dot-panel-content" id="dotPanelContent">
+          <div class="dot-panel-empty">选择一个对话，查看小D的执行进度。</div>
+        </div>
+      </aside>
+    </div>
+  </main>
+</div>
+<script defer src="/assets/chat2api-dot-workspace-v2.js"></script>
+</body>
+</html>
