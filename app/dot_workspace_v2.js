@@ -119,7 +119,7 @@
   function renderBrowserControls(card,task){
     if(!["browser_session","desktop_session"].includes(task.provider))return;
     const desktop=task.provider==="desktop_session";
-    const manual=task.status==="paused"&&!task.stop_requested;
+    const manual=task.status==="paused"&&!task.stop_requested&&(!desktop||!!task.has_frame);
     if(task.status==="manual"){
       const hint=document.createElement("small");
       hint.textContent="正在执行当前人工操作，请等待完成后再继续接管。";
