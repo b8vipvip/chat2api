@@ -328,20 +328,29 @@ def write_snapshot(
             os.fsync(destination.fileno())
         verify_snapshot(temp, key, owner, task, base_image)
 
+        backup_info = None
+        if backup.exists() or backup.is_symlink():
+            backup_info = os.lstat(backup)
+            if (not stat.S_ISREG(backup_info.st_mode) or backup_info.st_uid != os.getuid()
+                    or backup_info.st_mode & 0o077 or backup_info.st_nlink != 1
+                    or backup_info.st_size > max_bytes + MAX_HEADER_BYTES + 1024 * 1024):
+                raise SnapshotError("Unsafe previous rootfs snapshot")
+            try:
+                verify_snapshot(backup, key, owner, task, base_image)
+            except SnapshotCorrupt:
+                os.unlink(backup)
+                backup_info = None
+
         if target.exists() or target.is_symlink():
             try:
                 verify_snapshot(target, key, owner, task, base_image)
-                if backup.exists() or backup.is_symlink():
-                    backup_info = os.lstat(backup)
-                    if (not stat.S_ISREG(backup_info.st_mode) or backup_info.st_uid != os.getuid()
-                            or backup_info.st_mode & 0o077 or backup_info.st_nlink != 1):
-                        raise SnapshotError("Unsafe previous rootfs snapshot")
+            except SnapshotCorrupt:
+                # Keep a valid previous generation; replace only the corrupt head.
+                pass
+            else:
+                if backup_info is not None:
                     os.unlink(backup)
                 os.replace(target, backup)
-            except SnapshotCorrupt:
-                # Preserve an authenticated previous generation if one exists;
-                # the corrupt head is replaced only after the new temp verifies.
-                pass
         os.replace(temp, target)
         dir_fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -365,7 +374,7 @@ def clear_snapshot(directory: str | Path, owner: str, task: str) -> int:
     target, backup = snapshot_paths(directory, owner, task)
     _private_directory(target.parent)
     pattern = re.compile(r"^\\." + re.escape(target.name) + r"\\.[0-9a-f]{32}\\.tmp$")
-    removed = 0
+    candidates = []
     for path in (target, backup):
         try:
             info = os.lstat(path)
@@ -375,8 +384,7 @@ def clear_snapshot(directory: str | Path, owner: str, task: str) -> int:
                 or info.st_mode & 0o077 or info.st_nlink != 1
                 or info.st_size > MAX_ROOTFS_BYTES + 1024 * 1024):
             raise SnapshotError("Unsafe rootfs snapshot file")
-        os.unlink(path)
-        removed += 1
+        candidates.append(path)
     for name in os.listdir(target.parent):
         if not pattern.fullmatch(name):
             continue
@@ -386,12 +394,13 @@ def clear_snapshot(directory: str | Path, owner: str, task: str) -> int:
                 or info.st_mode & 0o077 or info.st_nlink != 1
                 or info.st_size > MAX_ROOTFS_BYTES + 1024 * 1024):
             raise SnapshotError("Unsafe rootfs snapshot temporary file")
+        candidates.append(path)
+    for path in candidates:
         os.unlink(path)
-        removed += 1
-    if removed:
+    if candidates:
         dir_fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             os.fsync(dir_fd)
         finally:
             os.close(dir_fd)
-    return removed
+    return len(candidates)
