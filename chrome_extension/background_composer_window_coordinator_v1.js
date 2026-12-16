@@ -367,11 +367,15 @@
         return { ok: false, busy: true, reason: "window_creation_recovery_pending" };
       }
       expireLeases();
-      if (promptWriteActive() || state.windowPermit) {
+      // Text insertion may be complete while the unsent prompt still sits
+      // in ChatGPT's profile-shared composer. Keep window creation excluded
+      // until submit confirmation (or failed-draft cleanup) releases the
+      // profile mutation lease; write_finished only means no more text chunks.
+      if (state.mutation || state.windowPermit) {
         state.window_open_busy += 1;
         return {
           ok: false, busy: true,
-          reason: promptWriteActive() ? "composer_mutation_in_progress" : "another_window_creation_in_progress",
+          reason: state.mutation ? "composer_mutation_in_progress" : "another_window_creation_in_progress",
         };
       }
       const inventory = await chrome.windows.getAll({ populate: true }).catch(() => null);
@@ -523,6 +527,7 @@
       version: 1,
       mutation_active: Boolean(state.mutation),
       prompt_write_active: promptWriteActive(),
+      window_creation_blocked_by_composer: Boolean(state.mutation),
       mutation_request_id: state.mutation?.request_id || "",
       mutation_tab_id: state.mutation?.tab_id || null,
       mutation_expires_at: state.mutation?.expires_at || null,
