@@ -303,7 +303,10 @@
     $("dotSend").disabled=true;
     const provider=state.settings.default_provider||"";
     const desktopVision=!!state.settings.desktop_vision&&provider==="desktop_session";
-    if(desktopVision&&!confirm("此任务会将独立云桌面截图作为图片输入发送给模型，并允许模型在隔离桌面中操作。不要在该任务中输入不希望模型看到的秘密。是否授权本次任务？"))return;
+    if(desktopVision&&!confirm("此任务会将独立云桌面截图作为图片输入发送给模型，并允许模型在隔离桌面中操作。不要在该任务中输入不希望模型看到的秘密。是否授权本次任务？")){
+      $("dotSend").disabled=false;
+      return;
+    }
     const body={goal,model,provider,use_memory:!!state.settings.use_memory,multi_agent:!!state.settings.multi_agent,dynamic_agents:!!state.settings.dynamic_agents,desktop_vision:desktopVision,conversation_id:state.selected,idempotency_key:crypto.randomUUID()};
     try{
       await api(base+"/tasks","POST",body);$("dotPrompt").value="";resizePrompt();await loadConversations();await loadTasks();
