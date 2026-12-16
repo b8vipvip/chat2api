@@ -10,7 +10,7 @@
   const titles = {
     dashboard:["数据看板","账户 API 使用概览"], keys:["API 密钥","创建和管理访问密钥"], requests:["请求记录","当前账户的 API 请求"],
     profile:["账户资料","管理账户基础资料"], billing:["费用中心","余额、充值和估算费用"], models:["模型广场","可用模型与当前价格"],
-    playground:["测试场","快速验证 API 请求"], docs:["开发文档","OpenAI-compatible API 接入说明"]
+    playground:["测试场","快速验证 API 请求"], dot:["DOT 配置","小D持续工作助手的服务端配置"], docs:["开发文档","OpenAI-compatible API 接入说明"]
   };
 
   async function api(path, options = {}) {
@@ -265,6 +265,110 @@
     $("docImages").textContent = `POST ${base}/v1/images/generations\nAuthorization: Bearer YOUR_API_KEY\nContent-Type: application/json\n\n{\n  "model": "gpt-image",\n  "prompt": "your prompt",\n  "n": 1\n}`;
   }
 
+  async function dotApi(path, options = {}) {
+    const headers = {...(options.headers || {}), "X-Chat2API-User-ID": String(state.user?.user_id || "")};
+    return api(path, {...options, headers});
+  }
+
+  async function loadDotSettings() {
+    const [snapshot, settings, models, memorySettings, rules, memoryItems] = await Promise.all([
+      dotApi("/api/user/chat/dot"),
+      dotApi("/api/user/chat/dot/settings"),
+      api("/api/user/chat/models"),
+      dotApi("/api/user/chat/dot/memory/settings"),
+      dotApi("/api/user/chat/dot/proactive/rules"),
+      dotApi("/api/user/chat/dot/memory/items")
+    ]);
+    const profile = snapshot.profile || {};
+    $("dotProfileName").value = profile.name || "小D";
+    $("dotInstructions").value = profile.instructions || "";
+    $("dotMemoryNotes").value = snapshot.memory || "";
+    $("dotAutoLearn").checked = !!memorySettings.auto_learn;
+    const modelRows = models.data || [];
+    const fillModels = (id, selected) => {
+      const select = $(id); select.replaceChildren();
+      for (const model of modelRows) {
+        if (!model.id) continue;
+        select.append(new Option(model.label || model.id, model.id));
+      }
+      if (selected && [...select.options].some(option => option.value === selected)) select.value = selected;
+      else if (select.options.length) select.selectedIndex = 0;
+    };
+    fillModels("dotDefaultModel", settings.default_model);
+    fillModels("dotProactiveModel", settings.default_model);
+    $("dotDefaultProvider").value = settings.default_provider || "";
+    $("dotDefaultMemory").checked = !!settings.use_memory;
+    $("dotDefaultMultiAgent").checked = !!settings.multi_agent;
+    $("dotDefaultDynamicAgents").checked = !!settings.dynamic_agents;
+    $("dotProactiveEnabled").checked = settings.proactive_enabled !== false;
+    $("dotMemoryItems").textContent = (memoryItems.data || []).length
+      ? "已保存 " + (memoryItems.data || []).length + " 条可检索记忆。可在上方编辑长期参考资料。"
+      : "暂无独立记忆条目。上方长期记忆文本由服务端保存。";
+    const devices = snapshot.local_devices || [];
+    $("dotDevicesList").innerHTML = devices.length ? devices.map(device =>
+      '<div class="notice" style="margin-top:7px"><b>' + esc(device.name || "本地设备") + '</b> · ' +
+      esc(device.protocol === 2 ? "协议 v2" : "协议 v1") + ' · ' +
+      esc(device.last_seen ? time(device.last_seen * 1000) : "等待连接") +
+      ' <button class="action danger" data-dot-device-revoke="' + esc(device.id) + '">撤销</button></div>'
+    ).join("") : '<div class="notice" style="margin-top:8px">尚未授权本地设备。</div>';
+    const ruleRows = rules.data || [];
+    $("dotProactiveRules").innerHTML = ruleRows.length ? ruleRows.map(rule =>
+      '<div class="notice" style="margin-top:8px"><b>' + esc(rule.goal) + '</b><div class="muted">' +
+      esc(rule.provider || "无插件") + ' · ' + esc(rule.interval_seconds / 3600) + ' 小时 · ' +
+      esc(rule.enabled ? "运行中" : "已暂停") + '</div>' +
+      '<button class="action" data-dot-rule-action="' + esc(rule.id) + '" data-action="' + (rule.enabled ? "pause" : "resume") + '">' +
+      (rule.enabled ? "暂停" : "继续") + '</button> <button class="action danger" data-dot-rule-delete="' + esc(rule.id) + '">删除</button></div>'
+    ).join("") : '<div class="notice" style="margin-top:8px">尚未创建主动监测规则。</div>';
+  }
+
+  async function saveDotSettings(event) {
+    event.preventDefault();
+    const settings = {
+      default_model: $("dotDefaultModel").value,
+      default_provider: $("dotDefaultProvider").value,
+      use_memory: $("dotDefaultMemory").checked,
+      multi_agent: $("dotDefaultMultiAgent").checked,
+      dynamic_agents: $("dotDefaultDynamicAgents").checked,
+      proactive_enabled: $("dotProactiveEnabled").checked
+    };
+    await dotApi("/api/user/chat/dot/profile", {method:"PUT", body:JSON.stringify({
+      name:$("dotProfileName").value.trim() || "小D",
+      instructions:$("dotInstructions").value
+    })});
+    await dotApi("/api/user/chat/dot/settings", {method:"PUT", body:JSON.stringify(settings)});
+    alert("DOT 配置已保存到服务端。");
+  }
+
+  async function saveDotMemory(event) {
+    event.preventDefault();
+    await dotApi("/api/user/chat/dot/memory", {method:"PUT", body:JSON.stringify({notes:$("dotMemoryNotes").value})});
+    await dotApi("/api/user/chat/dot/memory/settings", {method:"PUT", body:JSON.stringify({auto_learn:$("dotAutoLearn").checked})});
+    alert("长期记忆已保存。");
+    await loadDotSettings();
+  }
+
+  async function createDotPairing() {
+    const result = await dotApi("/api/user/chat/dot/devices/pairing", {method:"POST"});
+    $("dotPairingResult").classList.remove("hidden");
+    $("dotPairingResult").textContent = "配对码：" + (result.code || "") + " · 有效期至 " + time(result.expires_at ? result.expires_at * 1000 : null) + "。请仅在你自己的本地客户端中输入。";
+  }
+
+  async function createDotProactiveRule(event) {
+    event.preventDefault();
+    const autoExecute = $("dotProactiveAuto").checked;
+    if (autoExecute && !confirm("允许此规则自动执行已授权的只读检查？不会授予外部写入权限。")) return;
+    await dotApi("/api/user/chat/dot/proactive/rules", {method:"POST", body:JSON.stringify({
+      goal:$("dotProactiveGoal").value.trim(),
+      model:$("dotProactiveModel").value,
+      provider:$("dotProactiveProvider").value,
+      interval_seconds:Number($("dotProactiveInterval").value),
+      auto_execute:autoExecute,
+      use_memory:$("dotProactiveMemory").checked
+    })});
+    $("dotProactiveGoal").value = "";
+    await loadDotSettings();
+  }
+
   async function refreshView(view) {
     if (view === "dashboard") return loadDashboard();
     if (view === "keys") return loadKeys();
@@ -272,6 +376,7 @@
     if (view === "billing") return loadBilling();
     if (view === "models") return loadModels();
     if (view === "playground") { await loadKeys(); return loadModels($("playKey").value); }
+    if (view === "dot") return loadDotSettings();
     if (view === "docs") return loadDocs();
   }
 
@@ -296,6 +401,29 @@
   $("copyToken").onclick = () => navigator.clipboard.writeText($("newToken").textContent || "").catch(() => {});
   $("filterRequests").onclick = () => loadRequests().catch((error) => alert(error.message));
   $("saveProfile").onclick = () => saveProfile().catch((error) => alert(error.message));
+  $("dotSettingsForm").onsubmit = (event) => saveDotSettings(event).catch((error) => alert(error.message));
+  $("dotMemoryForm").onsubmit = (event) => saveDotMemory(event).catch((error) => alert(error.message));
+  $("dotPairDevice").onclick = () => createDotPairing().catch((error) => alert(error.message));
+  $("dotProactiveForm").onsubmit = (event) => createDotProactiveRule(event).catch((error) => alert(error.message));
+  $("dotDevicesList").onclick = async (event) => {
+    const button = event.target.closest("[data-dot-device-revoke]");
+    if (!button) return;
+    if (!confirm("确定撤销这台本地设备？关联中的人工接管任务也会被停止。")) return;
+    try { await dotApi("/api/user/chat/dot/devices/" + encodeURIComponent(button.dataset.dotDeviceRevoke), {method:"DELETE"}); await loadDotSettings(); }
+    catch (error) { alert(error.message); }
+  };
+  $("dotProactiveRules").onclick = async (event) => {
+    const control = event.target.closest("[data-dot-rule-action]");
+    const remove = event.target.closest("[data-dot-rule-delete]");
+    try {
+      if (control) await dotApi("/api/user/chat/dot/proactive/rules/" + encodeURIComponent(control.dataset.dotRuleAction) + "/control", {method:"POST", body:JSON.stringify({action:control.dataset.action})});
+      if (remove) {
+        if (!confirm("删除这条主动监测规则？")) return;
+        await dotApi("/api/user/chat/dot/proactive/rules/" + encodeURIComponent(remove.dataset.dotRuleDelete), {method:"DELETE"});
+      }
+      if (control || remove) await loadDotSettings();
+    } catch (error) { alert(error.message); }
+  };
   $("recharge").onclick = () => recharge().catch((error) => alert(error.message));
   $("runTest").onclick = runPlayground;
   $("playKey").onchange = () => loadModels($("playKey").value).catch((error) => {
