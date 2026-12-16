@@ -214,7 +214,7 @@ def test_agent_generation_health_ignores_optional_network_probe_failure(monkeypa
     agent = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(agent)
 
-    output = "\\n".join([
+    output = "\n".join([
         "probe=network_access method=GET ok=false http_status=000 curl_exit=7 connect_s=0 tls_s=0 total_s=5",
         "probe=chatgpt_home method=GET ok=true http_status=200 curl_exit=0 connect_s=0.01 tls_s=0.08 total_s=0.10",
         "probe=conversation_route method=POST ok=true http_status=401 curl_exit=0 connect_s=0.01 tls_s=0.08 total_s=0.10",
