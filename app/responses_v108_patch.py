@@ -180,12 +180,17 @@ def _tool_config(body: dict[str, Any]) -> tuple[list[str], bool]:
             native.append("web_search")
         else:
             unsupported.append(kind)
-    if unsupported:
+    choice = body.get("tool_choice", "auto")
+    # Namespace/function catalogs are often sent as default capabilities by
+    # clients. When the user did not request a tool, the emulated bridge is
+    # intentionally bypassed and these declarations must not break an
+    # otherwise ordinary text response. Explicit/required tool choices still
+    # fail closed here unless the emulated middleware owns the request.
+    if unsupported and choice not in {"auto", "none"}:
         raise NotImplementedError(
-            "Responses v108 currently supports native ChatGPT Web Search only; external tool types are reserved for the emulated tool bridge phase: "
+            "Responses v108 currently supports native ChatGPT Web Search only; external tool types require explicit emulated tool intent: "
             + ", ".join(sorted(set(unsupported)))
         )
-    choice = body.get("tool_choice", "auto")
     force = choice == "required" or (isinstance(choice, dict) and str(choice.get("type") or "") in SUPPORTED_NATIVE_TOOLS)
     return list(dict.fromkeys(native)), force
 

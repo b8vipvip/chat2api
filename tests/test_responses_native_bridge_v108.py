@@ -96,8 +96,14 @@ def test_responses_v108_routes_and_native_web_search_contract() -> None:
     assert tools == ["web_search"]
     assert forced is True
 
-    with pytest.raises(NotImplementedError, match="external tool types"):
-        _tool_config({"tools": [{"type": "function", "name": "fdex_smoke_echo"}]})
+    tools, forced = _tool_config({"tools": [{"type": "function", "name": "fdex_smoke_echo"}]})
+    assert tools == []
+    assert forced is False
+    with pytest.raises(NotImplementedError, match="explicit emulated tool intent"):
+        _tool_config({
+            "tools": [{"type": "function", "name": "fdex_smoke_echo"}],
+            "tool_choice": "required",
+        })
 
 
 def test_responses_v108_replaces_only_the_known_v13_post_route_owner() -> None:

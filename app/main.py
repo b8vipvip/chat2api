@@ -33,6 +33,7 @@ from .web_chat_terminal_replay_v1 import (
     is_already_finalized_worker_terminal,
     is_replayed_mode1_terminal, replayed_terminal_projection,
 )
+from .web_chat_worker_admission_v1 import select_web_chat_worker
 from .chat_request_service import ChatRequestService
 from .web_chat_cancellation_v1 import (
     WebChatAdmissionCancelled, WebChatCancellationSignal,
@@ -2015,29 +2016,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             if avoid_busy and not requested:
                 try:
-                    ready = [
-                        client_id for client_id in registry.online_client_ids()
-                        if registry.chatgpt_routing_ready(client_id)
-                    ]
-                    remaining = getattr(registry, "rate_limit_remaining_seconds", None)
-                    eligible = []
-                    for client_id in ready:
-                        try:
-                            cooling = max(0.0, float(remaining(client_id))) if callable(remaining) else 0.0
-                        except Exception as rate_limit_error:
-                            raise ConnectionError("Worker rate-limit state is unavailable") from rate_limit_error
-                        if cooling <= 0:
-                            eligible.append(client_id)
-                    busy = set(getattr(broker, "client_requests", {}).keys())
-                    available = [client_id for client_id in eligible if client_id not in busy]
-                    if available:
-                        # Web Chat has no sticky Worker route. Prefer any ready
-                        # Worker whose Broker lease is free before attempting admission.
-                        return secrets.choice(available)
-                    if eligible and not available:
-                        raise ConnectionError("All ChatGPT-ready Workers are busy with other requests.")
-                except ConnectionError:
-                    raise
+                    selected, must_queue = select_web_chat_worker(
+                        registry, broker, chooser=secrets.choice,
+                    )
+                    if selected:
+                        if must_queue:
+                            logger.info(
+                                "Web Chat selected a ready Worker at its concurrency limit; Broker FIFO queue will wait",
+                                extra={
+                                    "client_id": selected,
+                                    "active_units": getattr(broker, "client_used_units", lambda _id: 0)(selected),
+                                },
+                            )
+                        return selected
                 except Exception as availability_error:
                     raise ConnectionError("Worker availability could not be determined") from availability_error
                 # Preserve the Registry's precise offline/readiness/rate-limit reason.

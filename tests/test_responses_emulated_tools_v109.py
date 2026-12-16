@@ -256,3 +256,63 @@ def test_emulated_tool_middleware_normalizes_starlette_http_exceptions(monkeypat
         assert dict(start.get("headers", [])).get(b"retry-after") == b"2"
         assert payload["error"]["code"] == "worker_unavailable"
         assert payload["error"]["type"] == "server_error"
+
+
+
+def test_default_namespace_catalog_does_not_force_tool_bridge_for_plain_explanation():
+    body = {
+        "tool_choice": "auto",
+        "tools": [
+            {"type": "namespace", "name": "functions", "tools": [
+                {"type": "function", "name": "exec", "description": "Execute code", "parameters": {"type": "object"}},
+            ]},
+            {"type": "namespace", "name": "collaboration", "tools": [
+                {"type": "function", "name": "wait_agent", "description": "Wait for an agent", "parameters": {"type": "object"}},
+            ]},
+        ],
+        "input": [{"role": "user", "content": [{"type": "input_text", "text": "Explain CSS Grid with a simple example."}]}],
+    }
+    assert needs_emulated_tools(body) is False
+
+
+def test_explicit_repository_action_still_uses_emulated_tool_bridge():
+    body = {
+        "tool_choice": "auto",
+        "tools": [
+            {"type": "namespace", "name": "functions", "tools": [
+                {"type": "function", "name": "exec", "description": "Execute code", "parameters": {"type": "object"}},
+            ]},
+        ],
+        "input": [{"role": "user", "content": [{"type": "input_text", "text": "Use GitHub to inspect the repository and fix open issues."}]}],
+    }
+    assert needs_emulated_tools(body) is True
+
+
+def test_required_emulated_tool_choice_still_uses_bridge_without_prompt_keyword():
+    body = {
+        "tool_choice": "required",
+        "tools": [{"type": "namespace", "name": "functions", "tools": [
+            {"type": "function", "name": "exec", "parameters": {"type": "object"}},
+        ]}],
+        "input": [{"role": "user", "content": [{"type": "input_text", "text": "Continue."}]}],
+    }
+    assert needs_emulated_tools(body) is True
+
+
+def test_duplicate_namespace_declarations_merge_children_without_duplicates():
+    body = {
+        "tools": [
+            {"type": "namespace", "name": "functions", "tools": [
+                {"type": "function", "name": "exec", "parameters": {"type": "object"}},
+            ]},
+            {"type": "namespace", "name": "functions", "tools": [
+                {"type": "function", "name": "exec", "parameters": {"type": "object"}},
+                {"type": "function", "name": "read_file", "parameters": {"type": "object"}},
+            ]},
+        ],
+    }
+    catalog = _catalog(body)
+    assert [(item["namespace"], item["name"]) for item in catalog] == [
+        ("functions", "exec"), ("functions", "read_file"),
+    ]
+

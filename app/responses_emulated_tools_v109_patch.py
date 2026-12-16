@@ -35,6 +35,43 @@ JSON_BRIDGE_PROTOCOL = "chat2api-responses-tool-v159"
 SUPPORTED_EMULATED_TYPES = {"function", "namespace", "custom", "tool_search"}
 
 
+def _deduplicate_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    merged: list[dict[str, Any]] = []
+    namespace_index: dict[str, int] = {}
+    seen: set[tuple[str, str, str]] = set()
+    for raw in tools:
+        tool = dict(raw)
+        kind = str(tool.get("type") or "").strip()
+        name = str(tool.get("name") or "").strip()
+        if kind == "namespace" and name:
+            if name not in namespace_index:
+                namespace_index[name] = len(merged)
+                tool["tools"] = []
+                merged.append(tool)
+            target = merged[namespace_index[name]]
+            children = target.get("tools")
+            if not isinstance(children, list):
+                children = []
+                target["tools"] = children
+            child_seen = {
+                (str(child.get("type") or "function"), str(child.get("name") or ""))
+                for child in children if isinstance(child, dict)
+            }
+            for child in raw.get("tools", []) if isinstance(raw.get("tools"), list) else []:
+                if not isinstance(child, dict):
+                    continue
+                key = (str(child.get("type") or "function"), str(child.get("name") or ""))
+                if key[1] and key not in child_seen:
+                    children.append(dict(child))
+                    child_seen.add(key)
+            continue
+        key = (kind, str(tool.get("namespace") or ""), name)
+        if key not in seen:
+            merged.append(tool)
+            seen.add(key)
+    return merged
+
+
 def _request_tools(body: dict[str, Any]) -> list[dict[str, Any]]:
     tools: list[dict[str, Any]] = []
     raw = body.get("tools")
@@ -51,7 +88,64 @@ def _request_tools(body: dict[str, Any]) -> list[dict[str, Any]]:
             nested = item.get("tools")
             if isinstance(nested, list):
                 tools.extend(tool for tool in nested if isinstance(tool, dict))
-    return tools
+    return _deduplicate_tools(tools)
+
+
+def _user_input_text(body: dict[str, Any]) -> str:
+    value = body.get("input")
+    if isinstance(value, str):
+        return value[:12000]
+    if not isinstance(value, list):
+        return ""
+    parts: list[str] = []
+    for item in value:
+        if isinstance(item, str):
+            parts.append(item)
+            continue
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "").strip().lower()
+        kind = str(item.get("type") or "message").strip().lower()
+        if role and role != "user":
+            continue
+        if kind not in {"message", "input_message", "easy_input_message"}:
+            continue
+        content = item.get("content")
+        if isinstance(content, str):
+            parts.append(content)
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, str):
+                    parts.append(part)
+                elif isinstance(part, dict):
+                    text = part.get("text")
+                    if isinstance(text, str):
+                        parts.append(text)
+    return "\n".join(parts)[-12000:]
+
+
+def _has_explicit_tool_intent(body: dict[str, Any]) -> bool:
+    text = _user_input_text(body).lower()
+    if not text.strip():
+        return False
+    if any(token in text for token in ("@github", "mcp__", "functions.exec", "use the plugin", "调用工具")):
+        return True
+    resource = re.search(
+        r"\b(?:github|gitlab|repository|repo|pull request|issue|workflow|branch|commit|actions|gmail|email|calendar|google drive|drive|database|server|website|web|internet|url|file|document|order|shop|store|customer|ticket|weather|news|price|stock|flight|hotel|restaurant|openai)\b|"
+        r"\bpr\b|仓库|代码库|分支|工单|邮件|日历|网盘|数据库|服务器|网站|网页|链接|文件|文档|订单|店铺|客户|客服|天气|新闻|价格|股票|机票|酒店|餐厅|部署",
+        text,
+    )
+    action = re.search(
+        r"\b(?:search|look\s*up|browse|fetch|open|query|check|inspect|read|list|create|update|delete|send|upload|download|deploy|commit|merge|run|execute|call|invoke|review|fix|repair|analyze|monitor|use)\b|"
+        r"搜索|查找|查询|检索|查看|检查|读取|列出|创建|更新|删除|发送|上传|下载|部署|提交|合并|发布|调用|执行|审查|修复|分析|监控",
+        text,
+    )
+    current = re.search(r"\b(?:latest|current|today|now|recent)\b|最新|当前|今天|现在|近期", text)
+    if resource and action:
+        return True
+    if current and re.search(r"\b(?:weather|news|price|stock|openai|flight|hotel|restaurant)\b|天气|新闻|价格|股票|机票|酒店|餐厅", text):
+        return True
+    return False
 
 
 def _tool_catalog_store(app: FastAPI) -> OrderedDict[str, list[dict[str, Any]]]:
@@ -85,15 +179,28 @@ def needs_emulated_tools(body: dict[str, Any], app: FastAPI | None = None) -> bo
     # Hosted image_generation is dispatched by the native Responses adapter to
     # the existing image Worker engine, never as an emulated function tool.
     # Combined hosted/custom tool requests are rejected there explicitly.
-    if any(tool.get("type") == "image_generation" for tool in _request_tools(body)):
+    tools = _request_tools(body)
+    if any(tool.get("type") == "image_generation" for tool in tools):
         return False
-    for tool in _request_tools(body):
-        kind = str(tool.get("type") or "").strip()
-        if kind and kind not in SUPPORTED_NATIVE_TOOLS:
-            return True
     if app is not None and _has_tool_output_input(body):
         return bool(_stored_tool_catalog(app, body))
-    return False
+    emulated = [tool for tool in tools
+                if str(tool.get("type") or "").strip() in SUPPORTED_EMULATED_TYPES]
+    if not emulated:
+        return False
+    choice = body.get("tool_choice", "auto")
+    if choice == "none":
+        return False
+    if choice == "required":
+        return True
+    if isinstance(choice, dict):
+        choice_type = str(choice.get("type") or "").strip()
+        if choice_type in SUPPORTED_EMULATED_TYPES or choice.get("name") or choice.get("namespace"):
+            return True
+    # Tool catalogs are capability declarations, not a request to invoke a
+    # plugin on every turn. Only enter the emulated bridge for an explicit
+    # external/tool intent; ordinary explanation and conversation go direct.
+    return _has_explicit_tool_intent(body)
 
 
 def _catalog(body: dict[str, Any], app: FastAPI | None = None) -> list[dict[str, Any]]:
