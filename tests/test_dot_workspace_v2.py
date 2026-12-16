@@ -236,3 +236,12 @@ def test_dot_conversation_context_never_crosses_tool_provider_boundaries(tmp_pat
         {"role": "user", "content": "读取客户邮件"},
         {"role": "assistant", "content": "邮件中包含私有客户资料"},
     ]
+
+
+
+def test_dot_workspace_conversation_list_exposes_owner_scoped_rename_action():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "app" / "dot_workspace_v2.js").read_text(encoding="utf-8")
+    assert "重命名对话" in source
+    assert 'api(base+"/conversations/"+encodeURIComponent(item.id),"PATCH"' in source
