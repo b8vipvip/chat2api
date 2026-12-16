@@ -1050,7 +1050,7 @@ def desktop_rootfs_clear_snapshot(owner,task):
 def desktop_rootfs_remove_image(owner,task):
     try:
         return rootfs_lifecycle.remove_owned_image(owner,task)
-    except rootfs_lifecycle.RootfsLifecycleError:
+    except Exception:
         return False
 
 
@@ -1937,9 +1937,9 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
                 except Exception:
                     if tool!="delete_task_state":
                         raise
+                desktop_rootfs_remove_image(owner,task)
             if tool=="delete_task_state":
                 close_session(owner,sessions=DESKTOP_SESSIONS)
-                desktop_rootfs_remove_image(owner,task)
         label="Desktop task state deleted" if tool=="delete_task_state" else "Workspace checkpoint cleared"
         return {"ok":True,"data":[{"text":label,"mode":"isolated_offline_desktop"}],"frame":""}
     if tool in {"enable_autosave","disable_autosave","renew_autosave"}:
@@ -1998,7 +1998,10 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
                 raise
             restored=None
     if restored is not None and restored.get("image") and restored["image"]!=image_digest:
-        raise Rejected("Desktop image digest changed; checkpoint runtime cannot be restored safely")
+        if rootfs_image:
+            restored=None
+        else:
+            raise Rejected("Desktop image digest changed; checkpoint runtime cannot be restored safely")
     if tool in {"save_workspace","save_close"}:
         desktop_state_config()
     if tool=="close":
@@ -2041,8 +2044,7 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
                     command["expected_frame"] = expected_frame
             if restored is not None:
                 if rootfs_image:
-                    if restored["environment"]!={"apps":[],"config":[]}:
-                        command["environment"]=restored["environment"]
+                    command["environment"]=restored["environment"]
                 else:
                     command["files"] = restored["files"]
                     if restored["environment"]!={"apps":[],"config":[]}:
@@ -2052,12 +2054,14 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
                 raise SessionMissing("Desktop task was deleted")
             if rootfs_image:
                 result["data"][0]["rootfs_restored"]=True
+                result["data"][0]["text"]="Desktop started and the authenticated full rootfs snapshot was restored"
             if restored is not None:
                 result["data"][0]["workspace_restored"]=True
                 if restored.get("_recovered_from_backup"):
                     result["data"][0]["checkpoint_recovered_from_backup"]=True
-                    result["data"][0]["text"]="Desktop started and recovered the previous committed workspace checkpoint"
-                else:
+                    if not rootfs_image:
+                        result["data"][0]["text"]="Desktop started and recovered the previous committed workspace checkpoint"
+                elif not rootfs_image:
                     result["data"][0]["text"]="Desktop started and the last committed workspace checkpoint was restored"
             files = result.pop("workspace",None)
             environment=result.pop("environment",None)

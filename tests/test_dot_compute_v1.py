@@ -1549,6 +1549,39 @@ def test_desktop_sandbox_file_limit_matches_workspace_and_preserves_isolation():
 
 
 
+
+
+def test_desktop_rootfs_sandbox_is_writable_only_with_opt_in_and_ready_image(monkeypatch):
+    image="registry.example/desktop@sha256:"+"a"*64
+    owner,task="b"*64,"c"*36
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_ROOTFS_ENABLED","1")
+    monkeypatch.setattr(runner,"DESKTOP_ROOTFS_IMAGE_READY",True)
+    command=runner.desktop_sandbox_command("dot-"+"d"*32,image,owner,task,image)
+    assert "--rm" not in command
+    assert "--read-only" not in command
+    assert "--runtime=runsc" in command and "--network=none" in command
+    assert "--cap-drop=ALL" in command and "--security-opt=no-new-privileges" in command
+    assert "--user=65532:65532" in command
+    assert "--ulimit=fsize=1073741824:1073741824" in command
+    assert "chat2api.dot.desktop=1" in command
+    assert "chat2api.dot.owner="+owner in command
+    assert "chat2api.dot.task="+task in command
+    assert "chat2api.dot.base_image="+image in command
+    assert not any(value.startswith("/home/dot/workspace:") for value in command)
+    assert "/home/dot/workspace/.ssh:rw,nosuid,nodev,noexec,size=16m,mode=700" in command
+    assert "--mount" not in command and "-v" not in command
+
+
+def test_desktop_rootfs_sandbox_fails_closed_without_ready_image(monkeypatch):
+    image="registry.example/desktop@sha256:"+"a"*64
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_ROOTFS_ENABLED","1")
+    monkeypatch.setattr(runner,"DESKTOP_ROOTFS_IMAGE_READY",False)
+    with pytest.raises(runner.Rejected,match="rootfs-ready"):
+        runner.desktop_sandbox_command("dot-"+"d"*32,image,"b"*64,"c"*36,image)
+
+
 def test_desktop_checkpoint_storage_quota_is_serialized_across_owners(tmp_path,monkeypatch):
     import threading
 

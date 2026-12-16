@@ -66,6 +66,9 @@ Enable only the providers and capabilities that are actually deployed:
 - `DOT_DESKTOP_SESSION_ENABLED=1` requires a digest-pinned desktop image.
 - `DOT_DESKTOP_PERSISTENCE_ENABLED=1` additionally requires the desktop state
   directory and key file.
+- `DOT_DESKTOP_ROOTFS_ENABLED=1` additionally requires the rebuilt desktop
+  image carrying `chat2api.dot.rootfs-ready=1`. The rootfs key is derived from
+  the existing desktop state key with a separate domain-separated context.
 - `DOT_DESKTOP_AUTOSAVE_ENABLED=1` enables periodic encrypted workspace saves.
 - Keep `DOT_DESKTOP_AGENT_INPUT_ENABLED=0` unless the separate visual-input
   authorization flow has been reviewed and explicitly enabled.
@@ -118,11 +121,15 @@ fall back to an in-process or unsandboxed executor.
 ## 6. Session duration and resource ceilings
 
 The runner admits at most two browser/desktop containers concurrently. Each
-container is restricted to 512 MiB memory, one CPU, 128 processes, a 96 MiB
-temporary filesystem, a read-only root filesystem, dropped Linux capabilities
-and a fully disabled network namespace. The current browser image disables
-background networking and does not fetch remote assets or credentials; public
-web egress is not enabled by this runner.
+container is restricted to 512 MiB memory, one CPU, 128 processes, dropped
+Linux capabilities and a fully disabled network namespace. Code, browser-tool
+and browser-session containers retain read-only root filesystems. The desktop
+container uses a writable task-local Docker layer only when
+`DOT_DESKTOP_ROOTFS_ENABLED=1` and the pinned image advertises
+`chat2api.dot.rootfs-ready=1`; otherwise it remains in legacy read-only mode.
+Its persistent HOME is under `/home/dot`; runtime, cache, XDG config, SSH/GPG,
+keyrings, KWallet and shell-history paths are bounded tmpfs mounts and are not
+included in rootfs commits. Public web egress is not enabled by this runner.
 
 On every runner process start, all containers carrying the dedicated ephemeral label are enumerated and removed before the Unix socket begins accepting work. Unexpected names or unverified removals abort startup rather than leaking an untracked container.\n\nBrowser and desktop sessions have a 15-minute idle deadline and a four-hour
 absolute lifetime. The container's `timeout` is derived from the same
@@ -136,18 +143,25 @@ assuming cleanup succeeded.
 
 ## 7. Persistence and recovery boundary
 
-The desktop checkpoint persists the user HOME/workspace (including
-Desktop, Documents, Downloads, hidden files, and user-space tools/libraries under
-`~/.local`, preserving executable bits and safe relative file symlinks whose
-targets are also checkpointed; external and directory symlinks are omitted.
-This remains subject to file-count, size and sensitive-path limits. SSH/GPG
-credentials, keyrings, KWallet data, shell startup/history and XDG cache/config
-roots are excluded. The separately restored configuration allowlist includes
-Mousepad, PCManFM and GTK 3 appearance settings. The desktop profile also
-records the fixed 800x450 display mode, visible window positions/sizes for
-allowlisted apps, and the active app; restoration reopens only those apps and
-reapplies bounded window geometry/focus. It does not replay arbitrary commands,
-shell history, unsaved documents, live process memory, or unapproved programs.
+With rootfs mode enabled, the desktop HOME/workspace is stored below
+`/home/dot/workspace` in the task container's writable layer. Docker commit
+captures the complete writable rootfs layer (system and user-space changes)
+while excluding mounted tmpfs paths. The runner exports the committed image
+with `docker save`, encrypts it in authenticated chunks, binds it to the exact
+owner/task/base-image digest, and keeps the latest and previous authenticated
+generations. Restore verifies the complete archive before piping it to
+`docker load`; corrupt snapshots never fall back silently to the base image.
+The base image must carry `chat2api.dot.rootfs-ready=1`.
+
+SSH/GPG directories, keyrings, KWallet, XDG config, runtime/cache and shell
+history remain ephemeral tmpfs mounts and are not committed. The separately
+encrypted workspace checkpoint retains the allowlisted Mousepad, PCManFM and
+GTK 3 configuration plus app/window layout metadata; restore reapplies that
+metadata without overwriting configuration already present in the rootfs.
+The desktop remains unprivileged (`65532:65532`), has no Linux capabilities,
+no host mounts and no network access. Rootfs persistence does not restore live
+process memory, open unsaved buffers or running services; fixed allowlisted
+apps are reopened from saved metadata.
 
 The Dot workspace Files tab reads only the authenticated task checkpoint. Its
 index exposes relative paths, entry types and sizes, never host paths or file
@@ -168,11 +182,12 @@ the previous generation and reports that recovery occurred. Explicit task
 deletion removes both generations, including when the encryption key is lost,
 while preserving the existing owner/task path and permission checks.
 
-The base desktop image is immutable and pinned by digest; restore rejects a
-mismatched digest. Arbitrary root-filesystem changes, OS package installations,
-system services and host-level modifications are intentionally not persisted.
-This avoids turning a user-controlled container writable layer into a trusted
-reusable image.
+The base desktop image is pinned by digest and declares the rootfs-ready
+contract. A rootfs snapshot is task-scoped encrypted data, not a trusted
+globally reusable base image: restore checks owner, task and the exact base
+digest, and launches it only inside the same gVisor/no-network/no-capabilities
+boundary. Host-level changes, mounted tmpfs data and live process memory are
+never persisted.
 
 This guide describes configuration only. It does not claim a live deployment
 or real Worker/browser acceptance; those must be verified on the operator's
@@ -197,7 +212,7 @@ bash scripts/dot_gvisor_acceptance.sh
 ```
 
 The probe launches the code, browser-tool, browser-session and desktop images independently
-with `--runtime=runsc`, `--network=none`, a read-only root filesystem,
+with `--runtime=runsc`, `--network=none`, read-only roots for code/browser and a writable task-scoped desktop rootfs,
 dropped capabilities, an unprivileged UID, bounded memory/PIDs/CPU and a
 private writable `/tmp` tmpfs. Each container must prove that its effective
 capability mask is zero, the root mount is read-only, the temporary filesystem
