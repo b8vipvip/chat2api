@@ -2831,7 +2831,7 @@ def test_compute_raw_workspace_response_accepts_explicit_bounded_large_reply(tmp
             request=json.loads(await reader.readline())
             assert request["provider"]=="desktop_session"
             assert request["tool"]=="download_workspace_file"
-            writer.write((json.dumps({"ok":True,"data":[{"data":expected}]})+"\\n").encode())
+            writer.write((json.dumps({"ok":True,"data":[{"data":expected}]})+"\n").encode())
             await writer.drain()
             writer.close()
             await writer.wait_closed()
