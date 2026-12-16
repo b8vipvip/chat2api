@@ -3535,3 +3535,64 @@ def test_dot_admin_device_revoke_api_is_authenticated_same_origin_and_redacted(t
     assert any(item["decision"]=="device_revoked" and item["reason"]=="security review"
                and item["reviewer"]=="master-admin" for item in audit)
     assert "已授权本地设备" in client.get("/admin/dot").text
+
+
+
+def test_dot_workspace_file_routes_are_owner_scoped_and_stream_verified_bytes(tmp_path,monkeypatch):
+    import base64
+    from types import SimpleNamespace
+    from fastapi import FastAPI, HTTPException
+    from fastapi.testclient import TestClient
+    import app.dot_v1 as module
+
+    async def identity(request):
+        owner=request.headers.get("x-test-owner")
+        if not owner:
+            raise HTTPException(401)
+        return {"user_id":owner,"is_guest":False},SimpleNamespace(key_id=owner)
+
+    async def background_identity(app,owner):
+        return {"user_id":owner},SimpleNamespace(key_id=owner)
+
+    calls=[]
+    async def compute(user,provider,tool,arguments,**kwargs):
+        calls.append((user["user_id"],provider,tool,arguments,kwargs))
+        if tool=="list_workspace":
+            return {"ok":True,"data":[{"configured":True,"files":[
+                {"path":"notes.txt","type":"file","size":5,"executable":False}]}]}
+        if tool=="download_workspace_file":
+            return {"ok":True,"data":[{"name":"notes.txt","size":5,
+                "data":base64.b64encode(b"hello").decode()}]}
+        raise AssertionError(tool)
+
+    monkeypatch.setattr(module,"resolve_web_chat_principal",identity)
+    monkeypatch.setattr(module,"resolve_dot_task_principal",background_identity)
+    monkeypatch.setattr(module,"execute_compute",compute)
+    app=FastAPI()
+    app.state.settings=SimpleNamespace(data_dir=tmp_path)
+    module.install_dot_v1(app)
+    store=app.state.dot_store
+    desktop=store.create("a",DotGoal(goal="桌面文件",model="default",
+        idempotency_key=uuid.uuid4(),provider="desktop_session"))
+    other=store.create("a",DotGoal(goal="普通任务",model="default",idempotency_key=uuid.uuid4()))
+    client=TestClient(app)
+    base="/api/user/chat/dot/tasks/"
+    a={"x-test-owner":"a"}
+    b={"x-test-owner":"b"}
+
+    listing=client.get(base+desktop["id"]+"/files",headers=a)
+    assert listing.status_code==200
+    assert listing.json()=={"configured":True,"data":[
+        {"path":"notes.txt","type":"file","size":5,"executable":False}]}
+    assert client.get(base+desktop["id"]+"/files",headers=b).status_code==404
+    assert client.get(base+other["id"]+"/files",headers=a).status_code==404
+    assert client.get(base+desktop["id"]+"/files/download",params={"path":"../notes.txt"},
+                      headers=a).status_code==404
+
+    downloaded=client.get(base+desktop["id"]+"/files/download",params={"path":"notes.txt"},headers=a)
+    assert downloaded.status_code==200
+    assert downloaded.content==b"hello"
+    assert downloaded.headers["content-type"]=="application/octet-stream"
+    assert "attachment" in downloaded.headers["content-disposition"]
+    assert [call[2] for call in calls]==["list_workspace","download_workspace_file"]
+    assert all(call[0]=="a" and call[1]=="desktop_session" for call in calls)
