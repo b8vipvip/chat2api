@@ -42,6 +42,7 @@
       <button data-view="profile">账户资料</button>
       <button data-view="billing">费用中心</button>
       <button data-view="models">模型库</button>
+      <button data-view="dot">DOT 配置</button>
       <button data-view="playground">测试场</button>
       <button data-view="docs">开发文档</button>
       <a class="nav-link" href="/chat">聊天客户端</a>
@@ -60,7 +61,58 @@
       <section id="view-billing" class="view"><div class="grid"><div class="card"><div class="muted">可用余额</div><div class="n" id="balance">-</div></div><div class="card"><div class="muted">处理中预留</div><div class="n" id="reservedBalance">-</div></div><div class="card"><div class="muted">估算累计费用</div><div class="n" id="billingSpend">-</div></div><div class="card"><div class="muted">已冲正费用（内部钱包）</div><div class="n" id="refundedSpend">-</div></div><div class="card"><div class="muted">计费状态</div><div class="n" id="billingState">-</div></div><div class="card"><div class="muted">计费换算率</div><div class="n" id="fxRate">-</div></div></div><div class="two" style="margin-top:13px"><div class="panel"><h3>账户充值</h3><div id="payNotice" class="notice">正在读取支付配置…</div><div class="toolbar"><input id="rechargeAmount" type="number" min="0.01" step="0.01" placeholder="充值金额（元）"><select id="rechargeChannel"><option value="alipay">支付宝</option><option value="wechat">微信支付</option></select><button id="recharge" class="action good">创建充值订单</button></div><div id="checkout" class="hidden"></div></div><div class="panel"><h3>最近充值</h3><div class="tableWrap"><table><thead><tr><th>时间</th><th>金额</th><th>方式</th><th>状态</th></tr></thead><tbody id="ordersBody"></tbody></table></div></div></div></section>
       <section id="view-models" class="view"><div class="sectionTitle"><div><h2>模型库</h2><div class="muted">普通模型由在线 Worker 发现并验证后汇总；语音与图像生成使用独立特殊路由。价格由服务管理员配置。</div></div></div><div id="modelsGrid" class="models"></div></section>
       <section id="view-playground" class="view"><div class="panel"><h2>测试场</h2><div class="muted">使用自己的 API Key 快速验证文本请求。</div><div class="form" style="margin-top:12px"><label class="field">API Key<select id="playKey"></select></label><label class="field">模型<select id="playModel"></select></label><label class="field">输入<textarea id="playPrompt" placeholder="输入测试内容"></textarea></label><button id="runTest" class="action good">发送测试</button></div><h3>响应</h3><div id="playResponse" class="codebox response">尚未发送测试。</div></div></section>
-      <section id="view-docs" class="view doc"><div class="panel"><h1>开发文档</h1><p>chat2api 提供 OpenAI-compatible API。使用账户设置生成的 API Key，通过 Bearer Token 调用服务。</p><h2>Base URL</h2><div class="codebox" id="docBase"></div><h2>Chat Completions</h2><div class="codebox" id="docChat"></div><h2>文件上传</h2><div class="codebox" id="docFiles"></div><h2>图片生成</h2><div class="codebox" id="docImages"></div><h2>鉴权</h2><p>请求头使用 <code>Authorization: Bearer YOUR_API_KEY</code>。API Key 属于账户私密凭据，请勿提交到公开代码仓库或发送给他人。</p><h2>计费说明</h2><p>账户设置的 Token 与费用统计目前标记为估算值；最终计费规则以费用中心和管理员当前价格配置为准。</p></div></section>
+      <section id="view-dot" class="view">
+  <div class="sectionTitle"><div><h2>DOT 配置</h2><div class="muted">小D的身份、默认模型、工具偏好、长期记忆、主动监测和本地设备均由服务端保存并执行权限校验。</div></div><a class="nav-link" href="/chat/dot" target="_blank" rel="noopener">打开小D工作台 →</a></div>
+  <div class="two">
+    <div class="panel"><h3>助手与默认行为</h3>
+      <form id="dotSettingsForm" class="form">
+        <label class="field">助手名称<input id="dotProfileName" maxlength="80" placeholder="小D"></label>
+        <label class="field">默认模型<select id="dotDefaultModel"></select></label>
+        <label class="field">默认工具 / 执行环境<select id="dotDefaultProvider"><option value="">不默认启用工具</option><option value="github">GitHub</option><option value="gmail">Gmail</option><option value="slack">Slack</option><option value="github,gmail">GitHub + Gmail</option><option value="github,slack">GitHub + Slack</option><option value="gmail,slack">Gmail + Slack</option><option value="github,gmail,slack">GitHub + Gmail + Slack</option><option value="browser">浏览器快照</option><option value="browser_session">交互式浏览器</option><option value="code">代码沙箱</option><option value="desktop_session">独立云桌面</option></select></label>
+        <label class="field">角色与长期指令<textarea id="dotInstructions" maxlength="4000" placeholder="定义小D的工作方式、目标和长期约束。"></textarea></label>
+        <label class="field"><span><input id="dotDefaultMemory" type="checkbox" style="width:auto;margin-right:8px">默认使用长期记忆</span></label>
+        <label class="field"><span><input id="dotDefaultMultiAgent" type="checkbox" style="width:auto;margin-right:8px">默认启用多 Agent 分析</span></label>
+        <label class="field"><span><input id="dotDefaultDynamicAgents" type="checkbox" style="width:auto;margin-right:8px">允许动态分配只读 Agent</span></label>
+         <label class="field"><span><input id="dotDefaultDesktopVision" type="checkbox" style="width:auto;margin-right:8px">允许独立云桌面截图作为模型输入（每次任务仍需确认）</span></label>
+        <label class="field"><span><input id="dotProactiveEnabled" type="checkbox" style="width:auto;margin-right:8px">允许主动监测和周期任务</span></label>
+        <button class="action good" type="submit">保存 DOT 配置</button>
+      </form>
+    </div>
+    <div class="panel"><h3>长期记忆</h3><div class="muted">服务端保存的记忆会在符合设置的任务中检索。历史对话不会自动获得新的工具权限。</div>
+      <form id="dotMemoryForm" class="form" style="margin-top:12px">
+        <label class="field">记忆与参考资料<textarea id="dotMemoryNotes" maxlength="4000" placeholder="添加希望小D长期参考的信息。"></textarea></label>
+        <label class="field"><span><input id="dotAutoLearn" type="checkbox" style="width:auto;margin-right:8px">允许从任务中自动学习记忆</span></label>
+        <button class="action" type="submit">保存长期记忆</button>
+      </form>
+      <div id="dotMemoryItems" class="notice" style="margin-top:12px">正在读取记忆状态…</div>
+      <hr style="border:0;border-top:1px solid var(--line);margin:20px 0">
+      <h3>本地设备授权</h3><div class="muted">配对码仅用于将本地客户端绑定到当前账户。设备撤销后，服务端会停止关联中的人工接管任务。</div>
+      <button id="dotPairDevice" class="action" type="button" style="margin-top:10px">生成设备配对码</button>
+      <div id="dotPairingResult" class="notice hidden" style="margin-top:10px"></div><div id="dotDevicesList" style="margin-top:10px"></div>
+    </div>
+  </div>
+  <div class="two" style="margin-top:13px">
+    <div class="panel"><h3>主动监测规则</h3><div class="muted">只读插件可按周期检查指定事项。自动执行仅作用于已授权的只读工具。</div>
+      <form id="dotProactiveForm" class="form" style="margin-top:12px">
+        <label class="field">监测目标<textarea id="dotProactiveGoal" maxlength="3000" required placeholder="例如：检查我负责的仓库是否出现新的失败 Actions。"></textarea></label>
+        <label class="field">使用模型<select id="dotProactiveModel"></select></label>
+        <label class="field">只读工具<select id="dotProactiveProvider"><option value="">无插件</option><option value="github">GitHub</option><option value="gmail">Gmail</option><option value="slack">Slack</option><option value="github,gmail">GitHub + Gmail</option><option value="github,slack">GitHub + Slack</option><option value="gmail,slack">Gmail + Slack</option><option value="github,gmail,slack">GitHub + Gmail + Slack</option></select></label>
+        <label class="field">检查间隔<select id="dotProactiveInterval"><option value="3600">每小时</option><option value="21600">每 6 小时</option><option value="86400" selected>每天</option><option value="604800">每周</option></select></label>
+        <label class="field"><span><input id="dotProactiveAuto" type="checkbox" style="width:auto;margin-right:8px">规则触发后自动执行只读检查</span></label>
+        <label class="field"><span><input id="dotProactiveMemory" type="checkbox" style="width:auto;margin-right:8px">允许使用长期记忆</span></label>
+        <button class="action" type="submit">创建监测规则</button>
+      </form><div id="dotProactiveRules" style="margin-top:12px"></div>
+    </div>
+    <div class="panel"><h3>服务端安全边界</h3><ul class="muted">
+      <li>模型权限、插件授权和任务配额以服务端账户及管理员策略为准。</li>
+      <li>浏览器、代码和桌面工具仍受管理员审批、沙箱与网络策略约束。</li>
+      <li>外部写操作不会因为开启多 Agent 或长期记忆而自动获得授权。</li>
+      <li>关闭浏览器页面不会取消后台任务；暂停、继续和取消均由服务端任务接口处理。</li>
+    </ul><a class="nav-link" href="/chat/dot">进入小D持续工作台 →</a></div>
+  </div>
+</section>
+
+       <section id="view-docs" class="view doc"><div class="panel"><h1>开发文档</h1><p>chat2api 提供 OpenAI-compatible API。使用账户设置生成的 API Key，通过 Bearer Token 调用服务。</p><h2>Base URL</h2><div class="codebox" id="docBase"></div><h2>Chat Completions</h2><div class="codebox" id="docChat"></div><h2>文件上传</h2><div class="codebox" id="docFiles"></div><h2>图片生成</h2><div class="codebox" id="docImages"></div><h2>鉴权</h2><p>请求头使用 <code>Authorization: Bearer YOUR_API_KEY</code>。API Key 属于账户私密凭据，请勿提交到公开代码仓库或发送给他人。</p><h2>计费说明</h2><p>账户设置的 Token 与费用统计目前标记为估算值；最终计费规则以费用中心和管理员当前价格配置为准。</p></div></section>
     </div>
   </main>
 </div>

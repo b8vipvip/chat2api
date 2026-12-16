@@ -2,26 +2,8 @@ name: Production image smoke
 
 on:
   workflow_dispatch:
+  # Required status checks must report on every PR; classify controls costly builds.
   pull_request:
-    paths:
-      - 'Dockerfile'
-      - 'Dockerfile.video-renderer'
-      - 'docker-compose.yml'
-      - 'video_renderer/**'
-      - 'scripts/chat2api_server_update.sh'
-      - '.dockerignore'
-      - 'requirements.txt'
-      - 'app/**'
-      - 'chrome_extension/**'
-      - 'scripts/bootstrap_linux_worker.sh'
-      - 'dot_compute/**'
-      - 'scripts/dot_compute_runner.py'
-      - 'scripts/init-dot-desktop-state.sh'
-      - 'scripts/smoke_dot_desktop.py'
-      - 'scripts/linux_worker_*.py'
-      - 'scripts/linux_worker_*.sh'
-      - 'scripts/linux_extension_autoreload.sh'
-      - '.github/workflows/production-image-smoke.yml'
   push:
     branches: [main]
 
@@ -603,6 +585,7 @@ jobs:
       - name: Exercise isolated desktop IPC and nested workspace
         if: steps.plan.outputs.required == 'true'
         run: python3 scripts/smoke_dot_desktop.py --image chat2api-dot-desktop-smoke --runtime runc
+
 
   production-smoke-gate:
     name: Production image smoke gate
