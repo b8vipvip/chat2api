@@ -21,6 +21,7 @@
     reportTimer: null,
     reportInFlight: null,
     lastSignature: "",
+    inventoryVerifiedAtMs: 0,
   };
   globalThis[KEY] = state;
   globalThis.chat2apiWindowObserverV90 = state;
@@ -229,7 +230,13 @@
     // Every physical ChatGPT window is observed, but only windows with no route
     // assignment are standby capacity. A completed route remains route-owned during
     // its five-second idle-close grace and therefore never appears as "可接待" standby.
-    const physical = await chrome.windows.getAll({ populate: true }).catch(() => []);
+    const sampledAt = Date.now();
+    const physical = await chrome.windows.getAll({ populate: true }).catch(() => null);
+    // An unavailable or incomplete listing is not evidence of window removal.
+    // Keep the last known observations until we have a complete inventory again.
+    if (!Array.isArray(physical) || physical.some(win => !Number.isInteger(win?.id) || !Array.isArray(win.tabs))) {
+      return [...state.active.values()].map(serializable);
+    }
     const seen = new Set();
     for (const win of physical) {
       const windowId = Number(win?.id);
@@ -277,6 +284,8 @@
         markClosed(windowId, reason);
       }
     }
+    // Persisted observations are historical until this runtime checks Chrome.
+    state.inventoryVerifiedAtMs = sampledAt;
     await persist();
     return [...state.active.values()].map(serializable);
   }
@@ -295,6 +304,7 @@
       active,
       closed: state.closed.slice(0, CLOSED_LIMIT).map(serializable),
       events: state.events.slice(0, 120),
+      inventory_verified_at_ms: state.inventoryVerifiedAtMs,
       updated_at_ms: Date.now(),
     };
   }
