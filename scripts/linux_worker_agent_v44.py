@@ -92,7 +92,7 @@ def _generation_proxy_test() -> dict[str, object]:
             [str(GENERATION_PROBE_HELPER)],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=40,
             check=False,
             env=env,
         )
