@@ -370,4 +370,3 @@ def test_host_updater_retries_only_the_known_ubuntu_docker_hub_404():
     assert 'run_compose_build "chat2api" ""' in updater
     assert 'run_compose_build "video-renderer" "mirror.gcr.io/library/ubuntu:24.04"' in updater
     assert "docker compose config -q" in updater
-    assert "production deployment" not in updater.lower() or "deployment" in updater.lower()
