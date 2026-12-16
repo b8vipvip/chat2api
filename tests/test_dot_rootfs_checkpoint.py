@@ -195,24 +195,21 @@ def test_restore_does_not_emit_unverified_bytes_if_snapshot_changes_between_pass
     directory = private_dir(tmp_path / "rootfs")
     target, _ = rootfs.snapshot_paths(directory, OWNER, TASK)
     rootfs.write_snapshot(directory, io.BytesIO(b"authenticated rootfs payload"), KEY, OWNER, TASK, BASE)
-    original = rootfs.decrypt_stream
-    calls = 0
+    original_memfd_create = os.memfd_create
 
-    def mutate_after_preflight(source, destination, key, owner, task, base_image, **kwargs):
-        nonlocal calls
-        calls += 1
-        result = original(source, destination, key, owner, task, base_image, **kwargs)
-        if calls == 1:
-            with target.open("r+b") as stream:
-                stream.seek(-1, os.SEEK_END)
-                byte = stream.read(1)
-                stream.seek(-1, os.SEEK_END)
-                stream.write(bytes([byte[0] ^ 1]))
-                stream.flush()
-                os.fsync(stream.fileno())
-        return result
+    def mutate_before_second_authenticated_pass(name, flags=0):
+        # This hook runs after the first full authentication and stable-stat
+        # check, immediately before the second pass writes into private staging.
+        with target.open("r+b") as stream:
+            stream.seek(-1, os.SEEK_END)
+            byte = stream.read(1)
+            stream.seek(-1, os.SEEK_END)
+            stream.write(bytes([byte[0] ^ 1]))
+            stream.flush()
+            os.fsync(stream.fileno())
+        return original_memfd_create(name, flags)
 
-    monkeypatch.setattr(rootfs, "decrypt_stream", mutate_after_preflight)
+    monkeypatch.setattr(rootfs.os, "memfd_create", mutate_before_second_authenticated_pass)
     output = io.BytesIO()
     with pytest.raises(rootfs.SnapshotCorrupt):
         rootfs.restore_snapshot(directory, output, KEY, OWNER, TASK, BASE)
