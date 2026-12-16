@@ -77,6 +77,7 @@ def test_dot_user_settings_are_server_persisted_and_validated(tmp_path):
         "use_memory": True,
         "multi_agent": True,
         "dynamic_agents": True,
+        "desktop_vision": False,
         "proactive_enabled": False,
     }
     assert DotStore(tmp_path).user_settings("owner") == saved
