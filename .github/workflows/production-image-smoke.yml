@@ -98,6 +98,8 @@ jobs:
             --build-arg CHAT2API_PIP_PRIMARY_INDEX=https://pypi.org/simple \
             --build-arg CHAT2API_PIP_SECONDARY_INDEX=https://pypi.org/simple \
             -t chat2api-production-smoke .
+      - name: Verify Ubuntu 24.04 fallback mirror manifest
+        run: docker manifest inspect mirror.gcr.io/library/ubuntu:24.04 >/dev/null
       - name: Build isolated video renderer image
         run: |
           DOCKER_BUILDKIT=1 docker build --progress=plain \
