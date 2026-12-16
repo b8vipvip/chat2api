@@ -2,7 +2,7 @@
   "use strict";
   const $ = (id) => document.getElementById(id);
   const base = "/api/user/chat/dot";
-  const state = { owner:"", conversations:[], selected:"", tasks:[], settings:{}, profile:{name:"小D",instructions:""}, models:[], panel:"activity", busy:false, timer:null };
+  const state = { owner:"", conversations:[], selected:"", tasks:[], settings:{}, profile:{name:"小D",instructions:""}, models:[], panel:"activity", busy:false, timer:null, files:[], fileConfigByTask:{}, filesDirty:true, filesLoading:false, filesError:"" };
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
   const when = (v) => v ? new Date(Number(v)*1000).toLocaleString("zh-CN",{hour12:false}) : "";
   const statuses = {queued:"排队中",pending_approval:"等待审批",scheduled:"等待执行",paused:"已暂停",manual:"等待人工接管",running:"执行中",completed:"已完成",failed:"执行失败",interrupted:"已中断",cancelled:"已取消"};
@@ -103,6 +103,9 @@
     }
     const result=await api(base+"/tasks/"+encodeURIComponent(task.id)+"/browser/control","POST",
       {action,arguments:args,expected_updated:task.updated});
+    if(task.provider==="desktop_session"&&["save_workspace","save_close","restore_workspace","start","clear_workspace"].includes(action)){
+      state.filesDirty=true;
+    }
     await refreshCurrent();
     return result;
   }
@@ -192,6 +195,14 @@
         controls.append(browserActionButton(task,"启动 / 恢复桌面","start",()=>({})));
       }
       if(task.status==="paused"){
+        if(state.fileConfigByTask[task.id]===true){
+          controls.append(browserActionButton(task,"保存工作区","save_workspace",async()=>{
+            return confirm("将当前桌面工作区文件和受控应用配置加密保存到此任务，是否继续？")?{}:null;
+          }));
+          controls.append(browserActionButton(task,"保存并关闭桌面","save_close",async()=>{
+            return confirm("先加密保存当前工作区文件和受控应用配置，再关闭桌面？")?{}:null;
+          }));
+        }
         controls.append(browserActionButton(task,"打开文本编辑器","open_app",()=>({app:"editor"})));
         controls.append(browserActionButton(task,"打开文件管理器","open_app",()=>({app:"files"})));
         controls.append(browserActionButton(task,"关闭桌面","close",async()=>{
@@ -207,9 +218,42 @@
     const root=$("dotPanelContent");root.replaceChildren();
     const active=state.tasks.filter(t=>["queued","pending_approval","scheduled","paused","running","manual"].includes(t.status));
     if(state.panel==="files"){
-      const note=document.createElement("div");note.className="dot-panel-note";
-      note.textContent="此工作空间尚无独立文件附件。后续生成并保存到任务的文件会集中显示在这里。";
-      root.append(note);return;
+      const desktopTasks=state.tasks.filter(t=>t.provider==="desktop_session");
+      if(state.filesLoading){
+        const note=document.createElement("div");note.className="dot-panel-note";note.textContent="正在读取已加密保存的工作区文件…";root.append(note);return;
+      }
+      if(!desktopTasks.length){
+        const note=document.createElement("div");note.className="dot-panel-note";note.textContent="当前对话还没有启动独立云桌面任务。";root.append(note);return;
+      }
+      if(state.filesError){
+        const note=document.createElement("div");note.className="dot-panel-note";note.textContent="文件列表暂时不可用："+state.filesError;root.append(note);return;
+      }
+      if(!desktopTasks.some(task=>state.fileConfigByTask[task.id]===true)){
+        const note=document.createElement("div");note.className="dot-panel-note";
+        note.textContent="服务端尚未为这些桌面任务启用加密工作区持久化。请检查 Dot Runner 的持久化目录和密钥配置。";
+        root.append(note);return;
+      }
+      if(!state.files.length){
+        const note=document.createElement("div");note.className="dot-panel-note";
+        note.textContent="还没有已保存的工作区文件。请在活动面板暂停桌面任务后选择“保存工作区”。";
+        root.append(note);return;
+      }
+      for(const file of state.files){
+        const card=document.createElement("section");card.className="dot-activity-item";
+        const title=document.createElement("strong");title.textContent=file.path;card.append(title);
+        const meta=document.createElement("small");
+        meta.textContent=(file.type==="file"?"文件":file.type==="directory"?"文件夹":"符号链接")+" · "+(file.size||0).toLocaleString("zh-CN")+" 字节 · "+(file.task_goal||"桌面任务");
+        card.append(meta);
+        if(file.type==="file"){
+          const link=document.createElement("a");link.className="dot-panel-link";
+          link.href=base+"/tasks/"+encodeURIComponent(file.task_id)+"/files/download?path="+encodeURIComponent(file.path);
+          link.textContent="下载文件";link.setAttribute("download",file.path.split("/").pop());card.append(link);
+        }else if(file.type==="symlink"){
+          const target=document.createElement("small");target.textContent="指向 "+(file.target||"");card.append(target);
+        }
+        root.append(card);
+      }
+      return;
     }
     if(state.panel==="customize"){
       const note=document.createElement("div");note.className="dot-panel-note";
@@ -253,18 +297,44 @@
     renderConversationList();
   }
   async function loadTasks(){
-    if(!state.selected){state.tasks=[];render();return;}
+    if(!state.selected){state.tasks=[];state.files=[];state.fileConfigByTask={};state.filesDirty=false;render();return;}
     const payload=await api(base+"/conversations/"+encodeURIComponent(state.selected));
     state.tasks=payload.data||[];render();
+    if(state.filesDirty)await loadWorkspaceFiles();
+  }
+  async function loadWorkspaceFiles(){
+    if(state.filesLoading)return;
+    const desktopTasks=state.tasks.filter(t=>t.provider==="desktop_session").slice(0,20);
+    state.filesLoading=true;state.filesError="";renderActivity();
+    try{
+      const results=await Promise.all(desktopTasks.map(async task=>{
+        try{
+          const payload=await api(base+"/tasks/"+encodeURIComponent(task.id)+"/files");
+          return {task,configured:payload.configured===true,files:Array.isArray(payload.data)?payload.data:[]};
+        }catch(error){return {task,error};}
+      }));
+      state.files=[];state.fileConfigByTask={};
+      const errors=[];
+      for(const result of results){
+        if(result.error){errors.push(result.error.message);continue;}
+        state.fileConfigByTask[result.task.id]=result.configured;
+        for(const file of result.files)state.files.push({...file,task_id:result.task.id,task_goal:result.task.goal||""});
+      }
+      state.filesError=errors.length?errors[0]:"";
+      state.filesDirty=false;
+    }finally{
+      state.filesLoading=false;renderActivity();
+    }
   }
   async function selectConversation(id){
-    state.selected=id;renderConversationList();await loadTasks();
+    state.selected=id;state.filesDirty=true;state.files=[];state.fileConfigByTask={};
+    renderConversationList();await loadTasks();
     $("dotMessages").scrollTop=$("dotMessages").scrollHeight;
   }
   async function createConversation(){
     const payload=await api(base+"/conversations","POST",{title:"新对话"});
     const conversation=payload.data;
-    await loadConversations();state.selected=conversation.id;state.tasks=[];render();
+    await loadConversations();state.selected=conversation.id;state.tasks=[];state.files=[];state.fileConfigByTask={};state.filesDirty=false;render();
     $("dotPrompt").focus();
   }
   async function refresh(){
@@ -338,6 +408,7 @@
     state.panel=name;
     document.querySelectorAll(".dot-panel-tabs [data-panel]").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.panel===name)));
     renderActivity();
+    if(name==="files"&&state.filesDirty)loadWorkspaceFiles().catch(showError);
   }
   $("dotNewConversation").addEventListener("click",()=>createConversation().catch(showError));
   $("dotComposerForm").addEventListener("submit",sendMessage);
