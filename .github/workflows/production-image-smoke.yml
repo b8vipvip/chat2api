@@ -3,6 +3,18 @@ name: Production image smoke
 on:
   workflow_dispatch:
   pull_request:
+    paths:
+      - .dockerignore
+      - .github/gptauto/smart_update.py
+      - .github/workflows/production-image-smoke.yml
+      - Dockerfile
+      - Dockerfile.video-renderer
+      - app/**
+      - chrome_extension/**
+      - docker-compose.yml
+      - requirements.txt
+      - scripts/**
+      - video_renderer/**
   push:
     branches: [main]
 
