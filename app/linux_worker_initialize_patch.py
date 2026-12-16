@@ -60,21 +60,24 @@ def _patch_bootstrap(text: str) -> str:
     # Chromium DidStartWorkerFail loop. Only Service Worker runtime state is
     # disposable; authenticated ChatGPT cookies/storage remain untouched.
     #
-    # IMPORTANT: patch only the standalone service restart command. Older code
-    # replaced the first *substring* occurrence of "systemctl restart ...",
-    # which is also present inside the sudoers command allowlist. That split the
-    # sudoers heredoc into shell commands and made /etc/sudoers.d/chat2api-worker
-    # syntactically invalid, preventing the unprivileged chat2api Agent from
-    # scheduling initialize/upgrade helpers with sudo -n.
-    restart_anchor = "systemctl restart chat2api-chrome.service"
+    # Reset disposable profile state before the autoreload helper performs its
+    # single Chrome restart. Older bootstrap variants restarted Chrome directly.
     reset_line = 'rm -rf "$PROFILE_DIR/Default/Service Worker" 2>/dev/null || true'
     if reset_line not in text:
         lines = text.splitlines()
-        for index, line in enumerate(lines):
-            if line.strip() == restart_anchor:
-                lines.insert(index, reset_line)
-                text = "\n".join(lines) + ("\n" if text.endswith("\n") else "")
-                break
+        restart_anchors = (
+            "systemctl start chat2api-extension-autoreload.service",
+            "systemctl restart chat2api-chrome.service",
+        )
+        for restart_anchor in restart_anchors:
+            for index, line in enumerate(lines):
+                if line.strip() == restart_anchor:
+                    lines.insert(index, reset_line)
+                    text = "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+                    break
+            else:
+                continue
+            break
     return text
 
 

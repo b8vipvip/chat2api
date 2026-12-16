@@ -258,7 +258,7 @@ jobs:
             done
             [[ -n "$proof" ]] || { echo "::error::Timed out waiting for a published release containing merge $MERGE_SHA"; exit 1; }
           fi
-          read -r release_id release_tag release_sha <<<"$proof"
+          IFS=$'\t' read -r release_id release_tag release_sha <<<"$proof"
           [[ -n "$release_id" && -n "$release_tag" && -n "$release_sha" ]] || { echo "::error::Published release proof is malformed"; exit 1; }
           if [[ -z "$release_run_id" ]]; then
             release_runs="$(gh api "repos/$REPOSITORY/actions/runs?head_sha=$release_sha&per_page=100")"

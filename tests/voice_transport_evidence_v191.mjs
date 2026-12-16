@@ -15,6 +15,7 @@ function section(a, b) {
   return content.slice(begin, end);
 }
 const sources = [
+  section("  function composerText(", "  function clearComposerText("),
   section("  function voiceFailure(", "  async function waitFor("),
   section("  async function openVoice(", "  function normVoiceText("),
   section("  function normVoiceText(", "  async function playVoiceInput("),
@@ -45,7 +46,7 @@ const base = {
   voiceTrigger:()=>({button:{click() {}},label:"Start Voice"}),
   voiceUiReady:()=>({reason:"voice-orb"}),
   waitFor:async fn =>fn(), waitMain:async()=>null,
-  composerInput:()=>input, composerText:el=>String(el?.value||""),
+  composerInput:()=>input,
   setText:(_, value)=>{input.value=value;},
   sendButton:()=>({click() {submitCount++;}}),
   document:fakeDocument, visible:()=>true,
