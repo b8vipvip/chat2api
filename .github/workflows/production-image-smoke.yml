@@ -603,3 +603,26 @@ jobs:
       - name: Exercise isolated desktop IPC and nested workspace
         if: steps.plan.outputs.required == 'true'
         run: python3 scripts/smoke_dot_desktop.py --image chat2api-dot-desktop-smoke --runtime runc
+
+  production-smoke-gate:
+    name: Production image smoke gate
+    needs: [classify, build, dot-desktop-smoke]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require the production image and desktop checks when applicable
+        env:
+          CLASSIFY_RESULT: ${{ needs.classify.result }}
+          FULL_IMAGE: ${{ needs.classify.outputs.full_image }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          DESKTOP_RESULT: ${{ needs.dot-desktop-smoke.result }}
+        run: |
+          set -euo pipefail
+          [[ "$CLASSIFY_RESULT" == "success" ]]
+          [[ "$DESKTOP_RESULT" == "success" ]]
+          if [[ "$FULL_IMAGE" == "true" ]]; then
+            [[ "$BUILD_RESULT" == "success" ]]
+          else
+            [[ "$BUILD_RESULT" == "success" || "$BUILD_RESULT" == "skipped" ]]
+          fi
+          echo "Production image policy, build and desktop smoke checks passed."
