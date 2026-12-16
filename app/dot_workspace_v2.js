@@ -22,9 +22,14 @@
     const list=$("dotConversationList"); list.replaceChildren();
     if(!state.conversations.length){const empty=document.createElement("div");empty.className="dot-conversation-empty";empty.textContent="还没有对话";list.append(empty);return;}
     for(const item of state.conversations){
+      const row=document.createElement("div");row.className="dot-conversation-row";
       const button=document.createElement("button");button.type="button";button.className="dot-conversation-item"+(item.id===state.selected?" is-active":"");
       button.textContent=item.title||item.last_goal||"新对话";button.title=item.title||item.last_goal||"新对话";
-      button.addEventListener("click",()=>selectConversation(item.id));list.append(button);
+      button.addEventListener("click",()=>selectConversation(item.id));
+      const rename=document.createElement("button");rename.type="button";rename.className="dot-conversation-more";
+      rename.textContent="⋯";rename.title="重命名对话";rename.setAttribute("aria-label","重命名对话："+(item.title||"新对话"));
+      rename.addEventListener("click",()=>renameConversation(item).catch(showError));
+      row.append(button,rename);list.append(row);
     }
   }
   function markdown(value){
@@ -233,6 +238,12 @@
     const active=state.tasks.filter(t=>["queued","pending_approval","scheduled","paused","running","manual"].includes(t.status)).length;
     setStatus(active?active+" 个任务正在执行或等待中":"随时可以开始新任务");
     $("dotName").textContent=state.profile.name||"小D";
+  }
+  async function renameConversation(item){
+    const title=prompt("重命名对话",item.title||"");
+    if(title===null||!title.trim()||title.trim()===(item.title||""))return;
+    await api(base+"/conversations/"+encodeURIComponent(item.id),"PATCH",{title:title.trim()});
+    await loadConversations();
   }
   async function loadConversations(){
     const payload=await api(base+"/conversations");
