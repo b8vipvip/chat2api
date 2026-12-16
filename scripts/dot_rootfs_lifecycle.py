@@ -1,0 +1,297 @@
+"""Task-bound Docker commit/save/load lifecycle for encrypted Dot rootfs snapshots."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+
+try:
+    import dot_rootfs_checkpoint as checkpoint
+except ModuleNotFoundError:
+    from scripts import dot_rootfs_checkpoint as checkpoint
+
+
+OWNER_RE = re.compile(r"^[0-9a-f]{64}$")
+TASK_RE = re.compile(r"^[0-9a-f-]{36}$")
+CONTAINER_RE = re.compile(r"^dot-[0-9a-f]{32}$")
+IMAGE_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+DESKTOP_LABEL = "chat2api.dot.desktop"
+OWNER_LABEL = "chat2api.dot.owner"
+TASK_LABEL = "chat2api.dot.task"
+BASE_LABEL = "chat2api.dot.base_image"
+ROOTFS_LABEL = "chat2api.dot.rootfs"
+ROOTFS_READY_LABEL = "chat2api.dot.rootfs-ready"
+
+
+class RootfsLifecycleError(RuntimeError):
+    """Docker failed to commit, export, import, or verify a task rootfs."""
+
+
+def _identity(owner: str, task: str, base_image: str) -> None:
+    if not isinstance(owner, str) or not OWNER_RE.fullmatch(owner):
+        raise RootfsLifecycleError("Invalid rootfs owner identity")
+    if not isinstance(task, str) or not TASK_RE.fullmatch(task):
+        raise RootfsLifecycleError("Invalid rootfs task identity")
+    if not isinstance(base_image, str):
+        raise RootfsLifecycleError("Invalid rootfs base image")
+    checkpoint.snapshot_paths(Path("/tmp"), owner, task)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./:_-]*@sha256:[0-9a-f]{64}", base_image):
+        raise RootfsLifecycleError("Rootfs base image must be pinned by digest")
+
+
+def _run_text(argv: list[str], *, timeout: int = 30) -> str:
+    try:
+        result = subprocess.run(
+            argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=timeout, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RootfsLifecycleError("Docker command could not complete") from exc
+    if result.returncode != 0:
+        raise RootfsLifecycleError("Docker command failed: " + argv[1])
+    return result.stdout.decode("utf-8", "replace")
+
+
+def _docker_json(argv: list[str], *, timeout: int = 30):
+    try:
+        result = subprocess.run(
+            argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=timeout, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RootfsLifecycleError("Docker inspection could not complete") from exc
+    if result.returncode != 0:
+        raise RootfsLifecycleError("Docker inspection failed")
+    try:
+        return json.loads(result.stdout)
+    except (TypeError, ValueError) as exc:
+        raise RootfsLifecycleError("Docker inspection returned invalid JSON") from exc
+
+
+def inspect_desktop_container(name: str):
+    if not isinstance(name, str) or not CONTAINER_RE.fullmatch(name):
+        raise RootfsLifecycleError("Unexpected desktop container name")
+    rows = _docker_json(["docker", "inspect", name])
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        raise RootfsLifecycleError("Desktop container identity is ambiguous")
+    row = rows[0]
+    if str(row.get("Name", "")).lstrip("/") != name:
+        raise RootfsLifecycleError("Desktop container name changed during inspection")
+    config = row.get("Config") if isinstance(row.get("Config"), dict) else {}
+    labels = config.get("Labels") if isinstance(config.get("Labels"), dict) else {}
+    if labels.get(DESKTOP_LABEL) != "1":
+        return None
+    owner, task, base_image = labels.get(OWNER_LABEL), labels.get(TASK_LABEL), labels.get(BASE_LABEL)
+    _identity(owner, task, base_image)
+    return {
+        "name": name,
+        "owner": owner,
+        "task": task,
+        "base_image": base_image,
+        "running": bool((row.get("State") or {}).get("Running")),
+        "image_id": row.get("Image", ""),
+    }
+
+
+def _inspect_image(image_ref: str):
+    rows = _docker_json(["docker", "image", "inspect", image_ref])
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        raise RootfsLifecycleError("Rootfs image identity is ambiguous")
+    return rows[0]
+
+
+def image_supports_rootfs(image_ref: str) -> bool:
+    try:
+        row = _inspect_image(image_ref)
+    except RootfsLifecycleError:
+        return False
+    config = row.get("Config") if isinstance(row.get("Config"), dict) else {}
+    labels = config.get("Labels") if isinstance(config.get("Labels"), dict) else {}
+    return labels.get(ROOTFS_READY_LABEL) == "1"
+
+
+def _verify_image(image_ref: str, owner: str, task: str, base_image: str):
+    row = _inspect_image(image_ref)
+    config = row.get("Config") if isinstance(row.get("Config"), dict) else {}
+    labels = config.get("Labels") if isinstance(config.get("Labels"), dict) else {}
+    expected = {
+        ROOTFS_LABEL: "1",
+        ROOTFS_READY_LABEL: "1",
+        OWNER_LABEL: owner,
+        TASK_LABEL: task,
+        BASE_LABEL: base_image,
+    }
+    if any(labels.get(key) != value for key, value in expected.items()):
+        raise RootfsLifecycleError("Loaded rootfs image failed owner/task/base-image verification")
+    image_id = row.get("Id")
+    if not isinstance(image_id, str) or not IMAGE_ID_RE.fullmatch(image_id):
+        raise RootfsLifecycleError("Loaded rootfs image has an invalid image ID")
+    return row
+
+
+def snapshot_exists(directory: str | os.PathLike, owner: str, task: str) -> bool:
+    target, backup = checkpoint.snapshot_paths(Path(directory), owner, task)
+    return os.path.lexists(target) or os.path.lexists(backup)
+
+
+def list_desktop_containers() -> list[str]:
+    output = _run_text([
+        "docker", "ps", "-a", "--filter", "label=" + DESKTOP_LABEL + "=1",
+        "--format", "{{.Names}}",
+    ], timeout=30)
+    names = [line.strip() for line in output.splitlines() if line.strip()]
+    if any(not CONTAINER_RE.fullmatch(name) for name in names):
+        raise RootfsLifecycleError("Unexpected labeled desktop container name")
+    return names
+
+
+def save_container_rootfs(
+    container_name: str,
+    directory: str | os.PathLike,
+    key: bytes,
+    owner: str,
+    task: str,
+    base_image: str,
+):
+    _identity(owner, task, base_image)
+    info = inspect_desktop_container(container_name)
+    if info is None:
+        raise RootfsLifecycleError("Container is not an authenticated Dot desktop")
+    if info["owner"] != owner or info["task"] != task or info["base_image"] != base_image:
+        raise RootfsLifecycleError("Desktop container owner/task/base-image mismatch")
+    tag = checkpoint.image_tag(owner, task)
+    commit_args = [
+        "docker", "commit", "--pause=true",
+        "--change", "LABEL " + ROOTFS_LABEL + "=1",
+        "--change", "LABEL " + ROOTFS_READY_LABEL + "=1",
+        "--change", "LABEL " + OWNER_LABEL + "=" + owner,
+        "--change", "LABEL " + TASK_LABEL + "=" + task,
+        "--change", "LABEL " + BASE_LABEL + "=" + base_image,
+        container_name, tag,
+    ]
+    committed_id = _run_text(commit_args, timeout=180).strip()
+    if not IMAGE_ID_RE.fullmatch(committed_id):
+        raise RootfsLifecycleError("Docker commit did not return a valid image ID")
+    image = _verify_image(tag, owner, task, base_image)
+    if image.get("Id") != committed_id:
+        raise RootfsLifecycleError("Docker commit image changed before export")
+
+    process = None
+    try:
+        process = subprocess.Popen(
+            ["docker", "save", tag],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+        )
+        if process.stdout is None:
+            raise RootfsLifecycleError("Docker save did not expose an archive stream")
+
+        def producer_complete():
+            try:
+                code = process.wait(timeout=180)
+            except subprocess.TimeoutExpired as exc:
+                process.kill()
+                process.wait(timeout=5)
+                raise RootfsLifecycleError("Docker save archive timed out") from exc
+            if code != 0:
+                raise RootfsLifecycleError("Docker save archive failed")
+
+        header = checkpoint.write_snapshot(
+            Path(directory), process.stdout, key, owner, task, base_image,
+            before_publish=producer_complete,
+        )
+        if header.get("image_tag") != tag:
+            raise RootfsLifecycleError("Rootfs snapshot image tag changed")
+        return header
+    except BaseException:
+        if process is not None and process.poll() is None:
+            process.kill()
+            try:
+                process.wait(timeout=5)
+            except Exception:
+                pass
+        raise
+    finally:
+        if process is not None and process.stdout is not None:
+            process.stdout.close()
+
+
+def restore_image(
+    directory: str | os.PathLike,
+    key: bytes,
+    owner: str,
+    task: str,
+    base_image: str,
+):
+    _identity(owner, task, base_image)
+    if not snapshot_exists(directory, owner, task):
+        return None
+    tag = checkpoint.image_tag(owner, task)
+    process = None
+    try:
+        process = subprocess.Popen(
+            ["docker", "load"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+        )
+        if process.stdin is None or process.stdout is None:
+            raise RootfsLifecycleError("Docker load did not expose archive pipes")
+        header = checkpoint.restore_snapshot(
+            Path(directory), process.stdin, key, owner, task, base_image,
+        )
+        process.stdin.close()
+        process.stdout.read(65536)
+        try:
+            code = process.wait(timeout=180)
+        except subprocess.TimeoutExpired as exc:
+            process.kill()
+            process.wait(timeout=5)
+            raise RootfsLifecycleError("Docker load timed out") from exc
+        if code != 0:
+            raise RootfsLifecycleError("Docker load rejected the authenticated archive")
+        if header.get("image_tag") != tag:
+            raise RootfsLifecycleError("Restored rootfs image tag changed")
+        _verify_image(tag, owner, task, base_image)
+        return tag
+    except BaseException:
+        if process is not None and process.poll() is None:
+            process.kill()
+            try:
+                process.wait(timeout=5)
+            except Exception:
+                pass
+        raise
+    finally:
+        if process is not None:
+            for stream in (process.stdin, process.stdout):
+                if stream is not None and not stream.closed:
+                    stream.close()
+
+
+def remove_owned_image(owner: str, task: str) -> bool:
+    if not isinstance(owner, str) or not OWNER_RE.fullmatch(owner):
+        raise RootfsLifecycleError("Invalid rootfs owner identity")
+    if not isinstance(task, str) or not TASK_RE.fullmatch(task):
+        raise RootfsLifecycleError("Invalid rootfs task identity")
+    tag = checkpoint.image_tag(owner, task)
+    try:
+        row = _inspect_image(tag)
+    except RootfsLifecycleError:
+        return False
+    config = row.get("Config") if isinstance(row.get("Config"), dict) else {}
+    labels = config.get("Labels") if isinstance(config.get("Labels"), dict) else {}
+    if labels.get(ROOTFS_LABEL) != "1" or labels.get(OWNER_LABEL) != owner or labels.get(TASK_LABEL) != task:
+        raise RootfsLifecycleError("Refusing to remove an image not owned by this task")
+    result = subprocess.run(
+        ["docker", "image", "rm", tag],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        timeout=30, check=False,
+    )
+    if result.returncode != 0:
+        raise RootfsLifecycleError("Task rootfs image could not be removed")
+    return True
