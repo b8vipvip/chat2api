@@ -29,15 +29,15 @@
   }
   function markdown(value){
     const blocks=[];
-    let source=String(value??"").replace(/```([a-z0-9_-]*)\\s*\\n([\\s\\S]*?)```/gi,(_match,language,code)=>{
+    let source=String(value??"").replace(/\x60{3}([a-z0-9_-]*)\s*\n([\s\S]*?)\x60{3}/gi,(_match,language,code)=>{
       const index=blocks.push('<pre class="dot-code"><code>'+esc(code)+'</code></pre>')-1;
-      return "\\u0000"+index+"\\u0000";
+      return "\u0000"+index+"\u0000";
     });
     let html=esc(source)
-      .replace(/`([^`\\n]+)`/g,"<code>$1</code>")
-      .replace(/\\*\\*(.+?)\\*\\*/g,"<strong>$1</strong>")
-      .replace(/\\n/g,"<br>");
-    html=html.replace(/\\u0000(\\d+)\\u0000/g,(_match,index)=>blocks[Number(index)]||"");
+      .replace(/\x60([^\x60\n]+)\x60/g,"<code>$1</code>")
+      .replace(/\*\*(.+?)\*\*/g,"<strong>$1</strong>")
+      .replace(/\n/g,"<br>");
+    html=html.replace(/\u0000(\d+)\u0000/g,(_match,index)=>blocks[Number(index)]||"");
     return html;
   }
   function statusLabel(task){return statuses[task.status]||task.status||"未知状态";}
