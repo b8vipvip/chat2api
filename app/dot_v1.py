@@ -1206,8 +1206,8 @@ class DotStore:
             profile=db.execute("SELECT instructions FROM dot_profiles WHERE owner=?",(owner,)).fetchone()
             conversation_id=rule["conversation_id"]
             history_rows=db.execute("""SELECT goal,result,status,provider FROM dot_tasks
-                WHERE owner=? AND conversation_id=? ORDER BY created DESC,id DESC LIMIT 12""",
-                (owner,conversation_id)).fetchall()
+                WHERE owner=? AND conversation_id=? AND provider=? ORDER BY created DESC,id DESC LIMIT 12""",
+                (owner,conversation_id,str(rule["provider"] or ""))).fetchall()
             history=[]
             for prior in reversed(history_rows):
                 # Never carry private results or prompts from one tool provider
@@ -1295,8 +1295,8 @@ class DotStore:
                 db.execute("UPDATE dot_conversations SET title=?,updated=? WHERE owner=? AND id=?",
                            (title,now,owner,conversation_id))
             history_rows=db.execute("""SELECT goal,result,status,provider FROM dot_tasks
-                WHERE owner=? AND conversation_id=? ORDER BY created DESC,id DESC LIMIT 12""",
-                (owner,conversation_id)).fetchall()
+                WHERE owner=? AND conversation_id=? AND provider=? ORDER BY created DESC,id DESC LIMIT 12""",
+                (owner,conversation_id,str(body.provider or ""))).fetchall()
             history=[]
             for prior in reversed(history_rows):
                 # Tool outputs are scoped to the provider that produced them.
