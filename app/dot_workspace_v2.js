@@ -310,7 +310,7 @@
   }
   async function loadWorkspaceFiles(){
     if(state.filesLoading)return;
-    const desktopTasks=state.tasks.filter(t=>t.provider==="desktop_session").slice(0,20);
+    const desktopTasks=state.tasks.filter(t=>t.provider==="desktop_session").slice(0,8);
     state.filesLoading=true;state.filesError="";renderActivity();
     try{
       const results=await Promise.all(desktopTasks.map(async task=>{
