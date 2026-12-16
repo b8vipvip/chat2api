@@ -221,7 +221,7 @@ def test_dot_workspace_exposes_only_persisted_file_save_and_download_controls():
     assert "此工作空间尚无独立文件附件" not in source
     assert '"list_workspace","download_workspace_file"' in runner
     assert '"list_workspace","download_workspace_file"' in adapter
-    assert 'const manual=task.status==="paused"&&!task.stop_requested;' in source
+    assert 'const manual=task.status==="paused"&&!task.stop_requested&&(!desktop||!!task.has_frame);' in source
     assert "正在执行当前人工操作，请等待完成后再继续接管。" in source
     assert "const keepBottom=root.scrollHeight-root.scrollTop-root.clientHeight<80;" in source
     assert 'window.addEventListener("pageshow"' in source
