@@ -421,10 +421,10 @@ systemctl restart systemd-journald
 systemctl daemon-reload
 systemctl reset-failed chat2api-chrome.service chat2api-worker-agent.service >/dev/null 2>&1 || true
 # Serialize the upgrade with both background recovery timers. The
-# extension-autoreload oneshot owns the only Chrome restart: it first syncs the
-# newest central Bridge, then restarts Chrome and records the applied bundle
-# fingerprint. Re-enabling the timer afterwards prevents a second restart of
-# the same bundle immediately after bootstrap.
+# extension-autoreload oneshot owns the only Chrome restart: it verifies the
+# Bridge already installed from this Worker Bundle, then restarts Chrome and
+# records the applied fingerprint. Independent central pulls are opt-in only;
+# production updates arrive through the server drain coordinator.
 systemctl enable chat2api-xray chat2api-xvfb chat2api-chrome chat2api-worker-agent chat2api-worker-watchdog.timer chat2api-extension-autoreload.timer
 systemctl stop chat2api-worker-watchdog.timer chat2api-extension-autoreload.timer >/dev/null 2>&1 || true
 systemctl stop chat2api-worker-watchdog.service >/dev/null 2>&1 || true
